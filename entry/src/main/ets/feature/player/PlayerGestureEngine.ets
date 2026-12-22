@@ -976,3 +976,50 @@ export class PlayerGestureHudModel {
     this.clearVrFovHudTimer();
   }
 }
+
+export interface PlayPauseControlsOutcome {
+  isPausing: boolean;
+  silentPause: boolean;
+  controlsAction: 'hide' | 'show' | 'keep';
+  clearControlTimers: boolean;
+  scheduleAutoHide: boolean;
+}
+
+/**
+ * 统一决策双击画面与键盘播放/暂停快捷键（Space / K / 媒体播放暂停键）的控制栏显隐与静默暂停态：
+ * - 开启「双击暂停不呼出控制栏」（`silentPauseEnabled === true`）时：
+ *   - 暂停：立即收起或保持隐藏控制栏并清理待触发定时器，同时标记 `silentPause = true` 抑制中央播放键与侧边按钮；
+ *   - 续播：不主动呼出控制栏（保持原显隐态），仅当控制栏本就可见时续期自动隐藏定时器；
+ * - 未开启时：暂停与续播均呼出控制栏并重启自动隐藏定时器。
+ */
+export function resolvePlayPauseControlsOutcome(
+  isCurrentlyPlaying: boolean,
+  silentPauseEnabled: boolean,
+  controlsCurrentlyVisible: boolean
+): PlayPauseControlsOutcome {
+  if (silentPauseEnabled) {
+    if (isCurrentlyPlaying) {
+      return {
+        isPausing: true,
+        silentPause: true,
+        controlsAction: 'hide',
+        clearControlTimers: true,
+        scheduleAutoHide: false
+      };
+    }
+    return {
+      isPausing: false,
+      silentPause: false,
+      controlsAction: 'keep',
+      clearControlTimers: false,
+      scheduleAutoHide: controlsCurrentlyVisible
+    };
+  }
+  return {
+    isPausing: isCurrentlyPlaying,
+    silentPause: false,
+    controlsAction: 'show',
+    clearControlTimers: false,
+    scheduleAutoHide: true
+  };
+}

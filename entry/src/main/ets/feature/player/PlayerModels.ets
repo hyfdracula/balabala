@@ -91,6 +91,9 @@ export interface PlayerHistoryEntry {
   wasRootVideo: boolean;
   detailSnapshot: VideoDetailModel | null;
   relatedSnapshot: VideoCardItem[];
+  localFilePath?: string;
+  preferOffline?: boolean;
+  offlineQualityLabel?: string;
 }
 
 export const MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS: number = 6;

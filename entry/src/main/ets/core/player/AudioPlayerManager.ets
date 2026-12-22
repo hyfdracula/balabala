@@ -93,6 +93,7 @@ export class AudioPlayerManager {
       durationSec: card.duration > 0 ? card.duration : 0,
       isLive: isLive,
       roomId: isLive ? card.roomId : 0,
+      localFilePath: card.localFilePath !== undefined && card.localFilePath !== '' ? card.localFilePath : undefined,
       sourceTag: sourceTag !== '' ? sourceTag : (card.tname !== '' ? card.tname : undefined)
     };
   }
@@ -631,7 +632,9 @@ export class AudioPlayerManager {
           badgeText: '',
           isLive: false,
           roomId: 0,
-          progressSec: 0
+          progressSec: 0,
+          localFilePath: (t.localFilePath !== undefined && t.localFilePath !== '') ? t.localFilePath : undefined,
+          preferOffline: (t.localFilePath !== undefined && t.localFilePath !== '') ? true : undefined
         });
       }
     }
@@ -646,6 +649,7 @@ export class AudioPlayerManager {
     const audioHandoffStartMs: number | undefined = (this.posMs > 1000 && !isResumePositionCompleted(this.posMs, audioDurMs, false))
       ? this.posMs
       : undefined;
+    const curLocalPath: string = cur.localFilePath !== undefined ? cur.localFilePath.trim() : '';
     return {
       bvid: cur.bvid,
       aid: cur.aid,
@@ -660,7 +664,10 @@ export class AudioPlayerManager {
       startMsIsAutoResume: audioHandoffStartMs !== undefined ? true : undefined,
       playlist: cards.length > 1 ? cards : undefined,
       playlistIndex: cards.length > 1 ? idx : undefined,
-      forceVideoMode: true
+      forceVideoMode: true,
+      forcePlayerPage: curLocalPath !== '' ? true : undefined,
+      localFilePath: curLocalPath !== '' ? curLocalPath : undefined,
+      preferOffline: curLocalPath !== '' ? true : undefined
     };
   }
 

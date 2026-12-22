@@ -58,6 +58,38 @@ export function asStr(v: Object | undefined | null): string {
   return String(v);
 }
 
+/**
+ * 规范化 B 站 `/x/player/online/total` 返回的在线观看人数文案：
+ * - 剔除首尾空白，拦截占位符与无效值（`""`、`"-"`、`"--"`、`"0"`、`"null"`、`"undefined"`、`"NaN"`）；
+ * - 保留合法数字及官方简写（如 `"1"`、`"23"`、`"1000+"`、`"1.2万+"`）。
+ */
+export function normalizeOnlineWatchingText(raw: string): string {
+  const s: string = raw.trim();
+  if (s === '' || s === '-' || s === '--' || s === '0') {
+    return '';
+  }
+  const low: string = s.toLowerCase();
+  if (low === 'null' || low === 'undefined' || low === 'nan') {
+    return '';
+  }
+  return s;
+}
+
+/**
+ * 从 `/x/player/online/total` 的 `data` 对象中解析最终展示的在线人数：
+ * - 优先使用全端汇总 `total`；当 `total` 为空或 `"-"` 时平滑回退网页端 `count`。
+ */
+export function resolveOnlineTotalFromData(data: Record<string, Object> | null): string {
+  if (data === null) {
+    return '';
+  }
+  const totalText: string = normalizeOnlineWatchingText(asStr(data['total']));
+  if (totalText !== '') {
+    return totalText;
+  }
+  return normalizeOnlineWatchingText(asStr(data['count']));
+}
+
 export function qualityLabelOf(qn: number): string {
   if (qn === 127) {
     return '8K 超高清';

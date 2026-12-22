@@ -79,11 +79,14 @@ export function mergeLocalWatchProgressCards(list: VideoCardItem[]): VideoCardIt
 }
 
 export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: VideoCardItem[], index?: number): void {
-  const isBangumiCard: boolean = item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
-  if (isBangumiCard) {
-    PlayPreloadCache.warmBangumi(item.seasonId ?? 0, item.epId ?? 0, false);
-  } else if (!item.isLive && item.bvid !== '') {
-    PlayPreloadCache.warmVideo(item.bvid, item.cid);
+  const isOfflineCard: boolean = item.preferOffline === true || (item.localFilePath !== undefined && item.localFilePath.trim() !== '');
+  const isBangumiCard: boolean = !isOfflineCard && item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
+  if (!isOfflineCard) {
+    if (isBangumiCard) {
+      PlayPreloadCache.warmBangumi(item.seasonId ?? 0, item.epId ?? 0, false);
+    } else if (!item.isLive && item.bvid !== '') {
+      PlayPreloadCache.warmVideo(item.bvid, item.cid);
+    }
   }
   const resumeStartMs: number | undefined = resolveVideoCardAutoResumeMs(item);
   const p: PlayerRouteParam = {
@@ -102,7 +105,7 @@ export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, play
     roomId: item.roomId,
     isBangumi: isBangumiCard ? true : undefined,
     seasonId: isBangumiCard && (item.seasonId ?? 0) > 0 ? item.seasonId : undefined,
-    epId: isBangumiCard && (item.epId ?? 0) > 0 ? item.epId : undefined,
+    epId: (isBangumiCard || isOfflineCard) && (item.epId ?? 0) > 0 ? item.epId : undefined,
     playlist: isBangumiCard ? undefined : playlist,
     playlistIndex: isBangumiCard ? undefined : index,
     videoWidth: item.width,
@@ -111,7 +114,11 @@ export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, play
     argueLink: item.argueLink,
     tname: item.tname !== '' ? item.tname : undefined,
     tid: item.tid !== undefined && item.tid > 0 ? item.tid : undefined,
-    trackId: item.trackId !== undefined && item.trackId !== '' ? item.trackId : undefined
+    trackId: item.trackId !== undefined && item.trackId !== '' ? item.trackId : undefined,
+    forcePlayerPage: isOfflineCard ? true : undefined,
+    localFilePath: isOfflineCard ? item.localFilePath : undefined,
+    preferOffline: isOfflineCard ? true : undefined,
+    offlineQualityLabel: isOfflineCard ? item.offlineQualityLabel : undefined
   };
   pushFreshPlayerRoute(stack, p);
 }

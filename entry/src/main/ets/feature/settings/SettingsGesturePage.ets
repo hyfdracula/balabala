@@ -416,13 +416,13 @@ export struct SettingsGesturePage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.eye_slash'),
                 title: '双击暂停不呼出控制栏',
-                subtitle: '双击暂停或续播时不呼出控制栏、侧边按钮与中央暂停键（单击仍可唤出）',
+                subtitle: '双击画面或按空格键暂停/续播时不呼出控制栏、侧边按钮与中央暂停键（单击仍可唤出）',
                 isOn: this.cfg.doubleTapSilentPause,
-                disabled: this.cfg.doubleTapAction === 'none',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_preset', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapSilentPause = v; }, false); }
               })
+                .id('settings_gesture_double_tap_silent_pause_toggle')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.goforward_10'),
@@ -946,7 +946,7 @@ export struct SettingsGesturePage {
               Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
               Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
                 + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
-                + (this.cfg.doubleTapAction !== 'none' && this.cfg.doubleTapSilentPause ? ' · 静默暂停' : '')
+                + (this.cfg.doubleTapSilentPause ? (this.cfg.doubleTapAction !== 'none' ? ' · 静默暂停' : ' · 空格静默暂停') : '')
                 + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
               Text('横向滑动：' + (this.cfg.slideSeekOn
                 ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange)

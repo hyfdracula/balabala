@@ -28,6 +28,7 @@ import { Tokens } from './Tokens';
 import {
   InAppPipPayload,
   LivePlayInfo,
+  OfflineCacheItem,
   PlayerRouteParam,
   PlayStreamBundle,
   SponsorSegment,
@@ -35,10 +36,16 @@ import {
   VideoDetailModel,
   VideoSeasonEpisode
 } from './Types';
+import { VideoGalleryHelper } from './VideoGalleryHelper';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
 import { avToBv } from '../core/net/Md5';
+import { NetUtil } from '../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
+import {
+  OfflinePlaybackDecision,
+  resolveOfflinePlaybackCandidate
+} from '../core/player/OfflinePlaybackRules';
 import { ColorSurfaceView } from '../core/player/ColorSurfaceView';
 import {
   ColorStageSyncOutcome,
@@ -1408,10 +1415,31 @@ export struct InAppPipOverlay {
       return;
     }
 
-    this.scheduleReplenishRelated(workP, seq);
+    const netConnected: boolean = NetUtil.getCompactNetworkStatus().connected;
+    const pipCaches: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    const pipOfflineDecision: OfflinePlaybackDecision = resolveOfflinePlaybackCandidate({
+      explicitFilePath: workP.localFilePath,
+      preferOffline: workP.preferOffline,
+      bvid: workP.bvid,
+      cid: workP.cid,
+      epId: workP.epId,
+      caches: pipCaches,
+      isFileReady: (fp: string): boolean => VideoGalleryHelper.isLocalVideoReady(fp),
+      networkConnected: netConnected,
+      onlineFailed: false
+    });
+    if (pipOfflineDecision.shouldPlayLocal) {
+      this.handoffBundle = null;
+      await ctrl.loadDirectUrl(pipOfflineDecision.localFilePath, workP.startMs, true);
+      return;
+    }
+
+    if (netConnected) {
+      this.scheduleReplenishRelated(workP, seq);
+    }
 
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.sponsorBlockOn && workP.bvid !== '' && workP.cid > 0) {
+    if (netConnected && cfg.sponsorBlockOn && workP.bvid !== '' && workP.cid > 0) {
       this.sponsorLoadedSig = workP.bvid + '|' + workP.cid + '|' + playerBuildSponsorConfigSig(cfg);
       void SponsorBlockApi.fetchSegments(workP.bvid, workP.cid, cfg.sponsorActions, cfg.sponsorBlockServer).then((segs: SponsorSegment[]) => {
         if (seq === this.playSeq) {
@@ -1444,9 +1472,24 @@ export struct InAppPipOverlay {
       if (mp4 !== '') {
         await ctrl.loadDirectUrl(mp4, workP.startMs, true);
       } else {
-        this.isBuffering = false;
-        this.controlsShown = true;
-        Toast.info('该剧集暂不可播放，可切换其他集数或展开查看');
+        const pipFallback: OfflinePlaybackDecision = resolveOfflinePlaybackCandidate({
+          explicitFilePath: workP.localFilePath,
+          preferOffline: false,
+          bvid: workP.bvid,
+          cid: workP.cid,
+          epId: workP.epId,
+          caches: pipCaches,
+          isFileReady: (fp: string): boolean => VideoGalleryHelper.isLocalVideoReady(fp),
+          networkConnected: netConnected,
+          onlineFailed: true
+        });
+        if (pipFallback.shouldPlayLocal) {
+          await ctrl.loadDirectUrl(pipFallback.localFilePath, workP.startMs, true);
+        } else {
+          this.isBuffering = false;
+          this.controlsShown = true;
+          Toast.info('该剧集暂不可播放，可切换其他集数或展开查看');
+        }
       }
     } else {
       this.isBuffering = false;
@@ -1541,7 +1584,11 @@ export struct InAppPipOverlay {
         videoWidth: this.videoW,
         videoHeight: this.videoH,
         is360: p.is360,
-        fromInAppPip: true
+        fromInAppPip: true,
+        forcePlayerPage: (p.preferOffline === true || (p.localFilePath !== undefined && p.localFilePath !== '')) ? true : undefined,
+        localFilePath: p.localFilePath,
+        preferOffline: p.preferOffline,
+        offlineQualityLabel: p.offlineQualityLabel
       };
       this.onExpand(routeParam);
     } finally {

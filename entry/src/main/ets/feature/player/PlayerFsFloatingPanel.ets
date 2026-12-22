@@ -37,6 +37,8 @@ export struct PlayerFsFloatingPanel {
   @Prop acceptQuality: number[] = [80, 64, 32, 16];
   @Prop currentQuality: number = 80;
   @Prop hasDashVideos: boolean = false;
+  @Prop isPlayingOffline: boolean = false;
+  @Prop offlineQualityLabel: string = '';
   @Prop playbackSpeed: number = 1.0;
 
   @Prop subtitleTracks: SubtitleTrackMeta[] = [];
@@ -95,7 +97,7 @@ export struct PlayerFsFloatingPanel {
     if (this.panelKind === 'quality') {
       const n: number = this.isLive
         ? Math.max(1, this.liveOptions.length)
-        : (this.acceptQuality.length > 0 ? this.acceptQuality.length : 4);
+        : ((this.acceptQuality.length > 0 ? this.acceptQuality.length : 4) + (this.isPlayingOffline ? 1 : 0));
       return n * 46 + Math.max(0, n - 1) * 0.5 + 8;
     }
     const asrExtraH: number = this.isLive ? 0 : 46;
@@ -288,6 +290,43 @@ export struct PlayerFsFloatingPanel {
           .width('100%')
         }, (opt: LiveQualityOption) => 'fsp_lqn_' + opt.qn + '_' + (this.currentLiveQn === opt.qn ? '1' : '0'))
       } else {
+        if (this.isPlayingOffline) {
+          Column() {
+            Row({ space: 6 }) {
+              Text(this.offlineQualityLabel !== ''
+                ? ('本地缓存 · ' + this.offlineQualityLabel)
+                : '本地离线缓存')
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.itemFg(true))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(15)
+                .fontColor([this.themeDark ? Tokens.accent : '#18191C'])
+                .flexShrink(0)
+              Blank()
+            }
+            .id('player_fs_quality_offline_row')
+            .width('100%')
+            .height(46)
+            .padding({ left: 18, right: 14 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.themeDark ? '#1AFFFFFF' : '#14000000')
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              Haptics.tick();
+              this.onDismiss();
+            })
+            Row()
+              .width('100%')
+              .height(0.5)
+              .backgroundColor(this.dividerColor())
+              .margin({ left: 16, right: 16 })
+          }
+          .width('100%')
+        }
         ForEach(
           this.acceptQuality.length > 0 ? this.acceptQuality : [80, 64, 32, 16],
           (qn: number, idx: number) => {
@@ -302,12 +341,12 @@ export struct PlayerFsFloatingPanel {
               Row({ space: 6 }) {
                 Text(qualityLabelOf(qn))
                   .fontSize(15)
-                  .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Medium)
-                  .fontColor(this.itemFg(this.currentQuality === qn))
+                  .fontWeight(!this.isPlayingOffline && this.currentQuality === qn ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(this.itemFg(!this.isPlayingOffline && this.currentQuality === qn))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .flexShrink(1)
-                if (this.currentQuality === qn) {
+                if (!this.isPlayingOffline && this.currentQuality === qn) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(15)
                     .fontColor([this.themeDark ? Tokens.accent : '#18191C'])
@@ -355,7 +394,7 @@ export struct PlayerFsFloatingPanel {
               .height(46)
               .padding({ left: 18, right: 14 })
               .alignItems(VerticalAlign.Center)
-              .backgroundColor(this.currentQuality === qn
+              .backgroundColor(!this.isPlayingOffline && this.currentQuality === qn
                 ? (this.themeDark ? '#1AFFFFFF' : '#14000000')
                 : Color.Transparent)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
@@ -367,7 +406,7 @@ export struct PlayerFsFloatingPanel {
             }
             .width('100%')
           },
-          (qn: number) => 'fsp_qn_' + qn + '_' + (this.currentQuality === qn ? '1' : '0')
+          (qn: number) => 'fsp_qn_' + qn + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0')
         )
       }
     }

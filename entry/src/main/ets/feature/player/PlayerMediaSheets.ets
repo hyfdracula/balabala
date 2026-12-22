@@ -18,10 +18,13 @@ export struct PlayerQualitySheetView {
   @Prop acceptQuality: number[] = [80, 64, 32, 16];
   @Prop currentQuality: number = 80;
   @Prop hasDashVideos: boolean = false;
+  @Prop isPlayingOffline: boolean = false;
+  @Prop offlineQualityLabel: string = '';
 
   hasTrackForQnFn: (qn: number) => boolean = () => true;
   onSelectLiveQn: (qn: number) => void = () => {};
   onSelectVodQn: (qn: number) => void = () => {};
+  onSelectOffline: () => void = () => {};
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -56,22 +59,51 @@ export struct PlayerQualitySheetView {
           (opt: LiveQualityOption) => 'lqn_' + String(opt.qn) + '_' + (this.currentLiveQn === opt.qn ? '1' : '0')
         )
       } else {
+        if (this.isPlayingOffline) {
+          Row({ space: 6 }) {
+            Text(this.offlineQualityLabel !== ''
+              ? ('本地离线缓存 · ' + this.offlineQualityLabel)
+              : '本地离线缓存')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+            Text('当前播放')
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.ok)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#1F10B981')
+            Blank()
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(16)
+              .fontColor([Tokens.accent])
+          }
+          .id('player_quality_offline_row')
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            this.onSelectOffline();
+          })
+        }
         ForEach(
           this.acceptQuality.length > 0 ? this.acceptQuality : [80, 64, 32, 16],
           (qn: number) => {
             Row({ space: 6 }) {
               Text(qualityLabelOf(qn))
                 .fontSize(Tokens.fsBody)
-                .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.currentQuality === qn ? Tokens.accent : Tokens.fg)
+                .fontWeight(!this.isPlayingOffline && this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(!this.isPlayingOffline && this.currentQuality === qn ? Tokens.accent : Tokens.fg)
               if (isHdrQuality(qn)) {
                 Text(qn === 126 ? 'Dolby' : 'HDR')
                   .fontSize(10)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.currentQuality === qn ? Tokens.accent : '#D97706')
+                  .fontColor(!this.isPlayingOffline && this.currentQuality === qn ? Tokens.accent : '#D97706')
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
+                  .backgroundColor(!this.isPlayingOffline && this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
               }
               if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
                 Text('自动降级')
@@ -97,7 +129,7 @@ export struct PlayerQualitySheetView {
                   .backgroundColor(Tokens.surface)
               }
               Blank()
-              if (this.currentQuality === qn) {
+              if (!this.isPlayingOffline && this.currentQuality === qn) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(16)
                   .fontColor([Tokens.accent])
@@ -106,12 +138,12 @@ export struct PlayerQualitySheetView {
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(!this.isPlayingOffline && this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
             .onClick(() => {
               this.onSelectVodQn(qn);
             })
           },
-          (qn: number) => String(qn) + '_' + (this.currentQuality === qn ? '1' : '0')
+          (qn: number) => String(qn) + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0')
         )
       }
     }

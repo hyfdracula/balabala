@@ -1,8 +1,10 @@
 import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { PiPWindow } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
@@ -20,17 +22,27 @@ import {
   shouldExtendMidStallGraceForProxy,
   shouldPenalizeCdnOnProxyError
 } from './DashStreamCachePolicy';
+import {
+  buildLocalFdUrl,
+  isLocalMediaSource,
+  normalizeLocalFilePath,
+  shouldAllowLocalPlaybackRecoverySkipApi
+} from './OfflinePlaybackRules';
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
 import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
 import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
+  isSeekPositionWithinLandedWindow,
   PlaybackTransport,
+  resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
+  shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
   shouldRecycleAvPlayerToPool,
+  shouldSuppressTimeUpdateDuringSeek,
   VideoRenderBox
 } from './PlaybackTransport';
 import {
@@ -443,8 +455,9 @@ export class AvPlayerController implements SystemMediaHost {
   private fallbackAltTrack: VideoStreamTrack | null = null;
   private fallbackAltAudio: VideoStreamTrack | null = null;
   private fallbackStage: number = 0; // 0=主链路, 1=已试反代DASH, 2=已试HDR/编码降级DASH, 3=已试Direct-MP4
-  private currentDashMode: string = ''; // 'direct' | 'proxy' | 'mp4'
+  private currentDashMode: string = ''; // 'direct' | 'proxy' | 'mp4' | 'live' | 'local'
   private activeDashSid: number = 0;
+  private activeLocalFd: number = -1;
   private activePrimaryVideoUrl: string = '';
   private activeDirectFailedBeforeFrame: boolean = false;
   private firstFrameEmitted: boolean = false;
@@ -959,6 +972,25 @@ export class AvPlayerController implements SystemMediaHost {
     if (prevSid > 0) {
       LocalMpdServer.shared().cancelSession(prevSid);
     }
+  }
+
+  private closeFdSafe(fd: number): void {
+    if (fd >= 0) {
+      try {
+        fileIo.closeSync(fd);
+      } catch (_ce) {
+      }
+    }
+  }
+
+  private closeActiveLocalFd(): void {
+    const fd: number = this.activeLocalFd;
+    this.activeLocalFd = -1;
+    this.closeFdSafe(fd);
+  }
+
+  isLocalFileActive(): boolean {
+    return this.currentDashMode === 'local';
   }
 
   private resetSpeedTransitionState(): void {
@@ -1528,10 +1560,11 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       const st: string = this.getNativeState(this.player);
-      // 若期间虽未收到 seekDone 但播放时间已推进至目标附近，视为已恢复并清理卡死态
+      const seekElapsedMs: number = this.seekStartTs > 0 ? Math.max(0, Date.now() - this.seekStartTs) : 0;
+      // 若期间虽未收到 seekDone 但播放时间已在目标精确着陆窗口内持续推进，视为已恢复并清理卡死态
       if (this.seekStartTs > 0 &&
         this.lastProgressAdvanceTs > this.seekStartTs + 300 &&
-        Math.abs(this.lastKnownPosMs - targetMs) <= 20000) {
+        isSeekPositionWithinLandedWindow(this.lastKnownPosMs, targetMs, seekElapsedMs, this.currentSpeed, st === 'playing')) {
         this.seekPending = false;
         this.seekTargetMs = -1;
         if (this.isBufferingNow && st === 'playing') {
@@ -1643,13 +1676,14 @@ export class AvPlayerController implements SystemMediaHost {
       this.activeDashSid > 0 &&
       LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
 
-    // 仅在网络卡加载 / 拉流超时 / 播中报错 / 假完播断流场景降权故障 CDN，避开纯前后台/Surface 重建误伤健康节点
-    const isNetworkStallReason: boolean = reason.indexOf('stall') >= 0 ||
+    const isLocalRecovery: boolean = shouldAllowLocalPlaybackRecoverySkipApi(this.currentDashMode);
+    // 仅在网络卡加载 / 拉流超时 / 播中报错 / 假完播断流场景降权故障 CDN，避开纯前后台/Surface 重建与本地离线文件自愈
+    const isNetworkStallReason: boolean = !isLocalRecovery && (reason.indexOf('stall') >= 0 ||
       reason.indexOf('timeout') >= 0 ||
       reason.indexOf('upstream') >= 0 ||
       reason.indexOf('error') >= 0 ||
       reason.indexOf('premature') >= 0 ||
-      reason.indexOf('frozen') >= 0;
+      reason.indexOf('frozen') >= 0);
     if (isNetworkStallReason) {
       this.reportActiveHostsFailed(reason);
     }
@@ -1667,7 +1701,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.callbacks.onBuffering(true);
 
     try {
-      if (!this.liveStreamMode && !(this.pureAudioStream && this.currentDashMode !== 'proxy')) {
+      if (!isLocalRecovery && !this.liveStreamMode && !(this.pureAudioStream && this.currentDashMode !== 'proxy')) {
         LocalMpdServer.shared().recycleMediaSession();
         await LocalMpdServer.shared().ensureHealthy();
         if (this.disposed || gen !== this.loadGen) {
@@ -1675,7 +1709,7 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
 
-      const shouldRefreshFromApi: boolean = this.callbacks.onRefreshStream !== undefined &&
+      const shouldRefreshFromApi: boolean = !isLocalRecovery && this.callbacks.onRefreshStream !== undefined &&
         (this.liveStreamMode || hadUpstreamErr || this.midRecoveryCount >= 2 ||
           (this.pureAudioStream && reason.indexOf('premature') >= 0 && this.midRecoveryCount >= 1) ||
           this.activeSourceBundle === null);
@@ -2702,6 +2736,7 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
       if (!needRebuild) {
+        this.closeActiveLocalFd();
         if (realState !== 'idle') {
           this.reuseResetCount += 1;
         }
@@ -2714,14 +2749,19 @@ export class AvPlayerController implements SystemMediaHost {
       this.player = null;
       this.reuseResetCount = 0;
       this.currentState = 'idle';
+      const oldLocalFd: number = this.activeLocalFd;
+      this.activeLocalFd = -1;
       // 异步释放旧实例并与新播放器创建/MPD 预加载并行执行，仅在绑定新 Surface 前有限等待（<=500ms）防生产者冲突
       const relTask: Promise<void> = oldAv.release().catch(() => {});
       this.pendingOldRelease = relTask;
       void relTask.finally(() => {
+        this.closeFdSafe(oldLocalFd);
         if (this.pendingOldRelease === relTask) {
           this.pendingOldRelease = null;
         }
       });
+    } else {
+      this.closeActiveLocalFd();
     }
 
     if (this.disposed) {
@@ -3473,7 +3513,7 @@ export class AvPlayerController implements SystemMediaHost {
             this.seekStartTs = Date.now();
             try {
               // 播中自愈 / 切画质 / 断点续播使用 SEEK_CLOSEST 精确对齐目标时间点，杜绝长 GOP 视频向前回跳 3~10 秒
-              av.seek(targetSeekMs, media.SeekMode.SEEK_CLOSEST);
+              av.seek(targetSeekMs, this.resolveNativeSeekMode());
               if (this.autoPlayNextPrepare && !this.userPausedIntent) {
                 deferredPlayForSeek = true;
                 this.awaitingInitialSeekPlay = true;
@@ -3541,7 +3581,7 @@ export class AvPlayerController implements SystemMediaHost {
                 this.seekPending = true;
                 this.seekTargetMs = verifyTarget;
                 this.seekStartTs = Date.now();
-                av.seek(verifyTarget, media.SeekMode.SEEK_CLOSEST);
+                av.seek(verifyTarget, this.resolveNativeSeekMode());
               }
             }
           } catch (_vse) {
@@ -3681,7 +3721,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.seekTargetMs = verifyTarget;
           this.seekStartTs = Date.now();
           try {
-            av.seek(verifyTarget, media.SeekMode.SEEK_CLOSEST);
+            av.seek(verifyTarget, this.resolveNativeSeekMode());
           } catch (_tvse) {
           }
           return;
@@ -3691,14 +3731,18 @@ export class AvPlayerController implements SystemMediaHost {
         timeMs < 1500) {
         return;
       }
-      if (this.seekPending && this.seekTargetMs >= 0) {
-        const seekElapsed: number = Date.now() - this.seekStartTs;
-        const distToTarget: number = Math.abs(timeMs - this.seekTargetMs);
-        if ((seekElapsed < 2500 && distToTarget > 15000) || (seekElapsed < 600 && distToTarget > 1500)) {
-          return;
-        }
-      }
       const now: number = Date.now();
+      if (shouldSuppressTimeUpdateDuringSeek({
+        seekPending: this.seekPending,
+        seekTargetMs: this.seekTargetMs,
+        seekStartTs: this.seekStartTs,
+        timeMs: timeMs,
+        nowTs: now,
+        currentSpeed: this.currentSpeed,
+        isPlaying: this.currentState === 'playing'
+      })) {
+        return;
+      }
       // 须在 markFirstFrameRendered 与更新 lastKnownPosMs 之前拦截断流 EOF 瞬间无 seek 情况下进度条突然贴齐片尾的异常跳变，
       // 彻底保护从未看过的视频起播首帧前断流时不误标首帧或跳过 evaluatePrematureCompleted
       const totalDurForJump: number = this.resolveTotalDurationMs(av);
@@ -3743,7 +3787,15 @@ export class AvPlayerController implements SystemMediaHost {
         if (this.midRecoveryCount > 0 && this.lastMidRecoveryTs > 0 && (now - this.lastMidRecoveryTs) >= 25000) {
           this.midRecoveryCount = 0;
         }
-        if (this.seekPending && this.seekTargetMs >= 0 && Math.abs(timeMs - this.seekTargetMs) <= 15000) {
+        if (shouldClearSeekPendingOnTimeAdvance({
+          seekPending: this.seekPending,
+          seekTargetMs: this.seekTargetMs,
+          seekStartTs: this.seekStartTs,
+          timeMs: timeMs,
+          nowTs: now,
+          currentSpeed: this.currentSpeed,
+          isPlaying: this.currentState === 'playing'
+        })) {
           this.seekPending = false;
           this.seekTargetMs = -1;
           if (this.seekWatchdogTimer >= 0) {
@@ -3770,6 +3822,8 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
       this.clearInitialSeekTimer();
+      const prevSeekTarget: number = this.seekTargetMs;
+      const prevSeekStartTs: number = this.seekStartTs;
       let syncedDonePos: boolean = false;
       if (Number.isFinite(seekDoneTime) && seekDoneTime >= 0) {
         if (this.postPlayVerifySeekMs > 1500 && seekDoneTime >= this.postPlayVerifySeekMs - 4000) {
@@ -3782,9 +3836,20 @@ export class AvPlayerController implements SystemMediaHost {
           this.lastPosWallTs = Date.now();
           syncedDonePos = true;
         }
-        if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+        if (this.pendingNextSeekMs < 0 && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
           void this.syncAvSessionState(this.currentState === 'playing', this.lastKnownPosMs);
         }
+      }
+      if (prevSeekTarget >= 0 && syncedDonePos) {
+        const costMs: number = prevSeekStartTs > 0 ? Math.max(0, Date.now() - prevSeekStartTs) : 0;
+        const deltaMs: number = this.lastKnownPosMs - prevSeekTarget;
+        const seekMsg: string = 'seekDone mode=' + this.currentDashMode +
+          ' target=' + String(prevSeekTarget) +
+          ' landed=' + String(this.lastKnownPosMs) +
+          ' delta=' + String(deltaMs) +
+          ' cost=' + String(costMs) + 'ms';
+        DiagLog.record('PLAYER', seekMsg);
+        hilog.info(0x0000, 'BalaPlayer', '%{public}s', seekMsg);
       }
       this.seekPending = false;
       this.seekTargetMs = -1;
@@ -3922,9 +3987,10 @@ export class AvPlayerController implements SystemMediaHost {
             }
           }
         }
-        // 起播/切画质刚完成、拖拽定位或长按临时倍速期间不计入永久降画质卡顿，避免长按倍速中途重建播放器造成断流卡死
+        // 起播/切画质刚完成、拖拽定位、长按临时倍速或本地离线播放期间不计入永久降画质卡顿
         const inWarmupWindow: boolean = this.loadStartTs > 0 && (now - this.loadStartTs) < 4000;
-        if (!this.liveStreamMode && !this.longPressBoostActive && PrefsStore.settings().autoDowngradeStutter &&
+        if (!this.liveStreamMode && !shouldAllowLocalPlaybackRecoverySkipApi(this.currentDashMode) &&
+          !this.longPressBoostActive && PrefsStore.settings().autoDowngradeStutter &&
           this.currentState === 'playing' && !this.seekPending && !inWarmupWindow) {
           this.stallTimestamps.push(now);
           const recent: number[] = [];
@@ -4808,10 +4874,58 @@ export class AvPlayerController implements SystemMediaHost {
       try {
         this.pitchSidecar.resetForNewSource();
         this.cancelActiveDashSession();
-        this.currentDashMode = isLiveStream ? 'live' : 'mp4';
-        this.activePrimaryVideoUrl = url;
+        const isLocal: boolean = !isLiveStream && isLocalMediaSource(url);
+        const localPath: string = isLocal ? normalizeLocalFilePath(url) : '';
+        this.currentDashMode = isLiveStream ? 'live' : (isLocal ? 'local' : 'mp4');
+        this.activePrimaryVideoUrl = isLocal ? localPath : url;
         const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
+          return;
+        }
+        if (isLocal) {
+          let opened: fileIo.File | null = null;
+          try {
+            if (localPath === '' || !fileIo.accessSync(localPath)) {
+              this.hadFatalError = true;
+              this.handlePlaybackError(gen, attempt, '本地缓存文件不存在或已被移除');
+              return;
+            }
+            const st: fileIo.Stat = fileIo.statSync(localPath);
+            if (st.size <= 0) {
+              this.hadFatalError = true;
+              this.handlePlaybackError(gen, attempt, '本地缓存文件为空或已损坏');
+              return;
+            }
+            opened = fileIo.openSync(localPath, fileIo.OpenMode.READ_ONLY);
+          } catch (fe) {
+            this.hadFatalError = true;
+            this.handlePlaybackError(gen, attempt, '打开本地缓存文件失败: ' + String(fe));
+            return;
+          }
+          if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.player !== av) {
+            this.closeFdSafe(opened.fd);
+            return;
+          }
+          const fdUrl: string = buildLocalFdUrl(opened.fd);
+          this.sourceGen = gen;
+          this.activeAttemptGen = attempt;
+          this.prepareStarted = false;
+          this.activeLocalFd = opened.fd;
+          DiagLog.record('PLAYER', 'loadLocal fd=' + String(opened.fd) + ' audioOnly=' + (this.pureAudioStream ? '1' : '0'));
+          try {
+            av.url = fdUrl;
+          } catch (ue) {
+            this.closeActiveLocalFd();
+            this.sourceGen = 0;
+            this.activeAttemptGen = 0;
+            this.hadFatalError = true;
+            this.handlePlaybackError(gen, attempt, '加载本地视频失败: ' + String(ue));
+            return;
+          }
+          if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
+            this.player === av && this.getNativeState(av) === 'initialized') {
+            this.triggerPrepareIfReady(av, gen, attempt);
+          }
           return;
         }
         const cfgNow: AppSettings = PrefsStore.settings();
@@ -4980,7 +5094,8 @@ export class AvPlayerController implements SystemMediaHost {
   ): Promise<void> {
     const effectiveAutoResume: boolean = startIsAutoResume || this.nextStartAutoResume;
     this.nextStartAutoResume = false;
-    if (this.disposed || url === '') {
+    const cleanUrl: string = isLocalMediaSource(url) ? normalizeLocalFilePath(url) : url.trim();
+    if (this.disposed || cleanUrl === '') {
       return;
     }
     await this.ensureCreated();
@@ -5053,8 +5168,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.activeSourceBundle = null;
     this.activeSourceAudio = null;
-    this.activeSourceDirectUrl = url;
-    this.activeSourceFallbackDirectUrl = url;
+    this.activeSourceDirectUrl = cleanUrl;
+    this.activeSourceFallbackDirectUrl = cleanUrl;
     this.activeSourceFallbackResolver = null;
     this.fallbackDirectUrl = '';
     this.fallbackDirectResolver = null;
@@ -5065,7 +5180,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
-    await this.loadDirectUrlInternal(gen, attempt, url, effectiveDirectStartMs, forceRebuild, false, effectiveAutoResume);
+    await this.loadDirectUrlInternal(gen, attempt, cleanUrl, effectiveDirectStartMs, forceRebuild, false, effectiveAutoResume);
   }
 
   getState(): string {
@@ -5472,11 +5587,18 @@ export class AvPlayerController implements SystemMediaHost {
     return false;
   }
 
+  private resolveNativeSeekMode(): media.SeekMode {
+    return resolvePlayerSeekPrecisionMode(this.liveStreamMode) === 'closest'
+      ? media.SeekMode.SEEK_CLOSEST
+      : media.SeekMode.SEEK_PREV_SYNC;
+  }
+
   seekTo(ms: number): void {
     if (this.disposed || this.liveStreamMode) {
       return;
     }
-    const clamped: number = Math.max(0, Math.floor(ms));
+    const rawClamped: number = Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0;
+    const clamped: number = this.currentDurationMs > 0 ? Math.min(this.currentDurationMs, rawClamped) : rawClamped;
     this.pendingSeekIsAutoResume = false;
     this.lastKnownPosMs = clamped;
     this.lastPosWallTs = Date.now();
@@ -5546,8 +5668,8 @@ export class AvPlayerController implements SystemMediaHost {
       this.seekStartTs = Date.now();
       this.bufferingProgressBaseMs = clamped;
       try {
-        // 使用关键帧同步跳转（SEEK_PREV_SYNC），免去 SEEK_CLOSEST 在长 GOP 视频上解码数百帧导致的 1-4 秒拖进度卡顿
-        av.seek(clamped, media.SeekMode.SEEK_PREV_SYNC);
+        // 统一使用帧精确跳转（SEEK_CLOSEST），与松手单次提交交互及起播自愈链路保持一致，消除长 GOP 与短视频回跳数秒偏差
+        av.seek(clamped, this.resolveNativeSeekMode());
       } catch (_se) {
         this.seekPending = false;
         if (this.hasRecoverableSource()) {
@@ -6232,33 +6354,39 @@ export class AvPlayerController implements SystemMediaHost {
       await this.deactivateAvSessionIfOwner('host_disposed');
     })();
     const recycleTask: Promise<void> = this.enqueueOp(async () => {
-      if (this.player !== null) {
-        const av: media.AVPlayer = this.player;
-        const resetsSnap: number = this.reuseResetCount;
-        this.player = null;
-        this.reuseResetCount = 0;
-        this.unbindEvents(av);
-        let recycled: boolean = false;
-        // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值且 reset 后确认为干净 idle 状态时才回收进热池
-        if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null)) {
-          try {
-            await av.reset();
-            if (this.getNativeState(av) === 'idle') {
-              AvPlayerController.pooledPlayer = av;
-              recycled = true;
+      const oldLocalFd: number = this.activeLocalFd;
+      this.activeLocalFd = -1;
+      try {
+        if (this.player !== null) {
+          const av: media.AVPlayer = this.player;
+          const resetsSnap: number = this.reuseResetCount;
+          this.player = null;
+          this.reuseResetCount = 0;
+          this.unbindEvents(av);
+          let recycled: boolean = false;
+          // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值且 reset 后确认为干净 idle 状态时才回收进热池
+          if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null)) {
+            try {
+              await av.reset();
+              if (this.getNativeState(av) === 'idle') {
+                AvPlayerController.pooledPlayer = av;
+                recycled = true;
+              }
+            } catch (_re) {
             }
-          } catch (_re) {
+          }
+          if (!recycled) {
+            try {
+              await av.release();
+            } catch (_e) {
+            }
+            if (AvPlayerController.pooledPlayer === null) {
+              AvPlayerController.warmPool();
+            }
           }
         }
-        if (!recycled) {
-          try {
-            await av.release();
-          } catch (_e) {
-          }
-          if (AvPlayerController.pooledPlayer === null) {
-            AvPlayerController.warmPool();
-          }
-        }
+      } finally {
+        this.closeFdSafe(oldLocalFd);
       }
       this.currentState = 'released';
       if (AvPlayerController.activeOwner === null) {

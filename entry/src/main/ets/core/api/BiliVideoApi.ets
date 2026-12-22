@@ -30,7 +30,8 @@ import {
   asObj,
   asStr,
   parseDashTrack,
-  qualityLabelOf
+  qualityLabelOf,
+  resolveOnlineTotalFromData
 } from './BiliApiJson';
 import { BangumiUserStatus, BiliBangumiApi } from './BiliBangumiApi';
 import { BiliCommentApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult } from './BiliCommentApi';
@@ -863,7 +864,7 @@ export class BiliVideoApi {
       return '';
     }
     const d: Record<string, Object> | null = asObj(res.raw['data']);
-    return d !== null ? asStr(d['total']) : '';
+    return resolveOnlineTotalFromData(d);
   }
 
   /** 拉取播放器 v2 元数据：多语言 CC / AI 外挂字幕轨 + UP 主分段章节（view_points） */

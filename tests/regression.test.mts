@@ -661,13 +661,36 @@ import {
   AVPLAYER_MAX_INPLACE_RESETS,
   AVPLAYER_MAX_POOL_REUSE_RESETS,
   evaluatePrematureCompletedState,
+  isSeekPositionWithinLandedWindow,
   PlaybackTransport,
+  resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
+  SEEK_IN_TRANSIT_SUPPRESS_MS,
+  shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
-  shouldRecycleAvPlayerToPool
+  shouldRecycleAvPlayerToPool,
+  shouldSuppressTimeUpdateDuringSeek
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
+import {
+  buildLocalFdUrl,
+  buildOfflineVideoDetail,
+  buildPlayerRouteFromOfflineCache,
+  buildVideoCardFromOfflineCache,
+  isLocalMediaSource,
+  matchOfflineCacheItem,
+  normalizeLocalFilePath,
+  OFFLINE_CACHED_SUBTITLE_TRACK_ID,
+  OFFLINE_CACHED_SUBTITLE_TRACK_URL,
+  parseCachedSubtitleCues,
+  parseQualityNumberFromLabel,
+  prepareOfflineSessionHydration,
+  resolveOfflinePlaybackCandidate,
+  resolvePlayerQualityBadgeText,
+  shouldAllowLocalPlaybackRecoverySkipApi,
+  shouldSkipNetworkWarmupForRoute
+} from '../entry/src/main/ets/core/player/OfflinePlaybackRules.ets';
 import {
   decidePauseAction,
   FRESH_POS_CACHE_MAX_AGE_MS,
@@ -747,7 +770,15 @@ import {
   shouldAcceptTranscodedOutput
 } from '../entry/src/main/ets/core/api/AsrAudioPolicy.ets';
 import { isDolbyVisionCodec, isDolbyVisionQuality, isDolbyVisionTrack, isHdrCodec, isHdrQuality, isHdrTrack, BiliVideoApi, BiliCommentApi, canViewSubDialog, resolveCommentDialogId, formatBangumiDetailTitle, formatBangumiEpisodeTitle, isPureBangumiEpisodeNumber, resolveBangumiEpisodeUnit, resolveBangumiUnitByTypeLabel } from '../entry/src/main/ets/core/api/BiliVideoApi.ets';
-import { asNum, asObj, asStr, parseDashTrack, signBiliAppParams } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
+import {
+  asNum,
+  asObj,
+  asStr,
+  normalizeOnlineWatchingText,
+  parseDashTrack,
+  resolveOnlineTotalFromData,
+  signBiliAppParams
+} from '../entry/src/main/ets/core/api/BiliApiJson.ets';
 import { BiliUserApi, BiliDynamicApi, BiliMessageApi, BiliFavoriteApi, BiliUpSpaceApi } from '../entry/src/main/ets/core/api/BiliUserApi.ets';
 import {
   buildDynamicThumbTarget,
@@ -915,6 +946,7 @@ import {
   playerResolveSeekHapticStep,
   playerResolveSeekHapticStepMs,
   playerResolveSlideSeekSpanMs,
+  resolvePlayPauseControlsOutcome,
   SEEK_HAPTIC_MIN_INTERVAL_MS,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
@@ -1307,6 +1339,18 @@ import {
   resolveSettingsSearchHitPlan,
   shouldConsumeSettingsPageBackAction
 } from '../entry/src/main/ets/feature/settings/SettingsSearchRules.ets';
+import {
+  STORY_ONLINE_CACHE_TTL_MS,
+  StoryOnlineWatchingCache,
+  estimateStoryOnlinePillWidth,
+  formatOnlineWatchingPillText,
+  storyBuildOnlineCacheKey,
+  storyComputeDanmakuTopPad,
+  storyComputeSpeedHudTopPad,
+  storyComputeTopBarHostHeight,
+  storyResolveOnlineWatchingPlacement,
+  storyTopBarFitsOnlinePillInline
+} from '../entry/src/main/ets/feature/story/StoryOnlineWatchingRules.ets';
 import {
   extractAppFeedPubdate,
   formatCoverPubTimeText,
@@ -29182,7 +29226,7 @@ describe('Suite 158: Playback Progress Seek Haptic Feedback, Hysteresis, Rate Li
     assert.equal(playerSrc.includes('this.seekHaptics.reanchor(this.dragPreviewMs, Date.now())'), true);
     assert.ok(playerSrc.split('this.seekHaptics.reset()').length - 1 >= 6, 'PlayerPage must reset seekHaptics across pan/slider/cancel/pinch');
 
-    assert.equal(storySrc.includes('this.seekHaptics.begin(this.currentMs, this.durationMs, storyPanSeekSpanMs(this.durationMs))'), true);
+    assert.equal(storySrc.includes('this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs))'), true);
     assert.equal(storySrc.includes('this.seekHaptics.update(this.seekPreviewMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
     assert.equal(storySrc.includes('this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
     assert.equal(storySrc.includes('this.seekHaptics.reanchor(this.seekPreviewMs, Date.now())'), true);
@@ -29213,5 +29257,757 @@ describe('Suite 158: Playback Progress Seek Haptic Feedback, Hysteresis, Rate Li
     for (const [name, src] of touchedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 159: Story Portrait Online Watching Count, Placement Geometry & Cache (#491)
+// ============================================================================
+describe('Suite 159: Story Portrait Online Watching Count, Placement Geometry & Cache (#491)', () => {
+  it('normalizes /x/player/online/total payloads, rejects placeholders, and falls back to count cleanly', () => {
+    assert.equal(normalizeOnlineWatchingText(' 23 '), '23');
+    assert.equal(normalizeOnlineWatchingText('1'), '1');
+    assert.equal(normalizeOnlineWatchingText('1000+'), '1000+');
+    assert.equal(normalizeOnlineWatchingText('1.2万+'), '1.2万+');
+    assert.equal(normalizeOnlineWatchingText(''), '');
+    assert.equal(normalizeOnlineWatchingText('   '), '');
+    assert.equal(normalizeOnlineWatchingText('-'), '');
+    assert.equal(normalizeOnlineWatchingText('--'), '');
+    assert.equal(normalizeOnlineWatchingText('0'), '');
+    assert.equal(normalizeOnlineWatchingText('null'), '');
+    assert.equal(normalizeOnlineWatchingText('undefined'), '');
+    assert.equal(normalizeOnlineWatchingText('NaN'), '');
+
+    assert.equal(resolveOnlineTotalFromData(null), '');
+    assert.equal(resolveOnlineTotalFromData({ total: '456', count: '12' }), '456');
+    assert.equal(resolveOnlineTotalFromData({ total: '-', count: '18' }), '18');
+    assert.equal(resolveOnlineTotalFromData({ total: '', count: '7' }), '7');
+    assert.equal(resolveOnlineTotalFromData({ total: '0', count: '-' }), '');
+    assert.equal(resolveOnlineTotalFromData({ total: 99 as unknown as Object }), '99');
+
+    assert.equal(formatOnlineWatchingPillText('23'), '23人在看');
+    assert.equal(formatOnlineWatchingPillText('1000+'), '1000+人在看');
+    assert.equal(formatOnlineWatchingPillText('23人在看'), '23人在看');
+    assert.equal(formatOnlineWatchingPillText('-'), '');
+    assert.equal(storyBuildOnlineCacheKey(' BV1xx411c7mD ', 12345.9), 'BV1xx411c7mD_12345');
+    assert.equal(storyBuildOnlineCacheKey('', 12345), '');
+    assert.equal(storyBuildOnlineCacheKey('BV1xx411c7mD', 0), '');
+  });
+
+  it('arbitrates Story online pill placement across phone, narrow outer screen, tablet, VR, immersive, lock & long-press', () => {
+    assert.equal(estimateStoryOnlinePillWidth(''), 0);
+    assert.ok(estimateStoryOnlinePillWidth('1') >= 76);
+    assert.ok(estimateStoryOnlinePillWidth('1000+') <= 126);
+
+    // Disabled / immersive / locked / empty => always none
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: false, onlineText: '23', pureImmersiveMode: false, screenLocked: false,
+      stageW: 720, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'none');
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '23', pureImmersiveMode: true, screenLocked: false,
+      stageW: 720, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'none');
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '23', pureImmersiveMode: false, screenLocked: true,
+      stageW: 720, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'none');
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '-', pureImmersiveMode: false, screenLocked: false,
+      stageW: 720, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'none');
+
+    // Phone 390vp with subtitle + immersive buttons => falls back to top_second_left without crowding Row 1
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '1000+', pureImmersiveMode: false, screenLocked: false,
+      stageW: 390, hasVrBtn: false, hasSubtitlePill: true, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'top_second_left');
+
+    // Narrow foldable outer screen 326vp => top_second_left even without subtitle pill
+    assert.equal(storyTopBarFitsOnlinePillInline(326, false, false, false, true, '12'), false);
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '12', pureImmersiveMode: false, screenLocked: false,
+      stageW: 326, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'top_second_left');
+
+    // Wide phone / tablet / unfolded foldable => top_inline beside back button
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '1000+', pureImmersiveMode: false, screenLocked: false,
+      stageW: 720, hasVrBtn: true, hasSubtitlePill: true, hasAudioBtn: true, hasImmersiveBtn: true
+    }), 'top_inline');
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '23', pureImmersiveMode: false, screenLocked: false,
+      stageW: 412, hasVrBtn: false, hasSubtitlePill: false, hasAudioBtn: false, hasImmersiveBtn: true
+    }), 'top_inline');
+
+    // Optional longPressBoosting suppresses Row 2 collision while keeping Row 1 inline intact
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '1000+', pureImmersiveMode: false, screenLocked: false,
+      stageW: 390, hasVrBtn: false, hasSubtitlePill: true, hasAudioBtn: false, hasImmersiveBtn: true,
+      longPressBoosting: true
+    }), 'none');
+    assert.equal(storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: true, onlineText: '1000+', pureImmersiveMode: false, screenLocked: false,
+      stageW: 720, hasVrBtn: false, hasSubtitlePill: true, hasAudioBtn: false, hasImmersiveBtn: true,
+      longPressBoosting: true
+    }), 'top_inline');
+  });
+
+  it('computes Story top host height, danmaku safe top pad, and speed HUD top pad without overlap', () => {
+    assert.equal(storyComputeTopBarHostHeight(false, false, false), 58);
+    assert.equal(storyComputeTopBarHostHeight(true, false, false), 86);
+    assert.equal(storyComputeTopBarHostHeight(true, false, true), 82);
+    assert.equal(storyComputeTopBarHostHeight(false, true, false), 94);
+    assert.equal(storyComputeTopBarHostHeight(true, true, false), 122);
+
+    assert.equal(storyComputeDanmakuTopPad(40, false, false), 78);
+    assert.equal(storyComputeDanmakuTopPad(40, true, false), 104);
+    assert.equal(storyComputeDanmakuTopPad(40, true, true), 138);
+    assert.equal(storyComputeDanmakuTopPad(-5, true, false), 64);
+
+    assert.equal(storyComputeSpeedHudTopPad(40, false, false), 84);
+    assert.equal(storyComputeSpeedHudTopPad(40, true, false), 110);
+    assert.equal(storyComputeSpeedHudTopPad(40, true, true), 144);
+  });
+
+  it('enforces StoryOnlineWatchingCache LRU eviction, TTL expiry, and invalid-value filtering', () => {
+    const cache = new StoryOnlineWatchingCache(4, STORY_ONLINE_CACHE_TTL_MS);
+    const t0 = 1_700_000_000_000;
+    cache.set('BV1_1', '-', t0);
+    cache.set('', '12', t0);
+    assert.equal(cache.size(), 0);
+
+    cache.set('BV1_1', '11', t0);
+    cache.set('BV2_2', '22', t0 + 100);
+    cache.set('BV3_3', '33', t0 + 200);
+    cache.set('BV4_4', '44', t0 + 300);
+    assert.equal(cache.size(), 4);
+
+    // Promote BV1_1 via get, then insert BV5_5 => evicts BV2_2 (oldest untouched)
+    assert.equal(cache.get('BV1_1', t0 + 500), '11');
+    cache.set('BV5_5', '55', t0 + 600);
+    assert.equal(cache.size(), 4);
+    assert.equal(cache.get('BV2_2', t0 + 700), '');
+    assert.equal(cache.get('BV1_1', t0 + 700), '11');
+    assert.equal(cache.get('BV5_5', t0 + 700), '55');
+
+    // Expired entry is evicted on read
+    assert.equal(cache.get('BV1_1', t0 + STORY_ONLINE_CACHE_TTL_MS + 1), '');
+    cache.clear();
+    assert.equal(cache.size(), 0);
+  });
+
+  it('verifies end-to-end #491 wiring across StoryPage, PlayerPage (including PiP volatile meta), BiliVideoApi & zero Emoji', () => {
+    const jsonSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliApiJson.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryOnlineWatchingRules.ets'), 'utf8');
+    const viewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryOnlineWatchingView.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('resolveOnlineTotalFromData(d)'), true);
+
+    assert.equal(viewSrc.includes(".id('story_online_watching_pill')"), true);
+    assert.equal(viewSrc.includes('.hitTestBehavior(HitTestMode.None)'), true);
+    assert.equal(viewSrc.includes('PrefsStore.settings().showOnlineWatching'), true);
+    assert.equal(viewSrc.includes('BiliVideoApi.fetchOnlineTotal('), true);
+
+    assert.equal(storySrc.includes('StoryOnlineWatchingController'), true);
+    assert.equal(storySrc.includes('StoryOnlineWatchingPill({'), true);
+    assert.equal(storySrc.includes('this.onlineCtrl.resetForSlide('), true);
+    assert.equal(storySrc.includes('this.onlineCtrl.loadForActive('), true);
+    assert.equal(storySrc.includes('this.onlineCtrl.onPlaybackPrefsChanged()'), true);
+    assert.equal(storySrc.includes('this.onlineCtrl.dispose()'), true);
+    assert.equal(storySrc.includes('storyComputeTopBarHostHeight('), true);
+    assert.equal(storySrc.includes('storyComputeDanmakuTopPad('), true);
+    assert.equal(storySrc.includes('storyComputeSpeedHudTopPad('), true);
+
+    assert.equal(playerSrc.includes(".id('player_online_watching_pill')"), true);
+    assert.equal(playerSrc.includes('const hasCastBtn: boolean = this.resolvedControlSlots().topCast;'), true);
+    assert.equal(playerSrc.includes('normalizeOnlineWatchingText(cnt)'), true);
+    assert.equal(playerSrc.includes('this.currentCid > 0 && this.onlineTotal === \'\' && PrefsStore.settings().showOnlineWatching'), true);
+
+    // Whole-repo elevation: PiP volatile refresh must also guard cid === this.currentCid and normalize placeholders
+    const pipRefreshIdx = playerSrc.indexOf('private refreshVolatilePipMeta(');
+    assert.ok(pipRefreshIdx > 0);
+    const pipRefreshSnippet = playerSrc.slice(pipRefreshIdx, pipRefreshIdx + 560);
+    assert.equal(pipRefreshSnippet.includes('cid === this.currentCid'), true);
+    assert.equal(pipRefreshSnippet.includes('normalizeOnlineWatchingText(cnt)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['BiliApiJson.ets', jsonSrc],
+      ['BiliVideoApi.ets', apiSrc],
+      ['StoryOnlineWatchingRules.ets', rulesSrc],
+      ['StoryOnlineWatchingView.ets', viewSrc],
+      ['StoryPage.ets', storySrc],
+      ['PlayerPage.ets', playerSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 160: Offline Cache Local Video Playback, fd:// Normalization & Multi-Entry Wiring (#505)
+// ============================================================================
+describe('Suite 160: Offline Cache Local Video Playback, fd:// Normalization & Multi-Entry Wiring (#505)', () => {
+  const sampleCache1 = {
+    bvid: 'BV1xx411c7m9',
+    cid: 1001,
+    title: '离线测试单P视频',
+    cover: 'https://i0.hdslb.com/bfs/archive/off1.jpg',
+    ownerName: '测试UP',
+    qualityLabel: '1080P',
+    filePath: '/data/storage/el2/base/haps/entry/files/offline/BV1xx411c7m9_1001.mp4',
+    sizeBytes: 30_700_000,
+    durationSec: 216,
+    createdAt: 1700000001000,
+    folderId: '',
+    subtitleCuesJson: JSON.stringify([
+      { fromSec: 5.0, toSec: 8.5, content: '第二句字幕' },
+      { fromSec: 1.0, toSec: 4.0, content: '第一句字幕' }
+    ])
+  };
+  const samplePart1 = {
+    bvid: 'BV1ab411c7m1',
+    cid: 2001,
+    title: 'P1 · 第一集 - 多P合集',
+    partTitle: 'P1 · 第一集',
+    partIndex: 1,
+    groupKey: 'bvid:BV1ab411c7m1',
+    groupTitle: '多P合集',
+    cover: 'https://i0.hdslb.com/bfs/archive/p1.jpg',
+    ownerName: '合集UP',
+    qualityLabel: '720P',
+    filePath: '/data/storage/el2/base/haps/entry/files/offline/BV1ab411c7m1_2001.mp4',
+    sizeBytes: 20_000_000,
+    durationSec: 180,
+    createdAt: 1700000002000
+  };
+  const samplePart2 = {
+    bvid: 'BV1ab411c7m1',
+    cid: 2002,
+    title: 'P2 · 第二集 - 多P合集',
+    partTitle: 'P2 · 第二集',
+    partIndex: 2,
+    groupKey: 'bvid:BV1ab411c7m1',
+    groupTitle: '多P合集',
+    cover: 'https://i0.hdslb.com/bfs/archive/p2.jpg',
+    ownerName: '合集UP',
+    qualityLabel: '1080P60',
+    filePath: '/data/storage/el2/base/haps/entry/files/offline/BV1ab411c7m1_2002.mp4',
+    sizeBytes: 35_000_000,
+    durationSec: 240,
+    createdAt: 1700000003000
+  };
+  const sampleBangumi = {
+    bvid: 'ep99887',
+    cid: 3001,
+    epId: 99887,
+    title: '番剧第1话',
+    partTitle: '第1话',
+    partIndex: 1,
+    groupKey: 'season:555',
+    groupTitle: '测试番剧',
+    cover: 'https://i0.hdslb.com/bfs/bangumi/ep1.jpg',
+    ownerName: '番剧官方',
+    qualityLabel: '1080P+',
+    filePath: '/data/storage/el2/base/haps/entry/files/offline/ep99887_3001.mp4',
+    sizeBytes: 50_000_000,
+    durationSec: 1420,
+    createdAt: 1700000004000
+  };
+
+  it('normalizes local sandbox paths & fd:// URIs cleanly while excluding network URLs', () => {
+    assert.equal(isLocalMediaSource('/data/storage/el2/base/haps/entry/files/offline/a.mp4'), true);
+    assert.equal(isLocalMediaSource('file:///data/storage/el2/base/haps/entry/files/offline/a.mp4'), true);
+    assert.equal(isLocalMediaSource('https://upos-sz-mirrorcos.bilivideo.com/a.mp4'), false);
+    assert.equal(isLocalMediaSource('http://127.0.0.1:8080/a.mpd'), false);
+    assert.equal(isLocalMediaSource('//i0.hdslb.com/a.mp4'), false);
+    assert.equal(isLocalMediaSource('fd://42'), false);
+    assert.equal(isLocalMediaSource('   '), false);
+
+    assert.equal(
+      normalizeLocalFilePath('file:///data/storage/el2/base/haps/entry/files/offline/a.mp4'),
+      '/data/storage/el2/base/haps/entry/files/offline/a.mp4'
+    );
+    assert.equal(
+      normalizeLocalFilePath('/data/storage/el2/base/haps/entry/files/offline/a.mp4'),
+      '/data/storage/el2/base/haps/entry/files/offline/a.mp4'
+    );
+    assert.equal(normalizeLocalFilePath('https://example.com/a.mp4'), '');
+    assert.equal(buildLocalFdUrl(42), 'fd://42');
+    assert.equal(buildLocalFdUrl(-1), '');
+    assert.equal(shouldAllowLocalPlaybackRecoverySkipApi('local'), true);
+    assert.equal(shouldAllowLocalPlaybackRecoverySkipApi('mp4'), false);
+    assert.equal(shouldAllowLocalPlaybackRecoverySkipApi('proxy'), false);
+  });
+
+  it('matches cached items by path, (bvid, cid), multi-P cid=0 fallback, and Bangumi epId', () => {
+    const caches = [samplePart2, sampleCache1, samplePart1, sampleBangumi];
+
+    assert.equal(matchOfflineCacheItem(caches, '', 0, 0, 'file://' + sampleCache1.filePath)?.cid, 1001);
+    assert.equal(matchOfflineCacheItem(caches, 'BV1ab411c7m1', 2002)?.filePath, samplePart2.filePath);
+    assert.equal(matchOfflineCacheItem(caches, 'BV1ab411c7m1', 0)?.cid, 2001, 'cid=0 should pick lowest partIndex P1');
+    assert.equal(matchOfflineCacheItem(caches, '', 3001, 99887)?.filePath, sampleBangumi.filePath);
+    assert.equal(matchOfflineCacheItem(caches, 'BV_OTHER', 0, 99887)?.cid, 3001);
+    assert.equal(matchOfflineCacheItem(caches, 'BV_MISSING', 9999), null);
+  });
+
+  it('arbitrates explicit offline, offline auto-play, weak-network fallback, and missing file states', () => {
+    const caches = [sampleCache1, samplePart1, samplePart2];
+    const existingSet = new Set([sampleCache1.filePath, samplePart1.filePath]);
+    const isReady = (p: string): boolean => existingSet.has(p);
+
+    const expOnline = resolveOfflinePlaybackCandidate({
+      explicitFilePath: sampleCache1.filePath,
+      preferOffline: true,
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: true,
+      onlineFailed: false
+    });
+    assert.equal(expOnline.shouldPlayLocal, true);
+    assert.equal(expOnline.reason, 'explicit');
+    assert.equal(expOnline.localFilePath, sampleCache1.filePath);
+
+    const expMoved = resolveOfflinePlaybackCandidate({
+      explicitFilePath: '/data/storage/old/missing.mp4',
+      preferOffline: true,
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: false,
+      onlineFailed: false
+    });
+    assert.equal(expMoved.shouldPlayLocal, true);
+    assert.equal(expMoved.localFilePath, sampleCache1.filePath);
+
+    const expMissing = resolveOfflinePlaybackCandidate({
+      explicitFilePath: samplePart2.filePath,
+      preferOffline: true,
+      bvid: samplePart2.bvid,
+      cid: samplePart2.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: false,
+      onlineFailed: false
+    });
+    assert.equal(expMissing.shouldPlayLocal, false);
+    assert.equal(expMissing.missingExplicitFile, true);
+    assert.equal(expMissing.reason, 'missing_file');
+
+    const impOnline = resolveOfflinePlaybackCandidate({
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: true,
+      onlineFailed: false
+    });
+    assert.equal(impOnline.shouldPlayLocal, false);
+    assert.equal(impOnline.reason, 'online');
+
+    const impOffline = resolveOfflinePlaybackCandidate({
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: false,
+      onlineFailed: false
+    });
+    assert.equal(impOffline.shouldPlayLocal, true);
+    assert.equal(impOffline.reason, 'offline_auto');
+
+    const impWeakFail = resolveOfflinePlaybackCandidate({
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches,
+      isFileReady: isReady,
+      networkConnected: true,
+      onlineFailed: true
+    });
+    assert.equal(impWeakFail.shouldPlayLocal, true);
+    assert.equal(impWeakFail.reason, 'online_failed_fallback');
+  });
+
+  it('builds offline routes, multi-P details, cached subtitles, quality labels & hydration cleanly', () => {
+    const list = [samplePart1, samplePart2, sampleCache1];
+    const route = buildPlayerRouteFromOfflineCache(list, 1, 44000);
+    assert.ok(route !== null);
+    assert.equal(route.bvid, samplePart2.bvid);
+    assert.equal(route.cid, samplePart2.cid);
+    assert.equal(route.localFilePath, samplePart2.filePath);
+    assert.equal(route.preferOffline, true);
+    assert.equal(route.forcePlayerPage, true);
+    assert.equal(route.offlineQualityLabel, '1080P60');
+    assert.equal(route.startMs, 44000);
+    assert.equal(route.playlist?.length, 3);
+    assert.equal(route.playlistIndex, 1);
+    assert.equal(route.playlist?.[0].localFilePath, samplePart1.filePath);
+    assert.equal(shouldSkipNetworkWarmupForRoute(route), true);
+
+    const card1 = buildVideoCardFromOfflineCache(sampleCache1);
+    assert.equal(card1.localFilePath, sampleCache1.filePath);
+    assert.equal(card1.preferOffline, true);
+
+    const detail = buildOfflineVideoDetail(
+      samplePart1, samplePart1.bvid, 0, samplePart1.cid,
+      samplePart1.title, samplePart1.cover, samplePart1.ownerName, samplePart1.durationSec,
+      [samplePart2, samplePart1, sampleCache1]
+    );
+    assert.equal(detail.pages.length, 2, 'multi-P cached siblings should populate pages sorted by partIndex');
+    assert.equal(detail.pages[0].cid, 2001);
+    assert.equal(detail.pages[1].cid, 2002);
+
+    const cues = parseCachedSubtitleCues(sampleCache1.subtitleCuesJson);
+    assert.equal(cues.length, 2);
+    assert.equal(cues[0].content, '第一句字幕');
+    assert.equal(cues[1].content, '第二句字幕');
+    assert.deepEqual(parseCachedSubtitleCues('invalid json'), []);
+
+    assert.equal(resolvePlayerQualityBadgeText(false, true, '1080P'), '离线');
+    assert.equal(resolvePlayerQualityBadgeText(true, true, '1080P'), '音频');
+    assert.equal(resolvePlayerQualityBadgeText(false, false, '1080P'), '1080P');
+    assert.equal(parseQualityNumberFromLabel('1080P60'), 116);
+    assert.equal(parseQualityNumberFromLabel('1080P'), 80);
+    assert.equal(parseQualityNumberFromLabel('720P'), 64);
+    assert.equal(parseQualityNumberFromLabel('4K'), 120);
+
+    const dec = resolveOfflinePlaybackCandidate({
+      explicitFilePath: sampleCache1.filePath,
+      preferOffline: true,
+      bvid: sampleCache1.bvid,
+      cid: sampleCache1.cid,
+      caches: [sampleCache1],
+      isFileReady: () => true,
+      networkConnected: false,
+      onlineFailed: false
+    });
+    const hyd = prepareOfflineSessionHydration(dec, [sampleCache1], sampleCache1.bvid, sampleCache1.cid, 0, 0, route);
+    assert.equal(hyd.parsedQn, 80);
+    assert.equal(hyd.cachedSubtitleCues.length, 2);
+    assert.equal(hyd.toastText, '');
+    assert.equal(OFFLINE_CACHED_SUBTITLE_TRACK_ID, '__offline_cached__');
+    assert.equal(OFFLINE_CACHED_SUBTITLE_TRACK_URL, '__offline_cached__');
+  });
+
+  it('preserves offline fields across InAppPip, AudioPlayerManager round-trip, quality sheets & zero Emoji (#505)', () => {
+    const offlinePlaylist = [
+      buildVideoCardFromOfflineCache(samplePart1),
+      buildVideoCardFromOfflineCache(samplePart2)
+    ];
+    const pipPayload = {
+      bvid: samplePart1.bvid,
+      aid: 0,
+      cid: samplePart1.cid,
+      title: samplePart1.title,
+      cover: samplePart1.cover,
+      ownerName: samplePart1.ownerName,
+      ownerMid: 0,
+      ownerFace: '',
+      duration: samplePart1.durationSec,
+      startMs: 0,
+      quality: 80,
+      playlist: offlinePlaylist,
+      playlistIndex: 0,
+      localFilePath: samplePart1.filePath,
+      preferOffline: true,
+      offlineQualityLabel: samplePart1.qualityLabel
+    };
+    const nextRes = resolvePipEpisodeSwitch(pipPayload, 1);
+    assert.equal(nextRes.switched, true);
+    assert.equal(nextRes.nextPayload?.cid, samplePart2.cid);
+    assert.equal(nextRes.nextPayload?.localFilePath, samplePart2.filePath);
+    assert.equal(nextRes.nextPayload?.preferOffline, true);
+    assert.equal(nextRes.nextPayload?.offlineQualityLabel, samplePart2.qualityLabel);
+
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/OfflinePlaybackRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const hubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/PersonalHubPage.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
+    const fsPanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsFloatingPanel.ets'), 'utf8');
+
+    assert.equal(avSrc.includes('buildLocalFdUrl('), true, 'AvPlayerController must load local sandbox files via fd://');
+    assert.equal(avSrc.includes('closeActiveLocalFd('), true, 'AvPlayerController must close local fd on reset/release');
+    assert.equal(avSrc.includes('shouldAllowLocalPlaybackRecoverySkipApi('), true, 'AvPlayerController recovery must skip network API for local files');
+    assert.equal(audioSrc.includes('card.localFilePath'), true, 'AudioPlayerManager.fromVideoCard must preserve localFilePath');
+
+    // Whole-repo elevation: AudioPlayerManager.buildVideoRouteParam must preserve offline localFilePath/preferOffline on round-trip
+    const audioVideoRouteIdx = audioSrc.indexOf('buildVideoRouteParam(): PlayerRouteParam | null');
+    assert.ok(audioVideoRouteIdx > 0);
+    const audioVideoRouteBlock = audioSrc.slice(audioVideoRouteIdx, audioVideoRouteIdx + 3200);
+    assert.equal(audioVideoRouteBlock.includes('localFilePath: curLocalPath !== \'\' ? curLocalPath : undefined'), true);
+    assert.equal(audioVideoRouteBlock.includes('preferOffline: curLocalPath !== \'\' ? true : undefined'), true);
+
+    assert.equal(hubSrc.includes('buildPlayerRouteFromOfflineCache('), true, 'PersonalHubPage must pass offline route params');
+    assert.equal(mineSrc.includes('buildPlayerRouteFromOfflineCache('), true, 'MineTabPage must pass offline route params');
+    assert.equal(playerSrc.includes('resolveOfflinePlaybackCandidate('), true, 'PlayerPage must resolve offline local cache');
+    assert.equal(playerSrc.includes('shouldSkipNetworkWarmupForRoute('), true, 'PlayerPage must skip network warmup for offline entries');
+    assert.equal(pipSrc.includes('resolveOfflinePlaybackCandidate('), true, 'InAppPip must support offline local playback');
+    assert.equal(sheetSrc.includes(".id('player_quality_offline_row')"), true);
+    assert.equal(fsPanelSrc.includes(".id('player_fs_quality_offline_row')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['OfflinePlaybackRules.ets', rulesSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['AudioPlayerManager.ets', audioSrc],
+      ['PersonalHubPage.ets', hubSrc],
+      ['MineTabPage.ets', mineSrc],
+      ['InAppPip.ets', pipSrc],
+      ['PlayerMediaSheets.ets', sheetSrc],
+      ['PlayerFsFloatingPanel.ets', fsPanelSrc],
+      ['PlayerPage.ets', playerSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 161: Unified Silent Pause Policy Across Double-Tap & Keyboard Space/Media Shortcuts (#518)
+// ============================================================================
+describe('Suite 161: Unified Silent Pause Policy Across Double-Tap & Keyboard Space/Media Shortcuts (#518)', () => {
+  it('resolves identical silent/non-silent control bar transitions across all 8 playback & visibility states', () => {
+    assert.deepEqual(resolvePlayPauseControlsOutcome(true, true, false), {
+      isPausing: true,
+      silentPause: true,
+      controlsAction: 'hide',
+      clearControlTimers: true,
+      scheduleAutoHide: false
+    });
+
+    assert.deepEqual(resolvePlayPauseControlsOutcome(true, true, true), {
+      isPausing: true,
+      silentPause: true,
+      controlsAction: 'hide',
+      clearControlTimers: true,
+      scheduleAutoHide: false
+    });
+
+    assert.deepEqual(resolvePlayPauseControlsOutcome(false, true, false), {
+      isPausing: false,
+      silentPause: false,
+      controlsAction: 'keep',
+      clearControlTimers: false,
+      scheduleAutoHide: false
+    });
+
+    assert.deepEqual(resolvePlayPauseControlsOutcome(false, true, true), {
+      isPausing: false,
+      silentPause: false,
+      controlsAction: 'keep',
+      clearControlTimers: false,
+      scheduleAutoHide: true
+    });
+
+    for (const playing of [true, false]) {
+      for (const visible of [true, false]) {
+        assert.deepEqual(resolvePlayPauseControlsOutcome(playing, false, visible), {
+          isPausing: playing,
+          silentPause: false,
+          controlsAction: 'show',
+          clearControlTimers: false,
+          scheduleAutoHide: true
+        });
+      }
+    }
+  });
+
+  it('unifies double-tap and Space/K/Media play-pause shortcuts via togglePlayPauseWithSilentPolicy (#518)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const gestureSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('private togglePlayPauseWithSilentPolicy(): void'), true);
+    const callCount = playerSrc.split('this.togglePlayPauseWithSilentPolicy();').length - 1;
+    assert.equal(callCount, 2, 'Both double-tap and keyboard play_pause shortcut must share togglePlayPauseWithSilentPolicy()');
+
+    const shortcutStart = playerSrc.indexOf("if (action === 'play_pause') {");
+    const shortcutEnd = playerSrc.indexOf("if (action === 'play') {", shortcutStart);
+    assert.ok(shortcutStart > 0 && shortcutEnd > shortcutStart);
+    const playPauseBlock = playerSrc.slice(shortcutStart, shortcutEnd);
+    assert.equal(playPauseBlock.includes('this.togglePlayPauseWithSilentPolicy();'), true);
+    assert.equal(playPauseBlock.includes('this.controlsVisible = true;'), false);
+
+    assert.equal(playerSrc.includes('if (code === KEY_SPACE || code === KEY_K || code === KEY_MEDIA_PLAY_PAUSE)'), true);
+    assert.equal(playerSrc.includes("return this.handlePlayerShortcutAction('play_pause') ? markHandled() : false;"), true);
+    assert.equal(playerSrc.includes("return this.handlePlayerShortcutAction('play') ? markHandled() : false;"), true);
+    assert.equal(playerSrc.includes("return this.handlePlayerShortcutAction('pause') ? markHandled() : false;"), true);
+
+    const toggleIdx = gestureSettingsSrc.indexOf("title: '双击暂停不呼出控制栏'");
+    assert.ok(toggleIdx > 0);
+    const toggleEnd = gestureSettingsSrc.indexOf('SettingsDivider()', toggleIdx);
+    assert.ok(toggleEnd > toggleIdx);
+    const toggleSnippet = gestureSettingsSrc.slice(toggleIdx, toggleEnd);
+    assert.equal(toggleSnippet.includes("disabled: this.cfg.doubleTapAction === 'none'"), false);
+    assert.equal(toggleSnippet.includes('空格键'), true);
+    assert.equal(toggleSnippet.includes(".id('settings_gesture_double_tap_silent_pause_toggle')"), true);
+    assert.equal(gestureSettingsSrc.includes(" · 空格静默暂停"), true, 'Summary card must reflect keyboard-only silent pause when doubleTapAction === none');
+    assert.equal(regSrc.includes('空格键'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['SettingsGesturePage.ets', gestureSettingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 162: Frame-Accurate SEEK_CLOSEST, Tight Seek In-Transit Gating & Unified Anchors (#519 x #536 x #505)
+// ============================================================================
+describe('Suite 162: Frame-Accurate SEEK_CLOSEST, Tight Seek In-Transit Gating & Unified Anchors (#519)', () => {
+  it('selects frame-accurate closest seek mode for all VOD & offline local streams and guards live mode', () => {
+    assert.equal(resolvePlayerSeekPrecisionMode(false), 'closest');
+    assert.equal(resolvePlayerSeekPrecisionMode(true), 'prev_sync');
+  });
+
+  it('suppresses stale pre-seek timeUpdate across short-video micro-seeks and 2:00->2:04 drags until seekDone', () => {
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: false,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 120000,
+      nowTs: 1100,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), false);
+
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: true,
+      seekTargetMs: 6200,
+      seekStartTs: 1000,
+      timeMs: 5080,
+      nowTs: 1080,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), true);
+    assert.equal(shouldClearSeekPendingOnTimeAdvance({
+      seekPending: true,
+      seekTargetMs: 6200,
+      seekStartTs: 1000,
+      timeMs: 5080,
+      nowTs: 1080,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), false);
+
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 120800,
+      nowTs: 1800,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), true);
+    assert.equal(shouldClearSeekPendingOnTimeAdvance({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 120800,
+      nowTs: 1800,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), false);
+
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: true,
+      seekTargetMs: 121000,
+      seekStartTs: 1000,
+      timeMs: 124300,
+      nowTs: 1300,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), true);
+  });
+
+  it('validates tight landed window for dropped-seekDone fallback while rejecting keyframe snap-back', () => {
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 120000,
+      nowTs: 1000 + SEEK_IN_TRANSIT_SUPPRESS_MS + 100,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), true);
+    assert.equal(shouldClearSeekPendingOnTimeAdvance({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 120000,
+      nowTs: 1000 + SEEK_IN_TRANSIT_SUPPRESS_MS + 100,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), false);
+
+    assert.equal(shouldSuppressTimeUpdateDuringSeek({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 126400,
+      nowTs: 1000 + SEEK_IN_TRANSIT_SUPPRESS_MS + 100,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), false);
+    assert.equal(shouldClearSeekPendingOnTimeAdvance({
+      seekPending: true,
+      seekTargetMs: 124000,
+      seekStartTs: 1000,
+      timeMs: 126400,
+      nowTs: 1000 + SEEK_IN_TRANSIT_SUPPRESS_MS + 100,
+      currentSpeed: 1.0,
+      isPlaying: true
+    }), true);
+
+    assert.equal(isSeekPositionWithinLandedWindow(129200, 124000, 2600, 2.0, true), true);
+    assert.equal(isSeekPositionWithinLandedWindow(124000, 124000, 3000, 1.0, false), true);
+    assert.equal(isSeekPositionWithinLandedWindow(126500, 124000, 3000, 1.0, false), false);
+    assert.equal(isSeekPositionWithinLandedWindow(0, 0, 500, 1.0, false), true);
+    assert.equal(isSeekPositionWithinLandedWindow(120000, 124000, 4500, 1.0, true), false);
+    assert.equal(isSeekPositionWithinLandedWindow(Number.NaN, 124000, 1000, 1.0, true), false);
+    assert.equal(isSeekPositionWithinLandedWindow(124000, -1, 1000, 1.0, true), false);
+  });
+
+  it('wires SEEK_CLOSEST, tight seek gating, and unified #519 x #536 unthrottled seek anchors across AvPlayerController, PlayerPage & StoryPage', () => {
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(avSrc.includes('av.seek(clamped, media.SeekMode.SEEK_PREV_SYNC)'), false);
+    assert.equal(avSrc.includes('av.seek(clamped, this.resolveNativeSeekMode())'), true);
+    assert.equal(avSrc.includes('resolvePlayerSeekPrecisionMode(this.liveStreamMode)'), true);
+    assert.equal(avSrc.includes('shouldSuppressTimeUpdateDuringSeek('), true);
+    assert.equal(avSrc.includes('shouldClearSeekPendingOnTimeAdvance('), true);
+    assert.equal(avSrc.includes('isSeekPositionWithinLandedWindow('), true);
+
+    const seekIntentIdx = playerSrc.indexOf("if (intent === 'seek')");
+    assert.ok(seekIntentIdx > 0);
+    const seekIntentBlock = playerSrc.slice(seekIntentIdx, seekIntentIdx + 700);
+    assert.equal(seekIntentBlock.includes('this.gestureStartMs = startPos;'), true);
+    assert.equal(seekIntentBlock.includes('this.dragPreviewMs = startPos;'), true);
+    assert.equal(seekIntentBlock.includes('this.seekHaptics.begin(\n        startPos,') || seekIntentBlock.includes('this.seekHaptics.begin(\r\n        startPos,'), true);
+
+    const storyPanIdx = storySrc.indexOf('this.isPanSeeking = true;');
+    assert.ok(storyPanIdx > 0);
+    const storyPanBlock = storySrc.slice(storyPanIdx, storyPanIdx + 900);
+    assert.equal(storyPanBlock.includes('activeSlotNow.currentMs'), true);
+    assert.equal(storyPanBlock.includes('this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs))'), true);
   });
 });

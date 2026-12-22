@@ -38,9 +38,13 @@ import {
   VideoGalleryTarget
 } from '../../common/VideoGalleryHelper';
 import { formatGallerySavedBadge } from '../../common/VideoGalleryRules';
+import {
+  buildPlayerRouteFromOfflineCache,
+  buildVideoCardFromOfflineCache
+} from '../../core/player/OfflinePlaybackRules';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import { pushVideoFromCard } from './MineNavHelper';
+import { resolveVideoCardAutoResumeMs } from './MineNavHelper';
 import { OfflineExportSheetView } from './OfflineExportSheet';
 
 const OFFLINE_VIEW_TABS: SegmentOption[] = [
@@ -709,33 +713,13 @@ export struct PersonalHubPage {
     if (list.length === 0) {
       return;
     }
-    const cards: VideoCardItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const c: OfflineCacheItem = list[i];
-      cards.push({
-        id: 'off_' + c.bvid + '_' + c.cid,
-        bvid: c.bvid,
-        aid: 0,
-        cid: c.cid,
-        title: c.title,
-        cover: c.cover,
-        ownerName: c.ownerName,
-        ownerMid: 0,
-        ownerFace: '',
-        viewCount: 0,
-        danmakuCount: 0,
-        likeCount: 0,
-        duration: c.durationSec,
-        pubdate: 0,
-        tname: '',
-        badgeText: c.qualityLabel,
-        isLive: false,
-        roomId: 0,
-        progressSec: 0
-      });
+    const idx: number = Math.max(0, Math.min(list.length - 1, startIdx));
+    const targetCard: VideoCardItem = buildVideoCardFromOfflineCache(list[idx]);
+    const resumeStartMs: number | undefined = resolveVideoCardAutoResumeMs(targetCard);
+    const routeParam: PlayerRouteParam | null = buildPlayerRouteFromOfflineCache(list, idx, resumeStartMs);
+    if (routeParam !== null) {
+      pushFreshPlayerRoute(this.stack, routeParam);
     }
-    const idx: number = Math.max(0, Math.min(cards.length - 1, startIdx));
-    pushVideoFromCard(this.stack, cards[idx], cards, idx);
   }
 
   @Builder

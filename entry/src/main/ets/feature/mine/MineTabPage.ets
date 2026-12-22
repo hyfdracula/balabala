@@ -47,6 +47,10 @@ import {
   watchLaterItemKey
 } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import {
+  buildPlayerRouteFromOfflineCache,
+  buildVideoCardFromOfflineCache
+} from '../../core/player/OfflinePlaybackRules';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
@@ -1029,19 +1033,20 @@ export struct MineTabPage {
   }
 
   private openOfflineItem(item: OfflineCacheItem): void {
-    const p: PlayerRouteParam = {
-      bvid: item.bvid,
-      aid: 0,
-      cid: item.cid,
-      title: item.title,
-      cover: item.cover,
-      ownerName: item.ownerName,
-      ownerMid: 0,
-      ownerFace: '',
-      duration: item.durationSec,
-      forcePlayerPage: true
-    };
-    pushFreshPlayerRoute(this.stack, p);
+    const list: OfflineCacheItem[] = this.offlineItems.length > 0 ? this.offlineItems : [item];
+    let idx: number = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].bvid === item.bvid && list[i].cid === item.cid) {
+        idx = i;
+        break;
+      }
+    }
+    const targetCard: VideoCardItem = buildVideoCardFromOfflineCache(list[idx]);
+    const resumeStartMs: number | undefined = resolveVideoCardAutoResumeMs(targetCard);
+    const p: PlayerRouteParam | null = buildPlayerRouteFromOfflineCache(list, idx, resumeStartMs);
+    if (p !== null) {
+      pushFreshPlayerRoute(this.stack, p);
+    }
   }
 
   private openNoteVideo(note: VideoNoteItem): void {

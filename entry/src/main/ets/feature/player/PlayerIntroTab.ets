@@ -673,41 +673,43 @@ export struct PlayerIntroTabView {
 
           if (this.hasDetail) {
             Column({ space: 3 }) {
-              Row({ space: 12 }) {
-                Row({ space: 3 }) {
-                  SymbolGlyph($r('sys.symbol.play_circle'))
-                    .fontSize(12.5)
-                    .fontColor([Tokens.dim2])
-                  Text(Format.count(this.viewCount) + '播放')
-                    .fontSize(12)
-                    .fontColor(Tokens.dim2)
-                    .maxLines(1)
-                }
-                .alignItems(VerticalAlign.Center)
+              if (this.viewCount > 0 || this.danmakuCount > 0) {
+                Row({ space: 12 }) {
+                  Row({ space: 3 }) {
+                    SymbolGlyph($r('sys.symbol.play_circle'))
+                      .fontSize(12.5)
+                      .fontColor([Tokens.dim2])
+                    Text(Format.count(this.viewCount) + '播放')
+                      .fontSize(12)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  .alignItems(VerticalAlign.Center)
 
-                Row({ space: 3 }) {
-                  SymbolGlyph($r('sys.symbol.message'))
-                    .fontSize(12)
-                    .fontColor([Tokens.accent])
-                  Text(Format.count(this.danmakuCount) + '弹幕')
-                    .fontSize(12)
-                    .fontColor(Tokens.accent)
-                    .maxLines(1)
-                  SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(10)
-                    .fontColor([Tokens.accent])
+                  Row({ space: 3 }) {
+                    SymbolGlyph($r('sys.symbol.message'))
+                      .fontSize(12)
+                      .fontColor([Tokens.accent])
+                    Text(Format.count(this.danmakuCount) + '弹幕')
+                      .fontSize(12)
+                      .fontColor(Tokens.accent)
+                      .maxLines(1)
+                    SymbolGlyph($r('sys.symbol.chevron_right'))
+                      .fontSize(10)
+                      .fontColor([Tokens.accent])
+                  }
+                  .padding({ left: 7, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onOpenDanmakuList();
+                  })
                 }
-                .padding({ left: 7, right: 6, top: 2, bottom: 2 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .width('100%')
                 .alignItems(VerticalAlign.Center)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  this.onOpenDanmakuList();
-                })
               }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
 
               if (this.pubdate > 0 || this.isChargeOnly) {
                 Row({ space: 8 }) {

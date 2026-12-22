@@ -190,6 +190,14 @@ import {
   storyComputeCommentStagePose
 } from './StoryCommentMotion';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
+import {
+  StoryOnlineWatchingPlacement,
+  storyComputeDanmakuTopPad,
+  storyComputeSpeedHudTopPad,
+  storyComputeTopBarHostHeight,
+  storyResolveOnlineWatchingPlacement
+} from './StoryOnlineWatchingRules';
+import { StoryOnlineWatchingController, StoryOnlineWatchingPill } from './StoryOnlineWatchingView';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { storyShouldShowTopSubtitlePill } from './StorySubtitleRules';
 import {
@@ -361,6 +369,10 @@ export struct StoryPage {
   @State private sponsorSheetOpen: boolean = false;
   @State private sponsorModel: StorySponsorModel = new StorySponsorModel();
   private sponsorCtrl: StorySponsorController = new StorySponsorController(this.sponsorModel);
+  @State private onlineTotal: string = '';
+  private onlineCtrl: StoryOnlineWatchingController = new StoryOnlineWatchingController((text: string) => {
+    this.onlineTotal = text;
+  });
   @State private storyFeedSourceLabel: string = '';
   private pendingAdvanceAfterDislikeIdx: number = -1;
   // 首页底部 Story 入口圆钮与视频卡片一镜到底展开/归位转场状态
@@ -859,6 +871,13 @@ export struct StoryPage {
     if (changed) {
       this.bumpItemMetaRev();
     }
+    const curOnlineItem: VideoCardItem | null = this.currentItem();
+    if (curOnlineItem !== null && curOnlineItem.id === item.id) {
+      const resolvedBvNow: string = this.resolveItemBvid(item);
+      if (resolvedBvNow !== '' && item.cid > 0) {
+        this.onlineCtrl.loadForActive(resolvedBvNow, item.cid);
+      }
+    }
     if (resolvedOwnerMidNow > 0) {
       const pendingAttn: boolean | undefined = this.pendingAttentionByItemId.get(item.id);
       if (pendingAttn !== undefined) {
@@ -956,6 +975,7 @@ export struct StoryPage {
       (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
       () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
     );
+    this.onlineCtrl.onPlaybackPrefsChanged();
     this.syncKeepScreenOnState(true);
   }
 
@@ -2550,8 +2570,38 @@ export struct StoryPage {
     return this.isStoryControlsImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
   }
 
+  private storyOnlinePlacement(): StoryOnlineWatchingPlacement {
+    const revTouch: number = this.playbackRev;
+    if (revTouch < 0) {
+      return 'none';
+    }
+    return storyResolveOnlineWatchingPlacement({
+      showOnlineWatching: PrefsStore.settings().showOnlineWatching,
+      onlineText: this.onlineTotal,
+      pureImmersiveMode: this.pureImmersiveMode,
+      screenLocked: this.screenLocked,
+      stageW: this.stageW,
+      hasVrBtn: this.activeSlideIsVr || this.activeSlideVrOn,
+      hasSubtitlePill: this.shouldShowStoryTopSubtitlePill(),
+      hasAudioBtn: this.playerQuickAudioBtn,
+      hasImmersiveBtn: !(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)
+    });
+  }
+
+  private hasStoryOnlineSecondRow(): boolean {
+    return this.storyOnlinePlacement() === 'top_second_left';
+  }
+
+  private hasStoryVrRow(): boolean {
+    return this.activeSlideVrOn && !this.pureImmersiveMode;
+  }
+
   private storyTopCtrlHostHeight(): number {
-    return (this.activeSlideVrOn && !this.pureImmersiveMode) ? 94 : 58;
+    return storyComputeTopBarHostHeight(
+      this.hasStoryOnlineSecondRow(),
+      this.hasStoryVrRow(),
+      this.isUltraShortStoryViewport()
+    );
   }
 
   /**
@@ -2766,6 +2816,7 @@ export struct StoryPage {
       }
       this.loadStorySubtitlesForActive(bvid, cid);
       this.loadStorySponsorForActive(bvid, cid);
+      this.onlineCtrl.loadForActive(bvid, cid);
     }
 
     if (stream === null) {
@@ -3072,9 +3123,11 @@ export struct StoryPage {
     const subInitCid: number = (existingSlot !== undefined && existingSlot.cid > 0) ? existingSlot.cid : targetItem.cid;
     this.subCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000, targetItem.duration);
     this.sponsorCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000);
+    this.onlineCtrl.resetForSlide(subInitBv, subInitCid);
     if (subInitBv !== '' && subInitCid > 0) {
       this.loadStorySubtitlesForActive(subInitBv, subInitCid);
       this.loadStorySponsorForActive(subInitBv, subInitCid);
+      this.onlineCtrl.loadForActive(subInitBv, subInitCid);
     }
     this.isSeeking = false;
     this.isPanSeeking = false;
@@ -4445,6 +4498,10 @@ export struct StoryPage {
         this.ensureSlideMeta(first);
       }
       this.syncSlideRelation(first);
+      if (firstBv !== '' && first.cid > 0) {
+        this.onlineCtrl.resetForSlide(firstBv, first.cid);
+        this.onlineCtrl.loadForActive(firstBv, first.cid);
+      }
       // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷并触发下一条预加载
       if (initList.length < 4) {
         void this.loadMoreFeed(first.aid, firstBv, true);
@@ -4493,6 +4550,10 @@ export struct StoryPage {
           this.ensureSlideMeta(first);
         }
         this.syncSlideRelation(first);
+        if (firstBv !== '' && first.cid > 0) {
+          this.onlineCtrl.resetForSlide(firstBv, first.cid);
+          this.onlineCtrl.loadForActive(firstBv, first.cid);
+        }
         if (restored.items.length < 4) {
           void this.loadMoreFeed(0, '', false);
         }
@@ -4539,6 +4600,7 @@ export struct StoryPage {
     this.commentHost.dispose();
     this.subCtrl.dispose();
     this.sponsorCtrl.dispose();
+    this.onlineCtrl.dispose();
     this.gestureHud.disposeTimers();
     this.seekHaptics.reset();
     this.resetTwoFingerImmersiveState();
@@ -6012,6 +6074,19 @@ export struct StoryPage {
           this.triggerPopWithVisualPrep(hadPushInFlight);
         })
 
+        if (this.storyOnlinePlacement() === 'top_inline') {
+          StoryOnlineWatchingPill({
+            onlineText: this.onlineTotal,
+            inlineMode: true,
+            compact: this.isUltraShortStoryViewport(),
+            inScope: inScope,
+            immersiveActive: this.isStoryControlsImmersiveActive(),
+            themeDark: this.themeDark,
+            materialQuality: this.materialQuality,
+            glassStrength: this.glassStrength
+          })
+        }
+
         Blank()
 
         if (this.pureImmersiveMode) {
@@ -6229,6 +6304,24 @@ export struct StoryPage {
       .width('100%')
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
+
+      if (this.hasStoryOnlineSecondRow()) {
+        Row() {
+          StoryOnlineWatchingPill({
+            onlineText: this.onlineTotal,
+            inlineMode: false,
+            compact: this.isUltraShortStoryViewport(),
+            inScope: inScope,
+            immersiveActive: this.isStoryControlsImmersiveActive(),
+            themeDark: this.themeDark,
+            materialQuality: this.materialQuality,
+            glassStrength: this.glassStrength
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
 
       // 360° 全景快捷操控胶囊栏（仅全景模式生效，靠右收拢避免遮挡画面主体与弹幕）
       if (this.activeSlideVrOn && !this.pureImmersiveMode) {
@@ -6715,7 +6808,7 @@ export struct StoryPage {
                   })
                     .width('100%')
                     .height('100%')
-                    .padding({ top: this.topInset + 38 })
+                    .padding({ top: storyComputeDanmakuTopPad(this.topInset, this.hasStoryOnlineSecondRow(), this.hasStoryVrRow()) })
                     .opacity(this.commentChromeOpacity)
                     .hitTestBehavior(HitTestMode.None)
                 }
@@ -6944,10 +7037,14 @@ export struct StoryPage {
                           this.clearSingleTapTimer();
                           this.isPanSeeking = true;
                           this.gestureHud.seekCancelArmed = false;
-                          this.panStartMs = this.currentMs;
+                          const activeSlotNow: StoryPlayerSlot | null = this.activeSlot();
+                          const liveStartMs: number = (activeSlotNow !== null && activeSlotNow.currentMs >= 0)
+                            ? Math.max(0, Math.min(this.durationMs, activeSlotNow.currentMs))
+                            : this.currentMs;
+                          this.panStartMs = liveStartMs;
                           this.panSeekStartOffsetX = e.offsetX;
-                          this.seekPreviewMs = this.currentMs;
-                          this.seekHaptics.begin(this.currentMs, this.durationMs, storyPanSeekSpanMs(this.durationMs));
+                          this.seekPreviewMs = liveStartMs;
+                          this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs));
                         })
                         .onActionUpdate((e: GestureEvent) => {
                           if (this.vrPanning) {
@@ -7632,7 +7729,7 @@ export struct StoryPage {
           hud: this.gestureHud,
           playbackSpeed: this.playbackSpeed,
           speedBeforeBoost: this.speedBeforeBoost,
-          topPad: this.topInset + 44,
+          topPad: storyComputeSpeedHudTopPad(this.topInset, this.hasStoryOnlineSecondRow(), this.hasStoryVrRow()),
           suppressLockedPill: (this.pureImmersiveMode || this.screenLocked) && this.isPlaying,
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),

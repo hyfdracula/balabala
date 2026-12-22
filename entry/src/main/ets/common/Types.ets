@@ -53,6 +53,9 @@ export interface PlayerRouteParam {
   tname?: string;
   tid?: number;
   trackId?: string;
+  localFilePath?: string;
+  preferOffline?: boolean;
+  offlineQualityLabel?: string;
 }
 
 export interface StoryRouteParam {
@@ -157,6 +160,9 @@ export interface VideoCardItem {
   isAigc?: boolean;
   isFollowed?: boolean;
   localWatchedAtSec?: number;
+  localFilePath?: string;
+  preferOffline?: boolean;
+  offlineQualityLabel?: string;
 }
 
 export interface AccountProfile {
@@ -702,6 +708,9 @@ export interface InAppPipPayload {
   related?: VideoCardItem[];
   history?: VideoCardItem[];
   playLoopMode?: string;
+  localFilePath?: string;
+  preferOffline?: boolean;
+  offlineQualityLabel?: string;
 }
 
 export interface EmoteItem {

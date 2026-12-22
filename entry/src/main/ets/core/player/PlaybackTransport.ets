@@ -6,6 +6,99 @@ import { isFpsCompatibleForSmoothSwitch } from './DashMpdBuilder';
 
 export const AVPLAYER_MAX_INPLACE_RESETS: number = 4;
 export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
+export const SEEK_IN_TRANSIT_SUPPRESS_MS: number = 2500;
+export const SEEK_LANDED_PAST_TOLERANCE_MS: number = 1500;
+export const SEEK_LANDED_FUTURE_TOLERANCE_MS: number = 1500;
+
+export type PlayerSeekPrecisionMode = 'closest' | 'prev_sync';
+
+export interface SeekTimeUpdateGateInput {
+  seekPending: boolean;
+  seekTargetMs: number;
+  seekStartTs: number;
+  timeMs: number;
+  nowTs: number;
+  currentSpeed: number;
+  isPlaying: boolean;
+}
+
+/**
+ * 决策点播用户拖动/滑动/空降与起播自愈的底层 AVPlayer SeekMode：
+ * - 点播统一使用帧精确 `SEEK_CLOSEST`（'closest'），彻底消除 `SEEK_PREV_SYNC` 在长 GOP 视频及短视频上
+ *   强制回退到上一关键帧导致实际落点总比目标早数秒（如拖到 2:04 落到 2:00）的问题；
+ * - 直播流不执行点播精确跳转（由调用方前置拦截）。
+ */
+export function resolvePlayerSeekPrecisionMode(liveStreamMode: boolean): PlayerSeekPrecisionMode {
+  return liveStreamMode ? 'prev_sync' : 'closest';
+}
+
+/**
+ * 判断某播放时刻是否已落在帧精确 seek（SEEK_CLOSEST）目标的有效着陆窗口内：
+ * - 播放态允许随在途耗时与当前倍速自然向前推进；
+ * - 暂停态严格收窄至目标附近 +/-1.5s；
+ * - 彻底淘汰旧版 SEEK_PREV_SYNC 时代被迫放宽的 15~20 秒粗容差。
+ */
+export function isSeekPositionWithinLandedWindow(
+  posMs: number,
+  targetMs: number,
+  seekElapsedMs: number,
+  currentSpeed: number,
+  isPlaying: boolean
+): boolean {
+  if (!Number.isFinite(posMs) || !Number.isFinite(targetMs) || targetMs < 0) {
+    return false;
+  }
+  const safeElapsed: number = Number.isFinite(seekElapsedMs) && seekElapsedMs > 0 ? seekElapsedMs : 0;
+  const safeSpeed: number = Number.isFinite(currentSpeed) && currentSpeed > 0 ? Math.max(1.0, currentSpeed) : 1.0;
+  const minLandedMs: number = Math.max(0, targetMs - SEEK_LANDED_PAST_TOLERANCE_MS);
+  const maxLandedMs: number = isPlaying
+    ? (targetMs + Math.round(safeElapsed * safeSpeed * 1.25) + SEEK_LANDED_FUTURE_TOLERANCE_MS)
+    : (targetMs + SEEK_LANDED_FUTURE_TOLERANCE_MS);
+  return posMs >= minLandedMs && posMs <= maxLandedMs;
+}
+
+/**
+ * 决策在途 seek 期间（seekDone 抵达前）是否抑制原生 timeUpdate：
+ * - 2.5s 正常在途窗口内一律抑制起跳前残留 timeUpdate（对齐鸿蒙官方 VideoPlayer / MusicPlayScene 规范），
+ *   避免短视频微调（如 +1s）或 2:00 -> 2:04 在 600ms 后被旧位置拉回进度条并误清 seekPending；
+ * - 超过 2.5s 仅在漏发 seekDone 且新位置确已落入目标着陆窗口时放行兜底，否则继续交由 seekWatchdog 4.5s 自愈。
+ */
+export function shouldSuppressTimeUpdateDuringSeek(input: SeekTimeUpdateGateInput): boolean {
+  if (!input.seekPending || !Number.isFinite(input.seekTargetMs) || input.seekTargetMs < 0) {
+    return false;
+  }
+  const seekElapsed: number = Math.max(0, input.nowTs - input.seekStartTs);
+  if (seekElapsed < SEEK_IN_TRANSIT_SUPPRESS_MS) {
+    return true;
+  }
+  return !isSeekPositionWithinLandedWindow(
+    input.timeMs,
+    input.seekTargetMs,
+    seekElapsed,
+    input.currentSpeed,
+    input.isPlaying
+  );
+}
+
+/**
+ * 决策在途 seek 期间收到有效推进的 timeUpdate 后是否允许兜底清除 seekPending（仅作漏发 seekDone 兜底）。
+ */
+export function shouldClearSeekPendingOnTimeAdvance(input: SeekTimeUpdateGateInput): boolean {
+  if (!input.seekPending || !Number.isFinite(input.seekTargetMs) || input.seekTargetMs < 0) {
+    return false;
+  }
+  const seekElapsed: number = Math.max(0, input.nowTs - input.seekStartTs);
+  if (seekElapsed < SEEK_IN_TRANSIT_SUPPRESS_MS) {
+    return false;
+  }
+  return isSeekPositionWithinLandedWindow(
+    input.timeMs,
+    input.seekTargetMs,
+    seekElapsed,
+    input.currentSpeed,
+    input.isPlaying
+  );
+}
 
 /**
  * 判断底层 AVPlayer 是否应在下次切视频/重载时干净重建：

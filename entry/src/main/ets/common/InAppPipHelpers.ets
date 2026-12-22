@@ -446,11 +446,19 @@ function findPlaylistIndex(p: InAppPipPayload): number {
   if (rawIdx >= 0 && rawIdx < list.length) {
     const it: VideoCardItem = list[rawIdx];
     const itBv: string = normalizeBvid(it.bvid, it.aid);
-    if (curBv === '' || itBv === curBv) {
+    if ((curBv === '' || itBv === curBv) && (p.cid <= 0 || it.cid <= 0 || it.cid === p.cid)) {
       return rawIdx;
     }
   }
   if (curBv !== '') {
+    if (p.cid > 0) {
+      for (let i = 0; i < list.length; i++) {
+        const itBv: string = normalizeBvid(list[i].bvid, list[i].aid);
+        if (itBv === curBv && list[i].cid === p.cid) {
+          return i;
+        }
+      }
+    }
     for (let i = 0; i < list.length; i++) {
       const itBv: string = normalizeBvid(list[i].bvid, list[i].aid);
       if (itBv === curBv) {
@@ -549,7 +557,10 @@ function clonePayloadBase(p: InAppPipPayload): InAppPipPayload {
     playlistIndex: p.playlistIndex,
     related: p.related !== undefined ? p.related.slice() : undefined,
     history: p.history !== undefined ? p.history.slice() : undefined,
-    playLoopMode: p.playLoopMode
+    playLoopMode: p.playLoopMode,
+    localFilePath: p.localFilePath,
+    preferOffline: p.preferOffline,
+    offlineQualityLabel: p.offlineQualityLabel
   };
 }
 
@@ -686,13 +697,16 @@ export function resolvePipEpisodeSwitch(
       roomId: 0,
       isBangumi: false,
       seasonId: 0,
-      epId: 0,
+      epId: item.epId ?? 0,
       videoWidth: item.width,
       videoHeight: item.height,
       is360: false,
       playlist: p.playlist.slice(),
       playlistIndex: nextIdx,
-      playLoopMode: p.playLoopMode
+      playLoopMode: p.playLoopMode,
+      localFilePath: item.localFilePath,
+      preferOffline: item.preferOffline === true ? true : p.preferOffline,
+      offlineQualityLabel: item.offlineQualityLabel
     };
     return {
       switched: true,
@@ -719,6 +733,7 @@ export function resolvePipEpisodeSwitch(
     next.cid = pt.cid;
     next.duration = pt.duration > 0 ? pt.duration : p.duration;
     next.startMs = 0;
+    next.localFilePath = undefined;
     const pNum: number = pt.page > 0 ? pt.page : (nextIdx + 1);
     return {
       switched: true,

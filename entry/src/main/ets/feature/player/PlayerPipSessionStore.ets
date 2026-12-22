@@ -104,6 +104,8 @@ export interface PlayerPipSessionSnapshot {
   aspectMode: string;
   userOverrodeAspectInVideo: boolean;
   audioOnlyMode: boolean;
+  localFilePath?: string;
+  offlineQualityLabel?: string;
 }
 
 /** 独立直播间应用内小窗 <-> 完整直播页会话快照（与点播共用同一有界 LRU / TTL 仓库，消除直播小窗放大后的聊天气泡与主播信息白屏重载）。 */
