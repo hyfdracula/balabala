@@ -37,6 +37,10 @@ import { buildSubReplyPreviewStateSig, deduplicateRowKeys } from '../../core/com
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  PlayerCommentBoxLayout,
+  resolvePlayerCommentBoxLayout
+} from './PlayerInfoBoxStylePolicy';
 import { isLongCommentText } from './PlayerModels';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
@@ -67,14 +71,16 @@ export struct PlayerCommentSortBarView {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
-  private sortBarPadH(): number {
-    return resolvePlayerCommentSpacing(
+  private sortBarLayout(): PlayerCommentBoxLayout {
+    return resolvePlayerCommentBoxLayout(
+      this.playerInfoBoxStyle,
       this.commentCardSpacing,
       this.isCompactSplit,
       this.isCompactHeight || this.isShortPanel,
       Tokens.pagePad
-    ).listPadH;
+    );
   }
 
   build() {
@@ -219,13 +225,21 @@ export struct PlayerCommentSortBarView {
     .width('100%')
     .alignItems(VerticalAlign.Center)
     .padding(this.insideList
-      ? { left: 0, right: 0, top: 2, bottom: 2 }
+      ? {
+          left: this.sortBarLayout().continuous ? this.sortBarLayout().sortBarPadH : 0,
+          right: this.sortBarLayout().continuous ? this.sortBarLayout().sortBarPadH : 0,
+          top: this.sortBarLayout().continuous ? 6 : 2,
+          bottom: this.sortBarLayout().continuous ? 6 : 2
+        }
       : {
-          left: this.sortBarPadH(),
-          right: this.sortBarPadH(),
+          left: this.sortBarLayout().sortBarPadH,
+          right: this.sortBarLayout().sortBarPadH,
           top: this.isCompactHeight ? 5 : 8,
-          bottom: 4
+          bottom: this.sortBarLayout().sortBarBottomDivider ? 7 : 4
         })
+    .border(this.sortBarLayout().sortBarBottomDivider
+      ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 }
 
@@ -294,11 +308,22 @@ export struct PlayerCommentTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+
+  private boxLayout(): PlayerCommentBoxLayout {
+    return resolvePlayerCommentBoxLayout(
+      this.playerInfoBoxStyle,
+      this.commentCardSpacing,
+      this.isCompactSplit,
+      this.isCompactHeight || this.isShortPanel,
+      Tokens.pagePad
+    );
+  }
 
   private spacingMetrics(): PlayerCommentSpacingMetrics {
     return resolvePlayerCommentSpacing(
@@ -307,6 +332,27 @@ export struct PlayerCommentTabView {
       this.isCompactHeight || this.isShortPanel,
       Tokens.pagePad
     );
+  }
+
+  private commentItemBg(rpid: string): ResourceColor {
+    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
+    if (!this.boxLayout().showCardChrome) {
+      return highlighted ? this.pal.accentTintCard : Color.Transparent;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private commentItemBorder(rpid: string): BorderOptions {
+    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
+    if (!this.boxLayout().showCardChrome) {
+      return {
+        width: { bottom: 0.5 },
+        color: highlighted ? this.pal.accent : this.pal.lineSoft
+      };
+    }
+    return highlighted
+      ? { width: 1.2, color: this.pal.accent }
+      : Mat.cardBorder(this.hdsOn, this.pal);
   }
 
   aboutToAppear(): void {
@@ -519,7 +565,7 @@ export struct PlayerCommentTabView {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: this.spacingMetrics().listSpace, scroller: this.scroller }) {
+        List({ space: this.boxLayout().listSpace, scroller: this.scroller }) {
           if (this.usesScrollableSortBar()) {
             ListItem() {
               Column({ space: 4 }) {
@@ -552,18 +598,30 @@ export struct PlayerCommentTabView {
           LazyForEach(this.commentSource, (row: PlayerCommentRow) => {
             ListItem() {
               if (this.isAiFolded(row.item, row.item.rpid) && row.item.rpid !== this.highlightMainRpid) {
-                AiCommentFoldBar({
-                  reason: row.item.aiBotReason ?? '',
-                  score: row.item.aiBotScore ?? 0,
-                  isRuleHit: row.item.aiBotRuleHit === true,
-                  canBlock: row.item.mid > 0,
-                  onExpand: () => {
-                    this.onUnfoldAiComment(row.item.rpid);
-                  },
-                  onBlock: () => {
-                    this.onBlockAiCommentUser(row.item);
-                  }
+                Row() {
+                  AiCommentFoldBar({
+                    reason: row.item.aiBotReason ?? '',
+                    score: row.item.aiBotScore ?? 0,
+                    isRuleHit: row.item.aiBotRuleHit === true,
+                    canBlock: row.item.mid > 0,
+                    onExpand: () => {
+                      this.onUnfoldAiComment(row.item.rpid);
+                    },
+                    onBlock: () => {
+                      this.onBlockAiCommentUser(row.item);
+                    }
+                  })
+                }
+                .width('100%')
+                .padding({
+                  left: this.boxLayout().foldBarOuterPadH,
+                  right: this.boxLayout().foldBarOuterPadH,
+                  top: this.boxLayout().foldBarOuterPadV,
+                  bottom: this.boxLayout().foldBarOuterPadV
                 })
+                .border(this.boxLayout().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                  : { width: 0, color: Color.Transparent })
               } else {
                 Row({ space: this.spacingMetrics().rowGap }) {
                   CachedAvatarImage({
@@ -878,16 +936,14 @@ export struct PlayerCommentTabView {
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
                 .padding({
-                  left: this.spacingMetrics().cardPadH,
-                  right: this.spacingMetrics().cardPadH,
-                  top: this.spacingMetrics().cardPadTop,
-                  bottom: this.spacingMetrics().cardPadBottom
+                  left: this.boxLayout().itemPadH,
+                  right: this.boxLayout().itemPadH,
+                  top: this.boxLayout().itemPadTop,
+                  bottom: this.boxLayout().itemPadBottom
                 })
-                .borderRadius(this.spacingMetrics().cardRadius)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid
-                  ? { width: 1.2, color: this.pal.accent }
-                  : Mat.cardBorder(this.hdsOn, this.pal))
+                .borderRadius(this.boxLayout().itemRadius)
+                .backgroundColor(this.commentItemBg(row.item.rpid))
+                .border(this.commentItemBorder(row.item.rpid))
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
                     markCommentCardTouchDown(this.copyTapGuard);
@@ -954,14 +1010,15 @@ export struct PlayerCommentTabView {
             .alignItems(HorizontalAlign.Center)
           }
         }
+        .id('player_comment_list')
         .layoutWeight(1)
         .width('100%')
         .cachedCount(6)
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
-          left: this.spacingMetrics().listPadH,
-          right: this.spacingMetrics().listPadH,
-          top: this.isPanelImmersive ? 0 : this.spacingMetrics().listPadTop,
+          left: this.boxLayout().listPadH,
+          right: this.boxLayout().listPadH,
+          top: this.isPanelImmersive ? 0 : this.boxLayout().listPadTop,
           bottom: 0
         })
         .scrollBar(BarState.Off)

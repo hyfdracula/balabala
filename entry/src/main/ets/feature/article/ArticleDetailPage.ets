@@ -53,6 +53,10 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
+  SiblingCommentBoxLayout,
+  resolveSiblingCommentBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
+import {
   COMMENT_LONG_PRESS_DURATION_MS,
   CommentTapGuardState,
   createCommentTapGuardState,
@@ -187,6 +191,7 @@ export struct ArticleDetailPage {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
@@ -197,6 +202,31 @@ export struct ArticleDetailPage {
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
     return resolveCardCommentSpacing(this.commentCardSpacing, 10, 10, 32, 4);
+  }
+
+  private mainCommentBox(): SiblingCommentBoxLayout {
+    return resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 10, 10, 32, 4);
+  }
+
+  private mainCommentItemBg(rpid: string): ResourceColor {
+    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
+    if (!this.mainCommentBox().showCardChrome) {
+      return highlighted ? Tokens.accentTintCard : Color.Transparent;
+    }
+    return Mat.cardBg(this.hdsOn);
+  }
+
+  private mainCommentItemBorder(rpid: string): BorderOptions {
+    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
+    if (!this.mainCommentBox().showCardChrome) {
+      return {
+        width: { bottom: 0.5 },
+        color: highlighted ? Tokens.accent : Tokens.line
+      };
+    }
+    return highlighted
+      ? { width: 1.2, color: Tokens.accent }
+      : Mat.cardBorder(this.hdsOn);
   }
 
   private subCommentSpacing(): FlatCommentSpacingMetrics {
@@ -2280,17 +2310,27 @@ export struct ArticleDetailPage {
                       onLoadNextFiltered: () => { void this.loadMoreArticleComments(true); }
                     })
                   } else {
-                  Column({ space: this.mainCommentSpacing().listSpace }) {
+                  Column({ space: this.mainCommentBox().listSpace }) {
                   ForEach(this.comments, (c: CommentItem, idx: number) => {
                     if (this.isAiFolded(c) && c.rpid !== this.highlightMainRpid) {
-                      AiCommentFoldBar({
-                        reason: c.aiBotReason ?? '',
-                        score: c.aiBotScore ?? 0,
-                        isRuleHit: c.aiBotRuleHit === true,
-                        canBlock: c.mid > 0,
-                        onExpand: () => { this.unfoldAiComment(c.rpid); },
-                        onBlock: () => { this.blockArticleAiCommentUser(c); }
+                      Row() {
+                        AiCommentFoldBar({
+                          reason: c.aiBotReason ?? '',
+                          score: c.aiBotScore ?? 0,
+                          isRuleHit: c.aiBotRuleHit === true,
+                          canBlock: c.mid > 0,
+                          onExpand: () => { this.unfoldAiComment(c.rpid); },
+                          onBlock: () => { this.blockArticleAiCommentUser(c); }
+                        })
+                      }
+                      .width('100%')
+                      .padding({
+                        top: this.mainCommentBox().foldBarPadV,
+                        bottom: this.mainCommentBox().foldBarPadV
                       })
+                      .border(this.mainCommentBox().showBottomDivider
+                        ? { width: { bottom: 0.5 }, color: Tokens.line }
+                        : { width: 0, color: Color.Transparent })
                     } else {
                     Row({ space: this.mainCommentSpacing().rowGap }) {
                       VerifiedAvatarView({
@@ -2493,16 +2533,14 @@ export struct ArticleDetailPage {
                     }
                     .width('100%')
                     .padding({
-                      left: this.mainCommentSpacing().cardPadH,
-                      right: this.mainCommentSpacing().cardPadH,
-                      top: this.mainCommentSpacing().cardPadTop,
-                      bottom: this.mainCommentSpacing().cardPadBottom
+                      left: this.mainCommentBox().itemPadH,
+                      right: this.mainCommentBox().itemPadH,
+                      top: this.mainCommentBox().itemPadTop,
+                      bottom: this.mainCommentBox().itemPadBottom
                     })
-                    .borderRadius(this.mainCommentSpacing().cardRadius)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
-                      ? { width: 1.2, color: Tokens.accent }
-                      : Mat.cardBorder(this.hdsOn))
+                    .borderRadius(this.mainCommentBox().itemRadius)
+                    .backgroundColor(this.mainCommentItemBg(c.rpid))
+                    .border(this.mainCommentItemBorder(c.rpid))
                     .alignItems(VerticalAlign.Top)
                     .onTouch((ev: TouchEvent) => {
                       if (ev.type === TouchType.Down) {

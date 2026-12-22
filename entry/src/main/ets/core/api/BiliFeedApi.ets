@@ -1,6 +1,11 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { extractAppFeedPubdate } from '../../common/CoverPubTimePolicy';
+import {
+  extractAppFeedViewCount,
+  extractStandardFeedViewCount,
+  parseFeedCountText
+} from '../../common/CoverViewCountPolicy';
 import { DiagLog } from '../../common/DiagLog';
 import {
   extractAppFollowAndBadge,
@@ -192,26 +197,7 @@ function parseDurationText(raw: string): number {
 }
 
 function parseCountText(v: Object | undefined | null): number {
-  if (typeof v === 'number') {
-    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
-  }
-  if (typeof v !== 'string') {
-    return 0;
-  }
-  const s: string = v.trim().replace(/,/g, '');
-  if (s === '' || s === '-') {
-    return 0;
-  }
-  if (s.indexOf('亿') >= 0) {
-    const n: number = Number(s.replace(/亿.*/g, ''));
-    return Number.isFinite(n) && n > 0 ? Math.round(n * 100000000) : 0;
-  }
-  if (s.indexOf('万') >= 0) {
-    const n: number = Number(s.replace(/万.*/g, ''));
-    return Number.isFinite(n) && n > 0 ? Math.round(n * 10000) : 0;
-  }
-  const n: number = Number(s);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  return parseFeedCountText(v);
 }
 
 function parseOptionalCount(v: Object | undefined | null): number | undefined {
@@ -349,7 +335,7 @@ function parseStandardVideo(
     ownerFace: owner !== null && asStr(owner['face']) !== ''
       ? Format.imgUrl(asStr(owner['face']), 100)
       : Format.imgUrl(asStr(raw['upic']), 100),
-    viewCount: stat !== null ? parseCountText(stat['view']) : parseCountText(raw['play']),
+    viewCount: extractStandardFeedViewCount(stat, raw),
     danmakuCount: stat !== null
       ? parseCountText(stat['danmaku'] ?? stat['danmakus'])
       : parseCountText(raw['video_review'] ?? raw['danmaku']),
@@ -620,7 +606,6 @@ export class BiliFeedApi {
         ? asStr(obj['bvid'])
         : (playerArgs !== null ? asStr(playerArgs['bvid']) : '');
       const bvid: string = rawBv !== '' ? rawBv : avToBv(aid);
-      const coverTxt: string = asStr(obj['cover_left_text_1']);
       const coverTxt2: string = asStr(obj['cover_left_text_2']).trim();
       const coverIcon2: number = asNum(obj['cover_left_icon_2']);
       const coverDesc2: string = asStr(obj['cover_left_2_content_description']);
@@ -701,7 +686,7 @@ export class BiliFeedApi {
         ownerName: args !== null ? asStr(args['up_name']) : asStr(obj['desc']),
         ownerMid: args !== null ? asNum(args['up_id']) : 0,
         ownerFace: Format.imgUrl(rawAppFace, 100),
-        viewCount: parseCountText(coverTxt),
+        viewCount: extractAppFeedViewCount(obj, appStat, playerArgs),
         danmakuCount: appDanmaku,
         likeCount: appLike,
         replyCount: appReply,

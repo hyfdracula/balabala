@@ -169,6 +169,7 @@ import {
   shouldRefreshLivePipMeta
 } from '../player/PlayerPipSessionStore';
 import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from '../player/PlayerLiveView';
+import { resolvePlayerPanelUsesSurfaceBg } from '../player/PlayerInfoBoxStylePolicy';
 import { PlayerFansMedalSheetView, PlayerQualitySheetView } from '../player/PlayerMediaSheets';
 import { PlayerMoreOptionsSheetView } from '../player/PlayerMoreOptionsSheet';
 import { VideoFrameCaptureHelper } from '../../core/player/VideoFrameCaptureHelper';
@@ -243,6 +244,7 @@ export struct LivePlayerPage {
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
   @StorageLink(StorageKeys.PLAYER_WIN_HEIGHT_VP) winHeightVp: number = Adaptive.currentHeightVp();
   @StorageLink('playerWinMetricsRev') @Watch('onWinSizeChange') winMetricsRev: number = 0;
@@ -552,6 +554,10 @@ export struct LivePlayerPage {
       subSheetOpen: false,
       dragResizeEnabled: this.playerSplitDragResizeOn
     });
+  }
+
+  private livePanelSurfaceBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
 
   private isWideSplitLayout(): boolean {
@@ -944,7 +950,7 @@ export struct LivePlayerPage {
       this.avCtrl.reconcileUiStateNow();
       void this.avCtrl.handleForegroundReturn(this.surfaceId);
     }
-    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
+    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg(), false);
     Adaptive.refreshFromWindow(false);
     this.reconcileFoldOrientation(true);
     void SafeArea.syncPlayerAutoRotatePolicy(
@@ -3113,7 +3119,8 @@ export struct LivePlayerPage {
       return this.handleBackAction();
     });
     KeyboardShortcuts.registerPlayerActionHandler(this.shortcutToken, (action: string): boolean => {
-      if (this.pageDisposed || !this.pageActive) {
+      if (this.pageDisposed || !this.pageActive ||
+        AppStorage.get<boolean>(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) === true) {
         return false;
       }
       if (action === 'play_pause' && this.avCtrl !== null) {
@@ -4564,7 +4571,7 @@ export struct LivePlayerPage {
           .layoutWeight(1)
           .width('100%')
           .height(this.livePanelMetrics.wideSplit ? '100%' : undefined)
-          .backgroundColor(this.pal.bg)
+          .backgroundColor(this.livePanelSurfaceBg())
           .border({ width: { left: this.livePanelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
           .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
 
@@ -4603,11 +4610,11 @@ export struct LivePlayerPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
+        .backgroundColor(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg())
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
+      .backgroundColor(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg())
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
 
       if (this.shouldShowSplitResizeHandle()) {
@@ -4660,7 +4667,7 @@ export struct LivePlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
+    .backgroundColor(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg())
     .onShown(() => {
       this.pageActive = true;
       this.resetTransientGestureState();

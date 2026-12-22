@@ -6,6 +6,12 @@ import {
   resolveCoverPubTimePlan,
   SHOW_COVER_PUB_TIME_DEFAULT
 } from '../../common/CoverPubTimePolicy';
+import {
+  CoverViewCountBadge,
+  CoverViewCountPlan,
+  resolveCoverViewCountPlan,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../../common/CoverViewCountPolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -76,6 +82,7 @@ export struct MorphVideoCard {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
@@ -396,6 +403,17 @@ export struct MorphVideoCard {
       pubdate: this.item.pubdate,
       isLive: this.item.isLive,
       allowCoverPubTime: true,
+      coverWidthVp: this.coverWidthVp(),
+      compactGrid: this.layoutMode === 'grid3',
+      isCompactCover: this.isCompactCoverOverlay()
+    });
+  }
+
+  private coverViewCountPlan(): CoverViewCountPlan {
+    return resolveCoverViewCountPlan({
+      enabled: this.showCoverViewCount,
+      viewCount: this.item.viewCount,
+      isLive: this.item.isLive,
       coverWidthVp: this.coverWidthVp(),
       compactGrid: this.layoutMode === 'grid3',
       isCompactCover: this.isCompactCoverOverlay()
@@ -945,10 +963,10 @@ export struct MorphVideoCard {
           // 底部微暗渐变蒙层（保障白字时长与播放量在明亮封面上清晰可读）
           Row()
             .width('100%')
-            .height(this.layoutMode === 'grid3' ? 26 : 36)
+            .height(this.layoutMode === 'grid3' ? 30 : 36)
             .linearGradient({
               angle: 180,
-              colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+              colors: [['#00000000', 0.0], [this.layoutMode === 'grid3' ? '#AD000000' : '#9E000000', 1.0]]
             })
             .hitTestBehavior(HitTestMode.None)
 
@@ -972,22 +990,16 @@ export struct MorphVideoCard {
               Blank()
             } else {
               Row() {
-                if (this.item.viewCount > 0 || this.showCoverDanmaku()) {
+                if (this.coverViewCountPlan().showOnCover || this.showCoverDanmaku()) {
                   Row({ space: this.layoutMode === 'large' ? 10 : (this.isCompactCoverOverlay() ? 5 : 7) }) {
-                    if (this.item.viewCount > 0) {
-                      Row({ space: this.isCompactCoverOverlay() ? 2 : 2.5 }) {
-                        SymbolGlyph($r('sys.symbol.play_circle'))
-                          .fontSize(this.isCompactCoverOverlay() ? 10 : 11)
-                          .maxFontScale(1.15)
-                          .fontColor(['#F2FFFFFF'])
-                        Text(Format.count(this.item.viewCount))
-                          .fontSize(this.isCompactCoverOverlay() ? 9.5 : 10.5)
-                          .maxFontScale(1.15)
-                          .fontColor('#F2FFFFFF')
-                          .maxLines(1)
-                      }
-                      .alignItems(VerticalAlign.Center)
-                      .flexShrink(0)
+                    if (this.coverViewCountPlan().showOnCover) {
+                      CoverViewCountBadge({
+                        text: this.coverViewCountPlan().text,
+                        iconSize: this.coverViewCountPlan().iconSize,
+                        fontSize: this.coverViewCountPlan().fontSize,
+                        maxFontScale: this.coverViewCountPlan().maxFontScale,
+                        gap: this.coverViewCountPlan().gap
+                      })
                     }
                     if (this.showCoverDanmaku()) {
                       Row({ space: this.isCompactCoverOverlay() ? 2 : 2.5 }) {
@@ -995,6 +1007,7 @@ export struct MorphVideoCard {
                           .fontSize(this.isCompactCoverOverlay() ? 10 : 11)
                           .maxFontScale(1.15)
                           .fontColor(['#F2FFFFFF'])
+                          .flexShrink(0)
                         Text(Format.count(this.item.danmakuCount))
                           .fontSize(this.isCompactCoverOverlay() ? 9.5 : 10.5)
                           .maxFontScale(1.15)
@@ -1006,36 +1019,41 @@ export struct MorphVideoCard {
                     }
                   }
                   .alignItems(VerticalAlign.Center)
-                  .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-                  .animation(this.morphActive && !this.reuseMorphSuppressed
-                    ? Motion.fadeOpts(Motion.fade, this.animationSpeed)
-                    : null)
+                  .constraintSize({ minWidth: 0 })
+                  .flexShrink(1)
                 }
               }
               .layoutWeight(1)
-              .margin({ right: 4 })
+              .constraintSize({ minWidth: 0 })
+              .margin({ right: this.layoutMode === 'grid3' ? 3 : 4 })
               .alignItems(VerticalAlign.Center)
               .clip(true)
             }
             if (!this.item.isLive && this.item.duration > 0) {
               Text(Format.duration(this.item.duration))
-                .fontSize(this.layoutMode === 'grid3' ? 9.5 : (this.isCompactCoverOverlay() ? 9.5 : 10.5))
-                .maxFontScale(1.15)
+                .fontSize(this.layoutMode === 'grid3' ? 9 : (this.isCompactCoverOverlay() ? 9.5 : 10.5))
+                .maxFontScale(this.layoutMode === 'grid3' ? 1.08 : 1.15)
                 .fontColor('#FFFFFF')
                 .maxLines(1)
-                .padding({
-                  left: this.isCompactCoverOverlay() ? 4 : 5,
-                  right: this.isCompactCoverOverlay() ? 4 : 5,
-                  top: 1.5,
-                  bottom: 1.5
-                })
-                .borderRadius(5)
+                .padding(this.layoutMode === 'grid3'
+                  ? { left: 3.5, right: 3.5, top: 1, bottom: 1 }
+                  : {
+                    left: this.isCompactCoverOverlay() ? 4 : 5,
+                    right: this.isCompactCoverOverlay() ? 4 : 5,
+                    top: 1.5,
+                    bottom: 1.5
+                  })
+                .borderRadius(this.layoutMode === 'grid3' ? 4 : 5)
                 .backgroundColor('#80000000')
                 .flexShrink(0)
             }
           }
           .width('100%')
-          .padding({ left: 6, right: 6, bottom: 5 })
+          .padding({
+            left: this.layoutMode === 'grid3' ? 4 : 6,
+            right: this.layoutMode === 'grid3' ? 4 : 6,
+            bottom: this.layoutMode === 'grid3' ? 4 : 5
+          })
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
 

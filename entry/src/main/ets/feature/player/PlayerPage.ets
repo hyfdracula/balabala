@@ -111,6 +111,7 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { VideoGalleryHelper, VideoGallerySaveResult } from '../../common/VideoGalleryHelper';
+import { resolvePlayerIntroViewCount } from '../../common/CoverViewCountPolicy';
 import { VideoFrameCaptureHelper } from '../../core/player/VideoFrameCaptureHelper';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import { AsrAudioSourceCandidate, formatAsrCompleteToast } from '../../core/api/AsrAudioPolicy';
@@ -402,6 +403,7 @@ import {
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePanelHost';
 import {
+  playerCanMountPlayerDirectionShortcuts,
   playerCanMountVolPanelNow,
   playerComputeVolumeDragSpan,
   playerShouldKeepVolPanelWarm,
@@ -595,6 +597,7 @@ import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerScreenshotCtrlBtn } from './PlayerScreenshotBtn';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
+import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerStaffSheetHost } from './PlayerStaffStrip';
 import { PlayerAiTabView } from './PlayerAiTab';
@@ -672,6 +675,7 @@ export struct PlayerPage {
   @StorageLink('playerWideSplitRatio') @Watch('onWideSplitRatioChange') playerWideSplitRatio: number = PrefsStore.settings().playerWideSplitRatio;
   @StorageLink(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON) @Watch('onSplitDragResizeSettingChange') playerSplitDragResizeOn: boolean = PrefsStore.settings().playerSplitDragResizeOn;
   @StorageLink(StorageKeys.PLAYER_DUAL_SPLIT_RATIO) @Watch('onDualSplitRatioChange') playerDualSplitRatio: number = PrefsStore.settings().playerDualSplitRatio;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
@@ -718,6 +722,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) @Watch('onGlobalFollowRevChange') followUpRev: number = 0;
   @StorageLink('bigImg') bigImg: string = '';
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
   @StorageLink('kbdTextInputFocused') kbdTextInputFocused: boolean = false;
 
   // 播放状态
@@ -5434,8 +5439,10 @@ export struct PlayerPage {
     }
     if (this.volState.sysVolReady && this.canKeepVolPanelWarm(false)) {
       const curVol: number = this.readFreshSystemVolume();
-      this.volState.reconcileFreshStep(curVol);
-      this.mountVolPanelAt(curVol);
+      const reconciled: boolean = this.volState.prepareKeyboardStep(curVol, Date.now());
+      if (!this.volPanel.mounted || reconciled) {
+        this.mountVolPanelAt(curVol);
+      }
     }
   }
 
@@ -5449,7 +5456,7 @@ export struct PlayerPage {
   private toggleKeyboardMute(): void {
     this.prepareKeyboardVolumeSync();
     const curRatio: number = this.volState.currentRatio();
-    if (!this.isKeyboardMuted && curRatio > 0.01) {
+    if (curRatio > 0.01) {
       this.preMuteVolRatio = Math.max(0.15, curRatio);
       this.isKeyboardMuted = true;
       this.applySteplessVolume(0.0, false);
@@ -5559,7 +5566,7 @@ export struct PlayerPage {
   }
 
   private handlePlayerShortcutAction(action: string): boolean {
-    if (!this.pageActive || this.pageDisposed) {
+    if (!this.pageActive || this.pageDisposed || this.audioPlayerSheetOpen) {
       return false;
     }
     if (this.screenLocked) {
@@ -5621,11 +5628,27 @@ export struct PlayerPage {
     return false;
   }
 
+  private canMountPlayerDirectionShortcuts(): boolean {
+    return playerCanMountPlayerDirectionShortcuts({
+      pageActive: this.pageActive,
+      pageDisposed: this.pageDisposed,
+      anySheetOpen: this.hasAnySheetOpen(),
+      textInputFocused: this.kbdTextInputFocused,
+      bigImgOpen: this.bigImg !== '',
+      audioPlayerSheetOpen: this.audioPlayerSheetOpen
+    });
+  }
+
   private isPlayerKeyShortcutBlocked(): boolean {
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
-    return !this.pageActive || this.pageDisposed || KeyboardShortcuts.isTextInputFocused() ||
-      (openImg !== undefined && openImg !== '') ||
-      AppStorage.get<boolean>('audioPlayerSheetOpen') === true || this.hasAnySheetOpen();
+    return !playerCanMountPlayerDirectionShortcuts({
+      pageActive: this.pageActive,
+      pageDisposed: this.pageDisposed,
+      anySheetOpen: this.hasAnySheetOpen(),
+      textInputFocused: KeyboardShortcuts.isTextInputFocused(),
+      bigImgOpen: openImg !== undefined && openImg !== '',
+      audioPlayerSheetOpen: AppStorage.get<boolean>(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) === true
+    });
   }
 
   private canKeyboardRightBoostNow(): boolean {
@@ -5811,11 +5834,11 @@ export struct PlayerPage {
       const stepMs: number = code === KEY_L ? 10000 : 5000;
       return this.seekByKeyboard(stepMs) ? markHandled() : false;
     }
-    if ((code === KEY_DPAD_UP && this.isFullscreen) || code === KEY_EQUALS || code === KEY_PLUS) {
+    if (code === KEY_DPAD_UP || code === KEY_EQUALS || code === KEY_PLUS) {
       this.adjustKeyboardVolume(0.1);
       return markHandled();
     }
-    if ((code === KEY_DPAD_DOWN && this.isFullscreen) || code === KEY_MINUS) {
+    if (code === KEY_DPAD_DOWN || code === KEY_MINUS) {
       this.adjustKeyboardVolume(-0.1);
       return markHandled();
     }
@@ -7397,7 +7420,7 @@ export struct PlayerPage {
       this.avCtrl.reconcileUiStateNow();
       void this.avCtrl.handleForegroundReturn(liveSid);
     }
-    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
+    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
     SafeArea.scheduleSettledInsetsRefresh();
     this.syncKeepScreenOnState(true);
     this.colorHost.setPausedIfActive(this.audioOnlyMode);
@@ -14882,7 +14905,7 @@ export struct PlayerPage {
       if (active) {
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       } else {
-        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
+        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
         const pipSettled: boolean = this.avCtrl === null || (!this.avCtrl.isPipActive() && !this.avCtrl.isPipRestoring());
         if (pipSettled) {
           SafeArea.scheduleSettledInsetsRefresh();
@@ -14965,7 +14988,7 @@ export struct PlayerPage {
       if (!ok) {
         this.enteringPip = false;
         this.scheduleVolPanelWarmup(220);
-        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
+        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
         if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
           void this.openInAppMiniWindow(false, '当前窗口暂不支持系统画中画，已切入应用内小窗');
         } else {
@@ -20270,6 +20293,10 @@ export struct PlayerPage {
     return this.panelMetrics.wideSplit ? (this.panelMetrics.topInset + 8) : (this.panelMetrics.shortPanel ? 6 : 8);
   }
 
+  private playerPanelSurfaceBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
+  }
+
   private playerPanelHeaderHeight(pane: PanelHeaderDualPane = 'none'): number {
     const topPad: number = this.playerPanelHeaderTopPad();
     const effTab: string = (pane === 'right' || this.isBottomDualColumnPanel())
@@ -20529,7 +20556,10 @@ export struct PlayerPage {
       isChargePreview: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargePreview === true,
       isChargeQa: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargeQa === true,
       descExpanded: this.descExpanded,
-      viewCount: this.detail !== null ? this.detail.viewCount : 0,
+      viewCount: resolvePlayerIntroViewCount(
+        (this.detail !== null && (this.currentBvid === '' || this.detail.bvid === this.currentBvid)) ? this.detail.viewCount : 0,
+        this.param.viewCount
+      ),
       danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,
       pubdate: this.detail !== null ? this.detail.pubdate : 0,
       liked: this.liked,
@@ -23426,7 +23456,7 @@ export struct PlayerPage {
               }
               .width('100%')
               .height('100%')
-              .backgroundColor(this.pal.bg)
+              .backgroundColor(this.playerPanelSurfaceBg())
               .clip(true)
 
               // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，
@@ -23568,7 +23598,7 @@ export struct PlayerPage {
               }
               .width('100%')
               .height('100%')
-              .backgroundColor(this.pal.bg)
+              .backgroundColor(this.playerPanelSurfaceBg())
 
               // 评论页：悬浮液态玻璃圆形发评论键（固定锚点容器 + 原位淡入缩放，彻底杜绝切页退场塌缩或漂移至左上角）
               if (this.fabHostMounted) {
@@ -23606,7 +23636,7 @@ export struct PlayerPage {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor(this.isFullscreen ? '#000000' : this.pal.bg)
+        .backgroundColor(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg())
 
         if (this.shouldShowSplitResizeHandle()) {
           PlayerSplitResizeHandle({
@@ -24016,8 +24046,8 @@ export struct PlayerPage {
           .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
           .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
 
-        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（右方向键交由 onKeyPreIme/onKeyEvent 区分短按快进与长按 0.5 秒倍速；弹窗/大图/输入态自动卸载）
-        if (this.pageActive && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
+        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（右方向键交由 onKeyPreIme/onKeyEvent 区分短按快进与长按 0.5 秒倍速；全屏与非全屏统一支持 ← / ↑ / ↓，弹窗/大图/音频覆盖层/输入态自动卸载）
+        if (this.canMountPlayerDirectionShortcuts()) {
           Row()
             .width(0)
             .height(0)
@@ -24025,12 +24055,6 @@ export struct PlayerPage {
             .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
               this.handlePlayerShortcutAction('seek_back');
             })
-        }
-        if (this.pageActive && this.isFullscreen && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
-          Row()
-            .width(0)
-            .height(0)
-            .hitTestBehavior(HitTestMode.None)
             .keyboardShortcut(FunctionKey.DPAD_UP, [], () => {
               this.handlePlayerShortcutAction('vol_up');
             })
@@ -24045,7 +24069,7 @@ export struct PlayerPage {
       .focusable(true)
       .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
       .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
-      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.pal.bg))
+      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg()))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
@@ -24064,7 +24088,7 @@ export struct PlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.pal.bg))
+    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg()))
     .onReady((ctx: NavDestinationContext) => {
       this.navDestCtx = ctx;
       const sz: number = this.stack.size();

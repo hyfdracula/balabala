@@ -51,7 +51,14 @@ import {
   subReplyShowRootToastFeedback
 } from '../../core/comment/SubReplyRootPolicy';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  PlayerInfoBoxStyle,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleShortLabel,
+  playerInfoBoxStyleToastText
+} from '../player/PlayerInfoBoxStylePolicy';
 import { CommentSpacingSheet } from './CommentSpacingSheet';
+import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
   OptionSheetContent,
   PickOption,
@@ -364,6 +371,15 @@ export struct SettingsDynCommentPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'infoBoxStyle') {
+      PlayerInfoBoxStyleSheet({
+        selectedStyle: normalizePlayerInfoBoxStyle(this.cfg.playerInfoBoxStyle),
+        onSelect: (style: PlayerInfoBoxStyle) => {
+          const normalized: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(style);
+          this.save((c: AppSettings) => { c.playerInfoBoxStyle = normalized; });
+          Toast.ok(playerInfoBoxStyleToastText(normalized));
+        }
+      })
     } else if (this.sheetKind === 'commentSpacing') {
       CommentSpacingSheet({
         selectedMode: normalizeCommentCardSpacing(this.cfg.commentCardSpacing),
@@ -635,6 +651,18 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('subPreview'); }
                 })
                   .id('settings_sub_reply_preview_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '信息框展示样式',
+                  subtitle: '选择圆角卡片式（默认）或官方通栏接续式分隔线排版（播放页评论、相关推荐、直播弹幕及动态/专栏评论同步生效）',
+                  valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onTap: () => { this.openSheet('infoBoxStyle'); }
+                })
+                  .id('settings_comment_info_box_style_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),

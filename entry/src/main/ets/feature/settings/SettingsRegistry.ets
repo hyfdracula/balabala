@@ -81,7 +81,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、大屏分栏与评论区调节、发现视频音乐、Story 连刷、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -90,8 +90,8 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、评论信息框间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
   },
@@ -545,6 +545,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_info_box_style',
+    title: '播放页信息区样式（圆角卡片式默认 / 官方接续式通栏分隔线）',
+    simpleTitle: '播放页信息区样式（官方接续式 / 圆角卡片式）',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '播放页信息区 信息区 信息框 信息框样式 信息框展示样式 评论框 评论信息框 评论卡片 相关推荐 卡片式 圆形卡片 圆角卡片 接续式 官方接续 官方样式 通栏 分隔线 扁平 列表样式 直播弹幕列表 弹幕框 动态评论 专栏评论',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'info_box_style',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_season_preview',
     title: '详情页合集显示视频预览（关闭切换为官方精简横条）',
     simpleTitle: '详情页合集精简横条 / 视频预览',
@@ -797,13 +809,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // ===== 3. 首页与动态 =====
   {
     id: 'sr_home_feed',
-    title: '首页与推荐（推荐源 / 推荐理由 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
+    title: '首页与推荐（推荐源 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 封面 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 封面 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',
     basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_cover_view_count',
+    title: '视频封面显示播放量（双列 / 三列 / 长条 / 大封面）',
+    subtitle: '首页与动态 → 首页与推荐 → 推荐源与内容策略',
+    keywords: '视频封面 封面 播放量 观看 观看数 观看量 播放数 播放次数 封面播放量 左下角 三列 双列 首页 推荐 动态 卡片 隐藏播放量 PiliNara pilinara',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'rcmd',
+    basic: true,
     simpleId: 'home_feed'
   },
   {
@@ -920,7 +943,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_comment_card_spacing',
     title: '评论信息框间距（极紧凑 / 紧凑 / 标准默认 / 宽松四档调节）',
     subtitle: '首页与动态 → 动态与评论 → 评论区显示与交互',
-    keywords: '评论 评论区 评论框 信息框 评论卡片 评论间距 评论留白 评论边距 信息框间距 评论信息框间距 评论卡片间距 间距 留白 边距 内边距 外边距 上下左右 太大 紧凑 极紧凑 标准 宽松 密度 紧凑模式 排版 楼中楼 视频评论 动态评论 专栏评论 竖屏评论',
+    keywords: '评论 评论区 评论框 信息框 信息框样式 官方接续 接续式 圆形卡片 圆角卡片 评论卡片 评论间距 评论留白 评论边距 信息框间距 评论信息框间距 评论卡片间距 间距 留白 边距 内边距 外边距 上下左右 太大 紧凑 极紧凑 标准 宽松 密度 紧凑模式 排版 楼中楼 视频评论 动态评论 专栏评论 竖屏评论',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'comment_ui',

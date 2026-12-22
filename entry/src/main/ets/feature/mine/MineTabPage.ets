@@ -1,6 +1,12 @@
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverViewCountBadge,
+  CoverViewCountPlan,
+  resolveCoverViewCountPlan,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../../common/CoverViewCountPolicy';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
@@ -127,6 +133,7 @@ export struct MineTabPage {
   @StorageLink('generalRev') @Watch('onMineSettingsChange') generalRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
   @StorageLink('mineUnreadMsg') unreadMsgCount: number = 0;
 
@@ -1130,6 +1137,17 @@ export struct MineTabPage {
     this.stack.pushPathByName('up_space', p);
   }
 
+  private watchLaterCoverViewCountPlan(item: VideoCardItem): CoverViewCountPlan {
+    return resolveCoverViewCountPlan({
+      enabled: this.showCoverViewCount,
+      viewCount: item.viewCount,
+      isLive: item.isLive,
+      coverWidthVp: 156,
+      compactGrid: false,
+      isCompactCover: true
+    });
+  }
+
   private progressRatio(item: VideoCardItem): number {
     if (item.duration <= 0 || item.progressSec <= 0) {
       return 0;
@@ -1224,15 +1242,55 @@ export struct MineTabPage {
                       .position({ x: 5, y: 5 })
                   }
 
-                  if (item.duration > 0) {
-                    Text(Format.duration(item.duration))
-                      .fontSize(10)
-                      .maxFontScale(1.15)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                      .borderRadius(5)
-                      .backgroundColor('#99000000')
-                      .position({ right: 6, bottom: 8 })
+                  if (this.watchLaterCoverViewCountPlan(item).showOnCover || item.duration > 0) {
+                    Row()
+                      .width('100%')
+                      .height(32)
+                      .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                      .linearGradient({
+                        angle: 180,
+                        colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                      })
+                      .hitTestBehavior(HitTestMode.None)
+
+                    Row() {
+                      Row() {
+                        if (this.watchLaterCoverViewCountPlan(item).showOnCover) {
+                          CoverViewCountBadge({
+                            text: this.watchLaterCoverViewCountPlan(item).text,
+                            iconSize: this.watchLaterCoverViewCountPlan(item).iconSize,
+                            fontSize: this.watchLaterCoverViewCountPlan(item).fontSize,
+                            maxFontScale: this.watchLaterCoverViewCountPlan(item).maxFontScale,
+                            gap: this.watchLaterCoverViewCountPlan(item).gap
+                          })
+                        }
+                      }
+                      .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
+                      .margin({ right: 4 })
+                      .alignItems(VerticalAlign.Center)
+                      .clip(true)
+
+                      if (item.duration > 0) {
+                        Text(Format.duration(item.duration))
+                          .fontSize(10)
+                          .maxFontScale(1.12)
+                          .maxLines(1)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                          .borderRadius(5)
+                          .backgroundColor('#99000000')
+                          .flexShrink(0)
+                      }
+                    }
+                    .width('100%')
+                    .padding({
+                      left: 6,
+                      right: 6,
+                      bottom: (item.progressSec > 0 && item.duration > 0) ? 7 : 5
+                    })
+                    .alignItems(VerticalAlign.Center)
+                    .hitTestBehavior(HitTestMode.None)
                   }
 
                   if (item.progressSec > 0 && item.duration > 0) {

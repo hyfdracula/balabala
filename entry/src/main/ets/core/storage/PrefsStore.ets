@@ -49,6 +49,11 @@ import {
   normalizeCommentCardSpacing
 } from '../comment/CommentSpacingPolicy';
 import {
+  PLAYER_INFO_BOX_STYLE_DEFAULT,
+  PlayerInfoBoxStyle,
+  normalizePlayerInfoBoxStyle
+} from '../../feature/player/PlayerInfoBoxStylePolicy';
+import {
   COMMENT_COPY_DEFAULT,
   CommentCopyMode,
   normalizeCommentCopyMode
@@ -143,6 +148,7 @@ import {
   normalizeExitConfirmMode
 } from '../../common/ExitConfirmPolicy';
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
+import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
 import {
   HOME_REFRESH_ROWS_DEFAULT,
   normalizeHomeRefreshRows
@@ -530,6 +536,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
+  playerInfoBoxStyle: PlayerInfoBoxStyle; // 播放页信息区（评论/相关推荐/直播弹幕流及兄弟评论区）展示样式（card 圆角卡片式默认 | continuous 官方接续式）
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
@@ -642,6 +649,7 @@ export interface AppSettings extends DockCustomSnapshot {
   useAppRcmd: boolean;
   rcmdSourceMode: string; // 'web' | 'app' | 'merge' (PiliNara App+Web 混合推荐)
   showRcmdReason: boolean; // 显示视频推荐理由角标
+  showCoverViewCount: boolean; // 在视频封面左下角显示播放量（默认开启，含三列/紧凑封面）
   showCoverPubTime: boolean; // 在视频封面右上角显示视频发布时间（默认关闭保持现有样式）
   showAiContentLabel: boolean; // 显示 AI 内容辨识标签（官方含AI生成标识 + 卡片/动态/竖屏标签）
   rcmdUseSearchHistory: boolean;
@@ -921,6 +929,7 @@ export function defaultAppSettings(): AppSettings {
     exitFullscreenOnComplete: false,
     defaultExpandDesc: false,
     playerSeasonShowPreview: true,
+    playerInfoBoxStyle: PLAYER_INFO_BOX_STYLE_DEFAULT,
     showVideoBgmEntry: false,
     showRelatedVideos: true,
     keepScreenOn: true,
@@ -1029,6 +1038,7 @@ export function defaultAppSettings(): AppSettings {
     useAppRcmd: false,
     rcmdSourceMode: 'web',
     showRcmdReason: true,
+    showCoverViewCount: SHOW_COVER_VIEW_COUNT_DEFAULT,
     showCoverPubTime: SHOW_COVER_PUB_TIME_DEFAULT,
     showAiContentLabel: true,
     rcmdUseSearchHistory: true,
@@ -1642,6 +1652,7 @@ export class PrefsStore {
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
+        out.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(mergeStr('playerInfoBoxStyle', def.playerInfoBoxStyle));
         out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
@@ -1818,6 +1829,7 @@ export class PrefsStore {
         }
         out.useAppRcmd = out.rcmdSourceMode === 'app';
         out.showRcmdReason = mergeBool('showRcmdReason', def.showRcmdReason);
+        out.showCoverViewCount = mergeBool('showCoverViewCount', def.showCoverViewCount);
         out.showCoverPubTime = mergeBool('showCoverPubTime', def.showCoverPubTime);
         out.showAiContentLabel = mergeBool('showAiContentLabel', def.showAiContentLabel);
         out.rcmdUseSearchHistory = mergeBool('rcmdUseSearchHistory', def.rcmdUseSearchHistory);
@@ -2532,6 +2544,7 @@ export class PrefsStore {
     }
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
+    next.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(next.playerInfoBoxStyle);
     next.commentCopyMode = normalizeCommentCopyMode(next.commentCopyMode);
     next.subReplyInputMode = normalizeSubReplyInputMode(next.subReplyInputMode);
     next.subReplySortMode = normalizeSubReplySortMode(next.subReplySortMode);
@@ -2748,6 +2761,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate(StorageKeys.MINE_SHORTCUTS_KEY, normalizeMineShortcuts(cfg.mineShortcuts).join(','));
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate(StorageKeys.SHOW_COVER_VIEW_COUNT, cfg.showCoverViewCount);
     AppStorage.setOrCreate(StorageKeys.SHOW_COVER_PUB_TIME, cfg.showCoverPubTime);
     AppStorage.setOrCreate(StorageKeys.GUEST_RCMD_MODE, cfg.guestRcmdMode);
     AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
@@ -2767,6 +2781,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));

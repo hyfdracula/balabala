@@ -1165,7 +1165,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.house'),
                       title: '首页与推荐',
-                      subtitle: '推荐源、封面发布时间、刷新策略、沉浸封面、Story 快捷键与底部独立「听」入口',
+                      subtitle: '推荐源、封面播放量与发布时间、刷新策略、沉浸封面、Story 快捷键与底部独立「听」入口',
                       valueText: summarizeHomeFeed(this.cfg),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),

@@ -33,6 +33,11 @@ import {
   resolveLiveChatRowMetrics
 } from '../live/LivePlayerHelpers';
 import { LivePanelDataStore } from './PlayerPanelDataStore';
+import {
+  LiveChatBoxLayout,
+  resolveLiveChatBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg
+} from './PlayerInfoBoxStylePolicy';
 
 interface LiveDanmakuRow {
   dm: LiveDanmakuMsg;
@@ -292,6 +297,7 @@ export struct PlayerLivePanelView {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private liveInputBarMeasuredH: number = 0;
   private liveDanmakuSource: ArrayDataSource<LiveDanmakuRow> = new ArrayDataSource<LiveDanmakuRow>();
@@ -312,6 +318,21 @@ export struct PlayerLivePanelView {
 
   private liveChatMetrics(): LiveChatRowMetrics {
     return resolveLiveChatRowMetrics(this.danmakuLiveChatFontSize, this.isCompactSplit);
+  }
+
+  private liveBoxLayout(): LiveChatBoxLayout {
+    const cm: LiveChatRowMetrics = this.liveChatMetrics();
+    return resolveLiveChatBoxLayout(
+      this.playerInfoBoxStyle,
+      this.isCompactSplit,
+      Tokens.pagePad,
+      cm.rowPadH,
+      cm.rowPadV
+    );
+  }
+
+  private livePanelSurfaceBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
 
   private liveSuperChatList(): LiveSuperChatMsg[] {
@@ -442,7 +463,7 @@ export struct PlayerLivePanelView {
       .justifyContent(FlexAlign.Center)
     } else {
       Stack({ alignContent: Alignment.Bottom }) {
-        List({ space: 6, scroller: this.liveChatScroller }) {
+        List({ space: this.liveBoxLayout().listSpace, scroller: this.liveChatScroller }) {
           LazyForEach(this.liveDanmakuSource, (row: LiveDanmakuRow) => {
             ListItem() {
               Row({ space: this.liveChatMetrics().rowGap }) {
@@ -489,14 +510,18 @@ export struct PlayerLivePanelView {
               }
               .width('100%')
               .padding({
-                left: this.liveChatMetrics().rowPadH,
-                right: this.liveChatMetrics().rowPadH,
-                top: this.liveChatMetrics().rowPadV,
-                bottom: this.liveChatMetrics().rowPadV
+                left: this.liveBoxLayout().rowPadH,
+                right: this.liveBoxLayout().rowPadH,
+                top: this.liveBoxLayout().rowPadV,
+                bottom: this.liveBoxLayout().rowPadV
               })
-              .borderRadius(Tokens.rSm)
+              .borderRadius(this.liveBoxLayout().rowRadius)
               .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
-                ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
+                ? this.pal.accentSoft
+                : (this.liveBoxLayout().showCardBg ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent))
+              .border(this.liveBoxLayout().showBottomDivider
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onClick(() => {
                 Haptics.tick();
@@ -509,7 +534,12 @@ export struct PlayerLivePanelView {
         .height('100%')
         .cachedCount(6)
         .contentEndOffset(glassOverlap ? (this.resolvedLiveInputBarHeight() + 6) : 0)
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 8 })
+        .padding({
+          left: this.liveBoxLayout().listPadH,
+          right: this.liveBoxLayout().listPadH,
+          top: this.liveBoxLayout().listPadTop,
+          bottom: 8
+        })
         .scrollBar(BarState.Off)
         .onAreaChange((oldArea: Area, newArea: Area) => {
           this.onListAreaChange(Number(oldArea.height), Number(newArea.height));
@@ -1012,7 +1042,7 @@ export struct PlayerLivePanelView {
         .id('live_portrait_sc_strip')
         .width('100%')
         .padding({ top: 7, bottom: 7 })
-        .backgroundColor(this.pal.bg)
+        .backgroundColor(this.livePanelSurfaceBg())
         .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
         .flexShrink(0)
       }

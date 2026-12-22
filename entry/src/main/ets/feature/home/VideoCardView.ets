@@ -6,6 +6,12 @@ import {
   resolveCoverPubTimePlan,
   SHOW_COVER_PUB_TIME_DEFAULT
 } from '../../common/CoverPubTimePolicy';
+import {
+  CoverViewCountBadge,
+  CoverViewCountPlan,
+  resolveCoverViewCountPlan,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../../common/CoverViewCountPolicy';
 import { isFollowBadgeText } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -55,6 +61,9 @@ export struct VideoCardView {
   @Prop largeCover: boolean = false;
   @Prop compactList: boolean = false;
   @Prop narrowList: boolean = false;
+  @Prop flatContinuous: boolean = false;
+  @Prop flatPadH: number = Tokens.pagePad;
+  @Prop flatPadV: number = 10;
   @Prop entered: boolean = true;
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
@@ -77,6 +86,7 @@ export struct VideoCardView {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
@@ -124,6 +134,12 @@ export struct VideoCardView {
     if (nextNarrow !== undefined) {
       this.narrowList = nextNarrow;
     }
+    const nextFlatContinuous: boolean | undefined = params['flatContinuous'] as boolean | undefined;
+    this.flatContinuous = nextFlatContinuous === true;
+    const nextFlatPadH: number | undefined = params['flatPadH'] as number | undefined;
+    this.flatPadH = (nextFlatPadH !== undefined && Number.isFinite(nextFlatPadH)) ? nextFlatPadH : Tokens.pagePad;
+    const nextFlatPadV: number | undefined = params['flatPadV'] as number | undefined;
+    this.flatPadV = (nextFlatPadV !== undefined && Number.isFinite(nextFlatPadV)) ? nextFlatPadV : 10;
     const nextLarge: boolean | undefined = params['largeCover'] as boolean | undefined;
     if (nextLarge !== undefined) {
       this.largeCover = nextLarge;
@@ -313,6 +329,20 @@ export struct VideoCardView {
       pubdate: this.item.pubdate,
       isLive: this.item.isLive,
       allowCoverPubTime: this.allowCoverPubTime,
+      coverWidthVp: coverW,
+      compactGrid: this.columns >= 3,
+      isCompactCover: this.isCompactListCoverOverlay()
+    });
+  }
+
+  private coverViewCountPlan(): CoverViewCountPlan {
+    const coverW: number = this.columns === 1
+      ? this.listCoverW()
+      : (this.largeCover ? this.winWidthVp : Math.floor(this.winWidthVp / Math.max(1, this.columns)));
+    return resolveCoverViewCountPlan({
+      enabled: this.showCoverViewCount,
+      viewCount: this.item.viewCount,
+      isLive: this.item.isLive,
       coverWidthVp: coverW,
       compactGrid: this.columns >= 3,
       isCompactCover: this.isCompactListCoverOverlay()
@@ -796,11 +826,11 @@ export struct VideoCardView {
 
       Row()
         .width('100%')
-        .height(this.columns >= 3 ? 28 : 38)
+        .height(this.columns >= 3 ? 30 : 38)
         .borderRadius({ bottomLeft: radius, bottomRight: radius })
         .linearGradient({
           angle: 180,
-          colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+          colors: [['#00000000', 0.0], [this.columns >= 3 ? '#AD000000' : '#9E000000', 1.0]]
         })
         .hitTestBehavior(HitTestMode.None)
 
@@ -844,25 +874,14 @@ export struct VideoCardView {
           Blank()
         } else {
           Row({ space: this.largeCover ? 10 : (this.isCompactListCoverOverlay() ? 4 : 7) }) {
-            if (this.columns < 3 && this.item.viewCount > 0) {
-              Row({ space: 2 }) {
-                SymbolGlyph($r('sys.symbol.play_circle'))
-                  .fontSize(this.isCompactListCoverOverlay() ? 10 : 11)
-                  .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
-                  .fontColor(['#F2FFFFFF'])
-                  .flexShrink(0)
-                Text(Format.count(this.item.viewCount))
-                  .fontSize(this.isCompactListCoverOverlay() ? 9.5 : 10.5)
-                  .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
-                  .fontColor('#F2FFFFFF')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ minWidth: 0 })
-                  .flexShrink(1)
-              }
-              .alignItems(VerticalAlign.Center)
-              .constraintSize({ minWidth: 0 })
-              .flexShrink(1)
+            if (this.coverViewCountPlan().showOnCover) {
+              CoverViewCountBadge({
+                text: this.coverViewCountPlan().text,
+                iconSize: this.coverViewCountPlan().iconSize,
+                fontSize: this.coverViewCountPlan().fontSize,
+                maxFontScale: this.coverViewCountPlan().maxFontScale,
+                gap: this.coverViewCountPlan().gap
+              })
             }
             if (this.showCoverDanmaku()) {
               Row({ space: 2.5 }) {
@@ -870,6 +889,7 @@ export struct VideoCardView {
                   .fontSize(11)
                   .maxFontScale(1.15)
                   .fontColor(['#F2FFFFFF'])
+                  .flexShrink(0)
                 Text(Format.count(this.item.danmakuCount))
                   .fontSize(10.5)
                   .maxFontScale(1.15)
@@ -882,24 +902,30 @@ export struct VideoCardView {
           }
           .layoutWeight(1)
           .constraintSize({ minWidth: 0 })
-          .margin({ right: 4 })
+          .margin({ right: this.columns >= 3 ? 3 : 4 })
           .alignItems(VerticalAlign.Center)
           .clip(true)
         }
         if (!this.item.isLive && this.item.duration > 0) {
           Text(Format.duration(this.item.duration))
-            .fontSize((this.columns >= 3 || this.isCompactListCoverOverlay()) ? 9.5 : 10.5)
-            .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
+            .fontSize(this.columns >= 3 ? 9 : (this.isCompactListCoverOverlay() ? 9.5 : 10.5))
+            .maxFontScale(this.columns >= 3 ? 1.08 : (this.isCompactListCoverOverlay() ? 1.1 : 1.15))
             .fontColor('#FFFFFF')
             .maxLines(1)
-            .padding({ left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 })
-            .borderRadius(5)
+            .padding(this.columns >= 3
+              ? { left: 3.5, right: 3.5, top: 1, bottom: 1 }
+              : { left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 })
+            .borderRadius(this.columns >= 3 ? 4 : 5)
             .backgroundColor('#80000000')
             .flexShrink(0)
         }
       }
       .width('100%')
-      .padding({ left: 6, right: 6, bottom: this.resolvedCardWatchProgress().hasProgress ? 7 : 5 })
+      .padding({
+        left: this.columns >= 3 ? 4 : 6,
+        right: this.columns >= 3 ? 4 : 6,
+        bottom: this.resolvedCardWatchProgress().hasProgress ? 7 : (this.columns >= 3 ? 4 : 5)
+      })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
 
@@ -1098,7 +1124,7 @@ export struct VideoCardView {
     } else if (this.columns === 1) {
       Row({ space: this.compactList ? 8 : (this.narrowList ? 10 : 12) }) {
         Column() {
-          this.coverBox(Tokens.rMd, 1.6)
+          this.coverBox(this.flatContinuous ? Tokens.rSm : Tokens.rMd, 1.6)
         }
         .width(this.listCoverW())
         .flexShrink(0)
@@ -1197,11 +1223,15 @@ export struct VideoCardView {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      .padding(this.compactList ? 8 : (this.narrowList ? 9 : 10))
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-      .border(Mat.cardBorder(this.hdsOn, this.pal))
-      .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
+      .padding(this.flatContinuous
+        ? { left: this.flatPadH, right: this.flatPadH, top: this.flatPadV, bottom: this.flatPadV }
+        : (this.compactList ? 8 : (this.narrowList ? 9 : 10)))
+      .borderRadius(this.flatContinuous ? 0 : Tokens.rCard)
+      .backgroundColor(this.flatContinuous ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal))
+      .border(this.flatContinuous
+        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+        : Mat.cardBorder(this.hdsOn, this.pal))
+      .shadow(this.flatContinuous ? undefined : Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
@@ -1215,7 +1245,7 @@ export struct VideoCardView {
       .animation(this.shouldUseBloom() && this.entered
         ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.flatContinuous ? 0.985 : 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
@@ -1235,7 +1265,7 @@ export struct VideoCardView {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
-        this.captureCoverForPlayer(Tokens.rMd);
+        this.captureCoverForPlayer(this.flatContinuous ? Tokens.rSm : Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     } else {

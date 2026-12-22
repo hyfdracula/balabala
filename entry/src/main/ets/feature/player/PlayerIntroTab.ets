@@ -2,6 +2,12 @@ import { resolvePagePad } from '../../common/Adaptive';
 import { AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverViewCountBadge,
+  CoverViewCountPlan,
+  resolveCoverViewCountPlan,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../../common/CoverViewCountPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -42,6 +48,10 @@ import {
   shouldScrollToEpisodeLocate
 } from './PlayerEpisodeLocateHelpers';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import {
+  PlayerIntroRelatedLayout,
+  resolvePlayerIntroRelatedLayout
+} from './PlayerInfoBoxStylePolicy';
 import { PlayerStaffStripView } from './PlayerStaffStrip';
 import {
   buildPlayerSeasonCompactViewModel,
@@ -307,8 +317,11 @@ export struct PlayerIntroTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW) @Watch('onSeasonShowPreviewChange') playerSeasonShowPreview: boolean =
     PrefsStore.settings().playerSeasonShowPreview;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string =
+    PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) showVideoBgmEntry: boolean =
     PrefsStore.settings().showVideoBgmEntry;
 
@@ -579,8 +592,23 @@ export struct PlayerIntroTabView {
     return ep.bvid !== '' && ep.bvid === this.currentBvid;
   }
 
+  private seasonEpisodeViewCountPlan(ep: VideoSeasonEpisode): CoverViewCountPlan {
+    return resolveCoverViewCountPlan({
+      enabled: this.showCoverViewCount,
+      viewCount: ep.viewCount,
+      isLive: false,
+      coverWidthVp: 138,
+      compactGrid: false,
+      isCompactCover: true
+    });
+  }
+
   private horizontalPad(): number {
     return this.isCompactSplit ? 10 : (this.isWideSplit ? Tokens.pagePad : resolvePagePad(this.panelWinW));
+  }
+
+  private introLayout(): PlayerIntroRelatedLayout {
+    return resolvePlayerIntroRelatedLayout(this.playerInfoBoxStyle, this.isCompactSplit, this.horizontalPad());
   }
 
   private isCinemaSubtitle(): boolean {
@@ -594,8 +622,9 @@ export struct PlayerIntroTabView {
   }
 
   build() {
-    List({ scroller: this.scroller, space: 10 }) {
+    List({ scroller: this.scroller, space: this.introLayout().listSpace }) {
       ListItem() {
+        Column() {
         Column({ space: 12 }) {
         // UP 主 / 联合投稿 / 番剧信息条（联合投稿自动展示横向多 UP 共创条；单 UP 与番剧保持原有单行头栏零变动）
         if (shouldShowCoCreationStaff(this.isLive, this.isBangumi, this.introStaff())) {
@@ -708,47 +737,52 @@ export struct PlayerIntroTabView {
           .width('100%')
           .alignItems(VerticalAlign.Top)
 
-          if (this.hasDetail) {
+          if (this.hasDetail || this.viewCount > 0) {
             Column({ space: 3 }) {
-              if (this.viewCount > 0 || this.danmakuCount > 0) {
+              if (this.viewCount > 0 || (this.hasDetail && this.danmakuCount > 0)) {
                 Row({ space: 12 }) {
-                  Row({ space: 3 }) {
-                    SymbolGlyph($r('sys.symbol.play_circle'))
-                      .fontSize(12.5)
-                      .fontColor([this.pal.dim2])
-                    Text(Format.count(this.viewCount) + '播放')
-                      .fontSize(12)
-                      .fontColor(this.pal.dim2)
-                      .maxLines(1)
+                  if (this.viewCount > 0) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph($r('sys.symbol.play_circle'))
+                        .fontSize(12.5)
+                        .fontColor([this.pal.dim2])
+                      Text(Format.count(this.viewCount) + '播放')
+                        .fontSize(12)
+                        .fontColor(this.pal.dim2)
+                        .maxLines(1)
+                    }
+                    .id('player_intro_view_count')
+                    .alignItems(VerticalAlign.Center)
                   }
-                  .alignItems(VerticalAlign.Center)
 
-                  Row({ space: 3 }) {
-                    SymbolGlyph($r('sys.symbol.message'))
-                      .fontSize(12)
-                      .fontColor([this.pal.accent])
-                    Text(Format.count(this.danmakuCount) + '弹幕')
-                      .fontSize(12)
-                      .fontColor(this.pal.accent)
-                      .maxLines(1)
-                    SymbolGlyph($r('sys.symbol.chevron_right'))
-                      .fontSize(10)
-                      .fontColor([this.pal.accent])
+                  if (this.hasDetail) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(12)
+                        .fontColor([this.pal.accent])
+                      Text(Format.count(this.danmakuCount) + '弹幕')
+                        .fontSize(12)
+                        .fontColor(this.pal.accent)
+                        .maxLines(1)
+                      SymbolGlyph($r('sys.symbol.chevron_right'))
+                        .fontSize(10)
+                        .fontColor([this.pal.accent])
+                    }
+                    .padding({ left: 7, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.pal.accentSoft)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.onOpenDanmakuList();
+                    })
                   }
-                  .padding({ left: 7, right: 6, top: 2, bottom: 2 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accentSoft)
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.onOpenDanmakuList();
-                  })
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
               }
 
-              if (this.pubdate > 0 || this.isChargeOnly) {
+              if (this.hasDetail && (this.pubdate > 0 || this.isChargeOnly)) {
                 Row({ space: 8 }) {
                   if (this.isChargeOnly) {
                     ChargeInlineBadge({
@@ -1373,16 +1407,42 @@ export struct PlayerIntroTabView {
                             .position({ right: 5, top: 5 })
                         }
 
-                        if (item.ep.duration > 0) {
-                          Text(Format.duration(item.ep.duration))
-                            .fontSize(9.5)
-                            .maxFontScale(1.15)
-                            .maxLines(1)
-                            .fontColor('#FFFFFF')
-                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                            .borderRadius(4)
-                            .backgroundColor('#8C000000')
-                            .position({ right: 5, bottom: 7 })
+                        if (this.seasonEpisodeViewCountPlan(item.ep).showOnCover || item.ep.duration > 0) {
+                          Row() {
+                            Row() {
+                              if (this.seasonEpisodeViewCountPlan(item.ep).showOnCover) {
+                                CoverViewCountBadge({
+                                  text: this.seasonEpisodeViewCountPlan(item.ep).text,
+                                  iconSize: this.seasonEpisodeViewCountPlan(item.ep).iconSize,
+                                  fontSize: this.seasonEpisodeViewCountPlan(item.ep).fontSize,
+                                  maxFontScale: this.seasonEpisodeViewCountPlan(item.ep).maxFontScale,
+                                  gap: this.seasonEpisodeViewCountPlan(item.ep).gap
+                                })
+                              }
+                            }
+                            .layoutWeight(1)
+                            .constraintSize({ minWidth: 0 })
+                            .margin({ right: 3 })
+                            .alignItems(VerticalAlign.Center)
+                            .clip(true)
+
+                            if (item.ep.duration > 0) {
+                              Text(Format.duration(item.ep.duration))
+                                .fontSize(9.5)
+                                .maxFontScale(1.12)
+                                .maxLines(1)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                .borderRadius(4)
+                                .backgroundColor('#8C000000')
+                                .flexShrink(0)
+                            }
+                          }
+                          .width('100%')
+                          .padding({ left: 5, right: 5 })
+                          .position({ left: 0, bottom: 7 })
+                          .alignItems(VerticalAlign.Center)
+                          .hitTestBehavior(HitTestMode.None)
                         }
 
                         CoverWatchProgressOverlay({
@@ -1876,17 +1936,36 @@ export struct PlayerIntroTabView {
         }
 
         // 相关推荐标题（随简介头部一起滚动，下方卡片由 List + LazyForEach 按需虚拟化渲染）
+      }
+      .width('100%')
+      .padding({
+        left: this.introLayout().headerInnerPadH,
+        right: this.introLayout().headerInnerPadH,
+        top: this.contentTopPad,
+        bottom: this.introLayout().headerBottomPad
+      })
+
         if (PrefsStore.settings().showRelatedVideos && this.introRelated().length > 0) {
+          if (this.introLayout().showIntroBottomDivider) {
+            Row()
+              .width('100%')
+              .height(0.5)
+              .backgroundColor(this.pal.lineSoft)
+          }
           Text('相关推荐')
             .fontSize(Tokens.fsSub)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.pal.fg)
             .width('100%')
-            .padding({ top: 4, bottom: 2 })
+            .padding({
+              left: this.introLayout().headerInnerPadH,
+              right: this.introLayout().headerInnerPadH,
+              top: this.introLayout().continuous ? 12 : 16,
+              bottom: this.introLayout().continuous ? 4 : 2
+            })
         }
       }
       .width('100%')
-      .padding({ top: this.contentTopPad })
       }
 
       if (PrefsStore.settings().showRelatedVideos) {
@@ -1897,6 +1976,9 @@ export struct PlayerIntroTabView {
                 item: row.items[0],
                 columns: 1,
                 compactList: this.isCompactSplit,
+                flatContinuous: this.introLayout().relatedRowFlat,
+                flatPadH: this.introLayout().relatedRowPadH,
+                flatPadV: this.introLayout().relatedRowPadV,
                 enableBloom: row.rowIndex < 6,
                 entered: this.relatedEntered,
                 distanceVp: row.rowIndex * 76,
@@ -1910,7 +1992,7 @@ export struct PlayerIntroTabView {
                   this.onNotInterestedRelated(v, reason);
                 }
               })
-                .reuseId('player_rel_card_1col')
+                .reuseId(this.introLayout().relatedRowFlat ? 'player_rel_flat_1col' : 'player_rel_card_1col')
             } else {
               Row({ space: 10 }) {
                 ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
@@ -1941,6 +2023,14 @@ export struct PlayerIntroTabView {
                 }
               }
               .width('100%')
+              .padding(this.introLayout().continuous
+                ? {
+                    left: this.introLayout().multiColRowPadH,
+                    right: this.introLayout().multiColRowPadH,
+                    top: this.introLayout().multiColRowPadV,
+                    bottom: this.introLayout().multiColRowPadV
+                  }
+                : 0)
               .alignItems(VerticalAlign.Top)
             }
           }
@@ -1956,8 +2046,8 @@ export struct PlayerIntroTabView {
     .width('100%')
     .height('100%')
     .padding({
-      left: this.horizontalPad(),
-      right: this.horizontalPad()
+      left: this.introLayout().listOuterPadH,
+      right: this.introLayout().listOuterPadH
     })
     .cachedCount(3)
     .scrollBar(BarState.Off)
@@ -1990,6 +2080,8 @@ export struct PlayerRelatedTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string =
+    PrefsStore.settings().playerInfoBoxStyle;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('rtab_rel_');
 
@@ -2001,14 +2093,25 @@ export struct PlayerRelatedTabView {
     this.relatedSource.replace(this.panelData.related, 1);
   }
 
+  private relatedLayout(): PlayerIntroRelatedLayout {
+    return resolvePlayerIntroRelatedLayout(
+      this.playerInfoBoxStyle,
+      this.isCompactSplit,
+      this.isCompactSplit ? 10 : Tokens.pagePad
+    );
+  }
+
   build() {
-    List({ space: 10, scroller: this.scroller }) {
+    List({ space: this.relatedLayout().listSpace, scroller: this.scroller }) {
       LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
         ListItem() {
           VideoCardView({
             item: row.items[0],
             columns: 1,
             compactList: this.isCompactSplit,
+            flatContinuous: this.relatedLayout().relatedRowFlat,
+            flatPadH: this.relatedLayout().relatedRowPadH,
+            flatPadV: this.relatedLayout().relatedRowPadV,
             enableBloom: row.rowIndex < 6,
             entered: this.relatedEntered,
             distanceVp: row.rowIndex * 76,
@@ -2022,7 +2125,7 @@ export struct PlayerRelatedTabView {
               this.onNotInterested(v, reason);
             }
           })
-            .reuseId('player_rel_card_single')
+            .reuseId(this.relatedLayout().relatedRowFlat ? 'player_rel_flat_single' : 'player_rel_card_single')
         }
       }, (row: RelatedRowEntry) => row.key)
       ListItem() {
@@ -2034,7 +2137,7 @@ export struct PlayerRelatedTabView {
     .width('100%')
     .height('100%')
     .contentStartOffset(this.contentTopPad)
-    .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+    .padding({ left: this.relatedLayout().listOuterPadH, right: this.relatedLayout().listOuterPadH })
     .cachedCount(3)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)

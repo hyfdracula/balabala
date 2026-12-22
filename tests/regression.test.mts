@@ -645,6 +645,22 @@ import {
   resolveLiveQualityBadge,
   resolveLiveQualityOptions
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
+import {
+  PLAYER_INFO_BOX_CARD,
+  PLAYER_INFO_BOX_CONTINUOUS,
+  PLAYER_INFO_BOX_STYLE_DEFAULT,
+  PLAYER_INFO_BOX_STYLE_OPTIONS,
+  isContinuousPlayerInfoBox,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleFullLabel,
+  playerInfoBoxStyleShortLabel,
+  playerInfoBoxStyleToastText,
+  resolveLiveChatBoxLayout,
+  resolvePlayerCommentBoxLayout,
+  resolvePlayerIntroRelatedLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveSiblingCommentBoxLayout
+} from '../entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import {
   checkAndRecordKeyEventDedup,
@@ -1208,6 +1224,7 @@ import {
   playerShouldShowQuickAudioBtn
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
 import {
+  playerCanMountPlayerDirectionShortcuts,
   playerCanMountVolPanelNow,
   playerComputeFineGainForActualStep,
   playerComputeSteplessVolumeTarget,
@@ -1455,6 +1472,16 @@ import {
   resolveCoverPubTimePlan,
   SHOW_COVER_PUB_TIME_DEFAULT
 } from '../entry/src/main/ets/common/CoverPubTimePolicy.ets';
+import {
+  extractAppFeedViewCount,
+  extractStandardFeedViewCount,
+  formatCoverViewCount,
+  normalizeCoverViewCountText,
+  parseFeedCountText,
+  resolveCoverViewCountPlan,
+  resolvePlayerIntroViewCount,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../entry/src/main/ets/common/CoverViewCountPolicy.ets';
 import {
   ALL_MINE_MODULES,
   DEFAULT_MINE_MODULES,
@@ -19665,7 +19692,7 @@ describe('Suite 103: Player Back-to-Previous-Video Related List Preservation & Z
     assert.ok(relTabStart >= 0);
     const relTabBody = introSrc.slice(relTabStart);
     assert.equal(relTabBody.includes('scroller: Scroller = new Scroller();'), true);
-    assert.equal(relTabBody.includes('List({ space: 10, scroller: this.scroller })'), true);
+    assert.equal(relTabBody.includes('scroller: this.scroller })'), true);
     assert.equal(relTabBody.includes('onRelatedScroll'), true);
   });
 });
@@ -32886,5 +32913,506 @@ describe('Suite 177: Floating Window Landscape Fullscreen Auto-Switch & Single-F
     ]) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 178: Keyboard Volume Baseline Sync & Non-Fullscreen Direction Keys (#547)
+// ============================================================================
+describe('Suite 178: Keyboard Volume Baseline Sync & Non-Fullscreen Direction Keys (#547)', () => {
+  it('reads actual normalized system volume instead of stream-gain default 1.0 on first keyboard press and after hardware key sync', () => {
+    const st = new PlayerVolumeState();
+    assert.equal(st.initSystem(0, 15, 5), 5);
+    assert.equal(st.hasSteplessVol, false);
+    assert.equal(st.volumeVal, 1.0, 'stream fine gain starts at 1.0 while system volume is 5/15');
+    assert.ok(Math.abs(st.currentRatio() - (5 / 15)) < 1e-6, 'first currentRatio() must reflect real system volume 33.3%, never 100%');
+
+    // First Up press (+10%) advances from 33.3% to 43.3% (ceilStep 7), never jumping to 100%
+    assert.equal(st.prepareKeyboardStep(5, 1000), true);
+    const firstUpBase: number = st.currentRatio();
+    const firstUpNext: number = Math.max(0.0, Math.min(1.0, firstUpBase + 0.1));
+    assert.ok(Math.abs(firstUpNext - (5 / 15 + 0.1)) < 1e-6);
+    const out1 = st.applyRatio(firstUpNext, 1000, false, true);
+    assert.equal(out1.targetPanelLevel, 7);
+    assert.equal(Math.round(out1.clampedRatio * 100), 43);
+
+    // First Down press from a fresh 3/15 (20%) state decreases to 10% instead of jumping up to 90%
+    const stDown = new PlayerVolumeState();
+    stDown.initSystem(0, 15, 3);
+    assert.equal(stDown.prepareKeyboardStep(3, 1000), true);
+    const downNext: number = Math.max(0.0, Math.min(1.0, stDown.currentRatio() - 0.1));
+    assert.ok(Math.abs(downNext - 0.1) < 1e-6);
+
+    // Muted device (0/15) starts at 0%, so first Up press goes to 10% and mute toggle unmutes cleanly
+    const stZero = new PlayerVolumeState();
+    stZero.initSystem(0, 15, 0);
+    assert.equal(stZero.currentRatio(), 0);
+
+    // Hardware volume key (updateUi=true) resets hasSteplessVol=false & volumeVal=1.0; next Up must still use real step 4/15
+    const hwEv = st.handleStreamEvent(4, true, false, 1500);
+    assert.equal(hwEv.action, 'sync_external');
+    assert.equal(st.hasSteplessVol, false);
+    assert.equal(st.volumeVal, 1.0);
+    assert.ok(Math.abs(st.currentRatio() - (4 / 15)) < 1e-6);
+    assert.equal(st.prepareKeyboardStep(4, 1550), true);
+    assert.ok(Math.abs((st.currentRatio() + 0.1) - (4 / 15 + 0.1)) < 1e-6);
+
+    // Non-zero minStep normalization
+    const stMin = new PlayerVolumeState();
+    stMin.initSystem(1, 11, 6);
+    assert.ok(Math.abs(stMin.currentRatio() - 0.5) < 1e-6);
+  });
+
+  it('preserves rapid consecutive keyboard volume progression during AVVolumePanel IPC lag while reconciling stale external drift and fallback mode', () => {
+    const st = new PlayerVolumeState();
+    st.initSystem(0, 15, 5);
+
+    // Press 1 at t=1000: 33.3% -> 43.3% (target step 7), IPC has not updated system step 5 yet
+    assert.equal(st.prepareKeyboardStep(5, 1000), true);
+    st.applyRatio(st.currentRatio() + 0.1, 1000, false, true);
+    assert.equal(st.targetSysVolStep, 7);
+
+    // Press 2 at t=1060 (within 800ms window): system still reads 5, must NOT reset progress back to 33.3%
+    assert.equal(st.prepareKeyboardStep(5, 1060), false);
+    assert.equal(st.confirmedSysVol, 5);
+    const step2Next: number = Math.min(1.0, st.currentRatio() + 0.1);
+    assert.equal(Math.round(step2Next * 100), 53);
+    const out2 = st.applyRatio(step2Next, 1060, false, true);
+    assert.equal(out2.targetPanelLevel, 8);
+
+    // After idle > VOL_EXTERNAL_SYNC_IDLE_MS (800ms), an unexpected external drift to step 3 reconciles cleanly
+    assert.equal(st.prepareKeyboardStep(3, 1060 + VOL_EXTERNAL_SYNC_IDLE_MS + 50), true);
+    assert.equal(st.hasSteplessVol, false);
+    assert.ok(Math.abs(st.currentRatio() - 0.2) < 1e-6);
+
+    // AudioKit unavailable fallback mode (sysVolReady=false) continues to use AVPlayer volumeVal
+    const fallback = new PlayerVolumeState();
+    assert.equal(fallback.sysVolReady, false);
+    assert.equal(fallback.currentRatio(), 1.0);
+    assert.equal(fallback.prepareKeyboardStep(3, 2000), false);
+    fallback.applyRatio(0.6, 2000, false, false);
+    assert.ok(Math.abs(fallback.currentRatio() - 0.6) < 1e-6);
+  });
+
+  it('gates player direction shortcut mounting uniformly across fullscreen and non-fullscreen while yielding to sheets, inputs, bigImg, and audio overlay', () => {
+    const ready = {
+      pageActive: true,
+      pageDisposed: false,
+      anySheetOpen: false,
+      textInputFocused: false,
+      bigImgOpen: false,
+      audioPlayerSheetOpen: false
+    };
+    assert.equal(playerCanMountPlayerDirectionShortcuts(ready), true);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, pageActive: false }), false);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, pageDisposed: true }), false);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, anySheetOpen: true }), false);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, textInputFocused: true }), false);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, bigImgOpen: true }), false);
+    assert.equal(playerCanMountPlayerDirectionShortcuts({ ...ready, audioPlayerSheetOpen: true }), false);
+  });
+
+  it('wires non-fullscreen DPAD_UP/DPAD_DOWN, audioPlayerSheetOpen guard across PlayerPage & LivePlayerPage, prepareKeyboardStep, and zero Emoji (#547)', () => {
+    const volSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVolumeRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(volSrc.includes('(this.hasSteplessVol || this.sysVolReady) ? this.volContinuousRatio : this.volumeVal'), true);
+    assert.equal(volSrc.includes('prepareKeyboardStep('), true);
+    assert.equal(volSrc.includes('export function playerCanMountPlayerDirectionShortcuts('), true);
+
+    assert.equal(playerSrc.includes('KEY_DPAD_UP && this.isFullscreen'), false, 'DPAD_UP in onKeyEvent must not be restricted to fullscreen');
+    assert.equal(playerSrc.includes('KEY_DPAD_DOWN && this.isFullscreen'), false, 'DPAD_DOWN in onKeyEvent must not be restricted to fullscreen');
+    assert.equal(playerSrc.includes('if (code === KEY_DPAD_UP || code === KEY_EQUALS || code === KEY_PLUS)'), true);
+    assert.equal(playerSrc.includes('if (code === KEY_DPAD_DOWN || code === KEY_MINUS)'), true);
+    assert.equal(playerSrc.includes('if (this.canMountPlayerDirectionShortcuts())'), true);
+    assert.equal(playerSrc.includes('.keyboardShortcut(FunctionKey.DPAD_UP, [], () => {'), true);
+    assert.equal(playerSrc.includes('.keyboardShortcut(FunctionKey.DPAD_DOWN, [], () => {'), true);
+    assert.equal(playerSrc.includes('this.volState.prepareKeyboardStep(curVol, Date.now())'), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;'), true);
+    assert.equal(liveSrc.includes('StorageKeys.AUDIO_PLAYER_SHEET_OPEN'), true, 'LivePlayerPage shortcut handler must yield when full-screen audio sheet is open');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(volSrc), false, 'PlayerVolumeRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 179: Player Info Box Style (Card vs Official Continuous Divider Layout, #548)
+// ============================================================================
+describe('Suite 179: Player Info Box Style (Card vs Official Continuous Divider Layout, #548)', () => {
+  it('normalizes playerInfoBoxStyle, preserves card default, and isolates domain changes to playback', () => {
+    assert.equal(PLAYER_INFO_BOX_STYLE_DEFAULT, PLAYER_INFO_BOX_CARD);
+    assert.equal(PLAYER_INFO_BOX_STYLE_OPTIONS.length, 2);
+    assert.equal(normalizePlayerInfoBoxStyle(undefined), PLAYER_INFO_BOX_CARD);
+    assert.equal(normalizePlayerInfoBoxStyle(null), PLAYER_INFO_BOX_CARD);
+    assert.equal(normalizePlayerInfoBoxStyle(''), PLAYER_INFO_BOX_CARD);
+    assert.equal(normalizePlayerInfoBoxStyle('bogus'), PLAYER_INFO_BOX_CARD);
+    assert.equal(normalizePlayerInfoBoxStyle('card'), PLAYER_INFO_BOX_CARD);
+    assert.equal(normalizePlayerInfoBoxStyle('continuous'), PLAYER_INFO_BOX_CONTINUOUS);
+
+    assert.equal(isContinuousPlayerInfoBox('card'), false);
+    assert.equal(isContinuousPlayerInfoBox('continuous'), true);
+    assert.equal(playerInfoBoxStyleShortLabel('card'), '圆角卡片式');
+    assert.equal(playerInfoBoxStyleShortLabel('continuous'), '官方接续式');
+    assert.equal(playerInfoBoxStyleFullLabel('card'), '圆角卡片式（默认）');
+    assert.equal(playerInfoBoxStyleFullLabel('continuous'), '官方接续式');
+    assert.equal(playerInfoBoxStyleToastText('continuous').includes('官方接续式'), true);
+    assert.equal(playerInfoBoxStyleToastText('card').includes('圆角卡片式'), true);
+
+    // Panel surface bg only switches to pure white surface in light+continuous; dark & OLED stay on pal.bg
+    assert.equal(resolvePlayerPanelUsesSurfaceBg('card', false), false);
+    assert.equal(resolvePlayerPanelUsesSurfaceBg('card', true), false);
+    assert.equal(resolvePlayerPanelUsesSurfaceBg('continuous', false), true);
+    assert.equal(resolvePlayerPanelUsesSurfaceBg('continuous', true), false);
+
+    // PrefsStore default, domain isolation & persistence roundtrip
+    const def = defaultAppSettings();
+    assert.equal(def.playerInfoBoxStyle, PLAYER_INFO_BOX_CARD);
+    assert.equal(classifyPrefsFieldDomain('playerInfoBoxStyle'), 'playback');
+    const diff = computeChangedPrefsDomains(
+      { ...def, playerInfoBoxStyle: 'card' },
+      { ...def, playerInfoBoxStyle: 'continuous' }
+    );
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const prev = PrefsStore.settings();
+    try {
+      const s1 = PrefsStore.settings();
+      s1.playerInfoBoxStyle = 'continuous';
+      PrefsStore.saveSettings(s1);
+      assert.equal(PrefsStore.settings().playerInfoBoxStyle, 'continuous');
+      assert.equal(AppStorage.get('playerInfoBoxStyle'), 'continuous');
+
+      const sInvalid = PrefsStore.settings();
+      (sInvalid as unknown as Record<string, string>).playerInfoBoxStyle = 'unknown_style';
+      PrefsStore.saveSettings(sInvalid);
+      assert.equal(PrefsStore.settings().playerInfoBoxStyle, 'card');
+      assert.equal(AppStorage.get('playerInfoBoxStyle'), 'card');
+    } finally {
+      PrefsStore.saveSettings(prev);
+    }
+  });
+
+  it('resolves zero-drift card metrics and monotonic official continuous metrics across all spacing tiers & surfaces', () => {
+    const tiers = ['tight', 'compact', 'standard', 'relaxed'];
+    for (const compactSplit of [false, true]) {
+      for (const compactLayout of [false, true]) {
+        for (const tier of tiers) {
+          const base = resolvePlayerCommentSpacing(tier, compactSplit, compactLayout, 14);
+          const card = resolvePlayerCommentBoxLayout('card', tier, compactSplit, compactLayout, 14);
+          assert.equal(card.continuous, false);
+          assert.equal(card.listPadH, base.listPadH);
+          assert.equal(card.listPadTop, base.listPadTop);
+          assert.equal(card.listSpace, base.listSpace);
+          assert.equal(card.itemPadH, base.cardPadH);
+          assert.equal(card.itemPadTop, base.cardPadTop);
+          assert.equal(card.itemPadBottom, base.cardPadBottom);
+          assert.equal(card.itemRadius, base.cardRadius);
+          assert.equal(card.showCardChrome, true);
+          assert.equal(card.showBottomDivider, false);
+
+          const cont = resolvePlayerCommentBoxLayout('continuous', tier, compactSplit, compactLayout, 14);
+          assert.equal(cont.continuous, true);
+          assert.equal(cont.listPadH, 0);
+          assert.equal(cont.listPadTop, 0);
+          assert.equal(cont.listSpace, 0);
+          assert.equal(cont.itemRadius, 0);
+          assert.equal(cont.showCardChrome, false);
+          assert.equal(cont.showBottomDivider, true);
+          assert.equal(cont.sortBarBottomDivider, true);
+          assert.equal(cont.sortBarPadH, cont.itemPadH);
+          assert.ok(cont.actionMinHeight >= 30, 'touch target height must stay >= 30vp');
+        }
+
+        // Monotonic spacing progression under continuous mode
+        const cTight = resolvePlayerCommentBoxLayout('continuous', 'tight', compactSplit, compactLayout, 14);
+        const cComp = resolvePlayerCommentBoxLayout('continuous', 'compact', compactSplit, compactLayout, 14);
+        const cStd = resolvePlayerCommentBoxLayout('continuous', 'standard', compactSplit, compactLayout, 14);
+        const cRel = resolvePlayerCommentBoxLayout('continuous', 'relaxed', compactSplit, compactLayout, 14);
+        assert.ok(cTight.itemPadH < cComp.itemPadH && cComp.itemPadH < cStd.itemPadH && cStd.itemPadH < cRel.itemPadH);
+        assert.ok(cTight.itemPadTop < cComp.itemPadTop && cComp.itemPadTop < cStd.itemPadTop && cStd.itemPadTop < cRel.itemPadTop);
+      }
+    }
+
+    // Intro related videos layout
+    const relCard = resolvePlayerIntroRelatedLayout('card', false, 14);
+    assert.equal(relCard.continuous, false);
+    assert.equal(relCard.listSpace, 10);
+    assert.equal(relCard.listOuterPadH, 14);
+    assert.equal(relCard.relatedRowFlat, false);
+    const relCont = resolvePlayerIntroRelatedLayout('continuous', false, 14);
+    assert.equal(relCont.continuous, true);
+    assert.equal(relCont.listSpace, 0);
+    assert.equal(relCont.listOuterPadH, 0);
+    assert.equal(relCont.headerInnerPadH, 14);
+    assert.equal(relCont.showIntroBottomDivider, true);
+    assert.equal(relCont.relatedRowFlat, true);
+    assert.equal(relCont.relatedRowPadH, 14);
+    assert.equal(relCont.multiColRowPadH, 14);
+
+    // Live chat layout
+    const liveCard = resolveLiveChatBoxLayout('card', false, 14, 9, 6);
+    assert.equal(liveCard.continuous, false);
+    assert.equal(liveCard.listSpace, 6);
+    assert.equal(liveCard.rowRadius, 8);
+    assert.equal(liveCard.showCardBg, true);
+    const liveCont = resolveLiveChatBoxLayout('continuous', false, 14, 9, 6);
+    assert.equal(liveCont.continuous, true);
+    assert.equal(liveCont.listSpace, 0);
+    assert.equal(liveCont.listPadH, 0);
+    assert.equal(liveCont.rowRadius, 0);
+    assert.equal(liveCont.showCardBg, false);
+    assert.equal(liveCont.showBottomDivider, true);
+
+    // Sibling dynamic/article comment layout
+    const sibCard = resolveSiblingCommentBoxLayout('card', 'standard', 12, 10, 34, 4);
+    assert.equal(sibCard.continuous, false);
+    assert.equal(sibCard.listSpace, 10);
+    assert.equal(sibCard.itemRadius, 16);
+    assert.equal(sibCard.showCardChrome, true);
+    const sibCont = resolveSiblingCommentBoxLayout('continuous', 'standard', 12, 10, 34, 4);
+    assert.equal(sibCont.continuous, true);
+    assert.equal(sibCont.listSpace, 0);
+    assert.equal(sibCont.itemRadius, 0);
+    assert.equal(sibCont.showCardChrome, false);
+    assert.equal(sibCont.showBottomDivider, true);
+  });
+
+  it('wires official continuous info-box style with #537 ThemePalette + backup completeness across all hosts & zero Emoji (#548)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const commentTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const introTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const videoCardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const liveViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/PlayerInfoBoxStyleSheet.ets'), 'utf8');
+    const spacingSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/CommentSpacingSheet.ets'), 'utf8');
+    const setPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const setDynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(backupSrc.includes("'playerInfoBoxStyle'"), true, 'PrefsBackupHelper must register playerInfoBoxStyle in FALLBACK_KNOWN_SETTING_KEYS');
+    assert.equal(playerSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
+    assert.equal(playerSrc.includes('resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg'), true);
+    assert.equal(livePageSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
+    assert.equal(livePageSrc.includes('resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg'), true);
+    assert.equal(commentTabSrc.includes('resolvePlayerCommentBoxLayout('), true);
+    assert.equal(commentTabSrc.includes(".id('player_comment_list')"), true);
+    assert.equal(introTabSrc.includes('resolvePlayerIntroRelatedLayout('), true);
+    assert.equal(introTabSrc.includes('flatContinuous: this.introLayout().relatedRowFlat'), true);
+    assert.equal(introTabSrc.includes('flatContinuous: this.relatedLayout().relatedRowFlat'), true);
+    assert.equal(videoCardSrc.includes('@Prop flatContinuous: boolean = false;'), true);
+    assert.equal(videoCardSrc.includes("params['flatContinuous']"), true, '@Reusable VideoCardView must sync flatContinuous in aboutToReuse');
+    assert.equal(liveViewSrc.includes('resolveLiveChatBoxLayout('), true);
+    assert.equal(dynSrc.includes('resolveSiblingCommentBoxLayout('), true);
+    assert.equal(artSrc.includes('resolveSiblingCommentBoxLayout('), true);
+    assert.equal(sheetSrc.includes(".id('settings_info_box_style_sheet')"), true);
+    assert.equal(sheetSrc.includes("'settings_info_box_style_opt_' + opt.id"), true);
+    assert.equal(sheetSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette()'), true, 'PlayerInfoBoxStyleSheet must bind reactive ThemePalette');
+    assert.equal(spacingSheetSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
+    assert.equal(spacingSheetSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette()'), true, 'CommentSpacingSheet must bind reactive ThemePalette');
+    assert.equal(setPlayerSrc.includes(".id('settings_player_info_box_style_row')"), true);
+    assert.equal(setPlayerSrc.includes(".id('settings_player_info_box_style_row_simple')"), true);
+    assert.equal(setDynSrc.includes(".id('settings_comment_info_box_style_row')"), true);
+    assert.equal(regSrc.includes("id: 'sr_player_info_box_style'"), true);
+    assert.equal(regSrc.includes('官方接续'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerInfoBoxStylePolicy.ets', policySrc],
+      ['PlayerCommentTab.ets', commentTabSrc],
+      ['PlayerIntroTab.ets', introTabSrc],
+      ['VideoCardView.ets', videoCardSrc],
+      ['PlayerLiveView.ets', liveViewSrc],
+      ['PlayerInfoBoxStyleSheet.ets', sheetSrc],
+      ['CommentSpacingSheet.ets', spacingSheetSrc],
+      ['SettingsPlayerPages.ets', setPlayerSrc],
+      ['SettingsDynCommentPage.ets', setDynSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 180: Video Cover Play Count Policy, Multi-Source Parsing & Cross-Host Wiring (#550)
+// ============================================================================
+describe('Suite 180: Video Cover Play Count Policy, Multi-Source Parsing & Cross-Host Wiring (#550)', () => {
+  it('formats numeric and pre-formatted view counts cleanly and hides zero/invalid values', () => {
+    assert.equal(SHOW_COVER_VIEW_COUNT_DEFAULT, true);
+    assert.equal(defaultAppSettings().showCoverViewCount, true);
+
+    assert.equal(formatCoverViewCount(0), '');
+    assert.equal(formatCoverViewCount(-42), '');
+    assert.equal(formatCoverViewCount(Number.NaN), '');
+    assert.equal(formatCoverViewCount(Number.POSITIVE_INFINITY), '');
+    assert.equal(formatCoverViewCount(856), '856');
+    assert.equal(formatCoverViewCount(18400), '1.8万');
+    assert.equal(formatCoverViewCount(1407000), '140.7万');
+    assert.equal(formatCoverViewCount(125000000), '1.3亿');
+
+    assert.equal(normalizeCoverViewCountText(undefined), '');
+    assert.equal(normalizeCoverViewCountText(''), '');
+    assert.equal(normalizeCoverViewCountText('-'), '');
+    assert.equal(normalizeCoverViewCountText('0'), '');
+    assert.equal(normalizeCoverViewCountText('0观看'), '');
+    assert.equal(normalizeCoverViewCountText('0.0万'), '');
+    assert.equal(normalizeCoverViewCountText('14.3万观看'), '14.3万');
+    assert.equal(normalizeCoverViewCountText('1.8万次播放'), '1.8万');
+    assert.equal(normalizeCoverViewCountText('356播放'), '356');
+    assert.equal(normalizeCoverViewCountText('4.8万'), '4.8万');
+  });
+
+  it('parses Chinese-suffixed counts under 10k and falls back across App & Web feed fields (#550)', () => {
+    assert.equal(parseFeedCountText(12345), 12345);
+    assert.equal(parseFeedCountText('1,234'), 1234);
+    assert.equal(parseFeedCountText('356观看'), 356);
+    assert.equal(parseFeedCountText('890播放'), 890);
+    assert.equal(parseFeedCountText('1,234次播放'), 1234);
+    assert.equal(parseFeedCountText('1.8万观看'), 18000);
+    assert.equal(parseFeedCountText('140.7万观看'), 1407000);
+    assert.equal(parseFeedCountText('2.5亿播放'), 250000000);
+    assert.equal(parseFeedCountText('-'), 0);
+    assert.equal(parseFeedCountText(''), 0);
+
+    // Web/standard feed: stat.view primary, raw.play fallback when stat exists with 0/missing view
+    assert.equal(extractStandardFeedViewCount({ view: 48000 }, { play: 100 }), 48000);
+    assert.equal(extractStandardFeedViewCount({ view: 0 }, { play: '1.8万观看' }), 18000);
+    assert.equal(extractStandardFeedViewCount(null, { play: '356播放' }), 356);
+
+    // App feed: cover_left_text_1 primary, guards non-play descriptions, falls back to stat/player_args
+    assert.equal(extractAppFeedViewCount({ cover_left_text_1: '14.3万观看' }, null, null), 143000);
+    assert.equal(extractAppFeedViewCount({ cover_left_text_1: '680观看' }, null, null), 680);
+    assert.equal(
+      extractAppFeedViewCount(
+        { cover_left_text_1: '500', cover_left_1_content_description: '500弹幕' },
+        { view: 120000 },
+        null
+      ),
+      120000
+    );
+    assert.equal(
+      extractAppFeedViewCount(
+        { cover_left_text_1: '' },
+        null,
+        { view: 85000 }
+      ),
+      85000
+    );
+
+    // Player intro first-frame fallback before detail loads
+    assert.equal(resolvePlayerIntroViewCount(52000, 18000), 52000);
+    assert.equal(resolvePlayerIntroViewCount(0, 18000), 18000);
+    assert.equal(resolvePlayerIntroViewCount(undefined, 143000), 143000);
+    assert.equal(resolvePlayerIntroViewCount(0, 0), 0);
+  });
+
+  it('resolves normal/compact/micro tiers across 3-col phone, Pura X, foldable, tablet and disables cleanly', () => {
+    const disabled = resolveCoverViewCountPlan({ enabled: false, viewCount: 143000, isLive: false, coverWidthVp: 133, compactGrid: true });
+    assert.equal(disabled.showOnCover, false);
+
+    const live = resolveCoverViewCountPlan({ enabled: true, viewCount: 5000, isLive: true, coverWidthVp: 180 });
+    assert.equal(live.showOnCover, false);
+
+    const zero = resolveCoverViewCountPlan({ enabled: true, viewCount: 0, isLive: false, coverWidthVp: 180 });
+    assert.equal(zero.showOnCover, false);
+
+    // 3-column Pura X View (440vp -> ~133vp card) and phone (390vp -> ~116vp card): micro tier, shown!
+    const puraXGrid3 = resolveCoverViewCountPlan({ enabled: true, viewCount: 1407000, isLive: false, coverWidthVp: 133, compactGrid: true });
+    assert.equal(puraXGrid3.showOnCover, true);
+    assert.equal(puraXGrid3.text, '140.7万');
+    assert.equal(puraXGrid3.tier, 'micro');
+    assert.equal(puraXGrid3.fontSize, 9);
+    assert.equal(puraXGrid3.maxFontScale, 1.08);
+    assert.equal(puraXGrid3.a11yText, '播放量 140.7万');
+
+    // Wide foldable / tablet 3+ column (cardW >= 142vp): upgrades to compact tier
+    const foldableGrid3 = resolveCoverViewCountPlan({ enabled: true, viewCount: 48000, isLive: false, coverWidthVp: 152, compactGrid: true });
+    assert.equal(foldableGrid3.showOnCover, true);
+    assert.equal(foldableGrid3.tier, 'compact');
+    assert.equal(foldableGrid3.fontSize, 9.5);
+
+    // Standard 2-column / large cover: normal tier
+    const grid2 = resolveCoverViewCountPlan({ enabled: true, viewCount: 18000, isLive: false, coverWidthVp: 180, compactGrid: false });
+    assert.equal(grid2.showOnCover, true);
+    assert.equal(grid2.text, '1.8万');
+    assert.equal(grid2.tier, 'normal');
+    assert.equal(grid2.fontSize, 10.5);
+
+    // Dynamic rawText normalization
+    const dynDense = resolveCoverViewCountPlan({ enabled: true, rawText: '14.3万观看', isLive: false, coverWidthVp: 118, compactGrid: true, isCompactCover: true });
+    assert.equal(dynDense.showOnCover, true);
+    assert.equal(dynDense.text, '14.3万');
+    assert.equal(dynDense.tier, 'micro');
+  });
+
+  it('routes showCoverViewCount to general prefs domain, registers search, and wires all cover & player hosts (#550)', () => {
+    assert.equal(classifyPrefsFieldDomain('showCoverViewCount'), 'general');
+    const base = defaultAppSettings();
+    const next = Object.assign({}, base, { showCoverViewCount: false });
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_cover_view_count');
+    assert.ok(regItem !== undefined);
+    assert.equal(regItem!.route, 'settings_home_feed');
+    assert.ok(matchSettingsSearchRank(regItem!, '封面播放量', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '播放量', false, false) > 0);
+
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CoverViewCountPolicy.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const homeSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'), 'utf8');
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount'"), true);
+    assert.equal(prefsSrc.includes('showCoverViewCount: boolean;'), true);
+    assert.equal(prefsSrc.includes('showCoverViewCount: SHOW_COVER_VIEW_COUNT_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("out.showCoverViewCount = mergeBool('showCoverViewCount', def.showCoverViewCount);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SHOW_COVER_VIEW_COUNT, cfg.showCoverViewCount);'), true);
+    assert.equal(backupSrc.includes("'showCoverViewCount'"), true);
+    assert.equal(homeSetSrc.includes("id('settings_home_cover_view_count_toggle')"), true);
+    assert.equal(homeSetSrc.includes('c.showCoverViewCount = v;'), true);
+
+    // MorphVideoCard & VideoCardView must no longer hard-hide play count on 3-column covers
+    assert.equal(morphSrc.includes("opacity(this.layoutMode === 'grid3' ? 0 : 1)"), false);
+    assert.equal(morphSrc.includes('CoverViewCountBadge({'), true);
+    assert.equal(cardSrc.includes('if (this.columns < 3 && this.item.viewCount > 0)'), false);
+    assert.equal(cardSrc.includes('CoverViewCountBadge({'), true);
+
+    // Sibling hosts: DynamicCardView (dense + list), PlayerIntroTab (instant fallback + episode covers), MineTabPage (watch-later), BiliFeedApi
+    assert.equal(dynSrc.includes('CoverViewCountBadge({'), true);
+    assert.equal(feedApiSrc.includes('extractAppFeedViewCount('), true);
+    assert.equal(feedApiSrc.includes('extractStandardFeedViewCount('), true);
+    assert.equal(playerSrc.includes('resolvePlayerIntroViewCount('), true);
+    assert.equal(playerSrc.includes('this.detail.bvid === this.currentBvid)) ? this.detail.viewCount : 0'), true, 'PlayerPage must guard stale detail viewCount on video switch');
+    assert.equal(introSrc.includes("id('player_intro_view_count')"), true);
+    assert.equal(introSrc.includes('CoverViewCountBadge({'), true);
+    assert.equal(mineSrc.includes('CoverViewCountBadge({'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'CoverViewCountPolicy.ets must contain zero literal Emoji');
   });
 });

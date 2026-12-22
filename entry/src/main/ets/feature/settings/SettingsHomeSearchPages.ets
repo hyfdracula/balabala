@@ -61,6 +61,9 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   if (cfg.guestRcmdMode) {
     parts.push('游客态');
   }
+  if (!cfg.showCoverViewCount) {
+    parts.push('隐藏播放量');
+  }
   if (cfg.showCoverPubTime) {
     parts.push('封面时间');
   }
@@ -327,6 +330,19 @@ export struct SettingsHomeFeedPage {
                     this.save((c: AppSettings) => { c.showRcmdReason = v; });
                   }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.play_circle'),
+                  title: '视频封面显示播放量',
+                  subtitle: '开启后在双列、三列、长条与大封面等视频封面左下角显示播放量，关闭可隐藏封面播放量角标',
+                  isOn: this.cfg.showCoverViewCount,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showCoverViewCount = v; });
+                  }
+                })
+                  .id('settings_home_cover_view_count_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.clock'),

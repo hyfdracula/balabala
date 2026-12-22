@@ -1,6 +1,12 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { AiCardBadge, AiContentLabel, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
+import {
+  CoverViewCountBadge,
+  CoverViewCountPlan,
+  resolveCoverViewCountPlan,
+  SHOW_COVER_VIEW_COUNT_DEFAULT
+} from '../../common/CoverViewCountPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -350,6 +356,7 @@ export struct DynamicFeedCard {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
@@ -826,6 +833,22 @@ export struct DynamicFeedCard {
     return s !== '' && s !== '-' && s !== '0';
   }
 
+  private dynCoverViewCountPlan(
+    rawPlayText: string | undefined,
+    dense: boolean,
+    compact: boolean,
+    coverW: number
+  ): CoverViewCountPlan {
+    return resolveCoverViewCountPlan({
+      enabled: this.showCoverViewCount,
+      rawText: rawPlayText,
+      isLive: false,
+      coverWidthVp: coverW,
+      compactGrid: dense,
+      isCompactCover: compact || dense
+    });
+  }
+
   private listSecondaryLine(item: DynamicFeedItem, kind: string): string {
     if (kind === 'video') {
       if (item.text !== '' && item.text !== item.videoTitle) {
@@ -1060,6 +1083,19 @@ export struct DynamicFeedCard {
                 .hitTestBehavior(HitTestMode.None)
             }
 
+            if ((this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'pgc') &&
+              this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).showOnCover) {
+              Row()
+                .width('100%')
+                .height(28)
+                .linearGradient({
+                  angle: 180,
+                  colors: [['#00000000', 0.0], ['#AD000000', 1.0]]
+                })
+                .position({ left: 0, bottom: 0 })
+                .hitTestBehavior(HitTestMode.None)
+            }
+
             Column() {
               Row() {
                 if (this.listMediaKind(item) === 'live') {
@@ -1108,14 +1144,35 @@ export struct DynamicFeedCard {
               Blank()
 
               Row() {
-                Blank()
+                if ((this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'pgc') &&
+                  this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).showOnCover) {
+                  Row() {
+                    CoverViewCountBadge({
+                      text: this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).text,
+                      iconSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).iconSize,
+                      fontSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).fontSize,
+                      maxFontScale: this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).maxFontScale,
+                      gap: this.dynCoverViewCountPlan(this.curItem().videoPlayText, false, true, 124).gap
+                    })
+                  }
+                  .layoutWeight(1)
+                  .constraintSize({ minWidth: 0 })
+                  .margin({ right: 3 })
+                  .alignItems(VerticalAlign.Center)
+                  .clip(true)
+                } else {
+                  Blank()
+                }
                 if (this.listMediaKind(item) === 'video' && item.videoDurationText !== '') {
                   Text(item.videoDurationText)
-                    .fontSize(9.5)
+                    .fontSize(9)
+                    .maxFontScale(1.08)
                     .fontColor('#FFFFFF')
-                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                    .borderRadius(5)
+                    .maxLines(1)
+                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                    .borderRadius(4)
                     .backgroundColor('#99000000')
+                    .flexShrink(0)
                 } else if (this.listMediaKind(item) === 'image' && item.images.length > 1) {
                   Text(item.images.length + '图')
                     .fontSize(9.5)
@@ -1123,6 +1180,7 @@ export struct DynamicFeedCard {
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(5)
                     .backgroundColor('#99000000')
+                    .flexShrink(0)
                 } else if (this.listMediaKind(item) === 'orig_image' && this.origImagesOf(item).length > 1) {
                   Text(this.origImagesOf(item).length + '图')
                     .fontSize(9.5)
@@ -1130,9 +1188,11 @@ export struct DynamicFeedCard {
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(5)
                     .backgroundColor('#99000000')
+                    .flexShrink(0)
                 }
               }
               .width('100%')
+              .alignItems(VerticalAlign.Center)
               .hitTestBehavior(HitTestMode.None)
             }
             .width('100%')
@@ -1574,14 +1634,18 @@ export struct DynamicFeedCard {
                 .hitTestBehavior(HitTestMode.None)
             }
 
-            if (!dense && (this.hasVideoStat(this.curItem().videoPlayText) || this.hasVideoStat(this.curItem().videoDanmakuText))) {
+            if (this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).showOnCover ||
+              (!dense && this.hasVideoStat(this.curItem().videoDanmakuText))) {
               Row()
                 .width('100%')
-                .height(34)
-                .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                .height(dense ? 28 : 34)
+                .borderRadius({
+                  bottomLeft: dense ? Tokens.rSm : Tokens.rMd,
+                  bottomRight: dense ? Tokens.rSm : Tokens.rMd
+                })
                 .linearGradient({
                   angle: 180,
-                  colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                  colors: [['#00000000', 0.0], [dense ? '#AD000000' : '#9E000000', 1.0]]
                 })
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -1600,23 +1664,18 @@ export struct DynamicFeedCard {
               Blank()
 
               if (item.videoDurationText !== '' ||
-                (!dense && (this.hasVideoStat(this.curItem().videoPlayText) || this.hasVideoStat(this.curItem().videoDanmakuText)))) {
+                this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).showOnCover ||
+                (!dense && this.hasVideoStat(this.curItem().videoDanmakuText))) {
                 Row() {
                   Row({ space: isLarge ? 10 : 7 }) {
-                    if (!dense && this.hasVideoStat(this.curItem().videoPlayText)) {
-                      Row({ space: 2.5 }) {
-                        SymbolGlyph($r('sys.symbol.play_circle'))
-                          .fontSize(compact ? 10 : 11)
-                          .maxFontScale(1.15)
-                          .fontColor(['#F2FFFFFF'])
-                        Text(this.curItem().videoPlayText)
-                          .fontSize(compact ? 9.5 : 10.5)
-                          .maxFontScale(1.15)
-                          .fontColor('#F2FFFFFF')
-                          .maxLines(1)
-                      }
-                      .alignItems(VerticalAlign.Center)
-                      .flexShrink(0)
+                    if (this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).showOnCover) {
+                      CoverViewCountBadge({
+                        text: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).text,
+                        iconSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).iconSize,
+                        fontSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).fontSize,
+                        maxFontScale: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).maxFontScale,
+                        gap: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).gap
+                      })
                     }
                     if (!dense && this.hasVideoStat(this.curItem().videoDanmakuText)) {
                       Row({ space: 2.5 }) {
@@ -1624,6 +1683,7 @@ export struct DynamicFeedCard {
                           .fontSize(compact ? 10 : 11)
                           .maxFontScale(1.15)
                           .fontColor(['#F2FFFFFF'])
+                          .flexShrink(0)
                         Text(this.curItem().videoDanmakuText ?? '')
                           .fontSize(compact ? 9.5 : 10.5)
                           .maxFontScale(1.15)
@@ -1635,17 +1695,18 @@ export struct DynamicFeedCard {
                     }
                   }
                   .layoutWeight(1)
-                  .margin({ right: 4 })
+                  .constraintSize({ minWidth: 0 })
+                  .margin({ right: dense ? 3 : 4 })
                   .alignItems(VerticalAlign.Center)
                   .clip(true)
 
                   if (item.videoDurationText !== '') {
                     Text(item.videoDurationText)
                       .fontSize(dense ? 9 : 10.5)
-                      .maxFontScale(1.15)
+                      .maxFontScale(dense ? 1.08 : 1.15)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: dense ? 4 : 6, right: dense ? 4 : 6, top: 1.5, bottom: 1.5 })
+                      .padding({ left: dense ? 3.5 : 6, right: dense ? 3.5 : 6, top: dense ? 1 : 1.5, bottom: dense ? 1 : 1.5 })
                       .borderRadius(dense ? 4 : 6)
                       .backgroundColor('#99000000')
                       .flexShrink(0)
@@ -1751,14 +1812,17 @@ export struct DynamicFeedCard {
                 .hitTestBehavior(HitTestMode.None)
             }
 
-            if (!dense) {
+            if (!dense || this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).showOnCover) {
               Row()
                 .width('100%')
-                .height(34)
-                .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                .height(dense ? 28 : 34)
+                .borderRadius({
+                  bottomLeft: dense ? Tokens.rSm : Tokens.rMd,
+                  bottomRight: dense ? Tokens.rSm : Tokens.rMd
+                })
                 .linearGradient({
                   angle: 180,
-                  colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                  colors: [['#00000000', 0.0], [dense ? '#AD000000' : '#9E000000', 1.0]]
                 })
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -1782,20 +1846,14 @@ export struct DynamicFeedCard {
 
               Row() {
                 Row({ space: isLarge ? 10 : 7 }) {
-                  if (!dense && this.hasVideoStat(this.curItem().videoPlayText)) {
-                    Row({ space: 2.5 }) {
-                      SymbolGlyph($r('sys.symbol.play_circle'))
-                        .fontSize(compact ? 10 : 11)
-                        .maxFontScale(1.15)
-                        .fontColor(['#F2FFFFFF'])
-                      Text(this.curItem().videoPlayText)
-                        .fontSize(compact ? 9.5 : 10.5)
-                        .maxFontScale(1.15)
-                        .fontColor('#F2FFFFFF')
-                        .maxLines(1)
-                    }
-                    .alignItems(VerticalAlign.Center)
-                    .flexShrink(0)
+                  if (this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).showOnCover) {
+                    CoverViewCountBadge({
+                      text: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).text,
+                      iconSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).iconSize,
+                      fontSize: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).fontSize,
+                      maxFontScale: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).maxFontScale,
+                      gap: this.dynCoverViewCountPlan(this.curItem().videoPlayText, dense, compact, this.cardWidthVp).gap
+                    })
                   }
                   if (!dense && this.hasVideoStat(this.curItem().videoDanmakuText)) {
                     Row({ space: 2.5 }) {
@@ -1803,6 +1861,7 @@ export struct DynamicFeedCard {
                         .fontSize(compact ? 10 : 11)
                         .maxFontScale(1.15)
                         .fontColor(['#F2FFFFFF'])
+                        .flexShrink(0)
                       Text(this.curItem().videoDanmakuText ?? '')
                         .fontSize(compact ? 9.5 : 10.5)
                         .maxFontScale(1.15)
@@ -1814,7 +1873,8 @@ export struct DynamicFeedCard {
                   }
                 }
                 .layoutWeight(1)
-                .margin({ right: 4 })
+                .constraintSize({ minWidth: 0 })
+                .margin({ right: dense ? 3 : 4 })
                 .alignItems(VerticalAlign.Center)
                 .clip(true)
 

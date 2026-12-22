@@ -85,6 +85,13 @@ import {
   playerAudioQuickTargetShortLabel
 } from '../player/PlayerAudioModeRules';
 import {
+  PlayerInfoBoxStyle,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleShortLabel,
+  playerInfoBoxStyleToastText
+} from '../player/PlayerInfoBoxStylePolicy';
+import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
+import {
   normalizeStoryCompleteMode,
   storyCompleteModeSummary
 } from '../story/StoryFeedRules';
@@ -1326,6 +1333,15 @@ export struct SettingsPlayerPage {
           this.save((c: AppSettings) => { c.playerDualSplitRatio = nextRatio; });
           this.sheetOpen = false;
           Toast.ok(nextRatio <= 0 ? '已恢复默认双栏比例（48% : 52%）' : ('已设为 ' + Math.round(nextRatio * 100) + '% : ' + (100 - Math.round(nextRatio * 100)) + '%'));
+        }
+      })
+    } else if (this.sheetKind === 'infoBoxStyle') {
+      PlayerInfoBoxStyleSheet({
+        selectedStyle: normalizePlayerInfoBoxStyle(this.cfg.playerInfoBoxStyle),
+        onSelect: (style: PlayerInfoBoxStyle) => {
+          const normalized: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(style);
+          this.save((c: AppSettings) => { c.playerInfoBoxStyle = normalized; });
+          Toast.ok(playerInfoBoxStyleToastText(normalized));
         }
       })
     } else if (this.sheetKind === 'defaultTab') {
@@ -3286,6 +3302,18 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_hide_triple_btn_toggle_simple')
                 SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '播放页信息区样式',
+                  subtitle: '选择评论、相关推荐与直播弹幕展示样式：默认独立圆角卡片，可切换官方通栏接续分隔线样式',
+                  valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onTap: () => { this.openSheet('infoBoxStyle'); }
+                })
+                .id('settings_player_info_box_style_row_simple')
+                SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '详情页合集显示视频预览',
@@ -3381,6 +3409,7 @@ export struct SettingsPlayerPage {
               this.highlightAnchor === 'behavior' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
+                  this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'screen_panel'))
@@ -3408,6 +3437,7 @@ export struct SettingsPlayerPage {
               }
               if (this.simpleSettingsMode) {
                 this.recordAnchor('action_bar', n);
+                this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
                 this.recordAnchor('screen_panel', n);
@@ -3882,6 +3912,18 @@ export struct SettingsPlayerPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
                 })
                 SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '播放页信息区样式',
+                  subtitle: '选择播放页评论、相关推荐与直播弹幕流展示风格（圆角卡片式默认 / 官方接续式通栏分隔线，动态与专栏评论同步生效）',
+                  valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onTap: () => { this.openSheet('infoBoxStyle'); }
+                })
+                  .id('settings_player_info_box_style_row')
+                SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '详情页合集显示视频预览',
@@ -3936,6 +3978,7 @@ export struct SettingsPlayerPage {
                 this.hdsOn,
                 this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
+                  this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm'
               ))
@@ -3956,6 +3999,7 @@ export struct SettingsPlayerPage {
                 this.wave.record('c_panel', n);
                 this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
+                this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
               })

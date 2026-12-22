@@ -80,6 +80,15 @@ export interface VolPanelWarmPolicyInput {
   rightSlideVolume: boolean;
 }
 
+export interface PlayerDirectionShortcutInput {
+  pageActive: boolean;
+  pageDisposed: boolean;
+  anySheetOpen: boolean;
+  textInputFocused: boolean;
+  bigImgOpen: boolean;
+  audioPlayerSheetOpen: boolean;
+}
+
 export interface VolumeApplyOutcome {
   clampedRatio: number;
   useSystemPanel: boolean;
@@ -407,6 +416,20 @@ export function playerShouldKeepVolPanelWarm(input: VolPanelWarmPolicyInput): bo
 }
 
 /**
+ * 播放页无修饰键方向键（← / ↑ / ↓）锚点挂载判定：
+ * 全屏与非全屏（含平板/折叠屏横屏分栏、多窗与竖屏）统一开放音量与快退快捷控制，
+ * 仅在离页、任意半模态/浮层展开、内联输入框获焦、大图查看或全屏音频覆盖层打开时自动卸载让出按键。
+ */
+export function playerCanMountPlayerDirectionShortcuts(input: PlayerDirectionShortcutInput): boolean {
+  return input.pageActive &&
+    !input.pageDisposed &&
+    !input.anySheetOpen &&
+    !input.textInputFocused &&
+    !input.bigImgOpen &&
+    !input.audioPlayerSheetOpen;
+}
+
+/**
  * 播放页无级音量纯状态机（零 SDK 依赖）：
  * 统一托管系统音量范围、实测已生效档位、冷热挂载就绪态、流内精细增益与防抖震感刻度。
  */
@@ -435,7 +458,8 @@ export class PlayerVolumeState {
   }
 
   currentRatio(): number {
-    return this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+    const raw: number = (this.hasSteplessVol || this.sysVolReady) ? this.volContinuousRatio : this.volumeVal;
+    return Number.isFinite(raw) ? Math.max(0.0, Math.min(1.0, raw)) : 0.5;
   }
 
   initSystem(minStep: number, maxStep: number, currentStep: number): number {
@@ -477,6 +501,44 @@ export class PlayerVolumeState {
       return true;
     }
     return false;
+  }
+
+  /**
+   * 键盘调节前对齐最新系统音量档位：
+   * - 尚未进入无极态或已超过自发提交保护窗（800ms）且系统档位发生外部漂移时，按真实系统档位对齐；
+   * - 连续按键（或冷挂载 IPC 在途）位于保护窗内时，仅刷新实测 confirmedSysVol，保留连续目标进度防连按回弹；
+   * - 若用户期间按了物理音量键，streamVolumeChange(updateUi=true) 会即时走 syncExternal 清空 hasSteplessVol，不受保护窗延迟。
+   */
+  prepareKeyboardStep(
+    freshStep: number,
+    nowMs: number,
+    recentCommitWindowMs: number = VOL_EXTERNAL_SYNC_IDLE_MS
+  ): boolean {
+    if (!this.sysVolReady) {
+      return false;
+    }
+    const clamped: number = this.clampStep(freshStep);
+    this.confirmedSysVol = clamped;
+    if (!this.hasSteplessVol) {
+      this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
+      this.lastAppliedSysStep = clamped;
+      this.targetSysVolStep = clamped;
+      this.targetStepDirtySinceMs = 0;
+      return true;
+    }
+    if (clamped === this.lastAppliedSysStep) {
+      return false;
+    }
+    const windowMs: number = recentCommitWindowMs > 0 ? recentCommitWindowMs : VOL_EXTERNAL_SYNC_IDLE_MS;
+    if (this.lastVolUpdateMs > 0 && nowMs >= this.lastVolUpdateMs && (nowMs - this.lastVolUpdateMs) <= windowMs) {
+      return false;
+    }
+    this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
+    this.lastAppliedSysStep = clamped;
+    this.targetSysVolStep = clamped;
+    this.targetStepDirtySinceMs = 0;
+    this.hasSteplessVol = false;
+    return true;
   }
 
   beginGesture(freshSysStep: number, offsetY: number): number {
