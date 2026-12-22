@@ -20,6 +20,35 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
+  buildGallerySaveSummaryText,
+  buildOfflineCacheKey,
+  chunkGalleryItems,
+  dedupeGalleryItems,
+  formatGallerySavedBadge,
+  GALLERY_BATCH_MAX_PER_DIALOG,
+  GALLERY_SAVE_AUTH_WINDOW_MS,
+  GALLERY_TITLE_MAX_CHARS,
+  isGalleryAuthWindowValid,
+  isGalleryInvalidCharErrorUri,
+  isValidGalleryAssetUri,
+  normalizeAutoSaveCacheToGallery,
+  sanitizeGalleryVideoTitle
+} from '../entry/src/main/ets/common/VideoGalleryRules.ets';
+import { encodeQrMatrix } from '../entry/src/main/ets/common/QrCodeMatrix.ets';
+import {
+  SHARE_THUMB_MAX_BYTES,
+  buildShareCardCopy,
+  computeBoundedImageSize,
+  computeCenterCropRect,
+  extractShareMetaCode,
+  formatShareDuration,
+  resolveShareCoverSource,
+  stripBiliCoverSuffix,
+  wrapCardTitleLines
+} from '../entry/src/main/ets/common/ShareCardRules.ets';
+
+import {
   API_PATH_FAV_FOLDER_DEL,
   applyFavFolderPrivacyBit,
   buildDeleteFavFolderConfirmMessage,
@@ -821,7 +850,8 @@ import {
   playerComputeSlideSeekDeltaMs,
   playerPickAsrAudioCandidates,
   playerPickAsrAudioUrls,
-  playerPlanCommentTimestampJump
+  playerPlanCommentTimestampJump,
+  resolvePlayerOwnerProfile
 } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
   playerCanShowControlBarOrientSwitch,
@@ -939,9 +969,22 @@ import {
   PLAYER_PANEL_HIDDEN_EDGE_MASK_PORTRAIT_VP,
   PLAYER_PANEL_HIDDEN_EDGE_MASK_WIDE_EXTRA_VP,
   resetCommentHeaderScrollState,
+  resolvePlayerPanelContentTopPadVp,
+  resolvePlayerPanelHeaderHeightVp,
   resolvePlayerPanelTopMaskSpec,
   stepCommentHeaderScroll
 } from '../entry/src/main/ets/feature/player/PlayerPanelHeader.ets';
+import {
+  AUTO_ROTATE_FOLD_SUPPRESS_MS,
+  AUTO_ROTATE_MANUAL_SUPPRESS_MS,
+  playerCanAutoRotateFullscreen,
+  playerResolveManualFsGravitySuppressTarget,
+  playerShouldEnterAutoFullscreenOnAppear,
+  playerShouldWatchGravityRotation,
+  resolveAutoRotateModePatch,
+  resolvePlayerGravityAutoFullscreen,
+  resolvePlayerWindowAutoFullscreen
+} from '../entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
 import {
   createPlayerCommentSubReplyTapGuard,
@@ -25990,6 +26033,892 @@ describe('Suite 142: Vertical-Mode Landscape Video Fullscreen Button & Story Mor
       ['PlayerMoreOptionsSheet.ets', playerMoreSrc],
       ['SettingsPlayerPages.ets', setPlayerSrc],
       ['SettingsRegistry.ets', regSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 143: Offline Cache Gallery Save, Auto-Sync & Share Kit (#499)
+// ============================================================================
+describe('Suite 143: Offline Cache Gallery Save, Auto-Sync & Share Kit (#499)', () => {
+  it('enforces default-off auto-save policy, SaveButton auth window, URI validation & batch chunking', () => {
+    assert.equal(AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT, false);
+    assert.equal(normalizeAutoSaveCacheToGallery(undefined), false);
+    assert.equal(normalizeAutoSaveCacheToGallery(false), false);
+    assert.equal(normalizeAutoSaveCacheToGallery(true), true);
+
+    assert.equal(isGalleryAuthWindowValid(0, 1000), false);
+    assert.equal(isGalleryAuthWindowValid(1000, 1000), true);
+    assert.equal(isGalleryAuthWindowValid(1000, 1000 + GALLERY_SAVE_AUTH_WINDOW_MS), true);
+    assert.equal(isGalleryAuthWindowValid(1000, 1000 + GALLERY_SAVE_AUTH_WINDOW_MS + 1), false);
+    assert.equal(isGalleryAuthWindowValid(2000, 1000), false);
+
+    assert.equal(isValidGalleryAssetUri('file://media/Video/12/VID_001.mp4'), true);
+    assert.equal(isValidGalleryAssetUri('datashare:///media/video/42'), true);
+    assert.equal(isValidGalleryAssetUri('-3006'), false);
+    assert.equal(isValidGalleryAssetUri('-2004'), false);
+    assert.equal(isValidGalleryAssetUri('-203'), false);
+    assert.equal(isValidGalleryAssetUri(''), false);
+    assert.equal(isValidGalleryAssetUri('/data/storage/el2/offline.mp4'), false);
+    assert.equal(isGalleryInvalidCharErrorUri('-3006'), true);
+    assert.equal(isGalleryInvalidCharErrorUri('-2004'), false);
+
+    assert.equal(buildOfflineCacheKey('BV1xx', 12345), 'BV1xx_12345');
+    assert.equal(formatGallerySavedBadge(true), '已存图库');
+    assert.equal(formatGallerySavedBadge(false), '');
+    assert.equal(formatGallerySavedBadge(undefined), '');
+
+    assert.equal(buildGallerySaveSummaryText(1, 0, false), '已保存至系统图库，可直接发送和分享');
+    assert.equal(buildGallerySaveSummaryText(3, 0, false), '已保存 3 个缓存视频至系统图库');
+    assert.equal(buildGallerySaveSummaryText(2, 1, false), '已保存 2 个视频至图库，1 个失败');
+    assert.equal(buildGallerySaveSummaryText(0, 0, true), '已取消保存到系统图库');
+    assert.equal(buildGallerySaveSummaryText(0, 1, false), '保存到系统图库失败，请稍后重试');
+
+    const many = Array.from({ length: 205 }, (_, i) => i);
+    const chunks = chunkGalleryItems(many);
+    assert.equal(chunks.length, 3);
+    assert.equal(chunks[0].length, GALLERY_BATCH_MAX_PER_DIALOG);
+    assert.equal(chunks[1].length, GALLERY_BATCH_MAX_PER_DIALOG);
+    assert.equal(chunks[2].length, 5);
+  });
+
+  it('sanitizes HarmonyOS gallery titles strictly without invalid characters, double dots, or extensions', () => {
+    const t1 = sanitizeGalleryVideoTitle('测试:视频/名称*?"<>|{}[]`\'..demo.mp4', 'BV1ab411c7mD');
+    assert.equal(/[\\/:*?"'`<>|{}\[\]]/.test(t1), false);
+    assert.equal(t1.includes('..'), false);
+    assert.equal(t1.endsWith('.mp4'), false);
+    assert.equal(t1.includes('BV1ab411c7mD'), true);
+
+    const tMulti = sanitizeGalleryVideoTitle('高数课程', 'BV1xx411c7mD', '极限与连续', 2);
+    assert.equal(tMulti.includes('P2_极限与连续'), true);
+    assert.equal(tMulti.includes('BV1xx411c7mD'), true);
+
+    const longRaw = '超长标题测试'.repeat(20);
+    const tLong = sanitizeGalleryVideoTitle(longRaw, 'BV1long123');
+    assert.equal(tLong.length <= GALLERY_TITLE_MAX_CHARS + 1 + 'BV1long123'.length, true);
+
+    const tFallback = sanitizeGalleryVideoTitle('///...???', '');
+    assert.equal(tFallback, 'BalaBala_Video');
+
+    const items = [
+      { bvid: 'BV1a', cid: 1, title: 'A', filePath: '/offline/a.mp4', savedToGallery: false },
+      { bvid: 'BV1a', cid: 1, title: 'A dup', filePath: '/offline/a.mp4', savedToGallery: false },
+      { bvid: 'BV1b', cid: 2, title: 'B', filePath: '/offline/b.mp4', savedToGallery: true },
+      { bvid: 'BV1c', cid: 3, title: 'C', filePath: '', savedToGallery: false }
+    ];
+    assert.deepEqual(dedupeGalleryItems(items, false).map((x) => x.bvid), ['BV1a', 'BV1b']);
+    assert.deepEqual(dedupeGalleryItems(items, true).map((x) => x.bvid), ['BV1a']);
+  });
+
+  it('verifies end-to-end gallery save, auto-sync, back-dismiss, Share Kit & zero-Emoji wiring (#499)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/VideoGalleryRules.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/VideoGalleryHelper.ets'), 'utf8');
+    const cacheMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheManager.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const dlSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDownloadSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const exportSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/OfflineExportSheet.ets'), 'utf8');
+    const hubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/PersonalHubPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const simpleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'), 'utf8');
+
+    assert.equal(helperSrc.includes('photoAccessHelper.PhotoType.VIDEO'), true);
+    assert.equal(helperSrc.includes('showAssetsCreationDialog'), true);
+    assert.equal(helperSrc.includes('shareLocalVideoFile'), true);
+    assert.equal(cacheMgrSrc.includes('flushPendingGalleryExports'), true);
+    assert.equal(cacheMgrSrc.includes('scheduleForegroundGalleryFlush'), true);
+    assert.equal(cacheMgrSrc.includes('markTaskSaveToGallery'), true);
+    assert.equal(abilitySrc.includes('OfflineCacheManager.scheduleForegroundGalleryFlush()'), true);
+
+    assert.equal(prefsSrc.includes('autoSaveCacheToGallery: boolean'), true);
+    assert.equal(prefsSrc.includes('setAutoSaveCacheToGallery('), true);
+    assert.equal(prefsSrc.includes('markOfflineCachesSavedToGallery('), true);
+    assert.equal(domainsSrc.includes("'autoSaveCacheToGallery'"), true);
+    assert.equal(backupSrc.includes("'autoSaveCacheToGallery'"), true);
+
+    assert.equal(dlSheetSrc.includes("id('player_dl_save_gallery_btn')"), true);
+    assert.equal(dlSheetSrc.includes("id('player_dl_export_file_btn')"), true);
+    assert.equal(dlSheetSrc.includes("id('player_dl_auto_gallery_toggle')"), true);
+    assert.equal(dlSheetSrc.includes('SaveDescription.SAVE_TO_GALLERY'), true);
+    assert.equal(playerSrc.includes('saveCurrentVideoToGallery('), true);
+
+    assert.equal(exportSheetSrc.includes("id('offline_export_save_gallery_btn')"), true);
+    assert.equal(exportSheetSrc.includes("id('offline_export_share_video_btn')"), true);
+    assert.equal(exportSheetSrc.includes("id('offline_export_folder_btn')"), true);
+    assert.equal(hubSrc.includes("id('offline_batch_save_gallery_btn')"), true);
+    assert.equal(hubSrc.includes("id('offline_pending_gallery_banner')"), true);
+    assert.equal(hubSrc.includes('OfflineExportSheetView'), true);
+    assert.equal(hubSrc.includes('if (this.exportSheetOpen)'), true);
+
+    assert.equal(settingsSrc.includes("id('settings_cache_save_gallery_row')"), true);
+    assert.equal(regSrc.includes("id: 'sr_cache_save_gallery'"), true);
+    assert.equal(simpleSrc.includes("if (id === 'cache_save_gallery')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['VideoGalleryRules.ets', rulesSrc],
+      ['VideoGalleryHelper.ets', helperSrc],
+      ['OfflineCacheManager.ets', cacheMgrSrc],
+      ['OfflineExportSheet.ets', exportSheetSrc],
+      ['PlayerDownloadSheet.ets', dlSheetSrc],
+      ['PersonalHubPage.ets', hubSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 144: VOD & Live Unified Auto-Rotate Fullscreen, Gravity & Toolbox (#500)
+// ============================================================================
+describe('Suite 144: LivePlayerPage & PlayerPage Unified Auto-Rotate Fullscreen, Gravity & Toolbox (#500)', () => {
+  it('evaluates auto-rotate eligibility, gravity watch, initial landscape entry & mode patches cleanly', () => {
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: true,
+      isPortraitVideo: false,
+      isMultiWindow: false,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: false
+    }), true);
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: false,
+      isPortraitVideo: false,
+      isMultiWindow: false,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: false
+    }), false);
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: true,
+      isPortraitVideo: true,
+      isMultiWindow: false,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: true
+    }), false);
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: true,
+      isPortraitVideo: false,
+      isMultiWindow: true,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: true
+    }), false);
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: true,
+      isPortraitVideo: false,
+      isMultiWindow: false,
+      isLargeScreen: true,
+      autoRotateLargeScreenFullscreen: false
+    }), false);
+    assert.equal(playerCanAutoRotateFullscreen({
+      autoRotatePlayer: true,
+      isPortraitVideo: false,
+      isMultiWindow: false,
+      isLargeScreen: true,
+      autoRotateLargeScreenFullscreen: true
+    }), true);
+
+    assert.equal(playerShouldWatchGravityRotation({
+      pageActive: true,
+      pageDisposed: false,
+      appBackgrounded: false,
+      exitingOrPip: false,
+      popCommitted: false,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true
+    }), true);
+    assert.equal(playerShouldWatchGravityRotation({
+      pageActive: true,
+      pageDisposed: false,
+      appBackgrounded: true,
+      exitingOrPip: false,
+      popCommitted: false,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true
+    }), false);
+    assert.equal(playerShouldWatchGravityRotation({
+      pageActive: true,
+      pageDisposed: false,
+      appBackgrounded: false,
+      exitingOrPip: false,
+      popCommitted: false,
+      autoRotateIgnoreSysLock: false,
+      canAutoRotate: true
+    }), false);
+
+    assert.equal(playerShouldEnterAutoFullscreenOnAppear({
+      canAutoRotate: true,
+      isNowLandscape: true,
+      isFullscreen: false,
+      isLargeScreen: false
+    }), true);
+    assert.equal(playerShouldEnterAutoFullscreenOnAppear({
+      canAutoRotate: true,
+      isNowLandscape: true,
+      isFullscreen: false,
+      isLargeScreen: true
+    }), false);
+
+    assert.equal(playerResolveManualFsGravitySuppressTarget({
+      targetFullscreen: true,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: false,
+      isMultiWindow: false,
+      isPortraitFs: false
+    }), 'portrait');
+    assert.equal(playerResolveManualFsGravitySuppressTarget({
+      targetFullscreen: false,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: false,
+      isMultiWindow: false,
+      isPortraitFs: false
+    }), 'landscape');
+    assert.equal(playerResolveManualFsGravitySuppressTarget({
+      targetFullscreen: true,
+      isLargeScreen: false,
+      autoRotateLargeScreenFullscreen: false,
+      isMultiWindow: false,
+      isPortraitFs: true
+    }), '');
+
+    assert.deepEqual(resolveAutoRotateModePatch('off', true), {
+      autoRotatePlayer: false,
+      autoRotateIgnoreSysLock: true,
+      resolvedMode: 'off'
+    });
+    assert.deepEqual(resolveAutoRotateModePatch('system', true), {
+      autoRotatePlayer: true,
+      autoRotateIgnoreSysLock: false,
+      resolvedMode: 'system'
+    });
+    assert.deepEqual(resolveAutoRotateModePatch('gravity', false), {
+      autoRotatePlayer: true,
+      autoRotateIgnoreSysLock: true,
+      resolvedMode: 'gravity'
+    });
+  });
+
+  it('resolves window-resize auto-fullscreen across phone, lock, modal, manual-suppress, fold & large-screen boundaries', () => {
+    const enterRes = resolvePlayerWindowAutoFullscreen({
+      winW: 850,
+      winH: 395,
+      isInitial: false,
+      nowMs: 5000,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: false,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(enterRes.action, 'enter');
+    assert.equal(enterRes.nextLastWinLandscape, true);
+
+    const exitRes = resolvePlayerWindowAutoFullscreen({
+      winW: 395,
+      winH: 850,
+      isInitial: false,
+      nowMs: 6000,
+      isFullscreen: true,
+      screenLocked: false,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: true,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(exitRes.action, 'exit');
+    assert.equal(exitRes.nextLastWinLandscape, false);
+
+    const lockedRes = resolvePlayerWindowAutoFullscreen({
+      winW: 395,
+      winH: 850,
+      isInitial: false,
+      nowMs: 6500,
+      isFullscreen: true,
+      screenLocked: true,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: true,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(lockedRes.action, 'noop');
+
+    const modalRes = resolvePlayerWindowAutoFullscreen({
+      winW: 850,
+      winH: 395,
+      isInitial: false,
+      nowMs: 7000,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: true,
+      lastWinLandscape: false,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(modalRes.action, 'noop');
+    assert.equal(modalRes.nextLastWinLandscape, true);
+
+    const foldRes = resolvePlayerWindowAutoFullscreen({
+      winW: 850,
+      winH: 395,
+      isInitial: false,
+      nowMs: 7000,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: false,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 7000 + AUTO_ROTATE_FOLD_SUPPRESS_MS
+    });
+    assert.equal(foldRes.action, 'noop');
+    assert.equal(foldRes.nextLastWinLandscape, true);
+
+    const manualMatch = resolvePlayerWindowAutoFullscreen({
+      winW: 395,
+      winH: 850,
+      isInitial: false,
+      nowMs: 8000,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: false,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: true,
+      pendingManualOrient: 'portrait',
+      autoRotateSuppressUntil: 8000 + AUTO_ROTATE_MANUAL_SUPPRESS_MS,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(manualMatch.action, 'noop');
+    assert.equal(manualMatch.nextPendingManualOrient, '');
+    assert.equal(manualMatch.nextAutoRotateSuppressUntil, 0);
+    assert.equal(manualMatch.nextLastWinLandscape, false);
+
+    const largeInitial = resolvePlayerWindowAutoFullscreen({
+      winW: 1180,
+      winH: 820,
+      isInitial: true,
+      nowMs: 9000,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: true,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: false,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(largeInitial.action, 'noop');
+    const largeRotate = resolvePlayerWindowAutoFullscreen({
+      winW: 1180,
+      winH: 820,
+      isInitial: false,
+      nowMs: 9500,
+      isFullscreen: false,
+      screenLocked: false,
+      isLargeScreen: true,
+      canAutoRotate: true,
+      hasBlockingModal: false,
+      lastWinLandscape: false,
+      pendingManualOrient: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(largeRotate.action, 'enter');
+  });
+
+  it('resolves gravity sensor auto-fullscreen, opposite-side suppression re-arming & 180-deg flip', () => {
+    const enterInv = resolvePlayerGravityAutoFullscreen({
+      orient: 'landscape_inverted',
+      nowMs: 5000,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: false,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(enterInv.action, 'enter');
+    assert.equal(enterInv.landscapeInverted, true);
+
+    const flipSide = resolvePlayerGravityAutoFullscreen({
+      orient: 'landscape',
+      nowMs: 6000,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: true,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(flipSide.action, 'set_landscape_side');
+    assert.equal(flipSide.landscapeInverted, false);
+
+    const heldLandscape = resolvePlayerGravityAutoFullscreen({
+      orient: 'landscape',
+      nowMs: 7000,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: false,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: 'landscape',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(heldLandscape.action, 'noop');
+    assert.equal(heldLandscape.nextGravitySuppressedTarget, 'landscape');
+
+    const returnedPortrait = resolvePlayerGravityAutoFullscreen({
+      orient: 'portrait',
+      nowMs: 8000,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: false,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: 'landscape',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(returnedPortrait.action, 'noop');
+    assert.equal(returnedPortrait.nextGravitySuppressedTarget, '');
+
+    const exitGrav = resolvePlayerGravityAutoFullscreen({
+      orient: 'portrait',
+      nowMs: 9000,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: true,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(exitGrav.action, 'exit');
+
+    const blockedPortraitFs = resolvePlayerGravityAutoFullscreen({
+      orient: 'portrait',
+      nowMs: 9100,
+      autoRotateIgnoreSysLock: true,
+      canAutoRotate: true,
+      isFullscreen: true,
+      screenLocked: false,
+      isPortraitFullscreen: true,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(blockedPortraitFs.action, 'noop');
+
+    const stopWatch = resolvePlayerGravityAutoFullscreen({
+      orient: 'landscape',
+      nowMs: 9200,
+      autoRotateIgnoreSysLock: false,
+      canAutoRotate: true,
+      isFullscreen: false,
+      screenLocked: false,
+      isPortraitFullscreen: false,
+      isSystemRotationLocked: true,
+      hasBlockingModal: false,
+      gravitySuppressedTarget: '',
+      autoRotateSuppressUntil: 0,
+      foldTransitionSuppressUntil: 0
+    });
+    assert.equal(stopWatch.action, 'stop_watch');
+  });
+
+  it('guards LivePlayerPage, PlayerPage shared SSOT, #479 toolbox coexistence & zero Emoji (#500)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const settingsPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const settingsRegSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    // LivePlayerPage full auto-rotate & gravity lifecycle wiring
+    assert.equal(liveSrc.includes('SafeArea.syncPlayerAutoRotatePolicy('), true);
+    assert.equal(liveSrc.includes('SafeArea.startGravityRotationWatch(this.playerOrientToken'), true);
+    assert.equal(liveSrc.includes('SafeArea.stopGravityRotationWatch(this.playerOrientToken)'), true);
+    assert.equal(liveSrc.includes('SafeArea.resetGravityStableState(this.playerOrientToken)'), true);
+    assert.equal(liveSrc.includes('SafeArea.setLandscapeSide('), true);
+    assert.equal(liveSrc.includes('SafeArea.willEnterLandscapeOnFullscreen('), true);
+    assert.equal(liveSrc.includes('SafeArea.willRestorePortraitOnExitFullscreen()'), true);
+    assert.equal(liveSrc.includes('resolvePlayerWindowAutoFullscreen({'), true);
+    assert.equal(liveSrc.includes('resolvePlayerGravityAutoFullscreen({'), true);
+    assert.equal(liveSrc.includes('playerShouldEnterAutoFullscreenOnAppear({'), true);
+    assert.equal(liveSrc.includes('autoRotateMode: this.autoRotateMode,'), true);
+    assert.equal(liveSrc.includes('autoRotateLargeScreenFs: this.autoRotateLargeScreenFs,'), true);
+    assert.equal(liveSrc.includes('onSetAutoRotateMode: (rm: string) => {'), true);
+    assert.equal(liveSrc.includes('onToggleAutoRotateLargeScreenFs: () => {'), true);
+    // Cross-ticket #500 x #479 coexistence in LivePlayerPage toolbox
+    assert.equal(liveSrc.includes('fullscreenStatusSide:'), true);
+    assert.equal(liveSrc.includes('onSetFullscreenClockMode:'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not use raw setTimeout/setInterval');
+
+    // PlayerPage shares the exact same PlayerAutoRotateRules single-source-of-truth
+    assert.equal(playerSrc.includes("from './PlayerAutoRotateRules'"), true);
+    assert.equal(playerSrc.includes('playerCanAutoRotateFullscreen({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerWindowAutoFullscreen({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerGravityAutoFullscreen({'), true);
+
+    // PlayerMoreOptionsSheet distinguishes Live hint, hides VOD-only return-to-comments pill, and preserves #479/#497 controls
+    assert.equal(moreSrc.includes("this.isLive ? '仅横屏直播生效' : '仅横屏视频生效'"), true);
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_auto_rotate_' : 'player_more_auto_rotate_'"), true);
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_auto_rotate_large_fs' : 'player_more_auto_rotate_large_fs'"), true);
+    assert.equal(moreSrc.includes('if (!this.isLive) {\r\n              Text(this.autoRotateReturnComments') ||
+      moreSrc.includes('if (!this.isLive) {\n              Text(this.autoRotateReturnComments'), true);
+    assert.equal(moreSrc.includes("id('player_more_vertical_fs_btn_toggle')"), true);
+    assert.equal(moreSrc.includes("id('more_fs_status_side_top_left')"), true);
+
+    // Settings subtitle & registry search include live rotation discoverability
+    assert.equal(settingsPlayerSrc.includes('播放横屏视频或直播时'), true);
+    assert.equal(settingsRegSrc.includes('直播旋转'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['PlayerAutoRotateRules.ets', rulesSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsPlayerPages.ets', settingsPlayerSrc],
+      ['SettingsRegistry.ets', settingsRegSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 145: Foldable Inner-Screen Dual-Column Header Split & UP Entry (#507)
+// ============================================================================
+describe('Suite 145: Foldable Inner-Screen Dual-Column Header Split & UP Owner Entry (#507)', () => {
+  it('enforces headerHeight <= contentTopPad invariant across single-column, wideSplit, and dual-column left/right panes', () => {
+    const topPads = [6, 8, 46];
+    for (const topPad of topPads) {
+      const introPad = resolvePlayerPanelContentTopPadVp(true, topPad, 'intro', false);
+      const dualLeftH = resolvePlayerPanelHeaderHeightVp(topPad, 'comments', false, 'left');
+      const dualLeftAiH = resolvePlayerPanelHeaderHeightVp(topPad, 'ai', false, 'left');
+      assert.equal(dualLeftH, topPad + 46);
+      assert.equal(dualLeftAiH, topPad + 46);
+      assert.ok(dualLeftH <= introPad, `dual-left header (${dualLeftH}) must never overlap intro UP row (${introPad})`);
+
+      const leftMask = resolvePlayerPanelTopMaskSpec('feathered', dualLeftH, false, false, 40, false);
+      assert.equal(leftMask.doubleRow, false);
+      assert.ok(leftMask.maskHeightVp <= introPad, `dual-left mask (${leftMask.maskHeightVp}) must stay above UP row (${introPad})`);
+
+      const dualRightCommentH = resolvePlayerPanelHeaderHeightVp(topPad, 'comments', false, 'right');
+      const dualRightCommentPad = resolvePlayerPanelContentTopPadVp(true, topPad, 'comments', false);
+      assert.ok(dualRightCommentH <= dualRightCommentPad, 'dual-right comments header must stay <= contentTopPad');
+
+      const dualRightAiH = resolvePlayerPanelHeaderHeightVp(topPad, 'ai', false, 'right');
+      const dualRightAiPad = resolvePlayerPanelContentTopPadVp(true, topPad, 'ai', false);
+      assert.ok(dualRightAiH <= dualRightAiPad, 'dual-right AI header must stay <= contentTopPad');
+
+      const singleIntroH = resolvePlayerPanelHeaderHeightVp(topPad, 'intro', true, 'none');
+      assert.ok(singleIntroH <= introPad, 'single-column intro header must stay <= contentTopPad');
+
+      const singleScrollCommentH = resolvePlayerPanelHeaderHeightVp(topPad, 'comments', true, 'none');
+      const singleScrollCommentPad = resolvePlayerPanelContentTopPadVp(true, topPad, 'comments', true);
+      assert.ok(singleScrollCommentH <= singleScrollCommentPad, 'single-column scrollable comments header must stay <= contentTopPad');
+
+      const singleAiH = resolvePlayerPanelHeaderHeightVp(topPad, 'ai', true, 'none');
+      const singleAiPad = resolvePlayerPanelContentTopPadVp(true, topPad, 'ai', true);
+      assert.ok(singleAiH <= singleAiPad, 'single-column AI header must stay <= contentTopPad');
+    }
+
+    assert.equal(resolvePlayerPanelContentTopPadVp(false, 8, 'intro', false), 10);
+    assert.equal(resolvePlayerPanelContentTopPadVp(false, 8, 'comments', false), 8);
+  });
+
+  it('resolves UP owner profile with safe param fallback when detail is null, loading, or missing owner fields', () => {
+    const baseParam = {
+      bvid: 'BV1test507',
+      aid: 100507,
+      cid: 0,
+      title: 'Test Video',
+      cover: '',
+      ownerName: 'ParamUP',
+      ownerMid: 123456,
+      ownerFace: 'https://i0.hdslb.com/param.jpg',
+      duration: 120
+    };
+
+    const beforeDetail = resolvePlayerOwnerProfile(100507, 'BV1test507', null, baseParam);
+    assert.deepEqual(beforeDetail, { mid: 123456, name: 'ParamUP', face: 'https://i0.hdslb.com/param.jpg' });
+
+    const fullDetail = {
+      aid: 100507,
+      bvid: 'BV1test507',
+      ownerMid: 654321,
+      ownerName: 'DetailUP',
+      ownerFace: 'https://i0.hdslb.com/detail.jpg'
+    } as unknown as VideoDetailModel;
+    assert.deepEqual(resolvePlayerOwnerProfile(100507, 'BV1test507', fullDetail, baseParam), {
+      mid: 654321,
+      name: 'DetailUP',
+      face: 'https://i0.hdslb.com/detail.jpg'
+    });
+
+    const partialDetail = {
+      aid: 100507,
+      bvid: 'BV1test507',
+      ownerMid: 0,
+      ownerName: '',
+      ownerFace: ''
+    } as unknown as VideoDetailModel;
+    assert.deepEqual(resolvePlayerOwnerProfile(100507, 'BV1test507', partialDetail, baseParam), {
+      mid: 123456,
+      name: 'ParamUP',
+      face: 'https://i0.hdslb.com/param.jpg'
+    });
+
+    const staleDetail = {
+      aid: 999999,
+      bvid: 'BV1oldVideo',
+      ownerMid: 888888,
+      ownerName: 'OldUP',
+      ownerFace: 'https://i0.hdslb.com/old.jpg'
+    } as unknown as VideoDetailModel;
+    assert.deepEqual(resolvePlayerOwnerProfile(100507, 'BV1test507', staleDetail, baseParam), {
+      mid: 123456,
+      name: 'ParamUP',
+      face: 'https://i0.hdslb.com/param.jpg'
+    });
+  });
+
+  it('verifies split dual-column Tabs wiring, unified player_intro_owner_entry anchor, and zero Emoji (#507)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const headerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelHeader.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes("tabBar(this.playerPanelFloatingHeader('left'))"), true);
+    assert.equal(playerSrc.includes("tabBar(this.playerPanelFloatingHeader('right'))"), true);
+    assert.equal(playerSrc.includes("tabBar(this.playerPanelFloatingHeader('none'))"), true);
+    assert.equal(playerSrc.includes("this.playerPanelHeaderHeight('left')"), true);
+    assert.equal(playerSrc.includes("this.playerPanelHeaderHeight('right')"), true);
+    assert.equal(playerSrc.includes('this.playerDualLeftTopMaskSpec()'), true);
+    assert.equal(playerSrc.includes('barModifier: this.panelHeaderBarModifier'), true);
+    assert.equal(playerSrc.includes('resolvePlayerOwnerProfile('), true);
+
+    assert.equal(headerSrc.includes('@Prop dualPane: PanelHeaderDualPane'), true);
+    assert.equal(headerSrc.includes('resolvePlayerPanelHeaderHeightVp('), true);
+    assert.equal(headerSrc.includes('resolvePlayerPanelContentTopPadVp('), true);
+    assert.equal(introSrc.includes(".id('player_intro_owner_entry')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPanelHeader.ets', headerSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPureHelpers.ets', helpersSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 146: ShareCardRules, QR Poster Renderer & ShareHelper Pipeline (#511)
+// ============================================================================
+describe('Suite 146: ShareCardRules, ISO-18004 QR & ShareHelper Dual-Channel Pipeline (#511)', () => {
+  it('strips @960w.webp/@480w.webp suffixes, upgrades scheme, and supports file:// covers', () => {
+    assert.equal(
+      stripBiliCoverSuffix('https://i0.hdslb.com/bfs/archive/abc123.jpg@960w.webp'),
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg'
+    );
+    const from960 = resolveShareCoverSource('https://i0.hdslb.com/bfs/archive/abc123.jpg@960w.webp');
+    assert.equal(from960.kind, 'network');
+    assert.deepEqual(from960.candidates, [
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg@640w_400h_1c.jpg',
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg@360w_225h_1c.jpg',
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg'
+    ]);
+
+    const fromProtoRel = resolveShareCoverSource('//i1.hdslb.com/bfs/archive/xyz.png@480w.webp');
+    assert.equal(fromProtoRel.kind, 'network');
+    assert.equal(fromProtoRel.candidates[0], 'https://i1.hdslb.com/bfs/archive/xyz.png@640w_400h_1c.jpg');
+
+    const fromHttp = resolveShareCoverSource('http://i2.hdslb.com/bfs/archive/demo.jpg');
+    assert.equal(fromHttp.kind, 'network');
+    assert.equal(fromHttp.candidates[0], 'https://i2.hdslb.com/bfs/archive/demo.jpg@640w_400h_1c.jpg');
+
+    const fromLocalFile = resolveShareCoverSource('file://com.balabala.app/data/storage/el2/base/haps/entry/cache/rcmd/cover.jpg');
+    assert.equal(fromLocalFile.kind, 'file');
+    assert.equal(fromLocalFile.localUri.startsWith('file://'), true);
+
+    const fromSignedExternal = resolveShareCoverSource('https://cdn.example.com/pic.jpg?token=abc');
+    assert.equal(fromSignedExternal.kind, 'network');
+    assert.deepEqual(fromSignedExternal.candidates, ['https://cdn.example.com/pic.jpg?token=abc']);
+
+    assert.equal(resolveShareCoverSource('').kind, 'none');
+    assert.equal(resolveShareCoverSource('javascript:alert(1)').kind, 'none');
+  });
+
+  it('computes bounded thumbnail dimensions and 16:9 center-crop rects accurately', () => {
+    const thumbSize = computeBoundedImageSize(960, 600, 280);
+    assert.equal(thumbSize.width, 280);
+    assert.equal(thumbSize.height, 175);
+    assert.equal(SHARE_THUMB_MAX_BYTES <= 32768, true);
+
+    const portraitThumb = computeBoundedImageSize(600, 900, 280);
+    assert.equal(portraitThumb.height, 280);
+    assert.equal(portraitThumb.width, 187);
+
+    const smallKeep = computeBoundedImageSize(200, 125, 280);
+    assert.deepEqual(smallKeep, { width: 200, height: 125 });
+
+    const crop16x10To16x9 = computeCenterCropRect(640, 400, 760, 428);
+    assert.equal(crop16x10To16x9.sx, 0);
+    assert.equal(crop16x10To16x9.sw, 640);
+    assert.equal(crop16x10To16x9.sy > 0 && crop16x10To16x9.sh < 400, true);
+
+    const cropUltraWide = computeCenterCropRect(1000, 400, 760, 428);
+    assert.equal(cropUltraWide.sy, 0);
+    assert.equal(cropUltraWide.sh, 400);
+    assert.equal(cropUltraWide.sx > 0 && cropUltraWide.sw < 1000, true);
+  });
+
+  it('builds unified share copy, meta codes, duration badges, and CJK-aware wrapped lines', () => {
+    const vod = buildShareCardCopy({
+      title: 'HarmonyOS 原生 B 站客户端分享卡片测试视频',
+      ownerName: '测试UP主',
+      url: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+      coverUrl: 'https://i0.hdslb.com/bfs/archive/a.jpg@960w.webp',
+      durationSec: 213,
+      bvid: 'BV1GJ411x7h7'
+    });
+    assert.equal(vod.badgeLabel, '哔哩哔哩');
+    assert.equal(vod.durationBadge, '03:33');
+    assert.equal(vod.metaCode, 'BV1GJ411x7h7');
+    assert.equal(vod.description, 'UP主：测试UP主 \u00B7 哔哩哔哩');
+    assert.equal(vod.richTextShareContent.includes('【HarmonyOS 原生 B 站客户端分享卡片测试视频】'), true);
+    assert.equal(vod.richTextShareContent.includes('UP主：测试UP主'), true);
+    assert.equal(vod.richTextShareContent.includes('https://www.bilibili.com/video/BV1GJ411x7h7'), true);
+    assert.equal(vod.cacheKey.length, 8);
+
+    const bgm = buildShareCardCopy({
+      title: '某番剧 第1话',
+      ownerName: '',
+      url: 'https://www.bilibili.com/bangumi/play/ep123456',
+      coverUrl: '',
+      durationSec: 1450,
+      isBangumi: true
+    });
+    assert.equal(bgm.badgeLabel, '番剧');
+    assert.equal(bgm.metaCode, 'ep123456');
+    assert.equal(bgm.durationBadge, '24:10');
+
+    const live = buildShareCardCopy({
+      title: '测试直播间',
+      ownerName: '主播A',
+      url: 'https://live.bilibili.com/21452505',
+      coverUrl: '',
+      durationSec: 999,
+      isLive: true
+    });
+    assert.equal(live.badgeLabel, '直播');
+    assert.equal(live.durationBadge, '');
+    assert.equal(live.metaCode, '房间 21452505');
+    assert.equal(formatShareDuration(3665), '1:01:05');
+    assert.equal(extractShareMetaCode('', 'https://www.bilibili.com/video/BV1xx411c7mD', false), 'BV1xx411c7mD');
+
+    const wrapped = wrapCardTitleLines('这是一个非常长的中文与English混合视频标题用于验证两行折行和末尾省略号截断行为是否稳定', 20, 2);
+    assert.equal(wrapped.length, 2);
+    assert.equal(wrapped[1].endsWith('...'), true);
+  });
+
+  it('encodes ISO-18004 Level-M QR matrices with valid finder/timing/dark modules across Bilibili URLs (#511)', () => {
+    const vodQr = encodeQrMatrix('https://www.bilibili.com/video/BV1GJ411x7h7');
+    assert.notEqual(vodQr, null);
+    assert.equal(vodQr!.version, 4);
+    assert.equal(vodQr!.size, 33);
+    assert.equal(vodQr!.modules.length, 33 * 33);
+    assert.equal(vodQr!.modules[0], 1);
+    assert.equal(vodQr!.modules[3 * 33 + 3], 1);
+    assert.equal(vodQr!.modules[1 * 33 + 1], 0);
+    assert.equal(vodQr!.modules[7 * 33 + 0], 0);
+    assert.equal(vodQr!.modules[(33 - 8) * 33 + 8], 1);
+    assert.equal(vodQr!.modules[6 * 33 + 8], 1);
+    assert.equal(vodQr!.modules[6 * 33 + 9], 0);
+
+    const liveQr = encodeQrMatrix('https://live.bilibili.com/21452505');
+    assert.notEqual(liveQr, null);
+    assert.equal(liveQr!.version, 3);
+
+    const longQr = encodeQrMatrix('https://www.bilibili.com/video/BV1GJ411x7h7?' + 'a'.repeat(110));
+    assert.notEqual(longQr, null);
+    assert.equal(longQr!.version >= 7, true);
+
+    assert.equal(encodeQrMatrix(''), null);
+    assert.equal(encodeQrMatrix('a'.repeat(300)), null);
+  });
+
+  it('wires ShareHelper dual-channel thumbnail + poster card + PlayerShareSheetView with zero Emoji', () => {
+    const qrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/QrCodeMatrix.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRules.ets'), 'utf8');
+    const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRenderer.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareHelper.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(helperSrc.includes('record.thumbnailUri = assets.thumbUri'), true);
+    assert.equal(helperSrc.includes('record.thumbnail = assets.thumbBytes'), true);
+    assert.equal(helperSrc.includes('shareVideoPosterCard('), true);
+    assert.equal(helperSrc.includes('ShareCardRenderer.renderVideoCardJpeg('), true);
+    assert.equal(helperSrc.includes('systemShare.SharePreviewMode.DETAIL'), true);
+    assert.equal(rendererSrc.includes('encodeQrMatrix('), true);
+    assert.equal(rendererSrc.includes('generateBarcode.createBarcode('), true);
+    assert.equal(sheetSrc.includes("id('player_share_system_btn')"), true);
+    assert.equal(sheetSrc.includes("id('player_share_poster_btn')"), true);
+    assert.equal(playerSrc.includes('triggerSharePosterCard()'), true);
+    assert.equal(playerSrc.includes('onSharePosterCard: () =>'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['QrCodeMatrix.ets', qrSrc],
+      ['ShareCardRules.ets', rulesSrc],
+      ['ShareCardRenderer.ets', rendererSrc],
+      ['ShareHelper.ets', helperSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc]
     ];
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');

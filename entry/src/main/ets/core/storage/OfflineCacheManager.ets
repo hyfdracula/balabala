@@ -2,8 +2,18 @@ import { fileIo } from '@kit.CoreFileKit';
 import { AppCtx } from '../../common/AppCtx';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { OfflineCacheItem, VideoDetailModel } from '../../common/Types';
+import {
+  VideoGalleryHelper,
+  VideoGallerySaveResult,
+  VideoGalleryTarget
+} from '../../common/VideoGalleryHelper';
+import {
+  dedupeGalleryItems,
+  isGalleryAuthWindowValid
+} from '../../common/VideoGalleryRules';
 import { BiliVideoApi, CastStreamMeta, qualityLabelOf } from '../api/BiliVideoApi';
 import { BiliHttp, StreamDownloadResult } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
@@ -26,6 +36,8 @@ export interface OfflineDownloadRequest {
   folderName: string;
   fallbackDurlUrl?: string;
   subtitleCuesJson?: string;
+  saveToGallery?: boolean;
+  galleryGrantAtMs?: number;
 }
 
 export interface OfflineQueueTaskSnapshot {
@@ -94,6 +106,9 @@ export class OfflineCacheManager {
   private static batchFailCount: number = 0;
   private static batchTotalSubmitted: number = 0;
   private static lastTickAt: number = 0;
+  private static pendingGalleryItems: OfflineCacheItem[] = [];
+  private static flushingGallery: boolean = false;
+  private static fgFlushTimer: number = -1;
 
   static keyOf(bvid: string, cid: number): string {
     return bvid + '_' + String(cid);
@@ -139,6 +154,121 @@ export class OfflineCacheManager {
 
   static hasTask(bvid: string, cid: number): boolean {
     return OfflineCacheManager.taskOf(bvid, cid) !== null;
+  }
+
+  static pendingGalleryCount(): number {
+    return OfflineCacheManager.pendingGalleryItems.length;
+  }
+
+  private static syncPendingGalleryCount(): void {
+    AppStorage.setOrCreate(
+      StorageKeys.OFFLINE_PENDING_GALLERY_COUNT,
+      OfflineCacheManager.pendingGalleryItems.length
+    );
+  }
+
+  private static enqueuePendingGalleryItem(item: OfflineCacheItem): void {
+    const key: string = OfflineCacheManager.keyOf(item.bvid, item.cid);
+    const next: OfflineCacheItem[] = [];
+    for (let i = 0; i < OfflineCacheManager.pendingGalleryItems.length; i++) {
+      const it: OfflineCacheItem = OfflineCacheManager.pendingGalleryItems[i];
+      if (OfflineCacheManager.keyOf(it.bvid, it.cid) !== key) {
+        next.push(it);
+      }
+    }
+    next.push(item);
+    OfflineCacheManager.pendingGalleryItems = next;
+    OfflineCacheManager.syncPendingGalleryCount();
+  }
+
+  static markTaskSaveToGallery(bvid: string, cid: number, grantAtMs: number = 0): boolean {
+    const k: string = OfflineCacheManager.keyOf(bvid, cid);
+    if (OfflineCacheManager.activeTask !== null &&
+      !OfflineCacheManager.activeTask.cancelled &&
+      (OfflineCacheManager.activeTask.key === k ||
+        (OfflineCacheManager.activeTask.req.bvid === bvid && OfflineCacheManager.activeTask.req.cid === cid))) {
+      OfflineCacheManager.activeTask.req.saveToGallery = true;
+      if (grantAtMs > 0) {
+        OfflineCacheManager.activeTask.req.galleryGrantAtMs = grantAtMs;
+      }
+      return true;
+    }
+    for (let i = 0; i < OfflineCacheManager.pendingQueue.length; i++) {
+      const it: QueuedDownloadEntry = OfflineCacheManager.pendingQueue[i];
+      if (!it.cancelled && (it.key === k || (it.req.bvid === bvid && it.req.cid === cid))) {
+        it.req.saveToGallery = true;
+        if (grantAtMs > 0) {
+          it.req.galleryGrantAtMs = grantAtMs;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static scheduleForegroundGalleryFlush(): void {
+    if (OfflineCacheManager.fgFlushTimer >= 0) {
+      clearTimeout(OfflineCacheManager.fgFlushTimer);
+      OfflineCacheManager.fgFlushTimer = -1;
+    }
+    if (OfflineCacheManager.pendingGalleryItems.length === 0) {
+      return;
+    }
+    OfflineCacheManager.fgFlushTimer = setTimeout(() => {
+      OfflineCacheManager.fgFlushTimer = -1;
+      void OfflineCacheManager.flushPendingGalleryExports();
+    }, 450);
+  }
+
+  static async flushPendingGalleryExports(): Promise<void> {
+    if (OfflineCacheManager.flushingGallery || OfflineCacheManager.pendingGalleryItems.length === 0) {
+      return;
+    }
+    if (AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true) {
+      OfflineCacheManager.syncPendingGalleryCount();
+      return;
+    }
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return;
+    }
+    OfflineCacheManager.flushingGallery = true;
+    const rawBatch: OfflineCacheItem[] = OfflineCacheManager.pendingGalleryItems.slice();
+    OfflineCacheManager.pendingGalleryItems = [];
+    OfflineCacheManager.syncPendingGalleryCount();
+    try {
+      const batch: OfflineCacheItem[] = dedupeGalleryItems(rawBatch, false);
+      if (batch.length === 0) {
+        return;
+      }
+      const targets: VideoGalleryTarget[] = [];
+      for (let i = 0; i < batch.length; i++) {
+        targets.push(VideoGalleryHelper.targetFromCacheItem(batch[i]));
+      }
+      const res: VideoGallerySaveResult = await VideoGalleryHelper.saveLocalVideosWithDialog(ctx, targets);
+      if (res.deferredBackground) {
+        for (let i = 0; i < batch.length; i++) {
+          OfflineCacheManager.enqueuePendingGalleryItem(batch[i]);
+        }
+        return;
+      }
+      if (res.savedKeys.length > 0) {
+        PrefsStore.markOfflineCachesSavedToGallery(res.savedKeys);
+        Haptics.success();
+        Toast.ok(res.message);
+      } else if (res.canceled) {
+        Toast.info('已保留在应用内缓存，可在「离线缓存」随时保存至图库');
+      } else if (res.message !== '') {
+        Toast.err(res.message);
+      }
+    } finally {
+      OfflineCacheManager.flushingGallery = false;
+      OfflineCacheManager.syncPendingGalleryCount();
+      if (OfflineCacheManager.pendingGalleryItems.length > 0 &&
+        AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) !== true) {
+        OfflineCacheManager.scheduleForegroundGalleryFlush();
+      }
+    }
   }
 
   private static notifyQueueChanged(force: boolean = true): void {
@@ -437,6 +567,9 @@ export class OfflineCacheManager {
       OfflineCacheManager.batchFailCount = 0;
       OfflineCacheManager.batchTotalSubmitted = 0;
       OfflineCacheManager.notifyQueueChanged(true);
+      if (OfflineCacheManager.pendingGalleryItems.length > 0) {
+        void OfflineCacheManager.flushPendingGalleryExports();
+      }
     }
   }
 
@@ -570,6 +703,33 @@ export class OfflineCacheManager {
       };
       PrefsStore.saveOfflineCache(savedItem);
       entry.progress = 100;
+      const wantGallery: boolean = req.saveToGallery === true || PrefsStore.settings().autoSaveCacheToGallery;
+      if (wantGallery) {
+        const grantAt: number = req.galleryGrantAtMs ?? 0;
+        if (grantAt > 0 && isGalleryAuthWindowValid(grantAt, Date.now())) {
+          const gRes: VideoGallerySaveResult = await VideoGalleryHelper.saveLocalVideoAfterSecurityClick(
+            ctx,
+            VideoGalleryHelper.targetFromCacheItem(savedItem)
+          );
+          if (gRes.ok) {
+            PrefsStore.markOfflineCachesSavedToGallery(gRes.savedKeys);
+            if (notifyIndividually) {
+              Haptics.success();
+              Toast.ok('已缓存并保存至系统图库（' + Format.bytes(dlRes.bytesWritten) + '）');
+            }
+            return true;
+          }
+        }
+        OfflineCacheManager.enqueuePendingGalleryItem(savedItem);
+        if (notifyIndividually) {
+          Haptics.success();
+          const inBg: boolean = AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true;
+          Toast.ok(inBg
+            ? ('已缓存至「' + folderName + '」，返回应用后将保存至图库')
+            : ('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '），正在保存至图库...'));
+        }
+        return true;
+      }
       if (notifyIndividually) {
         Haptics.success();
         Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '）');

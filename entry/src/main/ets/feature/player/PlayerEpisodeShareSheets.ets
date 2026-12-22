@@ -979,6 +979,7 @@ export struct PlayerShareSheetView {
   onSelectContact: (mid: number) => void = () => {};
   onSendWhisperCard: (s: WhisperSessionItem) => void = () => {};
   onSystemShare: () => void = () => {};
+  onSharePosterCard: () => void = () => {};
   onCopyLink: () => void = () => {};
   onCopyTitleAndLink: () => void = () => {};
   onCopyBvid: () => void = () => {};
@@ -1004,7 +1005,7 @@ export struct PlayerShareSheetView {
 
   build() {
     Scroll() {
-      Column({ space: 14 }) {
+      Column({ space: 12 }) {
         // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.BottomEnd }) {
@@ -1344,106 +1345,173 @@ export struct PlayerShareSheetView {
       }
 
       // 4. 站外系统卡片分享与快捷复制
-      Column({ space: 8 }) {
+      Column({ space: 10 }) {
         Text('站外分享与快捷复制')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.fg)
           .width('100%')
 
-        Row({ space: 8 }) {
-          Column({ space: 5 }) {
+        Row({ space: 10 }) {
+          Row({ space: 9 }) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.paperplane_fill'))
-                .fontSize(18)
+                .fontSize(17)
                 .fontColor([Tokens.accent])
             }
-            .width(42)
-            .height(42)
-            .borderRadius(21)
+            .width(36)
+            .height(36)
+            .borderRadius(18)
             .backgroundColor(Tokens.accentSoft)
-            Text('系统分享')
-              .fontSize(11)
-              .fontColor(Tokens.fg)
-              .maxLines(1)
+            .flexShrink(0)
+
+            Column({ space: 2 }) {
+              Text('系统分享')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('链接 / 图卡 / 文案')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
           }
           .id('player_share_system_btn')
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.accentTintCard)
+          .border({ width: 0.8, color: Tokens.accentTintBorder })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             this.onSystemShare();
           })
 
-          Column({ space: 5 }) {
+          Row({ space: 9 }) {
             Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.link'))
-                .fontSize(18)
-                .fontColor([Tokens.fg])
+              SymbolGlyph($r('sys.symbol.picture_on_square'))
+                .fontSize(17)
+                .fontColor([Tokens.accent])
             }
-            .width(42)
-            .height(42)
-            .borderRadius(21)
-            .backgroundColor(Tokens.surface2)
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(Tokens.surface3)
+            .flexShrink(0)
+
+            Column({ space: 2 }) {
+              Text('封面图卡')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('微信/QQ 封面扫码')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .id('player_share_poster_btn')
+          .layoutWeight(1)
+          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .onClick(() => {
+            this.onSharePosterCard();
+          })
+        }
+        .width('100%')
+
+        Row({ space: 8 }) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.link'))
+              .fontSize(14)
+              .fontColor([Tokens.fg])
             Text('复制链接')
-              .fontSize(11)
+              .fontSize(11.5)
               .fontColor(Tokens.fg)
               .maxLines(1)
           }
+          .id('player_share_copy_link_btn')
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding({ top: 9, bottom: 9, left: 6, right: 6 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onCopyLink();
           })
 
-          Column({ space: 5 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.doc_plaintext'))
-                .fontSize(18)
-                .fontColor([Tokens.fg])
-            }
-            .width(42)
-            .height(42)
-            .borderRadius(21)
-            .backgroundColor(Tokens.surface2)
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.doc_plaintext'))
+              .fontSize(14)
+              .fontColor([Tokens.fg])
             Text('标题+链接')
-              .fontSize(11)
+              .fontSize(11.5)
               .fontColor(Tokens.fg)
               .maxLines(1)
           }
+          .id('player_share_copy_title_link_btn')
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding({ top: 9, bottom: 9, left: 6, right: 6 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onCopyTitleAndLink();
           })
 
           if (!this.isLive && this.bvid !== '') {
-            Column({ space: 5 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.play_square'))
-                  .fontSize(18)
-                  .fontColor([Tokens.fg])
-              }
-              .width(42)
-              .height(42)
-              .borderRadius(21)
-              .backgroundColor(Tokens.surface2)
+            Row({ space: 5 }) {
+              SymbolGlyph($r('sys.symbol.play_square'))
+                .fontSize(14)
+                .fontColor([Tokens.fg])
               Text('复制BV号')
-                .fontSize(11)
+                .fontSize(11.5)
                 .fontColor(Tokens.fg)
                 .maxLines(1)
             }
+            .id('player_share_copy_bvid_btn')
             .layoutWeight(1)
-            .alignItems(HorizontalAlign.Center)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .padding({ top: 9, bottom: 9, left: 6, right: 6 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .border({ width: 0.5, color: Tokens.line })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => {
               this.onCopyBvid();
             })
           }
         }
         .width('100%')
+
+        Text('系统分享可切换链接/图卡/文案；微信/QQ 推荐用封面图卡。')
+          .fontSize(10.5)
+          .fontColor(Tokens.dim)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
       }
       .width('100%')
       }

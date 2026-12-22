@@ -119,6 +119,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: '微信 / QQ / 浏览器 / 系统分享唤起与默认打开引导' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
+      { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
       { id: 'exit_confirm', title: '退出应用二次确认', subtitle: '自由切换确认弹框、连续两次侧滑退出或直接退出' },
       { id: 'clear_cache', title: '清除缓存' }
@@ -492,7 +493,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
-    keywords: '自动全屏 全屏方向 旋转 自动全屏 重力感应 锁屏 锁屏按钮 控制栏 顶栏 简洁 经典 控件时长 画面比例 默认画面比例 横屏画面比例 竖屏画面比例 锁定画面比例 适应 填充 拉伸 16:9 4:3 1:1',
+    keywords: '自动全屏 全屏方向 旋转 自动全屏 重力感应 直播旋转 直播自动全屏 锁屏 锁屏按钮 控制栏 顶栏 简洁 经典 控件时长 画面比例 默认画面比例 横屏画面比例 竖屏画面比例 锁定画面比例 适应 填充 拉伸 16:9 4:3 1:1',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',
@@ -1108,13 +1109,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_download_cache',
-    title: '下载与缓存（仅 Wi-Fi 下载 / 默认缓存清晰度 / 清除缓存）',
+    title: '下载与缓存（仅 Wi-Fi 下载 / 默认缓存清晰度 / 缓存后自动保存到图库 / 清除缓存）',
     subtitle: '同步与通用 → 下载与缓存',
-    keywords: '下载 WiFi 仅WiFi 缓存 缓存清晰度 离线 清除缓存 清理空间',
+    keywords: '下载 WiFi 仅WiFi 缓存 缓存清晰度 离线 图库 相册 保存到图库 分享 发送 导出 清除缓存 清理空间',
     group: '同步与通用',
     route: '__general_group__',
     basic: true,
     simpleId: 'wifi_download'
+  },
+  {
+    id: 'sr_cache_save_gallery',
+    title: '缓存后自动保存到图库（离线缓存完成后同步保存至系统相册，方便发送和分享）',
+    subtitle: '同步与通用 → 缓存后自动保存到图库',
+    keywords: '图库 相册 保存到图库 保存图库 缓存视频 视频导出 微信发送 分享 mp4',
+    group: '同步与通用',
+    route: '__general_group__',
+    basic: true,
+    simpleId: 'cache_save_gallery'
   },
   {
     id: 'sr_links_fav',

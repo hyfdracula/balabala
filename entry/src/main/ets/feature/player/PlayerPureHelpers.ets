@@ -9,8 +9,10 @@ import {
   AccountProfile,
   CommentItem,
   DanmakuItem,
+  PlayerRouteParam,
   PlayStreamBundle,
   SubtitleCue,
+  VideoDetailModel,
   VideoStreamTrack,
   VideoViewPoint
 } from '../../common/Types';
@@ -430,4 +432,63 @@ export function playerPlanCommentTimestampJump(
     shouldResumePlayback: shouldResume,
     toastText: prefix + Format.duration(clampedSec) + suffix
   };
+}
+
+export interface PlayerOwnerProfileSnapshot {
+  mid: number;
+  name: string;
+  face: string;
+}
+
+/**
+ * 统一解析当前播放视频的 UP 主资料（供简介头栏展示与点击进个人主页共享）：
+ * - 详情已匹配当前视频且 ownerMid 有效时优先采用详情字段，缺失的昵称/头像自动回退至同视频路由入参；
+ * - 详情未返回或详情未携带有效 ownerMid 时，安全回退至同视频路由入参，避免首屏或弱网阶段点击 UP 主头像/ID 静默失效。
+ */
+export function resolvePlayerOwnerProfile(
+  currentAid: number,
+  currentBvid: string,
+  detail: VideoDetailModel | null,
+  param: PlayerRouteParam
+): PlayerOwnerProfileSnapshot {
+  const sameVideo = (aid: number, bvid: string): boolean => {
+    if (currentBvid !== '' && bvid !== '') {
+      return bvid === currentBvid;
+    }
+    if (currentAid > 0 && aid > 0) {
+      return aid === currentAid;
+    }
+    return true;
+  };
+  const detailMatches: boolean = detail !== null && sameVideo(detail.aid, detail.bvid);
+  const paramMatches: boolean = sameVideo(param.aid, param.bvid);
+
+  let mid: number = 0;
+  if (detailMatches && detail !== null && detail.ownerMid > 0) {
+    mid = Math.floor(detail.ownerMid);
+  } else if (paramMatches && param.ownerMid > 0) {
+    mid = Math.floor(param.ownerMid);
+  } else if (detail !== null && detail.ownerMid > 0) {
+    mid = Math.floor(detail.ownerMid);
+  }
+
+  let name: string = '';
+  if (detailMatches && detail !== null && detail.ownerName !== '') {
+    name = detail.ownerName;
+  } else if (paramMatches && param.ownerName !== '') {
+    name = param.ownerName;
+  } else if (detail !== null && detail.ownerName !== '') {
+    name = detail.ownerName;
+  }
+
+  let face: string = '';
+  if (detailMatches && detail !== null && detail.ownerFace !== '') {
+    face = detail.ownerFace;
+  } else if (paramMatches && param.ownerFace !== '') {
+    face = param.ownerFace;
+  } else if (detail !== null && detail.ownerFace !== '') {
+    face = detail.ownerFace;
+  }
+
+  return { mid: mid, name: name, face: face };
 }

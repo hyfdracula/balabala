@@ -36,6 +36,7 @@ import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { AvatarCache } from '../core/storage/AvatarCache';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
+import { OfflineCacheManager } from '../core/storage/OfflineCacheManager';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
 
@@ -120,6 +121,7 @@ export default class EntryAbility extends UIAbility {
     AudioPlayerManager.shared().syncForegroundState();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
+    OfflineCacheManager.scheduleForegroundGalleryFlush();
     SafeArea.syncWindowBackground(Tokens.bg, true);
     if (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);

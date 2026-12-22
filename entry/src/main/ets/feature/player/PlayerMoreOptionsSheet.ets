@@ -1266,16 +1266,17 @@ export struct PlayerMoreOptionsSheetView {
         }
       }.width('100%')
 
-      // 4. 横屏视频旋转自动全屏
+      // 4. 横屏视频/直播旋转自动全屏
       Column({ space: 8 }) {
         Row() {
           Text('横屏旋转自动全屏').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
-          Text('仅横屏视频生效').fontSize(11).fontColor(Tokens.dim)
+          Text(this.isLive ? '仅横屏直播生效' : '仅横屏视频生效').fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(AUTO_ROTATE_MODES, (rm: string) => {
             Text(autoRotateModeLabel(rm))
+              .id((this.isLive ? 'live_more_auto_rotate_' : 'player_more_auto_rotate_') + rm)
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.autoRotateMode === rm ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.autoRotateMode === rm ? Tokens.accentInk : Tokens.fg)
@@ -1289,6 +1290,7 @@ export struct PlayerMoreOptionsSheetView {
           }, (rm: string) => 'rot_' + rm + '_' + (this.autoRotateMode === rm ? '1' : '0'))
           if (this.autoRotateMode !== 'off') {
             Text(this.autoRotateLargeScreenFs ? '大屏旋转自动全屏：开' : '大屏旋转自动全屏：关')
+              .id(this.isLive ? 'live_more_auto_rotate_large_fs' : 'player_more_auto_rotate_large_fs')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.autoRotateLargeScreenFs ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.autoRotateLargeScreenFs ? Tokens.accentInk : Tokens.fg)
@@ -1299,17 +1301,20 @@ export struct PlayerMoreOptionsSheetView {
               .onClick(() => {
                 this.onToggleAutoRotateLargeScreenFs();
               })
-            Text(this.autoRotateReturnComments ? '退全屏回评论区：开' : '退全屏回评论区：关')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(this.autoRotateReturnComments ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.autoRotateReturnComments ? Tokens.accentInk : Tokens.fg)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .margin({ right: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.autoRotateReturnComments ? Tokens.accent : Tokens.surface2)
-              .onClick(() => {
-                this.onToggleAutoRotateReturnComments();
-              })
+            if (!this.isLive) {
+              Text(this.autoRotateReturnComments ? '退全屏回评论区：开' : '退全屏回评论区：关')
+                .id('player_more_auto_rotate_return_comments')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.autoRotateReturnComments ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.autoRotateReturnComments ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.autoRotateReturnComments ? Tokens.accent : Tokens.surface2)
+                .onClick(() => {
+                  this.onToggleAutoRotateReturnComments();
+                })
+            }
           }
         }.width('100%')
       }.width('100%')

@@ -1227,7 +1227,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links',
-                'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache'
+                'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
                 SettingsGroupTitle({
                   label: '同步与通用',
@@ -1341,8 +1341,28 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('quick_fav')) {
+                  if (this.isRowVis('cache_save_gallery')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.picture_on_square'),
+                      title: '缓存后自动保存到图库',
+                      subtitle: '离线缓存视频完成后同步保存至系统图库，方便在其他应用中直接发送和分享',
+                      isOn: this.cfg.autoSaveCacheToGallery,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.autoSaveCacheToGallery = v; });
+                        Toast.info(v
+                          ? '已开启：离线缓存完成后将自动保存至系统图库'
+                          : '已关闭自动保存至图库（仍可在离线缓存页手动保存）');
+                      }
+                    })
+                      .id('settings_cache_save_gallery_row')
+                  }
+                  if (this.isRowVis('quick_fav')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1358,7 +1378,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1376,7 +1396,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({

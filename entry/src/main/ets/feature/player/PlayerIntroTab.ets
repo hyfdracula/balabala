@@ -580,38 +580,43 @@ export struct PlayerIntroTabView {
     List({ scroller: this.scroller, space: 10 }) {
       ListItem() {
         Column({ space: 12 }) {
-        // UP 主 / 番剧信息条（UP 主名字下方展示粉丝数与发布视频数 + 一键关注/追番）
+        // UP 主 / 番剧信息条（UP 主头像与昵称合并为统一可点击热区直达个人主页，右侧一键关注/追番）
         Row({ space: 10 }) {
-          Image(this.ownerFace)
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface2)
-            .flexShrink(0)
-            .onClick(() => {
-              this.onOpenOwnerSpace();
-            })
-          Column({ space: 2 }) {
-            Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-            if (this.ownerSubtitle !== '') {
-              Text(this.ownerSubtitle)
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+          Row({ space: 10 }) {
+            Image(this.ownerFace)
+              .width(40)
+              .height(40)
+              .borderRadius(20)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .flexShrink(0)
+            Column({ space: 2 }) {
+              Text(PrefsStore.formatUpName(this.ownerMid, this.ownerName))
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
+              if (this.ownerSubtitle !== '') {
+                Text(this.ownerSubtitle)
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
             }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
+            .alignItems(HorizontalAlign.Start)
           }
+          .id('player_intro_owner_entry')
+          .accessibilityText(this.ownerMid > 0 ? '进入 UP 主个人主页' : 'UP 主信息')
           .layoutWeight(1)
           .constraintSize({ minWidth: 0 })
-          .alignItems(HorizontalAlign.Start)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect(this.ownerMid > 0 ? { level: ClickEffectLevel.LIGHT, scale: 0.98 } : null)
           .onClick(() => {
             this.onOpenOwnerSpace();
           })

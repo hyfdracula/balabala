@@ -1,3 +1,4 @@
+import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
@@ -19,6 +20,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -30,9 +32,16 @@ import {
   VideoCardItem,
   VideoNoteItem
 } from '../../common/Types';
+import {
+  VideoGalleryHelper,
+  VideoGallerySaveResult,
+  VideoGalleryTarget
+} from '../../common/VideoGalleryHelper';
+import { formatGallerySavedBadge } from '../../common/VideoGalleryRules';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { pushVideoFromCard } from './MineNavHelper';
+import { OfflineExportSheetView } from './OfflineExportSheet';
 
 const OFFLINE_VIEW_TABS: SegmentOption[] = [
   { id: 'all', label: '全部缓存' },
@@ -69,6 +78,7 @@ export struct PersonalHubPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onOfflineSyncTick') offlineQueueTick: number = 0;
+  @StorageLink(StorageKeys.OFFLINE_PENDING_GALLERY_COUNT) pendingGalleryCount: number = 0;
 
   @State private summaries: AiSummaryItem[] = [];
   @State private notes: VideoNoteItem[] = [];
@@ -84,13 +94,20 @@ export struct PersonalHubPage {
   @State private createFolderOpen: boolean = false;
   @State private movingCache: OfflineCacheItem | null = null;
   @State private moveSheetOpen: boolean = false;
+  @State private exportingCache: OfflineCacheItem | null = null;
+  @State private exportSheetOpen: boolean = false;
+  @State private savingGallery: boolean = false;
+  @State private sharingVideo: boolean = false;
+  @State private batchSavingGallery: boolean = false;
   @State private hdrEntered: boolean = true;
 
   private sweepTimer: number = -1;
   private focusApplied: boolean = false;
+  private pageDisposed: boolean = false;
   private aiListScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.reload();
     this.applyInitialFocusIfNeeded();
     if (this.mode === 'offline' && Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
@@ -105,6 +122,7 @@ export struct PersonalHubPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -201,6 +219,16 @@ export struct PersonalHubPage {
 
   private cacheItemKey(c: OfflineCacheItem): string {
     return c.bvid + '_' + String(c.cid);
+  }
+
+  private isCacheSavedToGallery(bvid: string, cid: number): boolean {
+    for (let i = 0; i < this.caches.length; i++) {
+      const it: OfflineCacheItem = this.caches[i];
+      if (it.bvid === bvid && it.cid === cid) {
+        return it.savedToGallery === true;
+      }
+    }
+    return false;
   }
 
   private sortGroupItems(items: OfflineCacheItem[]): OfflineCacheItem[] {
@@ -499,6 +527,184 @@ export struct PersonalHubPage {
     }
   }
 
+  private async saveExportingCacheToGallery(result: SaveButtonOnClickResult, error?: BusinessError<void>): Promise<void> {
+    if (this.savingGallery || this.exportingCache === null) {
+      return;
+    }
+    const targetItem: OfflineCacheItem = this.exportingCache;
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      Toast.err('保存环境未就绪，请重试');
+      return;
+    }
+    this.savingGallery = true;
+    try {
+      const res: VideoGallerySaveResult = await VideoGalleryHelper.saveSingleFromSaveButton(
+        ctx,
+        VideoGalleryHelper.targetFromCacheItem(targetItem),
+        result,
+        error
+      );
+      if (this.pageDisposed) {
+        if (res.ok) {
+          PrefsStore.markOfflineCachesSavedToGallery(res.savedKeys);
+        }
+        return;
+      }
+      if (res.ok) {
+        this.caches = PrefsStore.markOfflineCachesSavedToGallery(res.savedKeys);
+        if (this.exportingCache !== null &&
+          this.exportingCache.bvid === targetItem.bvid &&
+          this.exportingCache.cid === targetItem.cid) {
+          this.exportingCache = {
+            bvid: targetItem.bvid,
+            cid: targetItem.cid,
+            title: targetItem.title,
+            cover: targetItem.cover,
+            ownerName: targetItem.ownerName,
+            qualityLabel: targetItem.qualityLabel,
+            filePath: targetItem.filePath,
+            sizeBytes: targetItem.sizeBytes,
+            durationSec: targetItem.durationSec,
+            createdAt: targetItem.createdAt,
+            folderId: targetItem.folderId,
+            subtitleCuesJson: targetItem.subtitleCuesJson,
+            partTitle: targetItem.partTitle,
+            partIndex: targetItem.partIndex,
+            groupKey: targetItem.groupKey,
+            groupTitle: targetItem.groupTitle,
+            epId: targetItem.epId,
+            savedToGallery: true,
+            gallerySavedAt: Date.now()
+          };
+        }
+        this.exportSheetOpen = false;
+        Haptics.success();
+        Toast.ok(res.message);
+      } else if (res.canceled) {
+        Toast.info(res.message);
+      } else {
+        Toast.err(res.message);
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.savingGallery = false;
+      }
+    }
+  }
+
+  private async shareExportingCacheVideo(): Promise<void> {
+    if (this.sharingVideo || this.exportingCache === null) {
+      return;
+    }
+    const targetItem: OfflineCacheItem = this.exportingCache;
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      Toast.err('分享环境未就绪，请重试');
+      return;
+    }
+    this.sharingVideo = true;
+    try {
+      const ok: boolean = await VideoGalleryHelper.shareLocalVideoFile(
+        ctx,
+        targetItem.filePath,
+        targetItem.title,
+        targetItem.ownerName
+      );
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        this.exportSheetOpen = false;
+      } else {
+        Toast.err('系统分享暂不可用，可先保存到系统图库后发送');
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.sharingVideo = false;
+      }
+    }
+  }
+
+  private async saveSelectedCachesToGallery(): Promise<void> {
+    if (this.batchSavingGallery) {
+      return;
+    }
+    if (this.selectedKeys.length === 0) {
+      Toast.info('请先勾选要保存到图库的视频');
+      return;
+    }
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      Toast.err('保存环境未就绪，请重试');
+      return;
+    }
+    const selSet: Set<string> = new Set<string>(this.selectedKeys);
+    const targets: VideoGalleryTarget[] = [];
+    for (let i = 0; i < this.caches.length; i++) {
+      const item: OfflineCacheItem = this.caches[i];
+      if (selSet.has(this.cacheItemKey(item))) {
+        targets.push(VideoGalleryHelper.targetFromCacheItem(item));
+      }
+    }
+    if (targets.length === 0) {
+      Toast.info('未找到可保存的已选缓存视频');
+      return;
+    }
+    Haptics.tap();
+    this.batchSavingGallery = true;
+    try {
+      const res: VideoGallerySaveResult = await VideoGalleryHelper.saveLocalVideosWithDialog(ctx, targets);
+      if (this.pageDisposed) {
+        if (res.ok) {
+          PrefsStore.markOfflineCachesSavedToGallery(res.savedKeys);
+        }
+        return;
+      }
+      if (res.ok) {
+        this.caches = PrefsStore.markOfflineCachesSavedToGallery(res.savedKeys);
+        this.selectedKeys = [];
+        this.editMode = false;
+        Haptics.success();
+        Toast.ok(res.message);
+      } else if (res.canceled) {
+        Toast.info(res.message);
+      } else {
+        Toast.err(res.message);
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.batchSavingGallery = false;
+      }
+    }
+  }
+
+  @Builder
+  exportCacheSheet() {
+    OfflineExportSheetView({
+      item: this.exportingCache,
+      savingGallery: this.savingGallery,
+      sharingVideo: this.sharingVideo,
+      bottomInset: this.bottomInset,
+      onClose: () => {
+        this.exportSheetOpen = false;
+      },
+      onSaveToGallery: (result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+        void this.saveExportingCacheToGallery(result, error);
+      },
+      onShareVideoFile: () => {
+        void this.shareExportingCacheVideo();
+      },
+      onExportSystemFolder: () => {
+        const target: OfflineCacheItem | null = this.exportingCache;
+        this.exportSheetOpen = false;
+        if (target !== null) {
+          void this.exportCacheToSystemFolder(target);
+        }
+      }
+    })
+  }
+
   private playCacheList(list: OfflineCacheItem[], startIdx: number): void {
     if (list.length === 0) {
       return;
@@ -729,6 +935,10 @@ export struct PersonalHubPage {
     if (this.mode !== 'offline') {
       return false;
     }
+    if (this.exportSheetOpen) {
+      this.exportSheetOpen = false;
+      return true;
+    }
     if (this.editMode) {
       Haptics.tick();
       this.editMode = false;
@@ -848,6 +1058,45 @@ export struct PersonalHubPage {
   @Builder
   offlineListGroupHeader() {
     Column({ space: 0 }) {
+      if (this.pendingGalleryCount > 0) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(17)
+            .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+          Column({ space: 2 }) {
+            Text('有 ' + String(this.pendingGalleryCount) + ' 个新缓存视频待保存至图库')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('点击立即同步到系统图库，方便在其他应用中发送和分享')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Text('立即保存')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => {
+              Haptics.tap();
+              void OfflineCacheManager.flushPendingGalleryExports();
+            })
+        }
+        .id('offline_pending_gallery_banner')
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .margin({ bottom: 10 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Mat.cardBg(this.hdsOn))
+        .border(Mat.cardBorder(this.hdsOn))
+        .alignItems(VerticalAlign.Center)
+      }
       if (this.visibleQueueTasks().length > 0) {
         this.offlineQueueSection()
       }
@@ -898,7 +1147,7 @@ export struct PersonalHubPage {
 
   @Builder
   offlineCacheItemCard(c: OfflineCacheItem, cIdx: number, inGroup: boolean, playSource: OfflineCacheItem[]) {
-    Row({ space: 10 }) {
+    Row({ space: 8 }) {
       if (this.editMode) {
         Stack({ alignContent: Alignment.Center }) {
           if (this.isKeySelected(this.cacheItemKey(c))) {
@@ -964,8 +1213,8 @@ export struct PersonalHubPage {
             .hitTestBehavior(HitTestMode.None)
         }
       }
-      .width(this.editMode ? 96 : 112)
-      .height(this.editMode ? 58 : 66)
+      .width(this.editMode ? 96 : 102)
+      .height(this.editMode ? 58 : 62)
       .borderRadius(Tokens.rMd)
       .clip(true)
       .backgroundColor(Tokens.surface2)
@@ -978,34 +1227,52 @@ export struct PersonalHubPage {
           .fontColor(Tokens.fg)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(
-          c.qualityLabel + ' · ' + Format.bytes(c.sizeBytes) +
-          ((c.folderId ?? '') !== '' ? (' · ' + this.folderNameOf(c.folderId ?? '')) : '')
-        )
-          .fontSize(11)
-          .fontColor(Tokens.dim2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 4 }) {
+          Text(
+            c.qualityLabel + ' · ' + Format.bytes(c.sizeBytes) +
+            ((c.folderId ?? '') !== '' ? (' · ' + this.folderNameOf(c.folderId ?? '')) : '')
+          )
+            .fontSize(10.5)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+          if (formatGallerySavedBadge(this.isCacheSavedToGallery(c.bvid, c.cid)) !== '') {
+            Text(formatGallerySavedBadge(true))
+              .fontSize(9)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.ok)
+              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              .borderRadius(4)
+              .backgroundColor('#1F10B981')
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
       if (!this.editMode) {
-        Row({ space: 2 }) {
-          SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-            .fontSize(16)
-            .fontColor([Tokens.dim])
-            .padding(6)
+        Row({ space: 0 }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .id('offline_item_export_btn_' + c.bvid + '_' + String(c.cid))
+            .fontSize(15.5)
+            .fontColor([this.isCacheSavedToGallery(c.bvid, c.cid) ? Tokens.ok : Tokens.dim])
+            .padding(4.5)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-            .accessibilityText('导出至系统文件夹')
+            .accessibilityText('保存到系统图库或分享')
             .onClick(() => {
-              void this.exportCacheToSystemFolder(c);
+              Haptics.tap();
+              this.exportingCache = c;
+              this.exportSheetOpen = true;
             })
 
           SymbolGlyph($r('sys.symbol.folder'))
-            .fontSize(16)
+            .fontSize(15.5)
             .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-            .padding(6)
+            .padding(4.5)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
             .accessibilityText('归档至文件夹')
             .onClick(() => {
@@ -1015,9 +1282,9 @@ export struct PersonalHubPage {
             })
 
           SymbolGlyph($r('sys.symbol.trash'))
-            .fontSize(16)
+            .fontSize(15.5)
             .fontColor([Tokens.err])
-            .padding(6)
+            .padding(4.5)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
             .accessibilityText('删除此缓存')
             .onClick(() => {
@@ -1664,21 +1931,21 @@ export struct PersonalHubPage {
               .scrollBar(BarState.Off)
             }
 
-            // 底部批量删除操作栏（管理模式：多选勾选合集中无用 P 一键释放磁盘空间）
+            // 底部批量操作栏（管理模式：多选批量保存至图库或一键删除释放空间）
             if (this.editMode && this.activeOfflineCaches().length > 0) {
-              Row({ space: 10 }) {
-                Row({ space: 6 }) {
+              Row({ space: 8 }) {
+                Row({ space: 5 }) {
                   SymbolGlyph(this.isAllVisibleSelected()
                     ? $r('sys.symbol.checkmark_circle_fill')
                     : $r('sys.symbol.list_bullet'))
                     .fontSize(15)
                     .fontColor([this.isAllVisibleSelected() ? Tokens.accent : Tokens.fg])
-                  Text(this.isAllVisibleSelected() ? '取消全选' : '全选')
+                  Text(this.isAllVisibleSelected() ? '取消' : '全选')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                 }
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Tokens.surface2)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
@@ -1692,7 +1959,7 @@ export struct PersonalHubPage {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                   if (this.selectedKeys.length > 0) {
-                    Text('可释放 ' + Format.bytes(this.selectedTotalBytes()))
+                    Text(Format.bytes(this.selectedTotalBytes()))
                       .fontSize(10.5)
                       .fontColor(Tokens.dim2)
                   }
@@ -1700,13 +1967,29 @@ export struct PersonalHubPage {
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
+                Text(this.batchSavingGallery ? '保存中...' : '存至图库')
+                  .id('offline_batch_save_gallery_btn')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.selectedKeys.length > 0
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Tokens.dim2)
+                  .opacity(this.selectedKeys.length > 0 && !this.batchSavingGallery ? 1 : 0.55)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    void this.saveSelectedCachesToGallery();
+                  })
+
                 Text(this.selectedKeys.length > 0
-                  ? ('删除所选 (' + String(this.selectedKeys.length) + ')')
-                  : '删除所选')
-                  .fontSize(Tokens.fsFoot)
+                  ? ('删除 (' + String(this.selectedKeys.length) + ')')
+                  : '删除')
+                  .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Bold)
                   .fontColor('#FFFFFF')
-                  .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.selectedKeys.length > 0 ? Tokens.err : Tokens.dim2)
                   .opacity(this.selectedKeys.length > 0 ? 1 : 0.55)
@@ -1734,6 +2017,10 @@ export struct PersonalHubPage {
             Row().width(0).height(0)
               .bindSheet($$this.moveSheetOpen, this.moveCacheSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
                 this.moveSheetOpen = false;
+              }))
+            Row().width(0).height(0)
+              .bindSheet($$this.exportSheetOpen, this.exportCacheSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+                this.exportSheetOpen = false;
               }))
           }
           .layoutWeight(1)

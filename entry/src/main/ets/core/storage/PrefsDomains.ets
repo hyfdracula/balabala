@@ -311,7 +311,8 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'aiThinkingEffort',
   'aiPromptPresets',
   'wifiOnlyDownload',
-  'defaultCacheQuality'
+  'defaultCacheQuality',
+  'autoSaveCacheToGallery'
 ]);
 
 const UP_REMARK_FIELDS: Set<string> = new Set<string>([

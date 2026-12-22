@@ -576,6 +576,8 @@ export interface OfflineCacheItem {
   groupKey?: string;
   groupTitle?: string;
   epId?: number;
+  savedToGallery?: boolean;
+  gallerySavedAt?: number;
 }
 
 export interface OfflineCacheFolder {

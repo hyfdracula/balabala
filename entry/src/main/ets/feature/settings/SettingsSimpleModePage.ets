@@ -128,6 +128,7 @@ export struct SettingsSimpleModePage {
     if (id === 'open_bili_links') { return $r('sys.symbol.link'); }
     if (id === 'wifi_download') { return $r('sys.symbol.arrow_down_circle'); }
     if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
+    if (id === 'cache_save_gallery') { return $r('sys.symbol.picture_on_square'); }
     if (id === 'quick_fav') { return $r('sys.symbol.star_fill'); }
     if (id === 'exit_confirm') { return $r('sys.symbol.exclamationmark_circle_fill'); }
     if (id === 'clear_cache') { return $r('sys.symbol.trash'); }

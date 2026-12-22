@@ -150,6 +150,10 @@ import {
   normalizePlayerToastHintsOn
 } from '../../common/PlaybackToastPolicy';
 import {
+  AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
+  normalizeAutoSaveCacheToGallery
+} from '../../common/VideoGalleryRules';
+import {
   STORY_COMPLETE_MODE_DEFAULT,
   normalizeStoryCompleteMode,
   storyNormalizeVideoKey
@@ -239,7 +243,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download',
-  'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache',
+  'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
 
@@ -737,6 +741,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
+  autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
   showVipBadge: boolean;
   simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
   simpleSettingsVisibleIds: string[]; // 简洁模式下设置页显示的条目 ID 列表
@@ -1112,6 +1117,7 @@ export function defaultAppSettings(): AppSettings {
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
+    autoSaveCacheToGallery: AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
     showVipBadge: true,
     simpleSettingsMode: false,
     simpleSettingsVisibleIds: DEFAULT_SIMPLE_SETTINGS_ITEMS.slice(),
@@ -2146,6 +2152,9 @@ export class PrefsStore {
         out.exitConfirmDialog = out.exitConfirmMode === EXIT_CONFIRM_DIALOG;
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
         out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
+        out.autoSaveCacheToGallery = normalizeAutoSaveCacheToGallery(
+          mergeBool('autoSaveCacheToGallery', def.autoSaveCacheToGallery)
+        );
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
         out.simpleSettingsMode = mergeBool('simpleSettingsMode', def.simpleSettingsMode);
         const rawSimpleSettings = parsed['simpleSettingsVisibleIds'];
@@ -2533,6 +2542,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setAutoSaveCacheToGallery(enabled: boolean): void {
+    const next: boolean = normalizeAutoSaveCacheToGallery(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.autoSaveCacheToGallery === next) {
+      AppStorage.setOrCreate(StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY, next);
+      return;
+    }
+    s.autoSaveCacheToGallery = next;
+    PrefsStore.saveSettings(s);
+  }
+
   static setSubtitleOn(enabled: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.subtitleOn === enabled) {
@@ -2689,6 +2709,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
     AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);
+    AppStorage.setOrCreate(
+      StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY,
+      normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)
+    );
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -4369,6 +4393,29 @@ export class PrefsStore {
     }
     PrefsStore.putStr('offline_caches', JSON.stringify(list));
     AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    return list;
+  }
+
+  static markOfflineCachesSavedToGallery(keys: string[], savedAt: number = Date.now()): OfflineCacheItem[] {
+    if (keys.length === 0) {
+      return PrefsStore.loadOfflineCaches();
+    }
+    const keySet: Set<string> = new Set<string>(keys);
+    const list: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    let changed: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      const item: OfflineCacheItem = list[i];
+      const k: string = item.bvid + '_' + String(item.cid);
+      if (keySet.has(k)) {
+        item.savedToGallery = true;
+        item.gallerySavedAt = savedAt;
+        changed = true;
+      }
+    }
+    if (changed) {
+      PrefsStore.putStr('offline_caches', JSON.stringify(list));
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    }
     return list;
   }
 

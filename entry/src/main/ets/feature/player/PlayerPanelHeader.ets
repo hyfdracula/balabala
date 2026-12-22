@@ -162,6 +162,57 @@ export function stepCommentHeaderScroll(
 /** 面板头部第二行显示哪一组操作：评论排序栏 / AI 子页签 / 无。 */
 export type PanelHeaderSecondRow = 'comments' | 'ai' | 'none';
 
+/** 悬浮沉浸光感顶栏的分栏模式：单栏('none') / 下方双栏左简介('left') / 下方双栏右评论AI('right') / 整行双栏('both') */
+export type PanelHeaderDualPane = 'none' | 'left' | 'right' | 'both';
+
+/**
+ * 计算播放页信息区悬浮顶栏（Tabs 材质宿主）精确高度（vp）：
+ * - 严格满足 `headerHeight <= contentTopPad`（零幽灵遮挡区），避免 API 26 原生 Tabs TabBar 拦截首行 UP 主头像/ID 或首条评论点击；
+ * - 折叠屏/大屏下方双栏左栏（简介）固定单行高度，与右栏（评论/AI 双行）完全解耦，彻底消除右栏第二行撑高整宽 Tabs 覆盖左栏 UP 主行的问题。
+ */
+export function resolvePlayerPanelHeaderHeightVp(
+  headerTopPadVp: number,
+  effTab: string,
+  scrollableCommentSortBar: boolean,
+  dualPane: PanelHeaderDualPane = 'none'
+): number {
+  const safeTop: number = Number.isFinite(headerTopPadVp) && headerTopPadVp > 0 ? headerTopPadVp : 0;
+  if (dualPane === 'left') {
+    return safeTop + 46;
+  }
+  if (effTab === 'comments') {
+    return scrollableCommentSortBar ? (safeTop + 44) : (safeTop + 88);
+  }
+  if (effTab === 'ai') {
+    return safeTop + 88;
+  }
+  return safeTop + 46;
+}
+
+/**
+ * 计算播放页信息区各页签内容顶部安全留白（vp）：
+ * - 非沉浸态保持紧凑基础内边距（评论 8vp，其余 10vp）；
+ * - 沉浸态严格 >= 对应列悬浮顶栏 Tabs 高度，确保首行 UP 主信息条、排序栏与首条评论完整落于可点击热区。
+ */
+export function resolvePlayerPanelContentTopPadVp(
+  immersive: boolean,
+  headerTopPadVp: number,
+  tabId: string,
+  scrollableCommentSortBar: boolean
+): number {
+  if (!immersive) {
+    return tabId === 'comments' ? 8 : 10;
+  }
+  const safeTop: number = Number.isFinite(headerTopPadVp) && headerTopPadVp > 0 ? headerTopPadVp : 0;
+  if (tabId === 'comments') {
+    return scrollableCommentSortBar ? (safeTop + 46) : (safeTop + 92);
+  }
+  if (tabId === 'ai') {
+    return safeTop + 92;
+  }
+  return safeTop + 50;
+}
+
 /**
  * 计算悬浮头部第二行：
  * - 评论页仅在排序栏吸顶时显示（随列表滚动时由评论列表首项承载，避免重复两套排序栏）；
@@ -256,7 +307,9 @@ export struct PlayerPanelFloatingHeader {
   @Prop @Watch('onHiddenChange') hidden: boolean = false;
   // 布局
   @Prop dualColumn: boolean = false;
+  @Prop dualPane: PanelHeaderDualPane = 'none';
   @Prop dualLeftWidth: number = 0;
+  @Prop compactDualLeft: boolean = false;
   @Prop wideSplit: boolean = false;
   @Prop topInset: number = 0;
   @Prop headerTopPad: number = 0;
@@ -340,7 +393,31 @@ export struct PlayerPanelFloatingHeader {
 
   /** 无参响应式判定（消除多参 @Builder 按值传递在折叠展开/分栏比例变化时的标签冻结风险） */
   private showDanmakuLabelNow(): boolean {
-    return this.dualColumn ? this.showDualRightDanmakuLabel : !this.collapseSingleDanmakuLabel;
+    return (this.dualColumn || this.dualPane === 'right')
+      ? this.showDualRightDanmakuLabel
+      : !this.collapseSingleDanmakuLabel;
+  }
+
+  /** 是否在当前头部实例中保留整行双栏左栏占位（仅旧整行模式需要，拆分左右独立 Tabs 宿主后左右各管各列） */
+  private usesInlineDualLeftSpacer(): boolean {
+    return this.dualColumn && this.dualPane !== 'left' && this.dualPane !== 'right';
+  }
+
+  private resolvedPadLeft(): number {
+    if (this.dualPane === 'left') {
+      return this.compactDualLeft ? 10 : Tokens.pagePad;
+    }
+    if (this.dualPane === 'right') {
+      return 10;
+    }
+    return (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad;
+  }
+
+  private resolvedPadRight(): number {
+    if (this.dualPane === 'left') {
+      return 8;
+    }
+    return (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad;
   }
 
   /** 悬浮双栏顶栏左侧内容宽度：扣除左侧 pagePad，使右侧页签起点与下方 0.5vp 接缝像素对齐 */
@@ -415,47 +492,94 @@ export struct PlayerPanelFloatingHeader {
   }
 
   @Builder
+  private dualLeftIntroChip() {
+    PanelGlassChip({
+      hdsOn: this.hdsOn,
+      themeDark: this.themeDark,
+      materialQuality: this.materialQuality,
+      glassStrength: this.glassStrength,
+      chipId: 'player_panel_intro_chip',
+      padH: 12,
+      a11y: '回到简介顶部',
+      visualOpacity: this.capsuleOpacity,
+      visualScale: this.capsuleScale,
+      interactionDisabled: this.hidden,
+      onTap: () => {
+        Haptics.tick();
+        this.onIntroTap();
+      }
+    }) {
+      Row({ space: 5 }) {
+        Row()
+          .width(3)
+          .height(12)
+          .borderRadius(1.5)
+          .backgroundColor(Tokens.accent)
+        Text('简介')
+          .fontSize(Tokens.fsCaption)
+          .maxFontScale(1.15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.fg())
+          .maxLines(1)
+        if (this.showRelatedHint) {
+          Text('· 推荐')
+            .fontSize(11)
+            .maxFontScale(1.15)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+        }
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+
+  @Builder
+  private firstRowDualLeftOnly() {
+    Row() {
+      this.dualLeftIntroChip()
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  private firstRowDualRightOnly() {
+    Row({ space: 6 }) {
+      Row() {
+        SlidingSegment({
+          options: this.dualRightTabs,
+          selected: this.dualRightTab,
+          compact: true,
+          floatingGlass: true,
+          stableGlass: true,
+          glassOpacity: this.capsuleOpacity,
+          glassScale: this.capsuleScale,
+          interactionDisabled: this.hidden,
+          inMaterialScope: true,
+          scrollable: this.scrollDualRightTabs,
+          sizePreset: this.compactDualRightTabs ? 'compact' : '',
+          onSelect: (id: string) => {
+            this.onSelectDualRightTab(id);
+          }
+        })
+      }
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
+      .hitTestBehavior(HitTestMode.Transparent)
+
+      this.downloadAndDanmakuChips()
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
   private firstRowDual() {
     Row() {
       Row() {
-        PanelGlassChip({
-          hdsOn: this.hdsOn,
-          themeDark: this.themeDark,
-          materialQuality: this.materialQuality,
-          glassStrength: this.glassStrength,
-          chipId: 'player_panel_intro_chip',
-          padH: 12,
-          a11y: '回到简介顶部',
-          visualOpacity: this.capsuleOpacity,
-          visualScale: this.capsuleScale,
-          interactionDisabled: this.hidden,
-          onTap: () => {
-            Haptics.tick();
-            this.onIntroTap();
-          }
-        }) {
-          Row({ space: 5 }) {
-            Row()
-              .width(3)
-              .height(12)
-              .borderRadius(1.5)
-              .backgroundColor(Tokens.accent)
-            Text('简介')
-              .fontSize(Tokens.fsCaption)
-              .maxFontScale(1.15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.fg())
-              .maxLines(1)
-            if (this.showRelatedHint) {
-              Text('· 推荐')
-                .fontSize(11)
-                .maxFontScale(1.15)
-                .fontColor(Tokens.dim2)
-                .maxLines(1)
-            }
-          }
-          .alignItems(VerticalAlign.Center)
-        }
+        this.dualLeftIntroChip()
       }
       .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
       .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
@@ -652,7 +776,7 @@ export struct PlayerPanelFloatingHeader {
   @Builder
   private secondRowComments() {
     Row() {
-      if (this.dualColumn) {
+      if (this.usesInlineDualLeftSpacer()) {
         Row()
           .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
           .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
@@ -687,9 +811,9 @@ export struct PlayerPanelFloatingHeader {
           this.commentActionChips()
         }
       }
-      .layoutWeight(this.dualColumn ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
+      .layoutWeight(this.usesInlineDualLeftSpacer() ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
       .constraintSize({ minWidth: 0 })
-      .padding(this.dualColumn ? { left: 10 } : 0)
+      .padding(this.usesInlineDualLeftSpacer() ? { left: 10 } : 0)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
     }
@@ -701,7 +825,7 @@ export struct PlayerPanelFloatingHeader {
   @Builder
   private secondRowAi() {
     Row() {
-      if (this.dualColumn) {
+      if (this.usesInlineDualLeftSpacer()) {
         Row()
           .width(this.dualLeftWidth > 0 ? this.dualLeftInnerWidth() : undefined)
           .layoutWeight(this.dualLeftWidth > 0 ? 0 : 48)
@@ -756,9 +880,9 @@ export struct PlayerPanelFloatingHeader {
           }
         }
       }
-      .layoutWeight(this.dualColumn ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
+      .layoutWeight(this.usesInlineDualLeftSpacer() ? (this.dualLeftWidth > 0 ? 1 : 52) : 1)
       .constraintSize({ minWidth: 0 })
-      .padding(this.dualColumn ? { left: 10 } : 0)
+      .padding(this.usesInlineDualLeftSpacer() ? { left: 10 } : 0)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
     }
@@ -781,24 +905,30 @@ export struct PlayerPanelFloatingHeader {
       }
 
       Column({ space: 8 }) {
-        if (this.dualColumn) {
+        if (this.dualPane === 'left') {
+          this.firstRowDualLeftOnly()
+        } else if (this.dualPane === 'right') {
+          this.firstRowDualRightOnly()
+        } else if (this.dualColumn) {
           this.firstRowDual()
         } else {
           this.firstRowSingle()
         }
 
-        if (this.secondRow === 'comments') {
-          this.secondRowComments()
-        } else if (this.secondRow === 'ai') {
-          this.secondRowAi()
+        if (this.dualPane !== 'left') {
+          if (this.secondRow === 'comments') {
+            this.secondRowComments()
+          } else if (this.secondRow === 'ai') {
+            this.secondRowAi()
+          }
         }
       }
       .width('100%')
       .padding({
-        left: (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad,
-        right: (this.wideSplit && this.compactPanelTabs) ? 10 : Tokens.pagePad,
+        left: this.resolvedPadLeft(),
+        right: this.resolvedPadRight(),
         top: this.headerTopPad,
-        bottom: 8
+        bottom: 6
       })
       .backgroundColor(Color.Transparent)
       .hitTestBehavior(this.hidden ? HitTestMode.None : HitTestMode.Transparent)

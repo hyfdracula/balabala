@@ -3367,7 +3367,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.a_360_rotation'),
                   title: '横屏视频旋转自动全屏',
-                  subtitle: '播放横屏视频时，设备横置自动全屏，竖置自动退出全屏返回详情/评论区',
+                  subtitle: '播放横屏视频或直播时，设备横置自动全屏，竖置自动退出全屏返回详情/聊天室',
                   isOn: this.cfg.autoRotatePlayer,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),

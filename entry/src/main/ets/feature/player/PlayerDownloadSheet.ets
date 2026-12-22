@@ -1,7 +1,9 @@
+import { BusinessError } from '@kit.BasicServicesKit';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -10,6 +12,10 @@ import {
   VideoPagePart,
   VideoSeasonEpisode
 } from '../../common/Types';
+import {
+  AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
+  formatGallerySavedBadge
+} from '../../common/VideoGalleryRules';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -60,6 +66,7 @@ export struct PlayerDownloadSheetView {
   onClose: () => void = () => {};
   onSelectQn: (qn: number) => void = () => {};
   onSelectFolder: (id: string) => void = () => {};
+  onSaveToGallery: (result: SaveButtonOnClickResult, error?: BusinessError<void>) => void = () => {};
   onSaveSystemFolder: () => void = () => {};
   onCacheCurrent: () => void = () => {};
   onCachePart: (pt: VideoPagePart, idx: number) => void = () => {};
@@ -76,6 +83,7 @@ export struct PlayerDownloadSheetView {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('mineAssetsTick') @Watch('onSyncStorage') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onSyncStorage') offlineQueueTick: number = 0;
+  @StorageLink(StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY) autoSaveCacheToGallery: boolean = AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT;
 
   @State private activeKind: string = ''; // '' | 'parts' | 'season'
   @State private folderPickerOpen: boolean = false;
@@ -312,7 +320,19 @@ export struct PlayerDownloadSheetView {
 
   private cachedSizeLabel(bvid: string, cid: number): string {
     const it: OfflineCacheItem | null = this.findCached(bvid, cid);
-    return it !== null ? ('已缓存 · ' + Format.bytes(it.sizeBytes)) : '已缓存';
+    if (it === null) {
+      return '已缓存';
+    }
+    const badge: string = formatGallerySavedBadge(it.savedToGallery);
+    return '已缓存 · ' + Format.bytes(it.sizeBytes) + (badge !== '' ? (' · ' + badge) : '');
+  }
+
+  private gallerySaveBtnBg(): string {
+    return this.themeDark ? '#FFF2F4F8' : '#FF18191C';
+  }
+
+  private gallerySaveBtnFg(): string {
+    return this.themeDark ? '#FF111318' : '#FFFFFFFF';
   }
 
   private countPartsCached(): number {
@@ -590,8 +610,8 @@ export struct PlayerDownloadSheetView {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // 目标文件夹 & 系统导出快捷工具行
-        Row({ space: 8 }) {
+        // 目标文件夹 & 系统图库/文件导出快捷工具行
+        Row({ space: 6 }) {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.folder_fill'))
               .fontSize(13.5)
@@ -602,14 +622,16 @@ export struct PlayerDownloadSheetView {
               .fontColor(Tokens.fg)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 160 })
+              .layoutWeight(1)
             if (this.resolvedKind() !== 'single') {
               SymbolGlyph(this.folderPickerOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
                 .fontSize(11.5)
                 .fontColor([Tokens.dim2])
             }
           }
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .layoutWeight(1)
+          .height(32)
+          .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.surface2)
           .alignItems(VerticalAlign.Center)
@@ -621,27 +643,89 @@ export struct PlayerDownloadSheetView {
             }
           })
 
-          Blank()
+          SaveButton({
+            icon: SaveIconStyle.FULL_FILLED,
+            text: SaveDescription.SAVE_TO_GALLERY,
+            buttonType: ButtonType.Capsule
+          })
+            .id('player_dl_save_gallery_btn')
+            .height(32)
+            .iconSize(14)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.gallerySaveBtnFg())
+            .iconColor(this.gallerySaveBtnFg())
+            .backgroundColor(this.gallerySaveBtnBg())
+            .textIconSpace(4)
+            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+            .userCancelEvent(true)
+            .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+              this.onSaveToGallery(result, error);
+            })
 
-          Row({ space: 4 }) {
+          Row({ space: 3 }) {
             SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-              .fontSize(13.5)
+              .fontSize(13)
               .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-            Text('导出到系统 (.mp4)')
+            Text('文件')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
           }
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .id('player_dl_export_file_btn')
+          .height(32)
+          .padding({ left: 9, right: 9 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.accentSoft)
           .alignItems(VerticalAlign.Center)
+          .accessibilityText('导出到系统文件夹')
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             this.onSaveSystemFolder();
           })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // 缓存后自动同步到系统图库快捷开关（与「设置 -> 同步与通用」双向持久化联动）
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(15)
+            .fontColor([this.autoSaveCacheToGallery ? Tokens.accent : Tokens.dim])
+          Column({ space: 1 }) {
+            Text('缓存后自动保存到图库')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('缓存完成后自动同步至系统图库，方便发送和分享')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.autoSaveCacheToGallery })
+            .id('player_dl_auto_gallery_toggle')
+            .selectedColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .height(24)
+            .onChange((v: boolean) => {
+              if (v === this.autoSaveCacheToGallery) {
+                return;
+              }
+              Haptics.toggle(v);
+              PrefsStore.setAutoSaveCacheToGallery(v);
+              Toast.info(v
+                ? '已开启：离线缓存完成后将自动保存至系统图库'
+                : '已关闭自动保存至图库（仍可在离线缓存中随时保存）');
+            })
+        }
+        .id('player_dl_auto_gallery_row')
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
         .alignItems(VerticalAlign.Center)
 
         if (this.resolvedKind() !== 'single' && this.folderPickerOpen) {
