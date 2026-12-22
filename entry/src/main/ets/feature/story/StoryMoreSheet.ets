@@ -99,6 +99,9 @@ export struct StoryMoreSheetView {
   @Prop autoNextEnabled: boolean = true;
   @Prop subtitleActive: boolean = false;
   @Prop subtitleStatusText: string = '';
+  @Prop sponsorActive: boolean = false;
+  @Prop sponsorStatusText: string = '';
+  @Prop sponsorBadgeText: string = '';
   @Prop screenLocked: boolean = false;
   @Prop bottomInset: number = 0;
 
@@ -108,6 +111,7 @@ export struct StoryMoreSheetView {
   onOpenLandscapeFullscreen: () => void = () => {};
   onOpenQuality: () => void = () => {};
   onOpenSubtitle: () => void = () => {};
+  onOpenSponsor: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
   onToggleScreenLock: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
@@ -301,6 +305,43 @@ export struct StoryMoreSheetView {
           .onClick(() => {
             Haptics.tap();
             this.onOpenSubtitle();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.paperplane_fill'))
+              .fontSize(17)
+              .fontColor([this.sponsorActive ? Tokens.accent : Tokens.fg])
+            Column({ space: 1 }) {
+              Text('空降助手')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(this.sponsorStatusText !== '' ? this.sponsorStatusText : '跳过广告与恰饭片段、查看社区片段或自主标记提交')
+                .fontSize(11)
+                .fontColor(this.sponsorActive ? Tokens.accent : Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.sponsorBadgeText !== '' ? this.sponsorBadgeText : '管理/提交')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.sponsorActive ? Tokens.accentInk : Tokens.accent)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.sponsorActive ? Tokens.accent : Tokens.accentSoft)
+          }
+          .id('story_more_sponsor_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onOpenSponsor();
           })
 
           Row({ space: 10 }) {

@@ -32,6 +32,7 @@ import {
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import {
   hasModifierKey,
+  hasShiftModifierKey,
   KEY_COMMA,
   KEY_D,
   KEY_DPAD_DOWN,
@@ -158,9 +159,10 @@ import {
   isSponsorSegmentHit,
   resolveSponsorAction
 } from '../../core/api/SponsorBlockApi';
-import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import { DanmakuHitBridge, DanmakuHitMatch, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import {
   decideStageTapWithPickedDanmaku,
+  PickedDanmakuAnchor,
   PickedDanmakuStageTapAction
 } from '../../core/danmaku/DanmakuPinRules';
 import {
@@ -317,6 +319,16 @@ import {
 } from './PlayerSponsorBarRules';
 import { SponsorTrackSegmentsView } from './SponsorTrackSegmentsView';
 import { PlayerSessionScope } from './PlayerSessionScope';
+import {
+  checkAndRecordKeyEventDedup,
+  createKeyDedupState,
+  KeyboardRightHoldController,
+  KeyboardRightHostBridge,
+  KeyboardRightKeyDecision,
+  KeyDedupState,
+  resolveKeyboardBoostHudTopPad,
+  resolveKeyboardBoostTargetSpeed
+} from './PlayerKeyboardSpeedBoost';
 import {
   BRIGHTNESS_HAPTIC_MAX,
   BRIGHTNESS_HAPTIC_MIN,
@@ -862,6 +874,7 @@ export struct PlayerPage {
   @State private dmSendMode: number = 1;
   @State private dmSendFontSize: number = 25;
   @State private pickedDanmaku: DanmakuItem | null = null;
+  @State private pickedDanmakuAnchor: PickedDanmakuAnchor | null = null;
   @State private sponsorSegments: SponsorSegment[] = [];
   @State private activeSponsorSeg: SponsorSegment | null = null;
   private sponsorLoadedKey: string = '';
@@ -1128,9 +1141,8 @@ export struct PlayerPage {
   private commentTextSelecting: boolean = false;
   private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
   private readonly keyAnchorId: string = KeyboardShortcuts.allocId('player_key_anchor');
-  private lastHandledKeyTs: number = -1;
-  private lastHandledKeyCode: number = -1;
-  private lastHandledKeyAt: number = 0;
+  private readonly keyDedupState: KeyDedupState = createKeyDedupState();
+  private readonly kbdRightCtrl: KeyboardRightHoldController = new KeyboardRightHoldController();
   private commentListScroller: Scroller = new Scroller();
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
@@ -1895,6 +1907,7 @@ export struct PlayerPage {
         this.isBuffering = buf;
       },
       onCompleted: () => {
+        this.cancelKeyboardRightHold(true);
         this.recordCompletedProgressNow();
         this.isPlaying = false;
         this.playStartPending = false;
@@ -1930,6 +1943,7 @@ export struct PlayerPage {
         }
       },
       onError: (msg: string) => {
+        this.cancelKeyboardRightHold(true);
         this.playStartPending = false;
         this.isBuffering = false;
         this.playError = msg;
@@ -2980,6 +2994,7 @@ export struct PlayerPage {
         }
       }
     } else {
+      this.cancelKeyboardRightHold(true);
       this.playStartPending = false;
       this.isPlaying = false;
       this.isBuffering = false;
@@ -4447,6 +4462,8 @@ export struct PlayerPage {
   }
 
   private restoreLockedPlaybackSpeed(): void {
+    this.kbdRightCtrl.absorbAsHandled();
+    this.sessionScope.cancelSession('kbd.rightHold');
     this.gestureHud.clearSpeedLockState();
     this.playbackSpeed = this.speedBeforeBoost;
     this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
@@ -4454,9 +4471,11 @@ export struct PlayerPage {
       this.avCtrl.setSpeed(this.speedBeforeBoost);
     }
     Toast.playerInfo('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
+    this.ensurePlayerKeyFocus(20);
   }
 
   private cancelDragForPinch(): void {
+    this.cancelKeyboardRightHold(true);
     this.sliderBarTouchActive = false;
     this.sliderClickCommitted = false;
     if (this.isDraggingSlider) {
@@ -4477,7 +4496,7 @@ export struct PlayerPage {
         this.unmountVolPanel();
       }
     }
-    if (this.longPressBoosting) {
+    if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting) {
       const keepLocked: boolean = this.isSwipeUnlockActiveInLongPress();
       this.longPressBoosting = false;
       this.gestureHud.clearLongPressActiveFlags();
@@ -5316,6 +5335,9 @@ export struct PlayerPage {
     if (this.param.isLive === true || this.durationMs <= 0) {
       return false;
     }
+    if (this.pickedDanmaku !== null) {
+      this.dismissPickedDanmaku();
+    }
     const target: number = Math.max(0, Math.min(this.durationMs, this.currentMs + deltaMs));
     this.seekAndSync(target, true);
     const secLabel: number = Math.round(Math.abs(deltaMs) / 1000);
@@ -5388,39 +5410,162 @@ export struct PlayerPage {
     return false;
   }
 
-  private handlePlayerKeyEvent(ev: KeyEvent): boolean {
-    if (ev.type !== KeyType.Down || !this.pageActive || this.pageDisposed) {
-      return false;
-    }
-    if (hasModifierKey(ev)) {
-      return false;
-    }
-    if (KeyboardShortcuts.isTextInputFocused()) {
-      return false;
-    }
+  private isPlayerKeyShortcutBlocked(): boolean {
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
-    if ((openImg !== undefined && openImg !== '') || this.hasAnySheetOpen()) {
+    return !this.pageActive || this.pageDisposed || KeyboardShortcuts.isTextInputFocused() ||
+      (openImg !== undefined && openImg !== '') ||
+      AppStorage.get<boolean>('audioPlayerSheetOpen') === true || this.hasAnySheetOpen();
+  }
+
+  private canKeyboardRightBoostNow(): boolean {
+    return !this.isPlayerKeyShortcutBlocked() && !this.screenLocked &&
+      this.param.isLive !== true && (this.isPlaying || this.isBuffering || this.playStartPending) &&
+      !this.dataSaverHold && !this.cellularConfirmHold && !this.isPinching && !this.isDraggingSlider &&
+      this.dragMode === '' && !(this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting);
+  }
+
+  private stopKeyEventPropagation(ev: KeyEvent): void {
+    if (ev.stopPropagation !== undefined) {
+      try { ev.stopPropagation(); } catch (_se) {}
+    }
+  }
+
+  private startKeyboardRightSpeedBoost(): void {
+    if (this.pickedDanmaku !== null) {
+      this.dismissPickedDanmaku();
+    }
+    Haptics.long();
+    const cfg: AppSettings = PrefsStore.settings();
+    const wasLocked: boolean = this.gestureHud.speedLockedBySlide;
+    if (!wasLocked) {
+      this.speedBeforeBoost = this.playbackSpeed;
+    }
+    const startSp: number = resolveKeyboardBoostTargetSpeed(wasLocked, this.playbackSpeed, cfg.longPressSpeed);
+    this.longPressBoosting = true;
+    this.gestureHud.beginKeyboardSpeedBoost(wasLocked);
+    this.playbackSpeed = startSp;
+    this.dmHitBridge.setPlaybackSpeed(startSp);
+    if (this.avCtrl !== null) {
+      this.avCtrl.setLongPressBoostActive(true);
+      this.avCtrl.setSpeed(startSp);
+    }
+  }
+
+  private endKeyboardRightBoostUi(restoreSpeed: boolean, showUnlockToast: boolean): void {
+    const wasLocked: boolean = this.gestureHud.longPressEnteredFromLocked;
+    this.longPressBoosting = false;
+    this.gestureHud.clearLongPressActiveFlags();
+    if (this.avCtrl !== null) {
+      this.avCtrl.setLongPressBoostActive(false);
+    }
+    if (!restoreSpeed) {
+      return;
+    }
+    this.gestureHud.clearSpeedLockState();
+    this.playbackSpeed = this.speedBeforeBoost;
+    this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+    if (this.avCtrl !== null) {
+      this.avCtrl.setSpeed(this.speedBeforeBoost);
+    }
+    if (showUnlockToast && wasLocked) {
+      const cfg: AppSettings = PrefsStore.settings();
+      if (normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide) === 'toast_only') {
+        Toast.playerInfo('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
+      }
+    }
+    const liveMs: number = this.dmHitBridge.getTimeMs();
+    if (liveMs > 0 && !this.isDraggingSlider) {
+      this.currentMs = liveMs;
+    }
+  }
+
+  private lockKeyboardRightSpeedBoost(): void {
+    if (!this.kbdRightCtrl.lockWhileBoosting()) {
+      return;
+    }
+    this.sessionScope.cancelSession('kbd.rightHold');
+    const cfg: AppSettings = PrefsStore.settings();
+    const outcome: LongPressEndOutcome = playerResolveLongPressEndOutcome({
+      swipeUnlockMode: false, unlockArmed: false, lockArmed: true, slideUpLockEnabled: true,
+      playbackSpeed: this.playbackSpeed, speedBeforeBoost: this.speedBeforeBoost,
+      hintMode: normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide),
+      wasLocked: this.gestureHud.longPressEnteredFromLocked, speedChangedDuringHold: false
+    });
+    this.endKeyboardRightBoostUi(false, false);
+    this.gestureHud.speedLockedBySlide = true;
+    if (outcome.showSpeedLockPill) {
+      this.gestureHud.scheduleSpeedLockPillAutoHide(outcome.pillAutoHide, SPEED_LOCK_PILL_AUTO_HIDE_MS);
+    } else {
+      this.gestureHud.hideSpeedLockPillOnly();
+    }
+    if (outcome.toastMessage !== '') {
+      Toast.playerInfo(outcome.toastMessage);
+    }
+    this.ensurePlayerKeyFocus(20);
+  }
+
+  private cancelKeyboardRightHold(restoreSpeed: boolean): void {
+    const dec: KeyboardRightKeyDecision = this.kbdRightCtrl.cancel();
+    if (dec.cancelTimer) {
+      this.sessionScope.cancelSession('kbd.rightHold');
+    }
+    if (dec.action === 'cancelled_restore' || (this.longPressBoosting && this.gestureHud.keyboardSpeedBoosting)) {
+      this.endKeyboardRightBoostUi(restoreSpeed, false);
+    }
+  }
+
+  private handleKeyboardRightKeyEvent(ev: KeyEvent): boolean {
+    if (ev.keyCode !== KEY_DPAD_RIGHT) {
+      return false;
+    }
+    const host: KeyboardRightHostBridge = {
+      isBlocked: (): boolean => this.isPlayerKeyShortcutBlocked(),
+      isScreenLocked: (): boolean => this.screenLocked,
+      canBoostNow: (): boolean => this.canKeyboardRightBoostNow(),
+      canSeekNow: (): boolean => this.param.isLive !== true && this.durationMs > 0,
+      scheduleHoldTimer: (seq: number, delayMs: number): void => {
+        this.sessionScope.scheduleSession('kbd.rightHold', delayMs, () => {
+          if (this.kbdRightCtrl.onHoldTimerFired(seq, this.canKeyboardRightBoostNow()).action === 'start_boost') {
+            this.startKeyboardRightSpeedBoost();
+          }
+        });
+      },
+      cancelHoldTimer: (): void => { this.sessionScope.cancelSession('kbd.rightHold'); },
+      onScreenLockedHint: (): void => { Toast.playerInfo('请先点击左侧锁屏图标解锁'); },
+      onShortSeek: (deltaMs: number): void => { this.seekByKeyboard(deltaMs); },
+      onStartBoost: (): void => { this.startKeyboardRightSpeedBoost(); },
+      onStopRestore: (): void => { this.endKeyboardRightBoostUi(true, true); }
+    };
+    const evTs: number = typeof ev.timestamp === 'number' ? ev.timestamp : -1;
+    const consumed: boolean = this.kbdRightCtrl.handleKeyEvent(
+      ev.type === KeyType.Down, ev.type === KeyType.Up, ev.keyCode, KEY_DPAD_RIGHT,
+      hasModifierKey(ev) || hasShiftModifierKey(ev), evTs, Date.now(), this.keyDedupState, host
+    );
+    if (consumed) {
+      this.stopKeyEventPropagation(ev);
+    }
+    return consumed;
+  }
+
+  private handlePlayerPreImeKeyEvent(ev: KeyEvent): boolean {
+    return ev.keyCode === KEY_DPAD_RIGHT ? this.handleKeyboardRightKeyEvent(ev) : false;
+  }
+
+  private handlePlayerKeyEvent(ev: KeyEvent): boolean {
+    if (ev.keyCode === KEY_DPAD_RIGHT) {
+      return this.handleKeyboardRightKeyEvent(ev);
+    }
+    if (ev.type !== KeyType.Down || this.isPlayerKeyShortcutBlocked() || hasModifierKey(ev)) {
       return false;
     }
     // 防止事件从叶锚点 -> 播放页宿主 -> 根容器多级冒泡时重复触发
     const nowMs: number = Date.now();
     const evTs: number = typeof ev.timestamp === 'number' ? ev.timestamp : -1;
-    if (evTs > 0 && evTs === this.lastHandledKeyTs && ev.keyCode === this.lastHandledKeyCode) {
-      return true;
-    }
-    if (evTs <= 0 && ev.keyCode === this.lastHandledKeyCode && (nowMs - this.lastHandledKeyAt) < 28) {
+    if (checkAndRecordKeyEventDedup(this.keyDedupState, ev.type, ev.keyCode, evTs, nowMs)) {
       return true;
     }
     const markHandled = (): boolean => {
-      this.lastHandledKeyTs = evTs;
-      this.lastHandledKeyCode = ev.keyCode;
-      this.lastHandledKeyAt = nowMs;
-      if (ev.stopPropagation !== undefined) {
-        try {
-          ev.stopPropagation();
-        } catch (_se) {
-        }
-      }
+      this.stopKeyEventPropagation(ev);
       return true;
     };
 
@@ -5451,7 +5596,7 @@ export struct PlayerPage {
       const stepMs: number = code === KEY_J ? -10000 : -5000;
       return this.seekByKeyboard(stepMs) ? markHandled() : false;
     }
-    if (code === KEY_DPAD_RIGHT || code === KEY_L || code === KEY_MEDIA_FAST_FORWARD) {
+    if (code === KEY_L || code === KEY_MEDIA_FAST_FORWARD) {
       const stepMs: number = code === KEY_L ? 10000 : 5000;
       return this.seekByKeyboard(stepMs) ? markHandled() : false;
     }
@@ -5504,6 +5649,9 @@ export struct PlayerPage {
     KeyboardShortcuts.registerKeyEventHandler(this.shortcutId, (ev: KeyEvent): boolean => {
       return this.handlePlayerKeyEvent(ev);
     });
+    KeyboardShortcuts.registerPreImeKeyEventHandler(this.shortcutId, (ev: KeyEvent): boolean => {
+      return this.handlePlayerPreImeKeyEvent(ev);
+    });
     KeyboardShortcuts.registerRefreshHandler(this.shortcutId, (): boolean => {
       const commentsVisible: boolean = this.isBottomDualColumnPanel()
         ? this.effectiveDualRightTab() === 'comments'
@@ -5518,10 +5666,12 @@ export struct PlayerPage {
   }
 
   private unregisterPlayerShortcuts(): void {
+    this.cancelKeyboardRightHold(true);
     this.clearKeyFocusTimer();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     KeyboardShortcuts.unregisterPlayerActionHandler(this.shortcutId);
     KeyboardShortcuts.unregisterKeyEventHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterPreImeKeyEventHandler(this.shortcutId);
     KeyboardShortcuts.unregisterRefreshHandler(this.shortcutId);
   }
 
@@ -7242,6 +7392,7 @@ export struct PlayerPage {
 
   private dismissPickedDanmaku(): void {
     this.pickedDanmaku = null;
+    this.pickedDanmakuAnchor = null;
     this.sessionScope.cancelSession('session.pickedDmHide');
     this.dmHitBridge.setPinnedDanmaku(null);
   }
@@ -7337,8 +7488,9 @@ export struct PlayerPage {
     });
   }
 
-  private showPickedDanmaku(dm: DanmakuItem): void {
+  private showPickedDanmaku(dm: DanmakuItem, anchor: PickedDanmakuAnchor | null = null): void {
     this.pickedDanmaku = dm;
+    this.pickedDanmakuAnchor = anchor;
     this.dmHitBridge.setPinnedDanmaku(dm);
     this.schedulePickedDmAutoHide(5500);
     if (this.canLikeDanmaku(dm)) {
@@ -9552,6 +9704,7 @@ export struct PlayerPage {
     overrideStartMs: number = -1
   ): Promise<void> {
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.cancelKeyboardRightHold(true);
     this.videoSessionSeq = sessionSeq;
     this.suppressCloudResume = overrideStartMs >= 0;
     this.silentPausedByDoubleTap = false;
@@ -10543,6 +10696,7 @@ export struct PlayerPage {
     }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.cancelKeyboardRightHold(true);
     this.videoSessionSeq = sessionSeq;
     this.silentPausedByDoubleTap = false;
     this.clearPendingSecondaryLoads();
@@ -12677,6 +12831,16 @@ export struct PlayerPage {
 
   private applySpeed(sp: number): void {
     this.speedSheetOpen = false;
+    if (this.kbdRightCtrl.absorbAsHandled()) {
+      this.sessionScope.cancelSession('kbd.rightHold');
+    }
+    if (this.longPressBoosting && this.gestureHud.keyboardSpeedBoosting) {
+      this.longPressBoosting = false;
+      this.gestureHud.clearLongPressActiveFlags();
+      if (this.avCtrl !== null) {
+        this.avCtrl.setLongPressBoostActive(false);
+      }
+    }
     this.gestureHud.clearSpeedLockState();
     this.speedBeforeBoost = sp;
     this.playbackSpeed = sp;
@@ -12978,6 +13142,9 @@ export struct PlayerPage {
       return;
     }
     if (this.windowRotating) {
+      if (this.pickedDanmaku !== null) {
+        this.dismissPickedDanmaku();
+      }
       // 在 WINDOW_WILL_ROTATE 首帧即刻冻结弹幕画布与 10Hz 进度刷新，升格动画优先级杜绝与系统旋转争抢主线程
       this.beginOrientationTransition(480);
       return;
@@ -20144,7 +20311,7 @@ export struct PlayerPage {
               .width('100%')
               .height('100%')
               .padding({ top: this.danmakuTopSafePad() })
-              .opacity(this.heroPopFrozen ? 0 : (this.controlsVisible ? 0.55 : 1.0) * this.heroOverlayOpacity)
+              .opacity(this.heroPopFrozen ? 0 : ((this.controlsVisible && this.pickedDanmaku === null) ? 0.55 : 1.0) * this.heroOverlayOpacity)
               .animation((this.heroActive || this.heroPopFrozen || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.fadeOpts(160, this.animationSpeed))
               .hitTestBehavior(HitTestMode.None)
           }
@@ -20212,7 +20379,7 @@ export struct PlayerPage {
               } else if (ev.type === TouchType.Move) {
                 this.lastTouchX = x;
                 this.lastTouchY = y;
-                if (this.longPressBoosting) {
+                if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting) {
                   const cfg: AppSettings = PrefsStore.settings();
                   if (cfg.longPressSlideUpLock) {
                     const dy: number = y - this.longPressStartY;
@@ -20272,7 +20439,7 @@ export struct PlayerPage {
               const gType: GestureControl.GestureType = current.getType();
               if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                 const cfg: AppSettings = PrefsStore.settings();
-                if (this.screenLocked || this.isPinching || !cfg.longPressBoostOn || !this.isPlaying || this.param.isLive === true) {
+                if (this.screenLocked || this.isPinching || this.gestureHud.keyboardSpeedBoosting || !cfg.longPressBoostOn || !this.isPlaying || this.param.isLive === true) {
                   return GestureJudgeResult.REJECT;
                 }
               } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
@@ -20344,12 +20511,18 @@ export struct PlayerPage {
                       }
                       const hadPickedDm: boolean = this.pickedDanmaku !== null;
                       let hitDm: DanmakuItem | null = null;
+                      let hitAnchor: PickedDanmakuAnchor | null = null;
                       if (!hadPickedDm && !this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode) {
                         const singleFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
                         if (singleFinger !== undefined) {
                           const tx: number = singleFinger.localX;
+                          const topPad: number = this.danmakuTopSafePad();
                           const ty: number = singleFinger.localY - this.danmakuTopSafePad();
-                          hitDm = this.dmHitBridge.hitTest(tx, ty);
+                          const hitMatch: DanmakuHitMatch | null = this.dmHitBridge.hitTestMatch(tx, ty);
+                          if (hitMatch !== null) {
+                            hitDm = hitMatch.item;
+                            hitAnchor = { x: hitMatch.x, y: hitMatch.y + topPad, width: hitMatch.width, height: hitMatch.height, tapX: tx };
+                          }
                         }
                       }
                       const tapAction: PickedDanmakuStageTapAction = decideStageTapWithPickedDanmaku(hadPickedDm, hitDm !== null);
@@ -20359,14 +20532,14 @@ export struct PlayerPage {
                       }
                       if (tapAction === 'pick_danmaku' && hitDm !== null) {
                         Haptics.tick();
-                        this.showPickedDanmaku(hitDm);
+                        this.showPickedDanmaku(hitDm, hitAnchor);
                         return;
                       }
                       this.toggleControls();
                     }),
                   LongPressGesture({ repeat: false, duration: PrefsStore.settings().longPressDelayMs })
                     .onAction(() => {
-                      if (this.screenLocked || this.isPinching) {
+                      if (this.screenLocked || this.isPinching || this.gestureHud.keyboardSpeedBoosting) {
                         return;
                       }
                       const cfg: AppSettings = PrefsStore.settings();
@@ -20398,7 +20571,7 @@ export struct PlayerPage {
                       }
                     })
                     .onActionEnd(() => {
-                      if (this.longPressBoosting) {
+                      if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting) {
                         const cfg: AppSettings = PrefsStore.settings();
                         const hintMode: SpeedLockHintMode = normalizeSpeedLockHintMode(cfg.speedLockHintMode, cfg.speedLockPillAutoHide);
                         const outcome: LongPressEndOutcome = playerResolveLongPressEndOutcome({
@@ -20448,7 +20621,7 @@ export struct PlayerPage {
                       }
                     })
                     .onActionCancel(() => {
-                      if (this.longPressBoosting) {
+                      if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting) {
                         const keepLocked: boolean = this.isSwipeUnlockActiveInLongPress();
                         this.longPressBoosting = false;
                         this.gestureHud.clearLongPressActiveFlags();
@@ -21002,15 +21175,18 @@ export struct PlayerPage {
               this.danmakuTopSafePad(),
               true
             ),
+            topPadKeyboardBoost: resolveKeyboardBoostHudTopPad(
+              this.controlsVisible, this.isFullscreen, this.topControlsBarPadTop(),
+              geoSpeedHudTopPad(false, this.showTopBarTitle(), this.isFullscreen, this.isLandscapeFullscreen(), this.topControlsBarPadTop(), this.danmakuTopSafePad(), true)
+            ),
             useNativeGlass: this.useNativeVideoCtrlGlass(),
             immersiveActive: this.isPlayerControlsImmersiveActive(),
             themeDark: this.themeDark,
             materialQuality: this.materialQuality,
             glassStrength: this.glassStrength,
             settingsRev: this.playbackRev,
-            onRestoreLockedSpeed: () => {
-              this.restoreLockedPlaybackSpeed();
-            }
+            onRestoreLockedSpeed: () => { this.restoreLockedPlaybackSpeed(); },
+            onLockKeyboardSpeed: () => { this.lockKeyboardRightSpeedBoost(); }
           })
 
           PlayerCenterGestureHudOverlay({
@@ -21790,6 +21966,13 @@ export struct PlayerPage {
               stageH: this.effectiveStageH(),
               sidePad: this.pickedDanmakuSidePad(),
               topY: this.pickedDanmakuTopY(),
+              topSafePad: this.danmakuTopSafePad(),
+              anchorValid: this.pickedDanmakuAnchor !== null,
+              anchorX: this.pickedDanmakuAnchor !== null ? this.pickedDanmakuAnchor.x : 0,
+              anchorY: this.pickedDanmakuAnchor !== null ? this.pickedDanmakuAnchor.y : 0,
+              anchorW: this.pickedDanmakuAnchor !== null ? this.pickedDanmakuAnchor.width : 0,
+              anchorH: this.pickedDanmakuAnchor !== null ? this.pickedDanmakuAnchor.height : 0,
+              anchorTapX: this.pickedDanmakuAnchor !== null ? this.pickedDanmakuAnchor.tapX : -1,
               animationSpeed: this.animationSpeed,
               onDismiss: () => {
                 this.dismissPickedDanmaku();
@@ -22698,11 +22881,10 @@ export struct PlayerPage {
           .defaultFocus(true)
           .focusBox({ strokeWidth: LengthMetrics.vp(0) })
           .hitTestBehavior(HitTestMode.None)
-          .onKeyEvent((ev: KeyEvent): boolean => {
-            return this.handlePlayerKeyEvent(ev);
-          })
+          .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
+          .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
 
-        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（有弹窗、大图查看或内联输入框获焦时自动卸载，零干扰打字与切图）
+        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（右方向键交由 onKeyPreIme/onKeyEvent 区分短按快进与长按 0.5 秒倍速；弹窗/大图/输入态自动卸载）
         if (this.pageActive && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
           Row()
             .width(0)
@@ -22710,9 +22892,6 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
             .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
               this.handlePlayerShortcutAction('seek_back');
-            })
-            .keyboardShortcut(FunctionKey.DPAD_RIGHT, [], () => {
-              this.handlePlayerShortcutAction('seek_forward');
             })
         }
         if (this.pageActive && this.isFullscreen && !this.hasAnySheetOpen() && !this.kbdTextInputFocused && this.bigImg === '') {
@@ -22732,9 +22911,8 @@ export struct PlayerPage {
       .width('100%')
       .height('100%')
       .focusable(true)
-      .onKeyEvent((ev: KeyEvent): boolean => {
-        return this.handlePlayerKeyEvent(ev);
-      })
+      .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
+      .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
       .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {

@@ -16,13 +16,29 @@ export interface DanmakuMotionStepResult {
   nextSpawnedAtMs: number;
 }
 
+export interface PickedDanmakuAnchor {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  tapX: number;
+}
+
+export type PickedDanmakuPlacement = 'below' | 'above' | 'fallback';
+
 export interface PickedDanmakuCardFrame {
   x: number;
   y: number;
   width: number;
+  placement: PickedDanmakuPlacement;
+  arrowOffsetX: number;
 }
 
 export type PickedDanmakuStageTapAction = 'dismiss_only' | 'pick_danmaku' | 'toggle_controls';
+
+export const PICKED_DANMAKU_CARET_HEIGHT: number = 7;
+export const PICKED_DANMAKU_ANCHOR_GAP: number = 10;
+const PICKED_DANMAKU_ARROW_MIN_INSET: number = 24;
 
 /**
  * 判断画布上某条活跃弹幕是否处于被点选冻结状态：
@@ -112,31 +128,154 @@ export function decideStageTapWithPickedDanmaku(
 }
 
 /**
- * 计算点选弹幕浮卡的显式宽高与安全落位（严禁仅写 maxWidth 引发横屏居中溢出）：
- * - 兼容直板竖屏、横屏全屏、折叠屏双栏、Pura X 矮视口与平板宽屏；
- * - 纵向自动夹逼在舞台可见高度内，避免短舞台底部裁切。
+ * 估算点选弹幕浮卡首帧高度（用于在 onAreaChange 实测高度回来之前即精确对齐下方/上方落位，消除首帧跳动）。
+ */
+export function estimatePickedDanmakuCardHeight(
+  cardW: number,
+  displayText: string,
+  isLive: boolean,
+  canLike: boolean,
+  hasSenderHash: boolean
+): number {
+  const safeW: number = Number.isFinite(cardW) && cardW > 0 ? cardW : 336;
+  const availTextW: number = Math.max(80, safeW - 22 - (isLive ? 0 : 48) - 36);
+  let estTextW: number = 0;
+  for (let i = 0; i < displayText.length; i++) {
+    const code: number = displayText.charCodeAt(i);
+    estTextW += code > 127 ? 12 : 6.8;
+  }
+  const textRowH: number = estTextW > availTextW ? 34 : 24;
+  const compact: boolean = safeW < 360;
+  const pillPadH: number = compact ? 15 : 18;
+  const pillGap: number = compact ? 4.5 : 6;
+  let totalPillW: number = 0;
+  let pillCount: number = 0;
+  if (canLike) {
+    totalPillW += pillPadH + 40;
+    pillCount++;
+  }
+  // 复制 + 屏蔽词 + 关闭点选
+  totalPillW += (pillPadH + 22) + (pillPadH + 33) + (pillPadH + 44);
+  pillCount += 3;
+  if (hasSenderHash) {
+    totalPillW += pillPadH + 35;
+    pillCount++;
+  }
+  if (!isLive) {
+    totalPillW += pillPadH + 22;
+    pillCount++;
+  }
+  totalPillW += Math.max(0, pillCount - 1) * pillGap;
+  const innerW: number = Math.max(120, safeW - 22);
+  const pillsRowH: number = totalPillW > innerW ? 56 : 28;
+  return 16 + textRowH + 7 + pillsRowH;
+}
+
+/**
+ * 计算点选弹幕浮卡的显式宽高、上下翻转与水平对齐落位（严禁仅写 maxWidth 引发横屏居中溢出）：
+ * - 传入被选弹幕舞台锚框 anchor 时，优先紧贴该条弹幕正下方并水平居中对齐（超长弹幕就近跟随指尖）；
+ * - 若下方空间不足（如底部弹幕或竖屏低轨），自动翻转至该条弹幕正上方，绝不遮挡被选弹幕或裁切出屏；
+ * - 未传 anchor 时回退顶部安全落位，兼容旧调用与兜底场景；
+ * - 兼容直板竖屏、横屏全屏、折叠屏双栏、Pura X 矮视口与平板宽屏物理挖孔顶距。
  */
 export function computePickedDanmakuCardFrame(
   stageW: number,
   stageH: number,
   sidePad: number,
   preferredTopY: number,
-  estimatedCardH: number = 96
+  estimatedCardH: number = 96,
+  anchor?: PickedDanmakuAnchor | null,
+  topSafePad: number = 8
 ): PickedDanmakuCardFrame {
   const safeW: number = Number.isFinite(stageW) && stageW > 0 ? stageW : 360;
   const safeH: number = Number.isFinite(stageH) && stageH > 0 ? stageH : 220;
   const safePad: number = Number.isFinite(sidePad) && sidePad >= 0 ? sidePad : 12;
   const availW: number = Math.max(220, safeW - safePad * 2);
   const cardW: number = Math.min(392, availW);
-  const clampedX: number = Math.max(0, Math.min(safePad, Math.max(0, safeW - cardW)));
+  const minX: number = Math.max(0, Math.min(safePad, Math.max(0, safeW - cardW)));
+  const maxX: number = Math.max(minX, safeW - safePad - cardW);
   const safeEstH: number = Number.isFinite(estimatedCardH) && estimatedCardH > 0 ? estimatedCardH : 96;
-  const minTop: number = 8;
-  const maxTop: number = Math.max(minTop, safeH - safeEstH - 10);
-  const rawTop: number = Number.isFinite(preferredTopY) ? preferredTopY : minTop;
-  const clampedY: number = Math.max(minTop, Math.min(maxTop, rawTop));
+  const minTop: number = Math.max(8, Number.isFinite(topSafePad) && topSafePad > 0 ? Math.round(topSafePad) : 8);
+  const bottomPad: number = 10;
+  const maxTop: number = Math.max(minTop, safeH - safeEstH - bottomPad);
+
+  const hasValidAnchor: boolean = anchor !== null && anchor !== undefined &&
+    Number.isFinite(anchor.x) && Number.isFinite(anchor.y) &&
+    Number.isFinite(anchor.width) && Number.isFinite(anchor.height) &&
+    anchor.width > 0 && anchor.height > 0;
+
+  if (!hasValidAnchor) {
+    const rawTop: number = Number.isFinite(preferredTopY) ? preferredTopY : minTop;
+    const clampedY: number = Math.max(minTop, Math.min(maxTop, rawTop));
+    return {
+      x: minX,
+      y: clampedY,
+      width: cardW,
+      placement: 'fallback',
+      arrowOffsetX: -1
+    };
+  }
+
+  const a: PickedDanmakuAnchor = anchor!;
+  const visLeft: number = Math.max(0, Math.min(safeW, a.x));
+  const visRight: number = Math.max(visLeft, Math.min(safeW, a.x + a.width));
+  const visW: number = visRight - visLeft;
+  const hasTapX: boolean = Number.isFinite(a.tapX) && a.tapX >= 0 && a.tapX <= safeW;
+  let focusX: number;
+  if (visW <= 0) {
+    focusX = hasTapX ? a.tapX : (safeW * 0.5);
+  } else if (visW > cardW * 0.75 && hasTapX) {
+    const inset: number = Math.min(16, visW * 0.25);
+    focusX = Math.max(visLeft + inset, Math.min(visRight - inset, a.tapX));
+  } else {
+    focusX = (visLeft + visRight) * 0.5;
+  }
+
+  const desiredX: number = Math.round(focusX - cardW * 0.5);
+  const cardX: number = Math.max(minX, Math.min(maxX, desiredX));
+
+  const anchorTop: number = Math.max(0, Math.min(safeH, a.y));
+  const anchorBottom: number = Math.max(anchorTop, Math.min(safeH, a.y + a.height));
+  const belowMinTop: number = Math.max(minTop, Math.round(anchorBottom + PICKED_DANMAKU_ANCHOR_GAP));
+  const fitsBelow: boolean = (belowMinTop + safeEstH) <= (safeH - bottomPad);
+  const aboveCandidateY: number = Math.round(anchorTop - PICKED_DANMAKU_ANCHOR_GAP - safeEstH);
+  const fitsAbove: boolean = aboveCandidateY >= minTop;
+
+  let cardY: number;
+  let placement: PickedDanmakuPlacement;
+  if (fitsBelow) {
+    cardY = belowMinTop;
+    placement = 'below';
+  } else if (fitsAbove) {
+    cardY = aboveCandidateY;
+    placement = 'above';
+  } else {
+    const spaceBelow: number = (safeH - bottomPad) - anchorBottom;
+    const spaceAbove: number = anchorTop - minTop;
+    if (spaceBelow >= spaceAbove) {
+      cardY = Math.max(minTop, Math.min(maxTop, belowMinTop));
+      placement = 'below';
+    } else {
+      cardY = Math.max(minTop, Math.min(maxTop, aboveCandidateY));
+      placement = 'above';
+    }
+  }
+
+  const hasClearBelowGap: boolean = placement === 'below' &&
+    cardY >= (anchorBottom + PICKED_DANMAKU_CARET_HEIGHT + 1);
+  const hasClearAboveGap: boolean = placement === 'above' &&
+    (cardY + safeEstH + PICKED_DANMAKU_CARET_HEIGHT + 1) <= anchorTop;
+  let arrowOffsetX: number = -1;
+  if (hasClearBelowGap || hasClearAboveGap) {
+    const inset: number = Math.min(PICKED_DANMAKU_ARROW_MIN_INSET, Math.floor(cardW * 0.25));
+    arrowOffsetX = Math.round(Math.max(inset, Math.min(cardW - inset, focusX - cardX)));
+  }
+
   return {
-    x: clampedX,
-    y: clampedY,
-    width: cardW
+    x: cardX,
+    y: cardY,
+    width: cardW,
+    placement: placement,
+    arrowOffsetX: arrowOffsetX
   };
 }

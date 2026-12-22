@@ -197,6 +197,14 @@ import {
   StorySubtitleSheetHost,
   StoryTopSubtitlePill
 } from './StorySubtitleView';
+import { StorySponsorSeekJumpResult } from './StorySponsorRules';
+import {
+  StorySponsorController,
+  StorySponsorModel,
+  StorySponsorPillOverlay,
+  StorySponsorSheetHost,
+  StorySponsorTrackOverlay
+} from './StorySponsorView';
 import {
   StoryActionCountStore,
   storyBuildActionAccessibility,
@@ -348,6 +356,9 @@ export struct StoryPage {
   @State private subtitleSheetOpen: boolean = false;
   @State private subModel: StorySubtitleModel = new StorySubtitleModel();
   private subCtrl: StorySubtitleController = new StorySubtitleController(this.subModel);
+  @State private sponsorSheetOpen: boolean = false;
+  @State private sponsorModel: StorySponsorModel = new StorySponsorModel();
+  private sponsorCtrl: StorySponsorController = new StorySponsorController(this.sponsorModel);
   @State private storyFeedSourceLabel: string = '';
   private pendingAdvanceAfterDislikeIdx: number = -1;
   // 首页底部 Story 入口圆钮与视频卡片一镜到底展开/归位转场状态
@@ -621,6 +632,7 @@ export struct StoryPage {
       this.ensureStoryDanmakuForMs(targetMs, this.sessionSeq);
     }
     ctrl.seekTo(targetMs);
+    this.checkStorySponsorAtMs(targetMs, false);
     if (shouldResume) {
       ctrl.play();
     }
@@ -935,6 +947,11 @@ export struct StoryPage {
     }
     this.syncActiveColorState();
     this.subCtrl.onPlaybackPrefsChanged(() => this.currentMs);
+    this.sponsorCtrl.onPlaybackPrefsChanged(
+      () => this.currentMs,
+      (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
+      () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
+    );
     this.syncKeepScreenOnState(true);
   }
 
@@ -945,6 +962,7 @@ export struct StoryPage {
       this.currentMs = 0;
       this.dmHitBridge.setTimeMs(0);
       this.subCtrl.syncAtMs(0);
+      this.sponsorCtrl.resetSkippedFlags();
       this.danmakuSeekRev += 1;
       this.playError = '';
       if (this.storyDanmakuOn && this.currentCid > 0) {
@@ -999,6 +1017,92 @@ export struct StoryPage {
       () => { this.subtitleSheetOpen = true; },
       () => { this.openAsrSettingsFromStory(); }
     );
+  }
+
+  private loadStorySponsorForActive(bvid: string, cid: number): void {
+    if (bvid === '' || cid <= 0) {
+      return;
+    }
+    this.sponsorCtrl.loadForActive(
+      bvid, cid, () => this.currentMs,
+      (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
+      false, false, () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
+    );
+  }
+
+  private seekActiveStoryDirect(targetMs: number, backgroundOnly: boolean = false): void {
+    const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : targetMs, Math.round(targetMs)));
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot !== null) {
+      slot.currentMs = clamped;
+    }
+    this.dmHitBridge.setTimeMs(clamped);
+    if (!backgroundOnly) {
+      this.currentMs = clamped;
+      this.subCtrl.syncAtMs(clamped);
+      this.danmakuSeekRev += 1;
+      if (this.storyDanmakuOn && this.currentCid > 0) {
+        this.ensureStoryDanmakuForMs(clamped, this.sessionSeq);
+      }
+    }
+    const ctrl: AvPlayerController | null = slot !== null ? slot.ctrl : this.activeCtrl();
+    if (ctrl !== null) {
+      ctrl.seekTo(clamped);
+    }
+  }
+
+  private seekActiveStoryWithSponsorCheck(rawTargetMs: number, fromUserSeek: boolean): void {
+    let destMs: number = rawTargetMs;
+    if (fromUserSeek) {
+      const jump: StorySponsorSeekJumpResult = this.sponsorCtrl.resolveUserSeek(rawTargetMs);
+      destMs = jump.targetMs;
+      if (jump.jumped && jump.toastText !== '') {
+        Haptics.soft();
+        Toast.playerInfo(jump.toastText);
+      }
+    }
+    this.seekActiveStoryDirect(destMs, false);
+    this.checkStorySponsorAtMs(destMs, false);
+  }
+
+  private checkStorySponsorAtMs(ms: number, backgroundOnly: boolean = false): void {
+    if (!backgroundOnly && !this.pageActive) {
+      return;
+    }
+    this.sponsorCtrl.evaluateAtMs(ms, backgroundOnly, (targetMs: number) => {
+      this.seekActiveStoryDirect(targetMs, backgroundOnly);
+    });
+  }
+
+  private openSponsorSettingsFromStory(): void {
+    this.sponsorSheetOpen = false;
+    this.moreSheetOpen = false;
+    this.stack.pushPathByName('settings_sponsor', null);
+  }
+
+  private currentDragSponsorBadgeText(): string {
+    return (this.isSeeking || this.isPanSeeking)
+      ? this.sponsorCtrl.dragBadgeText(this.seekPreviewMs, PrefsStore.settings().sponsorShowBarSegments)
+      : '';
+  }
+
+  private currentDragSponsorBadgeColor(): string {
+    return (this.isSeeking || this.isPanSeeking)
+      ? this.sponsorCtrl.dragBadgeColor(this.seekPreviewMs, PrefsStore.settings().sponsorShowBarSegments)
+      : '';
+  }
+
+  private currentSlideHasBottomNotice(): boolean {
+    const cur: VideoCardItem | null = this.currentItem();
+    return cur !== null && (this.shouldShowStoryNotice(cur, this.itemMetaRev) ||
+      (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(cur)));
+  }
+
+  private currentSlideLandscapeFsBtnTopY(): number {
+    const cur: VideoCardItem | null = this.currentItem();
+    return (cur !== null && this.shouldShowStoryLandscapeFsBtn(cur, this.slotVisualRev))
+      ? this.storyLandscapeFsBtnTopY(cur, this.slotVisualRev)
+      : -1;
   }
 
   private resolveSlideColorKind(itemId: string, _rev: number): ColorSurfaceKind {
@@ -1085,7 +1189,8 @@ export struct StoryPage {
       this.dmSettingsSheetOpen ||
       this.qualitySheetOpen ||
       this.moreSheetOpen ||
-      this.subtitleSheetOpen;
+      this.subtitleSheetOpen ||
+      this.sponsorSheetOpen;
   }
 
   private shouldBlockSingleFingerForTwoFinger(): boolean {
@@ -1574,6 +1679,9 @@ export struct StoryPage {
         }
         slot.currentMs = ms;
         if (this.appBackgrounded || AvPlayerController.isAppInBackground()) {
+          if (this.activeSlotId === itemId) {
+            this.checkStorySponsorAtMs(ms, true);
+          }
           return;
         }
         if (this.activeSlotId === itemId) {
@@ -1584,6 +1692,9 @@ export struct StoryPage {
           }
           if (this.pageActive && !this.isSeeking && !this.isPanSeeking) {
             this.maybeTickStoryHistory(itemId, ms);
+            if (!this.heroActive) {
+              this.checkStorySponsorAtMs(ms, false);
+            }
           }
           // 旋转或一镜到底转场窗口内暂停 10Hz @State currentMs 刷新，避免与系统旋转动画抢占主线程；落定后自动补齐
           if (this.heroActive || this.windowRotating || SafeArea.isRotationInProgress()) {
@@ -1610,6 +1721,7 @@ export struct StoryPage {
         if (this.activeSlotId === itemId) {
           this.durationMs = durMs;
           this.subCtrl.updateDurationMs(durMs);
+          this.sponsorCtrl.updateDurationMs(durMs);
         }
       },
       onBuffering: (buf: boolean) => {
@@ -1806,6 +1918,7 @@ export struct StoryPage {
             this.currentMs = 0;
             this.dmHitBridge.setTimeMs(0);
             this.subCtrl.syncAtMs(0);
+            this.sponsorCtrl.resetSkippedFlags();
             this.danmakuSeekRev += 1;
             slot.ctrl.seekTo(0);
             slot.ctrl.syncExternalSeekPosition(0);
@@ -2648,6 +2761,7 @@ export struct StoryPage {
         void this.loadDanmakuFor(cid, this.sessionSeq);
       }
       this.loadStorySubtitlesForActive(bvid, cid);
+      this.loadStorySponsorForActive(bvid, cid);
     }
 
     if (stream === null) {
@@ -2953,8 +3067,10 @@ export struct StoryPage {
     const subInitBv: string = (existingSlot !== undefined && existingSlot.bvid !== '') ? existingSlot.bvid : this.resolveItemBvid(targetItem);
     const subInitCid: number = (existingSlot !== undefined && existingSlot.cid > 0) ? existingSlot.cid : targetItem.cid;
     this.subCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000, targetItem.duration);
+    this.sponsorCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000);
     if (subInitBv !== '' && subInitCid > 0) {
       this.loadStorySubtitlesForActive(subInitBv, subInitCid);
+      this.loadStorySponsorForActive(subInitBv, subInitCid);
     }
     this.isSeeking = false;
     this.isPanSeeking = false;
@@ -3056,10 +3172,12 @@ export struct StoryPage {
       if (nativeSt === 'completed') {
         existingSlot.ctrl.seekTo(0);
         existingSlot.currentMs = 0;
+        this.sponsorCtrl.resetSkippedFlags();
       }
       this.currentMs = existingSlot.currentMs;
       this.dmHitBridge.setTimeMs(existingSlot.currentMs);
       this.subCtrl.syncAtMs(existingSlot.currentMs);
+      this.checkStorySponsorAtMs(existingSlot.currentMs, false);
       this.playError = '';
       this.firstFrameReady = existingSlot.firstFrameReady || existingSlot.ctrl.isFirstFrameEmitted();
       this.isBuffering = false;
@@ -3259,7 +3377,7 @@ export struct StoryPage {
     return Mat.danmakuComposeSheetOpts(true, this.hdsOn, onDisappear, true, false, this.glassStrength);
   }
 
-  private storyToolSheetOpts(onDisappear: () => void, scrollablePanel: boolean = false): SheetOptions {
+  private storyToolSheetOpts(onDisappear: () => void, scrollablePanel: boolean = false, titleText: string = ''): SheetOptions {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
     const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
     const landscapeSide: boolean = scrollablePanel && w >= 600 && w > h;
@@ -3269,6 +3387,9 @@ export struct StoryPage {
         ? Math.max(260, Math.min(540, Math.round(h * 0.66)))
         : SheetSize.FIT_CONTENT);
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, false, false, true);
+    if (titleText !== '') {
+      opts.title = { title: titleText };
+    }
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -4247,6 +4368,7 @@ export struct StoryPage {
     this.syncKeepScreenOnState(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.subCtrl.initFromPrefs();
+    this.sponsorCtrl.initFromPrefs();
     this.syncDanmakuFromPrefs();
     this.commentCtrl.sortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
@@ -4411,6 +4533,7 @@ export struct StoryPage {
     this.clearLockHintTimer();
     this.commentHost.dispose();
     this.subCtrl.dispose();
+    this.sponsorCtrl.dispose();
     this.gestureHud.disposeTimers();
     this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
@@ -5257,6 +5380,7 @@ export struct StoryPage {
     this.qualitySheetOpen = false;
     this.moreSheetOpen = false;
     this.subtitleSheetOpen = false;
+    this.sponsorSheetOpen = false;
     this.commentSheetOpen = false;
     this.favSheetOpen = false;
     this.dmComposeOpen = false;
@@ -6304,6 +6428,12 @@ export struct StoryPage {
       autoNextEnabled: this.playbackRev >= 0 ? PrefsStore.settings().notInterestedAutoNext : true,
       subtitleActive: this.subModel.asrLoading || (this.subModel.subtitleOn && this.subModel.activeSubIdx >= 0 && this.subModel.tracks.length > 0),
       subtitleStatusText: this.playbackRev >= 0 && this.subModel.tracks.length >= 0 ? this.subCtrl.statusText() : '',
+      sponsorActive: this.playbackRev >= 0 && this.sponsorModel.segments.length >= 0 && this.sponsorModel.draftStartSec >= -1
+        ? this.sponsorCtrl.isMoreEntryActive() : false,
+      sponsorStatusText: this.playbackRev >= 0 && this.sponsorModel.segments.length >= 0 && this.sponsorModel.draftStartSec >= -1
+        ? this.sponsorCtrl.moreSummaryText() : '',
+      sponsorBadgeText: this.playbackRev >= 0 && this.sponsorModel.segments.length >= 0 && this.sponsorModel.draftStartSec >= -1
+        ? this.sponsorCtrl.moreBadgeText() : '',
       screenLocked: this.screenLocked,
       bottomInset: this.bottomInset,
       onWatchLater: () => {
@@ -6320,6 +6450,7 @@ export struct StoryPage {
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
+      onOpenSponsor: () => { this.moreSheetOpen = false; this.sponsorSheetOpen = true; },
       onToggleScreenLock: () => { this.setStoryScreenLocked(!this.screenLocked, true); },
       onToggleAutoNext: (enabled: boolean) => { setNotInterestedAutoNextPref(enabled); },
       onSelectNotInterested: (reason: VideoNotInterestedReason) => { this.handleStoryNotInterested(reason); }
@@ -6858,17 +6989,7 @@ export struct StoryPage {
                           if (cancelled) {
                             Toast.playerInfo('已取消进度跳转');
                           } else {
-                            this.currentMs = this.seekPreviewMs;
-                            this.dmHitBridge.setTimeMs(this.seekPreviewMs);
-                            this.subCtrl.syncAtMs(this.seekPreviewMs);
-                            this.danmakuSeekRev += 1;
-                            if (this.storyDanmakuOn && this.currentCid > 0) {
-                              this.ensureStoryDanmakuForMs(this.seekPreviewMs, this.sessionSeq);
-                            }
-                            const ctrl: AvPlayerController | null = this.activeCtrl();
-                            if (ctrl !== null) {
-                              ctrl.seekTo(this.seekPreviewMs);
-                            }
+                            this.seekActiveStoryWithSponsorCheck(this.seekPreviewMs, true);
                           }
                         })
                         .onActionCancel(() => {
@@ -7298,45 +7419,48 @@ export struct StoryPage {
                         .fontColor('#CCFFFFFF')
                         .maxLines(1)
                         .flexShrink(0)
-                      Slider({
-                        value: playerClampSliderValueMs(
-                          (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
-                          this.durationMs
-                        ),
-                        min: 0,
-                        max: Math.max(1000, this.durationMs),
-                        style: SliderStyle.OutSet
-                      })
-                        .layoutWeight(1)
-                        .height(28)
-                        .trackThickness(2.5)
-                        .blockSize({ width: 12, height: 12 })
-                        .trackColor('#4DFFFFFF')
-                        .selectedColor(Tokens.accent)
-                        .blockColor('#FFFFFF')
-                        .onChange((val: number, mode: SliderChangeMode) => {
-                          if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                            this.isSeeking = true;
-                            this.seekPreviewMs = val;
-                          } else {
-                            const wasSeeking: boolean = this.isSeeking;
-                            this.isSeeking = false;
-                            if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
-                              return;
-                            }
-                            this.currentMs = val;
-                            this.dmHitBridge.setTimeMs(val);
-                            this.subCtrl.syncAtMs(val);
-                            this.danmakuSeekRev += 1;
-                            if (this.storyDanmakuOn && this.currentCid > 0) {
-                              this.ensureStoryDanmakuForMs(val, this.sessionSeq);
-                            }
-                            const ctrl: AvPlayerController | null = this.activeCtrl();
-                            if (ctrl !== null) {
-                              ctrl.seekTo(val);
-                            }
-                          }
+                      Stack({ alignContent: Alignment.Center }) {
+                        Slider({
+                          value: playerClampSliderValueMs(
+                            (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
+                            this.durationMs
+                          ),
+                          min: 0,
+                          max: Math.max(1000, this.durationMs),
+                          style: SliderStyle.OutSet
                         })
+                          .width('100%')
+                          .height(28)
+                          .trackThickness(2.5)
+                          .blockSize({ width: 12, height: 12 })
+                          .trackColor('#4DFFFFFF')
+                          .selectedColor(Tokens.accent)
+                          .blockColor('#FFFFFF')
+                          .onChange((val: number, mode: SliderChangeMode) => {
+                            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                              this.isSeeking = true;
+                              this.seekPreviewMs = val;
+                            } else {
+                              const wasSeeking: boolean = this.isSeeking;
+                              this.isSeeking = false;
+                              if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
+                                return;
+                              }
+                              this.seekActiveStoryWithSponsorCheck(val, true);
+                            }
+                          })
+                        StorySponsorTrackOverlay({
+                          sponsorModel: this.sponsorModel,
+                          durationMs: this.durationMs,
+                          progressRatio: this.durationMs > 0
+                            ? Math.max(0, Math.min(1, ((this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs) / this.durationMs))
+                            : 0,
+                          trackThickness: 2.5,
+                          thumbRadius: 6
+                        })
+                      }
+                      .layoutWeight(1)
+                      .height(28)
                       Text(Format.durationMs(this.durationMs))
                         .fontSize(10.5)
                         .fontColor('#CCFFFFFF')
@@ -7466,6 +7590,8 @@ export struct StoryPage {
           shiftUpVp: this.currentSlideShiftUp(),
           activeSlideVrOn: this.activeSlideVrOn,
           vrFovDeg: this.vrFovDeg,
+          sponsorBadgeText: this.currentDragSponsorBadgeText(),
+          sponsorBadgeColor: this.currentDragSponsorBadgeColor(),
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
@@ -7534,6 +7660,29 @@ export struct StoryPage {
           }
         }
 
+        StorySponsorPillOverlay({
+          sponsorModel: this.sponsorModel,
+          stageW: this.stageW,
+          stageH: this.stageH,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          pureImmersiveMode: this.pureImmersiveMode,
+          compactViewport: this.isCompactStoryViewport(),
+          ultraShortViewport: this.isUltraShortStoryViewport(),
+          hasBottomNotice: this.currentSlideHasBottomNotice(),
+          vrActive: this.activeSlideVrOn,
+          actionRailWidthVp: this.storyOrbSize() + 18,
+          actionRailLeftSide: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+          landscapeFsBtnTopY: this.currentSlideLandscapeFsBtnTopY(),
+          overlayOpacity: this.commentChromeOpacity,
+          suppressed: this.screenLocked || this.commentSheetOpen || this.heroActive || this.heroPopFrozen || this.playError !== '',
+          onSkipActive: () => { this.sponsorCtrl.skipActiveSegmentNow((ms: number) => { this.seekActiveStoryDirect(ms, false); }); },
+          onDismissActive: () => { this.sponsorCtrl.dismissActiveSegment(); },
+          onCaptureDraftEnd: () => { this.sponsorCtrl.captureEndNow(this.currentMs); Haptics.tap(); this.sponsorSheetOpen = true; },
+          onCancelDraft: () => { this.sponsorCtrl.clearDraft(true); },
+          onTouchActive: (active: boolean) => { this.actionRailTouchActive = active; }
+        })
+
         StoryLockOverlay({
           screenLocked: this.screenLocked,
           hintVisible: this.lockHintVisible,
@@ -7593,6 +7742,17 @@ export struct StoryPage {
           onExportSubtitles: (fmt: 'srt' | 'vtt') => {
             this.subCtrl.exportSubtitles(fmt);
           }
+        })
+        StorySponsorSheetHost({
+          open: $sponsorSheetOpen,
+          sponsorModel: this.sponsorModel,
+          sponsorCtrl: this.sponsorCtrl,
+          currentMs: this.currentMs,
+          durationMs: this.durationMs,
+          buildSheetOpts: () => this.storyToolSheetOpts(() => { this.sponsorSheetOpen = false; }, true, '空降助手 · 提交片段'),
+          getCurrentMs: () => this.currentMs,
+          onSeekDirect: (targetMs: number) => { this.seekActiveStoryDirect(targetMs, false); },
+          onOpenSettings: () => { this.openSponsorSettingsFromStory(); }
         })
       }
       .width(this.heroActive ? this.heroWinW : '100%')
@@ -7750,6 +7910,7 @@ export struct StoryPage {
           this.currentMs = active.currentMs;
           this.dmHitBridge.setTimeMs(active.currentMs);
           this.subCtrl.syncAtMs(active.currentMs);
+          this.checkStorySponsorAtMs(active.currentMs, false);
         }
         ctrl.reconcileUiStateNow();
         const curItemForRet: VideoCardItem | null = this.currentItem();
@@ -7764,6 +7925,7 @@ export struct StoryPage {
           }
           this.dmHitBridge.setTimeMs(fsReturn.posMs);
           this.subCtrl.syncAtMs(fsReturn.posMs);
+          this.checkStorySponsorAtMs(fsReturn.posMs, false);
           this.danmakuSeekRev += 1;
         }
         const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
@@ -7813,6 +7975,10 @@ export struct StoryPage {
         }
         if (this.subtitleSheetOpen) {
           this.subtitleSheetOpen = false;
+          return true;
+        }
+        if (this.sponsorSheetOpen) {
+          this.sponsorSheetOpen = false;
           return true;
         }
         if (this.screenLocked) {
@@ -7970,6 +8136,10 @@ export struct StoryPage {
       }
       if (this.subtitleSheetOpen) {
         this.subtitleSheetOpen = false;
+        return true;
+      }
+      if (this.sponsorSheetOpen) {
+        this.sponsorSheetOpen = false;
         return true;
       }
       if (this.screenLocked) {

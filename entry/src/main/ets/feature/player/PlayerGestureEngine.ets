@@ -478,6 +478,7 @@ export class PlayerGestureHudModel {
 
   // 长按倍速与上滑锁定胶囊 HUD
   longPressBoosting: boolean = false;
+  keyboardSpeedBoosting: boolean = false;
   speedLockedBySlide: boolean = false;
   speedLockPillVisible: boolean = false;
   longPressLockArmed: boolean = false;
@@ -605,6 +606,19 @@ export class PlayerGestureHudModel {
   beginLongPress(wasLocked: boolean): void {
     this.clearSpeedLockPillHideTimer();
     this.longPressBoosting = true;
+    this.keyboardSpeedBoosting = false;
+    this.longPressEnteredFromLocked = wasLocked;
+    this.longPressLockArmed = false;
+    this.longPressUnlockArmed = false;
+    this.longPressDragOffsetY = 0;
+    this.speedLockPillVisible = false;
+    this.speedLockedBySlide = false;
+  }
+
+  beginKeyboardSpeedBoost(wasLocked: boolean): void {
+    this.clearSpeedLockPillHideTimer();
+    this.longPressBoosting = true;
+    this.keyboardSpeedBoosting = true;
     this.longPressEnteredFromLocked = wasLocked;
     this.longPressLockArmed = false;
     this.longPressUnlockArmed = false;
@@ -615,6 +629,7 @@ export class PlayerGestureHudModel {
 
   clearLongPressActiveFlags(): void {
     this.longPressBoosting = false;
+    this.keyboardSpeedBoosting = false;
     this.longPressLockArmed = false;
     this.longPressUnlockArmed = false;
     this.longPressEnteredFromLocked = false;

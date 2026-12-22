@@ -559,6 +559,18 @@ import {
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import { PlayerSessionScope, TimerBag, TimerScheduler } from '../entry/src/main/ets/feature/player/PlayerSessionScope.ets';
 import {
+  checkAndRecordKeyEventDedup,
+  createKeyDedupState,
+  KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED,
+  KEYBOARD_RIGHT_HOLD_DELAY_MS,
+  KEYBOARD_RIGHT_SHORT_SEEK_MS,
+  KeyboardRightHoldController,
+  KeyboardRightHostBridge,
+  resolveKeyboardBoostHudTopPad,
+  resolveKeyboardBoostSpeed,
+  resolveKeyboardBoostTargetSpeed
+} from '../entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets';
+import {
   emptyCutoutRect,
   parseCutoutSnapshot,
   SafeArea,
@@ -1177,7 +1189,10 @@ import {
   computePickedDanmakuCardFrame,
   computePickedDanmakuFixedElapsedMs,
   decideStageTapWithPickedDanmaku,
+  estimatePickedDanmakuCardHeight,
   isActiveDanmakuPinned,
+  PICKED_DANMAKU_ANCHOR_GAP,
+  PICKED_DANMAKU_CARET_HEIGHT,
   stepDanmakuMotion
 } from '../entry/src/main/ets/core/danmaku/DanmakuPinRules.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
@@ -1206,6 +1221,12 @@ import {
   normalizeExitConfirmMode
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import {
+  resolveSettingsPageBackAction,
+  resolveSettingsSearchCloseBtnAction,
+  resolveSettingsSearchHitPlan,
+  shouldConsumeSettingsPageBackAction
+} from '../entry/src/main/ets/feature/settings/SettingsSearchRules.ets';
 import {
   extractAppFeedPubdate,
   formatCoverPubTimeText,
@@ -1393,6 +1414,18 @@ import {
   storyTopBarFitsSubtitlePill,
   storyTopSubtitlePillLabel
 } from '../entry/src/main/ets/feature/story/StorySubtitleRules.ets';
+import {
+  StorySponsorCache,
+  storyBuildSponsorConfigSig,
+  storyClampSponsorSeekMs,
+  storyCloneSponsorSegmentsFresh,
+  storyComputeSponsorPillPlacement,
+  storyEvaluateSponsorPlaybackHit,
+  storyFormatSponsorMoreBadge,
+  storyFormatSponsorMoreSummary,
+  storyIsSponsorSegmentHit,
+  storyResolveUserSeekSponsorJump
+} from '../entry/src/main/ets/feature/story/StorySponsorRules.ets';
 import {
   FAV_SWIPE_CLICK_GUARD_MS,
   FAV_SWIPE_DIR_RATIO,
@@ -18460,8 +18493,8 @@ describe('Suite 99: SearchPage Result-to-Landing Back State Machine & Settings S
     const settingsOnBack = settingsSrc.indexOf('.onBackPressed(() => {');
     assert.ok(settingsOnBack > 0, 'SettingsPage must register .onBackPressed to close active searchOpen');
     const settingsBackSlice = settingsSrc.slice(settingsOnBack);
-    assert.equal(settingsBackSlice.includes('if (this.searchOpen)'), true);
-    assert.equal(settingsBackSlice.includes('this.toggleSearchBar();'), true);
+    assert.equal(settingsBackSlice.includes('this.tryConsumeInPageBack()'), true);
+    assert.equal(settingsSrc.includes('resolveSettingsPageBackAction({'), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(rulesSrc), false, 'SearchBackRules must not contain literal emoji');
@@ -25382,6 +25415,7 @@ describe('Suite 138: FavFolderHelper, Created Favorite Folder Deletion & Cross-T
   });
 });
 
+
 // ============================================================================
 // Suite 139: Fullscreen Clock/Battery Status Top-Left/Top-Right Switch & Live Room Parity (#479 x #482)
 // ============================================================================
@@ -26040,6 +26074,7 @@ describe('Suite 142: Vertical-Mode Landscape Video Fullscreen Button & Story Mor
   });
 });
 
+
 // ============================================================================
 // Suite 143: Offline Cache Gallery Save, Auto-Sync & Share Kit (#499)
 // ============================================================================
@@ -26175,6 +26210,7 @@ describe('Suite 143: Offline Cache Gallery Save, Auto-Sync & Share Kit (#499)', 
     }
   });
 });
+
 
 // ============================================================================
 // Suite 144: VOD & Live Unified Auto-Rotate Fullscreen, Gravity & Toolbox (#500)
@@ -26627,6 +26663,7 @@ describe('Suite 144: LivePlayerPage & PlayerPage Unified Auto-Rotate Fullscreen,
   });
 });
 
+
 // ============================================================================
 // Suite 145: Foldable Inner-Screen Dual-Column Header Split & UP Entry (#507)
 // ============================================================================
@@ -26919,6 +26956,746 @@ describe('Suite 146: ShareCardRules, ISO-18004 QR & ShareHelper Dual-Channel Pip
       ['ShareCardRenderer.ets', rendererSrc],
       ['ShareHelper.ets', helperSrc],
       ['PlayerEpisodeShareSheets.ets', sheetSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 147: Keyboard Right-Arrow 0.5s Hold Speed Boost & Mouse Click Lock (#512)
+// ============================================================================
+describe('Suite 147: Keyboard Right-Arrow 0.5s Hold Speed Boost & Mouse Click Lock (#512)', () => {
+  it('resolves boost speed from configured touch longPressSpeed and preserves locked speed', () => {
+    assert.equal(KEYBOARD_RIGHT_HOLD_DELAY_MS, 500);
+    assert.equal(KEYBOARD_RIGHT_SHORT_SEEK_MS, 5000);
+    assert.equal(resolveKeyboardBoostSpeed(1.5), 1.5);
+    assert.equal(resolveKeyboardBoostSpeed(2.0), 2.0);
+    assert.equal(resolveKeyboardBoostSpeed(3.0), 3.0);
+    assert.equal(resolveKeyboardBoostSpeed(0), KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED);
+    assert.equal(resolveKeyboardBoostSpeed(NaN), KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED);
+    assert.equal(resolveKeyboardBoostSpeed(20), KEYBOARD_RIGHT_DEFAULT_BOOST_SPEED);
+
+    assert.equal(resolveKeyboardBoostTargetSpeed(false, 1.0, 2.0), 2.0);
+    assert.equal(resolveKeyboardBoostTargetSpeed(false, 1.0, 3.0), 3.0);
+    assert.equal(resolveKeyboardBoostTargetSpeed(false, 1.25, 2.0), 2.0);
+    assert.equal(resolveKeyboardBoostTargetSpeed(true, 3.0, 2.0), 3.0);
+    assert.equal(resolveKeyboardBoostTargetSpeed(true, 0, 1.5), 1.5);
+
+    assert.equal(resolveKeyboardBoostHudTopPad(true, false, 6, 8), 48);
+    assert.equal(resolveKeyboardBoostHudTopPad(true, true, 42, 42), 90);
+    assert.equal(resolveKeyboardBoostHudTopPad(false, false, 6, 12), 12);
+  });
+
+  it('deduplicates bubbled identical key events without ever dropping fast Down->Up release', () => {
+    const dedup = createKeyDedupState();
+    assert.equal(checkAndRecordKeyEventDedup(dedup, 0, 2015, 123456, 1000), false);
+    assert.equal(checkAndRecordKeyEventDedup(dedup, 0, 2015, 123456, 1001), true);
+    assert.equal(checkAndRecordKeyEventDedup(dedup, 1, 2015, 123456, 1003), false);
+    assert.equal(checkAndRecordKeyEventDedup(dedup, 1, 2015, 123456, 1004), true);
+
+    const dedupNoTs = createKeyDedupState();
+    assert.equal(checkAndRecordKeyEventDedup(dedupNoTs, 0, 2015, -1, 5000), false);
+    assert.equal(checkAndRecordKeyEventDedup(dedupNoTs, 0, 2015, -1, 5005), true);
+    assert.equal(checkAndRecordKeyEventDedup(dedupNoTs, 1, 2015, -1, 5010), false);
+    assert.equal(checkAndRecordKeyEventDedup(dedupNoTs, 0, 2015, -1, 5045), false);
+  });
+
+  it('distinguishes short tap (< 500ms -> +5s seek) from 0.5s hold boost and release restore', () => {
+    const ctrl = new KeyboardRightHoldController();
+    assert.equal(ctrl.getPhase(), 'idle');
+
+    const d1 = ctrl.onKeyDown(1000, true, true);
+    assert.equal(d1.action, 'arm_timer');
+    assert.equal(d1.consumed, true);
+    const seq1 = ctrl.getHoldSeq();
+    assert.equal(ctrl.isHolding(), true);
+
+    const dRep = ctrl.onKeyDown(1250, true, true);
+    assert.equal(dRep.action, 'none');
+    assert.equal(dRep.consumed, true);
+    assert.equal(ctrl.isHolding(), true);
+
+    const u1 = ctrl.onKeyUp(true);
+    assert.equal(u1.action, 'short_seek');
+    assert.equal(u1.cancelTimer, true);
+    assert.equal(ctrl.getPhase(), 'idle');
+
+    const stale = ctrl.onHoldTimerFired(seq1, true);
+    assert.equal(stale.action, 'none');
+    assert.equal(ctrl.getPhase(), 'idle');
+
+    const d2 = ctrl.onKeyDown(2000, true, true);
+    assert.equal(d2.action, 'arm_timer');
+    const seq2 = ctrl.getHoldSeq();
+    const t2 = ctrl.onHoldTimerFired(seq2, true);
+    assert.equal(t2.action, 'start_boost');
+    assert.equal(ctrl.isBoosting(), true);
+
+    const dRepBoost = ctrl.onKeyDown(2600, true, true);
+    assert.equal(dRepBoost.action, 'none');
+    assert.equal(dRepBoost.consumed, true);
+
+    const u2 = ctrl.onKeyUp(true);
+    assert.equal(u2.action, 'stop_restore');
+    assert.equal(ctrl.getPhase(), 'idle');
+
+    const d3 = ctrl.onKeyDown(3000, true, true);
+    assert.equal(d3.action, 'arm_timer');
+    const d3At500 = ctrl.onKeyDown(3500, true, true);
+    assert.equal(d3At500.action, 'start_boost');
+    assert.equal(d3At500.cancelTimer, true);
+    assert.equal(ctrl.isBoosting(), true);
+    assert.equal(ctrl.onKeyUp(true).action, 'stop_restore');
+  });
+
+  it('supports mouse click to lock speed during keyboard hold and keeps locked on key release', () => {
+    const ctrl = new KeyboardRightHoldController();
+    assert.equal(ctrl.lockWhileBoosting(), false);
+
+    ctrl.onKeyDown(1000, true, true);
+    assert.equal(ctrl.lockWhileBoosting(), false);
+
+    const t = ctrl.onHoldTimerFired(ctrl.getHoldSeq(), true);
+    assert.equal(t.action, 'start_boost');
+    assert.equal(ctrl.lockWhileBoosting(), true);
+    assert.equal(ctrl.isLockedHeld(), true);
+    assert.equal(ctrl.lockWhileBoosting(), false);
+
+    const rep = ctrl.onKeyDown(1800, true, true);
+    assert.equal(rep.action, 'none');
+    assert.equal(rep.consumed, true);
+
+    const up = ctrl.onKeyUp(true);
+    assert.equal(up.action, 'release_locked');
+    assert.equal(up.consumed, true);
+    assert.equal(ctrl.getPhase(), 'idle');
+  });
+
+  it('handles paused seek, live ignore, manual speed absorption, cancellation & full host bridge', () => {
+    const ctrl = new KeyboardRightHoldController();
+    assert.equal(ctrl.onKeyDown(100, false, true).action, 'short_seek');
+    assert.equal(ctrl.getPhase(), 'idle');
+    const liveDec = ctrl.onKeyDown(200, false, false);
+    assert.equal(liveDec.action, 'none');
+    assert.equal(liveDec.consumed, false);
+
+    ctrl.onKeyDown(300, true, true);
+    assert.equal(ctrl.cancel().action, 'cancelled_idle');
+    ctrl.onKeyDown(400, true, true);
+    ctrl.onHoldTimerFired(ctrl.getHoldSeq(), true);
+    assert.equal(ctrl.cancel().action, 'cancelled_restore');
+    ctrl.onKeyDown(500, true, true);
+    ctrl.onHoldTimerFired(ctrl.getHoldSeq(), true);
+    ctrl.lockWhileBoosting();
+    assert.equal(ctrl.cancel().action, 'cancelled_idle');
+
+    ctrl.onKeyDown(600, true, true);
+    ctrl.onHoldTimerFired(ctrl.getHoldSeq(), true);
+    assert.equal(ctrl.absorbAsHandled(), true);
+    assert.equal(ctrl.onKeyUp(true).action, 'release_locked');
+
+    const events: string[] = [];
+    let blocked = false;
+    let screenLocked = false;
+    let canBoost = true;
+    let armedSeq = -1;
+    const dedup = createKeyDedupState();
+    const host: KeyboardRightHostBridge = {
+      isBlocked: () => blocked,
+      isScreenLocked: () => screenLocked,
+      canBoostNow: () => canBoost,
+      canSeekNow: () => true,
+      scheduleHoldTimer: (seq: number, delayMs: number) => {
+        armedSeq = seq;
+        events.push('arm:' + delayMs);
+      },
+      cancelHoldTimer: () => {
+        armedSeq = -1;
+        events.push('cancelTimer');
+      },
+      onScreenLockedHint: () => events.push('lockHint'),
+      onShortSeek: (deltaMs: number) => events.push('seek:' + deltaMs),
+      onStartBoost: () => events.push('boostStart'),
+      onStopRestore: () => events.push('boostRestore')
+    };
+
+    assert.equal(ctrl.handleKeyEvent(true, false, 2015, 2015, true, 10, 1000, dedup, host), false);
+    blocked = true;
+    assert.equal(ctrl.handleKeyEvent(true, false, 2015, 2015, false, 11, 1010, dedup, host), false);
+    blocked = false;
+    screenLocked = true;
+    assert.equal(ctrl.handleKeyEvent(true, false, 2015, 2015, false, 12, 1020, dedup, host), true);
+    assert.deepEqual(events, ['lockHint']);
+    screenLocked = false;
+    events.length = 0;
+
+    assert.equal(ctrl.handleKeyEvent(true, false, 2015, 2015, false, 20, 2000, dedup, host), true);
+    assert.ok(armedSeq > 0);
+    assert.equal(ctrl.onHoldTimerFired(armedSeq, true).action, 'start_boost');
+    blocked = true;
+    assert.equal(ctrl.handleKeyEvent(false, true, 2015, 2015, true, 21, 2700, dedup, host), true);
+    assert.deepEqual(events, ['arm:500', 'cancelTimer', 'boostRestore']);
+    assert.equal(ctrl.getPhase(), 'idle');
+  });
+
+  it('tracks keyboardSpeedBoosting independently from touch longPress in PlayerGestureHudModel', () => {
+    const hud = new PlayerGestureHudModel();
+    hud.beginKeyboardSpeedBoost(false);
+    assert.equal(hud.longPressBoosting, true);
+    assert.equal(hud.keyboardSpeedBoosting, true);
+    assert.equal(hud.longPressEnteredFromLocked, false);
+    hud.clearLongPressActiveFlags();
+    assert.equal(hud.longPressBoosting, false);
+    assert.equal(hud.keyboardSpeedBoosting, false);
+
+    hud.beginLongPress(true);
+    assert.equal(hud.longPressBoosting, true);
+    assert.equal(hud.keyboardSpeedBoosting, false);
+    assert.equal(hud.longPressEnteredFromLocked, true);
+    hud.resetSpeedLockAll();
+    assert.equal(hud.longPressBoosting, false);
+    assert.equal(hud.keyboardSpeedBoosting, false);
+  });
+
+  it('verifies end-to-end wiring across Index, KeyboardShortcuts, PlayerPage & PlayerGestureOverlay (#512)', () => {
+    const kbdSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/KeyboardShortcuts.ets'), 'utf8');
+    const idxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const boostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(kbdSrc.includes('static registerPreImeKeyEventHandler('), true);
+    assert.equal(kbdSrc.includes('static dispatchPreImeKeyEvent('), true);
+    assert.equal(kbdSrc.includes('export function hasShiftModifierKey('), true);
+    assert.equal(idxSrc.includes('KeyboardShortcuts.dispatchPreImeKeyEvent(ev)'), true);
+
+    assert.equal(playerSrc.includes('.keyboardShortcut(FunctionKey.DPAD_RIGHT'), false);
+    assert.equal(playerSrc.includes('.keyboardShortcut(FunctionKey.DPAD_LEFT'), true);
+    assert.equal(playerSrc.includes('this.handlePlayerPreImeKeyEvent(ev)'), true);
+    assert.equal(playerSrc.includes('KeyboardShortcuts.registerPreImeKeyEventHandler(this.shortcutId'), true);
+    assert.equal(playerSrc.includes('KeyboardShortcuts.unregisterPreImeKeyEventHandler(this.shortcutId)'), true);
+    assert.equal(playerSrc.includes('this.lockKeyboardRightSpeedBoost()'), true);
+    assert.equal(playerSrc.includes('this.cancelKeyboardRightHold(true)'), true);
+    assert.equal(playerSrc.includes('(this.isPlaying || this.isBuffering || this.playStartPending)'), true);
+    assert.equal(playerSrc.includes('if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting)'), true);
+
+    assert.equal(overlaySrc.includes(".id('player_kbd_speed_lock_btn')"), true);
+    assert.equal(overlaySrc.includes('this.onLockKeyboardSpeed()'), true);
+    assert.equal(overlaySrc.includes('this.hud.longPressBoosting && this.hud.keyboardSpeedBoosting'), true);
+    assert.equal(engineSrc.includes('beginKeyboardSpeedBoost('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['KeyboardShortcuts.ets', kbdSrc],
+      ['PlayerKeyboardSpeedBoost.ets', boostSrc],
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['PlayerGestureOverlay.ets', overlaySrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 148: Anchored Picked Danmaku Menu Below/Above Selected Danmaku & Pin Guard (#513)
+// ============================================================================
+describe('Suite 148: Anchored Picked Danmaku Menu Below/Above Selected Danmaku & Pin Guard (#513)', () => {
+  it('anchors picked menu directly below selected danmaku across right/center/left/long/edge positions instead of pinning to top-left', () => {
+    const rightLand = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 620, y: 54, width: 120, height: 23, tapX: 660 },
+      8
+    );
+    assert.equal(rightLand.width, 392);
+    assert.equal(rightLand.placement, 'below');
+    assert.equal(rightLand.x, 409, 'right-side danmaku must shift card to right safe bound, never stuck at left sidePad=22');
+    assert.equal(rightLand.y, 54 + 23 + PICKED_DANMAKU_ANCHOR_GAP, 'card must appear directly below selected danmaku');
+    assert.equal(rightLand.arrowOffsetX, 680 - 409, 'upward caret must point straight at selected danmaku center');
+
+    const centerLand = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 360, y: 80, width: 100, height: 23, tapX: 405 },
+      8
+    );
+    assert.equal(centerLand.placement, 'below');
+    assert.equal(centerLand.x, 410 - 196);
+    assert.equal(centerLand.y, 80 + 23 + PICKED_DANMAKU_ANCHOR_GAP);
+    assert.equal(centerLand.arrowOffsetX, 196);
+
+    const leftEdge = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: -120, y: 40, width: 200, height: 23, tapX: 45 },
+      8
+    );
+    assert.equal(leftEdge.placement, 'below');
+    assert.equal(leftEdge.x, 22);
+    assert.equal(leftEdge.arrowOffsetX >= 24 && leftEdge.arrowOffsetX <= leftEdge.width - 24, true);
+
+    const rightEdge = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 760, y: 40, width: 200, height: 23, tapX: 790 },
+      8
+    );
+    assert.equal(rightEdge.placement, 'below');
+    assert.equal(rightEdge.x, 409);
+    assert.equal(rightEdge.arrowOffsetX, 392 - 24, 'caret inset keeps clear of 16vp card corner radius');
+
+    const longTapRight = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 20, y: 60, width: 760, height: 23, tapX: 640 },
+      8
+    );
+    assert.equal(longTapRight.placement, 'below');
+    assert.equal(longTapRight.x, 409);
+    assert.equal(longTapRight.arrowOffsetX, 640 - 409);
+
+    const longTapLeft = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 20, y: 60, width: 760, height: 23, tapX: 140 },
+      8
+    );
+    assert.equal(longTapLeft.x, 22);
+    assert.equal(longTapLeft.arrowOffsetX, 140 - 22);
+  });
+
+  it('flips cleanly above bottom/lower-lane danmaku, respects tablet top cutout, and estimates compact portrait height', () => {
+    const botLand = computePickedDanmakuCardFrame(
+      823, 374, 22, 18, 75,
+      { x: 340, y: 325, width: 140, height: 23, tapX: 410 },
+      8
+    );
+    assert.equal(botLand.placement, 'above');
+    assert.equal(botLand.y, 325 - PICKED_DANMAKU_ANCHOR_GAP - 75);
+    assert.equal(botLand.y + 75 + PICKED_DANMAKU_CARET_HEIGHT < 325, true, 'must never overlap selected danmaku');
+    assert.equal(botLand.arrowOffsetX, 196);
+
+    const estPortShort = estimatePickedDanmakuCardHeight(336, '改了，少了两块砖', false, true, true);
+    assert.equal(estPortShort, 75, 'compact portrait card keeps all 6 pills on one row');
+    const estPortLong = estimatePickedDanmakuCardHeight(336, '这是一条超过两行显示长度的非常非常非常长的弹幕内容测试文本', false, true, true);
+    assert.equal(estPortLong > estPortShort, true);
+    const estUltraNarrow = estimatePickedDanmakuCardHeight(280, '测试', false, true, true);
+    assert.equal(estUltraNarrow > estPortShort, true, 'ultra-narrow stage accounts for 2-row pill wrap');
+
+    const portUpper = computePickedDanmakuCardFrame(
+      360, 202, 12, 14, estPortShort,
+      { x: 180, y: 20, width: 110, height: 21, tapX: 230 },
+      8
+    );
+    assert.equal(portUpper.placement, 'below');
+    assert.equal(portUpper.x, 12);
+    assert.equal(portUpper.y, 20 + 21 + PICKED_DANMAKU_ANCHOR_GAP);
+    assert.equal(portUpper.y + estPortShort <= 202 - 10, true);
+    assert.equal(portUpper.arrowOffsetX > 0, true);
+
+    const portLower = computePickedDanmakuCardFrame(
+      360, 202, 12, 14, estPortShort,
+      { x: 80, y: 125, width: 120, height: 21, tapX: 140 },
+      8
+    );
+    assert.equal(portLower.placement, 'above');
+    assert.equal(portLower.y, 125 - PICKED_DANMAKU_ANCHOR_GAP - estPortShort);
+    assert.equal(portLower.y >= 8, true);
+    assert.equal(portLower.arrowOffsetX, 140 - 12);
+
+    const tabletCutout = computePickedDanmakuCardFrame(
+      1120, 720, 22, 42, 75,
+      { x: 500, y: 42, width: 160, height: 24, tapX: 580 },
+      38
+    );
+    assert.equal(tabletCutout.placement, 'below');
+    assert.equal(tabletCutout.y, 42 + 24 + PICKED_DANMAKU_ANCHOR_GAP);
+    assert.equal(tabletCutout.x, 580 - 196);
+
+    const micro = computePickedDanmakuCardFrame(
+      320, 140, 12, 14, 100,
+      { x: 100, y: 60, width: 100, height: 22, tapX: 150 },
+      8
+    );
+    assert.equal(micro.y >= 8 && micro.y <= 140 - 100 - 10, true);
+    assert.equal(micro.arrowOffsetX, -1, 'overlapping micro-stage must suppress caret');
+
+    const fallback = computePickedDanmakuCardFrame(823, 374, 22, 68, 96, null, 8);
+    assert.equal(fallback.placement, 'fallback');
+    assert.equal(fallback.x, 22);
+    assert.equal(fallback.y, 68);
+    assert.equal(fallback.arrowOffsetX, -1);
+  });
+
+  it('verifies end-to-end #513 wiring & #512x#513 cross-ticket dismissal across PlayerPage, DanmakuOverlay & zero Emoji', () => {
+    const pinRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuPinRules.ets'), 'utf8');
+    const dmOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    const pickedOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPickedDanmakuOverlay.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(dmOverlaySrc.includes('export interface DanmakuHitMatch'), true);
+    assert.equal(dmOverlaySrc.includes('hitTestMatch: (x: number, y: number) => DanmakuHitMatch | null'), true);
+    assert.equal(dmOverlaySrc.includes('private findDanmakuMatchAt('), true);
+    assert.equal(dmOverlaySrc.includes('!this.isActivePinned(this.active[j])'), true,
+      'Pakku duplicate merge must not mutate a currently pinned danmaku in place');
+
+    assert.equal(pickedOverlaySrc.includes(".id('player_picked_dm_caret_top')"), true);
+    assert.equal(pickedOverlaySrc.includes(".id('player_picked_dm_caret_bottom')"), true);
+    assert.equal(pickedOverlaySrc.includes('estimatePickedDanmakuCardHeight('), true);
+    assert.equal(pickedOverlaySrc.includes('.onAreaChange('), true);
+
+    assert.equal(playerSrc.includes('@State private pickedDanmakuAnchor: PickedDanmakuAnchor | null = null;'), true);
+    assert.equal(playerSrc.includes('this.dmHitBridge.hitTestMatch(tx,'), true);
+    assert.equal(playerSrc.includes('this.showPickedDanmaku(hitDm, hitAnchor);'), true);
+    assert.equal(playerSrc.includes('anchorValid: this.pickedDanmakuAnchor !== null'), true);
+    assert.equal(playerSrc.includes('topSafePad: this.danmakuTopSafePad()'), true);
+    assert.equal(playerSrc.includes('(this.controlsVisible && this.pickedDanmaku === null) ? 0.55 : 1.0'), true);
+
+    const rotIdx = playerSrc.indexOf('private onWindowRotatingChange(): void');
+    assert.ok(rotIdx > 0);
+    assert.equal(playerSrc.slice(rotIdx, rotIdx + 400).includes('this.dismissPickedDanmaku();'), true,
+      'system rotation must dismiss anchored picked danmaku to prevent stale coordinates');
+
+    // Cross-ticket #512 x #513: keyboard seek & keyboard long-press boost must dismiss pinned danmaku
+    const seekIdx = playerSrc.indexOf('private seekByKeyboard(deltaMs: number): boolean');
+    assert.ok(seekIdx > 0);
+    assert.equal(playerSrc.slice(seekIdx, seekIdx + 300).includes('this.dismissPickedDanmaku();'), true);
+    const boostIdx = playerSrc.indexOf('private startKeyboardRightSpeedBoost(): void');
+    assert.ok(boostIdx > 0);
+    assert.equal(playerSrc.slice(boostIdx, boostIdx + 300).includes('this.dismissPickedDanmaku();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(pinRulesSrc), false);
+    assert.equal(emojiRe.test(dmOverlaySrc), false);
+    assert.equal(emojiRe.test(pickedOverlaySrc), false);
+    assert.equal(emojiRe.test(playerSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 149: Story Mode SponsorBlock Integration, One-Tap Skip Pill & Progress Segments (#515)
+// ============================================================================
+describe('Suite 149: Story Mode SponsorBlock Integration, One-Tap Skip Pill & Progress Segments (#515)', () => {
+  const mkStorySeg = (
+    uuid: string,
+    startSec: number,
+    endSec: number,
+    category: string,
+    label: string,
+    color: string,
+    skipped: boolean = false
+  ) => ({ uuid, startSec, endSec, category, label, color, skipped });
+
+  it('arbitrates auto/manual/bar/off policies, overlap skipping, tangents fallback, background-only & clamping (#515)', () => {
+    const actions: Record<string, string> = {
+      sponsor: 'auto',
+      selfpromo: 'manual',
+      preview: 'bar',
+      filler: 'off',
+      tangents: 'manual',
+      outro: 'off'
+    };
+    const segs = [
+      mkStorySeg('u_sp', 10, 25, 'sponsor', '赞助/恰饭', '#10B981', false),
+      mkStorySeg('u_self', 12, 20, 'selfpromo', '无偿/自我推广', '#F59E0B', false),
+      mkStorySeg('u_prev', 30, 40, 'preview', '回顾/概要', '#0EA5E9', false),
+      mkStorySeg('u_fill', 45, 55, 'filler', '填充内容/前黑/后黑', '#8B5CF6', false),
+      mkStorySeg('u_end', 56, 62, 'sponsor', '赞助/恰饭', '#10B981', false)
+    ];
+
+    assert.equal(storyEvaluateSponsorPlaybackHit(segs, 15000, 60000, false, actions, false).kind, 'none');
+
+    const fgAuto = storyEvaluateSponsorPlaybackHit(segs, 15000, 60000, true, actions, false);
+    assert.equal(fgAuto.kind, 'auto_skip');
+    assert.equal(fgAuto.segment?.uuid, 'u_sp');
+    assert.equal(fgAuto.targetMs, 25000);
+    assert.equal(fgAuto.toastText, '空降助手已跳过：赞助/恰饭');
+
+    const bgAuto = storyEvaluateSponsorPlaybackHit(segs, 15000, 60000, true, actions, true);
+    assert.equal(bgAuto.kind, 'auto_skip');
+    assert.equal(bgAuto.segment?.uuid, 'u_sp');
+
+    segs[0].skipped = true;
+    const overlapManual = storyEvaluateSponsorPlaybackHit(segs, 15000, 60000, true, actions, false);
+    assert.equal(overlapManual.kind, 'manual_prompt');
+    assert.equal(overlapManual.segment?.uuid, 'u_self');
+    assert.equal(overlapManual.targetMs, 20000);
+
+    const bgManual = storyEvaluateSponsorPlaybackHit(segs, 15000, 60000, true, actions, true);
+    assert.equal(bgManual.kind, 'none');
+
+    assert.equal(storyEvaluateSponsorPlaybackHit(segs, 35000, 60000, true, actions, false).kind, 'none');
+
+    const tangentFallback = storyEvaluateSponsorPlaybackHit(segs, 48000, 60000, true, actions, false);
+    assert.equal(tangentFallback.kind, 'manual_prompt');
+    assert.equal(tangentFallback.segment?.uuid, 'u_fill');
+
+    const clampedEnd = storyEvaluateSponsorPlaybackHit(segs, 57000, 60000, true, actions, false);
+    assert.equal(clampedEnd.kind, 'auto_skip');
+    assert.equal(clampedEnd.targetMs, 60000);
+
+    assert.equal(storyIsSponsorSegmentHit(24.8, mkStorySeg('t', 10, 25, 'sponsor', '赞助/恰饭', '#10B981')), false);
+    assert.equal(storyIsSponsorSegmentHit(10.1, mkStorySeg('short', 10, 10.8, 'sponsor', '赞助/恰饭', '#10B981')), true);
+    assert.equal(storyClampSponsorSeekMs(-500, 60000), 0);
+    assert.equal(storyClampSponsorSeekMs(75000, 60000), 60000);
+  });
+
+  it('handles user slider/pan seek auto-skip and manual seek fallthrough (#515)', () => {
+    const actions: Record<string, string> = { sponsor: 'auto', selfpromo: 'manual' };
+    const segs = [
+      mkStorySeg('s_auto', 20, 45, 'sponsor', '赞助/恰饭', '#10B981', true),
+      mkStorySeg('s_man', 50, 70, 'selfpromo', '无偿/自我推广', '#F59E0B', false)
+    ];
+
+    const jumped = storyResolveUserSeekSponsorJump(segs, 30000, 120000, true, true, actions);
+    assert.equal(jumped.jumped, true);
+    assert.equal(jumped.targetMs, 45000);
+    assert.equal(jumped.toastText, '拖入空降片段，已自动跳过：赞助/恰饭');
+
+    const noAuto = storyResolveUserSeekSponsorJump(segs, 30000, 120000, true, false, actions);
+    assert.equal(noAuto.jumped, false);
+    assert.equal(noAuto.targetMs, 30000);
+
+    const manualDrop = storyResolveUserSeekSponsorJump(segs, 55000, 120000, true, true, actions);
+    assert.equal(manualDrop.jumped, false);
+    assert.equal(manualDrop.targetMs, 55000);
+  });
+
+  it('computes safe floating skip pill placement across phone, SmartGrip, compact, ultra-short, landscape-FS & immersive (#515)', () => {
+    const phone = storyComputeSponsorPillPlacement({
+      stageW: 390, stageH: 844, topInset: 44, bottomInset: 28,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, vrActive: false, actionRailWidthVp: 58,
+      actionRailLeftSide: false, landscapeFsBtnTopY: -1
+    });
+    assert.equal(phone.alignRight, false);
+    assert.equal(phone.leftPadVp, 14);
+    assert.equal(phone.rightPadVp, 70);
+    assert.equal(phone.bottomVp > 180 && phone.bottomVp < 300, true);
+
+    const smartGripLeft = storyComputeSponsorPillPlacement({
+      stageW: 390, stageH: 844, topInset: 44, bottomInset: 28,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: true, vrActive: false, actionRailWidthVp: 58,
+      actionRailLeftSide: true, landscapeFsBtnTopY: -1
+    });
+    assert.equal(smartGripLeft.alignRight, true);
+    assert.equal(smartGripLeft.rightPadVp, 14);
+    assert.equal(smartGripLeft.leftPadVp, 70);
+    assert.equal(smartGripLeft.bottomVp - phone.bottomVp, 24, 'bottom notice must lift skip pill by 24vp');
+
+    const fsTopY = 844 - phone.bottomVp - 34;
+    const avoidFs = storyComputeSponsorPillPlacement({
+      stageW: 390, stageH: 844, topInset: 44, bottomInset: 28,
+      pureImmersiveMode: false, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, vrActive: false, actionRailWidthVp: 58,
+      actionRailLeftSide: false, landscapeFsBtnTopY: fsTopY
+    });
+    assert.equal(avoidFs.bottomVp > (844 - fsTopY), true, 'pill must lift cleanly above overlapping landscape FS button');
+
+    const immersive = storyComputeSponsorPillPlacement({
+      stageW: 390, stageH: 844, topInset: 44, bottomInset: 28,
+      pureImmersiveMode: true, compactViewport: false, ultraShortViewport: false,
+      hasBottomNotice: false, vrActive: false, actionRailWidthVp: 58,
+      actionRailLeftSide: false, landscapeFsBtnTopY: -1
+    });
+    assert.equal(immersive.bottomVp, 52);
+
+    const ultraShort = storyComputeSponsorPillPlacement({
+      stageW: 326, stageH: 340, topInset: 24, bottomInset: 10,
+      pureImmersiveMode: false, compactViewport: true, ultraShortViewport: true,
+      hasBottomNotice: true, vrActive: false, actionRailWidthVp: 50,
+      actionRailLeftSide: false, landscapeFsBtnTopY: -1
+    });
+    assert.equal(ultraShort.bottomVp <= 340 - (24 + 56) - 36 - 8, true);
+    assert.equal(ultraShort.maxWidthVp >= 120, true);
+  });
+
+  it('enforces StorySponsorCache LRU eviction, clone isolation, config sig & more-sheet copy (#515)', () => {
+    const cache = new StorySponsorCache(4);
+    for (let i = 0; i < 6; i++) {
+      cache.set('BV' + i + '|1|sig', [mkStorySeg('u' + i, 5, 15, 'sponsor', '赞助/恰饭', '#10B981', true)]);
+    }
+    assert.equal(cache.size(), 4);
+    assert.equal(cache.get('BV0|1|sig'), null);
+    assert.equal(cache.get('BV1|1|sig'), null);
+    const hit = cache.get('BV5|1|sig');
+    assert.equal(hit !== null && hit.length === 1, true);
+    assert.equal(hit![0].skipped, false, 'cached segments must always return fresh skipped=false clones');
+    hit![0].skipped = true;
+    const hit2 = cache.get('BV5|1|sig');
+    assert.equal(hit2![0].skipped, false, 'mutating returned segment must never pollute cache');
+    cache.deleteByPrefix('BV5|1|');
+    assert.equal(cache.get('BV5|1|sig'), null);
+
+    assert.equal(storyBuildSponsorConfigSig(false, 'https://bsb.prts.cc', { sponsor: 'auto' }), 'off');
+    assert.equal(
+      storyBuildSponsorConfigSig(true, 'https://bsb.prts.cc', { b: 'manual', a: 'auto' }),
+      storyBuildSponsorConfigSig(true, 'https://bsb.prts.cc', { a: 'auto', b: 'manual' })
+    );
+    assert.equal(storyCloneSponsorSegmentsFresh([mkStorySeg('x', 1, 2, 'sponsor', '赞助/恰饭', '#10B981', true)])[0].skipped, false);
+    assert.equal(storyFormatSponsorMoreBadge(false, 0, -1), '已关闭');
+    assert.equal(storyFormatSponsorMoreBadge(true, 2, -1), '2 段片段');
+    assert.equal(storyFormatSponsorMoreBadge(true, 0, 12.4), '标记中');
+    assert.equal(storyFormatSponsorMoreSummary(true, 0, 65.2).includes('01:05'), true);
+  });
+
+  it('verifies end-to-end Story SponsorBlock wiring, background auto-skip, dual back handlers, touch isolation & zero Emoji (#515)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySponsorRules.ets'), 'utf8');
+    const viewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySponsorView.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8');
+    const setSponsorSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSponsorPage.ets'), 'utf8');
+
+    assert.equal(storySrc.includes('StorySponsorController'), true);
+    assert.equal(storySrc.includes('StorySponsorTrackOverlay({'), true);
+    assert.equal(storySrc.includes('StorySponsorPillOverlay({'), true);
+    assert.equal(storySrc.includes('StorySponsorSheetHost({'), true);
+    assert.equal(storySrc.includes('this.checkStorySponsorAtMs(ms, true);'), true, 'Story background playback must still auto-skip SponsorBlock segments');
+    assert.equal(storySrc.includes('this.seekActiveStoryWithSponsorCheck(val, true);'), true);
+    assert.equal(storySrc.includes('this.seekActiveStoryWithSponsorCheck(this.seekPreviewMs, true);'), true);
+    assert.equal(storySrc.includes('this.sponsorCtrl.resetSkippedFlags();'), true);
+    assert.equal(storySrc.includes('this.sponsorCtrl.dispose();'), true);
+    assert.equal(storySrc.includes('sponsorBadgeText: this.currentDragSponsorBadgeText()'), true);
+    assert.equal(storySrc.includes('onOpenSponsor: () => { this.moreSheetOpen = false; this.sponsorSheetOpen = true; }'), true);
+
+    // Both KeyboardShortcuts back handler AND .onBackPressed() must dismiss sponsorSheetOpen
+    const storyOnBackIdx = storySrc.indexOf('.onBackPressed(() => {');
+    assert.ok(storyOnBackIdx > 0);
+    assert.equal(storySrc.slice(storyOnBackIdx, storyOnBackIdx + 1200).includes('if (this.sponsorSheetOpen)'), true);
+
+    assert.equal(viewSrc.includes(".id('story_sponsor_track_bar')"), true);
+    assert.equal(viewSrc.includes(".id('story_sponsor_skip_pill')"), true);
+    assert.equal(viewSrc.includes(".id('story_sponsor_dismiss_btn')"), true);
+    assert.equal(viewSrc.includes(".id('story_sponsor_draft_pill')"), true);
+    assert.equal(viewSrc.includes('HitTestMode.BLOCK_DESCENDANTS'), true);
+    assert.equal(viewSrc.includes('HitTestMode.Default'), true);
+    assert.equal(viewSrc.includes('PlayerSponsorSheetView({'), true);
+    assert.equal(viewSrc.includes('sponsorCtrl: StorySponsorController | null = null;'), true);
+
+    assert.equal(moreSrc.includes(".id('story_more_sponsor_btn')"), true);
+    assert.equal(hudSrc.includes(".id('story_seek_sponsor_badge')"), true);
+    assert.equal(hudSrc.includes("this.sponsorBadgeText !== '' ? 104 : 78"), true, 'native-glass seek HUD must expand height when sponsor badge is shown');
+    assert.equal(setSponsorSrc.includes('竖屏连刷「更多 → 空降助手」'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StorySponsorRules.ets', rulesSrc],
+      ['StorySponsorView.ets', viewSrc],
+      ['StoryPage.ets', storySrc],
+      ['StoryMoreSheet.ets', moreSrc],
+      ['StoryGestureOverlay.ets', hudSrc],
+      ['SettingsSponsorPage.ets', setSponsorSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 150: Settings Search Preserve-on-Return State Machine & Back Arbitration (#517)
+// ============================================================================
+describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arbitration (#517)', () => {
+  it('classifies every SETTINGS_SEARCH_INDEX route into push_route, open_sheet, or jump_main_section with zero fallthroughs', () => {
+    assert.ok(SETTINGS_SEARCH_INDEX.length > 40, 'SETTINGS_SEARCH_INDEX should contain full catalog');
+    let pushCount = 0;
+    let sheetCount = 0;
+    let jumpCount = 0;
+    for (const item of SETTINGS_SEARCH_INDEX) {
+      const plan = resolveSettingsSearchHitPlan(item.route);
+      assert.equal(plan.shouldDismissKeyboard, true, item.id + ' must dismiss keyboard on hit');
+      assert.equal(plan.nextAutoFocus, false, item.id + ' must disable autoFocus on hit so returning does not re-pop IME');
+      if (item.route.startsWith('__')) {
+        assert.notEqual(plan.kind, 'push_route', 'special internal route ' + item.route + ' must never fall through to push_route');
+      }
+      if (plan.kind === 'push_route') {
+        pushCount++;
+        assert.equal(plan.keepSearchOpen, true, item.id + ' subpage hit must preserve searchOpen');
+        assert.equal(plan.clearSearchQuery, false, item.id + ' subpage hit must preserve searchQuery');
+        assert.equal(plan.pushRoute, item.route);
+        assert.equal(plan.sheetTarget, 'none');
+        assert.equal(plan.mainSectionTarget, 'none');
+      } else if (plan.kind === 'open_sheet') {
+        sheetCount++;
+        assert.equal(plan.keepSearchOpen, true, item.id + ' sheet hit must preserve searchOpen');
+        assert.equal(plan.clearSearchQuery, false, item.id + ' sheet hit must preserve searchQuery');
+        assert.notEqual(plan.sheetTarget, 'none');
+        assert.equal(plan.mainSectionTarget, 'none');
+        assert.equal(plan.pushRoute, '');
+      } else {
+        jumpCount++;
+        assert.equal(plan.keepSearchOpen, false, item.id + ' main-section jump must exit search to reveal main list');
+        assert.equal(plan.clearSearchQuery, true, item.id + ' main-section jump must clear searchQuery');
+        assert.notEqual(plan.mainSectionTarget, 'none');
+        assert.equal(plan.sheetTarget, 'none');
+        assert.equal(plan.pushRoute, '');
+      }
+    }
+    assert.ok(pushCount >= 20, 'expected >= 20 push_route entries, got ' + pushCount);
+    assert.equal(sheetCount, 4, 'expected 4 open_sheet entries (__exit_confirm__, __about__, __privacy__, __link_guide__)');
+    assert.ok(jumpCount >= 4, 'expected >= 4 jump_main_section entries, got ' + jumpCount);
+
+    assert.equal(resolveSettingsSearchHitPlan('__exit_confirm__').sheetTarget, 'exit_confirm');
+    assert.equal(resolveSettingsSearchHitPlan('__about__').sheetTarget, 'about');
+    assert.equal(resolveSettingsSearchHitPlan('__privacy__').sheetTarget, 'privacy');
+    assert.equal(resolveSettingsSearchHitPlan('__link_guide__').sheetTarget, 'link_guide');
+    assert.equal(resolveSettingsSearchHitPlan('__ai_content_label__').mainSectionTarget, 'ai_group');
+    assert.equal(resolveSettingsSearchHitPlan('__incognito__').mainSectionTarget, 'general_group');
+    assert.equal(resolveSettingsSearchHitPlan('__general_group__').mainSectionTarget, 'general_group');
+    assert.equal(resolveSettingsSearchHitPlan('__simple_mode__').mainSectionTarget, 'bottom');
+
+    const emptyPlan = resolveSettingsSearchHitPlan('   ');
+    assert.equal(emptyPlan.kind, 'jump_main_section');
+    assert.equal(emptyPlan.keepSearchOpen, false);
+    assert.equal(emptyPlan.pushRoute, '');
+  });
+
+  it('arbitrates back priority (sheet > search > pop) and search close button actions cleanly', () => {
+    assert.equal(resolveSettingsPageBackAction({ hasOpenSheet: true, searchOpen: true }), 'close_sheet');
+    assert.equal(resolveSettingsPageBackAction({ hasOpenSheet: true, searchOpen: false }), 'close_sheet');
+    assert.equal(resolveSettingsPageBackAction({ hasOpenSheet: false, searchOpen: true }), 'close_search');
+    assert.equal(resolveSettingsPageBackAction({ hasOpenSheet: false, searchOpen: false }), 'pop_page');
+
+    assert.equal(shouldConsumeSettingsPageBackAction('close_sheet'), true);
+    assert.equal(shouldConsumeSettingsPageBackAction('close_search'), true);
+    assert.equal(shouldConsumeSettingsPageBackAction('pop_page'), false);
+
+    assert.equal(resolveSettingsSearchCloseBtnAction('全屏'), 'clear_query');
+    assert.equal(resolveSettingsSearchCloseBtnAction(' '), 'clear_query');
+    assert.equal(resolveSettingsSearchCloseBtnAction(''), 'close_search');
+  });
+
+  it('guards SettingsPage & SettingsWidgets wiring, IME focus suppression, #499 gallery inline toggle, shortcut lifecycle & zero Emoji (#517)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSearchRules.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const widgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'), 'utf8');
+
+    assert.equal(pageSrc.includes('resolveSettingsSearchHitPlan(it.route)'), true);
+    assert.equal(pageSrc.includes('if (!plan.keepSearchOpen)'), true);
+    assert.equal(pageSrc.includes('if (plan.clearSearchQuery)'), true);
+    assert.equal(pageSrc.includes('resolveSettingsPageBackAction({'), true);
+    assert.equal(pageSrc.includes('resolveSettingsSearchCloseBtnAction(this.searchQuery)'), true);
+    assert.equal(pageSrc.includes('searchAutoFocus: this.searchAutoFocus'), true);
+    assert.equal(pageSrc.includes('searchInputCtrl: this.searchInputCtrl'), true);
+    assert.equal(pageSrc.includes('.onHidden(() => {'), true);
+    assert.equal(pageSrc.includes('this.unregisterShortcutHandlers();'), true);
+    assert.equal(pageSrc.includes("it.route === '__link_guide__'"), true);
+    assert.equal(pageSrc.includes("it.id === 'sr_cache_save_gallery'"), true);
+    assert.equal(pageSrc.includes(".id('settings_search_hit_' + it.id)"), true);
+
+    assert.equal(widgetsSrc.includes('.defaultFocus(this.searchAutoFocus)'), true);
+    assert.equal(widgetsSrc.includes('.defaultFocus(true)'), false, 'SettingsHeader must not hardcode .defaultFocus(true)');
+    assert.equal(widgetsSrc.includes('controller: this.searchInputCtrl'), true);
+    assert.equal(widgetsSrc.includes('KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true)'), true);
+    assert.equal(widgetsSrc.includes('KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false)'), true);
+    assert.equal(widgetsSrc.includes("this.searchGeoId + '_input'"), true);
+    assert.equal(widgetsSrc.includes("this.searchGeoId + '_btn'"), true);
+    assert.equal(widgetsSrc.includes("this.searchGeoId + '_close_btn'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['SettingsSearchRules.ets', rulesSrc],
+      ['SettingsPage.ets', pageSrc],
+      ['SettingsWidgets.ets', widgetsSrc]
     ];
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');

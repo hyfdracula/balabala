@@ -17,6 +17,7 @@ import {
 } from '../../common/ExitConfirmPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { LegalDocKind } from '../../common/LegalDocs';
 import { LegalSheet } from '../../common/LegalSheet';
 import { Mat } from '../../common/Mat';
@@ -46,6 +47,14 @@ import {
   SearchableSettingItem,
   SETTINGS_SEARCH_INDEX
 } from './SettingsRegistry';
+import {
+  resolveSettingsPageBackAction,
+  resolveSettingsSearchCloseBtnAction,
+  resolveSettingsSearchHitPlan,
+  SettingsPageBackAction,
+  SettingsSearchHitPlan,
+  shouldConsumeSettingsPageBackAction
+} from './SettingsSearchRules';
 import {
   OptionSheetContent,
   PickOption,
@@ -108,6 +117,7 @@ export struct SettingsPage {
   @State private cacheSizeText: string = '计算中...';
   @State private searchOpen: boolean = false;
   @State private searchQuery: string = '';
+  @State private searchAutoFocus: boolean = false;
   @State private cacheSheetOpen: boolean = false;
   @State private exitConfirmSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
@@ -118,6 +128,8 @@ export struct SettingsPage {
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private searchInputCtrl: TextInputController = new TextInputController();
+  private readonly shortcutId: string = KeyboardShortcuts.allocId('settings_home');
   private enterTimer: number = -1;
   private scrollTimer: number = -1;
   private lastRev: number = -1;
@@ -141,6 +153,7 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.unregisterShortcutHandlers();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -149,6 +162,53 @@ export struct SettingsPage {
       clearTimeout(this.scrollTimer);
       this.scrollTimer = -1;
     }
+  }
+
+  private registerShortcutHandlers(): void {
+    KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+      return this.tryConsumeInPageBack();
+    });
+    KeyboardShortcuts.registerSearchFocusHandler(this.shortcutId, (): boolean => {
+      this.focusOrOpenSearchBar();
+      return true;
+    });
+  }
+
+  private unregisterShortcutHandlers(): void {
+    KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
+  }
+
+  private hasAnyOpenSheet(): boolean {
+    return this.cacheSheetOpen ||
+      this.exitConfirmSheetOpen ||
+      this.aboutSheetOpen ||
+      this.linkGuideSheetOpen ||
+      this.legalSheetOpen;
+  }
+
+  private closeAllSheets(): void {
+    this.cacheSheetOpen = false;
+    this.exitConfirmSheetOpen = false;
+    this.aboutSheetOpen = false;
+    this.linkGuideSheetOpen = false;
+    this.legalSheetOpen = false;
+  }
+
+  private tryConsumeInPageBack(): boolean {
+    const action: SettingsPageBackAction = resolveSettingsPageBackAction({
+      hasOpenSheet: this.hasAnyOpenSheet(),
+      searchOpen: this.searchOpen
+    });
+    if (!shouldConsumeSettingsPageBackAction(action)) {
+      return false;
+    }
+    if (action === 'close_sheet') {
+      this.closeAllSheets();
+      return true;
+    }
+    this.closeSearchBar(true);
+    return true;
   }
 
   private onSettingsRev(): void {
@@ -186,13 +246,47 @@ export struct SettingsPage {
     return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
   }
 
-  private toggleSearchBar(): void {
+  private stopSearchEditing(): void {
+    try {
+      this.searchInputCtrl.stopEditing();
+    } catch (_e) {
+    }
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_e) {
+    }
+  }
+
+  private openSearchBar(): void {
+    this.searchAutoFocus = true;
     this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
-      this.searchOpen = !this.searchOpen;
-      if (!this.searchOpen) {
-        this.searchQuery = '';
-      }
+      this.searchOpen = true;
     });
+  }
+
+  private closeSearchBar(animated: boolean = true): void {
+    this.searchAutoFocus = false;
+    this.stopSearchEditing();
+    if (animated) {
+      this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
+        this.searchOpen = false;
+        this.searchQuery = '';
+      });
+    } else {
+      this.searchOpen = false;
+      this.searchQuery = '';
+    }
+  }
+
+  private focusOrOpenSearchBar(): void {
+    if (!this.searchOpen) {
+      this.openSearchBar();
+      return;
+    }
+    try {
+      this.getUIContext().getFocusController().requestFocus('settings_search_bar_input');
+    } catch (_e) {
+    }
   }
 
   private accentShortLabel(): string {
@@ -333,24 +427,41 @@ export struct SettingsPage {
   }
 
   private openSearchHit(it: SearchableSettingItem): void {
-    this.searchOpen = false;
-    this.searchQuery = '';
-    if (it.route === '__ai_content_label__') {
+    const plan: SettingsSearchHitPlan = resolveSettingsSearchHitPlan(it.route);
+    this.searchAutoFocus = plan.nextAutoFocus;
+    if (plan.shouldDismissKeyboard) {
+      this.stopSearchEditing();
+    }
+    if (!plan.keepSearchOpen) {
+      this.searchOpen = false;
+    }
+    if (plan.clearSearchQuery) {
+      this.searchQuery = '';
+    }
+    if (plan.kind === 'push_route') {
+      if (plan.pushRoute !== '') {
+        this.stack.pushPathByName(plan.pushRoute, makeSettingsAnchorParam(it.anchorId));
+      }
+      return;
+    }
+    if (plan.kind === 'open_sheet') {
+      if (plan.sheetTarget === 'exit_confirm') {
+        this.exitConfirmSheetOpen = true;
+      } else if (plan.sheetTarget === 'about') {
+        this.aboutSheetOpen = true;
+      } else if (plan.sheetTarget === 'privacy') {
+        this.legalKind = 'privacy';
+        this.legalSheetOpen = true;
+      } else if (plan.sheetTarget === 'link_guide') {
+        this.linkGuideSheetOpen = true;
+      }
+      return;
+    }
+    if (plan.mainSectionTarget === 'ai_group') {
       this.scrollToSelfY(this.aiGroupY, 640);
-    } else if (it.route === '__incognito__' || it.route === '__general_group__') {
+    } else if (plan.mainSectionTarget === 'general_group') {
       this.scrollToSelfY(this.generalGroupY, 960);
-    } else if (it.route === '__exit_confirm__') {
-      this.scrollToSelfY(this.generalGroupY, 960);
-      this.exitConfirmSheetOpen = true;
-    } else if (it.route === '__about__') {
-      this.aboutSheetOpen = true;
-    } else if (it.route === '__privacy__') {
-      this.legalKind = 'privacy';
-      this.legalSheetOpen = true;
-    } else if (it.route === '__link_guide__') {
-      this.scrollToSelfY(this.generalGroupY, 960);
-      this.linkGuideSheetOpen = true;
-    } else if (it.route === '__simple_mode__') {
+    } else if (plan.mainSectionTarget === 'bottom') {
       if (this.scrollTimer >= 0) {
         clearTimeout(this.scrollTimer);
       }
@@ -358,8 +469,6 @@ export struct SettingsPage {
         this.scrollTimer = -1;
         this.scroller.scrollEdge(Edge.Bottom);
       }, 60);
-    } else {
-      this.stack.pushPathByName(it.route, makeSettingsAnchorParam(it.anchorId));
     }
   }
 
@@ -688,25 +797,25 @@ export struct SettingsPage {
       showSearch: !this.searchOpen,
       searchOpen: this.searchOpen,
       searchQuery: this.searchQuery,
+      searchAutoFocus: this.searchAutoFocus,
+      searchInputCtrl: this.searchInputCtrl,
       searchGeoId: 'settings_search_bar',
       onBack: () => {
-        if (this.searchOpen) {
-          this.toggleSearchBar();
-        } else {
+        if (!this.tryConsumeInPageBack()) {
           this.stack.pop();
         }
       },
       onSearchTap: () => {
-        this.toggleSearchBar();
+        this.openSearchBar();
       },
       onSearchChange: (v: string) => {
         this.searchQuery = v;
       },
       onSearchClose: () => {
-        if (this.searchQuery !== '') {
+        if (resolveSettingsSearchCloseBtnAction(this.searchQuery) === 'clear_query') {
           this.searchQuery = '';
         } else {
-          this.toggleSearchBar();
+          this.closeSearchBar(true);
         }
       }
     })
@@ -740,6 +849,7 @@ export struct SettingsPage {
                           Toast.info(v ? '已开启 AI 内容辨识标签' : '已关闭 AI 内容辨识标签');
                         }
                       })
+                        .id('settings_search_hit_' + it.id)
                     } else if (it.route === '__incognito__') {
                       SettingsSplitToggleRow({
                         icon: $r('sys.symbol.eye_slash'),
@@ -754,6 +864,39 @@ export struct SettingsPage {
                           Toast.info(v ? '已开启无痕模式' : '已恢复观看历史记录');
                         }
                       })
+                        .id('settings_search_hit_' + it.id)
+                    } else if (it.route === '__link_guide__') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.link'),
+                        title: '用 BalaBala 打开哔哩哔哩链接',
+                        subtitle: '支持微信 / QQ / 浏览器 / 系统分享唤起 · 点击查看引导与粘贴直达',
+                        isOn: this.cfg.openBiliLinks,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.openBiliLinks = v; });
+                          Toast.info(v ? '已开启外部 B 站链接自动跳转' : '已关闭外部链接自动跳转（点击此项仍可查看引导）');
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
+                    } else if (it.id === 'sr_cache_save_gallery') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.picture_on_square'),
+                        title: '缓存后自动保存到图库',
+                        subtitle: it.subtitle ?? ('分组：' + it.group),
+                        isOn: this.cfg.autoSaveCacheToGallery,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.autoSaveCacheToGallery = v; });
+                          Toast.info(v
+                            ? '已开启：离线缓存完成后将自动保存至系统图库'
+                            : '已关闭自动保存至图库（仍可在离线缓存页手动保存）');
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
                     } else if (it.route === '__exit_confirm__') {
                       SettingsLinkRow({
                         icon: $r('sys.symbol.exclamationmark_circle_fill'),
@@ -775,6 +918,7 @@ export struct SettingsPage {
                           this.openSearchHit(it);
                         }
                       })
+                        .id('settings_search_hit_' + it.id)
                     }
                   }, (it: SearchableSettingItem) => it.id + '_' + (this.simpleSettingsMode ? '1' : '0'))
                 }
@@ -1667,13 +1811,20 @@ export struct SettingsPage {
     .hideBackButton(true)
     .onShown(() => {
       this.syncFromStore();
+      this.registerShortcutHandlers();
+    })
+    .onHidden(() => {
+      this.unregisterShortcutHandlers();
+      if (this.searchOpen) {
+        this.searchAutoFocus = false;
+        this.stopSearchEditing();
+      }
+    })
+    .onWillDisappear(() => {
+      this.unregisterShortcutHandlers();
     })
     .onBackPressed(() => {
-      if (this.searchOpen) {
-        this.toggleSearchBar();
-        return true;
-      }
-      return false;
+      return this.tryConsumeInPageBack();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)

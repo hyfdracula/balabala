@@ -391,7 +391,7 @@ export struct SettingsSponsorPage {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
-              Text('在视频播放页右上角「播放工具箱 → 空降提交」即可随时标记起止时间并向社区提交空降片段；下方私人用户 ID 用于提交与投票鉴权（≥30 位字符，不关联 B 站账号）。')
+              Text('在视频播放页「播放工具箱 → 空降提交」或竖屏连刷「更多 → 空降助手」即可随时标记起止时间并向社区提交空降片段；下方私人用户 ID 用于提交与投票鉴权（≥30 位字符，不关联 B 站账号）。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)

@@ -13,6 +13,7 @@ import {
   normalizeDockDynamicBadgeMode
 } from '../../common/DynamicUnreadPolicy';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
@@ -37,9 +38,11 @@ export struct SettingsHeader {
   @Prop topInset: number = 40;
   @Prop scrolled: boolean = true;
   @Prop showSearch: boolean = false;
-  @Prop searchOpen: boolean = false;
+  @Prop @Watch('onSearchOpenChanged') searchOpen: boolean = false;
   @Prop searchQuery: string = '';
+  @Prop searchAutoFocus: boolean = true;
   @Prop searchGeoId: string = '';
+  searchInputCtrl: TextInputController = new TextInputController();
   onBack: () => void = () => {};
   onSearchTap: () => void = () => {};
   onSearchChange: (v: string) => void = () => {};
@@ -60,6 +63,7 @@ export struct SettingsHeader {
   private sweepTimer: number = -1;
   private sweepFallbackTimer: number = -1;
   private sweepArmed: boolean = false;
+  private readonly inputFocusToken: string = KeyboardShortcuts.allocId('settings_hdr_search');
 
   aboutToAppear(): void {
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
@@ -80,6 +84,7 @@ export struct SettingsHeader {
 
   aboutToDisappear(): void {
     this.sweepArmed = false;
+    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -87,6 +92,12 @@ export struct SettingsHeader {
     if (this.sweepFallbackTimer >= 0) {
       clearTimeout(this.sweepFallbackTimer);
       this.sweepFallbackTimer = -1;
+    }
+  }
+
+  private onSearchOpenChanged(): void {
+    if (!this.searchOpen) {
+      KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     }
   }
 
@@ -153,7 +164,12 @@ export struct SettingsHeader {
             .fontSize(15)
             .maxFontScale(1.15)
             .fontColor([Tokens.accent])
-          TextInput({ text: this.searchQuery, placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...' })
+          TextInput({
+            text: this.searchQuery,
+            placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...',
+            controller: this.searchInputCtrl
+          })
+            .id(this.searchGeoId !== '' ? this.searchGeoId + '_input' : 'settings_header_search_input')
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsBody)
@@ -163,9 +179,22 @@ export struct SettingsHeader {
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
-            .defaultFocus(true)
+            .enterKeyType(EnterKeyType.Search)
+            .defaultFocus(this.searchAutoFocus)
+            .onFocus(() => {
+              KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+            })
+            .onBlur(() => {
+              KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+            })
             .onChange((v: string) => {
               this.onSearchChange(v);
+            })
+            .onSubmit(() => {
+              try {
+                this.searchInputCtrl.stopEditing();
+              } catch (_e) {
+              }
             })
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
@@ -173,6 +202,8 @@ export struct SettingsHeader {
               .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
+          .id(this.searchGeoId !== '' ? this.searchGeoId + '_close_btn' : 'settings_header_search_close_btn')
+          .accessibilityText(this.searchQuery !== '' ? '清空搜索词' : '关闭搜索')
           .width(26)
           .height(26)
           .borderRadius(13)
@@ -223,6 +254,7 @@ export struct SettingsHeader {
                 }
               })
             }
+            .id(this.searchGeoId !== '' ? this.searchGeoId + '_btn' : 'settings_header_search_btn')
             .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
           }
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)

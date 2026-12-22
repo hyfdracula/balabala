@@ -3130,6 +3130,9 @@ struct Index {
     .id('balabala_theme_root')
     .width('100%')
     .height('100%')
+    .onKeyPreIme((ev: KeyEvent): boolean => {
+      return KeyboardShortcuts.dispatchPreImeKeyEvent(ev);
+    })
     .onKeyEvent((ev: KeyEvent): boolean => {
       return KeyboardShortcuts.dispatchKeyEvent(ev);
     })

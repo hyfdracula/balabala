@@ -31,6 +31,7 @@ export struct PlayerSpeedHudOverlay {
   @Prop stageW: number = 360;
   @Prop topPadLongPress: number = 16;
   @Prop topPadLockedPill: number = 16;
+  @Prop topPadKeyboardBoost: number = 16;
   @Prop useNativeGlass: boolean = false;
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
@@ -40,6 +41,7 @@ export struct PlayerSpeedHudOverlay {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   onRestoreLockedSpeed: () => void = () => {};
+  onLockKeyboardSpeed: () => void = () => {};
 
   private speedLockUnlockModeNow(): string {
     const mode: string = this.settingsRev >= 0 ? PrefsStore.settings().speedLockUnlockMode : 'long_press';
@@ -160,6 +162,69 @@ export struct PlayerSpeedHudOverlay {
   }
 
   @Builder
+  private keyboardSpeedBoostInner(inScope: boolean) {
+    Row({ space: 8 }) {
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+          .fontSize(13)
+          .maxFontScale(1.15)
+          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+        Text(this.playbackSpeed + 'x 倍速中')
+          .fontSize(11.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+          .textShadow(HUD_TEXT_SHADOW)
+      }
+      Row()
+        .width(0.8)
+        .height(12)
+        .backgroundColor('#4DFFFFFF')
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.lock_fill'))
+          .fontSize(11.5)
+          .maxFontScale(1.15)
+          .fontColor([Tokens.accent])
+        Text(this.hud.longPressEnteredFromLocked ? '保持锁定' : '点击锁定')
+          .fontSize(11.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.accent)
+          .textShadow(HUD_TEXT_SHADOW)
+      }
+    }
+    .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#B8000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
+    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, true, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .id('player_kbd_speed_lock_btn')
+    .accessibilityText('点击锁定当前倍速')
+    .onClick(() => {
+      Haptics.success();
+      this.onLockKeyboardSpeed();
+    })
+  }
+
+  @Builder
+  private keyboardSpeedBoostTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.keyboardSpeedBoostInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
   private speedLockedPillInner(inScope: boolean) {
     Row({ space: 6 }) {
       SymbolGlyph($r('sys.symbol.lock_fill'))
@@ -201,7 +266,47 @@ export struct PlayerSpeedHudOverlay {
   }
 
   build() {
-    if (this.hud.longPressBoosting) {
+    if (this.hud.longPressBoosting && this.hud.keyboardSpeedBoosting) {
+      Column() {
+        if (this.useNativeGlass) {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            Tabs({ barPosition: BarPosition.End }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.keyboardSpeedBoostTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width(Math.min(236, Math.max(196, this.stageW - 24)))
+            .height(44)
+            .clip(false)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+        } else {
+          WithTheme({ colorMode: ThemeColorMode.DARK }) {
+            this.keyboardSpeedBoostInner(false)
+          }
+        }
+      }
+      .width('100%')
+      .padding({ top: this.topPadKeyboardBoost })
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: 0, y: 0 })
+      .transition(Motion.pillFloatTransition(this.animationSpeed))
+      .hitTestBehavior(HitTestMode.Transparent)
+    } else if (this.hud.longPressBoosting) {
       Column() {
         if (this.useNativeGlass) {
           WithTheme({ colorMode: ThemeColorMode.DARK }) {

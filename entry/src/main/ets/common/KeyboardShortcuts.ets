@@ -66,10 +66,21 @@ export function hasModifierKey(ev: KeyEvent): boolean {
   return false;
 }
 
+export function hasShiftModifierKey(ev: KeyEvent): boolean {
+  try {
+    if (ev.getModifierKeyState !== undefined) {
+      return ev.getModifierKeyState(['Shift']);
+    }
+  } catch (_e) {
+  }
+  return false;
+}
+
 export class KeyboardShortcuts {
   private static backHandlers: BoolHandlerEntry[] = [];
   private static playerHandlers: ActionHandlerEntry[] = [];
   private static keyEventHandlers: KeyEventHandlerEntry[] = [];
+  private static preImeKeyEventHandlers: KeyEventHandlerEntry[] = [];
   private static searchFocusHandlers: BoolHandlerEntry[] = [];
   private static refreshHandlers: BoolHandlerEntry[] = [];
   private static focusedInputTokens: Set<string> = new Set<string>();
@@ -207,6 +218,38 @@ export class KeyboardShortcuts {
       return false;
     }
     const top: KeyEventHandlerEntry = KeyboardShortcuts.keyEventHandlers[KeyboardShortcuts.keyEventHandlers.length - 1];
+    try {
+      return top.fn(ev);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  static registerPreImeKeyEventHandler(id: string, fn: (ev: KeyEvent) => boolean): void {
+    if (id === '') {
+      return;
+    }
+    for (let i = KeyboardShortcuts.preImeKeyEventHandlers.length - 1; i >= 0; i--) {
+      if (KeyboardShortcuts.preImeKeyEventHandlers[i].id === id) {
+        KeyboardShortcuts.preImeKeyEventHandlers.splice(i, 1);
+      }
+    }
+    KeyboardShortcuts.preImeKeyEventHandlers.push({ id: id, fn: fn });
+  }
+
+  static unregisterPreImeKeyEventHandler(id: string): void {
+    for (let i = KeyboardShortcuts.preImeKeyEventHandlers.length - 1; i >= 0; i--) {
+      if (KeyboardShortcuts.preImeKeyEventHandlers[i].id === id) {
+        KeyboardShortcuts.preImeKeyEventHandlers.splice(i, 1);
+      }
+    }
+  }
+
+  static dispatchPreImeKeyEvent(ev: KeyEvent): boolean {
+    if (KeyboardShortcuts.preImeKeyEventHandlers.length === 0) {
+      return false;
+    }
+    const top: KeyEventHandlerEntry = KeyboardShortcuts.preImeKeyEventHandlers[KeyboardShortcuts.preImeKeyEventHandlers.length - 1];
     try {
       return top.fn(ev);
     } catch (_e) {

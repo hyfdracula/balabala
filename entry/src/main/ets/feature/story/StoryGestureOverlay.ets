@@ -279,6 +279,8 @@ export struct StoryCenterGestureHudOverlay {
   @Prop shiftUpVp: number = 0;
   @Prop activeSlideVrOn: boolean = false;
   @Prop vrFovDeg: number = VR_FOV_DEFAULT;
+  @Prop sponsorBadgeText: string = '';
+  @Prop sponsorBadgeColor: string = '';
   @Prop useNativeGlass: boolean = false;
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = true;
@@ -305,6 +307,28 @@ export struct StoryCenterGestureHudOverlay {
           .fontWeight(FontWeight.Bold)
           .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
           .textShadow(STORY_HUD_TEXT_SHADOW)
+        if (this.sponsorBadgeText !== '') {
+          Row({ space: 5 }) {
+            Row()
+              .width(7)
+              .height(7)
+              .borderRadius(3.5)
+              .backgroundColor(this.sponsorBadgeColor !== '' ? this.sponsorBadgeColor : '#10B981')
+              .flexShrink(0)
+            Text(this.sponsorBadgeText)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 196 })
+          }
+          .id('story_seek_sponsor_badge')
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#33FFFFFF')
+          .alignItems(VerticalAlign.Center)
+        }
         if (this.isPanSeeking) {
           Text('上滑取消')
             .fontSize(11)
@@ -404,8 +428,8 @@ export struct StoryCenterGestureHudOverlay {
               .barWidth('100%')
               .barHeight('100%')
               .divider(null)
-              .width(214)
-              .height(78)
+              .width(this.sponsorBadgeText !== '' ? 236 : 214)
+              .height(this.sponsorBadgeText !== '' ? 104 : 78)
               .clip(false)
               .backgroundColor(Color.Transparent)
               .hitTestBehavior(HitTestMode.None)

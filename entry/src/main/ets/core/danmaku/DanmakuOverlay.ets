@@ -48,9 +48,18 @@ interface DensitySpec {
   gapPx: number;
 }
 
+export interface DanmakuHitMatch {
+  item: DanmakuItem;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** 供 PlayerPage / StoryPage 点击命中屏幕上正在飘过的弹幕，并通过零拷贝直通通道同步弹幕列表/进度/倍速，避免 ArkUI @Prop 高频深拷贝数千条弹幕引发卡顿 */
 export class DanmakuHitBridge {
   hitTest: (x: number, y: number) => DanmakuItem | null = () => null;
+  hitTestMatch: (x: number, y: number) => DanmakuHitMatch | null = () => null;
   pushLive: (item: DanmakuItem) => void = () => {};
   pushLocal: (item: DanmakuItem) => void = () => {};
   clearLive: () => void = () => {};
@@ -356,6 +365,7 @@ export struct DanmakuOverlay {
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
+  private boundHitTestMatch: ((x: number, y: number) => DanmakuHitMatch | null) | null = null;
   private nextActiveUid: number = 1;
   private lastHitActiveUid: number = -1;
   private lastHitItem: DanmakuItem | null = null;
@@ -558,10 +568,15 @@ export struct DanmakuOverlay {
     this.mounted = true;
     this.lastStyleFingerprint = this.computeStyleFingerprint();
     if (this.hitBridge !== null) {
+      this.boundHitTestMatch = (tapX: number, tapY: number): DanmakuHitMatch | null => {
+        return this.findDanmakuMatchAt(tapX, tapY);
+      };
       this.boundHitTest = (tapX: number, tapY: number): DanmakuItem | null => {
-        return this.findDanmakuAt(tapX, tapY);
+        const hit: DanmakuHitMatch | null = this.findDanmakuMatchAt(tapX, tapY);
+        return hit !== null ? hit.item : null;
       };
       this.hitBridge.hitTest = this.boundHitTest;
+      this.hitBridge.hitTestMatch = this.boundHitTestMatch;
       this.hitBridge.pushLive = (item: DanmakuItem): void => {
         if (!this.mounted || !this.dmEnabled) {
           return;
@@ -635,11 +650,13 @@ export struct DanmakuOverlay {
     if (this.hitBridge !== null && this.boundHitTest !== null && this.hitBridge.hitTest === this.boundHitTest) {
       this.hitBridge.unbindOverlay();
       this.hitBridge.hitTest = () => null;
+      this.hitBridge.hitTestMatch = () => null;
       this.hitBridge.pushLive = () => {};
       this.hitBridge.pushLocal = () => {};
       this.hitBridge.clearLive = () => {};
     }
     this.boundHitTest = null;
+    this.boundHitTestMatch = null;
     if (this.sync !== null) {
       try {
         this.sync.stop();
@@ -802,18 +819,34 @@ export struct DanmakuOverlay {
     }
   }
 
-  private findDanmakuAt(tapX: number, tapY: number): DanmakuItem | null {
+  private findDanmakuMatchAt(tapX: number, tapY: number): DanmakuHitMatch | null {
     if (!this.dmEnabled || this.active.length === 0) {
       return null;
     }
     for (let i = this.active.length - 1; i >= 0; i--) {
       const a: ActiveDanmaku = this.active[i];
-      const topY: number = a.y - 8;
-      const botY: number = a.y + a.fontPx + 10;
-      if (tapX >= a.x - 10 && tapX <= a.x + a.width + 14 && tapY >= topY && tapY <= botY) {
+      const useStickerBox: boolean = a.isSticker && a.stickerUrl !== '' &&
+        a.stickerH > 0 && this.emoteCache.has(a.stickerUrl);
+      const boxTop: number = useStickerBox
+        ? Math.max(2, Math.min(this.canvasH - a.stickerH - 2, a.y))
+        : a.y;
+      const boxH: number = useStickerBox ? a.stickerH : a.fontPx;
+      const hitTopY: number = boxTop - 8;
+      const hitBotY: number = boxTop + boxH + 10;
+      if (tapX >= a.x - 10 && tapX <= a.x + a.width + 14 && tapY >= hitTopY && tapY <= hitBotY) {
         this.lastHitActiveUid = a.activeUid;
         this.lastHitItem = a.item;
-        return a.item;
+        const padX: number = useStickerBox ? 7 : 8;
+        const padY: number = useStickerBox ? 4 : 3;
+        const pillW: number = Math.max(28, a.width + (useStickerBox ? (padX * 2 - 4) : (padX * 2 - 6)));
+        const pillH: number = useStickerBox ? (a.stickerH + padY * 2) : (a.fontPx + padY * 2 + 2);
+        return {
+          item: a.item,
+          x: a.x - padX,
+          y: boxTop - padY,
+          width: pillW,
+          height: pillH
+        };
       }
     }
     return null;
@@ -1165,7 +1198,7 @@ export struct DanmakuOverlay {
         this.recentCounts.set(normKey, nextCnt);
         this.recentTexts.set(normKey, nowMs);
         for (let j = this.active.length - 1; j >= 0; j--) {
-          if (this.active[j].normKey === normKey && !this.active[j].isSticker) {
+          if (this.active[j].normKey === normKey && !this.active[j].isSticker && !this.isActivePinned(this.active[j])) {
             this.active[j].mergeCount = nextCnt;
             this.active[j].displayText = this.active[j].baseText + ' ×' + nextCnt;
             const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
