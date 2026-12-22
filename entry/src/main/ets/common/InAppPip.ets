@@ -22,6 +22,7 @@ import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier
 import { ANIM_SPEED_BALANCED, Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { StorageKeys } from './StorageKeys';
+import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import {
@@ -155,11 +156,16 @@ export class InAppPipManager {
     const clampX = (x: number): number => Math.max(8, Math.min(Math.max(8, safeW - w - 8), x));
     const clampY = (y: number): number => Math.max(topInset + 8, Math.min(Math.max(topInset + 8, safeH - h - bottomInset - 12), y));
     const left: number = savedX !== undefined ? clampX(savedX) : Math.max(12, safeW - w - 14);
-    const dockExtraLift: number = Math.max(
-      0,
-      normalizeDockBottomOffset(AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? DOCK_BOTTOM_OFFSET_DEFAULT)
-    );
-    const top: number = savedY !== undefined ? clampY(savedY) : Math.max(topInset + 20, safeH - h - bottomInset - 96 - dockExtraLift);
+    const tabletNavMode: string = AppStorage.get<string>(StorageKeys.TABLET_NAV_MODE) ?? TABLET_NAV_MODE_BOTTOM;
+    const sideRailOn: boolean = isShellSideRailActive(tabletNavMode, safeW);
+    const dockExtraLift: number = sideRailOn
+      ? 0
+      : Math.max(
+        0,
+        normalizeDockBottomOffset(AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? DOCK_BOTTOM_OFFSET_DEFAULT)
+      );
+    const defaultBottomClearance: number = sideRailOn ? 20 : (96 + dockExtraLift);
+    const top: number = savedY !== undefined ? clampY(savedY) : Math.max(topInset + 20, safeH - h - bottomInset - defaultBottomClearance);
     return {
       left: left,
       top: top,

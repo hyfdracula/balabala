@@ -20,6 +20,29 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  TABLET_NAV_MIN_WIDTH_VP,
+  TABLET_NAV_MODE_BOTTOM,
+  TABLET_NAV_MODE_DEFAULT,
+  TABLET_NAV_MODE_SIDE_LEFT,
+  TABLET_NAV_MODE_SIDE_RIGHT,
+  TABLET_SIDE_RAIL_COMPACT_WIDTH_VP,
+  TABLET_SIDE_RAIL_WIDTH_VP,
+  isShellSideRailActive,
+  isWideViewportForTabletNav,
+  normalizeTabletNavMode,
+  resolveEffectiveShellNavMode,
+  resolveShellContentBottomReserveVp,
+  resolveSideRailItems,
+  resolveSideRailMetrics,
+  shouldCollapseSideRailOnSwipe,
+  shouldExpandSideRailOnSwipe,
+  tabletNavModeDesc,
+  tabletNavModeLabel,
+  tabletNavModeShortLabel,
+  tabletNavModeToast
+} from '../entry/src/main/ets/common/TabletNavPolicy.ets';
+
+import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   buildGallerySaveSummaryText,
   buildOfflineCacheKey,
@@ -130,10 +153,12 @@ import {
   BILI_IM_GRPC_PRIMARY_BASE,
   buildSafeWhisperEmoteRegistration,
   buildWhisperVideoCardContent,
+  canDecodeImShareListResponse,
   decodeImSendMsgReply,
   decodeImShareListReply,
   encodeImSendMsgReq,
   encodeImShareListReq,
+  evaluateImGrpcSendResponse,
   formatImSendErrorMessage,
   generateImDevId,
   IM_MSG_TYPE_RECALL,
@@ -143,13 +168,16 @@ import {
   IM_SHARE_SOURCE_BANGUMI_EP,
   IM_SHARE_SOURCE_BANGUMI_SEASON,
   IM_SHARE_SOURCE_VIDEO,
+  isGrpcContentType,
   isImAuthFailureCode,
   isImBusinessRejectCode,
+  isImGrpcResponseTerminal,
   isShareableWhisperSession,
   mergeWhisperShareContacts,
   normalizeImEmoteUrl,
   normalizeShareThumbUrl,
-  parseWhisperEInfosJson
+  parseWhisperEInfosJson,
+  resolveWhisperShareCardMeta
 } from '../entry/src/main/ets/core/api/BiliImGrpcCodec.ets';
 import { parseWhisperMessageContent } from '../entry/src/main/ets/core/api/WhisperMessageParser.ets';
 import {
@@ -220,6 +248,18 @@ import {
   resolveSearchBackAction,
   shouldConsumeSearchBackAction
 } from '../entry/src/main/ets/feature/search/SearchBackRules.ets';
+import {
+  EMPTY_FEATURED_UP_DECISION,
+  extractSearchUpUid,
+  normalizeSearchUpCompact,
+  normalizeSearchUpLoose,
+  normalizeSearchUpText,
+  resolveBiliUserSearchKeyword,
+  resolveFeaturedSearchUp,
+  resolveFeaturedUpSubtitle,
+  shouldPlaceFeaturedUpBeforeBangumi,
+  sortSearchUpsByKeyword
+} from '../entry/src/main/ets/feature/search/SearchFeaturedUpRules.ets';
 import {
   buildLiveSendDanmakuForm,
   computeLiveOverlayStickerSize,
@@ -809,6 +849,7 @@ import {
   normalizeSmsCid,
   normalizeSmsCode,
   normalizeSmsTel,
+  shouldAcceptPolledAppKey,
   validateSmsPhone,
   WEB_SMS_LOGIN_PATH,
   WEB_SMS_SEND_PATH
@@ -866,9 +907,16 @@ import {
   playerComputeZoomHudMetrics,
   playerEdgeMarginVp,
   playerEvalBrightnessHaptic,
+  playerEvalSeekHaptic,
   playerIsInEdgeDeadzone,
   playerResolveBrightnessHapticStep,
   playerResolveLongPressEndOutcome,
+  playerResolveSeekHapticEndBucket,
+  playerResolveSeekHapticStep,
+  playerResolveSeekHapticStepMs,
+  playerResolveSlideSeekSpanMs,
+  SEEK_HAPTIC_MIN_INTERVAL_MS,
+  SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
@@ -1083,6 +1131,7 @@ import {
   storyLongPressStartSpeed,
   storyPanSeekCancelArmed,
   storyPanSeekDeltaMs,
+  storyPanSeekSpanMs,
   storyPanSeekTargetMs,
   storyShouldKeepScreenOn,
   storyTwoFingerHoldBroken
@@ -28365,5 +28414,804 @@ describe('Suite 154: Responsive Stepless Volume Haptics & Mid-Drag System Panel 
     assert.equal(liveSrc.includes('this.volHaptics.reset();'), true);
 
     assert.equal(engineSrc.includes('Math.abs(this.gestureHudRatio - clamped) >= 0.002'), true);
+  });
+});
+
+// ============================================================================
+// Suite 155: Whisper Video Share Resilience, Missing-Trailer Delivery, Auth Cooldown Bypass & Meta Guards (#490)
+// ============================================================================
+describe('Suite 155: Whisper Video Share Resilience, Missing-Trailer Delivery & Auth Guards (#490)', () => {
+  const buildFramedRspSendMsg = (msgKey: bigint, msgContent: string = ''): ArrayBuffer => {
+    const out: number[] = [];
+    if (msgKey > 0n) {
+      appendVarintField(out, 1, msgKey);
+    }
+    if (msgContent !== '') {
+      appendStringField(out, 3, msgContent);
+    }
+    return frameGrpcPayload(new Uint8Array(out));
+  };
+
+  it('evaluates ImInterface/SendMsg cleanly across grpc-status=0, status=16 auth failure, missing trailer delivery, and captive-portal rejection (#490)', () => {
+    const okBody = buildFramedRspSendMsg(7456789012345678901n, '{"id":170001}');
+
+    // Standard gRPC 0 success
+    const normal = evaluateImGrpcSendResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc', 'grpc-status': '0' },
+      okBody
+    );
+    assert.equal(normal.ok, true);
+    assert.equal(normal.msgKey, '7456789012345678901');
+    assert.equal(normal.via, 'grpc');
+    assert.equal(normal.confirmedWithoutTrailer, false);
+    assert.equal(normal.authFailed, false);
+
+    // Missing HTTP/2 trailer (grpc-status absent) but valid application/grpc + 64-bit msg_key
+    const noTrailer = evaluateImGrpcSendResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc+proto' },
+      okBody
+    );
+    assert.equal(noTrailer.ok, true);
+    assert.equal(noTrailer.msgKey, '7456789012345678901');
+    assert.equal(noTrailer.via, 'grpc_body');
+    assert.equal(noTrailer.confirmedWithoutTrailer, true);
+    assert.equal(isImGrpcResponseTerminal(true, { 'content-type': 'application/grpc' }, okBody), true);
+    assert.equal(canDecodeImShareListResponse(true, { 'content-type': 'application/grpc' }, okBody), true);
+
+    // Non-gRPC HTTP 200 (e.g. captive portal) or empty RspSendMsg without msg_key must NOT false-positive
+    const captive = evaluateImGrpcSendResponse(
+      true,
+      200,
+      { 'content-type': 'text/html; charset=utf-8' },
+      okBody
+    );
+    assert.equal(captive.ok, false);
+    assert.equal(captive.via, 'grpc_transport');
+    assert.equal(isImGrpcResponseTerminal(true, { 'content-type': 'text/html' }, okBody), false);
+    assert.equal(canDecodeImShareListResponse(true, { 'content-type': 'text/html' }, okBody), false);
+
+    const emptyMsgKeyBody = buildFramedRspSendMsg(0n, '{}');
+    const noKey = evaluateImGrpcSendResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc' },
+      emptyMsgKeyBody
+    );
+    assert.equal(noKey.ok, false);
+    assert.equal(noKey.via, 'grpc_transport');
+
+    // Bare grpc-status=16 UNAUTHENTICATED without details-bin MUST flag authFailed=true so sendImGrpcMessage refreshes access_key
+    const unauth16 = evaluateImGrpcSendResponse(
+      true,
+      200,
+      { 'content-type': 'application/grpc', 'grpc-status': '16', 'grpc-message': 'UNAUTHENTICATED' },
+      null
+    );
+    assert.equal(unauth16.ok, false);
+    assert.equal(unauth16.code, 16);
+    assert.equal(unauth16.grpcStatus, 16);
+    assert.equal(unauth16.authFailed, true);
+    assert.equal(unauth16.message, 'App 鉴权已失效，请重新登录后重试');
+    assert.equal(isImAuthFailureCode(16), true);
+    assert.equal(formatImSendErrorMessage(21037), '消息内容格式校验未通过，请稍后重试');
+    assert.equal(isGrpcContentType({ 'Content-Type': 'application/grpc; charset=utf-8' }), true);
+    assert.equal(isGrpcContentType({ 'content-type': 'application/json' }), false);
+    assert.equal(canDecodeImShareListResponse(true, { 'grpc-status': '2', 'content-type': 'application/grpc' }, okBody), false);
+  });
+
+  it('resolves whisper share card metadata without misclassifying UGC seasons as Bangumi and supports cold-load param fallback (#490)', () => {
+    const ugcCollection = resolveWhisperShareCardMeta({
+      hasDetail: true,
+      switchedInPlace: false,
+      detailIsBangumi: false,
+      paramIsBangumi: false,
+      currentAid: 0,
+      detailAid: 0,
+      paramAid: 0,
+      currentBvid: 'BV17x411w7KC',
+      detailBvid: 'BV17x411w7KC',
+      paramBvid: 'BV17x411w7KC',
+      currentEpId: 0,
+      paramEpId: 0,
+      detailSeasonId: 88888,
+      paramSeasonId: 88888,
+      detailOwnerMid: 999,
+      paramOwnerMid: 0
+    });
+    assert.equal(ugcCollection.isBangumi, false);
+    assert.equal(ugcCollection.seasonId, 0);
+    assert.equal(ugcCollection.epId, 0);
+    assert.equal(ugcCollection.aid, 170001);
+    assert.equal(ugcCollection.bvid, 'BV17x411w7KC');
+    assert.equal(ugcCollection.ownerMid, 999);
+
+    const coldBangumi = resolveWhisperShareCardMeta({
+      hasDetail: false,
+      switchedInPlace: false,
+      detailIsBangumi: false,
+      paramIsBangumi: true,
+      currentAid: 0,
+      detailAid: 0,
+      paramAid: 0,
+      currentBvid: '',
+      detailBvid: '',
+      paramBvid: '',
+      currentEpId: 0,
+      paramEpId: 780019,
+      detailSeasonId: 0,
+      paramSeasonId: 42155,
+      detailOwnerMid: 0,
+      paramOwnerMid: 0
+    });
+    assert.equal(coldBangumi.isBangumi, true);
+    assert.equal(coldBangumi.epId, 780019);
+    assert.equal(coldBangumi.seasonId, 42155);
+
+    const switchedLoading = resolveWhisperShareCardMeta({
+      hasDetail: false,
+      switchedInPlace: true,
+      detailIsBangumi: false,
+      paramIsBangumi: true,
+      currentAid: 0,
+      detailAid: 0,
+      paramAid: 11111,
+      currentBvid: 'BV17x411w7KC',
+      detailBvid: '',
+      paramBvid: 'BV1old000001',
+      currentEpId: 0,
+      paramEpId: 780019,
+      detailSeasonId: 0,
+      paramSeasonId: 42155,
+      detailOwnerMid: 0,
+      paramOwnerMid: 555
+    });
+    assert.equal(switchedLoading.isBangumi, false);
+    assert.equal(switchedLoading.epId, 0);
+    assert.equal(switchedLoading.seasonId, 0);
+    assert.equal(switchedLoading.aid, 170001);
+    assert.equal(switchedLoading.bvid, 'BV17x411w7KC');
+  });
+
+  it('accepts freshly polled App access_key on transient oauth2/info network jitter only when mid matches and guards full #490 wiring (#490)', () => {
+    assert.equal(shouldAcceptPolledAppKey('valid', 0, 10086), true);
+    assert.equal(shouldAcceptPolledAppKey('network_err', 10086, 10086), true);
+    assert.equal(shouldAcceptPolledAppKey('network_err', 99999, 10086), false);
+    assert.equal(shouldAcceptPolledAppKey('network_err', 0, 10086), false);
+    assert.equal(shouldAcceptPolledAppKey('rejected', 10086, 10086), false);
+
+    const msgApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliMessageApi.ets'), 'utf8');
+    const authSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliAuthApi.ets'), 'utf8');
+    const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliImGrpcCodec.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+
+    assert.equal(msgApiSrc.includes('forcedBeforeAttempt = true'), true, 'Explicit IM send must bypass passive 90s access_key cooldown once');
+    assert.equal(msgApiSrc.includes('isImGrpcResponseTerminal('), true, 'postImGrpcRaw must stop host failover on valid gRPC frame without trailer');
+    assert.equal(msgApiSrc.includes('evaluateImGrpcSendResponse('), true, 'sendImGrpcMessage must use unified gRPC response evaluator');
+    assert.equal(msgApiSrc.includes('evaluated.authFailed'), true, 'sendImGrpcMessage must retry on grpc-status=16 UNAUTHENTICATED');
+    assert.equal(authSrc.includes('shouldAcceptPolledAppKey('), true);
+    assert.equal(playerSrc.includes('resolveWhisperShareCardMeta('), true);
+    assert.equal(playerSrc.includes('loadShareWhisperContacts('), true);
+    assert.equal(sheetSrc.includes("id('player_share_reload_contacts_btn')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['BiliImGrpcCodec.ets', codecSrc],
+      ['BiliMessageApi.ets', msgApiSrc],
+      ['BiliAuthApi.ets', authSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 156: SearchFeaturedUpRules & Top UP Card (#494)
+// ============================================================================
+describe('Suite 156: SearchFeaturedUpRules & Top UP Card (#494)', () => {
+  const mkUp = (mid: number, uname: string, extra: Record<string, unknown> = {}) => ({
+    mid,
+    uname,
+    face: 'https://i0.hdslb.com/face.jpg',
+    sign: '',
+    fans: 0,
+    videos: 0,
+    ...extra
+  });
+
+  const mkVid = (id: string, ownerMid: number, ownerName: string = 'UP') => ({
+    id,
+    bvid: 'BV1xx411c7mD',
+    aid: 1,
+    cid: 1,
+    title: 'video',
+    cover: '',
+    ownerName,
+    ownerMid,
+    ownerFace: '',
+    viewCount: 100,
+    danmakuCount: 1,
+    likeCount: 10,
+    duration: 120,
+    pubdate: 1700000000,
+    tname: '科技',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 0
+  });
+
+  const mkBgm = (seasonId: number, title: string) => ({
+    seasonId,
+    epId: 100,
+    title,
+    cover: '',
+    badge: '番剧',
+    indexShow: '全12话',
+    score: '9.8',
+    desc: '',
+    seasonTypeName: '番剧'
+  });
+
+  it('normalizes text, spaces, fullwidth ASCII, HTML tags, wrapper symbols, and UID prefixes', () => {
+    assert.equal(normalizeSearchUpText('  <em class="keyword">影视飓风</em>  '), '影视飓风');
+    assert.equal(normalizeSearchUpText('ＬｅｘＢｕｒｎｅｒ　Official'), 'lexburner official');
+    assert.equal(normalizeSearchUpCompact('小约翰 可汗'), '小约翰可汗');
+    assert.equal(normalizeSearchUpLoose('-LKs-'), 'lks');
+    assert.equal(normalizeSearchUpLoose('【老番茄】'), '老番茄');
+
+    assert.deepEqual(extractSearchUpUid('UID:946974'), { uid: 946974, explicitPrefix: true, digitLen: 6 });
+    assert.deepEqual(extractSearchUpUid('uid 546195'), { uid: 546195, explicitPrefix: true, digitLen: 6 });
+    assert.deepEqual(extractSearchUpUid('946974'), { uid: 946974, explicitPrefix: false, digitLen: 6 });
+    assert.deepEqual(extractSearchUpUid('2026'), { uid: 2026, explicitPrefix: false, digitLen: 4 });
+    assert.equal(resolveBiliUserSearchKeyword('UID:946974'), '946974');
+    assert.equal(resolveBiliUserSearchKeyword('影视飓风'), '影视飓风');
+  });
+
+  it('matches exact UP names (case/space/symbol insensitive), UIDs, and local remarks while rejecting dormant noise', () => {
+    const mediaStorm = mkUp(946974, '影视飓风', { fans: 12000000, videos: 680, officialVerifyType: 0, officialVerifyDesc: '2024百大UP主' });
+    const lks = mkUp(125526, '-LKs-', { fans: 3500000, videos: 420, officialVerifyType: 0 });
+    const nicheUp = mkUp(888001, '难以忘却心中爱', { fans: 28, videos: 3 });
+    const zombiePhone = mkUp(777001, '手机', { fans: 12, videos: 1 });
+    const zombieYear = mkUp(2026, '路人甲', { fans: 500, videos: 20 });
+
+    const d1 = resolveFeaturedSearchUp({
+      query: '影视飓风',
+      ups: [mkUp(1, '影视飓风二创', { fans: 50000, videos: 80 }), mediaStorm],
+      videos: [mkVid('v1', 946974)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(d1.up?.mid, 946974);
+    assert.equal(d1.matchKind, 'exact_name');
+
+    const dSpace = resolveFeaturedSearchUp({
+      query: '影视 飓风',
+      ups: [mediaStorm],
+      videos: [],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dSpace.up?.mid, 946974);
+    assert.equal(dSpace.matchKind, 'exact_name');
+
+    const dLoose = resolveFeaturedSearchUp({
+      query: 'lks',
+      ups: [lks],
+      videos: [mkVid('v2', 125526)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dLoose.up?.mid, 125526);
+    assert.equal(dLoose.matchKind, 'loose_name');
+
+    const dNiche = resolveFeaturedSearchUp({
+      query: '难以忘却心中爱',
+      ups: [nicheUp],
+      videos: [mkVid('v3', 999999)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dNiche.up?.mid, 888001);
+    assert.equal(dNiche.matchKind, 'exact_name');
+
+    const dZombie = resolveFeaturedSearchUp({
+      query: '手机',
+      ups: [zombiePhone],
+      videos: [mkVid('v4', 111111), mkVid('v5', 222222)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dZombie.up, null);
+    assert.equal(dZombie.matchKind, 'none');
+
+    const dYear = resolveFeaturedSearchUp({
+      query: '2026',
+      ups: [zombieYear],
+      videos: [mkVid('v6', 111111)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dYear.up, null);
+
+    const dExplicitUid = resolveFeaturedSearchUp({
+      query: 'UID:2026',
+      ups: [zombieYear],
+      videos: [],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dExplicitUid.up?.mid, 2026);
+    assert.equal(dExplicitUid.matchKind, 'exact_uid');
+
+    const dLongUid = resolveFeaturedSearchUp({
+      query: '946974',
+      ups: [mediaStorm],
+      videos: [],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dLongUid.up?.mid, 946974);
+    assert.equal(dLongUid.matchKind, 'exact_uid');
+
+    const dRemark = resolveFeaturedSearchUp({
+      query: '剪辑大神',
+      ups: [mediaStorm],
+      videos: [],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false,
+      getRemark: (mid: number) => (mid === 946974 ? '剪辑大神' : '')
+    });
+    assert.equal(dRemark.up?.mid, 946974);
+    assert.equal(dRemark.matchKind, 'exact_remark');
+  });
+
+  it('supports verified/author-dominated shorthand matches while blocking unrelated generic topics and filtered tabs', () => {
+    const heTongxue = mkUp(163637592, '老师好我叫何同学', { fans: 12000000, videos: 85, officialVerifyType: 0 });
+    const geekerwan = mkUp(25876945, '极客湾Geekerwan', { fans: 5500000, videos: 240, officialVerifyType: 0 });
+    const biliGame = mkUp(401742377, '哔哩哔哩游戏中心', { fans: 2500000, videos: 300, officialVerifyType: 1 });
+
+    const dHe = resolveFeaturedSearchUp({
+      query: '何同学',
+      ups: [heTongxue],
+      videos: [mkVid('a', 163637592), mkVid('b', 163637592), mkVid('c', 163637592), mkVid('d', 111)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dHe.up?.mid, 163637592);
+    assert.equal(dHe.matchKind, 'author_dominant');
+
+    const dGeek = resolveFeaturedSearchUp({
+      query: '极客湾',
+      ups: [geekerwan],
+      videos: [mkVid('a', 25876945), mkVid('b', 25876945), mkVid('c', 111)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dGeek.up?.mid, 25876945);
+    assert.equal(dGeek.matchKind, 'author_dominant');
+
+    const dGeneric = resolveFeaturedSearchUp({
+      query: '游戏',
+      ups: [biliGame],
+      videos: [mkVid('a', 111), mkVid('b', 222), mkVid('c', 333)],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.equal(dGeneric.up, null);
+
+    assert.equal(resolveFeaturedSearchUp({
+      query: '何同学', ups: [heTongxue], videos: [mkVid('a', 163637592), mkVid('b', 163637592), mkVid('c', 163637592)],
+      videoOrder: 'pubdate', videoDuration: 0, wordFilterActive: false
+    }).up, null);
+    assert.equal(resolveFeaturedSearchUp({
+      query: '何同学', ups: [heTongxue], videos: [mkVid('a', 163637592), mkVid('b', 163637592), mkVid('c', 163637592)],
+      videoOrder: 'totalrank', videoDuration: 2, wordFilterActive: false
+    }).up, null);
+    assert.equal(resolveFeaturedSearchUp({
+      query: '何同学', ups: [heTongxue], videos: [mkVid('a', 163637592), mkVid('b', 163637592), mkVid('c', 163637592)],
+      videoOrder: 'totalrank', videoDuration: 0, wordFilterActive: true
+    }).up, null);
+  });
+
+  it('stably promotes exact UP matches in bili_user list, arbitrates bangumi order, and formats subtitle', () => {
+    const u1 = mkUp(10, '影视飓风精选集', { fans: 200000, videos: 50 });
+    const u2 = mkUp(20, '影视飓风粉丝群', { fans: 50000, videos: 12 });
+    const u3 = mkUp(946974, '影视飓风', { fans: 12000000, videos: 680, officialVerifyType: 0, officialVerifyDesc: '知名科技UP主', sign: '无限进步' });
+
+    const sorted = sortSearchUpsByKeyword([u1, u2, u3], '影视飓风');
+    assert.deepEqual(sorted.map((u) => u.mid), [946974, 10, 20]);
+
+    assert.equal(shouldPlaceFeaturedUpBeforeBangumi(EMPTY_FEATURED_UP_DECISION, [mkBgm(1, '三体')], '三体'), false);
+    assert.equal(shouldPlaceFeaturedUpBeforeBangumi({ up: u3, matchKind: 'exact_name', ownerVideoHits: 2 }, [mkBgm(1, '影视飓风')], '影视飓风'), true);
+    assert.equal(shouldPlaceFeaturedUpBeforeBangumi({ up: u3, matchKind: 'author_dominant', ownerVideoHits: 3 }, [mkBgm(1, '三体')], '三体'), false);
+    assert.equal(shouldPlaceFeaturedUpBeforeBangumi({ up: u3, matchKind: 'author_dominant', ownerVideoHits: 3 }, [mkBgm(1, '三体广播剧')], '三体'), true);
+
+    assert.equal(resolveFeaturedUpSubtitle(u3), '知名科技UP主');
+    assert.equal(resolveFeaturedUpSubtitle(mkUp(1, '测试', { sign: '第一行\n  第二行  ' })), '第一行 第二行');
+  });
+
+  it('wires SearchPage (including immersive/normal pagination keyword decoupling), SearchFeaturedUpCard, and BiliFeedApi with stable IDs and zero Emoji (#494)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchFeaturedUpRules.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('resolveBiliUserSearchKeyword(kw)'), true);
+    assert.equal(apiSrc.includes('sortSearchUpsByKeyword(ups, kw'), true);
+    assert.equal(apiSrc.includes("uObj['official_verify']"), true);
+    assert.equal(apiSrc.includes("uObj['is_live']"), true);
+
+    assert.equal(pageSrc.includes('@State private searchedKeyword: string = \'\';'), true);
+    assert.equal(pageSrc.includes('@StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;'), true);
+    assert.equal(pageSrc.includes('!this.shouldShowFeaturedUps() && !this.shouldShowFeaturedBangumis()'), true);
+    assert.equal(pageSrc.includes('header: () => { this.featuredSearchHeader(); }'), true);
+    assert.equal(pageSrc.includes('SearchFeaturedUpCard({'), true);
+    // All 3 pagination paths (immersive onReachEnd, load-more footer, wide onReachEnd) use loadKw decoupled from draft query
+    assert.equal(pageSrc.split('void this.doSearch(loadKw, false);').length - 1, 3);
+
+    assert.equal(cardSrc.includes(".id('search_featured_up_section')"), true);
+    assert.equal(cardSrc.includes(".id('search_featured_up_card')"), true);
+    assert.equal(cardSrc.includes(".id('search_featured_up_all_btn')"), true);
+    assert.equal(cardSrc.includes(".id('search_featured_up_follow_btn')"), true);
+    assert.equal(cardSrc.includes(".id('search_featured_up_space_btn')"), true);
+    assert.equal(cardSrc.includes(".id('search_featured_up_live_btn')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'SearchFeaturedUpRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(cardSrc), false, 'SearchFeaturedUpCard.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(pageSrc), false, 'SearchPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(apiSrc), false, 'BiliFeedApi.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 157: Tablet/Wide-Screen Navigation Policy, Collapsible Side Rail & OS Anti-Parallel-Split Guard (#501)
+// ============================================================================
+describe('Suite 157: Tablet/Wide-Screen Navigation Policy, Collapsible Side Rail & OS Anti-Parallel-Split Guard (#501)', () => {
+  it('defaults strictly to bottom floating dock (never forcing left sidebar) and falls back to bottom below 600vp', () => {
+    assert.equal(TABLET_NAV_MODE_DEFAULT, TABLET_NAV_MODE_BOTTOM);
+    assert.equal(normalizeTabletNavMode(''), TABLET_NAV_MODE_BOTTOM);
+    assert.equal(normalizeTabletNavMode('unknown'), TABLET_NAV_MODE_BOTTOM);
+    assert.equal(normalizeTabletNavMode('side_left'), TABLET_NAV_MODE_SIDE_LEFT);
+    assert.equal(normalizeTabletNavMode('side_right'), TABLET_NAV_MODE_SIDE_RIGHT);
+
+    assert.equal(isWideViewportForTabletNav(390), false);
+    assert.equal(isWideViewportForTabletNav(TABLET_NAV_MIN_WIDTH_VP - 1), false);
+    assert.equal(isWideViewportForTabletNav(TABLET_NAV_MIN_WIDTH_VP), true);
+    assert.equal(isWideViewportForTabletNav(1280), true);
+    assert.equal(isWideViewportForTabletNav(Number.NaN), false);
+
+    assert.equal(resolveEffectiveShellNavMode(TABLET_NAV_MODE_BOTTOM, 1280), TABLET_NAV_MODE_BOTTOM);
+    assert.equal(isShellSideRailActive(TABLET_NAV_MODE_BOTTOM, 1280), false);
+
+    assert.equal(resolveEffectiveShellNavMode(TABLET_NAV_MODE_SIDE_LEFT, 390), TABLET_NAV_MODE_BOTTOM);
+    assert.equal(resolveEffectiveShellNavMode(TABLET_NAV_MODE_SIDE_RIGHT, 599), TABLET_NAV_MODE_BOTTOM);
+    assert.equal(resolveEffectiveShellNavMode(TABLET_NAV_MODE_SIDE_LEFT, 840), TABLET_NAV_MODE_SIDE_LEFT);
+    assert.equal(resolveEffectiveShellNavMode(TABLET_NAV_MODE_SIDE_RIGHT, 1280), TABLET_NAV_MODE_SIDE_RIGHT);
+    assert.equal(isShellSideRailActive(TABLET_NAV_MODE_SIDE_LEFT, 1280), true);
+    assert.equal(isShellSideRailActive(TABLET_NAV_MODE_SIDE_LEFT, 412), false);
+
+    assert.equal(tabletNavModeShortLabel(TABLET_NAV_MODE_BOTTOM), '底部悬浮');
+    assert.equal(tabletNavModeShortLabel(TABLET_NAV_MODE_SIDE_LEFT), '可收起左栏');
+    assert.equal(tabletNavModeShortLabel(TABLET_NAV_MODE_SIDE_RIGHT), '可收起右栏');
+    assert.ok(tabletNavModeLabel(TABLET_NAV_MODE_SIDE_LEFT).includes('可收起'));
+    assert.ok(tabletNavModeDesc(TABLET_NAV_MODE_BOTTOM).includes('底部悬浮'));
+    assert.ok(tabletNavModeToast(TABLET_NAV_MODE_SIDE_RIGHT).includes('可收起右侧'));
+  });
+
+  it('flattens default and custom dock entries into deduplicated side-rail items with anti-deadlock primary guard', () => {
+    const defItems = resolveSideRailItems(false, 'home,dynamic,listen,mine', 'capsule,orb:search', true, false);
+    assert.deepEqual(defItems, ['home', 'dynamic', 'listen', 'mine', 'search']);
+
+    const withStoryNoListen = resolveSideRailItems(false, 'home,dynamic,mine', 'capsule,orb:search', false, true);
+    assert.deepEqual(withStoryNoListen, ['home', 'dynamic', 'mine', 'story', 'search']);
+
+    const customItems = resolveSideRailItems(
+      true,
+      'home,dynamic,fav',
+      'orb:search,spacer:1,capsule,orb:dynamic,orb:settings',
+      true,
+      false
+    );
+    assert.deepEqual(customItems, ['search', 'home', 'dynamic', 'fav', 'settings']);
+
+    const guarded = resolveSideRailItems(true, 'search', 'orb:settings', false, false);
+    assert.equal(guarded[0], 'home');
+    assert.equal(guarded.includes('settings'), true);
+  });
+
+  it('clamps side-rail geometry to safe viewport height, auto-compacts on short landscape, and reclaims bottom padding', () => {
+    const tall = resolveSideRailMetrics(820, 5, false, 36, 20);
+    assert.equal(tall.railWidthVp, TABLET_SIDE_RAIL_WIDTH_VP);
+    assert.equal(tall.showLabels, true);
+    assert.equal(tall.scrollable, false);
+    assert.ok(tall.containerHeightVp <= 820 - tall.topSafeClearanceVp - tall.bottomSafeClearanceVp);
+
+    const compactPref = resolveSideRailMetrics(820, 5, true, 36, 20);
+    assert.equal(compactPref.railWidthVp, TABLET_SIDE_RAIL_COMPACT_WIDTH_VP);
+    assert.equal(compactPref.showLabels, false);
+
+    const shortMany = resolveSideRailMetrics(380, 9, false, 28, 16);
+    assert.equal(shortMany.scrollable, true);
+    assert.ok(shortMany.containerHeightVp <= 380 - shortMany.topSafeClearanceVp - shortMany.bottomSafeClearanceVp);
+
+    const reserveBottomDefault = resolveShellContentBottomReserveVp(TABLET_NAV_MODE_BOTTOM, 1280, 20, 94, 18, 0);
+    const reserveNarrowSide = resolveShellContentBottomReserveVp(TABLET_NAV_MODE_SIDE_LEFT, 390, 20, 94, 18, 0);
+    const reserveTabletSide = resolveShellContentBottomReserveVp(TABLET_NAV_MODE_SIDE_LEFT, 1280, 20, 94, 18, 0);
+    assert.equal(reserveBottomDefault, 132);
+    assert.equal(reserveNarrowSide, 132);
+    assert.equal(reserveTabletSide, 54);
+    assert.ok(reserveTabletSide < reserveBottomDefault - 60);
+  });
+
+  it('arbitrates outward collapse and inward expand horizontal swipe gestures while rejecting vertical scroll', () => {
+    assert.equal(shouldCollapseSideRailOnSwipe(TABLET_NAV_MODE_SIDE_LEFT, -34, 4), true);
+    assert.equal(shouldCollapseSideRailOnSwipe(TABLET_NAV_MODE_SIDE_LEFT, 34, 4), false);
+    assert.equal(shouldCollapseSideRailOnSwipe(TABLET_NAV_MODE_SIDE_LEFT, -34, 40), false);
+    assert.equal(shouldCollapseSideRailOnSwipe(TABLET_NAV_MODE_SIDE_RIGHT, 34, -5), true);
+    assert.equal(shouldCollapseSideRailOnSwipe(TABLET_NAV_MODE_SIDE_RIGHT, -34, 0), false);
+
+    assert.equal(shouldExpandSideRailOnSwipe(TABLET_NAV_MODE_SIDE_LEFT, 24, 3), true);
+    assert.equal(shouldExpandSideRailOnSwipe(TABLET_NAV_MODE_SIDE_LEFT, -24, 0), false);
+    assert.equal(shouldExpandSideRailOnSwipe(TABLET_NAV_MODE_SIDE_RIGHT, -24, 3), true);
+    assert.equal(shouldExpandSideRailOnSwipe(TABLET_NAV_MODE_SIDE_RIGHT, 24, 0), false);
+    assert.equal(shouldExpandSideRailOnSwipe(TABLET_NAV_MODE_SIDE_RIGHT, -24, 30), false);
+  });
+
+  it('verifies easy_go.json anti-parallel-split guard, PrefsStore closed-loop, ShellSideNavRail, InAppPip & HeroTransition sibling wiring, and zero Emoji (#501)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    assert.equal(modJson.module.easyGo, '$profile:easy_go');
+    assert.equal(modJson.module.deviceTypes.includes('tablet'), true);
+
+    const easyGo = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/profile/easy_go.json'), 'utf8'));
+    assert.equal(easyGo.common.displayModeOptions.wideWindowMode, 'original');
+    assert.equal(easyGo.common.displayModeOptions.squareWindowMode, 'original');
+    assert.equal(easyGo.tablet.displayModeOptions.wideWindowMode, 'original');
+    assert.equal(easyGo.tablet.displayModeOptions.squareWindowMode, 'original');
+
+    assert.equal(classifyPrefsFieldDomain('tabletNavMode'), 'general');
+
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/TabletNavPolicy.ets'), 'utf8');
+    const railSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellSideNavRail.ets'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const appSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const dockSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'), 'utf8');
+    const miniSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    const toastSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassToastHost.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
+
+    assert.equal(indexSrc.includes('.mode(NavigationMode.Stack)'), true);
+    assert.equal(shellSrc.includes('ShellSideNavRail({'), true);
+    assert.equal(railSrc.includes("id('shell_side_rail_collapse_btn')"), true);
+    assert.equal(railSrc.includes("id('shell_side_rail_expand_btn')"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.TABLET_NAV_MODE'), true);
+    assert.equal(backupSrc.includes("'tabletNavMode'"), true);
+    assert.equal(regSrc.includes("id: 'sr_tablet_nav_mode'"), true);
+    assert.equal(appSetSrc.includes("id('settings_appearance_tablet_nav_mode_row')"), true);
+    assert.equal(appSetSrc.includes("id('tablet_nav_opt_' + opt.id)"), true);
+    assert.equal(dockSetSrc.includes("id('dock_custom_tablet_nav_row')"), true);
+    assert.equal(miniSrc.includes('isShellSideRailActive(this.tabletNavMode, this.winWidthVp)'), true);
+    assert.equal(toastSrc.includes('isShellSideRailActive(this.tabletNavMode, this.winWidthVp)'), true);
+    assert.equal(pipSrc.includes('isShellSideRailActive(tabletNavMode, safeW)'), true, 'InAppPip must reclaim bottom clearance when side rail is active');
+    assert.equal(heroSrc.includes('StorageKeys.TABLET_NAV_MODE'), true, 'HeroTransition search dock signature must track tabletNavMode');
+    assert.equal(heroSrc.includes('StorageKeys.TABLET_NAV_COLLAPSED'), true, 'HeroTransition search dock signature must track tabletNavCollapsed');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkFiles: Array<[string, string]> = [
+      ['TabletNavPolicy.ets', policySrc],
+      ['ShellSideNavRail.ets', railSrc],
+      ['ShellPage.ets', shellSrc],
+      ['SettingsAppearancePages.ets', appSetSrc],
+      ['SettingsDockCustomPage.ets', dockSetSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ];
+    for (const [name, src] of checkFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 158: Playback Progress Seek Haptic Feedback, Hysteresis, Rate Limit & Cross-Player Wiring (#536)
+// ============================================================================
+describe('Suite 158: Playback Progress Seek Haptic Feedback, Hysteresis, Rate Limit & Cross-Player Wiring (#536)', () => {
+  it('resolves slide-seek span and adaptive haptic step cleanly across short, medium, long, and ultra-long durations', () => {
+    assert.equal(playerResolveSlideSeekSpanMs(0, 'full'), 0);
+    assert.equal(playerResolveSlideSeekSpanMs(-100, '60'), 0);
+    assert.equal(playerResolveSlideSeekSpanMs(300000, '30'), 30000);
+    assert.equal(playerResolveSlideSeekSpanMs(300000, '60'), 60000);
+    assert.equal(playerResolveSlideSeekSpanMs(300000, '90'), 90000);
+    assert.equal(playerResolveSlideSeekSpanMs(300000, '180'), 180000);
+    assert.equal(playerResolveSlideSeekSpanMs(12000, 'full'), 12000);
+    assert.equal(playerResolveSlideSeekSpanMs(300000, 'full'), 54641);
+    assert.equal(storyPanSeekSpanMs(0), 0);
+    assert.equal(storyPanSeekSpanMs(18000), 18000);
+    assert.equal(storyPanSeekSpanMs(180000), 60000);
+
+    assert.equal(playerResolveSeekHapticStepMs(10000, 10000), 1000);
+    assert.equal(playerResolveSeekHapticStepMs(12000, 60000), 1000);
+    assert.equal(playerResolveSeekHapticStepMs(300000, 30000), 1000);
+    assert.equal(playerResolveSeekHapticStepMs(300000, 55000), 2000);
+    assert.equal(playerResolveSeekHapticStepMs(300000, 60000), 2000);
+    assert.equal(playerResolveSeekHapticStepMs(600000, 90000), 3000);
+    assert.equal(playerResolveSeekHapticStepMs(3600000, 180000), 5000);
+    assert.equal(playerResolveSeekHapticStepMs(300000, 300000), 10000);
+    assert.equal(playerResolveSeekHapticStepMs(1200000, 1200000), 30000);
+    assert.equal(playerResolveSeekHapticStepMs(7200000, 7200000), 300000);
+    assert.equal(playerResolveSeekHapticStepMs(36000000, 36000000), 1500000);
+  });
+
+  it('maps [0, durationMs] monotonically with distinct start/end edge buckets across full sweep', () => {
+    const durMs: number = 60000;
+    const stepMs: number = 2000;
+    const endBucket: number = playerResolveSeekHapticEndBucket(durMs, stepMs);
+    assert.equal(playerResolveSeekHapticStep(-500, durMs, stepMs), 0);
+    assert.equal(playerResolveSeekHapticStep(0, durMs, stepMs), 0);
+    assert.equal(playerResolveSeekHapticStep(50, durMs, stepMs), 0);
+    assert.equal(playerResolveSeekHapticStep(51, durMs, stepMs), 1);
+    assert.equal(playerResolveSeekHapticStep(durMs - 51, durMs, stepMs) < endBucket, true);
+    assert.equal(playerResolveSeekHapticStep(durMs - 50, durMs, stepMs), endBucket);
+    assert.equal(playerResolveSeekHapticStep(durMs, durMs, stepMs), endBucket);
+    assert.equal(playerResolveSeekHapticStep(durMs + 5000, durMs, stepMs), endBucket);
+    assert.equal(playerResolveSeekHapticStep(Number.NaN, durMs, stepMs), 0);
+
+    let prev: number = 0;
+    const visited = new Set<number>();
+    for (let ms = 0; ms <= durMs; ms += 250) {
+      const b: number = playerResolveSeekHapticStep(ms, durMs, stepMs);
+      assert.ok(b >= prev, `Expected monotonic seek bucket at ms=${ms}: ${b} < ${prev}`);
+      prev = b;
+      visited.add(b);
+    }
+    assert.equal(visited.has(0), true);
+    assert.equal(visited.has(endBucket), true);
+    assert.ok(visited.size >= 31, `Expected >=31 distinct buckets, got ${visited.size}`);
+  });
+
+  it('enforces baseline silence, hysteresis anti-jitter, 36ms flick rate limit, edge confirmation, reanchor, and toggle gating', () => {
+    const tracker = new SeekHapticTracker();
+    assert.equal(tracker.update(5000, 100, true, true), false);
+
+    tracker.begin(10000, 300000, 60000);
+    assert.equal(tracker.getStepMs(), 2000);
+    const startStep: number = tracker.getLastStep();
+    assert.equal(startStep, playerResolveSeekHapticStep(10000, 300000, 2000));
+
+    assert.equal(tracker.update(9900, 100, true, true), false);
+    assert.equal(tracker.getLastStep(), startStep);
+
+    assert.equal(tracker.update(12200, 100, true, true), true);
+    const stepAfterTick: number = tracker.getLastStep();
+    assert.equal(stepAfterTick, playerResolveSeekHapticStep(12200, 300000, 2000));
+
+    assert.equal(tracker.update(12600, 200, true, true), false);
+
+    assert.equal(tracker.update(15000, 100 + SEEK_HAPTIC_MIN_INTERVAL_MS - 10, true, true), false);
+    assert.equal(tracker.getLastStep(), stepAfterTick);
+    assert.equal(tracker.update(17000, 100 + SEEK_HAPTIC_MIN_INTERVAL_MS, true, true), true);
+    assert.equal(tracker.getLastStep(), playerResolveSeekHapticStep(17000, 300000, 2000));
+
+    tracker.begin(400, 60000, 60000);
+    assert.equal(tracker.update(0, 10, true, true), true);
+    assert.equal(tracker.getLastStep(), 0);
+    assert.equal(tracker.update(0, 60, true, true), false);
+    assert.equal(tracker.update(20, 120, true, true), false);
+
+    tracker.begin(59600, 60000, 60000);
+    assert.equal(tracker.update(60000, 10, true, true), true);
+    assert.equal(tracker.getLastStep(), playerResolveSeekHapticEndBucket(60000, 2000));
+    assert.equal(tracker.update(60000, 60, true, true), false);
+    assert.equal(tracker.update(59980, 120, true, true), false);
+
+    const edgeEval = playerEvalSeekHaptic(60000, 60000, 2000, 30, 58500, 100, 105, true, true);
+    assert.equal(edgeEval.shouldTick, true);
+
+    tracker.begin(10000, 300000, 60000);
+    tracker.reanchor(20000, 500);
+    assert.equal(tracker.getLastStep(), playerResolveSeekHapticStep(20000, 300000, 2000));
+    assert.equal(tracker.update(20500, 550, true, true), false);
+    assert.equal(tracker.update(22500, 510, true, true), false);
+    assert.equal(tracker.update(22500, 550, true, true), true);
+
+    tracker.begin(10000, 300000, 60000);
+    assert.equal(tracker.update(14000, 100, true, false), false);
+    assert.equal(tracker.update(18000, 200, false, true), false);
+    assert.equal(tracker.getLastStep(), playerResolveSeekHapticStep(18000, 300000, 2000));
+    assert.equal(tracker.update(18000, 300, true, true), false);
+
+    tracker.reset();
+    assert.equal(tracker.getLastStep(), -1);
+    assert.equal(tracker.update(10000, 400, true, true), false);
+  });
+
+  it('defaults seekHaptics to true, routes strictly to playback domain, and wires Player/Story/Audio/Cast/Settings/Backup/Registry with zero Emoji', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.seekHaptics, true);
+    assert.equal(classifyPrefsFieldDomain('seekHaptics'), 'playback');
+    const changed = computeChangedPrefsDomains(def, Object.assign({}, def, { seekHaptics: false }));
+    assert.equal(changed.playback, true);
+    assert.equal(changed.appearance, false);
+    assert.equal(changed.danmaku, false);
+    assert.equal(changed.filter, false);
+    assert.equal(changed.general, false);
+
+    const storageKeysSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const engineSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const playerSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const audioSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const castSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCastSheet.ets'), 'utf8');
+    const appearSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const gestureSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc: string = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(storageKeysSrc.includes("SEEK_HAPTICS: string = 'seekHaptics'"), true);
+    assert.equal(prefsSrc.includes("mergeBool('seekHaptics', def.seekHaptics)"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SEEK_HAPTICS, cfg.seekHaptics)'), true);
+    assert.equal(backupSrc.includes("'seekHaptics'"), true);
+
+    assert.equal(playerSrc.includes('this.seekHaptics.begin('), true);
+    assert.equal(playerSrc.includes('this.seekHaptics.update(this.dragPreviewMs, Date.now(), cfg.haptics, cfg.seekHaptics)'), true);
+    assert.equal(playerSrc.includes('this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
+    assert.equal(playerSrc.includes('this.seekHaptics.reanchor(this.dragPreviewMs, Date.now())'), true);
+    assert.ok(playerSrc.split('this.seekHaptics.reset()').length - 1 >= 6, 'PlayerPage must reset seekHaptics across pan/slider/cancel/pinch');
+
+    assert.equal(storySrc.includes('this.seekHaptics.begin(this.currentMs, this.durationMs, storyPanSeekSpanMs(this.durationMs))'), true);
+    assert.equal(storySrc.includes('this.seekHaptics.update(this.seekPreviewMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
+    assert.equal(storySrc.includes('this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
+    assert.equal(storySrc.includes('this.seekHaptics.reanchor(this.seekPreviewMs, Date.now())'), true);
+    assert.equal(storySrc.includes('this.seekActiveStoryWithSponsorCheck(val, true);'), true, 'StoryPage must preserve #515 SponsorBlock seek path alongside #536 haptics');
+    assert.ok(storySrc.split('this.seekHaptics.reset()').length - 1 >= 8, 'StoryPage must reset seekHaptics across pan/slider/lock/slide/hide/disappear');
+
+    assert.equal(audioSrc.includes('this.seekHaptics.begin(val, this.audioDurMs, this.audioDurMs)'), true);
+    assert.equal(audioSrc.includes('this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
+    assert.ok(audioSrc.split('this.seekHaptics.reset()').length - 1 >= 3, 'AudioPlayerPage must reset seekHaptics on end/track-change/disappear');
+
+    assert.equal(castSrc.includes('this.castSeekHaptics.begin(valMs, durMs, durMs)'), true);
+    assert.equal(castSrc.includes('this.castSeekHaptics.update(valMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)'), true);
+    assert.ok(castSrc.split('this.castSeekHaptics.reset()').length - 1 >= 2, 'PlayerCastSheet must reset castSeekHaptics on end/disappear');
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_seek_haptics_toggle')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_seek_haptics_toggle')"), true);
+    assert.equal(gestureSrc.includes('c.seekHaptics = v; }, false'), true, 'Toggling seekHaptics in GesturePage must not overwrite gesturePreset');
+    assert.equal(regSrc.includes("id: 'sr_seek_haptics'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const touchedFiles: Array<[string, string]> = [
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['PlayerCastSheet.ets', castSrc],
+      ['SettingsGesturePage.ets', gestureSrc],
+      ['SettingsAppearancePages.ets', appearSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ];
+    for (const [name, src] of touchedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

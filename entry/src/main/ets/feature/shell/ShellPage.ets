@@ -42,6 +42,12 @@ import {
   resolveDynamicBadgeRenderState
 } from '../../common/DynamicUnreadPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  TabletNavMode,
+  resolveEffectiveShellNavMode,
+  resolveSideRailItems
+} from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -57,6 +63,7 @@ import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { ListenTabPage } from '../listen/ListenTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
+import { ShellSideNavRail } from './ShellSideNavRail';
 import { setDockHidden, setTopBarHidden } from './ShellTopBar';
 
 const DOCK_SWAP_ORB_SPRING: ICurve = curves.springMotion(0.46, 0.78);
@@ -237,6 +244,8 @@ export struct ShellPage {
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink(StorageKeys.DOCK_DYNAMIC_BADGE_MODE) @Watch('onDockDynamicBadgeModeChanged')
   dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
+  @StorageLink(StorageKeys.TABLET_NAV_COLLAPSED) tabletNavCollapsed: boolean = false;
   @StorageLink(StorageKeys.DYN_UNREAD_COUNT) dynUnreadCount: number = 0;
   @StorageLink(StorageKeys.DYN_UNREAD_DOT) dynUnreadDot: boolean = false;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
@@ -1268,6 +1277,29 @@ export struct ShellPage {
     return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) && this.dockAutoHide && this.dockHidden;
   }
 
+  private effectiveShellNavMode(): TabletNavMode {
+    return resolveEffectiveShellNavMode(this.tabletNavMode, this.dockViewportWidth());
+  }
+
+  private isSideRailActive(): boolean {
+    return this.effectiveShellNavMode() !== TABLET_NAV_MODE_BOTTOM;
+  }
+
+  private resolvedSideRailItems(): string[] {
+    return resolveSideRailItems(
+      this.dockCustomOn,
+      this.dockCapsuleItemsKey,
+      this.dockBottomSlotsKey,
+      this.listenEntryOn,
+      this.storyEntryOn
+    );
+  }
+
+  private setSideRailCollapsed(nextCollapsed: boolean): void {
+    this.tabletNavCollapsed = nextCollapsed;
+    AppStorage.setOrCreate(StorageKeys.TABLET_NAV_COLLAPSED, nextCollapsed);
+  }
+
   /** 方向感知阶梯延时：隐藏时右侧浮岛先退，恢复时左侧浮岛先回 */
   private dockPartAnim(orderFromLeft: number): AnimateParam {
     const hiding: boolean = this.isDockCollapsed();
@@ -1754,11 +1786,47 @@ export struct ShellPage {
       .translate({ x: this.tabContentShiftX })
       .scale({ x: this.tabContentScale, y: this.tabContentScale })
 
-      // 独立悬浮底栏浮岛层
-      this.floatingDockBar()
+      // 独立悬浮导航层（默认全端底部悬浮，宽屏按需切换可收起左/右侧悬浮栏）
+      if (this.isSideRailActive()) {
+        ShellSideNavRail({
+          side: this.effectiveShellNavMode(),
+          tabIdx: this.tabIdx,
+          tabSwitchTick: this.tabSwitchTick,
+          collapsed: this.tabletNavCollapsed,
+          autoHidden: this.isDockCollapsed(),
+          items: this.resolvedSideRailItems(),
+          searchHeroNodeId: this.searchOrbNodeId,
+          storyHeroNodeId: this.storyOrbNodeId,
+          dynBadgeVisible: this.dynamicBadgeRenderState().visible,
+          dynBadgeDotOnly: this.dynamicBadgeRenderState().dotOnly,
+          dynBadgeText: this.dynamicBadgeRenderState().text,
+          dynBadgeNumeric: this.dynamicBadgeRenderState().numericCount,
+          dynBadgeAllowNumericAnim: this.dynamicBadgeRenderState().allowNumericTransition,
+          mineUnreadMsg: this.mineUnreadMsg,
+          iconOnly: this.shouldHideCapsuleLabel(),
+          onSelectItem: (itemId: string, sourceNodeId: string) => {
+            this.triggerDockItem(itemId, sourceNodeId);
+          },
+          onToggleCollapsed: (nextCollapsed: boolean) => {
+            this.setSideRailCollapsed(nextCollapsed);
+          }
+        })
+      } else {
+        this.floatingDockBar()
+      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)
+    .onAreaChange((_o: Area, n: Area) => {
+      const w: number = Number(n.width);
+      if (Number.isFinite(w) && w > 100 && Math.abs(w - this.dockHostWidthVp) > 0.5) {
+        const firstMeasure: boolean = this.dockHostWidthVp <= 0;
+        this.dockHostWidthVp = w;
+        if (firstMeasure && !this.dockLayoutReady) {
+          this.armDockPositionAnimSoon();
+        }
+      }
+    })
   }
 }

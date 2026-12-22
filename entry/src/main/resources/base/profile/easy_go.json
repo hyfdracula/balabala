@@ -1,0 +1,14 @@
+{
+  "common": {
+    "displayModeOptions": {
+      "wideWindowMode": "original",
+      "squareWindowMode": "original"
+    }
+  },
+  "tablet": {
+    "displayModeOptions": {
+      "wideWindowMode": "original",
+      "squareWindowMode": "original"
+    }
+  }
+}

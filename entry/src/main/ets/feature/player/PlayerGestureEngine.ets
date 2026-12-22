@@ -185,6 +185,262 @@ export class BrightnessHapticTracker {
   }
 }
 
+export const SEEK_HAPTIC_MIN_STEP_MS: number = 1000;
+export const SEEK_HAPTIC_TARGET_STEPS_PER_SPAN: number = 24;
+export const SEEK_HAPTIC_HYSTERESIS_RATIO: number = 0.35;
+export const SEEK_HAPTIC_MIN_HYSTERESIS_MS: number = 250;
+export const SEEK_HAPTIC_MIN_INTERVAL_MS: number = 36;
+export const SEEK_HAPTIC_EDGE_MAX_EPS_MS: number = 50;
+
+const SEEK_HAPTIC_STEP_LADDER_MS: number[] = [
+  1000, 2000, 3000, 5000, 10000, 15000, 30000, 60000, 120000, 300000
+];
+
+export interface SeekHapticEvalResult {
+  shouldTick: boolean;
+  nextStep: number;
+  nextValMs: number;
+  nextTickTs: number;
+}
+
+/**
+ * 解析画面横向滑动调节进度满参考宽度对应的快进/快退总跨度（毫秒）：
+ * 与 `playerComputeSlideSeekDeltaMs` 共用单一真相源，保证手势位移与触感刻度步距严格同源。
+ */
+export function playerResolveSlideSeekSpanMs(durationMs: number, rangeCfg: string): number {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return 0;
+  }
+  if (rangeCfg === '30') {
+    return 30000;
+  }
+  if (rangeCfg === '60') {
+    return 60000;
+  }
+  if (rangeCfg === '90') {
+    return 90000;
+  }
+  if (rangeCfg === '180') {
+    return 180000;
+  }
+  const durSec: number = durationMs / 1000;
+  const adaptiveSec: number = Math.min(durSec * 0.6, 20 + Math.sqrt(durSec) * 2.0);
+  return Math.min(durationMs, Math.max(15000, Math.round(adaptiveSec * 1000)));
+}
+
+/**
+ * 将本次滑动有效跨度（横滑为 `panSpanMs`，进度条拖动为 `durationMs`）映射为规整时间刻度（1s / 2s / 3s / 5s / 10s...）：
+ * - 短视频 / 精细档位最小 1s 对齐秒数跳变；
+ * - 中长视频每满行程约 18~28 个刻度，与亮度/音量 ~12~22vp/刻度 的手感保持一致；
+ * - 超长视频（如 10h）按整分钟平滑缩放，避免进度条微移过密震动。
+ */
+export function playerResolveSeekHapticStepMs(durationMs: number, spanMs: number): number {
+  const safeDur: number = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  if (safeDur <= 0) {
+    return SEEK_HAPTIC_MIN_STEP_MS;
+  }
+  const safeSpan: number = Number.isFinite(spanMs) && spanMs > 0
+    ? Math.min(safeDur, spanMs)
+    : safeDur;
+  const rawStepMs: number = safeSpan / SEEK_HAPTIC_TARGET_STEPS_PER_SPAN;
+  if (rawStepMs <= SEEK_HAPTIC_MIN_STEP_MS) {
+    return SEEK_HAPTIC_MIN_STEP_MS;
+  }
+  const maxLadder: number = SEEK_HAPTIC_STEP_LADDER_MS[SEEK_HAPTIC_STEP_LADDER_MS.length - 1];
+  if (rawStepMs >= maxLadder) {
+    return Math.max(maxLadder, Math.floor(rawStepMs / 60000) * 60000);
+  }
+  let chosen: number = SEEK_HAPTIC_MIN_STEP_MS;
+  for (let i = 0; i < SEEK_HAPTIC_STEP_LADDER_MS.length; i++) {
+    if (SEEK_HAPTIC_STEP_LADDER_MS[i] <= rawStepMs) {
+      chosen = SEEK_HAPTIC_STEP_LADDER_MS[i];
+    } else {
+      break;
+    }
+  }
+  return chosen;
+}
+
+function playerResolveSeekHapticEdgeEpsMs(durationMs: number): number {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return 0;
+  }
+  return Math.min(SEEK_HAPTIC_EDGE_MAX_EPS_MS, durationMs * 0.02);
+}
+
+export function playerResolveSeekHapticEndBucket(durationMs: number, stepMs: number): number {
+  const safeDur: number = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  const safeStep: number = Number.isFinite(stepMs) && stepMs >= SEEK_HAPTIC_MIN_STEP_MS
+    ? stepMs
+    : SEEK_HAPTIC_MIN_STEP_MS;
+  return 2 + Math.floor(safeDur / safeStep);
+}
+
+/**
+ * 将 [0, durationMs] 连续播放进度单调映射到触感刻度：
+ * 0 = 起点 00:00 端点 / 1..N = 规整时间刻度桶 / endBucket = 片尾端点。
+ */
+export function playerResolveSeekHapticStep(targetMs: number, durationMs: number, stepMs: number): number {
+  const safeDur: number = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  if (safeDur <= 0) {
+    return 0;
+  }
+  const safeStep: number = Number.isFinite(stepMs) && stepMs >= SEEK_HAPTIC_MIN_STEP_MS
+    ? stepMs
+    : SEEK_HAPTIC_MIN_STEP_MS;
+  const safeTarget: number = Number.isFinite(targetMs) ? targetMs : 0;
+  const clamped: number = Math.max(0, Math.min(safeDur, safeTarget));
+  const edgeEps: number = playerResolveSeekHapticEdgeEpsMs(safeDur);
+  if (clamped <= edgeEps) {
+    return 0;
+  }
+  const endBucket: number = playerResolveSeekHapticEndBucket(safeDur, safeStep);
+  if (clamped >= safeDur - edgeEps) {
+    return endBucket;
+  }
+  return 1 + Math.floor(clamped / safeStep);
+}
+
+/**
+ * 纯函数播放进度滑动触感判定（含防抖滞回、高速甩滑限流、端点独立确认与零连震）：
+ * - 首次采样（lastStep < 0）仅建基线不起手误震；
+ * - 同刻度内微移或持续贴边拖动（00:00 / 片尾）不重复震动；
+ * - 非端点跨刻度需满足位移 >= max(250ms, 0.35 * stepMs)，杜绝停在边界微颤连震；
+ * - 非端点高速甩滑限流 >= 36ms，避免短时间密集脉冲糊成连震或堵塞马达 IPC；
+ * - 抵达 00:00 / 片尾端点豁免滞回与限流，立即给一次清晰端点确认；
+ * - 仅当总震动开关与进度调节震感开关同时开启时返回 shouldTick = true。
+ */
+export function playerEvalSeekHaptic(
+  targetMs: number,
+  durationMs: number,
+  stepMs: number,
+  lastStep: number,
+  lastValMs: number,
+  lastTickTs: number,
+  nowMs: number,
+  hapticsEnabled: boolean,
+  seekHapticsEnabled: boolean
+): SeekHapticEvalResult {
+  const safeDur: number = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  if (safeDur <= 0) {
+    return { shouldTick: false, nextStep: lastStep, nextValMs: lastValMs, nextTickTs: lastTickTs };
+  }
+  const safeStep: number = Number.isFinite(stepMs) && stepMs >= SEEK_HAPTIC_MIN_STEP_MS
+    ? stepMs
+    : SEEK_HAPTIC_MIN_STEP_MS;
+  const safeTarget: number = Number.isFinite(targetMs) ? targetMs : 0;
+  const clamped: number = Math.max(0, Math.min(safeDur, safeTarget));
+  const step: number = playerResolveSeekHapticStep(clamped, safeDur, safeStep);
+  const safeNow: number = Number.isFinite(nowMs) ? nowMs : 0;
+
+  if (lastStep < 0) {
+    return { shouldTick: false, nextStep: step, nextValMs: clamped, nextTickTs: lastTickTs };
+  }
+  if (step === lastStep) {
+    return { shouldTick: false, nextStep: lastStep, nextValMs: lastValMs, nextTickTs: lastTickTs };
+  }
+
+  const endBucket: number = playerResolveSeekHapticEndBucket(safeDur, safeStep);
+  const isEdge: boolean = step === 0 || step === endBucket;
+  const hysteresisMs: number = Math.max(
+    SEEK_HAPTIC_MIN_HYSTERESIS_MS,
+    Math.round(safeStep * SEEK_HAPTIC_HYSTERESIS_RATIO)
+  );
+
+  if (!isEdge && Math.abs(clamped - lastValMs) < hysteresisMs) {
+    return { shouldTick: false, nextStep: lastStep, nextValMs: lastValMs, nextTickTs: lastTickTs };
+  }
+
+  const canTick: boolean = hapticsEnabled && seekHapticsEnabled;
+  if (canTick && !isEdge && lastTickTs >= 0 && safeNow >= lastTickTs &&
+    (safeNow - lastTickTs) < SEEK_HAPTIC_MIN_INTERVAL_MS) {
+    return { shouldTick: false, nextStep: lastStep, nextValMs: lastValMs, nextTickTs: lastTickTs };
+  }
+
+  return {
+    shouldTick: canTick,
+    nextStep: step,
+    nextValMs: clamped,
+    nextTickTs: canTick ? safeNow : lastTickTs
+  };
+}
+
+/**
+ * 播放页 / Story / 音频页 / 投屏面板共用的进度滑动刻度触感跟踪器（零 SDK 依赖，统一 begin / update / reanchor / reset 契约）。
+ */
+export class SeekHapticTracker {
+  private durationMs: number = 0;
+  private stepMs: number = SEEK_HAPTIC_MIN_STEP_MS;
+  private lastStep: number = -1;
+  private lastValMs: number = 0;
+  private lastTickTs: number = -1;
+
+  begin(startMs: number, durationMs: number, spanMs: number): void {
+    const safeDur: number = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    this.durationMs = safeDur;
+    if (safeDur <= 0) {
+      this.reset();
+      return;
+    }
+    this.stepMs = playerResolveSeekHapticStepMs(safeDur, spanMs);
+    const safeStart: number = Number.isFinite(startMs) ? startMs : 0;
+    const clamped: number = Math.max(0, Math.min(safeDur, safeStart));
+    this.lastStep = playerResolveSeekHapticStep(clamped, safeDur, this.stepMs);
+    this.lastValMs = clamped;
+    this.lastTickTs = -1;
+  }
+
+  reanchor(currentMs: number, nowMs: number): void {
+    if (this.durationMs <= 0) {
+      return;
+    }
+    const safeCur: number = Number.isFinite(currentMs) ? currentMs : 0;
+    const clamped: number = Math.max(0, Math.min(this.durationMs, safeCur));
+    this.lastStep = playerResolveSeekHapticStep(clamped, this.durationMs, this.stepMs);
+    this.lastValMs = clamped;
+    this.lastTickTs = Number.isFinite(nowMs) ? nowMs : -1;
+  }
+
+  update(
+    targetMs: number,
+    nowMs: number,
+    hapticsEnabled: boolean,
+    seekHapticsEnabled: boolean
+  ): boolean {
+    const res: SeekHapticEvalResult = playerEvalSeekHaptic(
+      targetMs,
+      this.durationMs,
+      this.stepMs,
+      this.lastStep,
+      this.lastValMs,
+      this.lastTickTs,
+      nowMs,
+      hapticsEnabled,
+      seekHapticsEnabled
+    );
+    this.lastStep = res.nextStep;
+    this.lastValMs = res.nextValMs;
+    this.lastTickTs = res.nextTickTs;
+    return res.shouldTick;
+  }
+
+  reset(): void {
+    this.durationMs = 0;
+    this.stepMs = SEEK_HAPTIC_MIN_STEP_MS;
+    this.lastStep = -1;
+    this.lastValMs = 0;
+    this.lastTickTs = -1;
+  }
+
+  getLastStep(): number {
+    return this.lastStep;
+  }
+
+  getStepMs(): number {
+    return this.stepMs;
+  }
+}
+
 export interface ZoomHudMetrics {
   norm: number;
   barWidth: number;

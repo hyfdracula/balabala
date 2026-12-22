@@ -5,6 +5,8 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CastManager, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { SeekHapticTracker } from './PlayerGestureEngine';
 import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from './PlayerSliderClockRules';
 import { SystemCastPickerCardView } from './PlayerWidgets';
 
@@ -39,6 +41,11 @@ export struct PlayerCastSheetView {
   @StorageLink('accentRev') accentRev: number = 0;
 
   private castSliderDragging: boolean = false;
+  private readonly castSeekHaptics: SeekHapticTracker = new SeekHapticTracker();
+
+  aboutToDisappear(): void {
+    this.castSeekHaptics.reset();
+  }
 
   @Builder
   private systemPickerCardBuilder() {
@@ -96,11 +103,22 @@ export struct PlayerCastSheetView {
                 .layoutWeight(1)
                 .selectedColor(Tokens.accent)
                 .onChange((val: number, mode: SliderChangeMode) => {
+                  const durMs: number = Math.max(0, this.castState.durationSec * 1000);
+                  const valMs: number = Math.max(0, val * 1000);
                   if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    if (mode === SliderChangeMode.Begin || !this.castSliderDragging) {
+                      this.castSeekHaptics.begin(valMs, durMs, durMs);
+                    } else {
+                      const seekCfg: AppSettings = PrefsStore.settings();
+                      if (this.castSeekHaptics.update(valMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+                        Haptics.tick();
+                      }
+                    }
                     this.castSliderDragging = true;
                   } else {
                     const wasDragging: boolean = this.castSliderDragging;
                     this.castSliderDragging = false;
+                    this.castSeekHaptics.reset();
                     if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasDragging)) {
                       return;
                     }

@@ -55,6 +55,16 @@ import {
   dockDynamicBadgeModeDesc,
   normalizeDockDynamicBadgeMode
 } from '../../common/DynamicUnreadPolicy';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  TABLET_NAV_MODE_DEFAULT,
+  TABLET_NAV_MODE_SIDE_LEFT,
+  TABLET_NAV_MODE_SIDE_RIGHT,
+  TabletNavMode,
+  normalizeTabletNavMode,
+  tabletNavModeDesc,
+  tabletNavModeToast
+} from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -143,6 +153,12 @@ const DYNAMIC_BADGE_OPTIONS: PickOption[] = [
   { id: DOCK_DYNAMIC_BADGE_OFF, label: '关闭' },
   { id: DOCK_DYNAMIC_BADGE_COUNT, label: '数字角标' },
   { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点' }
+];
+
+const TABLET_NAV_CHIP_OPTIONS: PickOption[] = [
+  { id: TABLET_NAV_MODE_BOTTOM, label: '底部悬浮' },
+  { id: TABLET_NAV_MODE_SIDE_LEFT, label: '可收起左栏' },
+  { id: TABLET_NAV_MODE_SIDE_RIGHT, label: '可收起右栏' }
 ];
 
 const ADD_TARGET_OPTIONS: PickOption[] = [
@@ -607,6 +623,7 @@ export struct SettingsDockCustomPage {
         ? ['capsule', 'search', 'story']
         : DEFAULT_DOCK_SLOT_ORDER.slice();
       c.dockCustomSmartGrip = false;
+      c.tabletNavMode = TABLET_NAV_MODE_DEFAULT;
     });
     Toast.ok('已恢复默认导航栏布局');
   }
@@ -634,7 +651,7 @@ export struct SettingsDockCustomPage {
       this.cfg.dockActiveBg,
       this.cfg.dockBottomOffsetVp,
       this.cfg.dockDynamicBadgeMode
-    );
+    ) && normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_DEFAULT;
   }
 
   private commitDockOffset(nextVal: number): void {
@@ -656,6 +673,7 @@ export struct SettingsDockCustomPage {
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
       c.dockDynamicBadgeMode = DOCK_DYNAMIC_BADGE_DEFAULT;
+      c.tabletNavMode = TABLET_NAV_MODE_DEFAULT;
     });
     AppStorage.setOrCreate('dockHidden', false);
     Toast.ok('已恢复视觉样式与交互微调默认项');
@@ -3106,6 +3124,25 @@ export struct SettingsDockCustomPage {
                     }
                   })
                     .id('dock_custom_dyn_badge_row')
+                  SettingsDivider()
+                  SettingsChipSelectorRow({
+                    icon: $r('sys.symbol.uiwindow_split_1x2'),
+                    selectedId: normalizeTabletNavMode(this.cfg.tabletNavMode),
+                    idPrefix: 'dock_chip_tabletnav',
+                    title: '平板 / 大屏导航栏形态',
+                    subtitle: tabletNavModeDesc(this.cfg.tabletNavMode),
+                    options: TABLET_NAV_CHIP_OPTIONS,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                    onPick: (id: string) => {
+                      const nextMode: TabletNavMode = normalizeTabletNavMode(id);
+                      this.save((c: AppSettings) => {
+                        c.tabletNavMode = nextMode;
+                      });
+                      Toast.ok(tabletNavModeToast(nextMode));
+                    }
+                  })
+                    .id('dock_custom_tablet_nav_row')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_down'),

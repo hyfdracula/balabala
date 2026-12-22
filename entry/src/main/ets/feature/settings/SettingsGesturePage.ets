@@ -510,6 +510,22 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekCancelUp = v; }); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.a_4d_vibration'),
+                title: '进度调节震感反馈',
+                subtitle: !this.cfg.haptics
+                  ? '需先在「外观设置 → 触感反馈」开启「震动反馈」总开关'
+                  : (!this.cfg.slideSeekOn
+                    ? '画面横滑已关闭，当前仅拖动进度条与 Story 竖屏生效（与「外观设置」同步）'
+                    : '横向滑动画面或拖动进度条调节播放进度时按刻度触发线性马达震动（与「外观设置」同步）'),
+                isOn: this.cfg.seekHaptics,
+                disabled: !this.cfg.haptics,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.seekHaptics = v; }, false); }
+              })
+                .id('settings_gesture_seek_haptics_toggle')
+              SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                 title: '中区竖滑进退全屏',
@@ -933,7 +949,9 @@ export struct SettingsGesturePage {
                 + (this.cfg.doubleTapAction !== 'none' && this.cfg.doubleTapSilentPause ? ' · 静默暂停' : '')
                 + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
               Text('横向滑动：' + (this.cfg.slideSeekOn
-                ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '') + '）')
+                ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange)
+                  + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '')
+                  + (this.cfg.haptics && this.cfg.seekHaptics ? ' · 震感' : '') + '）')
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('竖向滑动：' + (this.cfg.verticalGestureMode === 'off'
                 ? '已关闭'

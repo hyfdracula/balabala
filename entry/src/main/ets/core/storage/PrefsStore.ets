@@ -96,6 +96,11 @@ import {
   normalizeDynamicBaselineId
 } from '../../common/DynamicUnreadPolicy';
 import {
+  TABLET_NAV_MODE_DEFAULT,
+  TabletNavMode,
+  normalizeTabletNavMode
+} from '../../common/TabletNavPolicy';
+import {
   DEFAULT_DOCK_BOTTOM_SLOTS,
   DEFAULT_DOCK_CAPSULE_ITEMS,
   DEFAULT_DOCK_SLOT_ORDER,
@@ -454,6 +459,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
   dockDynamicBadgeMode: DockDynamicBadgeMode; // 导航栏动态标签新动态角标模式：'off' 关闭（默认） | 'count' 数字角标 | 'dot' 精简红点
+  tabletNavMode: TabletNavMode; // 平板/大屏导航栏形态：'bottom' 底部悬浮（默认，不强制左侧栏） | 'side_left' 可收起左栏 | 'side_right' 可收起右栏
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
   dockSearchPos: string; // 'dock_orb' | 'top_bar' | 'both' | 'dock_tab' | 'hidden'
   dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
@@ -487,6 +493,7 @@ export interface AppSettings extends DockCustomSnapshot {
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
   brightnessHaptics: boolean;
+  seekHaptics: boolean;
   appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
 
   // 播放行为与窗口接续
@@ -842,6 +849,7 @@ export function defaultAppSettings(): AppSettings {
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
     dockDynamicBadgeMode: DOCK_DYNAMIC_BADGE_DEFAULT,
+    tabletNavMode: TABLET_NAV_MODE_DEFAULT,
     dockCustomOn: false,
     dockSearchPos: DOCK_SEARCH_POS_DEFAULT,
     dockStoryPos: DOCK_STORY_POS_DEFAULT,
@@ -875,6 +883,7 @@ export function defaultAppSettings(): AppSettings {
     likeHaptics: true,
     tripleHoldHaptics: true,
     brightnessHaptics: true,
+    seekHaptics: true,
     appIcon: '',
 
     bgPlay: true,
@@ -1537,6 +1546,9 @@ export class PrefsStore {
         out.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(
           mergeStr('dockDynamicBadgeMode', def.dockDynamicBadgeMode)
         );
+        out.tabletNavMode = normalizeTabletNavMode(
+          mergeStr('tabletNavMode', def.tabletNavMode)
+        );
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
@@ -1571,6 +1583,7 @@ export class PrefsStore {
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
         out.brightnessHaptics = mergeBool('brightnessHaptics', def.brightnessHaptics);
+        out.seekHaptics = mergeBool('seekHaptics', def.seekHaptics);
         out.appIcon = mergeStr('appIcon', def.appIcon);
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
@@ -2387,6 +2400,7 @@ export class PrefsStore {
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
     next.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(next.dockDynamicBadgeMode);
+    next.tabletNavMode = normalizeTabletNavMode(next.tabletNavMode);
     const dockNorm: NormalizedDockLayout = next.dockCustomVersion >= DOCK_CUSTOM_VERSION_CURRENT
       ? normalizeDockLayoutV2(
         next.dockCapsuleItems,
@@ -2638,6 +2652,7 @@ export class PrefsStore {
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
     AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics);
+    AppStorage.setOrCreate(StorageKeys.SEEK_HAPTICS, cfg.seekHaptics);
     DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale);
     AppStorage.setOrCreate('fontScale', cfg.fontScale);
     AppStorage.setOrCreate('uiScale', cfg.uiScale);
@@ -2665,6 +2680,11 @@ export class PrefsStore {
       StorageKeys.DOCK_DYNAMIC_BADGE_MODE,
       normalizeDockDynamicBadgeMode(cfg.dockDynamicBadgeMode)
     );
+    const normTabletNav: TabletNavMode = normalizeTabletNavMode(cfg.tabletNavMode);
+    AppStorage.setOrCreate(StorageKeys.TABLET_NAV_MODE, normTabletNav);
+    if (normTabletNav === TABLET_NAV_MODE_DEFAULT) {
+      AppStorage.setOrCreate(StorageKeys.TABLET_NAV_COLLAPSED, false);
+    }
     const dockNorm: NormalizedDockLayout = normalizeDockLayoutV2(
       cfg.dockCapsuleItems,
       cfg.dockBottomSlots,

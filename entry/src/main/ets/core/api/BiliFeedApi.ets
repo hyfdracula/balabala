@@ -41,6 +41,10 @@ import {
   sanitizeStoryTrackId,
   selectRcmdBackfill
 } from '../../feature/story/StoryProtocolHelpers';
+import {
+  resolveBiliUserSearchKeyword,
+  sortSearchUpsByKeyword
+} from '../../feature/search/SearchFeaturedUpRules';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
@@ -2841,13 +2845,14 @@ export class BiliFeedApi {
       }
     }
 
-    const ups: SearchUpItem[] = [];
+    let ups: SearchUpItem[] = [];
     const bangumis: BangumiCardItem[] = [];
     const lives: VideoCardItem[] = [];
     if (page === 1) {
+      const userKw: string = resolveBiliUserSearchKeyword(kw);
       const extraRes = await Promise.all([
         BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
-          'search_type': 'bili_user', 'keyword': kw, 'page': '1', 'page_size': '10'
+          'search_type': 'bili_user', 'keyword': userKw, 'page': '1', 'page_size': '10'
         }),
         BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
           'search_type': 'media_bangumi', 'keyword': kw, 'page': '1', 'page_size': '12'
@@ -2870,20 +2875,38 @@ export class BiliFeedApi {
             if (uObj === null) {
               continue;
             }
-            const mid: number = asNum(uObj['mid']);
+            const mid: number = Math.floor(asNum(uObj['mid']));
             if (mid <= 0) {
               continue;
             }
+            const verifyObj: Record<string, Object> | null = asObj(uObj['official_verify']);
+            const verifyType: number = verifyObj !== null ? Math.floor(asNum(verifyObj['type'], -1)) : -1;
+            const verifyDesc: string = verifyObj !== null ? Format.stripHtml(asStr(verifyObj['desc'])).trim() : '';
+            const rawLive: Object | undefined = uObj['is_live'];
+            const isLive: boolean = rawLive === true || Math.floor(asNum(rawLive, 0)) === 1;
+            const roomId: number = Math.max(0, Math.floor(asNum(uObj['room_id'], 0)));
+            const level: number = Math.max(0, Math.floor(asNum(uObj['level'], 0)));
+            const rawUpuser: Object | undefined = uObj['is_upuser'];
+            const isUpuser: boolean = rawUpuser === true || Math.floor(asNum(rawUpuser, 0)) === 1;
             ups.push({
               mid: mid,
               uname: Format.stripHtml(asStr(uObj['uname'])),
               face: Format.imgUrl(asStr(uObj['upic']), 120),
               sign: asStr(uObj['usign']),
-              fans: asNum(uObj['fans']),
-              videos: asNum(uObj['videos'])
+              fans: Math.max(0, Math.floor(asNum(uObj['fans']))),
+              videos: Math.max(0, Math.floor(asNum(uObj['videos']))),
+              officialVerifyType: verifyType,
+              officialVerifyDesc: verifyDesc,
+              isLive: isLive && roomId > 0,
+              roomId: roomId,
+              level: level,
+              isUpuser: isUpuser
             });
           }
         }
+      }
+      if (ups.length > 1) {
+        ups = sortSearchUpsByKeyword(ups, kw, (mid: number) => PrefsStore.getUpRemark(mid));
       }
 
       const seenSeasonIds: Set<number> = new Set<number>();

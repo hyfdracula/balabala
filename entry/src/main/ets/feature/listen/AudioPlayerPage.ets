@@ -22,8 +22,9 @@ import { BiliVideoApi, qualityLabelOf, VideoActionResult, VideoRelationState } f
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
+import { SeekHapticTracker } from '../player/PlayerGestureEngine';
 import {
   buildEpisodeLocateSig,
   resolveEpisodeDisplayIndex,
@@ -127,6 +128,7 @@ export struct AudioPlayerPage {
   private queueListReady: boolean = false;
   private lastLocatedQueueSig: string = '';
   private queueLocateTimer: number = -1;
+  private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
   private readonly topBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly segBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly transportRowModifier: CommonModifier = new CommonModifier().clip(false);
@@ -173,6 +175,7 @@ export struct AudioPlayerPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.clearQueueLocateTimer();
+    this.seekHaptics.reset();
     this.queueListReady = false;
     this.lastLocatedQueueSig = '';
   }
@@ -222,6 +225,7 @@ export struct AudioPlayerPage {
   }
 
   private onAudioTrackKeyChange(): void {
+    this.seekHaptics.reset();
     this.syncTrackLikeRelation(false);
     this.scheduleQueueLocate(true);
   }
@@ -1295,11 +1299,20 @@ export struct AudioPlayerPage {
             .trackColor(Tokens.line)
             .onChange((val: number, mode: SliderChangeMode) => {
               if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                if (mode === SliderChangeMode.Begin || !this.dragging) {
+                  this.seekHaptics.begin(val, this.audioDurMs, this.audioDurMs);
+                } else {
+                  const seekCfg: AppSettings = PrefsStore.settings();
+                  if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+                    Haptics.tick();
+                  }
+                }
                 this.dragging = true;
                 this.dragMs = Math.floor(val);
               } else {
                 const wasDragging: boolean = this.dragging;
                 this.dragging = false;
+                this.seekHaptics.reset();
                 if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasDragging)) {
                   return;
                 }

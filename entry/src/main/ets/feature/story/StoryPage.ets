@@ -120,6 +120,7 @@ import {
   storyFindSpeedIdx,
   storyLongPressStartSpeed,
   storyPanSeekCancelArmed,
+  storyPanSeekSpanMs,
   storyPanSeekTargetMs,
   storyShouldKeepScreenOn,
   storyTwoFingerHoldBroken
@@ -169,6 +170,7 @@ import {
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
   playerResolveLongPressEndOutcome,
+  SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
@@ -492,6 +494,7 @@ export struct StoryPage {
       this.resetTwoFingerImmersiveState();
       this.isPanSeeking = false;
       this.isSeeking = false;
+      this.seekHaptics.reset();
       this.gestureHud.seekCancelArmed = false;
       this.gestureHud.clearLongPressActiveFlags();
     }
@@ -566,6 +569,7 @@ export struct StoryPage {
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
   private panSeekStartOffsetX: number = 0;
+  private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
   private twoFingerHoldTimer: number = -1;
@@ -3074,6 +3078,7 @@ export struct StoryPage {
     }
     this.isSeeking = false;
     this.isPanSeeking = false;
+    this.seekHaptics.reset();
     this.gestureHud.seekCancelArmed = false;
     this.vrDragLocked = false;
     this.vrPanning = false;
@@ -4535,6 +4540,7 @@ export struct StoryPage {
     this.subCtrl.dispose();
     this.sponsorCtrl.dispose();
     this.gestureHud.disposeTimers();
+    this.seekHaptics.reset();
     this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
@@ -6941,6 +6947,7 @@ export struct StoryPage {
                           this.panStartMs = this.currentMs;
                           this.panSeekStartOffsetX = e.offsetX;
                           this.seekPreviewMs = this.currentMs;
+                          this.seekHaptics.begin(this.currentMs, this.durationMs, storyPanSeekSpanMs(this.durationMs));
                         })
                         .onActionUpdate((e: GestureEvent) => {
                           if (this.vrPanning) {
@@ -6958,8 +6965,10 @@ export struct StoryPage {
                             return;
                           }
                           const cancelNow: boolean = storyPanSeekCancelArmed(e.offsetY);
+                          let cancelToggled: boolean = false;
                           if (cancelNow !== this.gestureHud.seekCancelArmed) {
                             this.gestureHud.seekCancelArmed = cancelNow;
+                            cancelToggled = true;
                             Haptics.tick();
                           }
                           if (!this.gestureHud.seekCancelArmed) {
@@ -6969,6 +6978,14 @@ export struct StoryPage {
                               this.stageW,
                               this.durationMs
                             );
+                            if (cancelToggled) {
+                              this.seekHaptics.reanchor(this.seekPreviewMs, Date.now());
+                            } else {
+                              const seekCfg: AppSettings = PrefsStore.settings();
+                              if (this.seekHaptics.update(this.seekPreviewMs, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+                                Haptics.tick();
+                              }
+                            }
                           }
                         })
                         .onActionEnd((e: GestureEvent) => {
@@ -6985,6 +7002,7 @@ export struct StoryPage {
                           }
                           const cancelled: boolean = this.gestureHud.seekCancelArmed;
                           this.isPanSeeking = false;
+                          this.seekHaptics.reset();
                           this.gestureHud.seekCancelArmed = false;
                           if (cancelled) {
                             Toast.playerInfo('已取消进度跳转');
@@ -7001,6 +7019,7 @@ export struct StoryPage {
                             }
                           }
                           this.isPanSeeking = false;
+                          this.seekHaptics.reset();
                           this.gestureHud.seekCancelArmed = false;
                         }),
                       PinchGesture({ fingers: 2, distance: 12 })
@@ -7438,11 +7457,20 @@ export struct StoryPage {
                           .blockColor('#FFFFFF')
                           .onChange((val: number, mode: SliderChangeMode) => {
                             if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                              if (mode === SliderChangeMode.Begin || !this.isSeeking) {
+                                this.seekHaptics.begin(val, this.durationMs, this.durationMs);
+                              } else {
+                                const seekCfg: AppSettings = PrefsStore.settings();
+                                if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+                                  Haptics.tick();
+                                }
+                              }
                               this.isSeeking = true;
                               this.seekPreviewMs = val;
                             } else {
                               const wasSeeking: boolean = this.isSeeking;
                               this.isSeeking = false;
+                              this.seekHaptics.reset();
                               if (mode === SliderChangeMode.End && !shouldAcceptSimpleSliderEnd(wasSeeking)) {
                                 return;
                               }
@@ -8045,6 +8073,7 @@ export struct StoryPage {
       if (isAppBackground) {
         PrefsStore.flushRecentSeenImmediate();
         this.appBackgrounded = true;
+        this.seekHaptics.reset();
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearSingleTapTimer();
@@ -8093,6 +8122,7 @@ export struct StoryPage {
       SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearSingleTapTimer();
+      this.seekHaptics.reset();
       this.resetTwoFingerImmersiveState();
       this.clearStallWatchdog();
       this.clearPendingNextPrefetch();

@@ -240,8 +240,9 @@ const FILTER_RULE_KEYS: string[] = [
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'hdsOn', 'materialQuality',
   'dockGlassStrength', 'playerGlassTier', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
-  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
+  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
+  'brightnessHaptics', 'seekHaptics',
   'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive',
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',

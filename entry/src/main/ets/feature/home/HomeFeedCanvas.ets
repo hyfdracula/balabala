@@ -14,6 +14,11 @@ import {
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  isShellSideRailActive,
+  resolveSideRailContentBottomReserveVp
+} from '../../common/TabletNavPolicy';
 import { FollowedUpLabel, TopLeftBadgePlan } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -219,6 +224,7 @@ export struct HomeFeedCanvas {
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink(StorageKeys.HOME_REFRESH_ROWS) homeRefreshRows: number = HOME_REFRESH_ROWS_DEFAULT;
   @StorageLink(StorageKeys.HOME_REFRESH_DIVIDER) @Watch('onRefreshDividerSettingChange') homeRefreshDivider: boolean = false;
@@ -2539,7 +2545,9 @@ export struct HomeFeedCanvas {
             .padding({ top: 4, bottom: 8 })
           }
 
-          Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
+          Blank().height(isShellSideRailActive(this.tabletNavMode, this.feedWinWidthVp)
+            ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
+            : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
         }
         .width('100%')
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {

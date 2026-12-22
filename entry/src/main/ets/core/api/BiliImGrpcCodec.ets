@@ -7,11 +7,15 @@ import {
   appendStringField,
   appendVarintField,
   ByteSliceResult,
+  decodeGrpcStatusFromHeaders,
   decodeUtf8Pure,
+  GrpcStatusDecoded,
+  GrpcUnframeResult,
   readLengthDelimited,
   readVarint,
   skipWireField,
   toSafeNumber,
+  unframeGrpcPayload,
   VarintReadResult
 } from './BiliReplyGrpcCodec';
 
@@ -687,8 +691,238 @@ export function mergeWhisperShareContacts(
 }
 
 /** 判定 gRPC/业务返回码是否属于登录凭据失效（可触发一次 access_key 强制刷新重试） */
+export interface WhisperShareMetaInput {
+  hasDetail: boolean;
+  switchedInPlace: boolean;
+  detailIsBangumi: boolean;
+  paramIsBangumi: boolean;
+  currentAid: number;
+  detailAid: number;
+  paramAid: number;
+  currentBvid: string;
+  detailBvid: string;
+  paramBvid: string;
+  currentEpId: number;
+  paramEpId: number;
+  detailSeasonId: number;
+  paramSeasonId: number;
+  detailOwnerMid: number;
+  paramOwnerMid: number;
+}
+
+export interface WhisperShareMetaResolved {
+  isBangumi: boolean;
+  aid: number;
+  bvid: string;
+  epId: number;
+  seasonId: number;
+  ownerMid: number;
+}
+
+export interface ImGrpcSendEvalResult {
+  ok: boolean;
+  code: number;
+  grpcStatus: number;
+  bizCode: number;
+  message: string;
+  msgKey: string;
+  eInfos: ImEmotionInfo[];
+  via: string;
+  authFailed: boolean;
+  confirmedWithoutTrailer: boolean;
+}
+
+/**
+ * 统一解析播放页转发私信卡片元数据：
+ * - 严格区分 UGC 合集（`detail.seasonId > 0` 但 `detail.isBangumi !== true`）与番剧，严禁把合集视频误判为番剧；
+ * - 仅在冷启动尚未拿到 `detail` 且未页内切集时，回退 `param.isBangumi` / `param.epId` / `param.bvid` / `param.aid`。
+ */
+export function resolveWhisperShareCardMeta(input: WhisperShareMetaInput): WhisperShareMetaResolved {
+  const allowParamFallback: boolean = !input.hasDetail && !input.switchedInPlace;
+  const isBangumiFlag: boolean = input.hasDetail
+    ? input.detailIsBangumi
+    : (allowParamFallback && input.paramIsBangumi);
+  const seasonId: number = isBangumiFlag
+    ? (input.detailSeasonId > 0
+      ? Math.floor(input.detailSeasonId)
+      : (allowParamFallback && input.paramSeasonId > 0 ? Math.floor(input.paramSeasonId) : 0))
+    : 0;
+  const epId: number = isBangumiFlag
+    ? (input.currentEpId > 0
+      ? Math.floor(input.currentEpId)
+      : (allowParamFallback && input.paramEpId > 0 ? Math.floor(input.paramEpId) : 0))
+    : 0;
+  const isBangumi: boolean = isBangumiFlag && (epId > 0 || seasonId > 0);
+  const bvid: string = input.currentBvid.trim() !== ''
+    ? input.currentBvid.trim()
+    : (input.detailBvid.trim() !== '' ? input.detailBvid.trim() : (allowParamFallback ? input.paramBvid.trim() : ''));
+  const rawAid: number = input.currentAid > 0
+    ? Math.floor(input.currentAid)
+    : (input.detailAid > 0
+      ? Math.floor(input.detailAid)
+      : (allowParamFallback && input.paramAid > 0 ? Math.floor(input.paramAid) : 0));
+  const aid: number = rawAid > 0 ? rawAid : (bvid !== '' ? bvToAv(bvid) : 0);
+  const ownerMid: number = input.detailOwnerMid > 0
+    ? Math.floor(input.detailOwnerMid)
+    : (allowParamFallback && input.paramOwnerMid > 0 ? Math.floor(input.paramOwnerMid) : 0);
+  return {
+    isBangumi: isBangumi,
+    aid: aid,
+    bvid: bvid,
+    epId: epId,
+    seasonId: seasonId,
+    ownerMid: ownerMid
+  };
+}
+
+/** 判定响应头是否声明 gRPC 协议内容类型（兼容大小写与 charset/proto 后缀） */
+export function isGrpcContentType(headers: Record<string, string>): boolean {
+  const keys: string[] = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === 'content-type') {
+      const val: string = (headers[keys[i]] ?? '').toLowerCase();
+      if (val.indexOf('application/grpc') >= 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 判定 IM gRPC 响应是否已到达真实业务端点（用于终止多域名故障切换）：
+ * - 带有有效 `grpc-status` (>= 0) 必然终止；
+ * - 若运营商代理/HTTP 栈丢弃了 HTTP/2 trailer，但已收到 HTTP 200 + `application/grpc` + 完整 5 字节 gRPC 帧，
+ *   同样视为已抵达服务端，严禁对写接口 `SendMsg` 盲目重放到备域名导致重复发送或误报网络失败。
+ */
+export function isImGrpcResponseTerminal(
+  resOk: boolean,
+  headers: Record<string, string>,
+  body: ArrayBuffer | Uint8Array | null
+): boolean {
+  const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(headers);
+  if (st.grpcStatus >= 0) {
+    return true;
+  }
+  if (!resOk || body === null || !isGrpcContentType(headers)) {
+    return false;
+  }
+  const unframed: GrpcUnframeResult = unframeGrpcPayload(body);
+  return unframed.ok && unframed.payload !== null;
+}
+
+/** 判定 `ImInterface/ShareList` 响应是否可安全解码（兼容缺失 HTTP/2 trailer 的完整 gRPC 200 响应） */
+export function canDecodeImShareListResponse(
+  resOk: boolean,
+  headers: Record<string, string>,
+  body: ArrayBuffer | Uint8Array | null
+): boolean {
+  if (!resOk || body === null) {
+    return false;
+  }
+  const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(headers);
+  if (st.grpcStatus > 0) {
+    return false;
+  }
+  if (st.grpcStatus === 0) {
+    return true;
+  }
+  if (!isGrpcContentType(headers)) {
+    return false;
+  }
+  const unframed: GrpcUnframeResult = unframeGrpcPayload(body);
+  return unframed.ok && unframed.payload !== null;
+}
+
+/**
+ * 统一裁决 `ImInterface/SendMsg` gRPC 响应结果：
+ * - `grpc-status=0` + HTTP 2xx：明确成功，解包 `msg_key` 与 `e_infos`；
+ * - `grpc-status > 0`：明确业务/鉴权拒绝，保留 `grpcStatus`（含 16 UNAUTHENTICATED）触发一次凭据强制刷新重试；
+ * - `grpc-status` 缺失（HTTP/2 trailer 被丢弃）但 HTTP 2xx + `application/grpc` + 帧内解出服务端真实 64 位 `msg_key`：
+ *   确认投递成功，彻底消除真发成功却向用户报“网络异常”的误判。
+ */
+export function evaluateImGrpcSendResponse(
+  resOk: boolean,
+  statusCode: number,
+  headers: Record<string, string>,
+  body: ArrayBuffer | Uint8Array | null
+): ImGrpcSendEvalResult {
+  const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(headers);
+  if (st.grpcStatus === 0 && resOk) {
+    let msgKey: string = '';
+    let eInfos: ImEmotionInfo[] = [];
+    if (body !== null) {
+      const unframed: GrpcUnframeResult = unframeGrpcPayload(body);
+      if (unframed.ok && unframed.payload !== null) {
+        const decoded: ImSendMsgReplyDecoded = decodeImSendMsgReply(unframed.payload);
+        msgKey = decoded.msgKey;
+        eInfos = decoded.eInfos;
+      }
+    }
+    return {
+      ok: true,
+      code: 0,
+      grpcStatus: 0,
+      bizCode: 0,
+      message: '',
+      msgKey: msgKey,
+      eInfos: eInfos,
+      via: 'grpc',
+      authFailed: false,
+      confirmedWithoutTrailer: false
+    };
+  }
+  if (st.grpcStatus > 0) {
+    const resolvedCode: number = st.bizCode !== 0 ? st.bizCode : st.grpcStatus;
+    return {
+      ok: false,
+      code: resolvedCode,
+      grpcStatus: st.grpcStatus,
+      bizCode: st.bizCode,
+      message: formatImSendErrorMessage(resolvedCode, st.message),
+      msgKey: '',
+      eInfos: [],
+      via: 'grpc',
+      authFailed: isImAuthFailureCode(resolvedCode, st.grpcStatus),
+      confirmedWithoutTrailer: false
+    };
+  }
+  if (resOk && isGrpcContentType(headers) && body !== null) {
+    const unframed: GrpcUnframeResult = unframeGrpcPayload(body);
+    if (unframed.ok && unframed.payload !== null) {
+      const decoded: ImSendMsgReplyDecoded = decodeImSendMsgReply(unframed.payload);
+      if (decoded.msgKey !== '') {
+        return {
+          ok: true,
+          code: 0,
+          grpcStatus: -1,
+          bizCode: 0,
+          message: '',
+          msgKey: decoded.msgKey,
+          eInfos: decoded.eInfos,
+          via: 'grpc_body',
+          authFailed: false,
+          confirmedWithoutTrailer: true
+        };
+      }
+    }
+  }
+  return {
+    ok: false,
+    code: statusCode > 0 ? -statusCode : -1,
+    grpcStatus: st.grpcStatus,
+    bizCode: st.bizCode,
+    message: '网络异常，私信服务暂不可达，请稍后重试',
+    msgKey: '',
+    eInfos: [],
+    via: 'grpc_transport',
+    authFailed: false,
+    confirmedWithoutTrailer: false
+  };
+}
+
 export function isImAuthFailureCode(code: number, grpcStatus: number = -1): boolean {
-  return code === -101 || code === -2 || code === -663 || grpcStatus === 16;
+  return code === -101 || code === -2 || code === -663 || code === 16 || grpcStatus === 16;
 }
 
 /** 判定业务错误码是否为服务端明确拒绝（严禁跨通道盲目重发导致重复发送或遮盖真实原因） */
@@ -727,6 +961,9 @@ export function formatImSendErrorMessage(code: number, rawMessage: string = ''):
   if (code === -663) {
     return 'App 鉴权校验失败，请重新登录后重试';
   }
+  if (code === 16) {
+    return 'App 鉴权已失效，请重新登录后重试';
+  }
   if (code === -111) {
     return '登录校验失效，请重新登录后重试';
   }
@@ -750,6 +987,9 @@ export function formatImSendErrorMessage(code: number, rawMessage: string = ''):
   }
   if (code === 21035) {
     return '当前通道暂不支持发送该类消息';
+  }
+  if (code === 21037) {
+    return '消息内容格式校验未通过，请稍后重试';
   }
   if (code === 21041) {
     return '消息已超过 2 分钟撤回时限';

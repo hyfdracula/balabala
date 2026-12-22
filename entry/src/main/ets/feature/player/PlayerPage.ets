@@ -113,6 +113,7 @@ import { AsrAudioSourceCandidate, formatAsrCompleteToast } from '../../core/api/
 import { normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
 import { BiliMusicApi, VideoBgmArtist, mergeVideoBgmTrackLists, shouldFetchVideoBgmList } from '../../core/api/BiliMusicApi';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { resolveWhisperShareCardMeta, WhisperShareMetaResolved } from '../../core/api/BiliImGrpcCodec';
 import {
   BiliUserApi,
   FavFoldersResult,
@@ -347,6 +348,8 @@ import {
   playerFindNearestLongSlideSpeedIdx,
   playerIsInEdgeDeadzone,
   playerResolveLongPressEndOutcome,
+  playerResolveSlideSeekSpanMs,
+  SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode
 } from './PlayerGestureEngine';
@@ -987,6 +990,9 @@ export struct PlayerPage {
   @State private shareContactsLoading: boolean = false;
   @State private shareWhisperContacts: WhisperSessionItem[] = [];
   @State private shareSelectedContactMid: number = 0;
+  private shareContactsReqSeq: number = 0;
+  private shareContactsAuthTag: string = '';
+  private shareSubmitSeq: number = 0;
   @State @Watch('syncCommentTabLabel') private comments: CommentItem[] = [];
   @State @Watch('syncCommentTabLabel') private commentServerTotal: number = 0;
   @State private commentSortMode: number = 3; // 3 按热度 | 2 按时间
@@ -1168,6 +1174,7 @@ export struct PlayerPage {
   private gestureStartBright: number = 0.5;
   private brightPanStartOffsetY: number = 0;
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
+  private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
   private readonly volState: PlayerVolumeState = new PlayerVolumeState();
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
@@ -4493,6 +4500,7 @@ export struct PlayerPage {
     this.fsSwipePendingAction = 'none';
     this.dragMode = '';
     this.brightHaptics.reset();
+    this.seekHaptics.reset();
     this.volState.resetGestureHaptics();
     this.gestureHud.resetTransientOverlays();
     if (this.volPanel.mounted) {
@@ -4603,7 +4611,12 @@ export struct PlayerPage {
       this.dragMode = 'seek';
       this.seekPanStartOffsetX = offsetX;
       this.isDraggingSlider = true;
-      this.dragPreviewMs = this.currentMs;
+      this.dragPreviewMs = this.gestureStartMs;
+      this.seekHaptics.begin(
+        this.gestureStartMs,
+        this.durationMs,
+        playerResolveSlideSeekSpanMs(this.durationMs, cfg.slideSeekRange)
+      );
       this.syncDragPreviewFrame(this.dragPreviewMs);
       return;
     }
@@ -11955,9 +11968,18 @@ export struct PlayerPage {
       if (this.switchingVideoSession || this.durationMs <= 0) {
         return;
       }
+      const wasDragging: boolean = this.isDraggingSlider;
       if (mode === SliderChangeMode.Begin) {
         this.gestureHud.seekCancelArmed = false;
         this.sliderClickCommitted = false;
+      }
+      if (mode === SliderChangeMode.Begin || !wasDragging) {
+        this.seekHaptics.begin(val, this.durationMs, this.durationMs);
+      } else {
+        const seekCfg: AppSettings = PrefsStore.settings();
+        if (this.seekHaptics.update(val, Date.now(), seekCfg.haptics, seekCfg.seekHaptics)) {
+          Haptics.tick();
+        }
       }
       this.sliderBarTouchActive = true;
       this.sliderBarTouchTs = Date.now();
@@ -11978,6 +12000,7 @@ export struct PlayerPage {
       });
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
+      this.seekHaptics.reset();
       if (!acceptedClick) {
         return;
       }
@@ -12002,6 +12025,7 @@ export struct PlayerPage {
       this.sliderClickCommitted = false;
       this.sliderBarTouchActive = false;
       this.isDraggingSlider = false;
+      this.seekHaptics.reset();
       if (!acceptedEnd) {
         return;
       }
@@ -12028,6 +12052,7 @@ export struct PlayerPage {
     } else if (ev.type === TouchType.Cancel) {
       this.sliderBarTouchActive = false;
       this.sliderClickCommitted = false;
+      this.seekHaptics.reset();
       if (this.isDraggingSlider) {
         this.isDraggingSlider = false;
         this.gestureHud.seekCancelArmed = false;
@@ -15131,26 +15156,56 @@ export struct PlayerPage {
     return this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
   }
 
+  private loadShareWhisperContacts(force: boolean = false): void {
+    if (this.param.isLive === true || !BiliHttp.hasLoginCookie()) {
+      this.shareContactsLoading = false;
+      return;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (this.shareContactsAuthTag !== '' && this.shareContactsAuthTag !== authTag) {
+      this.shareWhisperContacts = [];
+      this.shareSelectedContactMid = 0;
+    }
+    if (this.shareContactsLoading && !force) {
+      return;
+    }
+    this.shareContactsAuthTag = authTag;
+    this.shareContactsLoading = true;
+    const reqSeq: number = ++this.shareContactsReqSeq;
+    void BiliUserApi.fetchWhisperShareContacts(12).then((list: WhisperSessionItem[]) => {
+      if (this.pageDisposed || reqSeq !== this.shareContactsReqSeq) {
+        return;
+      }
+      this.shareWhisperContacts = list;
+      this.shareContactsLoading = false;
+      if (this.shareSelectedContactMid > 0) {
+        let stillExists: boolean = false;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].talkerId === this.shareSelectedContactMid) {
+            stillExists = true;
+            break;
+          }
+        }
+        if (!stillExists) {
+          this.shareSelectedContactMid = 0;
+        }
+      }
+    }).catch(() => {
+      if (!this.pageDisposed && reqSeq === this.shareContactsReqSeq) {
+        this.shareContactsLoading = false;
+      }
+    });
+  }
+
   private openShareSheet(): void {
     Haptics.tap();
     this.shareDraft = '';
     this.shareSelectedContactMid = 0;
     this.shareBusy = false;
     this.shareErrorMsg = '';
+    this.shareSubmitSeq += 1;
     this.shareSheetOpen = true;
-    if (this.param.isLive !== true && BiliHttp.hasLoginCookie() && !this.shareContactsLoading) {
-      this.shareContactsLoading = true;
-      void BiliUserApi.fetchWhisperShareContacts(12).then((list: WhisperSessionItem[]) => {
-        if (!this.pageDisposed) {
-          this.shareWhisperContacts = list;
-          this.shareContactsLoading = false;
-        }
-      }).catch(() => {
-        if (!this.pageDisposed) {
-          this.shareContactsLoading = false;
-        }
-      });
-    }
+    this.loadShareWhisperContacts(false);
   }
 
   private bumpLocalShareStat(): void {
@@ -15178,9 +15233,11 @@ export struct PlayerPage {
     }
     this.shareBusy = true;
     this.shareErrorMsg = '';
+    const submitSeq: number = ++this.shareSubmitSeq;
+    const sessionSeq: number = this.videoSessionSeq;
     Haptics.confirm();
     void BiliUserApi.repostVideoToDynamic(rid, dynType, this.shareDraft).then((res: RepostVideoResult) => {
-      if (this.pageDisposed) {
+      if (this.pageDisposed || submitSeq !== this.shareSubmitSeq || sessionSeq !== this.videoSessionSeq) {
         return;
       }
       this.shareBusy = false;
@@ -15198,7 +15255,7 @@ export struct PlayerPage {
         Toast.err(dynErr);
       }
     }).catch(() => {
-      if (!this.pageDisposed) {
+      if (!this.pageDisposed && submitSeq === this.shareSubmitSeq && sessionSeq === this.videoSessionSeq) {
         this.shareBusy = false;
         this.shareErrorMsg = '网络异常，转发动态失败';
         Toast.err('网络异常，转发动态失败');
@@ -15214,35 +15271,47 @@ export struct PlayerPage {
       Toast.info('请先登录 B 站账号');
       return;
     }
-    const seasonIdVal: number = (this.detail !== null && (this.detail.seasonId ?? 0) > 0)
-      ? Math.floor(this.detail.seasonId ?? 0)
-      : Math.floor(this.param.seasonId ?? 0);
-    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true &&
-      (this.currentEpId > 0 || seasonIdVal > 0);
-    const rawAidVal: number = this.currentAid > 0
-      ? this.currentAid
-      : (this.detail !== null && this.detail.aid > 0 ? this.detail.aid : this.param.aid);
-    const aidVal: number = rawAidVal > 0 ? rawAidVal : bvToAv(this.currentBvid);
-    const ownerMidVal: number = this.detail !== null && this.detail.ownerMid > 0 ? this.detail.ownerMid : this.param.ownerMid;
+    const meta: WhisperShareMetaResolved = resolveWhisperShareCardMeta({
+      hasDetail: this.detail !== null,
+      switchedInPlace: this.switchedInPlace,
+      detailIsBangumi: this.detail !== null && this.detail.isBangumi === true,
+      paramIsBangumi: this.param.isBangumi === true,
+      currentAid: this.currentAid,
+      detailAid: this.detail !== null ? this.detail.aid : 0,
+      paramAid: this.param.aid,
+      currentBvid: this.currentBvid,
+      detailBvid: this.detail !== null ? this.detail.bvid : '',
+      paramBvid: this.param.bvid,
+      currentEpId: this.currentEpId,
+      paramEpId: this.param.epId ?? 0,
+      detailSeasonId: this.detail !== null ? (this.detail.seasonId ?? 0) : 0,
+      paramSeasonId: this.param.seasonId ?? 0,
+      detailOwnerMid: this.detail !== null ? this.detail.ownerMid : 0,
+      paramOwnerMid: this.param.ownerMid
+    });
+    const seasonIdVal: number = meta.seasonId;
+    const aidVal: number = meta.aid > 0 ? meta.aid : bvToAv(this.currentBvid);
     const draftSnap: string = this.shareDraft;
+    const submitSeq: number = ++this.shareSubmitSeq;
+    const sessionSeq: number = this.videoSessionSeq;
     this.shareBusy = true;
     this.shareErrorMsg = '';
     Haptics.confirm();
     void BiliUserApi.sendWhisperVideoCardDetailed(
       target.talkerId,
       aidVal,
-      this.currentBvid,
+      meta.bvid,
       this.currentShareTitle(),
       this.currentShareCover(),
       this.currentShareOwnerName(),
-      ownerMidVal,
+      meta.ownerMid,
       draftSnap,
-      isBangumi,
-      this.currentEpId,
+      meta.isBangumi,
+      meta.epId,
       target.sessionType ?? 1,
       seasonIdVal
     ).then((res: WhisperSendResult) => {
-      if (this.pageDisposed) {
+      if (this.pageDisposed || submitSeq !== this.shareSubmitSeq || sessionSeq !== this.videoSessionSeq) {
         return;
       }
       this.shareBusy = false;
@@ -15265,7 +15334,7 @@ export struct PlayerPage {
         Toast.err(errMsg);
       }
     }).catch(() => {
-      if (!this.pageDisposed) {
+      if (!this.pageDisposed && submitSeq === this.shareSubmitSeq && sessionSeq === this.videoSessionSeq) {
         this.shareBusy = false;
         this.shareErrorMsg = '网络异常，私信转发失败';
         Toast.err('网络异常，私信转发失败');
@@ -15336,7 +15405,8 @@ export struct PlayerPage {
       bvid: this.currentBvid,
       durationSec: this.currentShareDurationSec(),
       shareCount: this.shareCount,
-      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      isBangumi: (this.detail !== null && this.detail.isBangumi === true) ||
+        (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true),
       isLive: this.param.isLive === true,
       loggedIn: BiliHttp.hasLoginCookie(),
       shareDraft: this.shareDraft,
@@ -15361,6 +15431,9 @@ export struct PlayerPage {
       },
       onSendWhisperCard: (s: WhisperSessionItem) => {
         this.submitShareToWhisper(s);
+      },
+      onReloadContacts: () => {
+        this.loadShareWhisperContacts(true);
       },
       onSystemShare: () => {
         this.triggerSystemShareCard();
@@ -20780,16 +20853,23 @@ export struct PlayerPage {
                         }
                       } else if (this.dragMode === 'seek' && this.durationMs > 0) {
                         const cfg: AppSettings = PrefsStore.settings();
+                        let cancelToggled: boolean = false;
                         if (cfg.slideSeekCancelUp) {
                           const cancelNow: boolean = e.offsetY <= -48;
                           if (cancelNow !== this.gestureHud.seekCancelArmed) {
                             this.gestureHud.seekCancelArmed = cancelNow;
+                            cancelToggled = true;
                             Haptics.tick();
                           }
                         }
                         if (!this.gestureHud.seekCancelArmed) {
                           const deltaMs: number = this.computeSlideSeekDeltaMs(e.offsetX, cfg.slideSeekRange);
                           this.dragPreviewMs = Math.max(0, Math.min(this.durationMs, this.gestureStartMs + deltaMs));
+                          if (cancelToggled) {
+                            this.seekHaptics.reanchor(this.dragPreviewMs, Date.now());
+                          } else if (this.seekHaptics.update(this.dragPreviewMs, Date.now(), cfg.haptics, cfg.seekHaptics)) {
+                            Haptics.tick();
+                          }
                           this.syncDragPreviewFrame(this.dragPreviewMs);
                         }
                       } else if (this.dragMode === 'brightness') {
@@ -20855,6 +20935,7 @@ export struct PlayerPage {
                       }
                       this.dragMode = '';
                       this.brightHaptics.reset();
+                      this.seekHaptics.reset();
                       this.volState.resetGestureHaptics();
                       this.gestureHud.clearCenterBarHud();
                       if (this.controlsVisible && this.isPlaying) {
@@ -20877,6 +20958,7 @@ export struct PlayerPage {
                       }
                       this.dragMode = '';
                       this.brightHaptics.reset();
+                      this.seekHaptics.reset();
                       this.volState.resetGestureHaptics();
                       if (this.controlsVisible && this.isPlaying) {
                         this.scheduleAutoHideControls();

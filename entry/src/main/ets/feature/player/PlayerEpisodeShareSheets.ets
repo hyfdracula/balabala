@@ -978,6 +978,7 @@ export struct PlayerShareSheetView {
   onRepostDynamic: () => void = () => {};
   onSelectContact: (mid: number) => void = () => {};
   onSendWhisperCard: (s: WhisperSessionItem) => void = () => {};
+  onReloadContacts: () => void = () => {};
   onSystemShare: () => void = () => {};
   onSharePosterCard: () => void = () => {};
   onCopyLink: () => void = () => {};
@@ -1304,6 +1305,7 @@ export struct PlayerShareSheetView {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
                   .border({ width: 0.8, color: Tokens.accentTintBorder })
+                  .opacity(this.busy ? 0.65 : 1)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     const target: WhisperSessionItem | null = this.selectedContact();
@@ -1315,10 +1317,27 @@ export struct PlayerShareSheetView {
               .width('100%')
             }
           } else if (!this.contactsLoading) {
-            Text('暂无可转发的私信好友')
-              .fontSize(11.5)
-              .fontColor(Tokens.dim)
-              .width('100%')
+            Row({ space: 8 }) {
+              Text('暂无可转发的私信好友')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+                .layoutWeight(1)
+              Text('重新加载')
+                .id('player_share_reload_contacts_btn')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onReloadContacts();
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
         }
         .width('100%')

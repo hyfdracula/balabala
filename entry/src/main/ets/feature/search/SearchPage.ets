@@ -11,6 +11,7 @@ import {
   TopBarMaskStyle,
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
+import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
@@ -19,6 +20,7 @@ import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -30,6 +32,7 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
+import { BiliUserApi, RelationActionResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -58,6 +61,13 @@ import {
   shouldSuppressHistoryTapAfterLongPress
 } from './SearchHistoryHelpers';
 import { SearchHistorySheetContent } from './SearchHistorySheet';
+import { SearchFeaturedUpCard } from './SearchFeaturedUpCard';
+import {
+  EMPTY_FEATURED_UP_DECISION,
+  FeaturedUpDecision,
+  resolveFeaturedSearchUp,
+  shouldPlaceFeaturedUpBeforeBangumi
+} from './SearchFeaturedUpRules';
 
 const SEARCH_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
@@ -115,6 +125,7 @@ export struct SearchPage {
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
 
   @State private query: string = '';
+  @State private searchedKeyword: string = '';
   @State private activeTab: string = 'video';
   @State private videoOrder: string = 'totalrank';
   @State private videoDuration: number = 0;
@@ -132,6 +143,8 @@ export struct SearchPage {
   @State @Watch('syncBangumiDataSource') private bangumis: BangumiCardItem[] = [];
   @State @Watch('syncLiveDataSource') private lives: VideoCardItem[] = [];
   @State @Watch('syncUpDataSource') private ups: SearchUpItem[] = [];
+  @State private featuredUpDecision: FeaturedUpDecision = EMPTY_FEATURED_UP_DECISION;
+  @State private followBusyMid: number = 0;
   @State private searched: boolean = false;
   @State private loading: boolean = false;
   @State private errorMsg: string = '';
@@ -159,7 +172,8 @@ export struct SearchPage {
   @State private heroTopBarTy: number = 0;
   @State private heroTopBarScale: number = 1;
 
-  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('upRemarkRev') @Watch('onUpRemarkRevChange') upRemarkRev: number = 0;
+  @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   private navDestId: string = '';
   private readonly shortcutId: string = KeyboardShortcuts.allocId('search');
   private ownStackIndex: number = -1;
@@ -322,6 +336,9 @@ export struct SearchPage {
     this.videoDuration = plan.nextVideoDuration;
     this.pageNum = plan.nextPageNum;
     if (plan.clearResults) {
+      this.searchedKeyword = '';
+      this.featuredUpDecision = EMPTY_FEATURED_UP_DECISION;
+      this.followBusyMid = 0;
       this.videos = [];
       this.bangumis = [];
       this.lives = [];
@@ -1064,10 +1081,13 @@ export struct SearchPage {
     }
     this.loading = false;
     if (reset) {
+      this.searchedKeyword = clean;
       this.videos = res.videos;
       this.ups = res.ups;
       this.bangumis = res.bangumis;
       this.lives = res.lives;
+      this.recomputeFeaturedUpDecision();
+      this.syncFeaturedUpFollowStateIfNeeded();
     } else {
       const next: VideoCardItem[] = this.videos.slice();
       for (let i = 0; i < res.videos.length; i++) {
@@ -1315,6 +1335,132 @@ export struct SearchPage {
   private openUp(mid: number, name: string, face: string): void {
     const p: UpSpaceRouteParam = { mid: mid, name: name, face: face };
     this.stack.pushPathByName('up_space', p);
+  }
+
+  private openLiveFromUp(up: SearchUpItem): void {
+    const rid: number = Math.floor(up.roomId ?? 0);
+    if (rid <= 0) {
+      this.openUp(up.mid, up.uname, up.face);
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
+    Haptics.tap();
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: rid,
+      cid: rid,
+      title: up.uname !== '' ? (up.uname + ' 的直播间') : ('直播间 ' + String(rid)),
+      cover: up.face,
+      ownerName: up.uname,
+      ownerMid: up.mid,
+      ownerFace: up.face,
+      duration: 0,
+      isLive: true,
+      roomId: rid
+    };
+    pushFreshPlayerRoute(this.stack, p);
+  }
+
+  private onUpRemarkRevChange(): void {
+    if (this.searched && this.ups.length > 0 && this.searchedKeyword !== '') {
+      this.recomputeFeaturedUpDecision();
+    }
+  }
+
+  private recomputeFeaturedUpDecision(): void {
+    this.featuredUpDecision = resolveFeaturedSearchUp({
+      query: this.searchedKeyword,
+      ups: this.ups,
+      videos: this.videos,
+      videoOrder: this.videoOrder,
+      videoDuration: this.videoDuration,
+      wordFilterActive: false,
+      getRemark: (mid: number) => PrefsStore.getUpRemark(mid)
+    });
+  }
+
+  private shouldShowFeaturedUps(): boolean {
+    return this.featuredUpDecision.up !== null &&
+      this.videoOrder === 'totalrank' &&
+      this.videoDuration === 0 &&
+      !this.isWordFilterActive();
+  }
+
+  private canFollowFeaturedUp(up: SearchUpItem): boolean {
+    if (up.mid <= 0 || !BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    return !(selfMid > 0 && up.mid === selfMid);
+  }
+
+  private isFeaturedUpFollowed(mid: number): boolean {
+    if (this.followUpRev < -1 || mid <= 0 || !BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (authTag === '' || authTag === 'guest') {
+      return false;
+    }
+    if (!FollowedUpLabel.isHydratedFor(authTag)) {
+      FollowedUpLabel.hydrateFromStoredMids(authTag, PrefsStore.loadFollowedMids(authTag));
+    }
+    return FollowedUpLabel.isKnownFollowed(authTag, mid);
+  }
+
+  private syncFeaturedUpFollowStateIfNeeded(): void {
+    const up: SearchUpItem | null = this.featuredUpDecision.up;
+    if (up === null || !this.canFollowFeaturedUp(up)) {
+      return;
+    }
+    const authTag: string = BiliHttp.authIdentityTag();
+    if (authTag === '' || authTag === 'guest') {
+      return;
+    }
+    if (!FollowedUpLabel.isHydratedFor(authTag)) {
+      FollowedUpLabel.hydrateFromStoredMids(authTag, PrefsStore.loadFollowedMids(authTag));
+    }
+    if (FollowedUpLabel.filterUnverifiedMids(authTag, [up.mid]).length === 0) {
+      return;
+    }
+    const targetMid: number = up.mid;
+    void BiliUserApi.fetchUserRelationStatus(targetMid);
+  }
+
+  private toggleFeaturedUpFollow(up: SearchUpItem): void {
+    if (up.mid <= 0 || this.followBusyMid === up.mid) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const selfMid: number = BiliHttp.cookieMid();
+    if (selfMid > 0 && up.mid === selfMid) {
+      return;
+    }
+    const nextFollow: boolean = !this.isFeaturedUpFollowed(up.mid);
+    const targetMid: number = up.mid;
+    this.followBusyMid = targetMid;
+    void BiliUserApi.modifyRelationDetailed(targetMid, nextFollow ? 1 : 2, 11).then((res: RelationActionResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (this.followBusyMid === targetMid) {
+        this.followBusyMid = 0;
+      }
+      if (res.ok) {
+        if (nextFollow) {
+          Haptics.success();
+          Toast.ok('已关注');
+        } else {
+          Haptics.soft();
+          Toast.info('已取消关注');
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '操作失败');
+      }
+    });
   }
 
   private isResultImmersiveActive(): boolean {
@@ -1632,6 +1778,58 @@ export struct SearchPage {
   }
 
   @Builder
+  featuredUpHeaderSection() {
+    if (this.shouldShowFeaturedUps() && this.featuredUpDecision.up !== null) {
+      SearchFeaturedUpCard({
+        up: this.featuredUpDecision.up,
+        totalUpCount: this.ups.length,
+        isFollowed: this.isFeaturedUpFollowed(this.featuredUpDecision.up.mid),
+        followBusy: this.followBusyMid === this.featuredUpDecision.up.mid,
+        canFollow: this.canFollowFeaturedUp(this.featuredUpDecision.up),
+        onOpenUp: () => {
+          const target: SearchUpItem | null = this.featuredUpDecision.up;
+          if (target !== null) {
+            Haptics.tap();
+            this.openUp(target.mid, target.uname, target.face);
+          }
+        },
+        onToggleFollow: () => {
+          const target: SearchUpItem | null = this.featuredUpDecision.up;
+          if (target !== null) {
+            this.toggleFeaturedUpFollow(target);
+          }
+        },
+        onOpenLive: () => {
+          const target: SearchUpItem | null = this.featuredUpDecision.up;
+          if (target !== null) {
+            this.openLiveFromUp(target);
+          }
+        },
+        onOpenAllUps: () => {
+          Haptics.tick();
+          this.activeTab = 'up';
+        }
+      })
+    }
+  }
+
+  @Builder
+  featuredSearchHeader() {
+    if (this.shouldShowFeaturedUps() || this.shouldShowFeaturedBangumis()) {
+      Column({ space: 0 }) {
+        if (shouldPlaceFeaturedUpBeforeBangumi(this.featuredUpDecision, this.bangumis, this.searchedKeyword)) {
+          this.featuredUpHeaderSection()
+          this.featuredBangumiHeader()
+        } else {
+          this.featuredBangumiHeader()
+          this.featuredUpHeaderSection()
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
   searchResultBody(immersive: boolean) {
     if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
       Column() {
@@ -1643,7 +1841,7 @@ export struct SearchPage {
       .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
       .justifyContent(FlexAlign.Center)
     } else if (this.activeTab === 'video') {
-      if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedBangumis()) {
+      if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedUps() && !this.shouldShowFeaturedBangumis()) {
         Column() {
           EmptyStateView({
             symbol: $r('sys.symbol.magnifyingglass'),
@@ -1660,7 +1858,7 @@ export struct SearchPage {
         List({ space: 10 }) {
           ListItemGroup({
             space: 10,
-            header: () => { this.featuredBangumiHeader(); },
+            header: () => { this.featuredSearchHeader(); },
             footer: () => { this.videoLoadMoreFooter(); }
           }) {
             LazyForEach(this.videoDataSource, (item: VideoCardItem) => {
@@ -1692,7 +1890,8 @@ export struct SearchPage {
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
           if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
-            void this.doSearch(this.query, false);
+            const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
+            void this.doSearch(loadKw, false);
           }
         })
       }
@@ -1849,7 +2048,8 @@ export struct SearchPage {
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
             if (!this.loading) {
-              void this.doSearch(this.query, false);
+              const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
+              void this.doSearch(loadKw, false);
             }
           })
       }
@@ -2745,7 +2945,7 @@ export struct SearchPage {
             .padding({ top: this.resultTopPad() })
             .justifyContent(FlexAlign.Center)
           } else if (this.activeTab === 'video') {
-            if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedBangumis()) {
+            if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedUps() && !this.shouldShowFeaturedBangumis()) {
               Column() {
                 Blank().height(this.resultTopPad())
                 EmptyStateView({
@@ -2760,7 +2960,7 @@ export struct SearchPage {
               List({ space: 10 }) {
                 ListItemGroup({
                   space: 10,
-                  header: () => { this.featuredBangumiHeader(); },
+                  header: () => { this.featuredSearchHeader(); },
                   footer: () => { this.videoLoadMoreFooter(); }
                 }) {
                   LazyForEach(this.videoDataSource, (item: VideoCardItem) => {
@@ -2798,7 +2998,8 @@ export struct SearchPage {
               .scrollBar(BarState.Off)
               .onReachEnd(() => {
                 if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
-                  void this.doSearch(this.query, false);
+                  const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
+                  void this.doSearch(loadKw, false);
                 }
               })
             }

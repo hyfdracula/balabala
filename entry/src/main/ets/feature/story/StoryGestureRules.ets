@@ -11,6 +11,15 @@ export const STORY_SPEED_HYSTERESIS_VP: number = 36;
 export const STORY_DEFAULT_BOOST_SPEED: number = 2.0;
 /** 横滑调进度时上滑超过该距离即进入「松手取消跳转」。 */
 export const STORY_PAN_SEEK_CANCEL_VP: number = 48;
+/** Story 横滑调进度满参考宽度最大跨度（60 秒，短视频按总时长封顶）。 */
+export const STORY_PAN_SEEK_MAX_SPAN_MS: number = 60000;
+
+export function storyPanSeekSpanMs(durationMs: number): number {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return 0;
+  }
+  return Math.min(durationMs, STORY_PAN_SEEK_MAX_SPAN_MS);
+}
 
 export interface TwoFingerSample {
   x0: number;
@@ -78,7 +87,7 @@ export function storyPanSeekDeltaMs(dx: number, stageW: number, durationMs: numb
     return 0;
   }
   const refW: number = Math.max(520, stageW);
-  const spanMs: number = Math.min(durationMs, 60000);
+  const spanMs: number = storyPanSeekSpanMs(durationMs);
   const absU: number = Math.abs(dx) / refW;
   const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
   return (dx >= 0 ? 1 : -1) * curvedU * spanMs;

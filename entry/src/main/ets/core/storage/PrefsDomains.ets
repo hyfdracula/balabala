@@ -236,6 +236,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'verticalGestureMode',
   'leftSlideBrightness',
   'brightnessHaptics',
+  'seekHaptics',
   'rightSlideVolume',
   'centerSwipeFullscreen',
   'swipeFullscreenOnRelease',

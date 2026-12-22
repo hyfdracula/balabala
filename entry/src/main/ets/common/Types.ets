@@ -645,6 +645,12 @@ export interface SearchUpItem {
   sign: string;
   fans: number;
   videos: number;
+  officialVerifyType?: number;
+  officialVerifyDesc?: string;
+  isLive?: boolean;
+  roomId?: number;
+  level?: number;
+  isUpuser?: boolean;
 }
 
 export interface SponsorServerStatus {

@@ -23,6 +23,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { ASPECT_MODES, formatSubStamp, formatVideoScale } from './PlayerModels';
+import { playerResolveSlideSeekSpanMs } from './PlayerGestureEngine';
 import { resolveFullscreenDesiredQuality } from './PlayerQualitySwitchRules';
 
 export const IDLE_SHEET_OPTS: SheetOptions = {
@@ -99,20 +100,7 @@ export function playerComputeSlideSeekDeltaMs(
     return 0;
   }
   const refW: number = Math.max(520, stageW);
-  let spanMs: number = 0;
-  if (rangeCfg === '30') {
-    spanMs = 30000;
-  } else if (rangeCfg === '60') {
-    spanMs = 60000;
-  } else if (rangeCfg === '90') {
-    spanMs = 90000;
-  } else if (rangeCfg === '180') {
-    spanMs = 180000;
-  } else {
-    const durSec: number = durationMs / 1000;
-    const adaptiveSec: number = Math.min(durSec * 0.6, 20 + Math.sqrt(durSec) * 2.0);
-    spanMs = Math.min(durationMs, Math.max(15000, Math.round(adaptiveSec * 1000)));
-  }
+  const spanMs: number = playerResolveSlideSeekSpanMs(durationMs, rangeCfg);
   const absU: number = Math.abs(dx) / refW;
   const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
   return (dx >= 0 ? 1 : -1) * curvedU * spanMs;

@@ -18,10 +18,11 @@ import {
   BILI_IM_GRPC_FALLBACK_BASE,
   BILI_IM_GRPC_PRIMARY_BASE,
   buildWhisperVideoCardContent,
-  decodeImSendMsgReply,
+  canDecodeImShareListResponse,
   decodeImShareListReply,
   encodeImSendMsgReq,
   encodeImShareListReq,
+  evaluateImGrpcSendResponse,
   formatImSendErrorMessage,
   generateImDevId,
   IM_MSG_TYPE_RECALL,
@@ -29,10 +30,11 @@ import {
   IM_MSG_TYPE_TEXT,
   IM_NEW_FACE_VERSION,
   ImEmotionInfo,
-  ImSendMsgReplyDecoded,
+  ImGrpcSendEvalResult,
   ImShareSessionRaw,
   isImAuthFailureCode,
   isImBusinessRejectCode,
+  isImGrpcResponseTerminal,
   mergeWhisperShareContacts,
   parseWhisperEInfosJson,
   WhisperSendResult,
@@ -963,8 +965,7 @@ export class BiliMessageApi {
       const headers: Record<string, string> = buildAppGrpcHeaders(buvid, accessKey, myMid, auroraEid);
       const res: HttpBytesResult = await BiliHttp.postRawBytes(hosts[i] + path, framed, headers);
       lastRes = res;
-      const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
-      if (st.grpcStatus >= 0) {
+      if (isImGrpcResponseTerminal(res.ok, res.headers, res.data)) {
         return res;
       }
       DiagLog.record('MSG', 'im_grpc_host_miss idx=' + String(i) + ' http=' + String(res.statusCode));
@@ -987,14 +988,14 @@ export class BiliMessageApi {
     let res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SHARE_LIST, reqBytes, accessKey, myMid);
     let st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
     if (st.grpcStatus > 0 && isImAuthFailureCode(st.bizCode, st.grpcStatus)) {
-      BiliAuthApi.invalidateAppAccessKey('im_share_list_' + String(st.bizCode));
+      BiliAuthApi.invalidateAppAccessKey('im_share_list_' + String(st.bizCode !== 0 ? st.bizCode : st.grpcStatus));
       const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
       if (refreshed !== '') {
         res = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SHARE_LIST, reqBytes, refreshed, myMid);
         st = decodeGrpcStatusFromHeaders(res.headers);
       }
     }
-    if (st.grpcStatus !== 0 || !res.ok || res.data === null || res.data.byteLength < 5) {
+    if (!canDecodeImShareListResponse(res.ok, res.headers, res.data) || res.data === null || res.data.byteLength < 5) {
       hilog.warn(0x0000, IM_LOG_TAG, 'im_share_list skip grpc=%{public}d biz=%{public}d http=%{public}d',
         st.grpcStatus, st.bizCode, res.statusCode);
       return [];
@@ -1035,7 +1036,15 @@ export class BiliMessageApi {
       return { ok: false, code: -400, message: '私信参数无效', msgKey: '', via: 'grpc' };
     }
     let accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    let forcedBeforeAttempt: boolean = false;
     if (accessKey === '') {
+      // 用户主动发起私信发送/转发时，不得被 Story/推荐页遗留的 90s 后台冷却静默拦死，强制现换一次 App 凭据
+      forcedBeforeAttempt = true;
+      accessKey = await BiliAuthApi.ensureAppAccessKey(true);
+    }
+    if (accessKey === '') {
+      DiagLog.record('MSG', 'im_grpc_send no_ak type=' + String(msgType));
+      hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send no_ak type=%{public}d', msgType);
       return {
         ok: false,
         code: -101,
@@ -1045,7 +1054,7 @@ export class BiliMessageApi {
       };
     }
 
-    const attemptOnce = async (token: string): Promise<WhisperSendResult> => {
+    const attemptOnce = async (token: string): Promise<ImGrpcSendEvalResult> => {
       const reqBytes: Uint8Array | null = encodeImSendMsgReq({
         senderUid: myMid,
         receiverId: receiverId,
@@ -1057,59 +1066,57 @@ export class BiliMessageApi {
         newFaceVersion: IM_NEW_FACE_VERSION
       });
       if (reqBytes === null) {
-        return { ok: false, code: -400, message: '私信消息编码失败', msgKey: '', via: 'grpc' };
-      }
-      const res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SEND_MSG, reqBytes, token, myMid);
-      const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
-      if (st.grpcStatus === 0 && res.ok) {
-        let msgKey: string = '';
-        if (res.data !== null && res.data.byteLength >= 5) {
-          const unframed: GrpcUnframeResult = unframeGrpcPayload(res.data);
-          if (unframed.ok && unframed.payload !== null) {
-            const decoded: ImSendMsgReplyDecoded = decodeImSendMsgReply(unframed.payload);
-            msgKey = decoded.msgKey;
-            if (decoded.eInfos.length > 0) {
-              BiliEmoteApi.registerFromWhisperEInfos(decoded.eInfos);
-            }
-          }
-        }
-        hilog.info(0x0000, IM_LOG_TAG, 'im_grpc_send ok type=%{public}d hasKey=%{public}d', msgType, msgKey !== '' ? 1 : 0);
-        return { ok: true, code: 0, message: '', msgKey: msgKey, via: 'grpc' };
-      }
-      if (st.grpcStatus > 0) {
-        DiagLog.record('MSG', 'im_grpc_send fail type=' + String(msgType) + ' grpc=' + String(st.grpcStatus) +
-          ' biz=' + String(st.bizCode) + ' msg=' + st.message);
-        hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send reject type=%{public}d grpc=%{public}d biz=%{public}d',
-          msgType, st.grpcStatus, st.bizCode);
         return {
           ok: false,
-          code: st.bizCode !== 0 ? st.bizCode : st.grpcStatus,
-          message: formatImSendErrorMessage(st.bizCode, st.message),
+          code: -400,
+          grpcStatus: -1,
+          bizCode: -400,
+          message: '私信消息编码失败',
           msgKey: '',
-          via: 'grpc'
+          eInfos: [],
+          via: 'grpc',
+          authFailed: false,
+          confirmedWithoutTrailer: false
         };
+      }
+      const res: HttpBytesResult = await BiliMessageApi.postImGrpcRaw(BILI_GRPC_IM_SEND_MSG, reqBytes, token, myMid);
+      const decoded: ImGrpcSendEvalResult = evaluateImGrpcSendResponse(res.ok, res.statusCode, res.headers, res.data);
+      if (decoded.ok) {
+        if (decoded.eInfos.length > 0) {
+          BiliEmoteApi.registerFromWhisperEInfos(decoded.eInfos);
+        }
+        hilog.info(0x0000, IM_LOG_TAG, 'im_grpc_send ok type=%{public}d hasKey=%{public}d noTrailer=%{public}d',
+          msgType, decoded.msgKey !== '' ? 1 : 0, decoded.confirmedWithoutTrailer ? 1 : 0);
+        return decoded;
+      }
+      if (decoded.grpcStatus > 0) {
+        DiagLog.record('MSG', 'im_grpc_send fail type=' + String(msgType) + ' grpc=' + String(decoded.grpcStatus) +
+          ' biz=' + String(decoded.bizCode) + ' msg=' + decoded.message);
+        hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send reject type=%{public}d grpc=%{public}d biz=%{public}d',
+          msgType, decoded.grpcStatus, decoded.bizCode);
+        return decoded;
       }
       DiagLog.record('MSG', 'im_grpc_send transport_err type=' + String(msgType) + ' http=' + String(res.statusCode));
       hilog.warn(0x0000, IM_LOG_TAG, 'im_grpc_send transport_err type=%{public}d http=%{public}d', msgType, res.statusCode);
-      return {
-        ok: false,
-        code: res.statusCode > 0 ? -res.statusCode : -1,
-        message: '网络异常，私信服务暂不可达，请稍后重试',
-        msgKey: '',
-        via: 'grpc_transport'
-      };
+      return decoded;
     };
 
-    let result: WhisperSendResult = await attemptOnce(accessKey);
-    if (!result.ok && isImAuthFailureCode(result.code)) {
-      BiliAuthApi.invalidateAppAccessKey('im_send_' + String(result.code));
+    let evaluated: ImGrpcSendEvalResult = await attemptOnce(accessKey);
+    if (!evaluated.ok && evaluated.authFailed && !forcedBeforeAttempt) {
+      BiliAuthApi.invalidateAppAccessKey('im_send_' + String(evaluated.code));
       const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
       if (refreshed !== '') {
         accessKey = refreshed;
-        result = await attemptOnce(accessKey);
+        evaluated = await attemptOnce(accessKey);
       }
     }
-    return result;
+    return {
+      ok: evaluated.ok,
+      code: evaluated.code,
+      message: evaluated.message,
+      msgKey: evaluated.msgKey,
+      via: evaluated.via
+    };
   }
 
   /** 通过 Web WBI 通道发送基础私信（仅 B 站 Web 端支持的 msg_type=1 文本与 msg_type=5 撤回） */

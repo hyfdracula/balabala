@@ -282,6 +282,21 @@ export function emptyAccountProfile(): AccountProfile {
 /**
  * B 站登录与账号状态接口（Web 扫码登录 + Cookie 导入 + 账号信息与统计）。
  */
+/** 判定刚通过 passport-tv-login/qrcode/poll 签发的新 access_key 是否可接纳（偶发 oauth2/info 弱网抖动且 poll 返回 mid 一致时不误杀） */
+export function shouldAcceptPolledAppKey(
+  verifyStatus: string,
+  pollMid: number,
+  expectedMid: number
+): boolean {
+  if (verifyStatus === 'valid') {
+    return true;
+  }
+  if (verifyStatus === 'network_err' && expectedMid > 0 && pollMid > 0 && Math.floor(pollMid) === Math.floor(expectedMid)) {
+    return true;
+  }
+  return false;
+}
+
 export class BiliAuthApi {
   private static appAccessKeyPending: Promise<string> | null = null;
   private static appAccessKeyFailUntil: number = 0;
@@ -425,7 +440,16 @@ export class BiliAuthApi {
       PrefsStore.clearAppAccessKey();
     }
     if (BiliAuthApi.appAccessKeyPending !== null) {
-      return BiliAuthApi.appAccessKeyPending;
+      const inFlight: string = await BiliAuthApi.appAccessKeyPending;
+      if (inFlight !== '' || !forceRefresh) {
+        return inFlight;
+      }
+      // 显式强制刷新若撞上刚好失败的后台任务，不得直接继承空串，清掉冷却后立即重新换取
+      BiliAuthApi.clearSessionAppKeyCache();
+      PrefsStore.clearAppAccessKey();
+      if (BiliAuthApi.appAccessKeyPending !== null) {
+        return BiliAuthApi.appAccessKeyPending;
+      }
     }
     BiliAuthApi.appAccessKeyPending = (async (): Promise<string> => {
       try {
@@ -523,13 +547,21 @@ export class BiliAuthApi {
         }
         const pollData = pollRes.raw['data'] as Record<string, Object> | undefined;
         const token: string = pollData !== undefined ? BiliAuthApi.extractAccessTokenFromPoll(pollData) : '';
+        const pollTokenInfo = pollData !== undefined ? (pollData['token_info'] as Record<string, Object> | undefined) : undefined;
+        const pollMid: number = pollData !== undefined
+          ? Math.floor(Number(pollData['mid'] ?? (pollTokenInfo !== undefined ? pollTokenInfo['mid'] : 0) ?? 0))
+          : 0;
         if (token !== '') {
-          const verifyStatus: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(token, mid);
-          if (verifyStatus === 'valid') {
+          let verifyStatus: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(token, mid);
+          if (verifyStatus === 'network_err') {
+            await BiliAuthApi.delayMs(250);
+            verifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(token, mid);
+          }
+          if (shouldAcceptPolledAppKey(verifyStatus, pollMid, mid)) {
             PrefsStore.saveAppAccessKey(mid, token, ANDROID_LOGIN_APP_KEY);
             BiliAuthApi.appAccessKeyFailMid = 0;
             BiliAuthApi.appAccessKeyFailUntil = 0;
-            DiagLog.record('AUTH', 'app_ak ok verified mid=' + String(mid));
+            DiagLog.record('AUTH', 'app_ak ok ' + verifyStatus + ' mid=' + String(mid));
             return token;
           }
         }

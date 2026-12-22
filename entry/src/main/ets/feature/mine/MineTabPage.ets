@@ -3,6 +3,11 @@ import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  isShellSideRailActive,
+  resolveSideRailContentBottomReserveVp
+} from '../../common/TabletNavPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -104,6 +109,7 @@ export struct MineTabPage {
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
@@ -2471,7 +2477,9 @@ export struct MineTabPage {
             }, (modId: string) => 'mine_mod_' + modId)
 
             // 留足悬浮底栏呼吸空间，首屏干净无遮挡
-            Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp))
+            Blank().height(isShellSideRailActive(this.tabletNavMode, this.appliedWinWidthVp)
+              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 22)
+              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp))
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})

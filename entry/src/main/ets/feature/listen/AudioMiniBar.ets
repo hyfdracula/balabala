@@ -1,6 +1,7 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockBottomMarginVp } from '../../common/DockConfig';
+import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -57,6 +58,7 @@ export struct AudioMiniBar {
   @StorageLink('dockAutoHide') @Watch('onDockLayoutChanged') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) @Watch('onDockLayoutChanged') tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
 
   @StorageLink('topInset') @Watch('onViewportMetricsChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportMetricsChanged') bottomInset: number = 20;
@@ -206,7 +208,8 @@ export struct AudioMiniBar {
 
   private resolvedBottomOffset(): number {
     const compact: boolean = isCompactWidth(this.winWidthVp) || (this.winHeightVp > 100 && this.winHeightVp < 460);
-    if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden)) {
+    if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden) ||
+      isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
       return Math.max(10, this.bottomInset + 10);
     }
     const orbSize: number = (this.dockWidth === 'mini' || compact) ? 50 : 58;

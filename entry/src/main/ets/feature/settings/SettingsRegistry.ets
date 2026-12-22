@@ -83,7 +83,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、大屏分栏与评论区调节、发现视频音乐、Story 连刷、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
-      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
     ]
   },
@@ -208,12 +208,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dock_custom',
-    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 位置高度 / 圆钮胶囊编组 / 选中底色 / 动态角标）',
+    title: '导航栏自定义（自由拖拽画布 / 任意功能入口 / 位置高度 / 平板导航形态 / 圆钮胶囊编组 / 选中底色 / 动态角标）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏 → 导航栏自定义',
-    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 位置高度 底栏高度 下移 贴底 浮岛 选中底色 选中遮罩 遮罩 粉色底色 动态角标 未读数 红点 新动态',
+    keywords: '导航栏 自定义 拖拽 画布 自由 排序 编组 圆钮 胶囊 仅图标 极简 弹性间隔 空白 历史 收藏 稍后再看 追番 缓存 消息 设置 搜索 顶部搜索 单手 靠右 靠左 底部导航栏 底栏 按键 隐藏 互换 位置 位置高度 底栏高度 下移 贴底 浮岛 选中底色 选中遮罩 遮罩 粉色底色 动态角标 未读数 红点 新动态 平板 大屏 侧边栏 左侧边栏 右侧边栏 可收起',
     group: '外观与显示',
     route: 'settings_dock_custom',
     anchorId: 'dock_custom',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_tablet_nav_mode',
+    title: '平板 / 大屏导航栏形态（默认底部悬浮不强制左侧栏 / 可收起左或右侧悬浮栏）',
+    subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
+    keywords: '平板 大屏 折叠屏 导航栏 侧边栏 左侧边栏 左边侧边栏 右侧边栏 边栏 强制侧边栏 强制左边侧边栏 隐藏侧边栏 收起侧边栏 折叠侧边栏 底部导航 底部悬浮 悬浮栏 平行视界 横屏 布局 交互',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'dock',
     basic: true,
     simpleId: 'appearance'
   },
@@ -252,9 +263,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_topbar_dock',
-    title: '顶栏与底栏（宽度 / 位置高度 / 选中底色 / 动态角标 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    title: '顶栏与底栏（宽度 / 位置高度 / 平板导航形态 / 选中底色 / 动态角标 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 动态角标 新动态 未读红点 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 动态角标 新动态 未读红点 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏 平板 侧边栏 左侧边栏 右侧边栏 收起',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',
@@ -263,9 +274,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_haptics',
-    title: '触感反馈（震动反馈 / 点赞震动 / 三连长按震动 / 亮度调节震感）',
+    title: '触感反馈（震动反馈 / 点赞震动 / 三连长按震动 / 亮度与进度调节震感）',
     subtitle: '外观与显示 → 外观设置 → 触感反馈',
-    keywords: '震动 震感 触感 反馈 线性马达 点赞震动 三连 长按震动 亮度 亮度调节 亮度震动 亮度震感 马达',
+    keywords: '震动 震感 触感 反馈 线性马达 点赞震动 三连 长按震动 亮度 亮度调节 亮度震动 亮度震感 进度 进度调节 进度震动 进度震感 滑动进度 进度条震感 进度条震动 拖动进度 马达',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'haptics',
@@ -673,13 +684,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_gesture',
-    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动亮度音量与震感 / 长按调速 / 双指缩放 / 智感握姿）',
+    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动进度亮度音量与震感 / 长按调速 / 双指缩放 / 智感握姿）',
     subtitle: '播放与手势 → 手势操控',
-    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 亮度 亮度震动 亮度震感 亮度调节震感 震感 震动 触感 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
+    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 进度震动 进度震感 进度调节震感 滑动进度震感 进度条震感 亮度 亮度震动 亮度震感 亮度调节震感 震感 震动 触感 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'preset',
     basic: false,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_seek_haptics',
+    title: '进度调节震感反馈（滑动调节播放进度与拖动进度条刻度触感）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与点击',
+    keywords: '进度 播放进度 进度条 进度调节 滑动进度 进度震动 进度震感 进度反馈 快进 快退 拖进度 震感 震动 触感 反馈 刻度 线性马达 横向滑动 手势 播放页 Story 音频 投屏',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'slide',
+    basic: true,
     simpleId: 'gesture'
   },
   {

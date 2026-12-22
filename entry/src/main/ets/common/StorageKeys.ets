@@ -38,6 +38,8 @@ export class StorageKeys {
   static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly DOCK_BOTTOM_OFFSET_VP: string = 'dockBottomOffsetVp';
   static readonly DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode';
+  static readonly TABLET_NAV_MODE: string = 'tabletNavMode';
+  static readonly TABLET_NAV_COLLAPSED: string = 'tabletNavCollapsed';
   static readonly DYN_UNREAD_COUNT: string = 'dynUnreadCount';
   static readonly DYN_UNREAD_DOT: string = 'dynUnreadDot';
   static readonly APP_IN_BACKGROUND: string = 'appInBackground';
@@ -117,6 +119,7 @@ export class StorageKeys {
   static readonly SHOW_COVER_PUB_TIME: string = 'showCoverPubTime';
   static readonly MINE_SHORTCUTS_KEY: string = 'mineShortcutsKey';
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
+  static readonly SEEK_HAPTICS: string = 'seekHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';

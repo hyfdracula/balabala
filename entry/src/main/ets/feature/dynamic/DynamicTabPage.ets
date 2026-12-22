@@ -15,6 +15,11 @@ import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  isShellSideRailActive,
+  resolveSideRailContentBottomReserveVp
+} from '../../common/TabletNavPolicy';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
@@ -130,6 +135,7 @@ export struct DynamicTabPage {
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -806,12 +812,14 @@ export struct DynamicTabPage {
   private followStackMinHeightVp(): number {
     const vh: number = this.scrollViewportH > 160 ? this.scrollViewportH : 760;
     const stackTop: number = this.feedStackTopY > 0 ? this.feedStackTopY : this.estimateHeaderOffsetVp();
-    const bottomReserve: number = resolveDockContentReserveVp(
-      this.bottomInset,
-      Tokens.dockReserve,
-      28,
-      this.dockBottomOffsetVp
-    );
+    const bottomReserve: number = isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
+      ? resolveSideRailContentBottomReserveVp(this.bottomInset, 28)
+      : resolveDockContentReserveVp(
+        this.bottomInset,
+        Tokens.dockReserve,
+        28,
+        this.dockBottomOffsetVp
+      );
     const baseMinH: number = Math.max(320, vh - stackTop - bottomReserve);
     if (this.followNeighborTopY > 0) {
       const contentTop: number = FloatingBarSpec.contentTopPad(this.topInset, false);
@@ -4028,7 +4036,9 @@ export struct DynamicTabPage {
                 }
               })
 
-              Blank().height(resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
+              Blank().height(isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
+                ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
+                : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => {

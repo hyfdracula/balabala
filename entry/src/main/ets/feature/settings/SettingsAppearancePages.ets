@@ -24,6 +24,17 @@ import {
   normalizeDockDynamicBadgeMode
 } from '../../common/DynamicUnreadPolicy';
 import {
+  TABLET_NAV_MODE_BOTTOM,
+  TABLET_NAV_MODE_SIDE_LEFT,
+  TABLET_NAV_MODE_SIDE_RIGHT,
+  TabletNavMode,
+  normalizeTabletNavMode,
+  tabletNavModeDesc,
+  tabletNavModeLabel,
+  tabletNavModeShortLabel,
+  tabletNavModeToast
+} from '../../common/TabletNavPolicy';
+import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -135,6 +146,12 @@ const DOCK_DYNAMIC_BADGE_OPTIONS: PickOption[] = [
   { id: DOCK_DYNAMIC_BADGE_DOT, label: '精简红点', desc: '有新动态时仅在动态图标右上角显示红点提示，弱化数字干扰' }
 ];
 
+const TABLET_NAV_MODE_OPTIONS: PickOption[] = [
+  { id: TABLET_NAV_MODE_BOTTOM, label: tabletNavModeLabel(TABLET_NAV_MODE_BOTTOM), desc: tabletNavModeDesc(TABLET_NAV_MODE_BOTTOM) },
+  { id: TABLET_NAV_MODE_SIDE_LEFT, label: tabletNavModeLabel(TABLET_NAV_MODE_SIDE_LEFT), desc: tabletNavModeDesc(TABLET_NAV_MODE_SIDE_LEFT) },
+  { id: TABLET_NAV_MODE_SIDE_RIGHT, label: tabletNavModeLabel(TABLET_NAV_MODE_SIDE_RIGHT), desc: tabletNavModeDesc(TABLET_NAV_MODE_SIDE_RIGHT) }
+];
+
 const START_TAB_OPTIONS: PickOption[] = [
   { id: '0', label: '首页（默认）', desc: '启动应用直接进入首页推荐流' },
   { id: '1', label: '动态', desc: '启动应用直接进入关注动态流' },
@@ -199,6 +216,7 @@ export struct SettingsAppearancePage {
   @State private uiSliding: boolean = false;
   @State private dockOffsetSlider: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @State private dockOffsetSliding: boolean = false;
+  @State private tabletPreviewCollapsed: boolean = false;
   @State private entered: boolean = true;
   @State private animPreviewEntered: boolean = true;
   @State private highlightAnchor: string = '';
@@ -324,6 +342,8 @@ export struct SettingsAppearancePage {
     } else if (kind === 'dockHeight') {
       this.dockOffsetSlider = normalizeDockBottomOffset(this.cfg.dockBottomOffsetVp);
       this.dockOffsetSliding = false;
+    } else if (kind === 'tabletNavMode') {
+      this.tabletPreviewCollapsed = false;
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
@@ -1570,6 +1590,251 @@ export struct SettingsAppearancePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'tabletNavMode') {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row({ space: 8 }) {
+            Text('平板 / 大屏导航栏形态')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
+            Text(tabletNavModeShortLabel(this.cfg.tabletNavMode))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 平板横屏实时形态预览（可体验侧边悬浮栏一键收起/展开效果）
+          Column({ space: 8 }) {
+            Row({ space: 6 }) {
+              Text('平板宽屏预览')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+              Blank()
+              if (normalizeTabletNavMode(this.cfg.tabletNavMode) !== TABLET_NAV_MODE_BOTTOM) {
+                Text(this.tabletPreviewCollapsed ? '点击边缘拉手展开' : '点击箭头可一键收起')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+              } else {
+                Text('默认底部悬浮 · 不强制左侧栏')
+                  .fontSize(10.5)
+                  .fontColor(Tokens.dim2)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Stack({ alignContent: Alignment.Center }) {
+              // 模拟平板三列视频流画布
+              Column({ space: 7 }) {
+                Row({ space: 6 }) {
+                  Row()
+                    .width(74)
+                    .height(14)
+                    .borderRadius(7)
+                    .backgroundColor(this.themeDark ? '#24FFFFFF' : '#180F172A')
+                  Blank()
+                  Row()
+                    .width(14)
+                    .height(14)
+                    .borderRadius(7)
+                    .backgroundColor(this.themeDark ? '#24FFFFFF' : '#180F172A')
+                }
+                .width('100%')
+
+                Row({ space: 6 }) {
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#1AFFFFFF' : '#120F172A')
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#1AFFFFFF' : '#120F172A')
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#1AFFFFFF' : '#120F172A')
+                }
+                .width('100%')
+
+                Row({ space: 6 }) {
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#12FFFFFF' : '#0B0F172A')
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#12FFFFFF' : '#0B0F172A')
+                  Column().layoutWeight(1).height(42).borderRadius(6).backgroundColor(this.themeDark ? '#12FFFFFF' : '#0B0F172A')
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .justifyContent(FlexAlign.Start)
+              .hitTestBehavior(HitTestMode.None)
+
+              if (normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_BOTTOM) {
+                Row({ space: 6 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([Tokens.accent])
+                    SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([Tokens.dim])
+                    SymbolGlyph($r('sys.symbol.headphones')).fontSize(12).fontColor([Tokens.dim])
+                    SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([Tokens.dim])
+                  }
+                  .height(28)
+                  .padding({ left: 10, right: 10 })
+                  .borderRadius(14)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border({ width: 0.8, color: Tokens.line })
+                  .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
+                  .alignItems(VerticalAlign.Center)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(12).fontColor([Tokens.fg])
+                  }
+                  .width(28)
+                  .height(28)
+                  .borderRadius(14)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border({ width: 0.8, color: Tokens.line })
+                  .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
+                }
+                .position({ x: 0, y: 98 })
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+                .hitTestBehavior(HitTestMode.None)
+              } else {
+                Row() {
+                  if (normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_SIDE_RIGHT) {
+                    Blank()
+                  }
+                  if (!this.tabletPreviewCollapsed) {
+                    Column({ space: 5 }) {
+                      SymbolGlyph($r('sys.symbol.house_fill')).fontSize(12).fontColor([Tokens.accent])
+                      SymbolGlyph($r('sys.symbol.bolt')).fontSize(12).fontColor([Tokens.dim])
+                      SymbolGlyph($r('sys.symbol.person')).fontSize(12).fontColor([Tokens.dim])
+                      Row().width(16).height(0.6).backgroundColor(Tokens.line)
+                      SymbolGlyph(normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_SIDE_RIGHT
+                        ? $r('sys.symbol.chevron_right')
+                        : $r('sys.symbol.chevron_left'))
+                        .fontSize(11)
+                        .fontColor([Tokens.fg])
+                    }
+                    .id('tablet_nav_preview_rail')
+                    .width(30)
+                    .padding({ top: 7, bottom: 7 })
+                    .borderRadius(15)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border({ width: 0.8, color: Tokens.accent })
+                    .shadow({ radius: 8, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
+                    .alignItems(HorizontalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.soft();
+                      this.tabletPreviewCollapsed = true;
+                    })
+                  } else {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_SIDE_RIGHT
+                        ? $r('sys.symbol.chevron_left')
+                        : $r('sys.symbol.chevron_right'))
+                        .fontSize(11)
+                        .fontColor([Tokens.accent])
+                    }
+                    .id('tablet_nav_preview_handle')
+                    .width(18)
+                    .height(40)
+                    .borderRadius(9)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border({ width: 0.8, color: Tokens.accent })
+                    .shadow({ radius: 6, color: this.themeDark ? '#55000000' : '#1A0F172A', offsetX: 0, offsetY: 2 })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.tabletPreviewCollapsed = false;
+                    })
+                  }
+                }
+                .width('100%')
+                .height('100%')
+                .padding({ left: 8, right: 8 })
+                .alignItems(VerticalAlign.Center)
+              }
+            }
+            .width('100%')
+            .height(136)
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.bg)
+            .border({ width: 0.6, color: Tokens.line })
+            .clip(true)
+
+            Text('仅在宽屏（>= 600vp，平板 / 2in1 / 折叠屏展开态）生效，直板手机与窄分屏自动保持底部悬浮栏。')
+              .fontSize(11.5)
+              .lineHeight(17)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+
+          Column({ space: 8 }) {
+            ForEach(TABLET_NAV_MODE_OPTIONS, (opt: PickOption) => {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Text(opt.label)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accent : Tokens.fg)
+                  if (opt.desc !== undefined && opt.desc !== '') {
+                    Text(opt.desc)
+                      .fontSize(11.5)
+                      .lineHeight(16.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(17)
+                    .fontColor([Tokens.accent])
+                    .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+                }
+              }
+              .id('tablet_nav_opt_' + opt.id)
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accentSoft : Tokens.surface2)
+              .border({
+                width: normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? 0.8 : 0.4,
+                color: normalizeTabletNavMode(this.cfg.tabletNavMode) === opt.id ? Tokens.accent : Tokens.line
+              })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                const nextMode: TabletNavMode = normalizeTabletNavMode(opt.id);
+                Haptics.tick();
+                this.tabletPreviewCollapsed = false;
+                this.save((c: AppSettings) => {
+                  c.tabletNavMode = nextMode;
+                });
+                Toast.ok(tabletNavModeToast(nextMode));
+              })
+            }, (opt: PickOption) => 'tnav_' + opt.id)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: Math.max(26, this.bottomInset + 20) })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'homeSwipe') {
       OptionSheetContent({
         title: '首页横滑切频道防误触阈值',
@@ -1916,6 +2181,18 @@ export struct SettingsAppearancePage {
                     .id('settings_appearance_dock_bottom_offset_row')
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.uiwindow_split_1x2'),
+                    title: '平板 / 大屏导航栏形态',
+                    subtitle: '默认底部悬浮不强制左侧栏；宽屏下可按需切为可一键收起/展开的左或右侧悬浮栏',
+                    valueText: tabletNavModeShortLabel(this.cfg.tabletNavMode),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onTap: () => { this.openSheet('tabletNavMode'); }
+                  })
+                    .id('settings_appearance_tablet_nav_mode_row')
+                  SettingsDivider()
+                  SettingsLinkRow({
                     icon: $r('sys.symbol.rectangle_split_2x1'),
                     title: '页签与迷你栏布局',
                     subtitle: this.cfg.dockCustomOn
@@ -2147,6 +2424,22 @@ export struct SettingsAppearancePage {
                     }
                   })
                     .id('settings_appearance_brightness_haptics_toggle')
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_left_arrow_right'),
+                    title: '进度调节震感反馈',
+                    subtitle: this.cfg.haptics
+                      ? '播放页、Story 与音频页滑动或拖动进度条调节播放进度时按刻度触发线性马达震动（与「手势操控」同步）'
+                      : '需先开启上方「震动反馈」总开关',
+                    isOn: this.cfg.seekHaptics,
+                    disabled: !this.cfg.haptics,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_hap', 740),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.seekHaptics = v; });
+                    }
+                  })
+                    .id('settings_appearance_seek_haptics_toggle')
                 }
               }
               .width('100%')

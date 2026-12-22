@@ -3,6 +3,7 @@ import { DOCK_BOTTOM_OFFSET_DEFAULT, normalizeDockBottomOffset } from './DockCon
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { StorageKeys } from './StorageKeys';
+import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
 import { Tokens } from './Tokens';
 
 /**
@@ -16,6 +17,7 @@ export struct GlassToastHost {
   @StorageLink('glassToastDur') toastDur: number = 1800;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -146,7 +148,11 @@ export struct GlassToastHost {
         .expandSafeArea([], [])
         .backgroundColor(Color.Transparent)
         .hitTestBehavior(HitTestMode.None)
-        .margin({ bottom: this.bottomInset + 96 + Math.max(0, normalizeDockBottomOffset(this.dockBottomOffsetVp)) })
+        .margin({
+          bottom: isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
+            ? (this.bottomInset + 28)
+            : (this.bottomInset + 96 + Math.max(0, normalizeDockBottomOffset(this.dockBottomOffsetVp)))
+        })
         .transition(
           TransitionEffect.asymmetric(
             TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed))

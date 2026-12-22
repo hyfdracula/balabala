@@ -6,6 +6,11 @@ import {
 } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
+import {
+  TABLET_NAV_MODE_BOTTOM,
+  isShellSideRailActive,
+  resolveSideRailContentBottomReserveVp
+} from '../../common/TabletNavPolicy';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -68,6 +73,7 @@ export struct ListenTabPage {
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChanged') watchLaterRev: number = 0;
@@ -522,10 +528,14 @@ export struct ListenTabPage {
   }
 
   private bottomSafePadding(): number {
+    const extra: number = (this.audioActive && !this.audioMiniRightMode) ? 74 : 18;
+    if (isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
+      return resolveSideRailContentBottomReserveVp(this.bottomInset, extra);
+    }
     return resolveDockContentReserveVp(
       this.bottomInset,
       Tokens.dockReserve,
-      (this.audioActive && !this.audioMiniRightMode) ? 74 : 18,
+      extra,
       this.dockBottomOffsetVp
     );
   }
