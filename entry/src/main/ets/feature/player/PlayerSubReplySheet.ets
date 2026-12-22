@@ -44,6 +44,13 @@ import {
   shouldShowSubReplyInlineBar,
   shouldShowSubReplyPopupComposer
 } from '../../core/comment/SubReplyInputPolicy';
+import {
+  resolveSubReplyListTopPadVp,
+  shouldShowSubReplyFullEmpty,
+  shouldShowSubReplyFullLoading,
+  shouldShowSubReplyHeaderLikePill,
+  shouldShowSubReplyRoot
+} from '../../core/comment/SubReplyRootPolicy';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -134,6 +141,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -289,7 +297,7 @@ export struct PlayerSubReplySheetView {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        if (!this.subDialogOpen && this.hasSubRoot && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
+        if (shouldShowSubReplyHeaderLikePill(this.hasSubRoot, this.subDialogOpen, this.subForceShowRoot, this.subReplyShowRoot)) {
           Row({ space: 4 }) {
             SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
               .fontSize(14.5)
@@ -346,14 +354,14 @@ export struct PlayerSubReplySheetView {
 
       Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
+      if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
-      } else if (this.subReplies.length === 0 && !(this.hasSubRoot && (this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot))) {
+      } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
           Text('暂无回复，快来抢沙发吧')
             .fontSize(Tokens.fsFoot)
@@ -364,7 +372,7 @@ export struct PlayerSubReplySheetView {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: this.subSpacing().listSpace, scroller: this.scroller }) {
-          if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) {
+          if (shouldShowSubReplyRoot(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot)) {
             ListItem() {
               SubReplyRootBlock({
                 root: this.subRoot,
@@ -783,7 +791,10 @@ export struct PlayerSubReplySheetView {
         .layoutWeight(1)
         .width('100%')
         .cachedCount(6)
-        .padding({ top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) ? 0 : 10, bottom: this.listBottomPad() })
+        .padding({
+          top: resolveSubReplyListTopPadVp(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot, false),
+          bottom: this.listBottomPad()
+        })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
         .nestedScroll({

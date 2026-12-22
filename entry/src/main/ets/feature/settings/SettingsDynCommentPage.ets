@@ -46,6 +46,10 @@ import {
   subReplyInputModeSubtitle,
   subReplyInputModeToastFeedback
 } from '../../core/comment/SubReplyInputPolicy';
+import {
+  subReplyShowRootSubtitle,
+  subReplyShowRootToastFeedback
+} from '../../core/comment/SubReplyRootPolicy';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CommentSpacingSheet } from './CommentSpacingSheet';
 import {
@@ -711,13 +715,17 @@ export struct SettingsDynCommentPage {
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.text_bubble_left_2'),
-                  title: '楼中楼显示楼主原消息',
-                  subtitle: '关闭后点开回复列表不再重复展示顶部楼主原评论（推荐）',
+                  title: '评论详情显示楼主原评论',
+                  subtitle: subReplyShowRootSubtitle(this.cfg.subReplyShowRoot),
                   isOn: this.cfg.subReplyShowRoot,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_cmt_ui', 220),
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subReplyShowRoot = v; }); }
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.subReplyShowRoot = v; });
+                    Toast.info(subReplyShowRootToastFeedback(v));
+                  }
                 })
+                  .id('settings_sub_reply_show_root_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.square_and_pencil'),

@@ -13,6 +13,24 @@ export const VOL_FINE_GAIN_EPS: number = 0.004;
 export const VOL_EXTERNAL_SYNC_IDLE_MS: number = 800;
 export const VOL_WARMUP_READY_MS: number = 650;
 export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 6;
+/** 无极音量相对震感步距（2% 触发一次轻点，消除 15 级固定网格 6.67% 起手死区并自带 ±2% 对称防抖滞回）。 */
+export const VOL_HAPTIC_STEP_RATIO: number = 0.02;
+export const VOL_HAPTIC_STEP_EPS: number = 1e-6;
+/** 0% / 100% 端点离边释放阈值（> 1.2% 才退出端点态，避免贴边微颤反复触发端点震感）。 */
+export const VOL_HAPTIC_EDGE_RELEASE_DELTA: number = 0.012;
+/** 非端点高频滑动震感最小间隔（ms），防止 120Hz 快滑轰炸 vibrator IPC 导致马达粘连或松手后补震延迟。 */
+export const VOL_HAPTIC_MIN_INTERVAL_MS: number = 28;
+/** 拖动过程中目标系统档位持续未获系统确认超过该时长时，不等停手/松手立即触发一次中段推齐。 */
+export const VOL_PANEL_DRAG_LAG_NUDGE_MS: number = 110;
+
+export type VolumeHapticEdge = -1 | 0 | 1;
+
+export interface VolumeHapticEvalResult {
+  shouldTick: boolean;
+  nextRatio: number;
+  nextEdge: VolumeHapticEdge;
+  nextTickMs: number;
+}
 
 export interface SteplessVolumeTarget {
   clampedRatio: number;
@@ -31,6 +49,8 @@ export interface VolPanelSyncCheckInput {
   attempts: number;
   maxAttempts: number;
   sinceLastUpdateMs: number;
+  /** 可选：当前 targetSysVolStep 偏离 actualSysVol 已持续的时长（ms），用于连续滑动不中断时仍可在中段及时自愈推齐。 */
+  pendingTargetAgeMs?: number;
 }
 
 export type VolumePanelSyncDecision = 'already_synced' | 'nudge_now' | 'retry_later' | 'stop';
@@ -68,6 +88,8 @@ export interface VolumeApplyOutcome {
   playerGain: number;
   triggerHaptic: boolean;
   needsColdSyncRetry: boolean;
+  /** 系统面板已挂载且尚未确认就绪或实测档位滞后于目标档位时为 true，用于保底拖动中及时自愈推齐。 */
+  needsSyncVerify: boolean;
 }
 
 export interface VolumeStreamOutcome {
@@ -76,6 +98,8 @@ export interface VolumeStreamOutcome {
   panelLevel: number;
   applyPlayerGain: boolean;
   playerGain: number;
+  /** 系统音量已追平目标档位或已被外部接管，可立即取消在途校验定时器，零额外开销。 */
+  clearSyncRetry: boolean;
 }
 
 export interface VolumeVerifyOutcome {
@@ -164,10 +188,156 @@ export function playerShouldApplyFineGain(nextGain: number, lastGain: number): b
     (nextGain === 1 && lastGain !== 1);
 }
 
+/** 将音量比例归类为静音端点 (-1)、中间区 (0) 或满音量端点 (1)。 */
+export function playerResolveVolumeHapticEdge(ratio: number): VolumeHapticEdge {
+  const safe: number = Number.isFinite(ratio) ? ratio : 0.5;
+  const clamped: number = Math.max(0.0, Math.min(1.0, safe));
+  if (clamped <= VOL_MUTE_RATIO_EPS) {
+    return -1;
+  }
+  if (clamped >= VOL_MAX_RATIO_EPS) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * 无极音量相对刻度触感纯判定（播放页与直播间共用）：
+ * - 以本次起手 / 上次震动位置为锚点，正反向每变化 >= 2% 立即触发 1 次轻点，彻底消除 15 级固定网格 6.67% 死区，小幅微调丝滑跟手；
+ * - 锚点跟随触发帧即时追平，自带 ±2% 对称滞回防手指微颤连震；
+ * - 非端点快滑按 28ms 最小间隔节流，杜绝 120Hz 高频调用 vibrator IPC 导致马达粘连与松手后延迟补震；
+ * - 抵达 0% / 100% 端点豁免步距与节流即刻给 1 次端点确认，贴边续拖与贴边微颤（< 1.2%）零连震。
+ */
+export function playerEvalVolumeHaptic(
+  ratio: number,
+  lastRatio: number,
+  lastEdge: VolumeHapticEdge,
+  lastTickMs: number,
+  nowMs: number,
+  allowHaptics: boolean
+): VolumeHapticEvalResult {
+  const safeLast: number = Number.isFinite(lastRatio) ? Math.max(0.0, Math.min(1.0, lastRatio)) : 0.5;
+  const safeRatio: number = Number.isFinite(ratio) ? ratio : safeLast;
+  const clamped: number = Math.max(0.0, Math.min(1.0, safeRatio));
+  const safeNow: number = Number.isFinite(nowMs) ? nowMs : 0;
+  const edge: VolumeHapticEdge = playerResolveVolumeHapticEdge(clamped);
+
+  if (edge !== 0) {
+    const edgeRatio: number = edge < 0 ? 0.0 : 1.0;
+    if (edge !== lastEdge) {
+      return {
+        shouldTick: allowHaptics,
+        nextRatio: edgeRatio,
+        nextEdge: edge,
+        nextTickMs: allowHaptics ? safeNow : lastTickMs
+      };
+    }
+    return {
+      shouldTick: false,
+      nextRatio: edgeRatio,
+      nextEdge: edge,
+      nextTickMs: lastTickMs
+    };
+  }
+
+  let effectiveEdge: VolumeHapticEdge = lastEdge;
+  if (lastEdge < 0 && clamped >= VOL_HAPTIC_EDGE_RELEASE_DELTA) {
+    effectiveEdge = 0;
+  } else if (lastEdge > 0 && clamped <= 1.0 - VOL_HAPTIC_EDGE_RELEASE_DELTA) {
+    effectiveEdge = 0;
+  }
+
+  if (Math.abs(clamped - safeLast) + VOL_HAPTIC_STEP_EPS < VOL_HAPTIC_STEP_RATIO) {
+    return {
+      shouldTick: false,
+      nextRatio: safeLast,
+      nextEdge: effectiveEdge,
+      nextTickMs: lastTickMs
+    };
+  }
+
+  if (!allowHaptics) {
+    return {
+      shouldTick: false,
+      nextRatio: clamped,
+      nextEdge: effectiveEdge,
+      nextTickMs: lastTickMs
+    };
+  }
+
+  if (lastTickMs >= 0 && safeNow >= lastTickMs && (safeNow - lastTickMs) < VOL_HAPTIC_MIN_INTERVAL_MS) {
+    return {
+      shouldTick: false,
+      nextRatio: safeLast,
+      nextEdge: effectiveEdge,
+      nextTickMs: lastTickMs
+    };
+  }
+
+  return {
+    shouldTick: true,
+    nextRatio: clamped,
+    nextEdge: effectiveEdge,
+    nextTickMs: safeNow
+  };
+}
+
+/** 播放页与直播间共用的无极音量触感跟踪器（零 SDK 依赖，统一 begin / update / reset 契约）。 */
+export class VolumeHapticTracker {
+  private lastRatio: number = 0.5;
+  private lastEdge: VolumeHapticEdge = 0;
+  private lastTickMs: number = -1;
+  private active: boolean = false;
+
+  begin(startRatio: number): void {
+    const safe: number = Number.isFinite(startRatio) ? startRatio : 0.5;
+    const clamped: number = Math.max(0.0, Math.min(1.0, safe));
+    this.lastRatio = clamped;
+    this.lastEdge = playerResolveVolumeHapticEdge(clamped);
+    this.lastTickMs = -1;
+    this.active = true;
+  }
+
+  update(ratio: number, nowMs: number, allowHaptics: boolean): boolean {
+    if (!this.active) {
+      this.begin(ratio);
+      return false;
+    }
+    const res: VolumeHapticEvalResult = playerEvalVolumeHaptic(
+      ratio,
+      this.lastRatio,
+      this.lastEdge,
+      this.lastTickMs,
+      nowMs,
+      allowHaptics
+    );
+    this.lastRatio = res.nextRatio;
+    this.lastEdge = res.nextEdge;
+    this.lastTickMs = res.nextTickMs;
+    return res.shouldTick;
+  }
+
+  reset(): void {
+    this.lastRatio = 0.5;
+    this.lastEdge = 0;
+    this.lastTickMs = -1;
+    this.active = false;
+  }
+
+  getLastRatio(): number {
+    return this.lastRatio;
+  }
+
+  getLastEdge(): VolumeHapticEdge {
+    return this.lastEdge;
+  }
+}
+
 /**
  * 决策 AVVolumePanel 系统音量同步校验动作：
- * - 旧逻辑只要手指还在滑动（sinceLastUpdateMs < 110）就一律跳过推齐，导致冷挂载窗口丢包后只能等松手才跳变；
- * - 新逻辑在冷挂载尚未确认就绪（!panelConfirmedReady）或手指停留且实测仍落后目标时，立即在拖动过程中触发推齐。
+ * - 旧逻辑只要手指还在滑动（sinceLastUpdateMs < 110）就一律跳过推齐，导致冷挂载窗口或跨进程偶发丢包后只能等松手才跳变；
+ * - 新逻辑在冷挂载尚未确认就绪（!panelConfirmedReady）、手指停顿 >= 80ms，或连续滑动期间目标档位滞后未确认已持续 >= 110ms 时，
+ *   立即在拖动过程中触发推齐。
  */
 export function playerResolveVolPanelSyncDecision(input: VolPanelSyncCheckInput): VolumePanelSyncDecision {
   if (!input.mounted || !input.sysVolReady) {
@@ -180,7 +350,10 @@ export function playerResolveVolPanelSyncDecision(input: VolPanelSyncCheckInput)
     return 'stop';
   }
   if (input.isDragging) {
-    if (!input.panelConfirmedReady || input.sinceLastUpdateMs >= 80) {
+    const pendingAge: number = input.pendingTargetAgeMs !== undefined && Number.isFinite(input.pendingTargetAgeMs)
+      ? input.pendingTargetAgeMs
+      : 0;
+    if (!input.panelConfirmedReady || input.sinceLastUpdateMs >= 80 || pendingAge >= VOL_PANEL_DRAG_LAG_NUDGE_MS) {
       return 'nudge_now';
     }
     return 'retry_later';
@@ -248,9 +421,11 @@ export class PlayerVolumeState {
   lastFineVolGain: number = 1.0;
   hasSteplessVol: boolean = false;
   lastVolUpdateMs: number = 0;
+  targetStepDirtySinceMs: number = 0;
   volSyncRetryAttempts: number = 0;
   panelConfirmedReady: boolean = false;
   volLastHapticStep: number = -1;
+  private readonly hapticTracker: VolumeHapticTracker = new VolumeHapticTracker();
   sysVolMin: number = 0;
   sysVolMax: number = 15;
   sysVolReady: boolean = false;
@@ -270,6 +445,7 @@ export class PlayerVolumeState {
     this.confirmedSysVol = clamped;
     this.targetSysVolStep = clamped;
     this.lastAppliedSysStep = clamped;
+    this.targetStepDirtySinceMs = 0;
     this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
     this.hasSteplessVol = false;
     this.sysVolReady = true;
@@ -281,6 +457,7 @@ export class PlayerVolumeState {
     this.confirmedSysVol = clamped;
     this.targetSysVolStep = clamped;
     this.lastAppliedSysStep = clamped;
+    this.targetStepDirtySinceMs = 0;
     this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
     this.hasSteplessVol = false;
     this.volumeVal = 1.0;
@@ -295,6 +472,8 @@ export class PlayerVolumeState {
       this.volContinuousRatio = playerSysVolToRatio(clamped, this.sysVolMin, this.sysVolMax);
       this.lastAppliedSysStep = clamped;
       this.targetSysVolStep = clamped;
+      this.targetStepDirtySinceMs = 0;
+      this.hasSteplessVol = false;
       return true;
     }
     return false;
@@ -302,19 +481,31 @@ export class PlayerVolumeState {
 
   beginGesture(freshSysStep: number, offsetY: number): number {
     this.volPanStartOffsetY = offsetY;
+    this.targetStepDirtySinceMs = 0;
     if (this.sysVolReady) {
       const clamped: number = this.clampStep(freshSysStep);
       const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
       this.reconcileFreshStep(clamped);
       this.volStartRatio = this.volContinuousRatio;
-      this.volLastHapticStep = Math.round(this.volStartRatio * span);
+      this.hapticTracker.begin(this.volStartRatio);
+      this.volLastHapticStep = playerResolveVolumeHapticEdge(this.volStartRatio) < 0
+        ? -1
+        : (playerResolveVolumeHapticEdge(this.volStartRatio) > 0 ? span + 1 : Math.round(this.volStartRatio * span));
       return clamped;
     }
     const clampedFallback: number = Math.max(0.0, Math.min(1.0, this.volumeVal));
     this.volStartRatio = clampedFallback;
     this.volContinuousRatio = clampedFallback;
-    this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
+    this.hapticTracker.begin(clampedFallback);
+    this.volLastHapticStep = playerResolveVolumeHapticEdge(clampedFallback) < 0
+      ? -1
+      : (playerResolveVolumeHapticEdge(clampedFallback) > 0 ? 11 : Math.floor(clampedFallback * 10));
     return this.targetSysVolStep;
+  }
+
+  resetGestureHaptics(): void {
+    this.hapticTracker.reset();
+    this.volLastHapticStep = -1;
   }
 
   reanchorGesture(nextAnchorRatio: number, nextAnchorOffsetY: number): void {
@@ -332,6 +523,7 @@ export class PlayerVolumeState {
     this.volContinuousRatio = clampedRatio;
     this.hasSteplessVol = true;
     this.lastVolUpdateMs = nowMs;
+    const triggerHaptic: boolean = this.hapticTracker.update(clampedRatio, nowMs, allowHaptics);
 
     if (this.sysVolReady) {
       const target: SteplessVolumeTarget = playerComputeSteplessVolumeTarget(
@@ -347,11 +539,16 @@ export class PlayerVolumeState {
       }
       this.targetSysVolStep = target.ceilStep;
       this.lastAppliedSysStep = target.ceilStep;
-      let triggerHaptic: boolean = false;
-      if (allowHaptics && target.hapticStep !== this.volLastHapticStep) {
-        this.volLastHapticStep = target.hapticStep;
-        triggerHaptic = true;
+      if (this.confirmedSysVol === target.ceilStep) {
+        this.targetStepDirtySinceMs = 0;
+      } else if (this.targetStepDirtySinceMs <= 0) {
+        this.targetStepDirtySinceMs = nowMs;
       }
+      if (triggerHaptic) {
+        this.volLastHapticStep = target.hapticStep;
+      }
+      const needsColdSyncRetry: boolean = !this.panelConfirmedReady && panelMounted;
+      const needsSyncVerify: boolean = panelMounted && (needsColdSyncRetry || this.confirmedSysVol !== target.ceilStep);
       return {
         clampedRatio,
         useSystemPanel: true,
@@ -359,19 +556,17 @@ export class PlayerVolumeState {
         applyPlayerGain: shouldApplyGain,
         playerGain: target.fineGain,
         triggerHaptic,
-        needsColdSyncRetry: !this.panelConfirmedReady && panelMounted
+        needsColdSyncRetry,
+        needsSyncVerify
       };
     }
 
     this.volumeVal = clampedRatio;
     this.lastFineVolGain = clampedRatio;
-    const hapticBucket: number = clampedRatio <= VOL_MUTE_RATIO_EPS
-      ? -1
-      : (clampedRatio >= VOL_MAX_RATIO_EPS ? 11 : Math.floor(clampedRatio * 10));
-    let triggerHaptic: boolean = false;
-    if (allowHaptics && hapticBucket !== this.volLastHapticStep) {
-      this.volLastHapticStep = hapticBucket;
-      triggerHaptic = true;
+    if (triggerHaptic) {
+      this.volLastHapticStep = clampedRatio <= VOL_MUTE_RATIO_EPS
+        ? -1
+        : (clampedRatio >= VOL_MAX_RATIO_EPS ? 11 : Math.floor(clampedRatio * 10));
     }
     return {
       clampedRatio,
@@ -380,7 +575,8 @@ export class PlayerVolumeState {
       applyPlayerGain: true,
       playerGain: clampedRatio,
       triggerHaptic,
-      needsColdSyncRetry: false
+      needsColdSyncRetry: false,
+      needsSyncVerify: false
     };
   }
 
@@ -397,6 +593,10 @@ export class PlayerVolumeState {
     if (action === 'confirm_drag_step' || action === 'confirm_commit_step') {
       this.confirmedSysVol = nextSys;
       this.panelConfirmedReady = true;
+      const syncedNow: boolean = nextSys === this.targetSysVolStep;
+      if (syncedNow) {
+        this.targetStepDirtySinceMs = 0;
+      }
       if (action === 'confirm_drag_step' || this.hasSteplessVol) {
         const nextGain: number = playerComputeFineGainForActualStep(
           this.volContinuousRatio,
@@ -414,7 +614,8 @@ export class PlayerVolumeState {
           syncPanelLevel: false,
           panelLevel: nextSys,
           applyPlayerGain: shouldApplyGain,
-          playerGain: nextGain
+          playerGain: nextGain,
+          clearSyncRetry: syncedNow
         };
       }
       return {
@@ -422,7 +623,8 @@ export class PlayerVolumeState {
         syncPanelLevel: false,
         panelLevel: nextSys,
         applyPlayerGain: false,
-        playerGain: this.lastFineVolGain
+        playerGain: this.lastFineVolGain,
+        clearSyncRetry: syncedNow
       };
     }
     if (action === 'sync_external') {
@@ -432,7 +634,8 @@ export class PlayerVolumeState {
         syncPanelLevel: true,
         panelLevel: synced,
         applyPlayerGain: true,
-        playerGain: 1.0
+        playerGain: 1.0,
+        clearSyncRetry: true
       };
     }
     this.confirmedSysVol = nextSys;
@@ -441,7 +644,8 @@ export class PlayerVolumeState {
       syncPanelLevel: false,
       panelLevel: nextSys,
       applyPlayerGain: false,
-      playerGain: this.lastFineVolGain
+      playerGain: this.lastFineVolGain,
+      clearSyncRetry: false
     };
   }
 
@@ -454,6 +658,9 @@ export class PlayerVolumeState {
   ): VolumeVerifyOutcome {
     const clampedActual: number = this.clampStep(actualSysVol);
     this.confirmedSysVol = clampedActual;
+    const pendingTargetAgeMs: number = (this.targetStepDirtySinceMs > 0 && nowMs >= this.targetStepDirtySinceMs)
+      ? (nowMs - this.targetStepDirtySinceMs)
+      : 0;
     const decision: VolumePanelSyncDecision = playerResolveVolPanelSyncDecision({
       mounted,
       sysVolReady: this.sysVolReady,
@@ -463,10 +670,12 @@ export class PlayerVolumeState {
       panelConfirmedReady: this.panelConfirmedReady,
       attempts: this.volSyncRetryAttempts,
       maxAttempts,
-      sinceLastUpdateMs: nowMs - this.lastVolUpdateMs
+      sinceLastUpdateMs: nowMs - this.lastVolUpdateMs,
+      pendingTargetAgeMs
     });
     if (decision === 'already_synced') {
       this.panelConfirmedReady = true;
+      this.targetStepDirtySinceMs = 0;
       if (this.hasSteplessVol) {
         const nextGain: number = playerComputeFineGainForActualStep(
           this.volContinuousRatio,

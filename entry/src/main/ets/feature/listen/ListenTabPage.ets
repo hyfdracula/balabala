@@ -24,6 +24,7 @@ import {
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
+import { filterGuardedRemovedWatchLater, sharedWatchLaterStore } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -69,6 +70,7 @@ export struct ListenTabPage {
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onMineAssetsTick') mineAssetsTick: number = 0;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChanged') watchLaterRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChanged') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
 
@@ -210,6 +212,27 @@ export struct ListenTabPage {
     this.favLoadedOnce = false;
     if (this.isListenForegroundVisible() && this.listenActiveSub === 'playlist') {
       void this.loadFavFolders();
+    }
+  }
+
+  private onWatchLaterRevChanged(): void {
+    if (!this.isLoggedIn || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (this.watchLaterItems.length > 0) {
+      const pruned = filterGuardedRemovedWatchLater<VideoCardItem>(
+        sharedWatchLaterStore,
+        BiliHttp.authIdentityTag(),
+        this.watchLaterItems,
+        this.watchLaterItems.length
+      );
+      if (pruned.removedCount > 0) {
+        this.watchLaterItems = pruned.items;
+      }
+    }
+    this.wlLoadedOnce = false;
+    if (this.isListenForegroundVisible() && this.listenActiveSub === 'queue' && this.listenQueueSub === 'watch_later') {
+      void this.loadWatchLater();
     }
   }
 

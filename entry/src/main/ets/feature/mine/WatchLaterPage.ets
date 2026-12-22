@@ -14,10 +14,19 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
+import {
+  applyWatchLaterRemovalToList,
+  filterGuardedRemovedWatchLater,
+  findWatchLaterItemIndex,
+  sharedWatchLaterStore,
+  watchLaterItemKey
+} from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { VideoCardView } from '../home/VideoCardView';
 import { pushVideoFromCard } from './MineNavHelper';
@@ -43,6 +52,7 @@ export struct WatchLaterPage {
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
 
   @State private items: VideoCardItem[] = [];
   @State private filterMode: string = 'all';
@@ -50,8 +60,11 @@ export struct WatchLaterPage {
   @State private loading: boolean = true;
   @State private hdrEntered: boolean = true;
   private sweepTimer: number = -1;
+  private pageDisposed: boolean = false;
+  private removingKeys: Set<string> = new Set<string>();
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.sweepTimer = setTimeout(() => {
@@ -65,9 +78,26 @@ export struct WatchLaterPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
+    this.removingKeys.clear();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
+    }
+  }
+
+  private onWatchLaterRevChange(): void {
+    if (this.pageDisposed || this.items.length === 0 || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const pruned = filterGuardedRemovedWatchLater<VideoCardItem>(
+      sharedWatchLaterStore,
+      BiliHttp.authIdentityTag(),
+      this.items,
+      this.items.length
+    );
+    if (pruned.removedCount > 0) {
+      this.items = pruned.items;
     }
   }
 
@@ -114,13 +144,33 @@ export struct WatchLaterPage {
   }
 
   private removeOne(item: VideoCardItem): void {
-    void BiliUserApi.removeWatchLater(item.aid).then((ok: boolean) => {
-      if (ok) {
+    const key: string = watchLaterItemKey(item.bvid, item.aid, item.id);
+    if (key === '' || this.removingKeys.has(key)) {
+      return;
+    }
+    this.removingKeys.add(key);
+    void BiliVideoApi.removeWatchLaterDetailed(item.bvid, item.aid).then((res: WatchLaterActionResult) => {
+      this.removingKeys.delete(key);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
         Haptics.soft();
-        this.items = this.items.filter((v: VideoCardItem) => v.aid !== item.aid);
+        const pruned = applyWatchLaterRemovalToList<VideoCardItem>(
+          this.items,
+          this.items.length,
+          item.bvid,
+          item.aid
+        );
+        this.items = pruned.items;
         Toast.ok('已移出稍后再看');
         AppStorage.setOrCreate('mineAssetsTick', Date.now());
       } else {
+        Toast.err(res.message !== '' ? res.message : '移除失败');
+      }
+    }).catch(() => {
+      this.removingKeys.delete(key);
+      if (!this.pageDisposed) {
         Toast.err('移除失败');
       }
     });
@@ -338,7 +388,7 @@ export struct WatchLaterPage {
           .justifyContent(FlexAlign.Center)
         } else {
           List({ space: 10 }) {
-            ForEach(this.visibleItems(), (item: VideoCardItem, idx: number) => {
+            ForEach(this.visibleItems(), (item: VideoCardItem) => {
               ListItem() {
                 Row({ space: 8 }) {
                   Column() {
@@ -351,9 +401,13 @@ export struct WatchLaterPage {
                       hideWatchLater: true,
                       showWatchProgress: true,
                       allowCoverPubTime: false,
+                      onRemoveWatchLater: (v: VideoCardItem) => {
+                        this.removeOne(v);
+                      },
                       onOpen: (v: VideoCardItem) => {
                         const list: VideoCardItem[] = this.visibleItems();
-                        pushVideoFromCard(this.stack, v, list, idx);
+                        const liveIdx: number = findWatchLaterItemIndex<VideoCardItem>(list, v.bvid, v.aid);
+                        pushVideoFromCard(this.stack, v, list, liveIdx >= 0 ? liveIdx : 0);
                       }
                     })
                   }
@@ -376,7 +430,7 @@ export struct WatchLaterPage {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
               }
-            }, (item: VideoCardItem) => item.id + '_' + this.filterMode)
+            }, (item: VideoCardItem) => watchLaterItemKey(item.bvid, item.aid, item.id) + '_' + this.filterMode)
           }
           .lanes(resolveListColumns(this.winWidthVp, 720), 10)
           .contentStartOffset(this.watchLaterContentTopPad())

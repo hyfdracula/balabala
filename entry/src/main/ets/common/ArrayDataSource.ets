@@ -80,6 +80,19 @@ export class ArrayDataSource<T> implements IDataSource {
     this.notifyReload();
   }
 
+  /** Delete a single item at index with surgical onDataDelete notification so LazyForEach preserves scroll position. */
+  removeAt(index: number): boolean {
+    if (index < 0 || index >= this.items.length) {
+      return false;
+    }
+    this.items.splice(index, 1);
+    if (index < this.keys.length) {
+      this.keys.splice(index, 1);
+    }
+    this.notifyDelete(index);
+    return true;
+  }
+
   /**
    * Synchronize datasource contents against a new immutable array snapshot, emitting the narrowest
    * DataChangeListener notification possible so LazyForEach preserves scroll position and avoids flicker.
@@ -179,6 +192,12 @@ export class ArrayDataSource<T> implements IDataSource {
   private notifyChange(index: number): void {
     for (let i = 0; i < this.listeners.length; i++) {
       this.listeners[i].onDataChange(index);
+    }
+  }
+
+  private notifyDelete(index: number): void {
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataDelete(index);
     }
   }
 }

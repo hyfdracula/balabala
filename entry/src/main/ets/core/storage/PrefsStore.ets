@@ -58,6 +58,12 @@ import {
   SUB_REPLY_INPUT_DEFAULT,
   SubReplyInputMode
 } from '../comment/SubReplyInputPolicy';
+import {
+  resolveSubReplyRootMigration,
+  SUB_REPLY_SHOW_ROOT_DEFAULT,
+  SUB_REPLY_SHOW_ROOT_MIGRATION_KEY,
+  SubReplyRootMigrationResult
+} from '../comment/SubReplyRootPolicy';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
   ALL_MINE_SHORTCUTS,
@@ -671,7 +677,7 @@ export interface AppSettings extends DockCustomSnapshot {
   commentCardSpacing: CommentCardSpacingMode; // 评论信息框上下左右留白与卡片间距（tight 极紧凑 | compact 紧凑 | standard 标准默认 | relaxed 宽松）
   commentCopyMode: CommentCopyMode; // 评论长按复制方式（whole 整条快速复制默认 | select 自由选字复制漫游风格 | off 关闭）
   subReplyInputMode: SubReplyInputMode; // 楼中楼回复栏样式（bar 底部常驻默认 | fab 悬浮按钮点击弹出）
-  subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
+  subReplyShowRoot: boolean; // 评论详情/楼中楼顶部是否直接展示已展开的楼主原评论（默认开启）
   defaultCommentSort: number; // 3 按热度 | 2 按时间
   hideVideoComments: boolean; // 隐藏视频评论区
   hideBangumiComments: boolean; // 隐藏番剧评论区
@@ -1053,7 +1059,7 @@ export function defaultAppSettings(): AppSettings {
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
     commentCopyMode: COMMENT_COPY_DEFAULT,
     subReplyInputMode: SUB_REPLY_INPUT_DEFAULT,
-    subReplyShowRoot: false,
+    subReplyShowRoot: SUB_REPLY_SHOW_ROOT_DEFAULT,
     defaultCommentSort: 3,
     hideVideoComments: false,
     hideBangumiComments: false,
@@ -2007,6 +2013,13 @@ export class PrefsStore {
         out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
         out.subReplyInputMode = normalizeSubReplyInputMode(mergeStr('subReplyInputMode', def.subReplyInputMode));
         out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
+        const subRootMig: SubReplyRootMigrationResult = resolveSubReplyRootMigration(
+          out.subReplyShowRoot,
+          isOverride,
+          PrefsStore.getBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, false)
+        );
+        out.subReplyShowRoot = subRootMig.nextValue;
+        const needPersistSubReplyShowRoot: boolean = subRootMig.needPersist;
         out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
         out.hideBangumiComments = mergeBool('hideBangumiComments', def.hideBangumiComments);
@@ -2298,7 +2311,7 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule)) {
+        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot)) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
@@ -2307,6 +2320,9 @@ export class PrefsStore {
           }
           if (needPersistMineHistoryModule) {
             PrefsStore.putBool('migrated_mine_history_module_v1', true);
+          }
+          if (needPersistSubReplyShowRoot) {
+            PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
           }
           PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
           PrefsStore.flushPrefSync();
@@ -2329,6 +2345,9 @@ export class PrefsStore {
     }
     if (!PrefsStore.getBool('migrated_mine_history_module_v1', false)) {
       PrefsStore.putBool('migrated_mine_history_module_v1', true);
+    }
+    if (!PrefsStore.getBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, false)) {
+      PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
     }
 
     // 兼容旧版单键迁移
@@ -2507,6 +2526,7 @@ export class PrefsStore {
     PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
     PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
     PrefsStore.putBool('migrated_mine_history_module_v1', true);
+    PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
@@ -2779,6 +2799,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_INPUT_MODE, normalizeSubReplyInputMode(cfg.subReplyInputMode));
+    AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SHOW_ROOT, cfg.subReplyShowRoot);
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SORT_MODE, normalizeSubReplySortMode(cfg.subReplySortMode));
     AppStorage.setOrCreate(StorageKeys.SUB_REPLY_TIME_ASC, cfg.subReplyTimeAsc);
     AppStorage.setOrCreate('guestFullComments', cfg.guestFullComments);

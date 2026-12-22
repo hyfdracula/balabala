@@ -7,6 +7,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { WATCH_LATER_REMOVE_MENU_LABEL, canRemoveWatchLaterItem } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
@@ -30,6 +31,7 @@ export struct VideoCoverMoreButton {
   @Prop compact: boolean = false;
   @Prop inlineTone: boolean = false;
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
+  onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
   onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
@@ -43,6 +45,17 @@ export struct VideoCoverMoreButton {
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
+
+  private canShowRemoveWatchLater(): boolean {
+    return this.onRemoveWatchLater !== null &&
+      canRemoveWatchLaterItem(this.item.isLive, this.item.bvid, this.item.aid);
+  }
+
+  private triggerRemoveWatchLater(): void {
+    if (this.onRemoveWatchLater !== null) {
+      this.onRemoveWatchLater(this.item);
+    }
+  }
 
   private triggerWatchLater(): void {
     if (this.onWatchLater !== null) {
@@ -202,7 +215,16 @@ export struct VideoCoverMoreButton {
           )
         }
       } else {
-        if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+        if (this.canShowRemoveWatchLater()) {
+          Row() {
+            this.menuRow($r('sys.symbol.trash'), WATCH_LATER_REMOVE_MENU_LABEL, Tokens.err, () => {
+              this.menuOpen = false;
+              this.triggerRemoveWatchLater();
+            })
+          }
+          .id('video_more_remove_watch_later')
+          .width('100%')
+        } else if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
           this.menuRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
             this.menuOpen = false;
             this.triggerWatchLater();
@@ -243,7 +265,7 @@ export struct VideoCoverMoreButton {
             }
           )
         }
-        if (((!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
+        if ((this.canShowRemoveWatchLater() || (!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
           (this.onNotInterested !== null || this.item.ownerMid > 0)) {
           Divider()
             .strokeWidth(0.5)

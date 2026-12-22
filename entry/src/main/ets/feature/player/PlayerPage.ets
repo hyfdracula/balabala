@@ -358,6 +358,7 @@ import {
   playerShouldKeepVolPanelWarm,
   PlayerVolumeState,
   VOL_MAX_SYNC_RETRY_ATTEMPTS,
+  VOL_PANEL_DRAG_LAG_NUDGE_MS,
   VOL_WARMUP_READY_MS,
   VolPanelWarmPolicyInput,
   VolumeApplyOutcome,
@@ -2364,6 +2365,9 @@ export struct PlayerPage {
           this.dragMode === 'volume',
           Date.now()
         );
+        if (out.clearSyncRetry) {
+          this.clearVolPanelSyncTimers();
+        }
         if (out.syncPanelLevel) {
           this.volPanel.setLevel(out.panelLevel);
         }
@@ -2454,15 +2458,16 @@ export struct PlayerPage {
 
   /** 无极连续音量调节：常驻预热系统音量面板实时进档 + 按实测系统档位单调协同流内增益 */
   private applySteplessVolume(ratio: number, allowHaptics: boolean): void {
-    const out: VolumeApplyOutcome = this.volState.applyRatio(ratio, Date.now(), allowHaptics, this.volPanel.mounted);
+    const effAllowHaptics: boolean = allowHaptics && PrefsStore.settings().haptics;
+    const out: VolumeApplyOutcome = this.volState.applyRatio(ratio, Date.now(), effAllowHaptics, this.volPanel.mounted);
     this.gestureHud.setVolumeHud(out.clampedRatio);
     if (out.applyPlayerGain && this.avCtrl !== null) {
       this.avCtrl.setVolume(out.playerGain);
     }
     if (out.useSystemPanel) {
       this.volPanel.setLevel(out.targetPanelLevel);
-      if (out.needsColdSyncRetry && !this.sessionScope.hasPageTimer('vol.syncRetry')) {
-        this.scheduleVolPanelVerifySync(100);
+      if (out.needsSyncVerify && !this.sessionScope.hasPageTimer('vol.syncRetry')) {
+        this.scheduleVolPanelVerifySync(out.needsColdSyncRetry ? 100 : VOL_PANEL_DRAG_LAG_NUDGE_MS);
       }
     }
     if (out.triggerHaptic) {
@@ -4488,6 +4493,7 @@ export struct PlayerPage {
     this.fsSwipePendingAction = 'none';
     this.dragMode = '';
     this.brightHaptics.reset();
+    this.volState.resetGestureHaptics();
     this.gestureHud.resetTransientOverlays();
     if (this.volPanel.mounted) {
       if (this.canKeepVolPanelWarm(true)) {
@@ -8705,10 +8711,17 @@ export struct PlayerPage {
     this.clearSubSheetDismissFallbackTimer();
     this.subSheetDismissing = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
-    if (!this.subSheetOpen) {
+    const wasSubSheetOpen: boolean = this.subSheetOpen;
+    if (!wasSubSheetOpen) {
       this.subSheetSessionGen++;
     }
     this.subSheetOpen = true;
+    if (wasSubSheetOpen) {
+      try {
+        this.subListScroller.scrollToIndex(0, false);
+      } catch (_se) {
+      }
+    }
     if (matchedIdx >= 0) {
       const targetListIdx: number = matchedIdx + 1; // 0 号位为楼主原评论卡片
       this.sessionScope.scheduleSession('subSheet.scrollToTarget', 150, () => {
@@ -16064,10 +16077,17 @@ export struct PlayerPage {
     this.subComposerOpen = false;
     this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
     AvatarCache.prefetchComments([c].concat(this.subReplies), 16);
-    if (!this.subSheetOpen) {
+    const wasSubSheetOpen: boolean = this.subSheetOpen;
+    if (!wasSubSheetOpen) {
       this.subSheetSessionGen++;
     }
     this.subSheetOpen = true;
+    if (wasSubSheetOpen) {
+      try {
+        this.subListScroller.scrollToIndex(0, false);
+      } catch (_se) {
+      }
+    }
     this.commentCtrl.loadSubRepliesFirstPage({
       root: c,
       fallbackUpMid: this.resolveCurrentOwnerMid(),
@@ -20835,6 +20855,7 @@ export struct PlayerPage {
                       }
                       this.dragMode = '';
                       this.brightHaptics.reset();
+                      this.volState.resetGestureHaptics();
                       this.gestureHud.clearCenterBarHud();
                       if (this.controlsVisible && this.isPlaying) {
                         this.scheduleAutoHideControls();
@@ -20856,6 +20877,7 @@ export struct PlayerPage {
                       }
                       this.dragMode = '';
                       this.brightHaptics.reset();
+                      this.volState.resetGestureHaptics();
                       if (this.controlsVisible && this.isPlaying) {
                         this.scheduleAutoHideControls();
                       }

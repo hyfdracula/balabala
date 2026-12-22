@@ -74,6 +74,13 @@ import {
   shouldShowSubReplyInlineBar,
   shouldShowSubReplyPopupComposer
 } from '../../core/comment/SubReplyInputPolicy';
+import {
+  resolveSubReplyListTopPadVp,
+  shouldShowSubReplyFullEmpty,
+  shouldShowSubReplyFullLoading,
+  shouldShowSubReplyHeaderLikePill,
+  shouldShowSubReplyRoot
+} from '../../core/comment/SubReplyRootPolicy';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   adjustCommentReplyCountInList,
@@ -295,6 +302,7 @@ export struct StoryCommentSheetView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
   @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
@@ -1260,6 +1268,10 @@ export struct StoryCommentSheetView {
     } else {
       prepareSubData();
       this.subSlideProgress = 1;
+      try {
+        this.subListScroller.scrollToIndex(0, false);
+      } catch (_se) {
+      }
     }
     this.threadCtrl.loadSubRepliesFirstPage({
       root: c,
@@ -1815,7 +1827,7 @@ export struct StoryCommentSheetView {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          if (!this.subDialogOpen && !PrefsStore.settings().subReplyShowRoot) {
+          if (shouldShowSubReplyHeaderLikePill(this.subRoot !== null, this.subDialogOpen, false, this.subReplyShowRoot)) {
             Row({ space: 4 }) {
               SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                 .fontSize(14)
@@ -1901,14 +1913,14 @@ export struct StoryCommentSheetView {
 
         Stack({ alignContent: Alignment.TopStart }) {
           Column() {
-            if (this.subLoading && this.subReplies.length === 0) {
+            if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subRoot !== null, false, this.subReplyShowRoot)) {
           Column() {
             LoadingProgress().width(28).height(28).color(Tokens.accent)
           }
           .layoutWeight(1)
           .width('100%')
           .justifyContent(FlexAlign.Center)
-        } else if (this.subReplies.length === 0 && !(PrefsStore.settings().subReplyShowRoot && this.subRoot !== null)) {
+        } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.subRoot !== null, false, this.subReplyShowRoot)) {
           Column() {
             Text('暂无回复，来抢个沙发吧').fontSize(Tokens.fsFoot).fontColor(this.dim2Color())
           }
@@ -1917,7 +1929,7 @@ export struct StoryCommentSheetView {
           .justifyContent(FlexAlign.Center)
         } else {
           List({ space: this.subSpacing().listSpace, scroller: this.subListScroller }) {
-            if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
+            if (shouldShowSubReplyRoot(this.subRoot !== null, false, this.subReplyShowRoot) && this.subRoot !== null) {
               ListItem() {
                 SubReplyRootBlock({
                   root: this.subRoot,
@@ -1962,7 +1974,16 @@ export struct StoryCommentSheetView {
                 })
               }
             }
-            if (this.subReplies.length === 0 && !this.subLoading) {
+            if (this.subReplies.length === 0 && this.subLoading) {
+              ListItem() {
+                Column() {
+                  LoadingProgress().width(24).height(24).color(Tokens.accent)
+                }
+                .width('100%')
+                .padding({ top: 28, bottom: 20 })
+                .alignItems(HorizontalAlign.Center)
+              }
+            } else if (this.subReplies.length === 0 && !this.subLoading) {
               ListItem() {
                 Column() {
                   Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isSubFabAnchoredLeft()))
@@ -2282,7 +2303,7 @@ export struct StoryCommentSheetView {
           .layoutWeight(1)
           .width('100%')
           .padding({
-            top: (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) ? 0 : (this.compact ? 6 : 10),
+            top: resolveSubReplyListTopPadVp(this.subRoot !== null, false, this.subReplyShowRoot, this.compact),
             bottom: this.subListBottomPad()
           })
           .scrollBar(BarState.Off)

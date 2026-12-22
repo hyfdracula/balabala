@@ -78,6 +78,13 @@ import {
   SubReplyBackStep
 } from '../../core/comment/SubReplyInputPolicy';
 import {
+  resolveSubReplyListTopPadVp,
+  shouldShowSubReplyFullEmpty,
+  shouldShowSubReplyFullLoading,
+  shouldShowSubReplyHeaderLikePill,
+  shouldShowSubReplyRoot
+} from '../../core/comment/SubReplyRootPolicy';
+import {
   adjustCommentReplyCountInList,
   appendUniqueId,
   buildCommentUpSpaceRoute,
@@ -177,6 +184,7 @@ export struct ArticleDetailPage {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
   @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
 
@@ -1156,7 +1164,7 @@ export struct ArticleDetailPage {
 
   private openSubReplies(c: CommentItem, preserveSort: boolean = false): void {
     Haptics.tap();
-    this.subForceShowRoot = true;
+    this.subForceShowRoot = false;
     this.highlightSubRpid = '';
     this.subTarget = c;
     this.subReplyTarget = null;
@@ -1167,7 +1175,14 @@ export struct ArticleDetailPage {
     this.subComposerOpen = false;
     this.clearSubComposerFocusTimer();
     this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
+    const wasSubSheetOpen: boolean = this.subSheetOpen;
     this.subSheetOpen = true;
+    if (wasSubSheetOpen) {
+      try {
+        this.subListScroller.scrollToIndex(0, false);
+      } catch (_se) {
+      }
+    }
     this.threadCtrl.loadSubRepliesFirstPage({
       root: c,
       fallbackUpMid: this.authorMid,
@@ -1371,6 +1386,31 @@ export struct ArticleDetailPage {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
+        if (shouldShowSubReplyHeaderLikePill(this.subTarget !== null, false, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
+          Row({ space: 4 }) {
+            SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(14.5)
+              .fontColor([this.subTarget.isLiked ? Tokens.accent : Tokens.dim])
+            Text(this.subTarget.likeCount > 0 ? Format.count(this.subTarget.likeCount) : '赞楼主')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.subTarget.isLiked ? Tokens.accent : Tokens.dim)
+              .maxLines(1)
+          }
+          .id('article_sub_header_root_like_btn')
+          .accessibilityText(this.subTarget.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
+          .height(34)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.subTarget.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.toggleSubRootLike();
+          })
+        }
+
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -1401,16 +1441,23 @@ export struct ArticleDetailPage {
 
       Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
+      if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
           LoadingProgress().width(26).height(26).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
+      } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
+        Column() {
+          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
       } else {
         List({ space: this.subCommentSpacing().listSpace, scroller: this.subListScroller }) {
-          if (this.subTarget !== null) {
+          if (shouldShowSubReplyRoot(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
             ListItem() {
               SubReplyRootBlock({
                 root: this.subTarget,
@@ -1669,7 +1716,7 @@ export struct ArticleDetailPage {
         .layoutWeight(1)
         .width('100%')
         .padding({
-          top: this.subTarget !== null ? 0 : 10,
+          top: resolveSubReplyListTopPadVp(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot, false),
           bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isSubCompactViewport(), this.bottomInset)
         })
         .scrollBar(BarState.Off)

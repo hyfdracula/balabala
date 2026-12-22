@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -9,6 +10,7 @@ import {
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -25,16 +27,23 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
-import { VideoCardView } from '../home/VideoCardView';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
+import { HistoryCardRow, HistoryRowEntry } from './HistoryCardRow';
 import {
+  findSingleDeletedKeyIndex,
   HISTORY_DELETE_GUARD_MS,
+  HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS,
   HISTORY_LOCAL_MERGE_WINDOW_SEC,
   HistoryEmptyActionKind,
   HistoryEmptyGuide,
   historyItemKey,
+  HistoryReturnSyncAction,
+  HistoryReturnSyncPlan,
+  historyRowStableKey,
   mergeCloudHistoryWithRecentLocal,
-  resolveHistoryEmptyGuide
+  resolveHistoryEmptyGuide,
+  resolveHistoryReturnSyncPlan,
+  resolveHistoryVisibleTickAction
 } from './HistoryHelpers';
 import { mergeLocalWatchProgressCards, pushVideoFromCard } from './MineNavHelper';
 
@@ -79,9 +88,14 @@ export struct HistoryPage {
   @StorageLink(StorageKeys.GENERAL_REV) @Watch('onGeneralPrefsChanged') generalRev: number = 0;
   @StorageLink(StorageKeys.AUTH_REFRESH_TICK) @Watch('onAuthRefreshChanged') authRefreshTick: number = 0;
 
-  @State private allItems: VideoCardItem[] = [];
-  @State private archiveItems: VideoCardItem[] = [];
-  @State private liveItems: VideoCardItem[] = [];
+  @State private allVisibleCount: number = 0;
+  @State private archiveVisibleCount: number = 0;
+  @State private liveVisibleCount: number = 0;
+  @State private allTotalCount: number = 0;
+  @State private archiveTotalCount: number = 0;
+  @State private liveTotalCount: number = 0;
+  @State private hasAnyHistoryItems: boolean = false;
+  @State private liveNowVisibleCount: number = 0;
   @State private allLoading: boolean = true;
   @State private archiveLoading: boolean = false;
   @State private liveLoading: boolean = false;
@@ -101,6 +115,21 @@ export struct HistoryPage {
   @State private incognitoMode: boolean = PrefsStore.settings().incognitoMode;
   @State private loggedIn: boolean = BiliHttp.hasLoginCookie();
 
+  private allItems: VideoCardItem[] = [];
+  private archiveItems: VideoCardItem[] = [];
+  private liveItems: VideoCardItem[] = [];
+  private readonly allDataSource: ArrayDataSource<HistoryRowEntry> = new ArrayDataSource<HistoryRowEntry>();
+  private readonly archiveDataSource: ArrayDataSource<HistoryRowEntry> = new ArrayDataSource<HistoryRowEntry>();
+  private readonly liveDataSource: ArrayDataSource<HistoryRowEntry> = new ArrayDataSource<HistoryRowEntry>();
+  private readonly tabEntryCache: Record<string, Map<string, HistoryRowEntry>> = {
+    'all': new Map<string, HistoryRowEntry>(),
+    'archive': new Map<string, HistoryRowEntry>(),
+    'live': new Map<string, HistoryRowEntry>()
+  };
+  private readonly tabRenderedKeys: Record<string, string[]> = { 'all': [], 'archive': [], 'live': [] };
+  private readonly allScroller: Scroller = new Scroller();
+  private readonly archiveScroller: Scroller = new Scroller();
+  private readonly liveScroller: Scroller = new Scroller();
   private searchInputCtrl: TextInputController = new TextInputController();
   private searchDebounceTimer: number = -1;
   private latestInputText: string = '';
@@ -121,9 +150,11 @@ export struct HistoryPage {
   private lastLiveStatusRefreshMs: number = 0;
   private sweepTimer: number = -1;
   private historyTickTimer: number = -1;
+  private returnSyncTimer: number = -1;
   private selfEmitTick: number = 0;
   private pageVisible: boolean = true;
-  private pendingHistoryReload: boolean = false;
+  private pendingAuthReload: boolean = false;
+  private pendingHistoryTick: boolean = false;
   private deletedKeyUntilMs: Map<string, number> = new Map<string, number>();
   private clearedAllUntilMs: number = 0;
   private pageDisposed: boolean = false;
@@ -154,9 +185,17 @@ export struct HistoryPage {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    this.cancelPendingSyncTimers();
+  }
+
+  private cancelPendingSyncTimers(): void {
     if (this.historyTickTimer >= 0) {
       clearTimeout(this.historyTickTimer);
       this.historyTickTimer = -1;
+    }
+    if (this.returnSyncTimer >= 0) {
+      clearTimeout(this.returnSyncTimer);
+      this.returnSyncTimer = -1;
     }
   }
 
@@ -182,7 +221,7 @@ export struct HistoryPage {
     if (this.pageVisible && !this.pageDisposed) {
       void this.loadTab(this.historyTab, true);
     } else {
-      this.pendingHistoryReload = true;
+      this.pendingAuthReload = true;
     }
   }
 
@@ -191,7 +230,7 @@ export struct HistoryPage {
       return;
     }
     if (!this.pageVisible) {
-      this.pendingHistoryReload = true;
+      this.pendingHistoryTick = true;
       return;
     }
     if (this.historyTickTimer >= 0) {
@@ -202,8 +241,39 @@ export struct HistoryPage {
       if (this.pageDisposed || !this.pageVisible) {
         return;
       }
-      this.reloadCurrentTabSilently();
+      const action: HistoryReturnSyncAction = resolveHistoryVisibleTickAction(
+        this.itemsOf(this.historyTab).length,
+        Date.now() < this.clearedAllUntilMs
+      );
+      if (action === 'full_reload') {
+        this.reloadCurrentTabSilently();
+      } else if (HeroTransition.isPopInFlight()) {
+        this.scheduleReturnSync(() => {
+          this.refreshVisibleProgress();
+        });
+      } else {
+        this.refreshVisibleProgress();
+      }
     }, 160);
+  }
+
+  private scheduleReturnSync(task: () => void): void {
+    if (this.returnSyncTimer >= 0) {
+      clearTimeout(this.returnSyncTimer);
+      this.returnSyncTimer = -1;
+    }
+    if (!HeroTransition.isPopInFlight()) {
+      task();
+      return;
+    }
+    const waitMs: number = HeroTransition.playerCloseDuration(false, this.animationSpeed) + 40;
+    this.returnSyncTimer = setTimeout(() => {
+      this.returnSyncTimer = -1;
+      if (this.pageDisposed || !this.pageVisible) {
+        return;
+      }
+      task();
+    }, waitMs);
   }
 
   private reloadCurrentTabSilently(): void {
@@ -268,6 +338,153 @@ export struct HistoryPage {
     } else {
       this.allItems = list;
     }
+    this.syncTabDataSource(tab);
+  }
+
+  private dataSourceOf(tab: string): ArrayDataSource<HistoryRowEntry> {
+    if (tab === 'archive') {
+      return this.archiveDataSource;
+    }
+    if (tab === 'live') {
+      return this.liveDataSource;
+    }
+    return this.allDataSource;
+  }
+
+  private scrollerOf(tab: string): Scroller {
+    if (tab === 'archive') {
+      return this.archiveScroller;
+    }
+    if (tab === 'live') {
+      return this.liveScroller;
+    }
+    return this.allScroller;
+  }
+
+  private visibleCountOf(tab: string): number {
+    if (tab === 'archive') {
+      return this.archiveVisibleCount;
+    }
+    if (tab === 'live') {
+      return this.liveVisibleCount;
+    }
+    return this.allVisibleCount;
+  }
+
+  private setVisibleCountOf(tab: string, n: number): void {
+    if (tab === 'archive') {
+      if (this.archiveVisibleCount !== n) {
+        this.archiveVisibleCount = n;
+      }
+    } else if (tab === 'live') {
+      if (this.liveVisibleCount !== n) {
+        this.liveVisibleCount = n;
+      }
+    } else {
+      if (this.allVisibleCount !== n) {
+        this.allVisibleCount = n;
+      }
+    }
+  }
+
+  private totalCountOf(tab: string): number {
+    if (tab === 'archive') {
+      return this.archiveTotalCount;
+    }
+    if (tab === 'live') {
+      return this.liveTotalCount;
+    }
+    return this.allTotalCount;
+  }
+
+  private setTotalCountOf(tab: string, n: number): void {
+    if (tab === 'archive') {
+      if (this.archiveTotalCount !== n) {
+        this.archiveTotalCount = n;
+      }
+    } else if (tab === 'live') {
+      if (this.liveTotalCount !== n) {
+        this.liveTotalCount = n;
+      }
+    } else {
+      if (this.allTotalCount !== n) {
+        this.allTotalCount = n;
+      }
+    }
+  }
+
+  private syncTabDataSource(tab: string): void {
+    const filtered: VideoCardItem[] = this.filteredItemsOf(tab);
+    let cache: Map<string, HistoryRowEntry> | undefined = this.tabEntryCache[tab];
+    if (cache === undefined) {
+      cache = new Map<string, HistoryRowEntry>();
+      this.tabEntryCache[tab] = cache;
+    }
+    const rows: HistoryRowEntry[] = [];
+    const nextKeys: string[] = [];
+    const seenKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < filtered.length; i++) {
+      const it: VideoCardItem = filtered[i];
+      const stableKey: string = this.historyKeyOf(it);
+      const rowKey: string = historyRowStableKey(tab, it);
+      if (seenKeys.has(rowKey)) {
+        continue;
+      }
+      seenKeys.add(rowKey);
+      let entry: HistoryRowEntry | undefined = cache.get(stableKey);
+      if (entry !== undefined) {
+        entry.updateFrom(it);
+      } else {
+        entry = new HistoryRowEntry(stableKey, it);
+        cache.set(stableKey, entry);
+      }
+      rows.push(entry);
+      nextKeys.push(rowKey);
+    }
+
+    if (this.appliedKeyword.trim() === '') {
+      const staleKeys: string[] = [];
+      cache.forEach((_v: HistoryRowEntry, k: string) => {
+        if (!seenKeys.has(tab + '_' + k)) {
+          staleKeys.push(k);
+        }
+      });
+      for (let i = 0; i < staleKeys.length; i++) {
+        cache.delete(staleKeys[i]);
+      }
+    }
+
+    const ds: ArrayDataSource<HistoryRowEntry> = this.dataSourceOf(tab);
+    const prevKeys: string[] = this.tabRenderedKeys[tab] ?? [];
+    const singleDelIdx: number = findSingleDeletedKeyIndex(prevKeys, nextKeys);
+    if (singleDelIdx >= 0 && singleDelIdx < ds.totalCount()) {
+      ds.removeAt(singleDelIdx);
+    } else {
+      ds.sync(
+        rows,
+        (row: HistoryRowEntry) => tab + '_' + row.stableKey,
+        (a: HistoryRowEntry, b: HistoryRowEntry) => a === b
+      );
+    }
+    this.tabRenderedKeys[tab] = nextKeys;
+    this.setVisibleCountOf(tab, rows.length);
+    this.setTotalCountOf(tab, this.itemsOf(tab).length);
+    const nextAny: boolean = this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0;
+    if (this.hasAnyHistoryItems !== nextAny) {
+      this.hasAnyHistoryItems = nextAny;
+    }
+    if (tab === 'live') {
+      const nextLiveNow: number = this.countLiveNowItems(filtered);
+      if (this.liveNowVisibleCount !== nextLiveNow) {
+        this.liveNowVisibleCount = nextLiveNow;
+      }
+    }
+  }
+
+  private syncAllTabDataSources(): void {
+    this.syncTabDataSource('all');
+    this.syncTabDataSource('archive');
+    this.syncTabDataSource('live');
   }
 
   private loadingOf(tab: string): boolean {
@@ -331,14 +548,14 @@ export struct HistoryPage {
   }
 
   private hasAnyItems(): boolean {
-    return this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0;
+    return this.hasAnyHistoryItems;
   }
 
   private ensureTabLoaded(tab: string): void {
     if (!this.tabLoaded[tab] && !this.loadingOf(tab)) {
       void this.loadTab(tab, true);
     } else if (tab === 'live' && this.liveItems.length > 0 && !this.liveStatusRefreshing &&
-      (Date.now() - this.lastLiveStatusRefreshMs) > 15000) {
+      (Date.now() - this.lastLiveStatusRefreshMs) >= HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS) {
       void this.refreshLiveStatusesInPlace(false);
     }
   }
@@ -586,7 +803,7 @@ export struct HistoryPage {
       }
     }
     if (hasLiveInAll) {
-      this.allItems = this.applyLiveStatusBatchToList(this.allItems, batch, false);
+      this.setItemsOf('all', this.applyLiveStatusBatchToList(this.allItems, batch, false));
     }
   }
 
@@ -606,7 +823,7 @@ export struct HistoryPage {
     if (enriched.batch !== null) {
       // 将最新状态应用到当前实时 liveItems，防止刷新期间用户删除的条目被还原
       const updatedCurrent: VideoCardItem[] = this.applyLiveStatusBatchToList(this.liveItems, enriched.batch, true);
-      this.liveItems = this.sortLiveHistoryItems(updatedCurrent);
+      this.setItemsOf('live', this.sortLiveHistoryItems(updatedCurrent));
       this.syncLiveBatchToAllItems(enriched.batch);
       if (showToast) {
         const liveCnt: number = this.countLiveNowItems(this.liveItems);
@@ -618,7 +835,8 @@ export struct HistoryPage {
   }
 
   private maybeAutoLoadMore(tab: string): void {
-    if (this.pageDisposed || this.historyTab !== tab || this.appliedKeyword !== '') {
+    if (this.pageDisposed || !this.pageVisible || HeroTransition.isPopInFlight() ||
+      this.historyTab !== tab || this.appliedKeyword !== '') {
       return;
     }
     if (!this.hasMoreOf(tab) || this.loadingOf(tab) || this.loadingMoreOf(tab)) {
@@ -720,7 +938,7 @@ export struct HistoryPage {
       if (tab === 'all') {
         void this.enrichLiveHistoryItems(nextItems, false).then((enriched: LiveHistoryEnrichResult) => {
           if (!this.pageDisposed && seq === this.tabLoadSeq['all'] && enriched.batch !== null) {
-            this.allItems = this.applyLiveStatusBatchToList(this.allItems, enriched.batch, false);
+            this.setItemsOf('all', this.applyLiveStatusBatchToList(this.allItems, enriched.batch, false));
           }
         });
       }
@@ -738,11 +956,11 @@ export struct HistoryPage {
   private refreshVisibleProgress(): void {
     const nextAll: VideoCardItem[] | null = this.refreshProgressInList(this.allItems);
     if (nextAll !== null) {
-      this.allItems = nextAll;
+      this.setItemsOf('all', nextAll);
     }
     const nextArc: VideoCardItem[] | null = this.refreshProgressInList(this.archiveItems);
     if (nextArc !== null) {
-      this.archiveItems = nextArc;
+      this.setItemsOf('archive', nextArc);
     }
   }
 
@@ -768,9 +986,9 @@ export struct HistoryPage {
     this.deletedKeyUntilMs.set(targetKey, Date.now() + HISTORY_DELETE_GUARD_MS);
     PrefsStore.deleteLocalHistoryEntry(item);
     WatchProgressSync.onHistoryItemDeleted(item.bvid, item.epId ?? 0);
-    this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
-    this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
-    this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.setItemsOf('all', this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
+    this.setItemsOf('archive', this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
+    this.setItemsOf('live', this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey));
     this.syncSearchRowVisible();
     const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
       ? item.historyBusiness
@@ -806,9 +1024,9 @@ export struct HistoryPage {
     this.deletedKeyUntilMs.clear();
     PrefsStore.clearLocalHistory();
     WatchProgressSync.onHistoryCleared();
-    this.allItems = [];
-    this.archiveItems = [];
-    this.liveItems = [];
+    this.setItemsOf('all', []);
+    this.setItemsOf('archive', []);
+    this.setItemsOf('live', []);
     this.allHasMore = false;
     this.archiveHasMore = false;
     this.liveHasMore = false;
@@ -828,7 +1046,7 @@ export struct HistoryPage {
   private emptyGuideOf(tab: string): HistoryEmptyGuide {
     return resolveHistoryEmptyGuide(
       tab,
-      this.itemsOf(tab).length,
+      this.totalCountOf(tab),
       this.appliedKeyword.trim() !== '',
       this.incognitoMode,
       this.loggedIn
@@ -888,6 +1106,13 @@ export struct HistoryPage {
     }
   }
 
+  private setAppliedKeyword(nextApplied: string): void {
+    if (this.appliedKeyword !== nextApplied) {
+      this.appliedKeyword = nextApplied;
+      this.syncAllTabDataSources();
+    }
+  }
+
   private scheduleSearchApply(): void {
     this.cancelSearchDebounce();
     this.searchDebounceTimer = setTimeout(() => {
@@ -895,10 +1120,7 @@ export struct HistoryPage {
       if (this.pageDisposed || this.imeComposing) {
         return;
       }
-      const nextApplied: string = this.latestInputText.trim();
-      if (this.appliedKeyword !== nextApplied) {
-        this.appliedKeyword = nextApplied;
-      }
+      this.setAppliedKeyword(this.latestInputText.trim());
       this.syncSearchRowVisible();
     }, HISTORY_SEARCH_DEBOUNCE_MS);
   }
@@ -925,10 +1147,7 @@ export struct HistoryPage {
     if (this.draftKeyword !== rawText) {
       this.draftKeyword = rawText;
     }
-    const nextApplied: string = rawText.trim();
-    if (this.appliedKeyword !== nextApplied) {
-      this.appliedKeyword = nextApplied;
-    }
+    this.setAppliedKeyword(rawText.trim());
     if (dismissKeyboard) {
       this.searchFocused = false;
       try {
@@ -944,7 +1163,7 @@ export struct HistoryPage {
     this.imeComposing = false;
     this.latestInputText = '';
     this.draftKeyword = '';
-    this.appliedKeyword = '';
+    this.setAppliedKeyword('');
     this.syncSearchRowVisible();
   }
 
@@ -982,8 +1201,8 @@ export struct HistoryPage {
             Haptics.tap();
             void this.loadTab(tab, false);
           })
-      } else if (this.filteredItemsOf(tab).length > 0) {
-        Text('已展示全部 ' + this.filteredItemsOf(tab).length + ' 条记录')
+      } else if (this.visibleCountOf(tab) > 0) {
+        Text('已展示全部 ' + this.visibleCountOf(tab) + ' 条记录')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
       }
@@ -1001,15 +1220,15 @@ export struct HistoryPage {
         .width(6)
         .height(6)
         .borderRadius(3)
-        .backgroundColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.accent : Tokens.dim2)
+        .backgroundColor(this.liveNowVisibleCount > 0 ? Tokens.accent : Tokens.dim2)
       Text(
-        this.countLiveNowItems(this.filteredItemsOf('live')) > 0
-          ? ('正在直播 ' + this.countLiveNowItems(this.filteredItemsOf('live')) + ' · 已置顶排列')
+        this.liveNowVisibleCount > 0
+          ? ('正在直播 ' + this.liveNowVisibleCount + ' · 已置顶排列')
           : '当前暂无正在开播的直播间'
       )
         .fontSize(11.5)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.fg : Tokens.dim2)
+        .fontColor(this.liveNowVisibleCount > 0 ? Tokens.fg : Tokens.dim2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -1041,43 +1260,6 @@ export struct HistoryPage {
   }
 
   @Builder
-  historyCardRow(item: VideoCardItem) {
-    Row({ space: 8 }) {
-      Column() {
-        VideoCardView({
-          item: item,
-          columns: 1,
-          compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
-          narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
-          entered: true,
-          allowCoverPubTime: false,
-          onOpen: (v: VideoCardItem) => {
-            pushVideoFromCard(this.stack, v);
-          }
-        })
-      }
-      .layoutWeight(1)
-
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.trash'))
-          .fontSize(15)
-          .fontColor([Tokens.dim2])
-      }
-      .width(32)
-      .height(32)
-      .borderRadius(16)
-      .backgroundColor(Tokens.surface2)
-      .flexShrink(0)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-      .onClick(() => {
-        this.deleteOne(item);
-      })
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
   historyTabPane(tab: string) {
     Column() {
       if (this.loadingOf(tab)) {
@@ -1088,7 +1270,7 @@ export struct HistoryPage {
         .height('100%')
         .padding({ top: this.historyContentTopPad() })
         .justifyContent(FlexAlign.Center)
-      } else if (this.filteredItemsOf(tab).length === 0) {
+      } else if (this.visibleCountOf(tab) === 0) {
         Column() {
           EmptyStateView({
             symbol: this.emptySymbolOf(tab),
@@ -1129,32 +1311,52 @@ export struct HistoryPage {
         .padding({ top: this.historyContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: 10, scroller: this.scrollerOf(tab) }) {
           if (tab === 'live') {
             ListItemGroup({
               space: 10,
               header: () => { this.liveHistoryStatusBar(); },
               footer: () => { this.historyLoadMoreFooter(tab); }
             }) {
-              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+              LazyForEach(this.dataSourceOf(tab), (entry: HistoryRowEntry) => {
                 ListItem() {
-                  this.historyCardRow(item)
+                  HistoryCardRow({
+                    entry: entry,
+                    allowCoverPubTime: false,
+                    onOpen: (v: VideoCardItem) => {
+                      pushVideoFromCard(this.stack, v);
+                    },
+                    onDelete: (v: VideoCardItem) => {
+                      this.deleteOne(v);
+                    }
+                  })
                 }
-              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+              }, (entry: HistoryRowEntry) => tab + '_' + entry.stableKey)
             }
           } else {
             ListItemGroup({
               space: 10,
               footer: () => { this.historyLoadMoreFooter(tab); }
             }) {
-              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+              LazyForEach(this.dataSourceOf(tab), (entry: HistoryRowEntry) => {
                 ListItem() {
-                  this.historyCardRow(item)
+                  HistoryCardRow({
+                    entry: entry,
+                    allowCoverPubTime: false,
+                    onOpen: (v: VideoCardItem) => {
+                      pushVideoFromCard(this.stack, v);
+                    },
+                    onDelete: (v: VideoCardItem) => {
+                      this.deleteOne(v);
+                    }
+                  })
                 }
-              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+              }, (entry: HistoryRowEntry) => tab + '_' + entry.stableKey)
             }
           }
         }
+        .id('history_list_' + tab)
+        .cachedCount(6)
         .lanes(resolveListColumns(this.winWidthVp, 720), 10)
         .contentStartOffset(this.historyContentTopPad())
         .width('100%')
@@ -1162,7 +1364,7 @@ export struct HistoryPage {
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
-          const total: number = this.filteredItemsOf(tab).length;
+          const total: number = this.visibleCountOf(tab);
           if (total <= 0) {
             return;
           }
@@ -1172,7 +1374,7 @@ export struct HistoryPage {
           }
         })
         .onReachEnd(() => {
-          if (this.filteredItemsOf(tab).length > 0) {
+          if (this.visibleCountOf(tab) > 0) {
             this.maybeAutoLoadMore(tab);
           }
         })
@@ -1475,21 +1677,45 @@ export struct HistoryPage {
     .onShown(() => {
       this.pageVisible = true;
       this.incognitoMode = PrefsStore.settings().incognitoMode;
-      this.loggedIn = BiliHttp.hasLoginCookie();
-      this.refreshVisibleProgress();
-      if (this.pendingHistoryReload) {
-        this.pendingHistoryReload = false;
-        this.reloadCurrentTabSilently();
-      } else if (this.tabLoaded['live'] && !this.loadingOf('live') && !this.liveStatusRefreshing) {
-        if (this.liveItems.length > 0) {
-          void this.refreshLiveStatusesInPlace(false);
-        } else {
-          void this.loadTab('live', true);
-        }
+      const nextLogin: boolean = BiliHttp.hasLoginCookie();
+      if (nextLogin !== this.loggedIn) {
+        this.loggedIn = nextLogin;
+        this.tabLoaded['all'] = false;
+        this.tabLoaded['archive'] = false;
+        this.tabLoaded['live'] = false;
+        this.pendingAuthReload = true;
+      }
+      const nowMs: number = Date.now();
+      const plan: HistoryReturnSyncPlan = resolveHistoryReturnSyncPlan({
+        pendingAuthReload: this.pendingAuthReload,
+        pendingHistoryTick: this.pendingHistoryTick,
+        activeTab: this.historyTab,
+        activeTabItemCount: this.itemsOf(this.historyTab).length,
+        clearedAllGuardActive: nowMs < this.clearedAllUntilMs,
+        liveTabLoaded: this.tabLoaded['live'] === true,
+        liveItemCount: this.liveItems.length,
+        msSinceLastLiveRefresh: this.lastLiveStatusRefreshMs > 0 ? (nowMs - this.lastLiveStatusRefreshMs) : -1
+      });
+      this.pendingAuthReload = false;
+      this.pendingHistoryTick = false;
+      if (plan.action === 'full_reload') {
+        this.scheduleReturnSync(() => {
+          this.reloadCurrentTabSilently();
+        });
+      } else {
+        this.scheduleReturnSync(() => {
+          this.refreshVisibleProgress();
+          if (plan.refreshLiveStatuses && !this.loadingOf('live') && !this.liveStatusRefreshing) {
+            void this.refreshLiveStatusesInPlace(false);
+          } else if (plan.reloadEmptyLiveTab && !this.loadingOf('live')) {
+            void this.loadTab('live', true);
+          }
+        });
       }
     })
     .onHidden(() => {
       this.pageVisible = false;
+      this.cancelPendingSyncTimers();
     })
   }
 }

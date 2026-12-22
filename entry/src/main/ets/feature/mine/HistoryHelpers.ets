@@ -4,6 +4,27 @@ import { VideoCardItem } from '../../common/Types';
 export const HISTORY_LOCAL_MERGE_WINDOW_SEC: number = 300;
 /** 单条删除/一键清空后的本页防回弹保护窗（20 秒），避免云端读副本短暂延迟导致已删条目闪烁回弹。 */
 export const HISTORY_DELETE_GUARD_MS: number = 20000;
+/** 直播历史分栏返回页面时自动原地刷新开播状态的最小冷却间隔（15 秒）。 */
+export const HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS: number = 15000;
+
+export type HistoryReturnSyncAction = 'full_reload' | 'in_place_progress';
+
+export interface HistoryReturnSyncInput {
+  pendingAuthReload: boolean;
+  pendingHistoryTick: boolean;
+  activeTab: string;
+  activeTabItemCount: number;
+  clearedAllGuardActive: boolean;
+  liveTabLoaded: boolean;
+  liveItemCount: number;
+  msSinceLastLiveRefresh: number;
+}
+
+export interface HistoryReturnSyncPlan {
+  action: HistoryReturnSyncAction;
+  refreshLiveStatuses: boolean;
+  reloadEmptyLiveTab: boolean;
+}
 
 export type HistoryEmptyActionKind =
   'none' | 'clear_search' | 'disable_incognito' | 'open_login' | 'open_story_settings';
@@ -214,4 +235,132 @@ export function resolveHistoryEmptyGuide(
     secondaryKind: 'none',
     iconKind: 'play'
   };
+}
+
+/**
+ * 为观看历史 LazyForEach 生成纯稳定媒体主键（绝不拼接列表下标、view_at、progressSec、liveStatus 或标题），
+ * 防止任意进度更新、直播开播态补齐或单条位置变动触发全表 ListItem 销毁重建与封面闪烁。
+ */
+export function historyRowStableKey(tab: string, item: VideoCardItem): string {
+  return tab + '_' + historyItemKey(item);
+}
+
+/**
+ * 决策观看历史页从播放器/直播间/Story 返回（onShown）时的同步策略：
+ * - 登录态切换（pendingAuthReload）必须全量重载对应账号的历史；
+ * - 仅当当前分栏为空且未处于全清保护窗内时，才因外部 MINE_HISTORY_TICK 自动补拉首屏；
+ * - 当前分栏已有已加载条目时，一律走原地进度同步（in_place_progress），绝不重置分页游标或退回第 1 页导致列表向上跳动；
+ * - 直播开播态自动刷新仅在用户当前正停留在「直播」分栏且满足冷却间隔时触发，绝不在「全部」分栏返回时反复扰动主列表。
+ */
+export function resolveHistoryReturnSyncPlan(input: HistoryReturnSyncInput): HistoryReturnSyncPlan {
+  if (input.pendingAuthReload) {
+    return {
+      action: 'full_reload',
+      refreshLiveStatuses: false,
+      reloadEmptyLiveTab: false
+    };
+  }
+  if (input.pendingHistoryTick && input.activeTabItemCount === 0 && !input.clearedAllGuardActive) {
+    return {
+      action: 'full_reload',
+      refreshLiveStatuses: false,
+      reloadEmptyLiveTab: false
+    };
+  }
+  const isLiveTab: boolean = input.activeTab === 'live';
+  const liveCooldownElapsed: boolean = input.msSinceLastLiveRefresh < 0 ||
+    input.msSinceLastLiveRefresh >= HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS;
+  const refreshLiveStatuses: boolean = isLiveTab &&
+    input.liveTabLoaded &&
+    input.liveItemCount > 0 &&
+    liveCooldownElapsed;
+  const reloadEmptyLiveTab: boolean = isLiveTab &&
+    input.liveTabLoaded &&
+    input.liveItemCount === 0 &&
+    !input.clearedAllGuardActive;
+  return {
+    action: 'in_place_progress',
+    refreshLiveStatuses: refreshLiveStatuses,
+    reloadEmptyLiveTab: reloadEmptyLiveTab
+  };
+}
+
+/**
+ * 决策观看历史页处于可见态时收到外部 MINE_HISTORY_TICK（如播放页退出后异步心跳回调、后台听视频/小窗每 12 秒心跳）的动作：
+ * - 已有列表条目时绝不整页重载重置分页，只原地刷新本地断点进度；
+ * - 仅空列表（非全清保护窗）时自动拉取首屏补齐内容。
+ */
+export function resolveHistoryVisibleTickAction(
+  activeTabItemCount: number,
+  clearedAllGuardActive: boolean
+): HistoryReturnSyncAction {
+  if (activeTabItemCount === 0 && !clearedAllGuardActive) {
+    return 'full_reload';
+  }
+  return 'in_place_progress';
+}
+
+/**
+ * 判断两个历史卡片对象在展示与跳转/删除所需字段上是否完全一致；
+ * 一致时跳过 @Observed 属性写入，避免触发冗余 @ObjectLink 刷新。
+ */
+export function sameHistoryCardRenderFields(a: VideoCardItem, b: VideoCardItem): boolean {
+  if (a === b) {
+    return true;
+  }
+  return a.bvid === b.bvid &&
+    a.aid === b.aid &&
+    a.cid === b.cid &&
+    a.title === b.title &&
+    a.cover === b.cover &&
+    a.ownerName === b.ownerName &&
+    a.ownerMid === b.ownerMid &&
+    a.ownerFace === b.ownerFace &&
+    a.viewCount === b.viewCount &&
+    a.danmakuCount === b.danmakuCount &&
+    a.duration === b.duration &&
+    a.pubdate === b.pubdate &&
+    a.tname === b.tname &&
+    a.badgeText === b.badgeText &&
+    a.isLive === b.isLive &&
+    a.roomId === b.roomId &&
+    a.progressSec === b.progressSec &&
+    (a.liveStatus ?? -1) === (b.liveStatus ?? -1) &&
+    (a.isChargeOnly === true) === (b.isChargeOnly === true) &&
+    (a.isBangumi === true) === (b.isBangumi === true) &&
+    (a.seasonId ?? 0) === (b.seasonId ?? 0) &&
+    (a.epId ?? 0) === (b.epId ?? 0) &&
+    (a.historyBusiness ?? '') === (b.historyBusiness ?? '') &&
+    (a.isAigc === true) === (b.isAigc === true);
+}
+
+/**
+ * 检测键数组是否严格只发生了单条删除（nextKeys.length === prevKeys.length - 1 且其余键顺序完全不变），
+ * 返回被删下标供 ArrayDataSource.removeAt(idx) 精准触发 onDataDelete；否则返回 -1。
+ */
+export function findSingleDeletedKeyIndex(prevKeys: string[], nextKeys: string[]): number {
+  const prevLen: number = prevKeys.length;
+  const nextLen: number = nextKeys.length;
+  if (prevLen <= 0 || nextLen !== prevLen - 1) {
+    return -1;
+  }
+  let delIdx: number = -1;
+  let pi: number = 0;
+  let ni: number = 0;
+  while (pi < prevLen && ni < nextLen) {
+    if (prevKeys[pi] === nextKeys[ni]) {
+      pi += 1;
+      ni += 1;
+      continue;
+    }
+    if (delIdx >= 0) {
+      return -1;
+    }
+    delIdx = pi;
+    pi += 1;
+  }
+  if (delIdx < 0) {
+    return prevLen - 1;
+  }
+  return pi === prevLen && ni === nextLen ? delIdx : -1;
 }

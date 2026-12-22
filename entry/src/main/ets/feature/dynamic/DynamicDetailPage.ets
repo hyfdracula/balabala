@@ -87,6 +87,13 @@ import {
   SubReplyBackStep
 } from '../../core/comment/SubReplyInputPolicy';
 import {
+  resolveSubReplyListTopPadVp,
+  shouldShowSubReplyFullEmpty,
+  shouldShowSubReplyFullLoading,
+  shouldShowSubReplyHeaderLikePill,
+  shouldShowSubReplyRoot
+} from '../../core/comment/SubReplyRootPolicy';
+import {
   adjustCommentReplyCountInList,
   appendUniqueId,
   buildCommentUpSpaceRoute,
@@ -161,6 +168,7 @@ export struct DynamicDetailPage {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
   @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
@@ -1254,7 +1262,14 @@ export struct DynamicDetailPage {
     this.subComposerOpen = false;
     this.clearSubComposerFocusTimer();
     this.subReplies = HomeFilterEngine.filterLocalBlockedComments(c.subReplies.slice());
+    const wasSubSheetOpen: boolean = this.subSheetOpen;
     this.subSheetOpen = true;
+    if (wasSubSheetOpen) {
+      try {
+        this.subListScroller.scrollToIndex(0, false);
+      } catch (_se) {
+      }
+    }
     this.threadCtrl.loadSubRepliesFirstPage({
       root: c,
       fallbackUpMid: this.dyn.authorMid,
@@ -1370,7 +1385,7 @@ export struct DynamicDetailPage {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        if (this.subTarget !== null && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
+        if (shouldShowSubReplyHeaderLikePill(this.subTarget !== null, false, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
           Row({ space: 4 }) {
             SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
               .fontSize(14.5)
@@ -1425,14 +1440,14 @@ export struct DynamicDetailPage {
 
       Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
+      if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
           LoadingProgress().width(26).height(26).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
-      } else if (this.subReplies.length === 0 && !(this.subTarget !== null && (this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot))) {
+      } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
           Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
         }
@@ -1441,7 +1456,7 @@ export struct DynamicDetailPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: this.subCommentSpacing().listSpace, scroller: this.subListScroller }) {
-          if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.subTarget !== null) {
+          if (shouldShowSubReplyRoot(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
             ListItem() {
               SubReplyRootBlock({
                 root: this.subTarget,
@@ -1762,7 +1777,7 @@ export struct DynamicDetailPage {
         .layoutWeight(1)
         .width('100%')
         .padding({
-          top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.subTarget !== null) ? 0 : 10,
+          top: resolveSubReplyListTopPadVp(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot, false),
           bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isSubCompactViewport(), this.bottomInset)
         })
         .scrollBar(BarState.Off)

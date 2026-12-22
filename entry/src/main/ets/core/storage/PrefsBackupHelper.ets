@@ -243,7 +243,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive',
-  'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'aiSummaryOn', 'danmakuOn',
+  'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',

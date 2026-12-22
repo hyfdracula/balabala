@@ -544,6 +544,18 @@ import {
   subReplyInputModeSubtitle,
   subReplyInputModeToastFeedback
 } from '../entry/src/main/ets/core/comment/SubReplyInputPolicy.ets';
+import {
+  resolveSubReplyListTopPadVp,
+  resolveSubReplyRootMigration,
+  shouldShowSubReplyFullEmpty,
+  shouldShowSubReplyFullLoading,
+  shouldShowSubReplyHeaderLikePill,
+  shouldShowSubReplyRoot,
+  SUB_REPLY_SHOW_ROOT_DEFAULT,
+  SUB_REPLY_SHOW_ROOT_MIGRATION_KEY,
+  subReplyShowRootSubtitle,
+  subReplyShowRootToastFeedback
+} from '../entry/src/main/ets/core/comment/SubReplyRootPolicy.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
@@ -774,12 +786,19 @@ import {
 } from '../entry/src/main/ets/core/api/SeasonSubscribeHelper.ets';
 import {
   WATCH_LATER_LOCAL_GUARD_MS,
+  WATCH_LATER_REMOVE_MENU_LABEL,
   WATCH_LATER_SYNC_TTL_MS,
   WatchLaterStateStore,
+  applyWatchLaterRemovalToList,
+  canRemoveWatchLaterItem,
+  filterGuardedRemovedWatchLater,
+  findWatchLaterItemIndex,
   formatWatchLaterAccessibility,
   formatWatchLaterActionLabel,
   isWatchLaterIdempotentSuccess,
-  mapWatchLaterErrorMessage
+  mapWatchLaterErrorMessage,
+  watchLaterItemKey,
+  watchLaterItemMatches
 } from '../entry/src/main/ets/core/api/WatchLaterStateHelper.ets';
 import {
   buildWebSmsLoginForm,
@@ -1044,12 +1063,18 @@ import {
   playerComputeFineGainForActualStep,
   playerComputeSteplessVolumeTarget,
   playerComputeVolumeDragSpan,
+  playerEvalVolumeHaptic,
   playerResolveStreamVolumeAction,
   playerResolveVolPanelSyncDecision,
+  playerResolveVolumeHapticEdge,
   playerShouldApplyFineGain,
   playerShouldKeepVolPanelWarm,
   PlayerVolumeState,
-  VOL_EXTERNAL_SYNC_IDLE_MS
+  VOL_EXTERNAL_SYNC_IDLE_MS,
+  VOL_HAPTIC_MIN_INTERVAL_MS,
+  VOL_HAPTIC_STEP_RATIO,
+  VOL_PANEL_DRAG_LAG_NUDGE_MS,
+  VolumeHapticTracker
 } from '../entry/src/main/ets/feature/player/PlayerVolumeRules.ets';
 import {
   STORY_SPEED_HYSTERESIS_VP,
@@ -1116,12 +1141,18 @@ import {
   selectRcmdBackfill
 } from '../entry/src/main/ets/feature/story/StoryProtocolHelpers.ets';
 import {
+  findSingleDeletedKeyIndex,
   HISTORY_DELETE_GUARD_MS,
+  HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS,
   HISTORY_LOCAL_MERGE_WINDOW_SEC,
   historyEffectiveWatchTs,
   historyItemKey,
+  historyRowStableKey,
   mergeCloudHistoryWithRecentLocal,
-  resolveHistoryEmptyGuide
+  resolveHistoryEmptyGuide,
+  resolveHistoryReturnSyncPlan,
+  resolveHistoryVisibleTickAction,
+  sameHistoryCardRenderFields
 } from '../entry/src/main/ets/feature/mine/HistoryHelpers.ets';
 import { STORY_SPEEDS } from '../entry/src/main/ets/feature/story/StorySlideAndHelpers.ets';
 import {
@@ -27700,5 +27731,639 @@ describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arb
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 151: MineTabPage, WatchLaterPage & ListenTabPage Watch-Later Removal & SSOT Guard (#487)
+// ============================================================================
+describe('Suite 151: MineTabPage, WatchLaterPage & ListenTabPage Watch-Later Removal & SSOT Guard (#487)', () => {
+  it('computes stable keys, cross-matches bvid/aid, gates live items, and prunes lists cleanly (#487)', () => {
+    assert.equal(WATCH_LATER_REMOVE_MENU_LABEL, '从稍后再看删除');
+    assert.equal(watchLaterItemKey(' BV1aa411c7mD ', 101, 'wl_0'), 'BV1aa411c7mD');
+    assert.equal(watchLaterItemKey('', 101.9, 'wl_0'), 'av_101');
+    assert.equal(watchLaterItemKey('', 0, ' raw_1 '), 'raw_1');
+    assert.equal(watchLaterItemKey('', 0, ''), '');
+
+    assert.equal(watchLaterItemMatches('BV1aa', 101, 'BV1aa', 0), true);
+    assert.equal(watchLaterItemMatches('', 101, 'BV1aa', 101), true);
+    assert.equal(watchLaterItemMatches('BV1aa', 101, 'BV1bb', 101), false);
+    assert.equal(watchLaterItemMatches('', 0, '', 0), false);
+
+    assert.equal(canRemoveWatchLaterItem(false, 'BV1aa', 0), true);
+    assert.equal(canRemoveWatchLaterItem(false, '', 101), true);
+    assert.equal(canRemoveWatchLaterItem(false, '', 0), false);
+    assert.equal(canRemoveWatchLaterItem(true, 'BV1aa', 101), false);
+
+    const list = [
+      { bvid: 'BV1a', aid: 1 },
+      { bvid: 'BV1b', aid: 2 },
+      { bvid: 'BV1c', aid: 3 }
+    ];
+    assert.equal(findWatchLaterItemIndex(list, 'BV1b', 0), 1);
+    assert.equal(findWatchLaterItemIndex(list, '', 3), 2);
+    assert.equal(findWatchLaterItemIndex(list, 'BV1z', 99), -1);
+
+    const r1 = applyWatchLaterRemovalToList(list, 25, 'BV1a', 1);
+    assert.equal(r1.removedCount, 1);
+    assert.equal(r1.totalCount, 24);
+    assert.deepEqual(r1.items.map((x) => x.bvid), ['BV1b', 'BV1c']);
+    assert.equal(findWatchLaterItemIndex(r1.items, 'BV1b', 2), 0);
+
+    const rLast = applyWatchLaterRemovalToList([{ bvid: 'BV1only', aid: 9 }], 1, '', 9);
+    assert.equal(rLast.removedCount, 1);
+    assert.equal(rLast.totalCount, 0);
+    assert.equal(rLast.items.length, 0);
+
+    const rMiss = applyWatchLaterRemovalToList(list, 1, 'BV1missing', 999);
+    assert.equal(rMiss.removedCount, 0);
+    assert.equal(rMiss.totalCount, 3);
+    assert.equal(rMiss.items.length, 3);
+  });
+
+  it('prevents read-replica bounce-back via 20s local removal guard while respecting re-adds, expiry & account isolation (#487)', () => {
+    const store = new WatchLaterStateStore(64, WATCH_LATER_LOCAL_GUARD_MS);
+    const t0 = 100000;
+    store.ingestServerPage('uid:42', 1, [
+      { bvid: 'BV1a', aid: 1 },
+      { bvid: 'BV1b', aid: 2 },
+      { bvid: 'BV1c', aid: 3 }
+    ], 3, t0);
+
+    store.rememberUserAction('uid:42', 'BV1a', 1, false, t0 + 1000);
+    assert.equal(store.isLocallyRemovedUnderGuard('uid:42', 'BV1a', 1, t0 + 2000), true);
+    assert.equal(store.isLocallyRemovedUnderGuard('uid:99', 'BV1a', 1, t0 + 2000), false);
+    assert.equal(store.isLocallyRemovedUnderGuard('guest', 'BV1a', 1, t0 + 2000), false);
+
+    const staleResp = filterGuardedRemovedWatchLater(
+      store,
+      'uid:42',
+      [
+        { bvid: 'BV1a', aid: 1 },
+        { bvid: 'BV1b', aid: 2 },
+        { bvid: 'BV1c', aid: 3 }
+      ],
+      12,
+      t0 + 2000
+    );
+    assert.equal(staleResp.removedCount, 1);
+    assert.equal(staleResp.totalCount, 11);
+    assert.deepEqual(staleResp.items.map((x) => x.bvid), ['BV1b', 'BV1c']);
+
+    const freshResp = filterGuardedRemovedWatchLater(
+      store,
+      'uid:42',
+      [
+        { bvid: 'BV1b', aid: 2 },
+        { bvid: 'BV1c', aid: 3 }
+      ],
+      11,
+      t0 + 2500
+    );
+    assert.equal(freshResp.removedCount, 0);
+    assert.equal(freshResp.totalCount, 11);
+
+    store.rememberUserAction('uid:42', 'BV1a', 1, true, t0 + 3000);
+    assert.equal(store.isLocallyRemovedUnderGuard('uid:42', 'BV1a', 1, t0 + 3500), false);
+    const readdedResp = filterGuardedRemovedWatchLater(
+      store,
+      'uid:42',
+      [{ bvid: 'BV1a', aid: 1 }, { bvid: 'BV1b', aid: 2 }],
+      2,
+      t0 + 3500
+    );
+    assert.equal(readdedResp.removedCount, 0);
+    assert.equal(readdedResp.items.length, 2);
+
+    store.rememberUserAction('uid:42', 'BV1b', 2, false, t0 + 4000);
+    assert.equal(
+      store.isLocallyRemovedUnderGuard('uid:42', 'BV1b', 2, t0 + 4000 + WATCH_LATER_LOCAL_GUARD_MS + 1),
+      false
+    );
+  });
+
+  it('locks down VideoCoverMoreButton, VideoCardView, MineTabPage, WatchLaterPage, ListenTabPage, BiliFavoriteApi wiring & zero Emoji (#487)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/WatchLaterStateHelper.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+    const coverMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCoverMoreButton.ets'), 'utf8');
+    const cardViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const mineTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const wlPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WatchLaterPage.ets'), 'utf8');
+    const listenSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenTabPage.ets'), 'utf8');
+
+    assert.equal(favApiSrc.includes('filterGuardedRemovedWatchLater<VideoCardItem>('), true);
+
+    assert.equal(coverMoreSrc.includes('onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;'), true);
+    assert.equal(coverMoreSrc.includes('WATCH_LATER_REMOVE_MENU_LABEL'), true);
+    assert.equal(coverMoreSrc.includes(".id('video_more_remove_watch_later')"), true);
+    assert.equal(coverMoreSrc.includes('canRemoveWatchLaterItem('), true);
+
+    assert.equal(cardViewSrc.includes('onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;'), true);
+    assert.equal(cardViewSrc.includes("params['onRemoveWatchLater']"), true);
+    assert.equal(cardViewSrc.includes(".id('video_card_remove_watch_later')"), true);
+    assert.equal(cardViewSrc.includes('WATCH_LATER_REMOVE_MENU_LABEL'), true);
+
+    assert.equal(mineTabSrc.includes('private removeWatchLaterItem(item: VideoCardItem): void'), true);
+    assert.equal(mineTabSrc.includes('BiliVideoApi.removeWatchLaterDetailed(item.bvid, item.aid)'), true);
+    assert.equal(mineTabSrc.includes('applyWatchLaterRemovalToList<VideoCardItem>('), true);
+    assert.equal(mineTabSrc.includes('onRemoveWatchLater: (v: VideoCardItem) => {'), true);
+    assert.equal(mineTabSrc.includes(".id('mine_wl_more_btn_' + watchLaterItemKey("), true);
+    assert.equal(mineTabSrc.includes('playlistIndex: this.watchLaterIndexOf('), true);
+    assert.equal(mineTabSrc.includes('private watchLaterRefreshSeq: number = 0;'), true);
+    assert.equal(mineTabSrc.includes('private removingWatchLaterKeys: Set<string> = new Set<string>();'), true);
+    assert.equal(mineTabSrc.includes('@StorageLink(StorageKeys.WATCH_LATER_REV)'), true, 'MineTabPage must reactively prune on WATCH_LATER_REV');
+
+    assert.equal(wlPageSrc.includes('BiliVideoApi.removeWatchLaterDetailed(item.bvid, item.aid)'), true);
+    assert.equal(wlPageSrc.includes('onRemoveWatchLater: (v: VideoCardItem) => {'), true);
+    assert.equal(wlPageSrc.includes('@StorageLink(StorageKeys.WATCH_LATER_REV)'), true);
+    assert.equal(wlPageSrc.includes('filterGuardedRemovedWatchLater<VideoCardItem>('), true);
+
+    // Sibling elevation: ListenTabPage queue watch_later list also subscribes to WATCH_LATER_REV SSOT
+    assert.equal(listenSrc.includes('@StorageLink(StorageKeys.WATCH_LATER_REV)'), true);
+    assert.equal(listenSrc.includes('filterGuardedRemovedWatchLater<VideoCardItem>('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const pair of [
+      ['WatchLaterStateHelper.ets', helperSrc],
+      ['BiliFavoriteApi.ets', favApiSrc],
+      ['VideoCoverMoreButton.ets', coverMoreSrc],
+      ['VideoCardView.ets', cardViewSrc],
+      ['MineTabPage.ets', mineTabSrc],
+      ['WatchLaterPage.ets', wlPageSrc],
+      ['ListenTabPage.ets', listenSrc]
+    ]) {
+      assert.equal(emojiRe.test(pair[1]), false, `${pair[0]} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 152: SubReplyRootPolicy — Expanded Root Comment at Top of Comment Detail (#521)
+// ============================================================================
+describe('Suite 152: SubReplyRootPolicy — Expanded Root Comment at Top of Comment Detail (#521)', () => {
+  it('defaults subReplyShowRoot to true and arbitrates root block, header like pill, loading, empty & top padding cleanly', () => {
+    assert.equal(SUB_REPLY_SHOW_ROOT_DEFAULT, true);
+    assert.equal(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, 'migrated_sub_reply_show_root_v1');
+
+    assert.equal(shouldShowSubReplyRoot(true, false, true), true);
+    assert.equal(shouldShowSubReplyRoot(true, false, false), false);
+    assert.equal(shouldShowSubReplyRoot(true, true, false), true);
+    assert.equal(shouldShowSubReplyRoot(false, true, true), false);
+
+    assert.equal(shouldShowSubReplyHeaderLikePill(true, false, false, true), false);
+    assert.equal(shouldShowSubReplyHeaderLikePill(true, false, true, false), false);
+    assert.equal(shouldShowSubReplyHeaderLikePill(true, false, false, false), true);
+    assert.equal(shouldShowSubReplyHeaderLikePill(true, true, false, false), false);
+    assert.equal(shouldShowSubReplyHeaderLikePill(false, false, false, false), false);
+
+    assert.equal(shouldShowSubReplyFullLoading(true, 0, true, false, true), false);
+    assert.equal(shouldShowSubReplyFullLoading(true, 0, true, true, false), false);
+    assert.equal(shouldShowSubReplyFullLoading(true, 0, true, false, false), true);
+    assert.equal(shouldShowSubReplyFullLoading(true, 3, true, false, false), false);
+    assert.equal(shouldShowSubReplyFullLoading(false, 0, true, false, false), false);
+
+    assert.equal(shouldShowSubReplyFullEmpty(false, 0, true, false, true), false);
+    assert.equal(shouldShowSubReplyFullEmpty(false, 0, true, true, false), false);
+    assert.equal(shouldShowSubReplyFullEmpty(false, 0, true, false, false), true);
+    assert.equal(shouldShowSubReplyFullEmpty(true, 0, true, false, false), false);
+    assert.equal(shouldShowSubReplyFullEmpty(false, 2, true, false, false), false);
+
+    assert.equal(resolveSubReplyListTopPadVp(true, false, true, false), 0);
+    assert.equal(resolveSubReplyListTopPadVp(true, true, false, true), 0);
+    assert.equal(resolveSubReplyListTopPadVp(true, false, false, false), 10);
+    assert.equal(resolveSubReplyListTopPadVp(true, false, false, true), 6);
+    assert.equal(resolveSubReplyListTopPadVp(false, false, true, false), 10);
+  });
+
+  it('migrates legacy default false to true exactly once while respecting post-migration toggles and backup overrides', () => {
+    const firstUpgrade = resolveSubReplyRootMigration(false, false, false);
+    assert.equal(firstUpgrade.nextValue, true);
+    assert.equal(firstUpgrade.needPersist, true);
+
+    const afterUserTurnedOff = resolveSubReplyRootMigration(false, false, true);
+    assert.equal(afterUserTurnedOff.nextValue, false);
+    assert.equal(afterUserTurnedOff.needPersist, false);
+
+    const backupOverride = resolveSubReplyRootMigration(false, true, false);
+    assert.equal(backupOverride.nextValue, false);
+    assert.equal(backupOverride.needPersist, false);
+
+    assert.equal(subReplyShowRootSubtitle(true).includes('已展开'), true);
+    assert.equal(subReplyShowRootSubtitle(false).includes('赞楼主'), true);
+    assert.notEqual(subReplyShowRootToastFeedback(true), subReplyShowRootToastFeedback(false));
+  });
+
+  it('locks down StorageKeys, PrefsStore, SubReplyRootBlock, all 4 comment hosts, MessagesPage, Settings & zero Emoji (#521)', () => {
+    assert.equal(classifyPrefsFieldDomain('subReplyShowRoot'), 'filter');
+    const domainDelta = computeChangedPrefsDomains(
+      { subReplyShowRoot: true },
+      { subReplyShowRoot: false }
+    );
+    assert.equal(domainDelta.filter, true);
+    assert.equal(domainDelta.general, false);
+
+    // Cross-ticket check with #517: sr_sub_reply_show_root routes as push_route and preserves search results on return
+    const srItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_sub_reply_show_root');
+    assert.ok(srItem !== undefined);
+    const hitPlan = resolveSettingsSearchHitPlan(srItem!.route);
+    assert.equal(hitPlan.kind, 'push_route');
+    assert.equal(hitPlan.keepSearchOpen, true);
+
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/SubReplyRootPolicy.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const rootBlockSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyRootBlock.ets'), 'utf8');
+    const playerSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storyCmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+    const setDynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("SUB_REPLY_SHOW_ROOT: string = 'subReplyShowRoot'"), true);
+    assert.equal(prefsSrc.includes('subReplyShowRoot: SUB_REPLY_SHOW_ROOT_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes('resolveSubReplyRootMigration('), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SUB_REPLY_SHOW_ROOT, cfg.subReplyShowRoot);'), true);
+    assert.equal(backupSrc.includes("'subReplyShowRoot'"), true);
+
+    assert.equal(rootBlockSrc.includes('maxLinesVal: 0,'), true);
+    assert.equal(rootBlockSrc.includes(".id(this.keyPrefix + 'root_block')"), true);
+
+    const hosts: Array<[string, string]> = [
+      ['PlayerSubReplySheet.ets', playerSubSrc],
+      ['StoryCommentSheet.ets', storyCmtSrc],
+      ['DynamicDetailPage.ets', dynSrc],
+      ['ArticleDetailPage.ets', artSrc]
+    ];
+    for (const [name, src] of hosts) {
+      assert.equal(src.includes('@StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean'), true, name + ' must reactively bind SUB_REPLY_SHOW_ROOT');
+      assert.equal(src.includes('shouldShowSubReplyRoot('), true, name + ' must gate SubReplyRootBlock via SubReplyRootPolicy');
+      assert.equal(src.includes('shouldShowSubReplyHeaderLikePill('), true, name + ' must gate header root-like pill via SubReplyRootPolicy');
+      assert.equal(src.includes('shouldShowSubReplyFullLoading('), true, name + ' must gate full-area loading via SubReplyRootPolicy');
+      assert.equal(src.includes('shouldShowSubReplyFullEmpty('), true, name + ' must gate full-area empty state via SubReplyRootPolicy');
+      assert.equal(src.includes('resolveSubReplyListTopPadVp('), true, name + ' must compute top padding via SubReplyRootPolicy');
+      assert.equal(src.includes('PrefsStore.settings().subReplyShowRoot'), true, name + ' may initialize StorageLink default from PrefsStore');
+      assert.equal(src.split('PrefsStore.settings().subReplyShowRoot').length, 2, name + ' must not read non-reactive PrefsStore.settings().subReplyShowRoot inside build()');
+    }
+
+    assert.equal(storyCmtSrc.includes('if (this.subReplies.length === 0 && this.subLoading)'), true);
+    assert.equal(artSrc.includes(".id('article_sub_header_root_like_btn')"), true);
+    assert.equal(msgSrc.includes('SubReplyRootBlock({'), true);
+    assert.equal(setDynSrc.includes(".id('settings_sub_reply_show_root_toggle')"), true);
+    assert.equal(setDynSrc.includes('subReplyShowRootSubtitle(this.cfg.subReplyShowRoot)'), true);
+    assert.equal(regSrc.includes("id: 'sr_sub_reply_show_root'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checked: Array<[string, string]> = [
+      ['SubReplyRootPolicy.ets', policySrc],
+      ['StorageKeys.ets', keysSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['SubReplyRootBlock.ets', rootBlockSrc],
+      ['PlayerSubReplySheet.ets', playerSubSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryCommentSheet.ets', storyCmtSrc],
+      ['DynamicDetailPage.ets', dynSrc],
+      ['ArticleDetailPage.ets', artSrc],
+      ['SettingsDynCommentPage.ets', setDynSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ];
+    for (const [name, src] of checked) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 153: HistoryPage Zero-Jump Return, LazyForEach Virtualization & In-Place Sync (#528)
+// ============================================================================
+describe('Suite 153: HistoryPage Zero-Jump Return, LazyForEach Virtualization & In-Place Sync (#528)', () => {
+  const makeHistoryCard = (overrides: Record<string, unknown> = {}): VideoCardItem => ({
+    id: 'his_BV1Demo528',
+    bvid: 'BV1Demo528',
+    aid: 528001,
+    cid: 528002,
+    title: 'History Scroll Stability Demo',
+    cover: 'https://i0.hdslb.com/bfs/archive/528.jpg',
+    ownerName: 'DemoUP',
+    ownerMid: 528,
+    ownerFace: 'https://i0.hdslb.com/bfs/face/528.jpg',
+    viewCount: 0,
+    danmakuCount: 0,
+    likeCount: 0,
+    duration: 300,
+    pubdate: 1730000000,
+    tname: 'Tech',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 12,
+    ...overrides
+  } as VideoCardItem);
+
+  it('preserves scroll & pagination on return from Player/Live/Story while keeping empty-list & auth reload contracts', () => {
+    assert.equal(HISTORY_LIVE_AUTO_REFRESH_COOLDOWN_MS, 15000);
+
+    const returnFromVideo = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'all',
+      activeTabItemCount: 60,
+      clearedAllGuardActive: false,
+      liveTabLoaded: true,
+      liveItemCount: 10,
+      msSinceLastLiveRefresh: 60000
+    });
+    assert.equal(returnFromVideo.action, 'in_place_progress');
+    assert.equal(returnFromVideo.refreshLiveStatuses, false);
+    assert.equal(returnFromVideo.reloadEmptyLiveTab, false);
+
+    const returnArchive = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'archive',
+      activeTabItemCount: 30,
+      clearedAllGuardActive: false,
+      liveTabLoaded: true,
+      liveItemCount: 5,
+      msSinceLastLiveRefresh: 60000
+    });
+    assert.equal(returnArchive.action, 'in_place_progress');
+    assert.equal(returnArchive.refreshLiveStatuses, false);
+
+    const returnLiveCooldown = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'live',
+      activeTabItemCount: 12,
+      clearedAllGuardActive: false,
+      liveTabLoaded: true,
+      liveItemCount: 12,
+      msSinceLastLiveRefresh: 4000
+    });
+    assert.equal(returnLiveCooldown.action, 'in_place_progress');
+    assert.equal(returnLiveCooldown.refreshLiveStatuses, false);
+
+    const returnLiveAfterCooldown = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'live',
+      activeTabItemCount: 12,
+      clearedAllGuardActive: false,
+      liveTabLoaded: true,
+      liveItemCount: 12,
+      msSinceLastLiveRefresh: 15000
+    });
+    assert.equal(returnLiveAfterCooldown.action, 'in_place_progress');
+    assert.equal(returnLiveAfterCooldown.refreshLiveStatuses, true);
+
+    const emptyPopulate = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'all',
+      activeTabItemCount: 0,
+      clearedAllGuardActive: false,
+      liveTabLoaded: false,
+      liveItemCount: 0,
+      msSinceLastLiveRefresh: -1
+    });
+    assert.equal(emptyPopulate.action, 'full_reload');
+
+    const clearedGuard = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: false,
+      pendingHistoryTick: true,
+      activeTab: 'all',
+      activeTabItemCount: 0,
+      clearedAllGuardActive: true,
+      liveTabLoaded: false,
+      liveItemCount: 0,
+      msSinceLastLiveRefresh: -1
+    });
+    assert.equal(clearedGuard.action, 'in_place_progress');
+
+    const authSwitch = resolveHistoryReturnSyncPlan({
+      pendingAuthReload: true,
+      pendingHistoryTick: false,
+      activeTab: 'all',
+      activeTabItemCount: 25,
+      clearedAllGuardActive: false,
+      liveTabLoaded: false,
+      liveItemCount: 0,
+      msSinceLastLiveRefresh: -1
+    });
+    assert.equal(authSwitch.action, 'full_reload');
+
+    assert.equal(resolveHistoryVisibleTickAction(30, false), 'in_place_progress');
+    assert.equal(resolveHistoryVisibleTickAction(1, false), 'in_place_progress');
+    assert.equal(resolveHistoryVisibleTickAction(0, false), 'full_reload');
+    assert.equal(resolveHistoryVisibleTickAction(0, true), 'in_place_progress');
+  });
+
+  it('produces index-free stable keys, accurate render-field equality, and surgical single-item deletion', () => {
+    const base = makeHistoryCard({ id: 'his_BV1Demo528_old_0', progressSec: 12, badgeText: '', title: 'Title A' });
+    const updatedProgress = makeHistoryCard({ id: 'his_BV1Demo528_new_5', progressSec: 298, badgeText: '已看完', title: 'Title B' });
+    assert.equal(historyRowStableKey('all', base), 'all_v_BV1Demo528');
+    assert.equal(historyRowStableKey('all', updatedProgress), 'all_v_BV1Demo528');
+
+    const liveOff = makeHistoryCard({ isLive: true, bvid: '', aid: 999, roomId: 999, liveStatus: 0, badgeText: '未开播' });
+    const liveOn = makeHistoryCard({ isLive: true, bvid: '', aid: 999, roomId: 999, liveStatus: 1, badgeText: '直播中', viewCount: 4200 });
+    assert.equal(historyRowStableKey('live', liveOff), 'live_live_999');
+    assert.equal(historyRowStableKey('live', liveOn), 'live_live_999');
+
+    assert.equal(sameHistoryCardRenderFields(base, makeHistoryCard({ id: 'different_id_only', title: 'Title A' })), true);
+    assert.equal(sameHistoryCardRenderFields(base, updatedProgress), false);
+    assert.equal(sameHistoryCardRenderFields(liveOff, liveOn), false);
+
+    assert.equal(findSingleDeletedKeyIndex(['a', 'b', 'c'], ['b', 'c']), 0);
+    assert.equal(findSingleDeletedKeyIndex(['a', 'b', 'c'], ['a', 'c']), 1);
+    assert.equal(findSingleDeletedKeyIndex(['a', 'b', 'c'], ['a', 'b']), 2);
+    assert.equal(findSingleDeletedKeyIndex(['a'], []), 0);
+    assert.equal(findSingleDeletedKeyIndex(['a', 'b', 'c'], ['a']), -1);
+    assert.equal(findSingleDeletedKeyIndex(['a', 'b', 'c'], ['c', 'a']), -1);
+    assert.equal(findSingleDeletedKeyIndex([], []), -1);
+
+    const events: string[] = [];
+    const ds = new ArrayDataSource<{ id: string }>([{ id: 'k0' }, { id: 'k1' }, { id: 'k2' }], (x) => x.id);
+    ds.registerDataChangeListener({
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    } as unknown as DataChangeListener);
+    assert.equal(ds.removeAt(-1), false);
+    assert.equal(ds.removeAt(3), false);
+    assert.equal(ds.removeAt(1), true);
+    assert.deepEqual(events, ['del:1']);
+    assert.equal(ds.totalCount(), 2);
+    assert.equal(ds.getData(0).id, 'k0');
+    assert.equal(ds.getData(1).id, 'k2');
+  });
+
+  it('enforces LazyForEach virtualization, pure stable keys, Hero-pop deferral, stable API IDs & zero Emoji (#528)', () => {
+    const histSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryPage.ets'), 'utf8');
+    const rowSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryCardRow.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/HistoryHelpers.ets'), 'utf8');
+    const favApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFavoriteApi.ets'), 'utf8');
+
+    assert.equal(histSrc.includes('LazyForEach(this.dataSourceOf(tab)'), true);
+    assert.equal(histSrc.includes('ForEach(this.filteredItemsOf(tab)'), false);
+    assert.equal(histSrc.includes('item.progressSec'), false);
+    assert.equal(histSrc.includes('String(item.liveStatus ?? -1)'), false);
+    assert.equal(histSrc.includes('.cachedCount(6)'), true);
+    assert.equal(histSrc.includes('HeroTransition.isPopInFlight()'), true);
+    assert.equal(histSrc.includes('resolveHistoryReturnSyncPlan('), true);
+    assert.equal(histSrc.includes('resolveHistoryVisibleTickAction('), true);
+    assert.equal(histSrc.includes('findSingleDeletedKeyIndex('), true);
+    assert.equal(histSrc.includes('ds.removeAt(singleDelIdx)'), true);
+    assert.equal(histSrc.includes(".id('history_list_' + tab)"), true);
+
+    assert.equal(rowSrc.includes('@Observed'), true);
+    assert.equal(rowSrc.includes('@ObjectLink entry: HistoryRowEntry'), true);
+    assert.equal(rowSrc.includes("@StorageLink('winWidthVp')"), true);
+    assert.equal(rowSrc.includes("@StorageLink('themeDark')"), true);
+    assert.equal(rowSrc.includes('onRemoveWatchLater'), false, 'HistoryCardRow must keep Add-to-Watch-Later menu (#487x#528)');
+
+    assert.equal(favApiSrc.includes("id: 'his_live_' + String(oid),"), true);
+    assert.equal(favApiSrc.includes("id: 'his_' + itemIdKey,"), true);
+    assert.equal(favApiSrc.includes("'_' + viewAtSec + '_' + i"), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(histSrc), false);
+    assert.equal(emojiRe.test(rowSrc), false);
+    assert.equal(emojiRe.test(helperSrc), false);
+    assert.equal(emojiRe.test(favApiSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 154: Responsive Stepless Volume Haptics & Mid-Drag System Panel Self-Healing (#535)
+// ============================================================================
+describe('Suite 154: Responsive Stepless Volume Haptics & Mid-Drag System Panel Self-Healing (#535)', () => {
+  it('triggers symmetric responsive haptics on small +/-2%~6% drags from any start ratio without coarse 6.67% deadzones', () => {
+    const tracker = new VolumeHapticTracker();
+    tracker.begin(0.50);
+    assert.equal(tracker.getLastEdge(), 0);
+    assert.equal(tracker.update(0.499, 1000, true), false);
+    assert.equal(tracker.update(0.505, 1020, true), false);
+    assert.equal(tracker.update(0.515, 1040, true), false);
+    assert.equal(tracker.update(0.52, 1048, true), true);
+    assert.ok(Math.abs(tracker.getLastRatio() - 0.52) < 1e-9);
+    assert.equal(tracker.update(0.51, 1090, true), false);
+    assert.equal(tracker.update(0.50, 1120, true), true);
+    let ticks = 0;
+    let t = 1160;
+    for (const r of [0.51, 0.52, 0.53, 0.54, 0.55, 0.56]) {
+      if (tracker.update(r, t, true)) {
+        ticks += 1;
+      }
+      t += 35;
+    }
+    assert.equal(ticks, 3);
+  });
+
+  it('paces fast 120Hz drags to prevent vibrator IPC pile-up while snapping anchor to live position on tick', () => {
+    const tracker = new VolumeHapticTracker();
+    tracker.begin(0.20);
+    assert.equal(tracker.update(0.22, 1000, true), true);
+    assert.equal(tracker.update(0.26, 1008, true), false);
+    assert.equal(tracker.update(0.32, 1016, true), false);
+    assert.equal(tracker.update(0.38, 1000 + VOL_HAPTIC_MIN_INTERVAL_MS, true), true);
+    assert.ok(Math.abs(tracker.getLastRatio() - 0.38) < 1e-9);
+    assert.equal(tracker.update(0.38, 1000 + VOL_HAPTIC_MIN_INTERVAL_MS * 3, true), false);
+  });
+
+  it('aligns 0%/100% hard-endpoint detents with beginGesture, prevents boundary spam and edge-jitter double ticks', () => {
+    assert.equal(playerResolveVolumeHapticEdge(0.0), -1);
+    assert.equal(playerResolveVolumeHapticEdge(0.003), -1);
+    assert.equal(playerResolveVolumeHapticEdge(0.5), 0);
+    assert.equal(playerResolveVolumeHapticEdge(0.997), 1);
+    assert.equal(playerResolveVolumeHapticEdge(1.0), 1);
+
+    const st = new PlayerVolumeState();
+    st.initSystem(0, 15, 0);
+    st.beginGesture(0, 0);
+    assert.equal(st.applyRatio(0.0, 1000, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(0.006, 1040, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(0.0, 1080, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(VOL_HAPTIC_STEP_RATIO, 1120, true, true).triggerHaptic, true);
+    assert.equal(st.applyRatio(0.0, 1128, true, true).triggerHaptic, true);
+    assert.equal(st.applyRatio(0.0, 1200, true, true).triggerHaptic, false);
+
+    st.initSystem(0, 15, 15);
+    st.beginGesture(15, 0);
+    assert.equal(st.applyRatio(1.0, 2000, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(0.994, 2040, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(1.0, 2080, true, true).triggerHaptic, false);
+    assert.equal(st.applyRatio(0.98, 2120, true, true).triggerHaptic, true);
+    assert.equal(st.applyRatio(1.0, 2128, true, true).triggerHaptic, true);
+
+    const nanRes = playerEvalVolumeHaptic(Number.NaN, 0.5, 0, -1, 1000, true);
+    assert.equal(nanRes.shouldTick, false);
+    assert.equal(nanRes.nextRatio, 0.5);
+    const mutedHaptic = playerEvalVolumeHaptic(0.60, 0.50, 0, -1, 1000, false);
+    assert.equal(mutedHaptic.shouldTick, false);
+    assert.equal(mutedHaptic.nextRatio, 0.60);
+  });
+
+  it('recovers stalled AVVolumePanel steps mid-drag during continuous motion and clears retry once streamVolumeChange confirms', () => {
+    const st = new PlayerVolumeState();
+    st.initSystem(0, 15, 7);
+    st.panelConfirmedReady = true;
+    st.beginGesture(7, 0);
+
+    const a1 = st.applyRatio(0.49, 1000, true, true);
+    assert.equal(a1.targetPanelLevel, 8);
+    assert.equal(a1.needsColdSyncRetry, false);
+    assert.equal(a1.needsSyncVerify, true);
+    assert.equal(a1.triggerHaptic, true);
+
+    st.applyRatio(0.50, 1060, true, true);
+    const earlyCheck = st.evaluateVerifyCheck(true, 7, true, 1076);
+    assert.equal(earlyCheck.decision, 'retry_later');
+
+    st.applyRatio(0.51, 1100, true, true);
+    const lagCheck = st.evaluateVerifyCheck(true, 7, true, 1116);
+    assert.equal(lagCheck.decision, 'nudge_now');
+
+    assert.equal(playerResolveVolPanelSyncDecision({
+      mounted: true,
+      sysVolReady: true,
+      actualSysVol: 7,
+      targetSysVolStep: 8,
+      isDragging: true,
+      panelConfirmedReady: true,
+      attempts: 0,
+      maxAttempts: 6,
+      sinceLastUpdateMs: 16,
+      pendingTargetAgeMs: VOL_PANEL_DRAG_LAG_NUDGE_MS
+    }), 'nudge_now');
+
+    const confirmed = st.handleStreamEvent(8, false, true, 1130);
+    assert.equal(confirmed.action, 'confirm_drag_step');
+    assert.equal(confirmed.clearSyncRetry, true);
+    assert.equal(st.targetStepDirtySinceMs, 0);
+  });
+
+  it('wires responsive volume haptics and mid-drag sync recovery across PlayerPage and sibling LivePlayerPage', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('out.clearSyncRetry'), true);
+    assert.equal(playerSrc.includes('out.needsSyncVerify'), true);
+    assert.equal(playerSrc.includes('VOL_PANEL_DRAG_LAG_NUDGE_MS'), true);
+    assert.equal(playerSrc.includes('this.volState.resetGestureHaptics();'), true);
+
+    assert.equal(liveSrc.includes('VolumeHapticTracker'), true);
+    assert.equal(liveSrc.includes('this.volHaptics.begin(this.volumeVal);'), true);
+    assert.equal(liveSrc.includes('this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)'), true);
+    assert.equal(liveSrc.includes('this.volHaptics.reset();'), true);
+
+    assert.equal(engineSrc.includes('Math.abs(this.gestureHudRatio - clamped) >= 0.002'), true);
   });
 });

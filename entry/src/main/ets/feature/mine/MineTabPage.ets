@@ -33,7 +33,14 @@ import {
   canDeleteFavFolderItem,
   removeFavFolderById
 } from '../../core/api/FavFolderHelper';
-import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
+import {
+  applyWatchLaterRemovalToList,
+  filterGuardedRemovedWatchLater,
+  findWatchLaterItemIndex,
+  sharedWatchLaterStore,
+  watchLaterItemKey
+} from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -102,6 +109,7 @@ export struct MineTabPage {
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
+  @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevSignal') watchLaterRev: number = 0;
   @StorageLink('mineHistoryTick') @Watch('onHistorySignal') mineHistoryTick: number = 0;
   @StorageLink('bangumiFollowTick') @Watch('onBangumiSignal') bangumiFollowTick: number = 0;
   @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
@@ -151,7 +159,9 @@ export struct MineTabPage {
   private profileNeedsRetry: boolean = false;
   private reloadSeq: number = 0;
   private historyRefreshSeq: number = 0;
+  private watchLaterRefreshSeq: number = 0;
   private lastHistoryRefreshAt: number = 0;
+  private removingWatchLaterKeys: Set<string> = new Set<string>();
   private pendingAssetsReload: boolean = false;
   private pendingHistoryReload: boolean = false;
   private pendingBangumiReload: boolean = false;
@@ -289,6 +299,7 @@ export struct MineTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.removingWatchLaterKeys.clear();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -659,12 +670,83 @@ export struct MineTabPage {
     if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
       return;
     }
+    const wlSeq: number = ++this.watchLaterRefreshSeq;
     const res: WatchLaterPageResult = await BiliUserApi.fetchWatchLaterWithCount(1, 50);
-    if (this.pageDisposed || !BiliHttp.hasLoginCookie() || !res.ok) {
+    if (this.pageDisposed || wlSeq !== this.watchLaterRefreshSeq || !BiliHttp.hasLoginCookie() || !res.ok) {
       return;
     }
     this.watchLaterItems = res.items;
     this.watchLaterCount = res.totalCount;
+  }
+
+  private onWatchLaterRevSignal(): void {
+    if (this.pageDisposed || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    if (this.watchLaterItems.length > 0) {
+      const pruned = filterGuardedRemovedWatchLater<VideoCardItem>(
+        sharedWatchLaterStore,
+        BiliHttp.authIdentityTag(),
+        this.watchLaterItems,
+        this.watchLaterCount
+      );
+      if (pruned.removedCount > 0) {
+        this.watchLaterRefreshSeq += 1;
+        this.watchLaterItems = pruned.items;
+        this.watchLaterCount = pruned.totalCount;
+      }
+    }
+    if (!this.isMineForegroundVisible()) {
+      this.pendingAssetsReload = true;
+    } else if (this.watchLaterItems.length < 10 && this.watchLaterCount > this.watchLaterItems.length) {
+      void this.refreshWatchLaterCount();
+    }
+  }
+
+  private watchLaterIndexOf(target: VideoCardItem): number {
+    const idx: number = findWatchLaterItemIndex<VideoCardItem>(this.watchLaterItems, target.bvid, target.aid);
+    return idx >= 0 ? idx : 0;
+  }
+
+  private removeWatchLaterItem(item: VideoCardItem): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再操作');
+      return;
+    }
+    const key: string = watchLaterItemKey(item.bvid, item.aid, item.id);
+    if (key === '' || this.removingWatchLaterKeys.has(key)) {
+      return;
+    }
+    this.removingWatchLaterKeys.add(key);
+    void BiliVideoApi.removeWatchLaterDetailed(item.bvid, item.aid).then((res: WatchLaterActionResult) => {
+      this.removingWatchLaterKeys.delete(key);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        Haptics.soft();
+        this.watchLaterRefreshSeq += 1;
+        const pruned = applyWatchLaterRemovalToList<VideoCardItem>(
+          this.watchLaterItems,
+          this.watchLaterCount,
+          item.bvid,
+          item.aid
+        );
+        this.watchLaterItems = pruned.items;
+        this.watchLaterCount = pruned.totalCount;
+        Toast.ok('已移出稍后再看');
+        if (this.watchLaterItems.length < 10 && this.watchLaterCount > this.watchLaterItems.length) {
+          void this.refreshWatchLaterCount();
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '移出稍后再看失败');
+      }
+    }).catch(() => {
+      this.removingWatchLaterKeys.delete(key);
+      if (!this.pageDisposed) {
+        Toast.err('移出稍后再看失败');
+      }
+    });
   }
 
   private async refreshFavFoldersLight(): Promise<void> {
@@ -808,8 +890,10 @@ export struct MineTabPage {
         this.lastHistoryRefreshAt = Date.now();
         this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(hRes.items));
       });
+      const wlSeq: number = ++this.watchLaterRefreshSeq;
       const wlTask: Promise<void> = BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
-        if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {
+        if (this.pageDisposed || seq !== this.reloadSeq || wlSeq !== this.watchLaterRefreshSeq ||
+          !BiliHttp.hasLoginCookie() || !wlRes.ok) {
           return;
         }
         this.watchLaterItems = wlRes.items;
@@ -857,6 +941,7 @@ export struct MineTabPage {
           this.applyHistoryItems(localFallback);
         }
       }
+      const transientWlSeq: number = ++this.watchLaterRefreshSeq;
       await Promise.all([
         BiliUserApi.fetchHistory(0, 0, 12).then((hRes: HistoryPageResult) => {
           if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || hRes.ok === false) {
@@ -866,7 +951,8 @@ export struct MineTabPage {
           this.applyHistoryItems(this.mergeCloudPreviewWithRecentLocal(hRes.items));
         }),
         BiliUserApi.fetchWatchLaterWithCount(1, 50).then((wlRes: WatchLaterPageResult) => {
-          if (this.pageDisposed || seq !== this.reloadSeq || !BiliHttp.hasLoginCookie() || !wlRes.ok) {
+          if (this.pageDisposed || seq !== this.reloadSeq || transientWlSeq !== this.watchLaterRefreshSeq ||
+            !BiliHttp.hasLoginCookie() || !wlRes.ok) {
             return;
           }
           this.watchLaterItems = wlRes.items;
@@ -880,6 +966,8 @@ export struct MineTabPage {
       this.profileNeedsRetry = false;
       this.profile = emptyAccountProfile();
       this.applyHistoryItems(PrefsStore.loadLocalHistory());
+      this.watchLaterRefreshSeq += 1;
+      this.removingWatchLaterKeys.clear();
       this.watchLaterItems = [];
       this.watchLaterCount = 0;
       this.applyFavFolders([]);
@@ -1108,11 +1196,11 @@ export struct MineTabPage {
       } else if (this.showWatchLaterPreview) {
         Scroll() {
           Row({ space: 10 }) {
-            ForEach(this.watchLaterItems.slice(0, 10), (item: VideoCardItem, idx: number) => {
+            ForEach(this.watchLaterItems.slice(0, 10), (item: VideoCardItem) => {
               Column({ space: 5 }) {
                 Stack({ alignContent: Alignment.BottomStart }) {
                   Image(item.cover)
-                    .id('hl_mine_wl_' + item.id)
+                    .id('hl_mine_wl_' + watchLaterItemKey(item.bvid, item.aid, item.id))
                     .width(156)
                     .height(90)
                     .borderRadius(Tokens.rMd)
@@ -1177,8 +1265,12 @@ export struct MineTabPage {
                     item: item,
                     hideWatchLater: true,
                     compact: true,
-                    inlineTone: true
+                    inlineTone: true,
+                    onRemoveWatchLater: (v: VideoCardItem) => {
+                      this.removeWatchLaterItem(v);
+                    }
                   })
+                    .id('mine_wl_more_btn_' + watchLaterItemKey(item.bvid, item.aid, item.id))
                 }
                 .width(156)
                 .alignItems(VerticalAlign.Center)
@@ -1192,7 +1284,7 @@ export struct MineTabPage {
                     Haptics.tap();
                     VideoDetailPreview.open({
                       item: item,
-                      hideWatchLater: true,
+                      hideWatchLater: false,
                       onPlay: (v: VideoCardItem) => {
                         if (!v.isLive && v.bvid !== '') {
                           PlayPreloadCache.warmVideo(v.bvid, v.cid);
@@ -1203,7 +1295,7 @@ export struct MineTabPage {
                           ownerName: v.ownerName, ownerMid: v.ownerMid, ownerFace: v.ownerFace,
                           duration: v.duration, startMs: wlStartMs,
                           startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
-                          playlist: this.watchLaterItems, playlistIndex: idx,
+                          playlist: this.watchLaterItems, playlistIndex: this.watchLaterIndexOf(v),
                           videoWidth: v.width, videoHeight: v.height
                         };
                         pushFreshPlayerRoute(this.stack, p);
@@ -1218,7 +1310,7 @@ export struct MineTabPage {
                 Haptics.tap();
                 HeroTransition.captureForPlayer(
                   this.getUIContext(),
-                  'hl_mine_wl_' + item.id,
+                  'hl_mine_wl_' + watchLaterItemKey(item.bvid, item.aid, item.id),
                   Tokens.rMd,
                   HeroTransition.playerMatchKey(item.bvid, item.roomId)
                 );
@@ -1231,12 +1323,12 @@ export struct MineTabPage {
                   ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
                   duration: item.duration, startMs: wlStartMs,
                   startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
-                  playlist: this.watchLaterItems, playlistIndex: idx,
+                  playlist: this.watchLaterItems, playlistIndex: this.watchLaterIndexOf(item),
                   videoWidth: item.width, videoHeight: item.height
                 };
                 pushFreshPlayerRoute(this.stack, p);
               })
-            }, (item: VideoCardItem) => 'wl_' + item.id + '_' + item.progressSec)
+            }, (item: VideoCardItem) => 'wl_' + watchLaterItemKey(item.bvid, item.aid, item.id) + '_' + item.progressSec)
           }
         }
         .scrollable(ScrollDirection.Horizontal)

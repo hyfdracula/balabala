@@ -503,19 +503,37 @@ export class PlayerGestureHudModel {
   setBrightnessHud(brightness: number): void {
     const clamped: number = Math.max(0.02, Math.min(1.0, brightness));
     const pct: number = Math.round(clamped * 100);
-    this.gestureHudKind = 'brightness';
-    this.gestureHudRatio = clamped;
-    this.gestureHudPct = pct;
-    this.gestureHudText = '亮度 ' + pct + '%';
+    const nextText: string = '亮度 ' + pct + '%';
+    if (this.gestureHudKind !== 'brightness') {
+      this.gestureHudKind = 'brightness';
+    }
+    if (Math.abs(this.gestureHudRatio - clamped) >= 0.002 || this.gestureHudPct !== pct || this.gestureHudText !== nextText) {
+      this.gestureHudRatio = clamped;
+    }
+    if (this.gestureHudPct !== pct) {
+      this.gestureHudPct = pct;
+    }
+    if (this.gestureHudText !== nextText) {
+      this.gestureHudText = nextText;
+    }
   }
 
   setVolumeHud(ratio: number): void {
     const clamped: number = Math.max(0.0, Math.min(1.0, ratio));
     const pct: number = Math.round(clamped * 100);
-    this.gestureHudKind = 'volume';
-    this.gestureHudRatio = clamped;
-    this.gestureHudPct = pct;
-    this.gestureHudText = '音量 ' + pct + '%';
+    const nextText: string = '音量 ' + pct + '%';
+    if (this.gestureHudKind !== 'volume') {
+      this.gestureHudKind = 'volume';
+    }
+    if (Math.abs(this.gestureHudRatio - clamped) >= 0.002 || this.gestureHudPct !== pct || this.gestureHudText !== nextText) {
+      this.gestureHudRatio = clamped;
+    }
+    if (this.gestureHudPct !== pct) {
+      this.gestureHudPct = pct;
+    }
+    if (this.gestureHudText !== nextText) {
+      this.gestureHudText = nextText;
+    }
   }
 
   clearCenterBarHud(): void {

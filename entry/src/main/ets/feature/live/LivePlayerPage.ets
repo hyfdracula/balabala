@@ -166,6 +166,7 @@ import {
   ClampedVerticalDragStep,
   playerComputeClampedVerticalStep
 } from '../player/PlayerGestureEngine';
+import { VolumeHapticTracker } from '../player/PlayerVolumeRules';
 import {
   computeLiveAnchorSubtitle,
   isLiveDanmakuBlocked,
@@ -368,6 +369,7 @@ export struct LivePlayerPage {
   private gestureBaseVal: number = 0.5;
   private brightnessVal: number = 0.5;
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
+  private readonly volHaptics: VolumeHapticTracker = new VolumeHapticTracker();
   private volumeVal: number = 0.7;
   private castUnsub: (() => void) | null = null;
 
@@ -584,6 +586,7 @@ export struct LivePlayerPage {
     if (this.windowRotating) {
       this.gestureKind = '';
       this.brightHaptics.reset();
+      this.volHaptics.reset();
       this.beginOrientationTransition(480);
       return;
     }
@@ -955,6 +958,7 @@ export struct LivePlayerPage {
   private toggleScreenLock(): void {
     this.gestureKind = '';
     this.brightHaptics.reset();
+    this.volHaptics.reset();
     Haptics.toggle(!this.screenLocked);
     this.screenLocked = !this.screenLocked;
     this.controlsVisible = true;
@@ -1311,6 +1315,7 @@ export struct LivePlayerPage {
     }
     this.gestureKind = '';
     this.brightHaptics.reset();
+    this.volHaptics.reset();
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
     }
@@ -2760,6 +2765,7 @@ export struct LivePlayerPage {
     this.splitDragStageW = -1;
     this.gestureKind = '';
     this.brightHaptics.reset();
+    this.volHaptics.reset();
     this.teardownLiveResources();
   }
 
@@ -3499,6 +3505,7 @@ export struct LivePlayerPage {
                     } else {
                       this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal));
                       this.gestureBaseVal = this.volumeVal;
+                      this.volHaptics.begin(this.volumeVal);
                     }
                   })
                   .onActionUpdate((ev: GestureEvent) => {
@@ -3528,16 +3535,21 @@ export struct LivePlayerPage {
                     } else {
                       this.volumeVal = nextVal;
                       this.avCtrl?.setVolume(nextVal);
+                      if (this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)) {
+                        Haptics.tick();
+                      }
                       this.showHudTip('音量 ' + Math.round(nextVal * 100) + '%');
                     }
                   })
                   .onActionEnd(() => {
                     this.gestureKind = '';
                     this.brightHaptics.reset();
+                    this.volHaptics.reset();
                   })
                   .onActionCancel(() => {
                     this.gestureKind = '';
                     this.brightHaptics.reset();
+                    this.volHaptics.reset();
                   })
               )
             )
@@ -4001,10 +4013,12 @@ export struct LivePlayerPage {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
         this.gestureKind = '';
         this.brightHaptics.reset();
+        this.volHaptics.reset();
         return;
       }
       this.gestureKind = '';
       this.brightHaptics.reset();
+      this.volHaptics.reset();
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       const isAppBg: boolean = reason === VisibilityChangeReason.APP_STATE || AvPlayerController.isAppInBackground();
       if (isAppBg) {

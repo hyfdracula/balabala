@@ -19,6 +19,7 @@ import { Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay } from '../../common/WatchProgressBar';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { WATCH_LATER_REMOVE_MENU_LABEL, canRemoveWatchLaterItem } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
@@ -61,6 +62,7 @@ export struct VideoCardView {
   @Prop allowCoverPubTime: boolean = true;
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
+  onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
   onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
@@ -146,6 +148,9 @@ export struct VideoCardView {
     if (nextOnWatchLater !== undefined) {
       this.onWatchLater = nextOnWatchLater;
     }
+    const nextOnRemoveWatchLater: ((item: VideoCardItem) => void) | null | undefined =
+      params['onRemoveWatchLater'] as ((item: VideoCardItem) => void) | null | undefined;
+    this.onRemoveWatchLater = nextOnRemoveWatchLater !== undefined ? nextOnRemoveWatchLater : null;
     const nextOnOpenUp: ((item: VideoCardItem) => void) | null | undefined =
       params['onOpenUp'] as ((item: VideoCardItem) => void) | null | undefined;
     if (nextOnOpenUp !== undefined) {
@@ -415,6 +420,17 @@ export struct VideoCardView {
     }
   }
 
+  private canShowRemoveWatchLater(): boolean {
+    return this.onRemoveWatchLater !== null &&
+      canRemoveWatchLaterItem(this.item.isLive, this.item.bvid, this.item.aid);
+  }
+
+  private triggerRemoveWatchLater(): void {
+    if (this.onRemoveWatchLater !== null) {
+      this.onRemoveWatchLater(this.item);
+    }
+  }
+
   private triggerWatchLater(): void {
     if (this.onWatchLater !== null) {
       this.onWatchLater(this.item);
@@ -482,7 +498,7 @@ export struct VideoCardView {
     this.dislikeMenuOpen = false;
     VideoDetailPreview.open({
       item: this.item,
-      hideWatchLater: this.hideWatchLater,
+      hideWatchLater: this.hideWatchLater && this.onRemoveWatchLater === null,
       onPlay: (v: VideoCardItem) => {
         this.onOpen(v, this.geoKey());
       },
@@ -617,7 +633,16 @@ export struct VideoCardView {
           )
         }
       } else {
-        if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+        if (this.canShowRemoveWatchLater()) {
+          Row() {
+            this.menuActionRow($r('sys.symbol.trash'), WATCH_LATER_REMOVE_MENU_LABEL, Tokens.err, () => {
+              this.menuOpen = false;
+              this.triggerRemoveWatchLater();
+            })
+          }
+          .id('video_card_remove_watch_later')
+          .width('100%')
+        } else if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
           this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
             this.menuOpen = false;
             this.triggerWatchLater();
@@ -660,7 +685,7 @@ export struct VideoCardView {
             }
           )
         }
-        if (((!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
+        if ((this.canShowRemoveWatchLater() || (!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
           (this.onNotInterested !== null || this.item.ownerMid > 0)) {
           Divider()
             .strokeWidth(0.5)

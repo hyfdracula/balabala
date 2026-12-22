@@ -12,6 +12,7 @@ import {
   API_PATH_WATCH_LATER_DEL_LEGACY,
   API_PATH_WATCH_LATER_DELS,
   WatchLaterItemRef,
+  filterGuardedRemovedWatchLater,
   isWatchLaterIdempotentSuccess,
   sharedWatchLaterStore
 } from './WatchLaterStateHelper';
@@ -164,7 +165,7 @@ export class BiliFavoriteApi {
             ? '直播中'
             : (liveSt === 2 ? '轮播中' : (badgeRaw !== '' && badgeRaw !== '直播' ? badgeRaw : '未开播'));
           out.push({
-            id: 'his_live_' + oid + '_' + viewAtSec + '_' + i,
+            id: 'his_live_' + String(oid),
             bvid: '',
             aid: oid,
             cid: 0,
@@ -226,7 +227,7 @@ export class BiliFavoriteApi {
           ? bvid
           : (parsedEpId > 0 ? ('ep' + String(parsedEpId)) : ('ss' + String(parsedSeasonId)));
         out.push({
-          id: 'his_' + itemIdKey + '_' + viewAtSec + '_' + i,
+          id: 'his_' + itemIdKey,
           bvid: bvid,
           aid: oid,
           cid: hist !== null ? asNum(hist['cid']) : 0,
@@ -372,6 +373,13 @@ export class BiliFavoriteApi {
       if (sharedWatchLaterStore.ingestServerPage(authTag, page, wlRefs, resolvedTotal)) {
         AppStorage.setOrCreate(StorageKeys.WATCH_LATER_REV, Date.now());
       }
+      const guarded = filterGuardedRemovedWatchLater<VideoCardItem>(
+        sharedWatchLaterStore,
+        authTag,
+        out,
+        resolvedTotal
+      );
+      return { items: guarded.items, totalCount: guarded.totalCount, ok: true };
     }
     return { items: out, totalCount: resolvedTotal, ok: true };
   }

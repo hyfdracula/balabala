@@ -239,6 +239,7 @@ export struct SubReplyRootBlock {
             fontSizeVal: Tokens.fsBody,
             fontColorVal: Tokens.fg,
             lineHeightVal: 20,
+            maxLinesVal: 0,
             enableLinks: true,
             jumpLinks: this.root.jumpLinks ?? [],
             enableTimestamps: this.enableTimestamps,
@@ -488,6 +489,7 @@ export struct SubReplyRootBlock {
         color: this.sectionSoftLineColor()
       })
     }
+    .id(this.keyPrefix + 'root_block')
     .width('100%')
   }
 }

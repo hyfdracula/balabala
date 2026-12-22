@@ -27,6 +27,14 @@ export interface WatchLaterItemRef {
   aid: number;
 }
 
+export interface WatchLaterListPruneResult<T> {
+  items: T[];
+  totalCount: number;
+  removedCount: number;
+}
+
+export const WATCH_LATER_REMOVE_MENU_LABEL: string = '从稍后再看删除';
+
 interface LocalWatchLaterEntry {
   bvid: string;
   aid: number;
@@ -43,6 +51,89 @@ export function normalizeWatchLaterAid(aid: number): number {
     return 0;
   }
   return Math.floor(aid);
+}
+
+/** 稍后再看条目的纯媒体稳定标识（屏蔽数组下标漂移，供列表键、测试锚点与并发去重共用） */
+export function watchLaterItemKey(bvid: string, aid: number, fallbackId: string = ''): string {
+  const cleanBv: string = normalizeWatchLaterBvid(bvid);
+  if (cleanBv !== '') {
+    return cleanBv;
+  }
+  const cleanAid: number = normalizeWatchLaterAid(aid);
+  if (cleanAid > 0) {
+    return 'av_' + String(cleanAid);
+  }
+  return fallbackId.trim();
+}
+
+/** 判断两条稍后再看视频是否指向同一稿件（同时兼容仅传 bvid 或仅传 aid 的入口） */
+export function watchLaterItemMatches(
+  aBvid: string,
+  aAid: number,
+  bBvid: string,
+  bAid: number
+): boolean {
+  const bvA: string = normalizeWatchLaterBvid(aBvid);
+  const bvB: string = normalizeWatchLaterBvid(bBvid);
+  if (bvA !== '' && bvB !== '') {
+    return bvA === bvB;
+  }
+  const aidA: number = normalizeWatchLaterAid(aAid);
+  const aidB: number = normalizeWatchLaterAid(bAid);
+  if (aidA > 0 && aidB > 0) {
+    return aidA === aidB;
+  }
+  return false;
+}
+
+/** 判定视频卡片菜单是否可显示「从稍后再看删除」选项（直播间禁显，有 bvid 或有效 aid 即支持移除） */
+export function canRemoveWatchLaterItem(isLive: boolean, bvid: string, aid: number): boolean {
+  if (isLive) {
+    return false;
+  }
+  return normalizeWatchLaterBvid(bvid) !== '' || normalizeWatchLaterAid(aid) > 0;
+}
+
+/** 在当前稍后再看列表中动态解析目标视频的实时下标（避免删除前面条目后 ForEach 闭包 idx 过期错位） */
+export function findWatchLaterItemIndex<T extends WatchLaterItemRef>(
+  items: T[],
+  targetBvid: string,
+  targetAid: number
+): number {
+  for (let i = 0; i < items.length; i++) {
+    if (watchLaterItemMatches(items[i].bvid, items[i].aid, targetBvid, targetAid)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** 从稍后再看列表与总数中原子剔除目标稿件（保证总数不小于剩余长度且不为负） */
+export function applyWatchLaterRemovalToList<T extends WatchLaterItemRef>(
+  items: T[],
+  totalCount: number,
+  targetBvid: string,
+  targetAid: number
+): WatchLaterListPruneResult<T> {
+  const safeTotal: number = Number.isFinite(totalCount) && totalCount > 0 ? Math.floor(totalCount) : 0;
+  const kept: T[] = [];
+  let removedCount: number = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it: T = items[i];
+    if (watchLaterItemMatches(it.bvid, it.aid, targetBvid, targetAid)) {
+      removedCount += 1;
+    } else {
+      kept.push(it);
+    }
+  }
+  const nextTotal: number = removedCount > 0
+    ? Math.max(kept.length, safeTotal - removedCount)
+    : Math.max(kept.length, safeTotal);
+  return {
+    items: kept,
+    totalCount: nextTotal,
+    removedCount: removedCount
+  };
 }
 
 /** 播放页三连互动栏 / Story 抽屉 / 预览卡「稍后再看」按钮文案（已加入时统一 3 字，兼容紧凑分栏零截断） */
@@ -457,6 +548,26 @@ export class WatchLaterStateStore {
     return this.resolveState(authTag, bvid, aid, nowMs) === true;
   }
 
+  /** 判断指定视频是否正处于 20 秒本地「已移出稍后再看」防回弹保护期内 */
+  isLocallyRemovedUnderGuard(
+    authTag: string,
+    bvid: string,
+    aid: number = 0,
+    nowMs: number = Date.now()
+  ): boolean {
+    const cleanTag: string = normalizeAuthTag(authTag);
+    if (cleanTag === '' || this.activeAccountTag !== cleanTag) {
+      return false;
+    }
+    const cleanBv: string = normalizeWatchLaterBvid(bvid);
+    const cleanAid: number = normalizeWatchLaterAid(aid);
+    if (cleanBv === '' && cleanAid <= 0) {
+      return false;
+    }
+    const ov: LocalWatchLaterEntry | undefined = this.pickLatestOverride(cleanBv, cleanAid);
+    return ov !== undefined && !ov.added && this.isGuardActive(ov, nowMs);
+  }
+
   needsServerSync(
     authTag: string,
     nowMs: number = Date.now(),
@@ -476,6 +587,35 @@ export class WatchLaterStateStore {
     this.activeAccountTag = '';
     this.resetAll();
   }
+}
+
+/** 过滤掉服务端读副本延迟尚未同步删除、但仍处于 20 秒本地移除保护期内的稍后再看条目并校准总数 */
+export function filterGuardedRemovedWatchLater<T extends WatchLaterItemRef>(
+  store: WatchLaterStateStore,
+  authTag: string,
+  items: T[],
+  totalCount: number,
+  nowMs: number = Date.now()
+): WatchLaterListPruneResult<T> {
+  const safeTotal: number = Number.isFinite(totalCount) && totalCount > 0 ? Math.floor(totalCount) : items.length;
+  const kept: T[] = [];
+  let removedCount: number = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it: T = items[i];
+    if (store.isLocallyRemovedUnderGuard(authTag, it.bvid, it.aid, nowMs)) {
+      removedCount += 1;
+    } else {
+      kept.push(it);
+    }
+  }
+  const nextTotal: number = removedCount > 0
+    ? Math.max(kept.length, safeTotal - removedCount)
+    : Math.max(kept.length, safeTotal);
+  return {
+    items: kept,
+    totalCount: nextTotal,
+    removedCount: removedCount
+  };
 }
 
 export const sharedWatchLaterStore: WatchLaterStateStore = new WatchLaterStateStore();
