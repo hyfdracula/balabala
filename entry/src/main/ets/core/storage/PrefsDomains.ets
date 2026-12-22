@@ -168,6 +168,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'playerSeasonShowPreview',
   'playerInfoBoxStyle',
   'showVideoBgmEntry',
+  'playerIntroWrapChips',
   'showRelatedVideos',
   'keepScreenOn',
   'playerToastHintsOn',

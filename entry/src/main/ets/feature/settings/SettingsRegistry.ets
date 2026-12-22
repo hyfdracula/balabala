@@ -537,7 +537,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_panel_tabs',
     title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 发现视频音乐 视频音乐 配乐 BGM 相关推荐 在看人数',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 合集系列 标签换行 换行显示 发现视频音乐 视频音乐 配乐 BGM 相关推荐 在看人数',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',
@@ -577,6 +577,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'video_bgm',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_intro_wrap_chips',
+    title: '详情页合集·系列与标签换行显示（免左右滑动）',
+    simpleTitle: '合集·系列与标签换行显示',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '合集 系列 合集系列 合集·系列 视频标签 标签 tag 换行 换行显示 完整显示 展开 多行 自动换行 左右滑动 横向滑动 简介页 详情页',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'intro_wrap_chips',
     basic: true,
     simpleId: 'play_settings'
   },

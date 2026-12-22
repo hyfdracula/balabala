@@ -361,7 +361,9 @@ import {
   KeyboardRightKeyDecision,
   KeyDedupState,
   resolveKeyboardBoostHudTopPad,
-  resolveKeyboardBoostTargetSpeed
+  resolveKeyboardBoostTargetSpeed,
+  resolvePlayerKeyboardShortcutBlocked,
+  shouldRestorePlayerKeyFocusOnModalClose
 } from './PlayerKeyboardSpeedBoost';
 import {
   BRIGHTNESS_HAPTIC_MAX,
@@ -403,7 +405,6 @@ import {
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePanelHost';
 import {
-  playerCanMountPlayerDirectionShortcuts,
   playerCanMountVolPanelNow,
   playerComputeVolumeDragSpan,
   playerShouldKeepVolPanelWarm,
@@ -1105,6 +1106,7 @@ export struct PlayerPage {
   @State private episodeSheetOpen: boolean = false;
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
   @State private episodeSortDesc: boolean = false;
+  @State private episodeLocateNonce: number = 0;
   private commentPage: number = 1;
 
   @State private aiSummary: AiSummaryItem | null = null;
@@ -1344,6 +1346,7 @@ export struct PlayerPage {
 
   private closeSubReplySheet(clearDialog: boolean = true): void {
     this.sessionScope.cancelSession('subSheet.scrollToTarget');
+    const wasOpen: boolean = this.subSheetOpen;
     if (this.subSheetOpen) {
       this.beginSubSheetDismiss();
       this.subSheetOpen = false;
@@ -1354,6 +1357,9 @@ export struct PlayerPage {
     this.subComposerOpen = false;
     if (clearDialog) {
       this.resetSubDialogState();
+    }
+    if (wasOpen && !this.reopenSubSheetOnReturn && !this.hasAnySheetOpen()) {
+      this.ensurePlayerKeyFocus(120);
     }
   }
 
@@ -5236,7 +5242,7 @@ export struct PlayerPage {
     this.setVideoCollapsed(false, true);
   }
 
-  private hasAnySheetOpen(): boolean {
+  private hasNonSubSheetOpen(): boolean {
     return this.fsFloatingPanel !== '' ||
       this.layoutAdjustOpen ||
       this.qualitySheetOpen ||
@@ -5249,7 +5255,6 @@ export struct PlayerPage {
       this.noteSheetOpen ||
       this.dmSheetOpen ||
       this.favSheetOpen ||
-      this.subSheetOpen ||
       this.episodeSheetOpen ||
       this.dmSettingsSheetOpen ||
       this.dmListSheetOpen ||
@@ -5259,6 +5264,10 @@ export struct PlayerPage {
       this.downloadSheetOpen ||
       this.sponsorSheetOpen ||
       this.shareSheetOpen;
+  }
+
+  private hasAnySheetOpen(): boolean {
+    return this.subSheetOpen || this.hasNonSubSheetOpen();
   }
 
   private shouldDisablePanelSwipe(): boolean {
@@ -5629,25 +5638,31 @@ export struct PlayerPage {
   }
 
   private canMountPlayerDirectionShortcuts(): boolean {
-    return playerCanMountPlayerDirectionShortcuts({
+    return !resolvePlayerKeyboardShortcutBlocked({
       pageActive: this.pageActive,
       pageDisposed: this.pageDisposed,
-      anySheetOpen: this.hasAnySheetOpen(),
       textInputFocused: this.kbdTextInputFocused,
       bigImgOpen: this.bigImg !== '',
-      audioPlayerSheetOpen: this.audioPlayerSheetOpen
+      audioPlayerSheetOpen: this.audioPlayerSheetOpen,
+      hasOtherBlockingSheetOpen: this.hasNonSubSheetOpen(),
+      subSheetOpen: this.subSheetOpen,
+      subComposerOpen: this.subComposerOpen,
+      subEmoteOpen: this.subEmoteOpen
     });
   }
 
   private isPlayerKeyShortcutBlocked(): boolean {
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
-    return !playerCanMountPlayerDirectionShortcuts({
+    return resolvePlayerKeyboardShortcutBlocked({
       pageActive: this.pageActive,
       pageDisposed: this.pageDisposed,
-      anySheetOpen: this.hasAnySheetOpen(),
       textInputFocused: KeyboardShortcuts.isTextInputFocused(),
       bigImgOpen: openImg !== undefined && openImg !== '',
-      audioPlayerSheetOpen: AppStorage.get<boolean>(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) === true
+      audioPlayerSheetOpen: AppStorage.get<boolean>(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) === true,
+      hasOtherBlockingSheetOpen: this.hasNonSubSheetOpen(),
+      subSheetOpen: this.subSheetOpen,
+      subComposerOpen: this.subComposerOpen,
+      subEmoteOpen: this.subEmoteOpen
     });
   }
 
@@ -8651,6 +8666,7 @@ export struct PlayerPage {
   }
 
   private switchSeasonEpisode(ep: VideoSeasonEpisode, forceAutoPlay: boolean = false): void {
+    this.episodeLocateNonce += 1;
     this.persistCurrentProgressNow();
     this.completedProgressKey = '';
     Haptics.tick();
@@ -13487,6 +13503,7 @@ export struct PlayerPage {
   }
 
   private switchPart(part: VideoPagePart, forceAutoPlay: boolean = false): void {
+    this.episodeLocateNonce += 1;
     if (part.cid === this.currentCid) {
       return;
     }
@@ -14565,6 +14582,17 @@ export struct PlayerPage {
       this.applyFullscreenState(true, true);
     } else if (decision.action === 'exit') {
       this.applyFullscreenState(false, true);
+    } else {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (shouldRestorePlayerKeyFocusOnModalClose(
+        this.pageActive,
+        this.pageDisposed,
+        this.hasAnySheetOpen(),
+        KeyboardShortcuts.isTextInputFocused(),
+        openImg !== undefined && openImg !== ''
+      )) {
+        this.ensurePlayerKeyFocus(60);
+      }
     }
   }
 
@@ -17938,6 +17966,9 @@ export struct PlayerPage {
         void this.pickSubCommentPics();
       },
       onToggleEmote: () => {
+        if (!this.subEmoteOpen) {
+          this.cancelKeyboardRightHold(true);
+        }
         Haptics.tick();
         this.subEmoteOpen = !this.subEmoteOpen;
       },
@@ -17951,12 +17982,15 @@ export struct PlayerPage {
         this.submitSubReply();
       },
       onOpenComposer: () => {
+        this.cancelKeyboardRightHold(true);
         this.subComposerOpen = true;
       },
       onCloseComposer: () => {
         this.subEmoteOpen = false;
         this.subComposerOpen = false;
-      }
+      },
+      onPreImeKeyEvent: (ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev),
+      onKeyEventForward: (ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev)
     })
   }
 
@@ -20592,6 +20626,8 @@ export struct PlayerPage {
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       seasonHasCover: this.seasonEpisodesHaveCover(),
       episodeSortDesc: this.episodeSortDesc,
+      isPanelVisible: !this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning && (isDual || this.activeTab === 'intro'),
+      episodeLocateNonce: this.episodeLocateNonce,
       relatedDataRev: this.panelData.syncRelated(this.related),
       relatedCols: isDual ? 1 : this.panelMetrics.relatedCols,
       relatedEntered: this.relatedEntered,
@@ -24046,7 +24082,8 @@ export struct PlayerPage {
           .onKeyPreIme((ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev))
           .onKeyEvent((ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev))
 
-        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（右方向键交由 onKeyPreIme/onKeyEvent 区分短按快进与长按 0.5 秒倍速；全屏与非全屏统一支持 ← / ↑ / ↓，弹窗/大图/音频覆盖层/输入态自动卸载）
+        // 无焦点依赖的平板/外接键盘方向键快捷控制锚点（右方向键交由 onKeyPreIme/onKeyEvent 区分短按快进与长按 0.5 秒倍速；
+        // 全屏与非全屏统一支持 ← / ↑ / ↓，评论详情纯阅读态保持响应，其他弹窗/评论输入/大图/音频覆盖层/输入态自动卸载）
         if (this.canMountPlayerDirectionShortcuts()) {
           Row()
             .width(0)

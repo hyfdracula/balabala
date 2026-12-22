@@ -672,7 +672,10 @@ import {
   KeyboardRightHostBridge,
   resolveKeyboardBoostHudTopPad,
   resolveKeyboardBoostSpeed,
-  resolveKeyboardBoostTargetSpeed
+  resolveKeyboardBoostTargetSpeed,
+  resolvePlayerKeyboardShortcutBlocked,
+  shouldRestorePlayerKeyFocusOnModalClose,
+  shouldSubReplySheetDefaultFocusAnchor
 } from '../entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets';
 import {
   emptyCutoutRect,
@@ -1745,11 +1748,29 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerQualitySwitchRules.ets';
 import {
   buildEpisodeLocateSig,
+  EPISODE_SMOOTH_SCROLL_MAX_DISTANCE,
+  isEpisodeIndexVisible,
   resolveActivePartIndex,
   resolveEpisodeDisplayIndex,
   resolveEpisodeInitialIndex,
-  shouldScrollToEpisodeLocate
+  shouldRelocateEpisodeOnWidthChange,
+  shouldRetryEpisodeLocateAfterSettle,
+  shouldScrollToEpisodeLocate,
+  shouldUseSmoothEpisodeScroll
 } from '../entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets';
+import {
+  PLAYER_INTRO_COLLECTIONS_SCROLL_LIMIT,
+  PLAYER_INTRO_COLLECTIONS_WRAP_LIMIT,
+  PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
+  formatIntroCollectionsMoreLabel,
+  formatIntroWrapChipsToast,
+  isIntroCollectionLiveReplay,
+  normalizeIntroVideoTags,
+  resolveIntroCollectionTitleMaxWidth,
+  resolveIntroTagChipMaxWidth,
+  resolveIntroVisibleCollections,
+  resolvePlayerIntroChipLayoutMode
+} from '../entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -33414,5 +33435,415 @@ describe('Suite 180: Video Cover Play Count Policy, Multi-Source Parsing & Cross
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(policySrc), false, 'CoverViewCountPolicy.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 181: Season & Multi-Part Carousel Auto-Locate Resilience, Surgical Sync & Visibility Deferral (#551)
+// ============================================================================
+describe('Suite 181: Season & Multi-Part Carousel Auto-Locate Resilience, Surgical Sync & Visibility Deferral (#551)', () => {
+  it('appends locateNonce cleanly to buildEpisodeLocateSig and forces locate on explicit pick even for displayIdx 0', () => {
+    const baseSig = buildEpisodeLocateSig('BV1rT5e6iEB3', 1001, 1, 0, 14);
+    assert.equal(baseSig, 'BV1rT5e6iEB3|1001|1|0|14');
+    assert.equal(buildEpisodeLocateSig('BV1rT5e6iEB3', 1001, 1, 0, 14, 0), baseSig);
+    const pickSig1 = buildEpisodeLocateSig('BV1rT5e6iEB3', 1001, 1, 0, 14, 1);
+    const pickSig2 = buildEpisodeLocateSig('BV1rT5e6iEB3', 1001, 1, 0, 14, 2);
+    assert.equal(pickSig1, 'BV1rT5e6iEB3|1001|1|0|14|1');
+    assert.notEqual(pickSig1, baseSig);
+    assert.notEqual(pickSig2, pickSig1);
+
+    // Without forceLocate, initial displayIdx=0 skips redundant scroll; with forceLocate (explicit pick), it scrolls!
+    assert.equal(shouldScrollToEpisodeLocate(baseSig, '', 0, 14, false), false);
+    assert.equal(shouldScrollToEpisodeLocate(pickSig1, '', 0, 14, true), true);
+    // Re-picking the same episode after manual scroll advances locateNonce -> sig changes -> scrolls back!
+    assert.equal(shouldScrollToEpisodeLocate(pickSig2, pickSig1, 0, 14, true), true);
+    assert.equal(shouldScrollToEpisodeLocate(pickSig1, pickSig1, 0, 14, true), false);
+  });
+
+  it('uses smooth scroll only within measured neighbor range and instant jump for distant/unmeasured targets', () => {
+    assert.equal(EPISODE_SMOOTH_SCROLL_MAX_DISTANCE, 6);
+    // Visible window [0, 2]: nearby targets (0..8) may scroll smoothly; far targets (9..13) jump instantly
+    assert.equal(shouldUseSmoothEpisodeScroll(1, 0, 2, true), true);
+    assert.equal(shouldUseSmoothEpisodeScroll(8, 0, 2, true), true);
+    assert.equal(shouldUseSmoothEpisodeScroll(9, 0, 2, true), false);
+    assert.equal(shouldUseSmoothEpisodeScroll(13, 0, 2, true), false);
+
+    // Visible window [11, 13]: jumping back to Ep 1 (idx 0) is distance 11 > 6 -> instant jump!
+    assert.equal(shouldUseSmoothEpisodeScroll(0, 11, 13, true), false);
+    assert.equal(shouldUseSmoothEpisodeScroll(8, 11, 13, true), true);
+
+    // Unreported viewport (-1, -1) or allowSmooth=false (e.g. exiting fullscreen) -> always instant jump
+    assert.equal(shouldUseSmoothEpisodeScroll(5, -1, -1, true), false);
+    assert.equal(shouldUseSmoothEpisodeScroll(2, 0, 2, false), false);
+  });
+
+  it('detects visible indices and triggers settle retry strictly when target failed to enter viewport', () => {
+    assert.equal(isEpisodeIndexVisible(13, 11, 13), true);
+    assert.equal(isEpisodeIndexVisible(13, 8, 10), false);
+    assert.equal(isEpisodeIndexVisible(0, 0, 2), true);
+    assert.equal(isEpisodeIndexVisible(0, -1, -1), false);
+
+    // Stopped short at [8, 10] when target is 13 -> must retry!
+    assert.equal(shouldRetryEpisodeLocateAfterSettle(13, 14, 8, 10), true);
+    // Target 13 is inside [11, 13] -> zero extra jitter
+    assert.equal(shouldRetryEpisodeLocateAfterSettle(13, 14, 11, 13), false);
+    // Single-item or out-of-range -> never retry
+    assert.equal(shouldRetryEpisodeLocateAfterSettle(0, 1, 0, 0), false);
+    assert.equal(shouldRetryEpisodeLocateAfterSettle(14, 14, 0, 2), false);
+
+    // Viewport width shrink (e.g. exit fullscreen 836vp -> 340vp, fold, split-divider drag) triggers relocate!
+    assert.equal(shouldRelocateEpisodeOnWidthChange(836, 340, 14), true);
+    assert.equal(shouldRelocateEpisodeOnWidthChange(340, 720, 14), true);
+    assert.equal(shouldRelocateEpisodeOnWidthChange(340, 344, 14), false);
+    assert.equal(shouldRelocateEpisodeOnWidthChange(0, 340, 14), false);
+    assert.equal(shouldRelocateEpisodeOnWidthChange(836, 340, 1), false);
+  });
+
+  it('keeps stableId invariant across active switches and refreshes on viewCount update (#551 x #550)', () => {
+    const eps = Array.from({ length: 14 }, (_v, i) => ({
+      title: `科学修仙时代 第${i}集`,
+      bvid: `BV1sci${i}`,
+      aid: 2000 + i,
+      cid: 60000 + i,
+      duration: 600,
+      viewCount: 10000 + i * 500,
+      cover: `https://img/${i}.jpg`,
+      badge: ''
+    }));
+    const events: string[] = [];
+    const ds = new ArrayDataSource<any>();
+    ds.registerDataChangeListener({
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    } as any);
+
+    const s1 = buildStableSeasonCarouselItems([], eps as any, false, true, 'BV1sci1', 60001);
+    ds.sync(s1, (it: any) => it.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.ep === b.ep));
+    assert.deepEqual(events, ['reload']);
+
+    // Switch active episode from idx 1 to idx 13: surgical onDataChange on ONLY 2 indices (zero onDataReloaded!)
+    events.length = 0;
+    const s2 = buildStableSeasonCarouselItems(s1, eps as any, false, true, 'BV1sci13', 60013);
+    assert.equal(s2[1].stableId, s1[1].stableId);
+    assert.notEqual(s2[1].key, s1[1].key);
+    assert.equal(s2[13].stableId, s1[13].stableId);
+    assert.notEqual(s2[13].key, s1[13].key);
+    ds.sync(s2, (it: any) => it.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.ep === b.ep));
+    assert.deepEqual(events, ['change:1', 'change:13']);
+
+    // Update viewCount on idx 3 (#550 cover play count badge): must invalidate reuse and emit surgical change:3
+    events.length = 0;
+    const epsUpdated = eps.map((ep, i) => (i === 3 ? { ...ep, viewCount: 998000 } : ep));
+    const s2b = buildStableSeasonCarouselItems(s2, epsUpdated as any, false, true, 'BV1sci13', 60013);
+    assert.notEqual(s2b[3], s2[3]);
+    assert.equal(s2b[3].stableId, s2[3].stableId);
+    assert.equal(s2b[3].ep.viewCount, 998000);
+    assert.equal(s2b[4], s2[4]);
+    ds.sync(s2b, (it: any) => it.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.ep === b.ep));
+    assert.deepEqual(events, ['change:3']);
+
+    // Toggle descending order -> prefix changes in stableId -> clean full reload
+    events.length = 0;
+    const s3 = buildStableSeasonCarouselItems(s2b, epsUpdated as any, true, true, 'BV1sci13', 60013);
+    ds.sync(s3, (it: any) => it.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.ep === b.ep));
+    assert.deepEqual(events, ['reload']);
+  });
+
+  it('wires visibility-gated locate, onScrollIndex settle verify, surgical stableId sync, and episodeLocateNonce across PlayerPage/PlayerIntroTab/PlayerEpisodeShareSheets with zero Emoji (#551)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes("isPanelVisible: !this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning && (isDual || this.activeTab === 'intro')"), true);
+    assert.equal(playerSrc.includes('episodeLocateNonce: this.episodeLocateNonce'), true);
+    assert.equal(playerSrc.includes('this.episodeLocateNonce += 1;'), true);
+
+    assert.equal(introSrc.includes("@Prop @Watch('onPanelVisibleChange') isPanelVisible: boolean = true;"), true);
+    assert.equal(introSrc.includes("@Prop @Watch('onEpisodeLocateNonceChange') episodeLocateNonce: number = 0;"), true);
+    assert.equal(introSrc.includes('shouldUseSmoothEpisodeScroll('), true);
+    assert.equal(introSrc.includes('shouldRetryEpisodeLocateAfterSettle('), true);
+    assert.equal(introSrc.includes('shouldRelocateEpisodeOnWidthChange('), true);
+    assert.equal(introSrc.includes('(it: SeasonEpCarouselItem) => it.stableId'), true);
+    assert.equal(introSrc.includes('(it: MultiPartCarouselItem) => it.stableId'), true);
+    assert.equal(introSrc.includes('this.clearSeasonVerifyTimer()'), true);
+    assert.equal(introSrc.includes('this.clearPartsVerifyTimer()'), true);
+    assert.equal(introSrc.includes('this.clearSeasonSortResetTimer()'), true);
+
+    assert.equal(sheetSrc.includes('(e: OrderedSeasonEpisode) => e.stableId'), true);
+    assert.equal(sheetSrc.includes('(p: IndexedPagePart) => p.stableId'), true);
+    assert.equal(sheetSrc.includes('this.clearSortResetTimer()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerEpisodeLocateHelpers.ets', helperSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 182: Player Keyboard Control Persistence Across Comment Detail Sheet (#552 x #547)
+// ============================================================================
+describe('Suite 182: Player Keyboard Control Persistence Across Comment Detail Sheet (#552 x #547)', () => {
+  it('allows player keyboard shortcuts while reading comment detail and blocks during typing/composer/modals', () => {
+    const base = {
+      pageActive: true,
+      pageDisposed: false,
+      textInputFocused: false,
+      bigImgOpen: false,
+      audioPlayerSheetOpen: false,
+      hasOtherBlockingSheetOpen: false,
+      subSheetOpen: false,
+      subComposerOpen: false,
+      subEmoteOpen: false
+    };
+
+    assert.equal(resolvePlayerKeyboardShortcutBlocked(base), false);
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true }),
+      false,
+      'opening comment detail in reading state must NOT block player keyboard controls'
+    );
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true, textInputFocused: true }),
+      true,
+      'focusing inline reply input inside comment detail must block player keyboard shortcuts'
+    );
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true, subComposerOpen: true }),
+      true,
+      'opening FAB popup reply composer inside comment detail must block player keyboard shortcuts'
+    );
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true, subEmoteOpen: true }),
+      true,
+      'opening emote picker inside comment detail must block player keyboard shortcuts'
+    );
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true, bigImgOpen: true }),
+      true,
+      'opening comment image preview from comment detail must block player keyboard shortcuts'
+    );
+    assert.equal(
+      resolvePlayerKeyboardShortcutBlocked({ ...base, subSheetOpen: true, hasOtherBlockingSheetOpen: true }),
+      true
+    );
+    assert.equal(resolvePlayerKeyboardShortcutBlocked({ ...base, hasOtherBlockingSheetOpen: true }), true);
+    assert.equal(resolvePlayerKeyboardShortcutBlocked({ ...base, audioPlayerSheetOpen: true }), true);
+    assert.equal(resolvePlayerKeyboardShortcutBlocked({ ...base, pageActive: false }), true);
+    assert.equal(resolvePlayerKeyboardShortcutBlocked({ ...base, pageDisposed: true }), true);
+  });
+
+  it('decides neutral default focus anchor in comment detail sheet and focus restoration on modal close', () => {
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('bar', false, false), true);
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('bar', true, false), true);
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('bar', false, true), false);
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('fab', false, false), true);
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('fab', true, false), false);
+    assert.equal(shouldSubReplySheetDefaultFocusAnchor('fab', false, true), false);
+
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(true, false, false, false, false), true);
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(false, false, false, false, false), false);
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(true, true, false, false, false), false);
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(true, false, true, false, false), false);
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(true, false, false, true, false), false);
+    assert.equal(shouldRestorePlayerKeyFocusOnModalClose(true, false, false, false, true), false);
+  });
+
+  it('wires bindSheet key forwarding, neutral anchor, EmoteRichInput focus reporting & unified direction shortcuts (#552 x #547 x #537)', () => {
+    const boostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerKeyboardSpeedBoost.ets'), 'utf8');
+    const inputSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/EmoteRichInput.ets'), 'utf8');
+    const subSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // EmoteRichInput must centrally report focus/blur and always clear token on aboutToDisappear
+    assert.equal(inputSrc.includes("KeyboardShortcuts.allocId('emote_rich_input')"), true);
+    assert.equal(inputSrc.includes('KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true)'), true);
+    assert.equal(inputSrc.includes('KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false)'), true);
+
+    // PlayerSubReplySheet must forward pre-IME and normal key events out of bindSheet Overlay, mount a neutral leaf focus anchor,
+    // and preserve reactive ThemePalette (#537)
+    assert.equal(subSrc.includes("KeyboardShortcuts.allocId('player_sub_sheet_key_anchor')"), true);
+    assert.equal(subSrc.includes('shouldSubReplySheetDefaultFocusAnchor('), true);
+    assert.equal(subSrc.includes('.onKeyPreIme((ev: KeyEvent): boolean => this.handleSheetPreImeKeyEvent(ev))'), true);
+    assert.equal(subSrc.includes('.onKeyEvent((ev: KeyEvent): boolean => this.handleSheetKeyEvent(ev))'), true);
+    assert.equal(subSrc.includes('this.clearSheetKeyFocusTimer()'), true);
+    assert.equal(subSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+
+    // PlayerPage must separate non-sub blocking sheets (keeping staffSheetOpen #543), unify direction shortcuts
+    // (DPAD_LEFT / DPAD_UP / DPAD_DOWN from #547) through resolvePlayerKeyboardShortcutBlocked,
+    // forward sheet key events, and restore focus after any modal closes
+    assert.equal(playerSrc.includes('private hasNonSubSheetOpen(): boolean'), true);
+    assert.equal(playerSrc.includes('this.staffSheetOpen ||'), true);
+    assert.equal(playerSrc.includes('resolvePlayerKeyboardShortcutBlocked({'), true);
+    assert.equal(playerSrc.includes('if (this.canMountPlayerDirectionShortcuts()) {'), true);
+    assert.equal(playerSrc.includes('FunctionKey.DPAD_LEFT'), true);
+    assert.equal(playerSrc.includes('FunctionKey.DPAD_UP'), true);
+    assert.equal(playerSrc.includes('FunctionKey.DPAD_DOWN'), true);
+    assert.equal(playerSrc.includes('onPreImeKeyEvent: (ev: KeyEvent): boolean => this.handlePlayerPreImeKeyEvent(ev)'), true);
+    assert.equal(playerSrc.includes('onKeyEventForward: (ev: KeyEvent): boolean => this.handlePlayerKeyEvent(ev)'), true);
+    assert.equal(playerSrc.includes('shouldRestorePlayerKeyFocusOnModalClose('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['PlayerKeyboardSpeedBoost.ets', boostSrc],
+      ['EmoteRichInput.ets', inputSrc],
+      ['PlayerSubReplySheet.ets', subSrc],
+      ['PlayerPage.ets', playerSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 183: Player Intro Collections & Tags Multi-Line Wrap Layout (#554 x #537)
+// ============================================================================
+describe('Suite 183: Player Intro Collections & Tags Multi-Line Wrap Layout (#554 x #537)', () => {
+  it('slices collections cleanly across scroll and wrap modes with +1 anti-redundancy guard and tag deduplication', () => {
+    assert.equal(PLAYER_INTRO_WRAP_CHIPS_DEFAULT, false);
+    assert.equal(PLAYER_INTRO_COLLECTIONS_SCROLL_LIMIT, 8);
+    assert.equal(PLAYER_INTRO_COLLECTIONS_WRAP_LIMIT, 12);
+    assert.equal(resolvePlayerIntroChipLayoutMode(false), 'scroll');
+    assert.equal(resolvePlayerIntroChipLayoutMode(true), 'wrap');
+
+    const emptyScroll = resolveIntroVisibleCollections<number>([], false);
+    assert.deepEqual(emptyScroll, { visible: [], overflowCount: 0, totalCount: 0 });
+    const emptyWrap = resolveIntroVisibleCollections<number>([], true);
+    assert.deepEqual(emptyWrap, { visible: [], overflowCount: 0, totalCount: 0 });
+
+    const items20 = Array.from({ length: 20 }, (_, i) => i + 1);
+    const scrollRes = resolveIntroVisibleCollections(items20, false);
+    assert.equal(scrollRes.visible.length, 8);
+    assert.equal(scrollRes.overflowCount, 0);
+    assert.equal(scrollRes.totalCount, 20);
+
+    // <= 13 items in wrap mode should display completely without a redundant "+1" pill
+    const items5 = items20.slice(0, 5);
+    assert.deepEqual(resolveIntroVisibleCollections(items5, true), { visible: items5, overflowCount: 0, totalCount: 5 });
+    const items12 = items20.slice(0, 12);
+    assert.deepEqual(resolveIntroVisibleCollections(items12, true), { visible: items12, overflowCount: 0, totalCount: 12 });
+    const items13 = items20.slice(0, 13);
+    assert.deepEqual(resolveIntroVisibleCollections(items13, true), { visible: items13, overflowCount: 0, totalCount: 13 });
+
+    // >= 14 items in wrap mode cap at 12 + overflow pill
+    const items14 = items20.slice(0, 14);
+    const wrap14 = resolveIntroVisibleCollections(items14, true);
+    assert.equal(wrap14.visible.length, 12);
+    assert.equal(wrap14.overflowCount, 2);
+    assert.equal(wrap14.totalCount, 14);
+
+    const wrap20 = resolveIntroVisibleCollections(items20, true);
+    assert.equal(wrap20.visible.length, 12);
+    assert.equal(wrap20.overflowCount, 8);
+    assert.equal(formatIntroCollectionsMoreLabel(wrap20.overflowCount), '更多 +8');
+    assert.equal(formatIntroCollectionsMoreLabel(0), '');
+    assert.equal(formatIntroCollectionsMoreLabel(-3), '');
+
+    assert.deepEqual(
+      normalizeIntroVideoTags([' 原创动画 ', '', '   ', '搞笑修仙', '原创动画', 'UP动画', 'updream']),
+      ['原创动画', '搞笑修仙', 'UP动画', 'updream']
+    );
+
+    assert.equal(isIntroCollectionLiveReplay('series', '每周直播回放', false), true);
+    assert.equal(isIntroCollectionLiveReplay('season', '科学修仙时代', true), true);
+    assert.equal(isIntroCollectionLiveReplay('season', '科学修仙时代', false), false);
+    assert.equal(isIntroCollectionLiveReplay('season', '直播回放合集', false), false);
+
+    assert.equal(resolveIntroCollectionTitleMaxWidth(false, false), 138);
+    assert.equal(resolveIntroCollectionTitleMaxWidth(false, true), 138);
+    assert.equal(resolveIntroCollectionTitleMaxWidth(true, false), 168);
+    assert.equal(resolveIntroCollectionTitleMaxWidth(true, true), 128);
+    assert.equal(resolveIntroTagChipMaxWidth(false), 240);
+    assert.equal(resolveIntroTagChipMaxWidth(true), 196);
+    assert.equal(formatIntroWrapChipsToast(true).includes('换行'), true);
+    assert.equal(formatIntroWrapChipsToast(false).includes('单行'), true);
+  });
+
+  it('persists playerIntroWrapChips in narrow playback domain, syncs StorageKeys & wires reactive ThemePalette UI/Settings/Search with zero Emoji (#554 x #537)', () => {
+    assert.equal(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, 'playerIntroWrapChips');
+    const def = defaultAppSettings();
+    assert.equal(def.playerIntroWrapChips, false);
+    assert.equal(classifyPrefsFieldDomain('playerIntroWrapChips'), 'playback');
+
+    const wrapped = Object.assign({}, def, { playerIntroWrapChips: true });
+    const diff = computeChangedPrefsDomains(def, wrapped);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_WRAP_CHIPS), false);
+    PrefsStore.syncRuntimeAppStorage(wrapped);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_WRAP_CHIPS), true);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_WRAP_CHIPS), false);
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('playerIntroWrapChips: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerIntroWrapChips: PLAYER_INTRO_WRAP_CHIPS_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.playerIntroWrapChips = mergeBool('playerIntroWrapChips', def.playerIntroWrapChips);"), true);
+    assert.equal(prefsSrc.includes('static setPlayerIntroWrapChips(wrapChips: boolean): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, cfg.playerIntroWrapChips);'), true);
+    assert.equal(backupSrc.includes("'playerIntroWrapChips'"), true);
+
+    assert.equal(introSrc.includes('@StorageLink(StorageKeys.PLAYER_INTRO_WRAP_CHIPS) playerIntroWrapChips: boolean ='), true);
+    assert.equal(introSrc.includes("id('player_up_collections_wrap')"), true);
+    assert.equal(introSrc.includes("id('player_up_collections_scroll')"), true);
+    assert.equal(introSrc.includes("id('player_up_collections_more_btn')"), true);
+    assert.equal(introSrc.includes("id('player_video_tags_wrap')"), true);
+    assert.equal(introSrc.includes("id('player_video_tags_scroll')"), true);
+    assert.equal(introSrc.includes('wrap: FlexWrap.Wrap,'), true);
+    assert.equal(introSrc.includes('LengthMetrics.vp(6)'), true);
+    assert.equal(introSrc.includes('struct PlayerIntroCollectionsAllPill'), true);
+    assert.equal(introSrc.includes('struct PlayerIntroCollectionPill'), true);
+    assert.equal(introSrc.includes('struct PlayerIntroVideoTagPill'), true);
+    // Ensure single-occurrence static ID for all-collections pill and zero static Tokens.* color regression (#537)
+    assert.equal((introSrc.match(/id\('player_up_collections_all_btn'\)/g) || []).length, 1);
+    const palBindings = introSrc.match(/@StorageLink\(StorageKeys\.THEME_PALETTE\) pal: ThemePalette = currentThemePalette\(\);/g) || [];
+    assert.ok(palBindings.length >= 5, 'PlayerIntroTabView, PlayerRelatedTabView and all 3 chip pill structs must bind reactive ThemePalette');
+    const staticTokensColorRe = /\bTokens\.(accent|accentSoft|accentFg|fg|fg2|dim|dim2|dim3|surface|surface2|surface3|line|lineSoft|cardBg|panelBg|chipBg|bg|bg2)\b/;
+    assert.equal(staticTokensColorRe.test(introSrc), false, 'PlayerIntroTab.ets must not read static Tokens.* colors (#537)');
+
+    assert.equal(settingsSrc.includes("id('settings_player_intro_wrap_chips_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_player_intro_wrap_chips_toggle_simple')"), true);
+    assert.equal(settingsSrc.includes("this.recordAnchor('intro_wrap_chips', n);"), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_intro_wrap_chips');
+    assert.ok(regItem !== undefined, 'sr_player_intro_wrap_chips must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'intro_wrap_chips');
+    assert.ok(matchSettingsSearchRank(regItem!, '合集系列 换行', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '标签 换行显示', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '左右滑动', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['PlayerIntroChipLayoutHelpers.ets', helperSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

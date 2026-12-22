@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
@@ -42,11 +43,24 @@ import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
 import {
   buildEpisodeLocateSig,
+  EPISODE_SMOOTH_SCROLL_MAX_DISTANCE,
   resolveActivePartIndex,
   resolveEpisodeDisplayIndex,
   resolveEpisodeInitialIndex,
-  shouldScrollToEpisodeLocate
+  shouldRelocateEpisodeOnWidthChange,
+  shouldRetryEpisodeLocateAfterSettle,
+  shouldScrollToEpisodeLocate,
+  shouldUseSmoothEpisodeScroll
 } from './PlayerEpisodeLocateHelpers';
+import {
+  formatIntroCollectionsMoreLabel,
+  IntroCollectionSliceResult,
+  isIntroCollectionLiveReplay,
+  normalizeIntroVideoTags,
+  resolveIntroCollectionTitleMaxWidth,
+  resolveIntroTagChipMaxWidth,
+  resolveIntroVisibleCollections
+} from './PlayerIntroChipLayoutHelpers';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   PlayerIntroRelatedLayout,
@@ -75,6 +89,7 @@ export interface SeasonEpCarouselItem {
   ep: VideoSeasonEpisode;
   origIdx: number;
   active: boolean;
+  stableId: string;
   key: string;
 }
 
@@ -102,12 +117,14 @@ export function buildStableSeasonCarouselItems(
     const active: boolean = (ep.cid > 0 && currentCid > 0)
       ? (ep.cid === currentCid)
       : (ep.bvid !== '' && ep.bvid === currentBvid);
-    const key: string = 'sep_' + prefix + coverTag + origIdx + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0');
+    const stableId: string = 'sep_' + prefix + coverTag + origIdx + '_' + ep.bvid + '_' + ep.cid;
+    const key: string = stableId + '_' + (active ? '1' : '0');
     if (canReuseByIndex) {
       const old: SeasonEpCarouselItem = prev[pos];
-      if (old.key === key && old.origIdx === origIdx && old.active === active &&
+      if (old.key === key && old.stableId === stableId && old.origIdx === origIdx && old.active === active &&
         old.ep.bvid === ep.bvid && old.ep.cid === ep.cid && old.ep.title === ep.title &&
-        old.ep.cover === ep.cover && old.ep.badge === ep.badge && old.ep.duration === ep.duration) {
+        old.ep.cover === ep.cover && old.ep.badge === ep.badge && old.ep.duration === ep.duration &&
+        old.ep.viewCount === ep.viewCount) {
         out[pos] = old;
         continue;
       }
@@ -116,6 +133,7 @@ export function buildStableSeasonCarouselItems(
       ep: ep,
       origIdx: origIdx,
       active: active,
+      stableId: stableId,
       key: key
     };
   }
@@ -126,6 +144,7 @@ interface MultiPartCarouselItem {
   pt: VideoPagePart;
   idx: number;
   active: boolean;
+  stableId: string;
   key: string;
 }
 
@@ -262,6 +281,8 @@ export struct PlayerIntroTabView {
   @Prop @Watch('onSeasonTrackChange') currentSeasonEpIdx: number = 0;
   @Prop @Watch('syncSeasonSource') seasonHasCover: boolean = false;
   @Prop @Watch('onSeasonSortOrderChange') episodeSortDesc: boolean = false;
+  @Prop @Watch('onPanelVisibleChange') isPanelVisible: boolean = true;
+  @Prop @Watch('onEpisodeLocateNonceChange') episodeLocateNonce: number = 0;
 
   @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop @Watch('syncRelatedSource') relatedCols: number = 1;
@@ -324,6 +345,8 @@ export struct PlayerIntroTabView {
     PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) showVideoBgmEntry: boolean =
     PrefsStore.settings().showVideoBgmEntry;
+  @StorageLink(StorageKeys.PLAYER_INTRO_WRAP_CHIPS) playerIntroWrapChips: boolean =
+    PrefsStore.settings().playerIntroWrapChips;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
@@ -336,8 +359,18 @@ export struct PlayerIntroTabView {
   private seasonListReady: boolean = false;
   private lastLocatedPartSig: string = '';
   private lastLocatedSeasonSig: string = '';
+  private partsVisibleStart: number = -1;
+  private partsVisibleEnd: number = -1;
+  private seasonVisibleStart: number = -1;
+  private seasonVisibleEnd: number = -1;
+  private lastPartsListWidthVp: number = 0;
+  private lastSeasonListWidthVp: number = 0;
+  private pendingSeasonSortReset: boolean = false;
   private partsLocateTimer: number = -1;
   private seasonLocateTimer: number = -1;
+  private partsVerifyTimer: number = -1;
+  private seasonVerifyTimer: number = -1;
+  private seasonSortResetTimer: number = -1;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -350,8 +383,18 @@ export struct PlayerIntroTabView {
     this.disposed = true;
     this.clearPartsLocateTimer();
     this.clearSeasonLocateTimer();
+    this.clearPartsVerifyTimer();
+    this.clearSeasonVerifyTimer();
+    this.clearSeasonSortResetTimer();
     this.partsListReady = false;
     this.seasonListReady = false;
+    this.partsVisibleStart = -1;
+    this.partsVisibleEnd = -1;
+    this.seasonVisibleStart = -1;
+    this.seasonVisibleEnd = -1;
+    this.lastPartsListWidthVp = 0;
+    this.lastSeasonListWidthVp = 0;
+    this.pendingSeasonSortReset = false;
     this.lastLocatedPartSig = '';
     this.lastLocatedSeasonSig = '';
   }
@@ -370,9 +413,32 @@ export struct PlayerIntroTabView {
     }
   }
 
+  private clearPartsVerifyTimer(): void {
+    if (this.partsVerifyTimer >= 0) {
+      clearTimeout(this.partsVerifyTimer);
+      this.partsVerifyTimer = -1;
+    }
+  }
+
+  private clearSeasonVerifyTimer(): void {
+    if (this.seasonVerifyTimer >= 0) {
+      clearTimeout(this.seasonVerifyTimer);
+      this.seasonVerifyTimer = -1;
+    }
+  }
+
+  private clearSeasonSortResetTimer(): void {
+    if (this.seasonSortResetTimer >= 0) {
+      clearTimeout(this.seasonSortResetTimer);
+      this.seasonSortResetTimer = -1;
+    }
+  }
+
   private onCurrentCidChange(): void {
     this.syncSeasonSource();
     this.syncPagesSource();
+    this.pendingSeasonSortReset = false;
+    this.clearSeasonSortResetTimer();
     this.schedulePartsLocate(true);
     this.scheduleSeasonLocate(true);
   }
@@ -384,45 +450,134 @@ export struct PlayerIntroTabView {
 
   private onSeasonTrackChange(): void {
     this.syncSeasonSource();
+    this.pendingSeasonSortReset = false;
+    this.clearSeasonSortResetTimer();
     this.scheduleSeasonLocate(true);
+  }
+
+  private onEpisodeLocateNonceChange(): void {
+    this.pendingSeasonSortReset = false;
+    this.clearSeasonSortResetTimer();
+    this.schedulePartsLocate(true);
+    this.scheduleSeasonLocate(true);
+  }
+
+  private onPanelVisibleChange(): void {
+    if (!this.isPanelVisible) {
+      this.clearPartsLocateTimer();
+      this.clearSeasonLocateTimer();
+      this.clearPartsVerifyTimer();
+      this.clearSeasonVerifyTimer();
+      this.clearSeasonSortResetTimer();
+      return;
+    }
+    this.schedulePartsLocate(false, 48);
+    if (this.pendingSeasonSortReset) {
+      this.scheduleSeasonSortReset(48);
+    } else {
+      this.scheduleSeasonLocate(false, 48);
+    }
+  }
+
+  private scheduleSeasonSortReset(delayMs: number = 16): void {
+    this.clearSeasonSortResetTimer();
+    this.clearSeasonLocateTimer();
+    this.clearSeasonVerifyTimer();
+    this.seasonSortResetTimer = setTimeout(() => {
+      this.seasonSortResetTimer = -1;
+      if (this.disposed || !this.seasonListReady || !this.isPanelVisible) {
+        return;
+      }
+      this.pendingSeasonSortReset = false;
+      const total: number = this.panelData.seasonEpisodes.length;
+      const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
+      this.lastLocatedSeasonSig = buildEpisodeLocateSig(
+        this.currentBvid,
+        this.currentCid,
+        this.seasonDataRev,
+        displayIdx,
+        total,
+        this.episodeLocateNonce
+      );
+      try {
+        this.seasonListScroller.scrollToIndex(0, false, ScrollAlign.START);
+      } catch (_e) {
+      }
+    }, delayMs);
   }
 
   private onSeasonSortOrderChange(): void {
     this.syncSeasonSource();
-    const total: number = this.panelData.seasonEpisodes.length;
-    const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
-    this.lastLocatedSeasonSig = buildEpisodeLocateSig(
-      this.currentBvid,
-      this.currentCid,
-      this.seasonDataRev,
-      displayIdx,
-      total
-    );
-    if (this.seasonListReady) {
-      try {
-        this.seasonListScroller.scrollToIndex(0, false);
-      } catch (_e) {
-      }
+    this.seasonVisibleStart = -1;
+    this.seasonVisibleEnd = -1;
+    this.pendingSeasonSortReset = true;
+    if (this.seasonListReady && this.isPanelVisible) {
+      this.scheduleSeasonSortReset(16);
     }
   }
 
-  private schedulePartsLocate(smooth: boolean): void {
+  private schedulePartsLocate(smooth: boolean, delayMs: number = 16, forceRelocate: boolean = false): void {
     this.clearPartsLocateTimer();
     this.partsLocateTimer = setTimeout(() => {
       this.partsLocateTimer = -1;
-      this.locatePartsCarousel(smooth);
-    }, 16);
+      this.locatePartsCarousel(smooth, forceRelocate);
+    }, delayMs);
   }
 
-  private scheduleSeasonLocate(smooth: boolean): void {
+  private scheduleSeasonLocate(smooth: boolean, delayMs: number = 16, forceRelocate: boolean = false): void {
     this.clearSeasonLocateTimer();
     this.seasonLocateTimer = setTimeout(() => {
       this.seasonLocateTimer = -1;
-      this.locateSeasonCarousel(smooth);
-    }, 16);
+      this.locateSeasonCarousel(smooth, forceRelocate);
+    }, delayMs);
+  }
+
+  private schedulePartsLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
+    this.clearPartsVerifyTimer();
+    this.partsVerifyTimer = setTimeout(() => {
+      this.partsVerifyTimer = -1;
+      if (this.disposed || !this.partsListReady || !this.isPanelVisible || this.lastLocatedPartSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.partsVisibleStart, this.partsVisibleEnd)) {
+        return;
+      }
+      try {
+        this.partsListScroller.scrollToIndex(
+          displayIdx,
+          false,
+          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
+  }
+
+  private scheduleSeasonLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
+    this.clearSeasonVerifyTimer();
+    this.seasonVerifyTimer = setTimeout(() => {
+      this.seasonVerifyTimer = -1;
+      if (this.disposed || !this.seasonListReady || !this.isPanelVisible || this.lastLocatedSeasonSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.seasonVisibleStart, this.seasonVisibleEnd)) {
+        return;
+      }
+      try {
+        this.seasonListScroller.scrollToIndex(
+          displayIdx,
+          false,
+          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
   }
 
   private onSeasonShowPreviewChange(): void {
+    this.seasonVisibleStart = -1;
+    this.seasonVisibleEnd = -1;
+    this.lastLocatedSeasonSig = '';
     this.syncSeasonSource();
   }
 
@@ -438,8 +593,8 @@ export struct PlayerIntroTabView {
     return resolveEpisodeInitialIndex(this.activePartIdx(), this.panelData.pages.length, false, 1);
   }
 
-  private locatePartsCarousel(smooth: boolean): void {
-    if (this.disposed || !this.partsListReady) {
+  private locatePartsCarousel(smooth: boolean, forceRelocate: boolean = false): void {
+    if (this.disposed || !this.partsListReady || !this.isPanelVisible) {
       return;
     }
     const total: number = this.panelData.pages.length;
@@ -447,43 +602,81 @@ export struct PlayerIntroTabView {
     if (displayIdx < 0) {
       return;
     }
-    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.pagesDataRev, displayIdx, total);
-    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedPartSig, displayIdx, total)) {
+    const sig: string = buildEpisodeLocateSig(
+      this.currentBvid,
+      this.currentCid,
+      this.pagesDataRev,
+      displayIdx,
+      total,
+      this.episodeLocateNonce
+    );
+    const forceLocate: boolean = forceRelocate || this.episodeLocateNonce > 0;
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedPartSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceLocate)) {
       this.lastLocatedPartSig = sig;
       return;
     }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      displayIdx,
+      this.partsVisibleStart,
+      this.partsVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearPartsVerifyTimer();
     try {
       this.partsListScroller.scrollToIndex(
         displayIdx,
-        smooth,
+        useSmooth,
         displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
       );
       this.lastLocatedPartSig = sig;
+      this.schedulePartsLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 180);
     } catch (_e) {
     }
   }
 
-  private locateSeasonCarousel(smooth: boolean): void {
-    if (this.disposed || !this.seasonListReady) {
+  private locateSeasonCarousel(smooth: boolean, forceRelocate: boolean = false): void {
+    if (this.disposed || !this.seasonListReady || !this.isPanelVisible) {
       return;
     }
+    this.pendingSeasonSortReset = false;
+    this.clearSeasonSortResetTimer();
     const total: number = this.panelData.seasonEpisodes.length;
     const displayIdx: number = resolveEpisodeDisplayIndex(this.currentSeasonEpIdx, total, this.episodeSortDesc);
     if (displayIdx < 0) {
       return;
     }
-    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.seasonDataRev, displayIdx, total);
-    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedSeasonSig, displayIdx, total)) {
+    const sig: string = buildEpisodeLocateSig(
+      this.currentBvid,
+      this.currentCid,
+      this.seasonDataRev,
+      displayIdx,
+      total,
+      this.episodeLocateNonce
+    );
+    const forceLocate: boolean = forceRelocate || this.episodeLocateNonce > 0;
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedSeasonSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceLocate)) {
       this.lastLocatedSeasonSig = sig;
       return;
     }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      displayIdx,
+      this.seasonVisibleStart,
+      this.seasonVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearSeasonVerifyTimer();
     try {
       this.seasonListScroller.scrollToIndex(
         displayIdx,
-        smooth,
+        useSmooth,
         displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
       );
       this.lastLocatedSeasonSig = sig;
+      this.scheduleSeasonLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 180);
     } catch (_e) {
     }
   }
@@ -495,16 +688,18 @@ export struct PlayerIntroTabView {
     for (let i = 0; i < pages.length; i++) {
       const pt: VideoPagePart = pages[i];
       const active: boolean = i === activePart;
+      const stableId: string = 'mp_' + i + '_' + pt.cid;
       out.push({
         pt: pt,
         idx: i,
         active: active,
-        key: 'mp_' + i + '_' + pt.cid + '_' + (active ? '1' : '0')
+        stableId: stableId,
+        key: stableId + '_' + (active ? '1' : '0')
       });
     }
     this.pagesSource.sync(
       out,
-      (it: MultiPartCarouselItem) => it.key,
+      (it: MultiPartCarouselItem) => it.stableId,
       (a: MultiPartCarouselItem, b: MultiPartCarouselItem) => a.key === b.key && a.pt === b.pt
     );
   }
@@ -515,7 +710,7 @@ export struct PlayerIntroTabView {
         this.lastSeasonItems = [];
         this.seasonEpSource.sync(
           [],
-          (it: SeasonEpCarouselItem) => it.key,
+          (it: SeasonEpCarouselItem) => it.stableId,
           (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a === b
         );
       }
@@ -532,7 +727,7 @@ export struct PlayerIntroTabView {
     this.lastSeasonItems = out;
     this.seasonEpSource.sync(
       out,
-      (it: SeasonEpCarouselItem) => it.key,
+      (it: SeasonEpCarouselItem) => it.stableId,
       (a: SeasonEpCarouselItem, b: SeasonEpCarouselItem) => a === b || (a.key === b.key && a.ep === b.ep)
     );
   }
@@ -562,8 +757,16 @@ export struct PlayerIntroTabView {
     return this.metaDataRev >= 0 ? this.panelData.ownerCollections : this.panelData.ownerCollections;
   }
 
+  private introCollectionsSlice(): IntroCollectionSliceResult<UpCollectionItem> {
+    return resolveIntroVisibleCollections(this.introOwnerCollections(), this.playerIntroWrapChips);
+  }
+
   private introVideoTags(): string[] {
     return this.metaDataRev >= 0 ? this.panelData.videoTags : this.panelData.videoTags;
+  }
+
+  private introNormalizedVideoTags(): string[] {
+    return normalizeIntroVideoTags(this.introVideoTags());
   }
 
   private introVideoBgmTracks(): VideoBgmTrack[] {
@@ -989,15 +1192,40 @@ export struct PlayerIntroTabView {
             .cachedCount(6)
             .width('100%')
             .height(40)
+            .onScrollIndex((start: number, end: number) => {
+              this.partsVisibleStart = start;
+              this.partsVisibleEnd = end;
+            })
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                this.clearPartsVerifyTimer();
+              }
+            })
             .onAreaChange((_oldArea: Area, newArea: Area) => {
               const w: number = Number(newArea.width);
               if (Number.isFinite(w) && w > 0) {
+                const prevW: number = this.lastPartsListWidthVp;
+                this.lastPartsListWidthVp = w;
+                const resized: boolean = shouldRelocateEpisodeOnWidthChange(prevW, w, this.panelData.pages.length);
                 this.partsListReady = true;
-                this.locatePartsCarousel(false);
+                if (this.isPanelVisible) {
+                  if (resized) {
+                    this.schedulePartsLocate(false, 32, true);
+                  } else {
+                    this.locatePartsCarousel(false);
+                  }
+                }
+              } else {
+                this.partsListReady = false;
               }
             })
             .onDisAppear(() => {
+              this.clearPartsLocateTimer();
+              this.clearPartsVerifyTimer();
               this.partsListReady = false;
+              this.partsVisibleStart = -1;
+              this.partsVisibleEnd = -1;
+              this.lastPartsListWidthVp = 0;
               this.lastLocatedPartSig = '';
             })
           }
@@ -1555,15 +1783,44 @@ export struct PlayerIntroTabView {
             .cachedCount(6)
             .width('100%')
             .height(this.seasonHasCover ? 128 : 40)
+            .onScrollIndex((start: number, end: number) => {
+              this.seasonVisibleStart = start;
+              this.seasonVisibleEnd = end;
+            })
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                this.clearSeasonVerifyTimer();
+              }
+            })
             .onAreaChange((_oldArea: Area, newArea: Area) => {
               const w: number = Number(newArea.width);
               if (Number.isFinite(w) && w > 0) {
+                const prevW: number = this.lastSeasonListWidthVp;
+                this.lastSeasonListWidthVp = w;
+                const resized: boolean = shouldRelocateEpisodeOnWidthChange(prevW, w, this.panelData.seasonEpisodes.length);
                 this.seasonListReady = true;
-                this.locateSeasonCarousel(false);
+                if (this.isPanelVisible) {
+                  if (this.pendingSeasonSortReset) {
+                    this.scheduleSeasonSortReset(16);
+                  } else if (resized) {
+                    this.scheduleSeasonLocate(false, 32, true);
+                  } else {
+                    this.locateSeasonCarousel(false);
+                  }
+                }
+              } else {
+                this.seasonListReady = false;
               }
             })
             .onDisAppear(() => {
+              this.clearSeasonLocateTimer();
+              this.clearSeasonVerifyTimer();
+              this.clearSeasonSortResetTimer();
               this.seasonListReady = false;
+              this.seasonVisibleStart = -1;
+              this.seasonVisibleEnd = -1;
+              this.lastSeasonListWidthVp = 0;
+              this.pendingSeasonSortReset = false;
               this.lastLocatedSeasonSig = '';
             })
           }
@@ -1738,76 +1995,94 @@ export struct PlayerIntroTabView {
           }
         }
 
-        // UP 主合集与系列快捷入口（直达 UP 主合集/系列/直播回放，解决视频页无法直接查看合集与直播回放的痛点）
+        // UP 主合集与系列快捷入口（默认单行横向滑动，开启「合集·系列与标签换行显示」后多行自动换行完整展示）
         if (!this.isLive && !this.isBangumi && this.introOwnerCollections().length > 0) {
-          Scroll() {
-            Row({ space: 6 }) {
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.rectangle_stack'))
-                  .fontSize(11.5)
-                  .fontColor([this.pal.accent])
-                Text('合集·系列')
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.pal.accent)
-                  .maxLines(1)
-              }
-              .id('player_up_collections_all_btn')
-              .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.accentSoft)
-              .alignItems(VerticalAlign.Center)
-              .flexShrink(0)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tap();
-                this.onOpenOwnerCollection(null);
-              })
-
-              ForEach(this.introOwnerCollections().slice(0, 8), (col: UpCollectionItem) => {
-                Row({ space: 4 }) {
-                  if (col.isLiveReplay === true || (col.kind === 'series' && col.title.indexOf('直播回放') >= 0)) {
-                    SymbolGlyph($r('sys.symbol.play_video'))
-                      .fontSize(11)
-                      .fontColor([this.pal.accent])
-                      .flexShrink(0)
-                  }
-                  Text(col.title)
-                    .fontSize(11.5)
-                    .fontWeight(col.isLiveReplay === true ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(col.isLiveReplay === true ? this.pal.accent : this.pal.fg)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: 138 })
-                  if (col.total > 0) {
-                    Text(String(col.total))
-                      .fontSize(10)
-                      .fontColor(this.pal.dim2)
-                      .flexShrink(0)
-                  }
+          if (this.playerIntroWrapChips) {
+            Flex({
+              wrap: FlexWrap.Wrap,
+              alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
+            }) {
+              PlayerIntroCollectionsAllPill({
+                onTap: () => {
+                  this.onOpenOwnerCollection(null);
                 }
-                .id('player_up_col_chip_' + col.kind + '_' + col.id)
-                .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(col.isLiveReplay === true ? this.pal.accentSoft : this.pal.surface2)
-                .border({
-                  width: 0.5,
-                  color: col.isLiveReplay === true ? this.pal.accentTintBorder : this.pal.lineSoft
+              })
+                .flexShrink(0)
+
+              ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
+                PlayerIntroCollectionPill({
+                  title: col.title,
+                  total: col.total,
+                  isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
+                  titleMaxWidth: resolveIntroCollectionTitleMaxWidth(true, this.isCompactSplit),
+                  chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
+                  onTap: () => {
+                    this.onOpenOwnerCollection(col);
+                  }
                 })
+                  .flexShrink(0)
+              }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+
+              if (this.introCollectionsSlice().overflowCount > 0) {
+                Row({ space: 2 }) {
+                  Text(formatIntroCollectionsMoreLabel(this.introCollectionsSlice().overflowCount))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.accent)
+                    .maxLines(1)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(10.5)
+                    .fontColor([this.pal.accent])
+                }
+                .id('player_up_collections_more_btn')
+                .accessibilityText('查看 UP 主全部合集与系列')
+                .padding({ left: 9, right: 7, top: 5.5, bottom: 5.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accentSoft)
+                .border({ width: 0.5, color: this.pal.accentTintBorder })
                 .alignItems(VerticalAlign.Center)
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tap();
-                  this.onOpenOwnerCollection(col);
+                  this.onOpenOwnerCollection(null);
                 })
-              }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+              }
             }
+            .id('player_up_collections_wrap')
+            .width('100%')
+          } else {
+            Scroll() {
+              Row({ space: 6 }) {
+                PlayerIntroCollectionsAllPill({
+                  onTap: () => {
+                    this.onOpenOwnerCollection(null);
+                  }
+                })
+                  .flexShrink(0)
+
+                ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
+                  PlayerIntroCollectionPill({
+                    title: col.title,
+                    total: col.total,
+                    isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
+                    titleMaxWidth: resolveIntroCollectionTitleMaxWidth(false, this.isCompactSplit),
+                    chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
+                    onTap: () => {
+                      this.onOpenOwnerCollection(col);
+                    }
+                  })
+                    .flexShrink(0)
+                }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+              }
+            }
+            .id('player_up_collections_scroll')
+            .scrollable(ScrollDirection.Horizontal)
+            .align(Alignment.Start)
+            .scrollBar(BarState.Off)
+            .width('100%')
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .align(Alignment.Start)
-          .scrollBar(BarState.Off)
-          .width('100%')
         }
 
         // 发现视频音乐（默认由设置开关关闭保留原有简介页；开启后位于合集/系列与标签、相关推荐之间，单行防左滑切评论误触）
@@ -1909,30 +2184,48 @@ export struct PlayerIntroTabView {
           })
         }
 
-        // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）
-        if (this.introVideoTags().length > 0) {
-          Scroll() {
-            Row({ space: 6 }) {
-              ForEach(this.introVideoTags(), (tag: string) => {
-                Text('# ' + tag)
-                  .fontSize(11)
-                  .fontColor(this.pal.dim2)
-                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.surface2)
-                  .border({ width: 0.5, color: this.pal.lineSoft })
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    Haptics.tap();
+        // 视频标签（独立中性灰描边胶囊；默认单行横向滑动，开启「合集·系列与标签换行显示」后多行自动换行完整展示）
+        if (this.introNormalizedVideoTags().length > 0) {
+          if (this.playerIntroWrapChips) {
+            Flex({
+              wrap: FlexWrap.Wrap,
+              alignItems: ItemAlign.Center,
+              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
+            }) {
+              ForEach(this.introNormalizedVideoTags(), (tag: string) => {
+                PlayerIntroVideoTagPill({
+                  tag: tag,
+                  maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
+                  onTap: () => {
                     this.onOpenTagSearch(tag);
-                  })
-              }, (tag: string) => tag)
+                  }
+                })
+                  .flexShrink(0)
+              }, (tag: string) => 'ptag_' + tag)
             }
+            .id('player_video_tags_wrap')
+            .width('100%')
+          } else {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.introNormalizedVideoTags(), (tag: string) => {
+                  PlayerIntroVideoTagPill({
+                    tag: tag,
+                    maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
+                    onTap: () => {
+                      this.onOpenTagSearch(tag);
+                    }
+                  })
+                    .flexShrink(0)
+                }, (tag: string) => 'ptag_' + tag)
+              }
+            }
+            .id('player_video_tags_scroll')
+            .scrollable(ScrollDirection.Horizontal)
+            .align(Alignment.Start)
+            .scrollBar(BarState.Off)
+            .width('100%')
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .align(Alignment.Start)
-          .scrollBar(BarState.Off)
-          .width('100%')
         }
 
         // 相关推荐标题（随简介头部一起滚动，下方卡片由 List + LazyForEach 按需虚拟化渲染）
@@ -2147,5 +2440,115 @@ export struct PlayerRelatedTabView {
       } catch (_e) {
       }
     })
+  }
+}
+
+/** 播放页简介区「合集·系列」总入口胶囊组件（单行滑动与多行换行共用，绑定响应式 ThemePalette，避免静态重复 ID 告警） */
+@Component
+struct PlayerIntroCollectionsAllPill {
+  onTap: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  build() {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.rectangle_stack'))
+        .fontSize(11.5)
+        .fontColor([this.pal.accent])
+      Text('合集·系列')
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.pal.accent)
+        .maxLines(1)
+    }
+    .id('player_up_collections_all_btn')
+    .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(this.pal.accentSoft)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      Haptics.tap();
+      this.onTap();
+    })
+  }
+}
+
+/** 播放页简介区单个「合集·系列」胶囊组件（支持单行滑动与多行换行共用，随响应式 ThemePalette 实时响应） */
+@Component
+struct PlayerIntroCollectionPill {
+  @Prop title: string = '';
+  @Prop total: number = 0;
+  @Prop isLiveReplay: boolean = false;
+  @Prop titleMaxWidth: number = 138;
+  @Prop chipId: string = '';
+  onTap: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.isLiveReplay) {
+        SymbolGlyph($r('sys.symbol.play_video'))
+          .fontSize(11)
+          .fontColor([this.pal.accent])
+          .flexShrink(0)
+      }
+      Text(this.title)
+        .fontSize(11.5)
+        .fontWeight(this.isLiveReplay ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.isLiveReplay ? this.pal.accent : this.pal.fg)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: this.titleMaxWidth })
+      if (this.total > 0) {
+        Text(String(this.total))
+          .fontSize(10)
+          .fontColor(this.pal.dim2)
+          .flexShrink(0)
+      }
+    }
+    .id(this.chipId)
+    .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(this.isLiveReplay ? this.pal.accentSoft : this.pal.surface2)
+    .border({
+      width: 0.5,
+      color: this.isLiveReplay ? this.pal.accentTintBorder : this.pal.lineSoft
+    })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      Haptics.tap();
+      this.onTap();
+    })
+  }
+}
+
+/** 播放页简介区单个「视频标签」胶囊组件（单行安全截断 + 响应式 ThemePalette 实时响应） */
+@Component
+struct PlayerIntroVideoTagPill {
+  @Prop tag: string = '';
+  @Prop maxWidth: number = 240;
+  onTap: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  build() {
+    Text('# ' + this.tag)
+      .fontSize(11)
+      .fontColor(this.pal.dim2)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .constraintSize({ maxWidth: this.maxWidth })
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.pal.surface2)
+      .border({ width: 0.5, color: this.pal.lineSoft })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        Haptics.tap();
+        this.onTap();
+      })
   }
 }

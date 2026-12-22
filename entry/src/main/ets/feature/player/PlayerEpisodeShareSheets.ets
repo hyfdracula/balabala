@@ -33,6 +33,7 @@ interface OrderedSeasonEpisode {
   ep: VideoSeasonEpisode;
   origIdx: number;
   active: boolean;
+  stableId: string;
   key: string;
 }
 
@@ -40,6 +41,7 @@ interface IndexedPagePart {
   pt: VideoPagePart;
   idx: number;
   active: boolean;
+  stableId: string;
   key: string;
 }
 
@@ -101,6 +103,7 @@ export struct PlayerEpisodeListSheetView {
   private lastLocatedSeasonSig: string = '';
   private lastLocatedChapterSig: string = '';
   private locateTimer: number = -1;
+  private sortResetTimer: number = -1;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -110,6 +113,7 @@ export struct PlayerEpisodeListSheetView {
   aboutToDisappear(): void {
     this.disposed = true;
     this.clearLocateTimer();
+    this.clearSortResetTimer();
     this.partsListReady = false;
     this.seasonListReady = false;
     this.chapterListReady = false;
@@ -122,6 +126,13 @@ export struct PlayerEpisodeListSheetView {
     if (this.locateTimer >= 0) {
       clearTimeout(this.locateTimer);
       this.locateTimer = -1;
+    }
+  }
+
+  private clearSortResetTimer(): void {
+    if (this.sortResetTimer >= 0) {
+      clearTimeout(this.sortResetTimer);
+      this.sortResetTimer = -1;
     }
   }
 
@@ -156,10 +167,17 @@ export struct PlayerEpisodeListSheetView {
       displayIdx,
       total
     );
-    try {
-      this.seasonListScroller.scrollToIndex(0, false);
-    } catch (_e) {
-    }
+    this.clearSortResetTimer();
+    this.sortResetTimer = setTimeout(() => {
+      this.sortResetTimer = -1;
+      if (this.disposed || !this.seasonListReady) {
+        return;
+      }
+      try {
+        this.seasonListScroller.scrollToIndex(0, false, ScrollAlign.START);
+      } catch (_e) {
+      }
+    }, 16);
   }
 
   private sheetPages(): VideoPagePart[] {
@@ -192,28 +210,32 @@ export struct PlayerEpisodeListSheetView {
       for (let i = total - 1; i >= 0; i--) {
         const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpFn(ep);
+        const stableId: string = 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid;
         outEp.push({
           ep: ep,
           origIdx: i,
           active: active,
-          key: 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+          stableId: stableId,
+          key: stableId + '_' + (active ? '1' : '0')
         });
       }
     } else {
       for (let i = 0; i < total; i++) {
         const ep: VideoSeasonEpisode = eps[i];
         const active: boolean = this.isCurrentSeasonEpFn(ep);
+        const stableId: string = 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid;
         outEp.push({
           ep: ep,
           origIdx: i,
           active: active,
-          key: 'esheet_' + dirTag + i + '_' + ep.bvid + '_' + ep.cid + '_' + (active ? '1' : '0')
+          stableId: stableId,
+          key: stableId + '_' + (active ? '1' : '0')
         });
       }
     }
     this.seasonEpSource.sync(
       outEp,
-      (e: OrderedSeasonEpisode) => e.key,
+      (e: OrderedSeasonEpisode) => e.stableId,
       (a: OrderedSeasonEpisode, b: OrderedSeasonEpisode) => a.key === b.key && a.ep === b.ep
     );
 
@@ -223,16 +245,18 @@ export struct PlayerEpisodeListSheetView {
     for (let i = 0; i < pts.length; i++) {
       const pt: VideoPagePart = pts[i];
       const active: boolean = i === activePart;
+      const stableId: string = 'psheet_' + i + '_' + pt.cid;
       outPts.push({
         pt: pt,
         idx: i,
         active: active,
-        key: 'psheet_' + i + '_' + pt.cid + '_' + (active ? '1' : '0')
+        stableId: stableId,
+        key: stableId + '_' + (active ? '1' : '0')
       });
     }
     this.pagesSource.sync(
       outPts,
-      (p: IndexedPagePart) => p.key,
+      (p: IndexedPagePart) => p.stableId,
       (a: IndexedPagePart, b: IndexedPagePart) => a.key === b.key && a.pt === b.pt
     );
   }
@@ -659,6 +683,8 @@ export struct PlayerEpisodeListSheetView {
           if (Number.isFinite(h) && h > 0) {
             this.chapterListReady = true;
             this.locateChapters(false);
+          } else {
+            this.chapterListReady = false;
           }
         })
         .onDisAppear(() => {
@@ -753,6 +779,8 @@ export struct PlayerEpisodeListSheetView {
           if (Number.isFinite(h) && h > 0) {
             this.partsListReady = true;
             this.locateParts(false);
+          } else {
+            this.partsListReady = false;
           }
         })
         .onDisAppear(() => {
@@ -941,6 +969,8 @@ export struct PlayerEpisodeListSheetView {
           if (Number.isFinite(h) && h > 0) {
             this.seasonListReady = true;
             this.locateSeason(false);
+          } else {
+            this.seasonListReady = false;
           }
         })
         .onDisAppear(() => {

@@ -15,6 +15,7 @@ import {
   serializeEmoteInputSpans
 } from './EmoteInputCodec';
 import { Format } from './Format';
+import { KeyboardShortcuts } from './KeyboardShortcuts';
 import { Tokens } from './Tokens';
 
 interface PendingEmoteInsert {
@@ -157,6 +158,7 @@ export struct EmoteRichInput {
 
   private readonly richCtrl: RichEditorController = new RichEditorController();
   private readonly richOptions: RichEditorOptions = { controller: this.richCtrl };
+  private readonly inputFocusToken: string = KeyboardShortcuts.allocId('emote_rich_input');
   private bindId: number = 0;
   private editorReady: boolean = false;
   private disposed: boolean = false;
@@ -197,6 +199,7 @@ export struct EmoteRichInput {
     this.renderSeq += 1;
     this.clearEpoch += 1;
     this.pendingReadyInserts = [];
+    KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
     if (this.inputController !== undefined && this.bindId > 0) {
       this.inputController.detach(this.bindId);
     }
@@ -839,12 +842,14 @@ export struct EmoteRichInput {
         });
       })
       .onFocus(() => {
+        KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
         this.applyTypingStyle();
         if (this.onInputFocus !== undefined) {
           this.onInputFocus();
         }
       })
       .onBlur(() => {
+        KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
         if (this.onInputBlur !== undefined) {
           this.onInputBlur();
         }

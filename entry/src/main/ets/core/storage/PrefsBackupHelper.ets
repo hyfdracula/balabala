@@ -248,7 +248,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery'
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

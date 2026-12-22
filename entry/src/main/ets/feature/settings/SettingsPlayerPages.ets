@@ -95,6 +95,7 @@ import {
   normalizeStoryCompleteMode,
   storyCompleteModeSummary
 } from '../story/StoryFeedRules';
+import { formatIntroWrapChipsToast } from '../player/PlayerIntroChipLayoutHelpers';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -3342,6 +3343,20 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_show_video_bgm_entry_toggle_simple')
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.square_stack_3d'),
+                  title: '详情页合集·系列与标签换行显示',
+                  subtitle: '默认单行左右滑动；开启后在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动',
+                  isOn: this.cfg.playerIntroWrapChips,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroWrapChips = v; });
+                    Toast.ok(formatIntroWrapChipsToast(v));
+                  }
+                })
+                .id('settings_player_intro_wrap_chips_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -3412,6 +3427,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'screen_panel'))
             ))
             .clip(true)
@@ -3440,6 +3456,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -3953,6 +3970,20 @@ export struct SettingsPlayerPage {
                   .id('settings_show_video_bgm_entry_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.square_stack_3d'),
+                  title: '详情页合集·系列与标签换行显示',
+                  subtitle: '默认单行左右滑动；开启后在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动并减少左滑进评论区误触',
+                  isOn: this.cfg.playerIntroWrapChips,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroWrapChips = v; });
+                    Toast.ok(formatIntroWrapChipsToast(v));
+                  }
+                })
+                  .id('settings_player_intro_wrap_chips_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_grid_2x2'),
                   title: '视频页显示相关推荐',
                   subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
@@ -3980,7 +4011,8 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
-                  this.highlightAnchor === 'video_bgm'
+                  this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_wrap_chips'
               ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -4002,6 +4034,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_wrap_chips', n);
               })
             }
 

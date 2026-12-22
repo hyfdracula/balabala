@@ -149,6 +149,7 @@ import {
 } from '../../common/ExitConfirmPolicy';
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
+import { PLAYER_INTRO_WRAP_CHIPS_DEFAULT } from '../../feature/player/PlayerIntroChipLayoutHelpers';
 import {
   HOME_REFRESH_ROWS_DEFAULT,
   normalizeHomeRefreshRows
@@ -538,6 +539,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   playerInfoBoxStyle: PlayerInfoBoxStyle; // 播放页信息区（评论/相关推荐/直播弹幕流及兄弟评论区）展示样式（card 圆角卡片式默认 | continuous 官方接续式）
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
+  playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认关闭，保持原有单行横向滑动）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
@@ -931,6 +933,7 @@ export function defaultAppSettings(): AppSettings {
     playerSeasonShowPreview: true,
     playerInfoBoxStyle: PLAYER_INFO_BOX_STYLE_DEFAULT,
     showVideoBgmEntry: false,
+    playerIntroWrapChips: PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
     showRelatedVideos: true,
     keepScreenOn: true,
     playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT,
@@ -1654,6 +1657,7 @@ export class PrefsStore {
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(mergeStr('playerInfoBoxStyle', def.playerInfoBoxStyle));
         out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);
+        out.playerIntroWrapChips = mergeBool('playerIntroWrapChips', def.playerIntroWrapChips);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
         out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
@@ -2591,6 +2595,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerIntroWrapChips(wrapChips: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerIntroWrapChips === wrapChips) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, wrapChips);
+      return;
+    }
+    s.playerIntroWrapChips = wrapChips;
+    PrefsStore.saveSettings(s);
+  }
+
   static setShowVideoBgmEntry(showBgm: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.showVideoBgmEntry === showBgm) {
@@ -2783,6 +2797,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, cfg.playerIntroWrapChips);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
     AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);

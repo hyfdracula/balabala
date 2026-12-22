@@ -51,6 +51,74 @@ export interface KeyDedupState {
   lastAtMs: number;
 }
 
+export interface PlayerKeyboardBlockInput {
+  pageActive: boolean;
+  pageDisposed: boolean;
+  textInputFocused: boolean;
+  bigImgOpen: boolean;
+  audioPlayerSheetOpen: boolean;
+  /** 除评论详情（楼中楼）外，是否存在其他阻塞型半模态或全屏浮层 */
+  hasOtherBlockingSheetOpen: boolean;
+  /** 评论详情（楼中楼）半模态是否打开 */
+  subSheetOpen: boolean;
+  /** 评论详情内悬浮回复栏是否处于展开态（fab 模式） */
+  subComposerOpen: boolean;
+  /** 评论详情内表情面板是否处于展开态 */
+  subEmoteOpen: boolean;
+}
+
+/**
+ * 统一判定播放页键盘快捷键（Space / ← / → / ↑ / ↓ / J / K / L / F / M / D / , / . / [ / ] / + / - 等）是否应被阻塞：
+ * - 非全屏或分栏场景打开评论详情（楼中楼）时，用户通常边看视频边刷回复，只要未聚焦输入框且未弹出回复栏/表情栏，
+ *   必须保持播放键盘操控可用；
+ * - 一旦聚焦评论回复框（textInputFocused）或展开楼中楼回复栏/表情面板（subComposerOpen / subEmoteOpen），
+ *   或存在其他阻塞型弹窗/大图查看/全局听歌浮层，立即阻塞播放快捷键，防止打字或切图被抢占。
+ */
+export function resolvePlayerKeyboardShortcutBlocked(input: PlayerKeyboardBlockInput): boolean {
+  if (!input.pageActive || input.pageDisposed || input.textInputFocused ||
+    input.bigImgOpen || input.audioPlayerSheetOpen || input.hasOtherBlockingSheetOpen) {
+    return true;
+  }
+  if (input.subSheetOpen && (input.subComposerOpen || input.subEmoteOpen)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 评论详情半模态打开时，是否将默认焦点落在零视觉叶节点键盘锚点上：
+ * - 非弹窗回复态（底部常驻栏默认态或悬浮按钮未展开态）返回 true，既防止 ArkUI 自动聚焦底部 RichEditor 误判输入态，
+ *   又保证半模态 Overlay 独立焦点域内直接捕获按键并回传播放页；
+ * - 悬浮按钮已展开回复栏（fab + subComposerOpen）或表情栏展开时返回 false，让输入框正常自动获焦。
+ */
+export function shouldSubReplySheetDefaultFocusAnchor(
+  subReplyInputMode: string,
+  subComposerOpen: boolean,
+  subEmoteOpen: boolean
+): boolean {
+  if (subEmoteOpen) {
+    return false;
+  }
+  if (subReplyInputMode === 'fab' && subComposerOpen) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 任意半模态弹窗退场后，判断是否应将键盘焦点自动归还至播放页叶锚点：
+ * 解决通过点击关闭按钮 / 下滑手势关闭评论详情或其他半模态后焦点残留在已销毁 Overlay 导致键盘失效的问题。
+ */
+export function shouldRestorePlayerKeyFocusOnModalClose(
+  pageActive: boolean,
+  pageDisposed: boolean,
+  hasAnySheetOpen: boolean,
+  textInputFocused: boolean,
+  bigImgOpen: boolean
+): boolean {
+  return pageActive && !pageDisposed && !hasAnySheetOpen && !textInputFocused && !bigImgOpen;
+}
+
 export function createKeyDedupState(): KeyDedupState {
   return {
     lastType: -1,

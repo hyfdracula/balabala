@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
@@ -5,6 +6,7 @@ import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelpe
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -56,6 +58,7 @@ import {
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { shouldSubReplySheetDefaultFocusAnchor } from './PlayerKeyboardSpeedBoost';
 import { EMPTY_COMMENT_ITEM, isLongCommentText } from './PlayerModels';
 
 /** 播放页评论楼中楼子回复浮层（支持楼主展示、AI 水军折叠、长按复制、点赞点踩与指定用户回复） */
@@ -77,12 +80,12 @@ export struct PlayerSubReplySheetView {
   @Prop subReplyDraft: string = '';
   @Prop subReplyPics: UploadedDynPic[] = [];
   @Prop subReplyUploading: boolean = false;
-  @Prop subEmoteOpen: boolean = false;
+  @Prop @Watch('onSubEmoteOpenChange') subEmoteOpen: boolean = false;
   @Prop @Watch('onSubComposerOpenChange') subComposerOpen: boolean = false;
   @Prop compactSheet: boolean = false;
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
-  @Prop subDialogOpen: boolean = false;
+  @Prop @Watch('onSubDialogOpenChange') subDialogOpen: boolean = false;
   @Prop subDialogAnchorRpid: string = '';
   @Prop subDialogReplies: CommentItem[] = [];
   @Prop subDialogLoading: boolean = false;
@@ -131,6 +134,8 @@ export struct PlayerSubReplySheetView {
   onSubmit: () => void = () => {};
   onOpenComposer: () => void = () => {};
   onCloseComposer: () => void = () => {};
+  onPreImeKeyEvent?: (ev: KeyEvent) => boolean;
+  onKeyEventForward?: (ev: KeyEvent) => boolean;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -151,16 +156,22 @@ export struct PlayerSubReplySheetView {
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly sheetKeyAnchorId: string = KeyboardShortcuts.allocId('player_sub_sheet_key_anchor');
   private composerFocusTimer: number = -1;
+  private sheetKeyFocusTimer: number = -1;
   private disposed: boolean = false;
 
   aboutToAppear(): void {
     this.disposed = false;
+    if (shouldSubReplySheetDefaultFocusAnchor(this.subReplyInputMode, this.subComposerOpen, this.subEmoteOpen)) {
+      this.scheduleFocusSheetKeyAnchor(60);
+    }
   }
 
   aboutToDisappear(): void {
     this.disposed = true;
     this.clearComposerFocusTimer();
+    this.clearSheetKeyFocusTimer();
   }
 
   private clearComposerFocusTimer(): void {
@@ -168,6 +179,53 @@ export struct PlayerSubReplySheetView {
       clearTimeout(this.composerFocusTimer);
       this.composerFocusTimer = -1;
     }
+  }
+
+  private clearSheetKeyFocusTimer(): void {
+    if (this.sheetKeyFocusTimer >= 0) {
+      clearTimeout(this.sheetKeyFocusTimer);
+      this.sheetKeyFocusTimer = -1;
+    }
+  }
+
+  private scheduleFocusSheetKeyAnchor(delayMs: number = 40): void {
+    this.clearSheetKeyFocusTimer();
+    const doFocus = (): void => {
+      if (this.disposed || KeyboardShortcuts.isTextInputFocused() ||
+        !shouldSubReplySheetDefaultFocusAnchor(this.subReplyInputMode, this.subComposerOpen, this.subEmoteOpen)) {
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus(this.sheetKeyAnchorId);
+      } catch (_fe) {
+        try {
+          focusControl.requestFocus(this.sheetKeyAnchorId);
+        } catch (_fe2) {
+        }
+      }
+    };
+    if (delayMs > 0) {
+      this.sheetKeyFocusTimer = setTimeout(() => {
+        this.sheetKeyFocusTimer = -1;
+        doFocus();
+      }, delayMs);
+    } else {
+      doFocus();
+    }
+  }
+
+  private handleSheetPreImeKeyEvent(ev: KeyEvent): boolean {
+    if (this.onPreImeKeyEvent !== undefined) {
+      return this.onPreImeKeyEvent(ev);
+    }
+    return KeyboardShortcuts.dispatchPreImeKeyEvent(ev);
+  }
+
+  private handleSheetKeyEvent(ev: KeyEvent): boolean {
+    if (this.onKeyEventForward !== undefined) {
+      return this.onKeyEventForward(ev);
+    }
+    return KeyboardShortcuts.dispatchKeyEvent(ev);
   }
 
   private isFabAnchoredLeft(): boolean {
@@ -180,11 +238,25 @@ export struct PlayerSubReplySheetView {
 
   private onSubComposerOpenChange(): void {
     if (this.subComposerOpen && isSubReplyFabMode(this.subReplyInputMode)) {
+      this.clearSheetKeyFocusTimer();
       this.scheduleFocusReplyInput();
     } else if (!this.subComposerOpen) {
       this.clearComposerFocusTimer();
       this.subInputCtrl.stopEditing();
+      this.scheduleFocusSheetKeyAnchor(40);
     }
+  }
+
+  private onSubEmoteOpenChange(): void {
+    if (!this.subEmoteOpen) {
+      this.scheduleFocusSheetKeyAnchor(40);
+    } else {
+      this.clearSheetKeyFocusTimer();
+    }
+  }
+
+  private onSubDialogOpenChange(): void {
+    this.scheduleFocusSheetKeyAnchor(40);
   }
 
   private scheduleFocusReplyInput(): void {
@@ -212,6 +284,17 @@ export struct PlayerSubReplySheetView {
     this.clearComposerFocusTimer();
     this.subInputCtrl.stopEditing();
     this.onCloseComposer();
+    this.scheduleFocusSheetKeyAnchor(40);
+  }
+
+  private handleComposerSubmit(): void {
+    const willPost: boolean = hasSubReplyPendingDraft(this.subReplyDraft, this.subReplyPics.length) &&
+      BiliHttp.hasLoginCookie() && !this.subReplyUploading;
+    this.onSubmit();
+    if (willPost) {
+      this.subInputCtrl.stopEditing();
+      this.scheduleFocusSheetKeyAnchor(60);
+    }
   }
 
   private triggerTimestampJump(key: string, sec: number, label: string): void {
@@ -250,6 +333,20 @@ export struct PlayerSubReplySheetView {
 
   build() {
     Column({ space: 0 }) {
+      // 零视觉侵入键盘焦点叶锚点（占位 0 布局流，避免 bindSheet 独立 Overlay 吞噬按键或自动聚焦底部输入框）
+      Text('')
+        .id(this.sheetKeyAnchorId)
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .opacity(0)
+        .focusable(true)
+        .defaultFocus(shouldSubReplySheetDefaultFocusAnchor(this.subReplyInputMode, this.subComposerOpen, this.subEmoteOpen))
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+        .hitTestBehavior(HitTestMode.None)
+        .onKeyPreIme((ev: KeyEvent): boolean => this.handleSheetPreImeKeyEvent(ev))
+        .onKeyEvent((ev: KeyEvent): boolean => this.handleSheetKeyEvent(ev))
+
       Row({ space: 8 }) {
         if (this.subDialogOpen) {
           Stack({ alignContent: Alignment.Center }) {
@@ -1290,6 +1387,9 @@ export struct PlayerSubReplySheetView {
     }
     .width('100%')
     .height('100%')
+    .focusable(true)
+    .onKeyPreIme((ev: KeyEvent): boolean => this.handleSheetPreImeKeyEvent(ev))
+    .onKeyEvent((ev: KeyEvent): boolean => this.handleSheetKeyEvent(ev))
   }
 
   @Builder
@@ -1398,7 +1498,7 @@ export struct PlayerSubReplySheetView {
           },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-              this.onSubmit();
+              this.handleComposerSubmit();
             }
           }
         })
@@ -1412,7 +1512,7 @@ export struct PlayerSubReplySheetView {
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.pal.accent)
           .onClick(() => {
-            this.onSubmit();
+            this.handleComposerSubmit();
           })
       }
       .width('100%')
