@@ -1228,7 +1228,7 @@ import {
   shouldProbeExistsAfterMkcolStatus
 } from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
-import { defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import { DEFAULT_SIMPLE_SETTINGS_ITEMS, defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   buildPlayerPanelTabs,
   buildStubDetailForCard,
@@ -2090,6 +2090,42 @@ import {
   resolveSwiperSpringSpec,
   resolveTransitionSettleWaitCapMs
 } from '../entry/src/main/ets/common/PageTransitionPolicy.ets';
+import {
+  buildUnifiedBlockedUpRows,
+  buildUnifiedOnlyUpRows,
+  buildUnifiedRuleRows,
+  buildUnifiedWhitelistUpRows,
+  filterUnifiedRuleRows,
+  filterUnifiedUpRows,
+  formatListCountLabel,
+  hasDuplicateUpEntry,
+  isRegexFilterRule,
+  parseUpRuleInput,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from '../entry/src/main/ets/feature/settings/UpListHelpers.ets';
+import {
+  LAN_SYNC_MAX_FAILED_ATTEMPTS,
+  LAN_SYNC_SESSION_TTL_MS,
+  buildLanSyncUri,
+  computeSubnetBroadcastIpv4,
+  encodeLanAnnounceBeacon,
+  encodeLanDiscoverProbe,
+  evaluateLanSyncHttpRequest,
+  extractErrorMessageFromJsonBody,
+  formatLanSyncCodeDisplay,
+  formatLanSyncRemainingLabel,
+  generateSessionIdFromRandomBytes,
+  generateSixDigitCodeFromRandomBytes,
+  isValidLanSyncIpv4,
+  isValidLanSyncPort,
+  mergeDiscoveredLanPeers,
+  normalizeLanSyncCode,
+  parseLanSyncHttpHead,
+  parseLanSyncInput,
+  parseLanUdpMessage,
+  sanitizeLanDeviceName
+} from '../entry/src/main/ets/core/net/LanSettingsSyncProtocol.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -39402,6 +39438,492 @@ describe('Suite 210: Search Article Category, Parser, Rate-Limit Guard & #564 Sp
       ['Types.ets', typesSrc]
     ];
     for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 211: Unified Blocklist, Blacklist & Filter Rule Lists Fusion (#579 x #578)
+// ============================================================================
+describe('Suite 211: Unified Blocklist, Blacklist & Filter Rule Lists Fusion (#579 x #578)', () => {
+  it('parses UP inputs, deduplicates entries, and merges blockedUps + legacy blockedMids with clean two-line fields and index-free keys', () => {
+    assert.equal(parseUpRuleInput('   '), null);
+    assert.deepEqual(parseUpRuleInput('2711027'), { mid: 2711027, name: '' });
+    assert.deepEqual(parseUpRuleInput('UID:2711027'), { mid: 2711027, name: '' });
+    assert.deepEqual(parseUpRuleInput('uid：2711027'), { mid: 2711027, name: '' });
+    assert.deepEqual(parseUpRuleInput('雨季吖a'), { mid: 0, name: '雨季吖a' });
+
+    assert.equal(hasDuplicateUpEntry([{ mid: 2711027, name: '玹禾iii' }], { mid: 2711027, name: '' }), true);
+    assert.equal(hasDuplicateUpEntry([{ mid: 0, name: 'TestUp' }], { mid: 0, name: 'testup' }), true);
+    assert.equal(hasDuplicateUpEntry([{ mid: 2711027, name: '玹禾iii' }], { mid: 0, name: '玹禾iii' }), false);
+
+    const blockedRows = buildUnifiedBlockedUpRows(
+      [
+        { mid: 1001, name: '雨季吖a' },
+        { mid: 1001, name: '重复UID条目' },
+        { mid: 2711027, name: '2711027' },
+        { mid: 0, name: '纯昵称屏蔽' },
+        { mid: 0, name: '纯昵称屏蔽' }
+      ],
+      [1001, 888999, 888999, 0, -5]
+    );
+    assert.equal(blockedRows.length, 4);
+    assert.equal(blockedRows[0].stableKey, 'bl_m_1001');
+    assert.equal(blockedRows[0].primaryText, '雨季吖a');
+    assert.equal(blockedRows[0].secondaryText, 'UID 1001');
+    assert.equal(blockedRows[0].canOpenSpace, true);
+    assert.equal(blockedRows[0].primaryText.includes('(UID'), false);
+
+    assert.equal(blockedRows[1].stableKey, 'bl_m_2711027');
+    assert.equal(blockedRows[1].primaryText, 'UID 2711027');
+    assert.equal(blockedRows[1].secondaryText.includes('UID'), true);
+    assert.equal(blockedRows[1].canOpenSpace, true);
+
+    assert.equal(blockedRows[2].stableKey, 'bl_n_纯昵称屏蔽');
+    assert.equal(blockedRows[2].primaryText, '纯昵称屏蔽');
+    assert.equal(blockedRows[2].secondaryText, '按昵称匹配屏蔽');
+    assert.equal(blockedRows[2].canOpenSpace, false);
+
+    assert.equal(blockedRows[3].stableKey, 'bl_m_888999');
+    assert.equal(blockedRows[3].primaryText, 'UID 888999');
+    assert.equal(blockedRows[3].fromLegacyMid, true);
+    assert.equal(blockedRows[3].canOpenSpace, true);
+
+    const wlRows = buildUnifiedWhitelistUpRows([
+      { mid: 12345, name: '12345' },
+      { mid: 12345, name: 'dup' },
+      { mid: 5566, name: '白名单主播' },
+      { mid: 0, name: 'OnlyNameWL' }
+    ]);
+    assert.equal(wlRows.length, 3);
+    assert.equal(wlRows[0].stableKey, 'wl_m_12345');
+    assert.equal(wlRows[0].primaryText, 'UID 12345');
+    assert.equal(wlRows[1].primaryText, '白名单主播');
+    assert.equal(wlRows[1].secondaryText, 'UID 5566');
+    assert.equal(wlRows[2].stableKey, 'wl_n_onlynamewl');
+    assert.equal(wlRows[2].canOpenSpace, false);
+
+    const onlyRows = buildUnifiedOnlyUpRows(['UID:9090', '9090', '某科技UP', '某科技up']);
+    assert.equal(onlyRows.length, 2);
+    assert.equal(onlyRows[0].stableKey, 'only_m_9090');
+    assert.equal(onlyRows[0].mid, 9090);
+    assert.equal(onlyRows[0].canOpenSpace, true);
+    assert.equal(onlyRows[1].stableKey, 'only_n_某科技up');
+    assert.equal(onlyRows[1].canOpenSpace, false);
+  });
+
+  it('filters UP & rule lists across all sibling rule kinds, detects regex patterns, and bounds sheet scroll heights across breakpoints', () => {
+    const blockedRows = buildUnifiedBlockedUpRows(
+      [
+        { mid: 2711027, name: '玹禾iii' },
+        { mid: 631369993, name: 'bili_631369993' },
+        { mid: 0, name: '可以摸摸头吗QAQ' }
+      ],
+      []
+    );
+    assert.equal(filterUnifiedUpRows(blockedRows, '').length, 3);
+    assert.equal(filterUnifiedUpRows(blockedRows, '2711').length, 1);
+    assert.equal(filterUnifiedUpRows(blockedRows, 'qaq').length, 1);
+    assert.equal(filterUnifiedUpRows(blockedRows, '不存在').length, 0);
+
+    assert.equal(isRegexFilterRule('/广告|推广/i'), true);
+    assert.equal(isRegexFilterRule('/测试/'), true);
+    assert.equal(isRegexFilterRule('/a/badflag'), false);
+    assert.equal(isRegexFilterRule('普通关键词'), false);
+    assert.equal(isRegexFilterRule('//'), false);
+
+    const kwRows = buildUnifiedRuleRows(['/广告|推广/i', '标题党', '标题党'], 'blocked_kw', ['旧词', '标题党']);
+    assert.equal(kwRows.length, 3);
+    assert.equal(kwRows[0].text, '旧词');
+    assert.equal(kwRows[0].isRegex, false);
+    assert.equal(kwRows[1].text, '标题党');
+    assert.equal(kwRows[2].text, '/广告|推广/i');
+    assert.equal(kwRows[2].isRegex, true);
+    assert.equal(kwRows[2].kindLabel, '正则');
+    assert.equal(filterUnifiedRuleRows(kwRows, '推广').length, 1);
+
+    // Sibling rule kinds: dyn/reply/danmaku support regex; dafeiyu uses plain keyword/name matching
+    const dynRows = buildUnifiedRuleRows(['/软广|带货/i', '抽奖'], 'dyn_kw');
+    assert.equal(dynRows[0].stableKey, 'dyn_kw:/软广|带货/i');
+    assert.equal(dynRows[0].isRegex, true);
+    assert.equal(dynRows[1].isRegex, false);
+
+    const dmRows = buildUnifiedRuleRows(['/剧透/i'], 'danmaku_kw');
+    assert.equal(dmRows[0].isRegex, true);
+    assert.equal(dmRows[0].kindLabel, '正则');
+
+    const dfyNameRows = buildUnifiedRuleRows(['/水军/', '肥鱼号'], 'dafeiyu_name');
+    assert.equal(dfyNameRows[0].isRegex, false);
+    assert.equal(dfyNameRows[0].kindLabel, '用户名');
+
+    assert.equal(shouldShowListSearchToggle(5, false), false);
+    assert.equal(shouldShowListSearchToggle(6, false), true);
+    assert.equal(shouldShowListSearchToggle(1, true), true);
+
+    assert.equal(formatListCountLabel(94, 94, '人', ''), '94 人');
+    assert.equal(formatListCountLabel(3, 94, '人', '2711'), '匹配 3 / 94 人');
+
+    const phonePortraitH = resolveListSheetMaxHeightVp(860, false, false);
+    assert.ok(phonePortraitH >= 320 && phonePortraitH <= 420);
+    const phoneLandscapeH = resolveListSheetMaxHeightVp(374, false, false);
+    assert.ok(phoneLandscapeH >= 140 && phoneLandscapeH <= 200);
+    const puraXH = resolveListSheetMaxHeightVp(326, false, false);
+    assert.ok(puraXH >= 110 && puraXH <= 170);
+    const zoneQuickH = resolveListSheetMaxHeightVp(860, true, false);
+    assert.ok(zoneQuickH <= 240 && zoneQuickH < phonePortraitH);
+    const searchOpenH = resolveListSheetMaxHeightVp(860, false, true);
+    assert.ok(searchOpenH <= 300 && searchOpenH < phonePortraitH);
+  });
+
+  it('unifies UP & rule list widgets across Blacklist, HomeFilter, LocalBlacklistSheet and 3 sibling rule sheets with zero index keys & zero Emoji (#579 x #578)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/UpListHelpers.ets'), 'utf8');
+    const widgetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/UpListWidgets.ets'), 'utf8');
+    const filterSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets'), 'utf8');
+    const blSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBlacklistPage.ets'), 'utf8');
+    const blSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/LocalBlacklistSheet.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const dfySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDafeiyuPage.ets'), 'utf8');
+    const dmSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets'), 'utf8');
+
+    for (const [label, src] of [
+      ['SettingsFilterAiPages.ets', filterSrc],
+      ['SettingsBlacklistPage.ets', blSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('UnifiedUpRowView({'), true, label + ' must render UnifiedUpRowView');
+      assert.equal(src.includes('UnifiedRuleRowView({'), true, label + ' must render UnifiedRuleRowView');
+      assert.equal(src.includes('UnifiedListSearchBar({'), true, label + ' must render UnifiedListSearchBar');
+      assert.equal(src.includes('buildUnifiedWhitelistUpRows('), true, label + ' must build unified whitelist rows');
+      assert.equal(src.includes('buildUnifiedRuleRows('), true, label + ' must build unified rule rows');
+      assert.equal(src.includes('(row: UnifiedUpRowItem) => row.stableKey'), true, label + ' must use index-free UP stableKey');
+      assert.equal(src.includes('(row: UnifiedRuleRowItem) => row.stableKey'), true, label + ' must use index-free rule stableKey');
+    }
+
+    // LocalBlacklistSheet (#578) fused with UnifiedUpRowView & UnifiedListSearchBar (#579)
+    assert.equal(blSheetSrc.includes('UnifiedUpRowView({'), true, 'BlockedUpsManageSheet must reuse UnifiedUpRowView');
+    assert.equal(blSheetSrc.includes('UnifiedListSearchBar({'), true, 'BlockedUpsManageSheet must reuse UnifiedListSearchBar');
+    assert.equal(blSheetSrc.includes('filter_blocked_ups_search_toggle'), true);
+
+    // Zero FlexWrap.Wrap rule clouds and zero index-based keys across blacklist & sibling rule pages
+    assert.equal(blSrc.includes('FlexWrap.Wrap'), false, 'SettingsBlacklistPage must not use FlexWrap.Wrap');
+    assert.equal(blSrc.includes("'bu_' +"), false, 'SettingsBlacklistPage must not use legacy idx-based bu_ key');
+    assert.equal(blSrc.includes("'wl_' +"), false, 'SettingsBlacklistPage must not use legacy idx-based wl_ key');
+    assert.equal(blSrc.includes('sharedAccountBlacklistCache.getCachedState('), true);
+    assert.equal(blSrc.includes("AppStorage.setOrCreate('accountBlacklistSyncRev'"), true);
+
+    // SettingsFilterAiPages only keeps FlexWrap.Wrap for COMMON_BILI_ZONES quick-pick selector (exactly 1)
+    assert.equal((filterSrc.match(/FlexWrap\.Wrap/g) || []).length, 1);
+    assert.equal(filterSrc.includes('resolveListSheetMaxHeightVp('), true);
+    assert.equal(filterSrc.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true);
+    assert.equal(filterSrc.includes('BlockedUpsManageSheet({'), true, 'must preserve #578 BlockedUpsManageSheet');
+
+    // Sibling rule sheets upgraded to UnifiedRuleRowView + index-free stableKey
+    for (const [label, src] of [
+      ['SettingsDynCommentPage.ets', dynSrc],
+      ['SettingsDafeiyuPage.ets', dfySrc],
+      ['SettingsDanmakuPage.ets', dmSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('UnifiedRuleRowView({'), true, label + ' must reuse UnifiedRuleRowView');
+      assert.equal(src.includes('UnifiedListSearchBar({'), true, label + ' must reuse UnifiedListSearchBar');
+      assert.equal(src.includes('(row: UnifiedRuleRowItem) => row.stableKey'), true, label + ' must use index-free rule stableKey');
+    }
+    assert.equal(dynSrc.includes('FlexWrap.Wrap'), false, 'SettingsDynCommentPage rule sheet must not use FlexWrap.Wrap');
+    assert.equal(dfySrc.includes('FlexWrap.Wrap'), false, 'SettingsDafeiyuPage rule sheet must not use FlexWrap.Wrap');
+
+    for (const anchor of [
+      'home_filter_blocked_ups_row',
+      'home_filter_whitelist_ups_row',
+      'home_filter_only_ups_row',
+      'home_filter_blocked_kws_row',
+      'home_filter_only_kws_row',
+      'home_filter_blocked_zones_row',
+      'home_filter_only_zones_row',
+      'home_filter_unified_list_card',
+      'home_filter_open_blacklist_btn',
+      'home_filter_sheet_add_input',
+      'home_filter_sheet_add_btn',
+      'home_filter_sheet_search_toggle'
+    ]) {
+      assert.equal(filterSrc.includes(anchor), true, 'SettingsFilterAiPages missing anchor: ' + anchor);
+    }
+    for (const anchor of [
+      'blacklist_local_add_btn',
+      'blacklist_local_search_input',
+      'blacklist_whitelist_add_toggle',
+      'blacklist_whitelist_add_input',
+      'blacklist_whitelist_search_toggle',
+      'blacklist_kw_add_input',
+      'blacklist_kw_search_toggle'
+    ]) {
+      assert.equal(blSrc.includes(anchor), true, 'SettingsBlacklistPage missing anchor: ' + anchor);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['UpListHelpers.ets', helperSrc],
+      ['UpListWidgets.ets', widgetSrc],
+      ['LocalBlacklistSheet.ets', blSheetSrc],
+      ['SettingsFilterAiPages.ets', filterSrc],
+      ['SettingsBlacklistPage.ets', blSrc],
+      ['SettingsDynCommentPage.ets', dynSrc],
+      ['SettingsDafeiyuPage.ets', dfySrc],
+      ['SettingsDanmakuPage.ets', dmSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 212: LAN Multi-Device Settings Sync Protocol, Security Guards & Entry Discoverability (#590)
+// ============================================================================
+describe('Suite 212: LAN Multi-Device Settings Sync Protocol, Security Guards & Entry Discoverability (#590)', () => {
+  it('enforces LAN-only IPv4 whitelist (anti-SSRF), port bounds, and /24 subnet broadcast computation', () => {
+    for (const okIp of ['192.168.1.10', '192.168.0.254', '10.0.2.15', '172.16.0.1', '172.31.255.10', '169.254.12.34', '100.64.1.2', '100.127.255.254', '127.0.0.1']) {
+      assert.equal(isValidLanSyncIpv4(okIp), true, `expected LAN IPv4 allowed: ${okIp}`);
+    }
+    for (const badIp of ['', '0.0.0.0', '8.8.8.8', '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.0.1', '100.128.0.1', '127.0.0.2', '224.0.0.1', '255.255.255.255', '192.168.01.2', '::1', 'example.com']) {
+      assert.equal(isValidLanSyncIpv4(badIp), false, `expected non-LAN/invalid host rejected: ${badIp}`);
+    }
+    assert.equal(isValidLanSyncPort(51234), true);
+    assert.equal(isValidLanSyncPort(1), true);
+    assert.equal(isValidLanSyncPort(65535), true);
+    assert.equal(isValidLanSyncPort(0), false);
+    assert.equal(isValidLanSyncPort(65536), false);
+    assert.equal(isValidLanSyncPort(5123.5), false);
+
+    assert.equal(computeSubnetBroadcastIpv4('192.168.31.42'), '192.168.31.255');
+    assert.equal(computeSubnetBroadcastIpv4('10.0.2.15'), '10.0.2.255');
+    assert.equal(computeSubnetBroadcastIpv4('127.0.0.1'), '');
+    assert.equal(computeSubnetBroadcastIpv4('8.8.8.8'), '');
+  });
+
+  it('round-trips balabala-sync:// QR URI, HTTP URLs, fullwidth colon inputs, PIN formatting, and device name sanitization', () => {
+    assert.equal(normalizeLanSyncCode('482 916'), '482916');
+    assert.equal(normalizeLanSyncCode('482-916'), '482916');
+    assert.equal(normalizeLanSyncCode('12345'), '');
+    assert.equal(normalizeLanSyncCode('12345a'), '');
+    assert.equal(formatLanSyncCodeDisplay('482916'), '482 916');
+    assert.equal(formatLanSyncRemainingLabel(299100), '05:00');
+    assert.equal(formatLanSyncRemainingLabel(65000), '01:05');
+    assert.equal(formatLanSyncRemainingLabel(0), '00:00');
+
+    const code = generateSixDigitCodeFromRandomBytes(new Uint8Array([0x00, 0x07, 0x5e, 0x5c]));
+    assert.match(code, /^\d{6}$/);
+    const sid = generateSessionIdFromRandomBytes(new Uint8Array([0x0a, 0xbc, 0xde, 0xf0]));
+    assert.equal(sid, 'ls_0abcdef0');
+
+    assert.equal(sanitizeLanDeviceName('HUAWEI Mate 70 Pro+\u0007\u2600'), 'HUAWEI Mate 70 Pro+');
+    assert.equal(sanitizeLanDeviceName('   '), 'BalaBala 设备');
+
+    const uri = buildLanSyncUri('192.168.1.88', 54321, '048219', '华为 MatePad Pro', true);
+    assert.ok(uri.startsWith('balabala-sync://v1?'));
+
+    const parsedUri = parseLanSyncInput(uri);
+    assert.equal(parsedUri.ok, true);
+    assert.equal(parsedUri.host, '192.168.1.88');
+    assert.equal(parsedUri.port, 54321);
+    assert.equal(parsedUri.code, '048219');
+    assert.equal(parsedUri.deviceName, '华为 MatePad Pro');
+    assert.equal(parsedUri.hasEncryptedSecrets, true);
+
+    const parsedFullwidth = parseLanSyncInput('192.168.1.88：54321', '048 219');
+    assert.equal(parsedFullwidth.ok, true);
+    assert.equal(parsedFullwidth.host, '192.168.1.88');
+    assert.equal(parsedFullwidth.port, 54321);
+    assert.equal(parsedFullwidth.code, '048219');
+
+    const parsedHttp = parseLanSyncInput('http://10.0.2.15:48888/sync/pull?code=998877');
+    assert.equal(parsedHttp.ok, true);
+    assert.equal(parsedHttp.host, '10.0.2.15');
+    assert.equal(parsedHttp.port, 48888);
+    assert.equal(parsedHttp.code, '998877');
+
+    assert.equal(parseLanSyncInput('8.8.8.8:8080', '123456').ok, false);
+    assert.equal(parseLanSyncInput('192.168.1.88:54321', '123').ok, false);
+    assert.equal(parseLanSyncInput('192.168.1.88', '123456').ok, false);
+  });
+
+  it('enforces HTTP server auth, info metadata isolation, 5-attempt brute-force lockout, and TTL expiry', () => {
+    const now = 1_700_000_000_000;
+    const meta = {
+      sessionId: 'ls_test01',
+      deviceName: 'Mate 70 Pro+',
+      ip: '192.168.1.10',
+      port: 51234,
+      code: '654321',
+      hasEncryptedSecrets: false,
+      settingCount: 180,
+      createdAt: now,
+      expiresAt: now + LAN_SYNC_SESSION_TTL_MS
+    };
+    const state = {
+      code: meta.code,
+      expiresAt: meta.expiresAt,
+      failedAttempts: 0,
+      pullCount: 0,
+      locked: false
+    };
+    const payload = '{"schema":"balabala_backup_v1","settings":{"themeMode":"dark"}}';
+
+    const infoReq = parseLanSyncHttpHead('GET /sync/info HTTP/1.1\r\nHost: 192.168.1.10:51234');
+    const infoRes = evaluateLanSyncHttpRequest(infoReq, state, meta, payload, now + 5000);
+    assert.equal(infoRes.statusCode, 200);
+    assert.equal(infoRes.accepted, false);
+    assert.equal(infoRes.body.includes('654321'), false, '/sync/info must never leak pairing code');
+    assert.equal(infoRes.body.includes('balabala_backup_v1'), false, '/sync/info must never leak settings payload');
+
+    const postRes = evaluateLanSyncHttpRequest(
+      parseLanSyncHttpHead('POST /sync/pull HTTP/1.1\r\nHost: 192.168.1.10:51234'),
+      state, meta, payload, now + 5000
+    );
+    assert.equal(postRes.statusCode, 405);
+
+    const okHdrReq = parseLanSyncHttpHead('GET /sync/pull HTTP/1.1\r\nHost: 192.168.1.10:51234\r\nX-Sync-Code: 654321');
+    const okRes = evaluateLanSyncHttpRequest(okHdrReq, state, meta, payload, now + 6000);
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.accepted, true);
+    assert.equal(okRes.body, payload);
+    assert.equal(state.pullCount, 1);
+
+    const badReq = parseLanSyncHttpHead('GET /sync/pull?code=000000 HTTP/1.1\r\nHost: 192.168.1.10:51234');
+    for (let i = 1; i < LAN_SYNC_MAX_FAILED_ATTEMPTS; i++) {
+      const r = evaluateLanSyncHttpRequest(badReq, state, meta, payload, now + 7000 + i);
+      assert.equal(r.statusCode, 403);
+      assert.equal(r.lockedOut, false);
+    }
+    const lockRes = evaluateLanSyncHttpRequest(badReq, state, meta, payload, now + 8000);
+    assert.equal(lockRes.statusCode, 429);
+    assert.equal(lockRes.lockedOut, true);
+    assert.equal(state.locked, true);
+
+    const afterLockCorrect = evaluateLanSyncHttpRequest(okHdrReq, state, meta, payload, now + 9000);
+    assert.equal(afterLockCorrect.statusCode, 429);
+    assert.equal(afterLockCorrect.accepted, false);
+
+    const freshState = { code: '654321', expiresAt: now + 1000, failedAttempts: 0, pullCount: 0, locked: false };
+    const expRes = evaluateLanSyncHttpRequest(okHdrReq, freshState, meta, payload, now + 2000);
+    assert.equal(expRes.statusCode, 410);
+    assert.equal(expRes.expired, true);
+    assert.equal(extractErrorMessageFromJsonBody(expRes.body, 'fallback').includes('已过期'), true);
+  });
+
+  it('keeps UDP discovery beacons free of pairing codes and deduplicates/prunes discovered LAN peers', () => {
+    const now = 1_700_000_000_000;
+    const probe = encodeLanDiscoverProbe();
+    const parsedProbe = parseLanUdpMessage(probe, '192.168.1.20', now);
+    assert.equal(parsedProbe.valid, true);
+    assert.equal(parsedProbe.type, 'discover');
+
+    const meta = {
+      sessionId: 'ls_peer_a',
+      deviceName: 'Mate XT',
+      ip: '192.168.1.55',
+      port: 52001,
+      code: '777888',
+      hasEncryptedSecrets: true,
+      settingCount: 192,
+      createdAt: now,
+      expiresAt: now + 60_000
+    };
+    const beacon = encodeLanAnnounceBeacon(meta);
+    assert.equal(beacon.includes('777888'), false, 'UDP discovery beacon must NEVER broadcast the 6-digit pairing code');
+
+    const parsedBeacon = parseLanUdpMessage(beacon, '192.168.1.55', now + 1000);
+    assert.equal(parsedBeacon.valid, true);
+    assert.equal(parsedBeacon.type, 'announce');
+    assert.ok(parsedBeacon.peer !== null);
+    assert.equal(parsedBeacon.peer!.ip, '192.168.1.55');
+    assert.equal(parsedBeacon.peer!.port, 52001);
+    assert.equal(parsedBeacon.peer!.hasEncryptedSecrets, true);
+
+    assert.equal(parseLanUdpMessage(beacon, '192.168.1.55', now + 120_000).valid, false);
+    assert.equal(
+      parseLanUdpMessage(
+        JSON.stringify({ magic: 'BALABALA_SYNC_V1', type: 'announce', sessionId: 'x', ip: '8.8.8.8', port: 5000, expiresAt: now + 10000 }),
+        '8.8.8.8',
+        now
+      ).valid,
+      false
+    );
+
+    const list1 = mergeDiscoveredLanPeers([], parsedBeacon.peer, 'ls_self', now + 1000);
+    assert.equal(list1.length, 1);
+    const listSelfFiltered = mergeDiscoveredLanPeers([], parsedBeacon.peer, 'ls_peer_a', now + 1000);
+    assert.equal(listSelfFiltered.length, 0);
+    const listStalePruned = mergeDiscoveredLanPeers(list1, null, 'ls_self', now + 30_000);
+    assert.equal(listStalePruned.length, 0);
+  });
+
+  it('elevates export/import & LAN sync discoverability across SettingsPage, Simple Mode, SettingsRegistry, reactive ThemePalette & zero Emoji', () => {
+    assert.equal(DEFAULT_SIMPLE_SETTINGS_ITEMS.includes('webdav'), true, 'Simple Mode defaults must include backup/sync entry');
+
+    const lanSearchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_lan_settings_sync');
+    assert.ok(lanSearchItem !== undefined, 'sr_lan_settings_sync must be registered in SettingsRegistry');
+    assert.equal(lanSearchItem!.route, 'settings_webdav');
+    assert.equal(lanSearchItem!.anchorId, 'lan_sync');
+    assert.equal(lanSearchItem!.basic, true);
+    for (const q of ['局域网 同步', '多设备 同步设置', '扫码 迁移', '配对码', '同 wifi 设置']) {
+      assert.ok(matchSettingsSearchRank(lanSearchItem!, q, false, false) > 0, `sr_lan_settings_sync must match "${q}"`);
+    }
+
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/LanSettingsSyncProtocol.ets'), 'utf8');
+    const svcSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/LanSettingsSyncService.ets'), 'utf8');
+    const lanSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsLanSyncSheet.ets'), 'utf8');
+    const backupSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBackupSheet.ets'), 'utf8');
+    const webdavSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+
+    assert.equal(svcSrc.includes("proxy: 'no-proxy'"), true, 'LAN pull client must disable system proxy');
+    assert.equal(svcSrc.includes('hostActiveConns.add(conn)'), true, 'TCP server must hold active connection references against GC');
+    assert.equal(svcSrc.includes('LanStreamProxy.resolveLanIpv4()'), true, 'LAN host must reuse Wi-Fi/Ethernet IPv4 resolver');
+    assert.equal(lanSheetSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(lanSheetSrc.includes('qqShareAppKey'), true, 'LAN sync sheet API key summary must stay aligned with QQ share key');
+    assert.equal(lanSheetSrc.includes('KeyboardShortcuts.setTextInputFocused'), true);
+    assert.equal(backupSheetSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(webdavSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(webdavSrc.includes('LanSettingsSyncService.stopHosting()'), true, 'SettingsWebDavPage must defensively stop LAN server on dispose');
+    assert.equal(lanSheetSrc.includes('LanSettingsSyncService.stopHosting()'), true, 'sheet dispose must always stop LAN server');
+    assert.equal(settingsSrc.includes('设置导入导出与多设备同步'), true);
+    assert.equal(settingsSrc.includes('WebDAV'), true, 'settings entry subtitle must retain WebDAV label for continuity');
+
+    for (const anchor of [
+      'lan_sync_card',
+      'lan_sync_quick_send_btn',
+      'lan_sync_quick_recv_btn'
+    ]) {
+      assert.equal(webdavSrc.includes(`'${anchor}'`), true, `SettingsWebDavPage missing QA anchor: ${anchor}`);
+    }
+    for (const anchor of [
+      'lan_sync_sheet_root',
+      'lan_sync_mode_segment',
+      'lan_sync_start_host_btn',
+      'lan_sync_qr_card',
+      'lan_sync_code_display',
+      'lan_sync_copy_uri_btn',
+      'lan_sync_refresh_code_btn',
+      'lan_sync_stop_host_btn',
+      'lan_sync_scan_btn',
+      'lan_sync_discover_btn',
+      'lan_sync_addr_input',
+      'lan_sync_code_input',
+      'lan_sync_pull_btn',
+      'lan_sync_preview_card',
+      'lan_sync_strategy_merge',
+      'lan_sync_strategy_overwrite',
+      'lan_sync_import_confirm_btn'
+    ]) {
+      assert.equal(lanSheetSrc.includes(`'${anchor}'`), true, `SettingsLanSyncSheet missing QA anchor: ${anchor}`);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LanSettingsSyncProtocol.ets', protoSrc],
+      ['LanSettingsSyncService.ets', svcSrc],
+      ['SettingsLanSyncSheet.ets', lanSheetSrc],
+      ['SettingsBackupSheet.ets', backupSheetSrc],
+      ['SettingsWebDavPage.ets', webdavSrc]
+    ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

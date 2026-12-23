@@ -4,8 +4,10 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   DAFEIYU_MAX_ENTRY_LEN,
   DAFEIYU_MAX_NAMES,
@@ -26,6 +28,18 @@ import {
   VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
+import {
+  UnifiedRuleRowItem,
+  buildUnifiedRuleRows,
+  filterUnifiedRuleRows,
+  formatListCountLabel,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from './UpListHelpers';
+import {
+  UnifiedListSearchBar,
+  UnifiedRuleRowView
+} from './UpListWidgets';
 
 const DFY_MODE_OPTS: PickOption[] = [
   { id: 'fold', label: '折叠疑似（推荐）', desc: '将命中评论折叠为单行灰条，点开后附带「疑似AI」辨识标签' },
@@ -123,8 +137,10 @@ export struct SettingsDafeiyuPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -133,6 +149,8 @@ export struct SettingsDafeiyuPage {
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'mode' | 'tier' | 'sub' | 'th' | 'words' | 'names'
   @State private draftText: string = '';
+  @State private searchOpen: boolean = false;
+  @State private searchQuery: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -248,11 +266,24 @@ export struct SettingsDafeiyuPage {
   private openSheet(kind: string): void {
     this.sheetKind = kind;
     this.draftText = '';
+    this.searchOpen = false;
+    this.searchQuery = '';
     this.sheetOpen = true;
   }
 
   private currentEntries(): string[] {
     return this.sheetKind === 'names' ? this.cfg.dafeiyuNames : this.cfg.dafeiyuWords;
+  }
+
+  private currentRuleRowsAll(): UnifiedRuleRowItem[] {
+    return buildUnifiedRuleRows(
+      this.currentEntries(),
+      this.sheetKind === 'names' ? 'dafeiyu_name' : 'dafeiyu_word'
+    );
+  }
+
+  private currentRuleRowsFiltered(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.currentRuleRowsAll(), this.searchQuery);
   }
 
   private addCustomEntry(): void {
@@ -276,20 +307,25 @@ export struct SettingsDafeiyuPage {
     Haptics.tick();
   }
 
-  private removeCustomEntryAt(idx: number): void {
+  private removeCustomEntryByText(text: string): void {
     const isName: boolean = this.sheetKind === 'names';
     this.save((c: AppSettings) => {
       if (isName) {
-        const next: string[] = c.dafeiyuNames.slice();
-        next.splice(idx, 1);
-        c.dafeiyuNames = next;
+        c.dafeiyuNames = c.dafeiyuNames.filter((s: string) => s.trim() !== text);
       } else {
-        const next: string[] = c.dafeiyuWords.slice();
-        next.splice(idx, 1);
-        c.dafeiyuWords = next;
+        c.dafeiyuWords = c.dafeiyuWords.filter((s: string) => s.trim() !== text);
       }
     });
     Haptics.soft();
+  }
+
+  @Builder
+  sheetCardDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.line)
+      .margin({ left: 14 })
   }
 
   private clearCustomEntries(): void {
@@ -379,16 +415,38 @@ export struct SettingsDafeiyuPage {
     } else {
       // 自定义大肥鱼屏蔽词 / 自定义屏蔽用户名编辑
       Column({ space: 12 }) {
-        Row() {
+        Row({ space: 8 }) {
           Text(this.sheetKind === 'names' ? '自定义大肥鱼屏蔽用户名' : '自定义大肥鱼屏蔽词')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .layoutWeight(1)
+          if (shouldShowListSearchToggle(this.currentRuleRowsAll().length, this.searchOpen)) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(13)
+                .fontColor([this.searchOpen ? this.pal.accent : this.pal.dim])
+            }
+            .id('dafeiyu_rule_search_toggle')
+            .accessibilityText('搜索自定义规则')
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.searchOpen ? this.pal.accentSoft : this.pal.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tick();
+              this.searchOpen = !this.searchOpen;
+              if (!this.searchOpen) {
+                this.searchQuery = '';
+              }
+            })
+          }
           if (this.currentEntries().length > 0) {
             Text('清空')
               .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.err)
+              .fontColor(this.pal.err)
               .padding({ left: 8, right: 4, top: 4, bottom: 4 })
               .onClick(() => { this.clearCustomEntries(); })
           }
@@ -400,64 +458,124 @@ export struct SettingsDafeiyuPage {
           ? ('发评人昵称包含任意条目即整条拦截（不分大小写，全档位生效，「鱼/鲸」简繁通吃，最多 ' + DAFEIYU_MAX_NAMES + ' 条、单条 ' + DAFEIYU_MAX_ENTRY_LEN + ' 字）。内置「肥鱼」账号名规则始终生效。')
           : ('评论正文包含任意条目即拦截（不分大小写，全档位生效，「鱼/鲸」简繁通吃，最多 ' + DAFEIYU_MAX_WORDS + ' 条、单条 ' + DAFEIYU_MAX_ENTRY_LEN + ' 字）。'))
           .fontSize(11.5)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .lineHeight(17)
           .width('100%')
 
-        Row({ space: 8 }) {
-          TextInput({
-            text: this.draftText,
-            placeholder: this.sheetKind === 'names' ? '输入用户名关键词，如 水军...' : '输入大肥鱼屏蔽词，回车添加...'
+        if (this.searchOpen) {
+          UnifiedListSearchBar({
+            query: this.searchQuery,
+            placeholder: this.sheetKind === 'names' ? '搜索屏蔽用户名...' : '搜索自定义屏蔽词...',
+            inputId: 'dafeiyu_rule_search_input',
+            onQueryChange: (v: string) => { this.searchQuery = v; },
+            onClear: () => { this.searchQuery = ''; }
           })
-            .layoutWeight(1)
-            .height(40)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => { this.draftText = v; })
-            .onSubmit(() => { this.addCustomEntry(); })
-
-          Text('添加')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-            .onClick(() => { this.addCustomEntry(); })
-        }
-        .width('100%')
-
-        if (this.currentEntries().length === 0) {
-          Text(this.sheetKind === 'names' ? '暂未添加自定义屏蔽用户名' : '暂未添加自定义大肥鱼屏蔽词')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .padding({ top: 10, bottom: 10 })
         } else {
-          Scroll() {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(this.currentEntries(), (entry: string, idx: number) => {
-                Row({ space: 6 }) {
-                  Text(entry).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                  SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
-                }
-                .padding({ left: 11, right: 9, top: 6, bottom: 6 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.surface2)
-                .margin({ right: 8, bottom: 8 })
-                .onClick(() => { this.removeCustomEntryAt(idx); })
-              }, (entry: string, idx: number) => this.sheetKind + '_' + entry + '_' + idx)
-            }
-            .width('100%')
+          Row({ space: 8 }) {
+            TextInput({
+              text: this.draftText,
+              placeholder: this.sheetKind === 'names' ? '输入用户名关键词，如 水军...' : '输入大肥鱼屏蔽词，回车添加...'
+            })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(Tokens.fsFoot)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface2)
+              .fontColor(this.pal.fg)
+              .placeholderColor(this.pal.dim2)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.draftText = v; })
+              .onSubmit(() => { this.addCustomEntry(); })
+
+            Text('添加')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.accentInk)
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.accent)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+              .onClick(() => { this.addCustomEntry(); })
           }
           .width('100%')
-          .constraintSize({ maxHeight: 280 })
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
         }
+
+        Column() {
+          Row({ space: 8 }) {
+            SymbolGlyph(this.sheetKind === 'names'
+              ? $r('sys.symbol.person_badge_nosign')
+              : $r('sys.symbol.doc_text_badge_nosign'))
+              .fontSize(17)
+              .fontColor([this.pal.accent])
+              .flexShrink(0)
+            Text(this.sheetKind === 'names' ? '已添加屏蔽用户名' : '已添加大肥鱼屏蔽词')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .layoutWeight(1)
+            Text(formatListCountLabel(
+              this.currentRuleRowsFiltered().length,
+              this.currentRuleRowsAll().length,
+              '条',
+              this.searchQuery
+            ))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.currentRuleRowsAll().length === 0) {
+            this.sheetCardDivider()
+            Text(this.sheetKind === 'names' ? '暂未添加自定义屏蔽用户名' : '暂未添加自定义大肥鱼屏蔽词')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .width('100%')
+              .padding(14)
+          } else if (this.currentRuleRowsFiltered().length === 0) {
+            this.sheetCardDivider()
+            Text('未找到匹配「' + this.searchQuery.trim() + '」的条目')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .width('100%')
+              .padding(14)
+          } else {
+            Scroll() {
+              Column() {
+                ForEach(this.currentRuleRowsFiltered(), (row: UnifiedRuleRowItem) => {
+                  Column() {
+                    this.sheetCardDivider()
+                    UnifiedRuleRowView({
+                      text: row.text,
+                      isRegex: false,
+                      inSheet: true,
+                      actionLabel: '移除',
+                      removeBtnId: 'dafeiyu_rule_remove_' + row.text,
+                      onRemove: () => { this.removeCustomEntryByText(row.text); }
+                    })
+                  }
+                  .width('100%')
+                }, (row: UnifiedRuleRowItem) => row.stableKey)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .constraintSize({
+              maxHeight: resolveListSheetMaxHeightVp(this.winHeightVp, false, this.searchOpen)
+            })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+          }
+        }
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.5, color: this.pal.line })
+        .clip(true)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })

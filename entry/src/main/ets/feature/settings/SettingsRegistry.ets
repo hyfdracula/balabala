@@ -113,7 +113,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '同步与通用',
     items: [
-      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '导出/导入设置 JSON 文件、系统分享备份、坚果云 / Alist 云端同步与屏蔽规则导入导出' },
+      { id: 'webdav', title: '设置导入导出与多设备同步', subtitle: '导出/导入设置 JSON 文件、局域网多设备直连同步、系统分享备份、坚果云 / Alist 云端同步与屏蔽规则导入导出' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
@@ -1194,8 +1194,8 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_local_json_backup',
     title: '导出与导入设置 JSON 文件（本地文件备份 / 系统分享 / 智能合并 / 屏蔽规则）',
     simpleTitle: '导出与导入设置 JSON 文件（配置备份与恢复）',
-    subtitle: '同步与通用 → WebDAV 云同步与配置备份 → 本地 JSON 文件备份与恢复',
-    keywords: '导出 导入 设定 设置 配置文件 json JSON 文件 备份 恢复 迁移 换机 重装 包名 分享 系统分享 保存 文件选择器 合并 智能合并 覆盖 屏蔽规则 剪贴板 本地备份',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → 本地 JSON 文件备份与恢复',
+    keywords: '导出 导入 设定 设置 配置文件 json JSON 文件 备份 恢复 迁移 换机 重装 包名 分享 系统分享 保存 文件选择器 合并 智能合并 覆盖 屏蔽规则 剪贴板 本地备份 多设备',
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'local_json_backup',
@@ -1203,10 +1203,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'webdav'
   },
   {
+    id: 'sr_lan_settings_sync',
+    title: '局域网内同步设置（同 Wi-Fi 扫码直连 / 自动发现 / 6 位配对码多设备迁移）',
+    simpleTitle: '局域网内同步设置（同 Wi-Fi 多设备直连）',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → 局域网多设备直连同步',
+    keywords: '局域网 内网 WiFi wifi 同步 同步设置 多设备 设备间 换机 迁移 扫码 二维码 配对码 直连 面对面 传设置 导出 导入 平板 折叠屏 手机 免网盘 备份 恢复',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'lan_sync',
+    basic: true,
+    simpleId: 'webdav'
+  },
+  {
     id: 'sr_webdav',
     title: 'WebDAV 云同步与配置备份（服务地址 / 远程目录 / 坚果云 / Alist / JSON 文件）',
-    subtitle: '同步与通用 → WebDAV 云同步与配置备份',
-    keywords: 'WebDAV 云同步 远程目录 同步目录 远端目录 路径 目录地址 服务地址 服务器地址 坚果云 404 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 配置文件 导出设置 导入设置 换机 重装 剪贴板',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → WebDAV 服务器配置',
+    keywords: 'WebDAV 云同步 远程目录 同步目录 远端目录 路径 目录地址 服务地址 服务器地址 坚果云 404 Alist OpenList InfiniCloud Nextcloud 备份 恢复 全量备份 API Key api key 密钥 加密备份 AES 口令 规则 导入 导出 JSON 配置文件 导出设置 导入设置 换机 重装 剪贴板 多设备 同步设置',
     group: '同步与通用',
     route: 'settings_webdav',
     anchorId: 'webdav_server',
@@ -1216,7 +1228,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   {
     id: 'sr_webdav_apikey',
     title: 'WebDAV 加密备份 API Key（AES-256-GCM 独立口令保护）',
-    subtitle: '同步与通用 → WebDAV 云同步与配置备份 → 密钥安全与云端同步',
+    subtitle: '同步与通用 → 设置导入导出与多设备同步 → 密钥安全与云端同步',
     keywords: 'WebDAV API Key api key 密钥 加密备份 AES 口令 云同步',
     group: '同步与通用',
     route: 'settings_webdav',

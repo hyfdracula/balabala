@@ -1,7 +1,9 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   BackupImportStrategy,
   BackupInspectResult,
@@ -38,6 +40,7 @@ export struct SettingsJsonBackupSheet {
   @Prop initialFileName: string = '';
   @Prop cfg: AppSettings = PrefsStore.settings();
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   onSaveApiKeyToggle: (v: boolean) => void = () => {};
@@ -403,7 +406,7 @@ export struct SettingsJsonBackupSheet {
       Text(this.effectiveMode === 'rules' ? '屏蔽与过滤规则 JSON 导入导出' : '全量配置 JSON 备份与恢复')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .width('100%')
 
       Scroll() {
@@ -412,7 +415,7 @@ export struct SettingsJsonBackupSheet {
             ? '仅包含首页/动态/评论/弹幕屏蔽词、黑名单、白名单与 UP 备注，支持导出为 .json 文件、系统分享或剪贴板导入。'
             : '涵盖全部偏好设置、导航栏与播放布局、过滤规则、黑白名单与 UP 备注；始终不含账号 Cookie 与 WebDAV 密码（API Key 可按需开启加密备份）。')
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(18)
             .width('100%')
 
@@ -423,12 +426,12 @@ export struct SettingsJsonBackupSheet {
                   Text('同时加密备份 API Key')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                   Text(hasAnyConfiguredApiKey(this.cfg)
                     ? ('将加密包含：' + this.configuredApiKeySummary())
                     : '当前尚未配置 AI / 语音转写 API Key')
                     .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                     .lineHeight(16)
                 }
                 .layoutWeight(1)
@@ -436,7 +439,7 @@ export struct SettingsJsonBackupSheet {
 
                 Toggle({ type: ToggleType.Switch, isOn: this.jsonIncludeApiKeys })
                   .id('json_sheet_encrypt_apikey_toggle')
-                  .selectedColor(Tokens.accent)
+                  .selectedColor(this.pal.accent)
                   .onChange((v: boolean) => {
                     this.jsonIncludeApiKeys = v;
                     this.jsonSecretError = '';
@@ -448,7 +451,7 @@ export struct SettingsJsonBackupSheet {
               if (this.jsonIncludeApiKeys && hasAnyConfiguredApiKey(this.cfg) && !this.jsonDecryptNeedPass) {
                 Text('安全提示：导出前需设置并二次确认加密口令（AES-256-GCM），含加密密钥的备份文件请妥善保存，切勿公开分享。')
                   .fontSize(11)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .lineHeight(16)
                   .width('100%')
 
@@ -459,9 +462,9 @@ export struct SettingsJsonBackupSheet {
                     .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
                     .showPasswordIcon(false)
                     .fontSize(12)
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => {
@@ -470,7 +473,7 @@ export struct SettingsJsonBackupSheet {
                     })
                   Text(this.jsonShowPass ? '隐藏' : '显示')
                     .fontSize(12)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                     .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
                 }
                 .width('100%')
@@ -481,9 +484,9 @@ export struct SettingsJsonBackupSheet {
                   .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
                   .showPasswordIcon(false)
                   .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface)
+                  .fontColor(this.pal.fg)
+                  .placeholderColor(this.pal.dim2)
+                  .backgroundColor(this.pal.surface)
                   .borderRadius(10)
                   .padding({ left: 10, right: 10 })
                   .onChange((v: string) => {
@@ -495,7 +498,7 @@ export struct SettingsJsonBackupSheet {
             .width('100%')
             .padding(11)
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
           }
 
           // 导出操作组：文件保存 + 系统分享 + 剪贴板复制
@@ -503,11 +506,11 @@ export struct SettingsJsonBackupSheet {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                 .fontSize(15)
-                .fontColor([Tokens.accentInk])
+                .fontColor([this.pal.accentInk])
               Text(this.jsonWorking ? '处理中...' : '导出 JSON 文件')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .maxLines(1)
             }
             .id('json_sheet_export_file_btn')
@@ -515,18 +518,18 @@ export struct SettingsJsonBackupSheet {
             .height(40)
             .justifyContent(FlexAlign.Center)
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(this.pal.accent)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
             .onClick(() => { void this.runExportToFile(); })
 
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
                 .fontSize(15)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
               Text('分享 JSON 文件')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .maxLines(1)
             }
             .id('json_sheet_share_file_btn')
@@ -534,7 +537,7 @@ export struct SettingsJsonBackupSheet {
             .height(40)
             .justifyContent(FlexAlign.Center)
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
             .onClick(() => { void this.runShareJsonFile(); })
           }
@@ -548,12 +551,12 @@ export struct SettingsJsonBackupSheet {
             .id('json_sheet_export_clip_btn')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .textAlign(TextAlign.Center)
             .width('100%')
             .padding({ top: 9, bottom: 9 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
             .onClick(() => { void this.runExportToClipboard(); })
 
@@ -561,13 +564,13 @@ export struct SettingsJsonBackupSheet {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.folder'))
               .fontSize(16)
-              .fontColor([Tokens.accent])
+              .fontColor([this.pal.accent])
             Text(this.pickedFileName !== ''
               ? ('已选文件：' + this.pickedFileName)
               : '从本地选择 .json 配置文件')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
               .wordBreak(WordBreak.BREAK_ALL)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -575,14 +578,14 @@ export struct SettingsJsonBackupSheet {
             Text(this.pickedFileName !== '' ? '重选' : '浏览')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
+              .fontColor(this.pal.accent)
           }
           .id('json_sheet_pick_file_btn')
           .width('100%')
           .padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.75, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.75, color: this.pal.line })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => { void this.runPickFileForImport(); })
 
@@ -591,16 +594,16 @@ export struct SettingsJsonBackupSheet {
               Text('冲突策略')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
               Row({ space: 6 }) {
                 Text('智能合并（推荐）')
                   .id('json_sheet_strategy_merge')
                   .fontSize(12)
                   .fontWeight(this.importStrategy === 'merge' ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.importStrategy === 'merge' ? Tokens.accentInk : Tokens.dim)
+                  .fontColor(this.importStrategy === 'merge' ? this.pal.accentInk : this.pal.dim)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.importStrategy === 'merge' ? Tokens.accent : Tokens.surface)
+                  .backgroundColor(this.importStrategy === 'merge' ? this.pal.accent : this.pal.surface)
                   .onClick(() => {
                     Haptics.tick();
                     this.importStrategy = 'merge';
@@ -609,10 +612,10 @@ export struct SettingsJsonBackupSheet {
                   .id('json_sheet_strategy_overwrite')
                   .fontSize(12)
                   .fontWeight(this.importStrategy === 'overwrite' ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.importStrategy === 'overwrite' ? Tokens.accentInk : Tokens.dim)
+                  .fontColor(this.importStrategy === 'overwrite' ? this.pal.accentInk : this.pal.dim)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.importStrategy === 'overwrite' ? Tokens.accent : Tokens.surface)
+                  .backgroundColor(this.importStrategy === 'overwrite' ? this.pal.accent : this.pal.surface)
                   .onClick(() => {
                     Haptics.tick();
                     this.importStrategy = 'overwrite';
@@ -629,14 +632,14 @@ export struct SettingsJsonBackupSheet {
               ? '合并模式：屏蔽词、黑白名单与 UP 备注去重合并，旧备份未含字段保留本机当前值。'
               : '覆盖模式：完全以导入文件为准重置偏好，仍保护本机登录态与 WebDAV 密码。')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .lineHeight(16)
               .width('100%')
           }
           .width('100%')
           .padding({ left: 11, right: 11, top: 9, bottom: 9 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
 
           if (this.previewInspect !== null && this.previewInspect.valid) {
             Column({ space: 5 }) {
@@ -646,12 +649,12 @@ export struct SettingsJsonBackupSheet {
                   : $r('sys.symbol.checkmark_circle_fill'))
                   .fontSize(14)
                   .fontColor([this.effectiveMode === 'full' && this.previewInspect.kind === 'filter_rules'
-                    ? Tokens.warn
-                    : Tokens.ok])
+                    ? this.pal.warn
+                    : this.pal.ok])
                 Text(this.previewTitleLabel(this.previewInspect))
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.pal.fg)
                   .layoutWeight(1)
               }
               .width('100%')
@@ -659,7 +662,7 @@ export struct SettingsJsonBackupSheet {
               if (this.previewStatsLine(this.previewInspect) !== '') {
                 Text(this.previewStatsLine(this.previewInspect))
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim)
+                  .fontColor(this.pal.dim)
                   .lineHeight(16)
                   .width('100%')
               }
@@ -667,7 +670,7 @@ export struct SettingsJsonBackupSheet {
               if (this.previewInspect.hasEncryptedSecrets) {
                 Text('包含 AES-256-GCM 加密 API Key（需输入导出时口令，也可跳过）')
                   .fontSize(11)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .lineHeight(16)
                   .width('100%')
               }
@@ -675,7 +678,7 @@ export struct SettingsJsonBackupSheet {
               if (this.previewInspect.warningMsg !== '') {
                 Text(this.previewInspect.warningMsg)
                   .fontSize(11)
-                  .fontColor(Tokens.warn)
+                  .fontColor(this.pal.warn)
                   .lineHeight(16)
                   .width('100%')
               }
@@ -685,10 +688,10 @@ export struct SettingsJsonBackupSheet {
                   .id('json_sheet_switch_rules_btn')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .onClick(() => {
                     Haptics.tick();
                     this.effectiveMode = 'rules';
@@ -701,7 +704,7 @@ export struct SettingsJsonBackupSheet {
             .width('100%')
             .padding({ left: 11, right: 11, top: 9, bottom: 9 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
           }
 
           TextArea({ text: this.jsonDraft, placeholder: '粘贴导出的 JSON 文本，或点击上方选择本地 .json 文件...' })
@@ -709,9 +712,9 @@ export struct SettingsJsonBackupSheet {
             .width('100%')
             .height(92)
             .fontSize(11.5)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
+            .fontColor(this.pal.fg)
+            .placeholderColor(this.pal.dim2)
+            .backgroundColor(this.pal.surface2)
             .borderRadius(Tokens.rMd)
             .onChange((v: string) => {
               this.jsonDraft = v;
@@ -727,7 +730,7 @@ export struct SettingsJsonBackupSheet {
               Text('检测到此备份包含加密 API Key，请输入备份口令解密：')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .width('100%')
               Row({ space: 8 }) {
                 TextInput({ text: this.jsonDecryptPass, placeholder: '输入导入备份的加密口令...' })
@@ -736,9 +739,9 @@ export struct SettingsJsonBackupSheet {
                   .type(this.jsonShowPass ? InputType.Normal : InputType.Password)
                   .showPasswordIcon(false)
                   .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface)
+                  .fontColor(this.pal.fg)
+                  .placeholderColor(this.pal.dim2)
+                  .backgroundColor(this.pal.surface)
                   .borderRadius(10)
                   .padding({ left: 10, right: 10 })
                   .onChange((v: string) => {
@@ -747,7 +750,7 @@ export struct SettingsJsonBackupSheet {
                   })
                 Text(this.jsonShowPass ? '隐藏' : '显示')
                   .fontSize(12)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .onClick(() => { this.jsonShowPass = !this.jsonShowPass; })
               }
               .width('100%')
@@ -755,7 +758,7 @@ export struct SettingsJsonBackupSheet {
             .width('100%')
             .padding(11)
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
           }
         }
         .width('100%')
@@ -770,7 +773,7 @@ export struct SettingsJsonBackupSheet {
         Text(this.jsonSecretError)
           .id('json_sheet_error_text')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.err)
+          .fontColor(this.pal.err)
           .lineHeight(17)
           .width('100%')
       }
@@ -783,12 +786,12 @@ export struct SettingsJsonBackupSheet {
         .id('json_sheet_import_confirm_btn')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.accent)
+        .fontColor(this.pal.accent)
         .textAlign(TextAlign.Center)
         .width('100%')
         .padding({ top: 10, bottom: 10 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accentSoft)
+        .backgroundColor(this.pal.accentSoft)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onClick(() => { void this.runJsonImport(false); })
 
@@ -796,12 +799,12 @@ export struct SettingsJsonBackupSheet {
         Text('跳过 API Key，仅恢复其他配置')
           .id('json_sheet_skip_keys_btn')
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .textAlign(TextAlign.Center)
           .width('100%')
           .padding({ top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .onClick(() => { void this.runJsonImport(true); })
       }
     }

@@ -5,8 +5,10 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import {
   CustomFontImportResult,
@@ -60,6 +62,18 @@ import {
   VividSpinIcon,
   settingsCardBorder
 } from './SettingsWidgets';
+import {
+  UnifiedRuleRowItem,
+  buildUnifiedRuleRows,
+  filterUnifiedRuleRows,
+  formatListCountLabel,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from './UpListHelpers';
+import {
+  UnifiedListSearchBar,
+  UnifiedRuleRowView
+} from './UpListWidgets';
 
 const DM_AREA_OPTS: PickOption[] = [
   { id: '0.17', label: '1/6 屏（极简顶栏）', desc: '仅最顶部 1~2 行展示，最大程度保留画面' },
@@ -183,6 +197,8 @@ export struct SettingsDanmakuPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onExternalRev') settingsRev: number = 0;
@@ -192,6 +208,8 @@ export struct SettingsDanmakuPage {
   @State private sheetOpen: boolean = false;
   @State private importingFont: boolean = false;
   @State private wordDraft: string = '';
+  @State private wordSearchOpen: boolean = false;
+  @State private wordSearchQuery: string = '';
   @State private jsonDraft: string = '';
   @State private highlightAnchor: string = '';
   @State private entered: boolean = true;
@@ -627,97 +645,205 @@ export struct SettingsDanmakuPage {
       })
     } else {
       Column({ space: 12 }) {
-        Row() {
+        Row({ space: 8 }) {
           Text('弹幕屏蔽词 / 正则管理')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Blank()
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (shouldShowListSearchToggle(this.danmakuRuleRowsAll().length, this.wordSearchOpen)) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(13)
+                .fontColor([this.wordSearchOpen ? this.pal.accent : this.pal.dim])
+            }
+            .id('danmaku_kw_search_toggle')
+            .accessibilityText('搜索弹幕屏蔽词')
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.wordSearchOpen ? this.pal.accentSoft : this.pal.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tick();
+              this.wordSearchOpen = !this.wordSearchOpen;
+              if (!this.wordSearchOpen) {
+                this.wordSearchQuery = '';
+              }
+            })
+          }
           Text('导出 JSON')
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
+            .flexShrink(0)
             .onClick(() => { this.exportRulesJson(); })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        Row({ space: 8 }) {
-          TextInput({ text: this.wordDraft, placeholder: '普通关键词或 /正则/i ...' })
-            .layoutWeight(1)
-            .height(38)
-            .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
-            .borderRadius(Tokens.rPill)
-            .padding({ left: 12, right: 12 })
-            .onChange((v: string) => { this.wordDraft = v; })
-            .onSubmit(() => { this.addBlockWord(); })
-          Text('添加')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .onClick(() => { this.addBlockWord(); })
-        }
-        .width('100%')
-
-        Row({ space: 8 }) {
-          TextInput({ text: this.jsonDraft, placeholder: '粘贴弹幕规则 JSON 批量导入...' })
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(12)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
-            .borderRadius(Tokens.rPill)
-            .padding({ left: 12, right: 12 })
-            .onChange((v: string) => { this.jsonDraft = v; })
-          Text('导入')
-            .fontSize(11.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => { this.importRulesJson(); })
-        }
-        .width('100%')
-
-        if (this.cfg.danmakuBlockedWords.length === 0) {
-          Text('暂无弹幕屏蔽词；支持 /广告|剧透/i 格式的正则表达式')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .padding({ top: 6, bottom: 8 })
+        if (this.wordSearchOpen) {
+          UnifiedListSearchBar({
+            query: this.wordSearchQuery,
+            placeholder: '搜索弹幕屏蔽词或正则...',
+            inputId: 'danmaku_kw_search_input',
+            onQueryChange: (v: string) => { this.wordSearchQuery = v; },
+            onClear: () => { this.wordSearchQuery = ''; }
+          })
         } else {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.cfg.danmakuBlockedWords, (kw: string) => {
-              Row({ space: 5 }) {
-                Text(kw).fontSize(12).fontColor(Tokens.fg)
-                SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
-              }
-              .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-              .margin({ right: 6, bottom: 6 })
+          Row({ space: 8 }) {
+            TextInput({ text: this.wordDraft, placeholder: '普通关键词或 /正则/i ...' })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(Tokens.fsFoot)
+              .fontColor(this.pal.fg)
+              .placeholderColor(this.pal.dim2)
+              .backgroundColor(this.pal.surface2)
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
-              .onClick(() => {
-                Haptics.soft();
-                this.save((c: AppSettings) => {
-                  c.danmakuBlockedWords = c.danmakuBlockedWords.filter((w: string) => w !== kw);
-                });
-              })
-            }, (kw: string) => kw)
+              .padding({ left: 12, right: 12 })
+              .onChange((v: string) => { this.wordDraft = v; })
+              .onSubmit(() => { this.addBlockWord(); })
+            Text('添加')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.accentInk)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.accent)
+              .flexShrink(0)
+              .onClick(() => { this.addBlockWord(); })
+          }
+          .width('100%')
+
+          Row({ space: 8 }) {
+            TextInput({ text: this.jsonDraft, placeholder: '粘贴弹幕规则 JSON 批量导入...' })
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(12)
+              .fontColor(this.pal.fg)
+              .placeholderColor(this.pal.dim2)
+              .backgroundColor(this.pal.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 12, right: 12 })
+              .onChange((v: string) => { this.jsonDraft = v; })
+            Text('导入')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface2)
+              .flexShrink(0)
+              .onClick(() => { this.importRulesJson(); })
           }
           .width('100%')
         }
+
+        Column() {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.doc_text_badge_nosign'))
+              .fontSize(17)
+              .fontColor([this.pal.accent])
+              .flexShrink(0)
+            Text('已添加弹幕屏蔽词')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .layoutWeight(1)
+            Text(formatListCountLabel(
+              this.danmakuRuleRowsFiltered().length,
+              this.danmakuRuleRowsAll().length,
+              '条',
+              this.wordSearchQuery
+            ))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.danmakuRuleRowsAll().length === 0) {
+            this.sheetCardDivider()
+            Text('暂无弹幕屏蔽词；支持 /广告|剧透/i 格式的正则表达式')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .lineHeight(18)
+              .width('100%')
+              .padding(14)
+          } else if (this.danmakuRuleRowsFiltered().length === 0) {
+            this.sheetCardDivider()
+            Text('未找到匹配「' + this.wordSearchQuery.trim() + '」的弹幕屏蔽词')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .width('100%')
+              .padding(14)
+          } else {
+            Scroll() {
+              Column() {
+                ForEach(this.danmakuRuleRowsFiltered(), (row: UnifiedRuleRowItem) => {
+                  Column() {
+                    this.sheetCardDivider()
+                    UnifiedRuleRowView({
+                      text: row.text,
+                      isRegex: row.isRegex,
+                      inSheet: true,
+                      actionLabel: '移除',
+                      removeBtnId: 'danmaku_rule_remove_' + row.text,
+                      onRemove: () => {
+                        Haptics.soft();
+                        this.save((c: AppSettings) => {
+                          c.danmakuBlockedWords = c.danmakuBlockedWords.filter((w: string) => w.trim() !== row.text);
+                        });
+                      }
+                    })
+                  }
+                  .width('100%')
+                }, (row: UnifiedRuleRowItem) => row.stableKey)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .constraintSize({
+              maxHeight: resolveListSheetMaxHeightVp(this.winHeightVp, false, this.wordSearchOpen)
+            })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+          }
+        }
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.5, color: this.pal.line })
+        .clip(true)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     }
+  }
+
+  private danmakuRuleRowsAll(): UnifiedRuleRowItem[] {
+    return buildUnifiedRuleRows(this.cfg.danmakuBlockedWords, 'danmaku_kw');
+  }
+
+  private danmakuRuleRowsFiltered(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.danmakuRuleRowsAll(), this.wordSearchQuery);
+  }
+
+  @Builder
+  sheetCardDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.line)
+      .margin({ left: 14 })
   }
 
   @Builder

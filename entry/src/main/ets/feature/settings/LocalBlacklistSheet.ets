@@ -1,6 +1,5 @@
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -26,6 +25,15 @@ import {
   sanitizeBlockedUpNote
 } from '../../core/filter/LocalBlacklistHelper';
 import { AppSettings, BlockedUpEntry, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  formatListCountLabel,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from './UpListHelpers';
+import {
+  UnifiedListSearchBar,
+  UnifiedUpRowView
+} from './UpListWidgets';
 
 /**
  * 本地黑名单条目「编辑拉黑备注 / 手动添加」半模态内容组件：
@@ -326,6 +334,9 @@ export struct BlockedUpsManageSheet {
 
   @State private sortMode: LocalBlacklistSortMode = DEFAULT_LOCAL_BLACKLIST_SORT;
   @State private items: LocalBlacklistDisplayItem[] = [];
+  @State private totalCount: number = 0;
+  @State private searchOpen: boolean = false;
+  @State private searchQuery: string = '';
   @State private targetDraft: string = '';
   @State private addNoteDraft: string = '';
   @State private editingItem: LocalBlacklistDisplayItem | null = null;
@@ -347,13 +358,40 @@ export struct BlockedUpsManageSheet {
 
   private reload(): void {
     const cfg: AppSettings = PrefsStore.settings();
+    const legacyMids: number[] = PrefsStore.loadBlockedMids();
     this.sortMode = normalizeLocalBlacklistSort(cfg.localBlacklistSort);
-    this.items = buildLocalBlacklistDisplayItems(
+    const allItems: LocalBlacklistDisplayItem[] = buildLocalBlacklistDisplayItems(
       cfg.homeFilter.blockedUps,
-      PrefsStore.loadBlockedMids(),
+      legacyMids,
       this.sortMode,
       ''
     );
+    this.totalCount = allItems.length;
+    if (this.totalCount === 0) {
+      this.searchOpen = false;
+      this.searchQuery = '';
+    }
+    this.items = this.searchQuery.trim() === ''
+      ? allItems
+      : buildLocalBlacklistDisplayItems(
+        cfg.homeFilter.blockedUps,
+        legacyMids,
+        this.sortMode,
+        this.searchQuery
+      );
+  }
+
+  private isFirstVisibleKey(key: string): boolean {
+    return this.items.length > 0 && this.items[0].key === key;
+  }
+
+  @Builder
+  sheetCardDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.line)
+      .margin({ left: 14 })
   }
 
   private setSortMode(mode: LocalBlacklistSortMode): void {
@@ -557,13 +595,37 @@ export struct BlockedUpsManageSheet {
       } else {
         // 主列表与快速添加视图
         Row({ space: 8 }) {
-          Text('屏蔽 UP（' + String(this.items.length) + ' 人）')
+          Text('屏蔽 UP（' + formatListCountLabel(this.items.length, this.totalCount, '人', this.searchQuery) + '）')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+
+          if (shouldShowListSearchToggle(this.totalCount, this.searchOpen)) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(13)
+                .fontColor([this.searchOpen ? this.pal.accent : this.pal.dim])
+            }
+            .id('filter_blocked_ups_search_toggle')
+            .accessibilityText('搜索已屏蔽 UP')
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.searchOpen ? this.pal.accentSoft : this.pal.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tick();
+              this.searchOpen = !this.searchOpen;
+              if (!this.searchOpen && this.searchQuery !== '') {
+                this.searchQuery = '';
+                this.reload();
+              }
+            })
+          }
 
           Row({ space: 3 }) {
             Text('完整管理')
@@ -587,6 +649,22 @@ export struct BlockedUpsManageSheet {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+
+        if (this.searchOpen) {
+          UnifiedListSearchBar({
+            query: this.searchQuery,
+            placeholder: '搜索 UP 昵称、UID 或拉黑备注...',
+            inputId: 'filter_blocked_ups_search_input',
+            onQueryChange: (v: string) => {
+              this.searchQuery = v;
+              this.reload();
+            },
+            onClear: () => {
+              this.searchQuery = '';
+              this.reload();
+            }
+          })
+        }
 
         Row({ space: 8 }) {
           TextInput({ text: this.targetDraft, placeholder: '输入 UID 或昵称...' })
@@ -683,104 +761,78 @@ export struct BlockedUpsManageSheet {
         }
         .width('100%')
 
-        if (this.items.length === 0) {
-          Text('暂无已屏蔽的 UP 主')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(this.pal.dim2)
-            .padding({ top: 12, bottom: 12 })
-            .width('100%')
-            .textAlign(TextAlign.Center)
-        } else {
-          Scroll() {
-            Column({ space: 6 }) {
-              ForEach(this.items, (item: LocalBlacklistDisplayItem) => {
-                Row({ space: 8 }) {
-                  Column({ space: 3 }) {
-                    Text(this.itemTitleOf(item.key, item))
-                      .fontSize(Tokens.fsFoot)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%')
-
-                    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-                      if (this.itemPrimaryMetaOf(item.key, item) !== '') {
-                        Text(this.itemPrimaryMetaOf(item.key, item))
-                          .fontSize(11)
-                          .fontColor(this.pal.dim2)
-                          .margin({ right: 8 })
+        // 统一圆角卡片容器（与「黑白名单与 UP 备注」保持一致的 34vp 圆形徽标、分隔线与操作按钮节奏）
+        Column() {
+          if (this.totalCount === 0) {
+            Text('暂无已屏蔽的 UP 主，可在上方输入 UID / 昵称添加，或在卡片、评论与空间一键屏蔽')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .lineHeight(18)
+              .padding(14)
+              .width('100%')
+          } else if (this.items.length === 0) {
+            Text('未找到匹配「' + this.searchQuery.trim() + '」的屏蔽 UP')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .padding(14)
+              .width('100%')
+          } else {
+            Scroll() {
+              Column() {
+                ForEach(this.items, (item: LocalBlacklistDisplayItem) => {
+                  Column() {
+                    if (!this.isFirstVisibleKey(item.key)) {
+                      this.sheetCardDivider()
+                    }
+                    UnifiedUpRowView({
+                      kind: 'blocked',
+                      mid: item.mid,
+                      primaryText: this.itemTitleOf(item.key, item),
+                      secondaryText: this.itemPrimaryMetaOf(item.key, item),
+                      extraMetaText: this.itemTimeMetaOf(item.key, item),
+                      noteText: this.itemNoteOf(item.key, item),
+                      canOpenSpace: false,
+                      rowClickable: true,
+                      inSheet: true,
+                      loggedIn: false,
+                      showAccountSync: false,
+                      showEditNote: true,
+                      editNoteBtnId: 'filter_blocked_ups_note_' + item.key,
+                      actionLabel: '解除',
+                      accentAction: true,
+                      rowId: 'filter_blocked_ups_row_' + item.key,
+                      removeBtnId: 'filter_blocked_ups_remove_' + item.key,
+                      onOpenSpace: () => {
+                        this.beginEditNoteByKey(item.key, item);
+                      },
+                      onEditNote: () => {
+                        this.beginEditNoteByKey(item.key, item);
+                      },
+                      onRemove: () => {
+                        this.removeEntryByKey(item.key, item);
                       }
-                      Text(this.itemTimeMetaOf(item.key, item))
-                        .fontSize(11)
-                        .fontColor(this.pal.dim2)
-                    }
-                    .width('100%')
-
-                    if (this.itemNoteOf(item.key, item) !== '') {
-                      Text('备注：' + this.itemNoteOf(item.key, item))
-                        .fontSize(11.5)
-                        .fontColor(this.pal.accent)
-                        .maxLines(2)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
-                    }
+                    })
                   }
-                  .layoutWeight(1)
-                  .constraintSize({ minWidth: 0 })
-                  .alignItems(HorizontalAlign.Start)
-                  .onClick(() => {
-                    this.beginEditNoteByKey(item.key, item);
-                  })
-
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                      .fontSize(13.5)
-                      .fontColor([this.itemNoteOf(item.key, item) !== '' ? this.pal.accent : this.pal.dim])
-                  }
-                  .id('filter_blocked_ups_note_' + item.key)
-                  .accessibilityText('编辑拉黑备注')
-                  .width(30)
-                  .height(30)
-                  .borderRadius(15)
-                  .backgroundColor(this.itemNoteOf(item.key, item) !== '' ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    this.beginEditNoteByKey(item.key, item);
-                  })
-
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.xmark'))
-                      .fontSize(12)
-                      .fontColor([this.pal.dim])
-                  }
-                  .id('filter_blocked_ups_remove_' + item.key)
-                  .accessibilityText('解除屏蔽')
-                  .width(28)
-                  .height(28)
-                  .borderRadius(14)
-                  .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                  .onClick(() => {
-                    this.removeEntryByKey(item.key, item);
-                  })
-                }
-                .width('100%')
-                .padding({ left: 12, right: 10, top: 9, bottom: 9 })
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(this.pal.surface2)
-                .alignItems(VerticalAlign.Center)
-              }, (item: LocalBlacklistDisplayItem) => item.key)
+                  .width('100%')
+                }, (item: LocalBlacklistDisplayItem) => item.key)
+              }
+              .width('100%')
             }
             .width('100%')
+            .constraintSize({
+              maxHeight: resolveListSheetMaxHeightVp(this.winHeightVp, false, this.searchOpen)
+            })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Auto)
+            .edgeEffect(EdgeEffect.Spring)
           }
-          .width('100%')
-          .constraintSize({ maxHeight: Math.min(360, Math.max(160, Math.round(this.winHeightVp * 0.42))) })
-          .scrollBar(BarState.Auto)
-          .edgeEffect(EdgeEffect.Spring)
         }
+        .id('filter_blocked_ups_unified_card')
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.5, color: this.pal.line })
+        .clip(true)
       }
 
       Blank().height(Math.max(10, this.bottomInset))

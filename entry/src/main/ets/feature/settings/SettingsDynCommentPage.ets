@@ -4,8 +4,10 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
@@ -80,6 +82,18 @@ import {
   SettingsToggleRow,
   settingsCardBorder
 } from './SettingsWidgets';
+import {
+  UnifiedRuleRowItem,
+  buildUnifiedRuleRows,
+  filterUnifiedRuleRows,
+  formatListCountLabel,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from './UpListHelpers';
+import {
+  UnifiedListSearchBar,
+  UnifiedRuleRowView
+} from './UpListWidgets';
 
 const REPLY_LEVEL_OPTS: PickOption[] = [
   { id: '0', label: '不限（LV0+）', desc: '不过滤低等级评论账号' },
@@ -188,8 +202,10 @@ export struct SettingsDynCommentPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -198,6 +214,8 @@ export struct SettingsDynCommentPage {
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'dynSwipeMode' | 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'subPreview' | 'commentSpacing' | 'commentCopyMode' | 'subReplyInputMode' | 'cmtSort' | 'foldLines'
   @State private kwDraft: string = '';
+  @State private kwSearchOpen: boolean = false;
+  @State private kwSearchQuery: string = '';
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -294,11 +312,20 @@ export struct SettingsDynCommentPage {
   private openSheet(kind: string): void {
     this.sheetKind = kind;
     this.kwDraft = '';
+    this.kwSearchOpen = false;
+    this.kwSearchQuery = '';
     this.sheetOpen = true;
   }
 
-  private activeKwList(): string[] {
-    return this.sheetKind === 'dynKws' ? this.cfg.dynBlockedKeywords : this.cfg.replyBlockedKeywords;
+  private activeKwRowsAll(): UnifiedRuleRowItem[] {
+    return buildUnifiedRuleRows(
+      this.sheetKind === 'dynKws' ? this.cfg.dynBlockedKeywords : this.cfg.replyBlockedKeywords,
+      this.sheetKind === 'dynKws' ? 'dyn_kw' : 'reply_kw'
+    );
+  }
+
+  private activeKwRowsFiltered(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.activeKwRowsAll(), this.kwSearchQuery);
   }
 
   private addKw(): void {
@@ -321,19 +348,24 @@ export struct SettingsDynCommentPage {
     Haptics.tick();
   }
 
-  private removeKwAt(idx: number): void {
+  private removeKwByText(text: string): void {
     this.save((c: AppSettings) => {
       if (this.sheetKind === 'dynKws') {
-        const next: string[] = c.dynBlockedKeywords.slice();
-        next.splice(idx, 1);
-        c.dynBlockedKeywords = next;
+        c.dynBlockedKeywords = c.dynBlockedKeywords.filter((k: string) => k.trim() !== text);
       } else {
-        const next: string[] = c.replyBlockedKeywords.slice();
-        next.splice(idx, 1);
-        c.replyBlockedKeywords = next;
+        c.replyBlockedKeywords = c.replyBlockedKeywords.filter((k: string) => k.trim() !== text);
       }
     });
     Haptics.soft();
+  }
+
+  @Builder
+  sheetCardDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.line)
+      .margin({ left: 14 })
   }
 
   private activeDynSwipeMode(): DynamicSwipeMode {
@@ -482,56 +514,151 @@ export struct SettingsDynCommentPage {
       })
     } else {
       Column({ space: 12 }) {
-        Text(this.sheetKind === 'dynKws' ? '动态屏蔽词（支持 /正则/）' : '评论屏蔽词（支持 /正则/）')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-
         Row({ space: 8 }) {
-          TextInput({ text: this.kwDraft, placeholder: '输入关键词或 /正则表达式/...' })
-            .layoutWeight(1)
-            .height(40)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => { this.kwDraft = v; })
-            .onSubmit(() => { this.addKw(); })
-
-          Text('添加')
-            .fontSize(Tokens.fsFoot)
+          Text(this.sheetKind === 'dynKws' ? '动态屏蔽词（支持 /正则/）' : '评论屏蔽词（支持 /正则/）')
+            .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .onClick(() => { this.addKw(); })
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (shouldShowListSearchToggle(this.activeKwRowsAll().length, this.kwSearchOpen)) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(13)
+                .fontColor([this.kwSearchOpen ? this.pal.accent : this.pal.dim])
+            }
+            .id('dyn_comment_kw_search_toggle')
+            .accessibilityText('搜索屏蔽词')
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.kwSearchOpen ? this.pal.accentSoft : this.pal.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tick();
+              this.kwSearchOpen = !this.kwSearchOpen;
+              if (!this.kwSearchOpen) {
+                this.kwSearchQuery = '';
+              }
+            })
+          }
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        if (this.activeKwList().length === 0) {
-          Text('暂无屏蔽规则，可输入普通关键词或 /广告|推广/i 格式的正则表达式')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .padding({ top: 10, bottom: 10 })
+        if (this.kwSearchOpen) {
+          UnifiedListSearchBar({
+            query: this.kwSearchQuery,
+            placeholder: '搜索已添加的屏蔽词或正则...',
+            inputId: 'dyn_comment_kw_search_input',
+            onQueryChange: (v: string) => { this.kwSearchQuery = v; },
+            onClear: () => { this.kwSearchQuery = ''; }
+          })
         } else {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.activeKwList(), (t: string, idx: number) => {
-              Row({ space: 6 }) {
-                Text(t).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
-              }
-              .padding({ left: 11, right: 9, top: 6, bottom: 6 })
+          Row({ space: 8 }) {
+            TextInput({ text: this.kwDraft, placeholder: '输入关键词或 /正则表达式/...' })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(Tokens.fsFoot)
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
-              .margin({ right: 8, bottom: 8 })
-              .onClick(() => { this.removeKwAt(idx); })
-            }, (t: string, idx: number) => this.sheetKind + '_' + t + '_' + idx)
+              .backgroundColor(this.pal.surface2)
+              .fontColor(this.pal.fg)
+              .placeholderColor(this.pal.dim2)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.kwDraft = v; })
+              .onSubmit(() => { this.addKw(); })
+
+            Text('添加')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.accentInk)
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.accent)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => { this.addKw(); })
           }
           .width('100%')
         }
+
+        Column() {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.doc_text_badge_nosign'))
+              .fontSize(17)
+              .fontColor([this.pal.accent])
+              .flexShrink(0)
+            Text(this.sheetKind === 'dynKws' ? '已添加动态屏蔽词' : '已添加评论屏蔽词')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .layoutWeight(1)
+            Text(formatListCountLabel(
+              this.activeKwRowsFiltered().length,
+              this.activeKwRowsAll().length,
+              '条',
+              this.kwSearchQuery
+            ))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.activeKwRowsAll().length === 0) {
+            this.sheetCardDivider()
+            Text('暂无屏蔽规则，可输入普通关键词或 /广告|推广/i 格式的正则表达式')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .lineHeight(18)
+              .width('100%')
+              .padding(14)
+          } else if (this.activeKwRowsFiltered().length === 0) {
+            this.sheetCardDivider()
+            Text('未找到匹配「' + this.kwSearchQuery.trim() + '」的屏蔽规则')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .width('100%')
+              .padding(14)
+          } else {
+            Scroll() {
+              Column() {
+                ForEach(this.activeKwRowsFiltered(), (row: UnifiedRuleRowItem) => {
+                  Column() {
+                    this.sheetCardDivider()
+                    UnifiedRuleRowView({
+                      text: row.text,
+                      isRegex: row.isRegex,
+                      inSheet: true,
+                      actionLabel: '移除',
+                      removeBtnId: 'dyn_cmt_rule_remove_' + row.text,
+                      onRemove: () => { this.removeKwByText(row.text); }
+                    })
+                  }
+                  .width('100%')
+                }, (row: UnifiedRuleRowItem) => row.stableKey)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .constraintSize({
+              maxHeight: resolveListSheetMaxHeightVp(this.winHeightVp, false, this.kwSearchOpen)
+            })
+            .align(Alignment.Top)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+          }
+        }
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.5, color: this.pal.line })
+        .clip(true)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })

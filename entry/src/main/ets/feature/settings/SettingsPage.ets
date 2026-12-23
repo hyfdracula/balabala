@@ -1440,10 +1440,10 @@ export struct SettingsPage {
                 Column() {
                   if (this.isRowVis('webdav')) {
                     SettingsLinkRow({
-                      icon: $r('sys.symbol.gearshape'),
-                      title: 'WebDAV 云同步与配置备份',
-                      subtitle: '导出/导入设置 JSON 文件、坚果云 / Alist 云端同步与屏蔽规则备份',
-                      valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
+                      icon: $r('sys.symbol.arrow_left_arrow_right'),
+                      title: '设置导入导出与多设备同步',
+                      subtitle: '导出/导入 JSON 文件、局域网直连同步与 WebDAV 云备份',
+                      valueText: this.cfg.webDavUrl !== '' ? 'WebDAV 已配置' : '文件 · 局域网',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {

@@ -5,8 +5,11 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
+import { LanSettingsSyncService } from '../../core/net/LanSettingsSyncService';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
 import {
   DEFAULT_WEBDAV_REMOTE_DIR,
@@ -27,6 +30,7 @@ import {
   SettingsBackupFileHelper
 } from '../../core/storage/SettingsBackupFileHelper';
 import { SettingsJsonBackupSheet } from './SettingsBackupSheet';
+import { SettingsLanSyncSheet } from './SettingsLanSyncSheet';
 import {
   SettingsDivider,
   SettingsGroupTitle,
@@ -54,6 +58,7 @@ export struct SettingsWebDavPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -67,6 +72,8 @@ export struct SettingsWebDavPage {
   @State private jsonSheetMode: string = 'full'; // 'full' | 'rules'
   @State private jsonInitialDraft: string = '';
   @State private jsonInitialFileName: string = '';
+  @State private lanSyncSheetOpen: boolean = false;
+  @State private lanSyncInitialMode: string = 'send'; // 'send' | 'receive'
   @State private secretSheetOpen: boolean = false;
   @State private secretSheetMode: string = 'webdav_upload'; // 'webdav_upload' | 'webdav_download'
   @State private secretPassDraft: string = '';
@@ -110,6 +117,7 @@ export struct SettingsWebDavPage {
     this.pageDisposed = true;
     this.pageTrans.unbind();
     this.wave.cancelEnter();
+    void LanSettingsSyncService.stopHosting();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -170,7 +178,7 @@ export struct SettingsWebDavPage {
       if (id === 'local_json_backup') {
         return;
       }
-      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 38);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
   }
@@ -205,12 +213,12 @@ export struct SettingsWebDavPage {
 
   private pathHintColor(level: string): string {
     if (level === 'error') {
-      return Tokens.err;
+      return this.pal.err;
     }
     if (level === 'warn') {
-      return Tokens.warn;
+      return this.pal.warn;
     }
-    return Tokens.dim;
+    return this.pal.dim;
   }
 
   private pathPreviewTitle(res: WebDavPathResolution): string {
@@ -277,6 +285,18 @@ export struct SettingsWebDavPage {
     this.jsonInitialDraft = initialDraft;
     this.jsonInitialFileName = initialFileName;
     this.jsonSheetOpen = true;
+  }
+
+  private openLanSyncSheet(mode: string): void {
+    this.lanSyncInitialMode = mode === 'receive' ? 'receive' : 'send';
+    this.lanSyncSheetOpen = true;
+  }
+
+  private buildBottomSheetOpts(onDisappear: () => void): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear);
+    opts.preferType = SheetType.BOTTOM;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    return opts;
   }
 
   private async runQuickExportFile(): Promise<void> {
@@ -556,7 +576,7 @@ export struct SettingsWebDavPage {
       Text(this.secretSheetMode === 'webdav_upload' ? '加密备份 API Key 二次确认' : '解密云端加密 API Key')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .width('100%')
 
       Scroll() {
@@ -566,23 +586,23 @@ export struct SettingsWebDavPage {
           Text('即将随本次 WebDAV 备份加密上传的密钥：')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .width('100%')
           Text(this.configuredApiKeySummary())
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .lineHeight(18)
             .width('100%')
           Text('所有 API Key 均采用 PBKDF2-SHA256 + AES-256-GCM 独立口令加密，云端不存明文，且始终不包含账号 Cookie 与 WebDAV 密码。请牢记口令，忘记将无法解密 API Key。')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .lineHeight(17)
             .width('100%')
         }
         .width('100%')
         .padding(12)
         .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.accentSoft)
+        .backgroundColor(this.pal.accentSoft)
 
         Row({ space: 8 }) {
           TextInput({ text: this.secretPassDraft, placeholder: '设置本次备份加密口令（至少 4 位）' })
@@ -591,9 +611,9 @@ export struct SettingsWebDavPage {
             .type(this.secretShowPass ? InputType.Normal : InputType.Password)
             .showPasswordIcon(false)
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
+            .fontColor(this.pal.fg)
+            .placeholderColor(this.pal.dim2)
+            .backgroundColor(this.pal.surface2)
             .borderRadius(Tokens.rMd)
             .padding({ left: 12, right: 12 })
             .onChange((v: string) => {
@@ -602,7 +622,7 @@ export struct SettingsWebDavPage {
             })
           Text(this.secretShowPass ? '隐藏' : '显示')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .onClick(() => { this.secretShowPass = !this.secretShowPass; })
         }
         .width('100%')
@@ -613,9 +633,9 @@ export struct SettingsWebDavPage {
           .type(this.secretShowPass ? InputType.Normal : InputType.Password)
           .showPasswordIcon(false)
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
+          .fontColor(this.pal.fg)
+          .placeholderColor(this.pal.dim2)
+          .backgroundColor(this.pal.surface2)
           .borderRadius(Tokens.rMd)
           .padding({ left: 12, right: 12 })
           .onChange((v: string) => {
@@ -626,29 +646,29 @@ export struct SettingsWebDavPage {
         if (this.secretError !== '') {
           Text(this.secretError)
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.err)
+            .fontColor(this.pal.err)
             .width('100%')
         }
 
         Text(this.secretWorking ? '正在加密并上传...' : '确认加密并上传到 WebDAV')
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .textAlign(TextAlign.Center)
           .width('100%')
           .padding({ top: 11, bottom: 11 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => { void this.confirmEncryptedWebDavUpload(); })
 
         Text('仅上传常规配置（不含 API Key）')
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .textAlign(TextAlign.Center)
           .width('100%')
           .padding({ top: 9, bottom: 9 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .onClick(() => {
             this.secretSheetOpen = false;
             this.resetSecretSheetUi();
@@ -658,7 +678,7 @@ export struct SettingsWebDavPage {
       } else {
         Text('检测到云端备份包含 AES-256-GCM 加密的 AI / 语音转写 API Key，请输入导出时设置的加密口令以一并恢复。')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .lineHeight(18)
           .width('100%')
 
@@ -669,9 +689,9 @@ export struct SettingsWebDavPage {
             .type(this.secretShowPass ? InputType.Normal : InputType.Password)
             .showPasswordIcon(false)
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
+            .fontColor(this.pal.fg)
+            .placeholderColor(this.pal.dim2)
+            .backgroundColor(this.pal.surface2)
             .borderRadius(Tokens.rMd)
             .padding({ left: 12, right: 12 })
             .onChange((v: string) => {
@@ -680,7 +700,7 @@ export struct SettingsWebDavPage {
             })
           Text(this.secretShowPass ? '隐藏' : '显示')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .onClick(() => { this.secretShowPass = !this.secretShowPass; })
         }
         .width('100%')
@@ -688,29 +708,29 @@ export struct SettingsWebDavPage {
         if (this.secretError !== '') {
           Text(this.secretError)
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.err)
+            .fontColor(this.pal.err)
             .width('100%')
         }
 
         Text(this.secretWorking ? '正在解密并恢复...' : '解密并恢复全部配置（含 API Key）')
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .textAlign(TextAlign.Center)
           .width('100%')
           .padding({ top: 11, bottom: 11 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => { void this.confirmWebDavDecryptRestore(false); })
 
         Text('跳过 API Key，仅恢复其他配置')
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .textAlign(TextAlign.Center)
           .width('100%')
           .padding({ top: 9, bottom: 9 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .onClick(() => { void this.confirmWebDavDecryptRestore(true); })
       }
         }
@@ -748,9 +768,26 @@ export struct SettingsWebDavPage {
   }
 
   @Builder
+  lanSyncSheet() {
+    SettingsLanSyncSheet({
+      initialMode: this.lanSyncInitialMode,
+      cfg: this.cfg,
+      onSaveApiKeyToggle: (v: boolean) => {
+        this.save((c: AppSettings) => { c.webDavBackupApiKeys = v; });
+      },
+      onImported: () => {
+        this.syncFromStore();
+      },
+      onClose: () => {
+        this.lanSyncSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
   pageTopBar() {
     SettingsHeader({
-      title: 'WebDAV 云同步与备份',
+      title: '设置备份与多设备同步',
       topInset: this.topInset,
       onBack: () => { this.stack.pop(); }
     })
@@ -784,10 +821,10 @@ export struct SettingsWebDavPage {
                     Text('导出或导入 .json 配置文件')
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                     Text('适用于重装、换机迁移；始终不含账号 Cookie 与 WebDAV 密码')
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .lineHeight(16)
                   }
                   .layoutWeight(1)
@@ -800,11 +837,11 @@ export struct SettingsWebDavPage {
                   Row({ space: 5 }) {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                       .fontSize(14)
-                      .fontColor([Tokens.accentInk])
+                      .fontColor([this.pal.accentInk])
                     Text(this.fileBusy ? '处理中' : '导出文件')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accentInk)
+                      .fontColor(this.pal.accentInk)
                       .maxLines(1)
                   }
                   .id('backup_quick_export_file_btn')
@@ -812,18 +849,18 @@ export struct SettingsWebDavPage {
                   .height(36)
                   .justifyContent(FlexAlign.Center)
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
+                  .backgroundColor(this.pal.accent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => { void this.runQuickExportFile(); })
 
                   Row({ space: 5 }) {
                     SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
                       .fontSize(14)
-                      .fontColor([Tokens.accent])
+                      .fontColor([this.pal.accent])
                     Text('分享文件')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .maxLines(1)
                   }
                   .id('backup_quick_share_file_btn')
@@ -831,18 +868,18 @@ export struct SettingsWebDavPage {
                   .height(36)
                   .justifyContent(FlexAlign.Center)
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => { void this.runQuickShareFile(); })
 
                   Row({ space: 5 }) {
                     SymbolGlyph($r('sys.symbol.folder'))
                       .fontSize(14)
-                      .fontColor([Tokens.fg])
+                      .fontColor([this.pal.fg])
                     Text('导入文件')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .maxLines(1)
                   }
                   .id('backup_quick_import_file_btn')
@@ -850,8 +887,8 @@ export struct SettingsWebDavPage {
                   .height(36)
                   .justifyContent(FlexAlign.Center)
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .border({ width: 0.75, color: Tokens.line })
+                  .backgroundColor(this.pal.surface2)
+                  .border({ width: 0.75, color: this.pal.line })
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => { void this.runQuickImportFile(); })
                 }
@@ -896,9 +933,9 @@ export struct SettingsWebDavPage {
             .id('local_json_backup_card')
             .width('100%')
             .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'local_json_backup'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'local_json_backup', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -918,6 +955,112 @@ export struct SettingsWebDavPage {
             })
 
             SettingsGroupTitle({
+              label: '局域网多设备直连同步',
+              entered: this.entered,
+              distanceVp: this.cardDist('g_wd_lan', 170)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_lan', n); })
+            Column() {
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.dot_radiowaves_left_and_right'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_lan', 200),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Column({ space: 2 }) {
+                    Text('同 Wi-Fi 设备间一键同步设置')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.fg)
+                    Text('无需配置网盘；手机、折叠屏、平板扫码、自动发现或输入 6 位配对码直连迁移全部设置')
+                      .fontSize(11.5)
+                      .fontColor(this.pal.dim2)
+                      .lineHeight(16)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Row({ space: 8 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.wifi'))
+                      .fontSize(14)
+                      .fontColor([this.pal.accentInk])
+                    Text('分享本机设置')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accentInk)
+                      .maxLines(1)
+                  }
+                  .id('lan_sync_quick_send_btn')
+                  .layoutWeight(1)
+                  .height(38)
+                  .justifyContent(FlexAlign.Center)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.openLanSyncSheet('send');
+                  })
+
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                      .fontSize(14)
+                      .fontColor([this.pal.accent])
+                    Text('接收设备设置')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .maxLines(1)
+                  }
+                  .id('lan_sync_quick_recv_btn')
+                  .layoutWeight(1)
+                  .height(38)
+                  .justifyContent(FlexAlign.Center)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.openLanSyncSheet('receive');
+                  })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            }
+            .id('lan_sync_card')
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'lan_sync', this.pal))
+            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .clip(true)
+            .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_lan', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .scale({
+              x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+              centerY: this.wave.scaleCenterY('c_wd_lan')
+            })
+            .animation(this.useBloom() && this.entered
+              ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_lan', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              : null)
+            .onAreaChange((_o: Area, n: Area) => {
+              this.wave.record('c_wd_lan', n);
+              this.recordAnchor('lan_sync', n);
+            })
+
+            SettingsGroupTitle({
               label: '快速填入常用服务端',
               entered: this.entered,
               distanceVp: this.cardDist('g_wd_preset', 260)
@@ -927,33 +1070,33 @@ export struct SettingsWebDavPage {
                 Text('坚果云')
                   .id('webdav_preset_jianguoyun')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                   .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(this.pal.accentSoft)
                   .onClick(() => {
                     this.applyServerPreset('https://dav.jianguoyun.com/dav/');
                   })
                 Text('Alist / OpenList')
                   .id('webdav_preset_alist')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.pal.fg)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                   .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .onClick(() => {
                     this.applyServerPreset('https://your-host/dav/');
                   })
                 Text('InfiniCloud')
                   .id('webdav_preset_infinicloud')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.pal.fg)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                   .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .onClick(() => {
                     this.applyServerPreset('https://your-node.teracloud.jp/dav/');
                   })
@@ -991,7 +1134,7 @@ export struct SettingsWebDavPage {
                   Text('服务端连接与同步目录')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.dim)
+                    .fontColor(this.pal.dim)
                     .layoutWeight(1)
                 }
                 .width('100%')
@@ -1008,16 +1151,16 @@ export struct SettingsWebDavPage {
                     glyphSize: 18,
                     slotSize: 20
                   })
-                  Text('服务地址').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
+                  Text('服务地址').fontSize(Tokens.fsBody).fontColor(this.pal.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavUrl, placeholder: 'https://dav.jianguoyun.com/dav/' })
                     .id('webdav_url_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
                     .placeholderFont({ size: Tokens.fsFoot })
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavUrl = v; }); })
@@ -1035,16 +1178,16 @@ export struct SettingsWebDavPage {
                     glyphSize: 18,
                     slotSize: 20
                   })
-                  Text('远程目录').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
+                  Text('远程目录').fontSize(Tokens.fsBody).fontColor(this.pal.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavRemoteDir, placeholder: '如 BalaBala 或 Sync/BalaBala' })
                     .id('webdav_remote_dir_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
                     .placeholderFont({ size: Tokens.fsFoot })
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavRemoteDir = v; }); })
@@ -1062,16 +1205,16 @@ export struct SettingsWebDavPage {
                     glyphSize: 18,
                     slotSize: 20
                   })
-                  Text('用户名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
+                  Text('用户名').fontSize(Tokens.fsBody).fontColor(this.pal.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavUser, placeholder: '邮箱或账号' })
                     .id('webdav_user_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
                     .placeholderFont({ size: Tokens.fsFoot })
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavUser = v; }); })
@@ -1089,7 +1232,7 @@ export struct SettingsWebDavPage {
                     glyphSize: 18,
                     slotSize: 20
                   })
-                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
+                  Text('应用密码').fontSize(Tokens.fsBody).fontColor(this.pal.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavPass, placeholder: '第三方应用专用密码' })
                     .id('webdav_pass_input')
                     .layoutWeight(1)
@@ -1098,15 +1241,15 @@ export struct SettingsWebDavPage {
                     .showPasswordIcon(false)
                     .fontSize(Tokens.fsFoot)
                     .placeholderFont({ size: Tokens.fsFoot })
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavPass = v; }); })
                   Text(this.showPass ? '隐藏' : '显示')
                     .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.accent)
+                    .fontColor(this.pal.accent)
                     .onClick(() => { this.showPass = !this.showPass; })
                 }
                 .width('100%')
@@ -1122,16 +1265,16 @@ export struct SettingsWebDavPage {
                     glyphSize: 18,
                     slotSize: 20
                   })
-                  Text('文件名').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width(68).maxLines(1)
+                  Text('文件名').fontSize(Tokens.fsBody).fontColor(this.pal.fg).width(68).maxLines(1)
                   TextInput({ text: this.cfg.webDavFileName, placeholder: 'balabala_backup.json' })
                     .id('webdav_filename_input')
                     .layoutWeight(1)
                     .height(38)
                     .fontSize(Tokens.fsFoot)
                     .placeholderFont({ size: Tokens.fsFoot })
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
+                    .fontColor(this.pal.fg)
+                    .placeholderColor(this.pal.dim2)
+                    .backgroundColor(this.pal.surface2)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10 })
                     .onChange((v: string) => { this.saveServerField((c: AppSettings) => { c.webDavFileName = v; }); })
@@ -1142,9 +1285,9 @@ export struct SettingsWebDavPage {
               .id('webdav_server_card')
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_server'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_server', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1167,7 +1310,7 @@ export struct SettingsWebDavPage {
                 Text('提示：服务地址填服务商 WebDAV 根地址（如坚果云 https://dav.jianguoyun.com/dav/），远程目录填同步子目录（如 BalaBala，支持多级路径并自动逐级创建）；若已在服务地址中填写完整目录，远程目录可留空。')
                   .id('webdav_path_guide_text')
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
                   .lineHeight(17)
                   .width('100%')
                   .padding({ left: 6, right: 6 })
@@ -1185,8 +1328,8 @@ export struct SettingsWebDavPage {
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.currentPathResolution().ok
-                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.fg)
-                        : (this.currentPathResolution().isEmptyUrl ? Tokens.fg : Tokens.err))
+                        ? (this.currentPathResolution().level === 'warn' ? this.pal.warn : this.pal.fg)
+                        : (this.currentPathResolution().isEmptyUrl ? this.pal.fg : this.pal.err))
                       .layoutWeight(1)
                     SymbolGlyph(this.currentPathResolution().ok
                       ? (this.currentPathResolution().level === 'warn'
@@ -1197,8 +1340,8 @@ export struct SettingsWebDavPage {
                         : $r('sys.symbol.exclamationmark_circle_fill')))
                       .fontSize(14)
                       .fontColor([this.currentPathResolution().ok
-                        ? (this.currentPathResolution().level === 'warn' ? Tokens.warn : Tokens.ok)
-                        : (this.currentPathResolution().isEmptyUrl ? Tokens.accent : Tokens.err)])
+                        ? (this.currentPathResolution().level === 'warn' ? this.pal.warn : this.pal.ok)
+                        : (this.currentPathResolution().isEmptyUrl ? this.pal.accent : this.pal.err)])
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
@@ -1207,7 +1350,7 @@ export struct SettingsWebDavPage {
                     Text('远端目录：' + this.currentPathResolution().displayDirUrl)
                       .id('webdav_path_preview_dir')
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim)
+                      .fontColor(this.pal.dim)
                       .lineHeight(17)
                       .wordBreak(WordBreak.BREAK_ALL)
                       .width('100%')
@@ -1215,7 +1358,7 @@ export struct SettingsWebDavPage {
                     Text('备份文件：' + this.currentPathResolution().normalizedFileName)
                       .id('webdav_path_preview_file')
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .lineHeight(17)
                       .wordBreak(WordBreak.BREAK_ALL)
                       .width('100%')
@@ -1236,10 +1379,10 @@ export struct SettingsWebDavPage {
                         .id('webdav_fill_default_dir_btn')
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                        .fontColor(this.pal.accent)
                         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
+                        .backgroundColor(this.pal.accentSoft)
                         .onClick(() => {
                           Haptics.tick();
                           this.saveServerField((c: AppSettings) => { c.webDavRemoteDir = DEFAULT_WEBDAV_REMOTE_DIR; });
@@ -1253,10 +1396,10 @@ export struct SettingsWebDavPage {
                         .id('webdav_fix_dav_prefix_btn')
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                        .fontColor(this.pal.accent)
                         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
+                        .backgroundColor(this.pal.accentSoft)
                         .onClick(() => {
                           Haptics.tick();
                           this.saveServerField((c: AppSettings) => {
@@ -1272,9 +1415,9 @@ export struct SettingsWebDavPage {
                 .width('100%')
                 .padding({ left: 12, right: 12, top: 10, bottom: 10 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_preview', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1353,9 +1496,9 @@ export struct SettingsWebDavPage {
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_apikey'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_apikey', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1392,7 +1535,7 @@ export struct SettingsWebDavPage {
         Row()
           .width(0)
           .height(0)
-          .bindSheet($$this.jsonSheetOpen, this.jsonBackupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.jsonSheetOpen, this.jsonBackupSheet(), this.buildBottomSheetOpts(() => {
             this.jsonSheetOpen = false;
             this.jsonInitialDraft = '';
             this.jsonInitialFileName = '';
@@ -1401,7 +1544,15 @@ export struct SettingsWebDavPage {
         Row()
           .width(0)
           .height(0)
-          .bindSheet($$this.secretSheetOpen, this.secretConfirmSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.lanSyncSheetOpen, this.lanSyncSheet(), this.buildBottomSheetOpts(() => {
+            this.lanSyncSheetOpen = false;
+            void LanSettingsSyncService.stopHosting();
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.secretSheetOpen, this.secretConfirmSheet(), this.buildBottomSheetOpts(() => {
             this.secretSheetOpen = false;
             this.pendingWebDavBody = '';
             this.resetSecretSheetUi();
@@ -1409,7 +1560,7 @@ export struct SettingsWebDavPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1424,6 +1575,6 @@ export struct SettingsWebDavPage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

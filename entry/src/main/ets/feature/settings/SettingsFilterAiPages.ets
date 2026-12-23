@@ -4,8 +4,11 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
+import { UpSpaceRouteParam } from '../../common/Types';
 import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { countUniqueLocalBlockedUps } from '../../core/filter/LocalBlacklistHelper';
 import {
@@ -31,6 +34,26 @@ import {
   SettingsToggleRow,
   settingsCardBorder
 } from './SettingsWidgets';
+import {
+  UnifiedRuleRowItem,
+  UnifiedUpKind,
+  UnifiedUpRowItem,
+  buildUnifiedOnlyUpRows,
+  buildUnifiedRuleRows,
+  buildUnifiedWhitelistUpRows,
+  filterUnifiedRuleRows,
+  filterUnifiedUpRows,
+  formatListCountLabel,
+  hasDuplicateUpEntry,
+  parseUpRuleInput,
+  resolveListSheetMaxHeightVp,
+  shouldShowListSearchToggle
+} from './UpListHelpers';
+import {
+  UnifiedListSearchBar,
+  UnifiedRuleRowView,
+  UnifiedUpRowView
+} from './UpListWidgets';
 
 export {
   SettingsAiSummaryPage,
@@ -110,8 +133,10 @@ export struct SettingsHomeFilterPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dislikedVideosTick') @Watch('onDislikedTick') dislikedVideosTick: number = 0;
@@ -119,9 +144,17 @@ export struct SettingsHomeFilterPage {
 
   @State private filter: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
   @State private blockedMids: number[] = PrefsStore.loadBlockedMids();
+  @State private whitelistUpRows: UnifiedUpRowItem[] = [];
+  @State private onlyUpRows: UnifiedUpRowItem[] = [];
+  @State private blockedKwRows: UnifiedRuleRowItem[] = [];
+  @State private onlyKwRows: UnifiedRuleRowItem[] = [];
+  @State private blockedZoneRows: UnifiedRuleRowItem[] = [];
+  @State private onlyZoneRows: UnifiedRuleRowItem[] = [];
   @State private dislikedCount: number = PrefsStore.dislikedVideoCount();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
+  @State private sheetSearchOpen: boolean = false;
+  @State private sheetSearchQuery: string = '';
   @State private tagDraft: string = '';
   @State private profileNameDraft: string = '';
   @State private entered: boolean = true;
@@ -182,8 +215,18 @@ export struct SettingsHomeFilterPage {
   private syncFromStore(): void {
     this.filter = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
     this.blockedMids = PrefsStore.loadBlockedMids();
+    this.rebuildUnifiedRows();
     this.dislikedCount = PrefsStore.dislikedVideoCount();
     this.lastRev = this.settingsRev;
+  }
+
+  private rebuildUnifiedRows(): void {
+    this.whitelistUpRows = buildUnifiedWhitelistUpRows(this.filter.whitelistUps);
+    this.onlyUpRows = buildUnifiedOnlyUpRows(this.filter.onlyUps);
+    this.blockedKwRows = buildUnifiedRuleRows(this.filter.blockedKeywords, 'blocked_kw');
+    this.onlyKwRows = buildUnifiedRuleRows(this.filter.onlyKeywords, 'only_kw');
+    this.blockedZoneRows = buildUnifiedRuleRows(this.filter.blockedZones, 'blocked_zone');
+    this.onlyZoneRows = buildUnifiedRuleRows(this.filter.onlyZones, 'only_zone');
   }
 
   private blockedUpTotalCount(): number {
@@ -196,8 +239,11 @@ export struct SettingsHomeFilterPage {
     }
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
       this.sheetOpen = false;
+      this.sheetSearchOpen = false;
+      this.sheetSearchQuery = '';
     });
     opts.preferType = SheetType.BOTTOM;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     this.cachedSheetOpts = opts;
     return opts;
   }
@@ -238,46 +284,139 @@ export struct SettingsHomeFilterPage {
     PrefsStore.saveSettings(s);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.filter = HomeFilterEngine.cloneConfig(s.homeFilter);
+    this.rebuildUnifiedRows();
   }
 
   private openSheet(k: string): void {
     this.sheetKind = k;
     this.tagDraft = '';
+    this.sheetSearchOpen = false;
+    this.sheetSearchQuery = '';
     this.profileNameDraft = '';
     this.sheetOpen = true;
   }
 
-  private currentList(): string[] {
-    if (this.sheetKind === 'blockedUps') {
-      const names: string[] = [];
-      for (let i = 0; i < this.filter.blockedUps.length; i++) {
-        names.push(this.filter.blockedUps[i].name !== '' ? this.filter.blockedUps[i].name : ('UID:' + this.filter.blockedUps[i].mid));
-      }
-      return names;
-    }
+  private isUpListSheet(): boolean {
+    return this.sheetKind === 'whitelistUps' || this.sheetKind === 'onlyUps';
+  }
+
+  private activeUpKind(): UnifiedUpKind {
+    return this.sheetKind === 'whitelistUps' ? 'whitelist' : 'only';
+  }
+
+  private activeUpRowsAll(): UnifiedUpRowItem[] {
     if (this.sheetKind === 'whitelistUps') {
-      const names: string[] = [];
-      for (let i = 0; i < this.filter.whitelistUps.length; i++) {
-        names.push(this.filter.whitelistUps[i].name !== '' ? this.filter.whitelistUps[i].name : ('UID:' + this.filter.whitelistUps[i].mid));
-      }
-      return names;
+      return this.whitelistUpRows;
     }
     if (this.sheetKind === 'onlyUps') {
-      return this.filter.onlyUps;
-    }
-    if (this.sheetKind === 'blockedKws') {
-      return this.filter.blockedKeywords;
-    }
-    if (this.sheetKind === 'onlyKws') {
-      return this.filter.onlyKeywords;
-    }
-    if (this.sheetKind === 'blockedZones') {
-      return this.filter.blockedZones;
-    }
-    if (this.sheetKind === 'onlyZones') {
-      return this.filter.onlyZones;
+      return this.onlyUpRows;
     }
     return [];
+  }
+
+  private activeUpRowsFiltered(): UnifiedUpRowItem[] {
+    return filterUnifiedUpRows(this.activeUpRowsAll(), this.sheetSearchQuery);
+  }
+
+  private activeRuleRowsAll(): UnifiedRuleRowItem[] {
+    if (this.sheetKind === 'blockedKws') {
+      return this.blockedKwRows;
+    }
+    if (this.sheetKind === 'onlyKws') {
+      return this.onlyKwRows;
+    }
+    if (this.sheetKind === 'blockedZones') {
+      return this.blockedZoneRows;
+    }
+    if (this.sheetKind === 'onlyZones') {
+      return this.onlyZoneRows;
+    }
+    return [];
+  }
+
+  private activeRuleRowsFiltered(): UnifiedRuleRowItem[] {
+    return filterUnifiedRuleRows(this.activeRuleRowsAll(), this.sheetSearchQuery);
+  }
+
+  private hasActiveZone(z: string): boolean {
+    const list: string[] = this.sheetKind === 'blockedZones' ? this.filter.blockedZones : this.filter.onlyZones;
+    return list.indexOf(z) >= 0;
+  }
+
+  private toggleZoneQuick(z: string): void {
+    if (this.hasActiveZone(z)) {
+      this.removeRuleByText(z);
+    } else {
+      this.addTag(z);
+    }
+  }
+
+  private listSheetInputPlaceholder(): string {
+    if (this.sheetKind === 'whitelistUps') {
+      return '输入 UP 的 UID 或昵称...';
+    }
+    if (this.sheetKind === 'onlyUps') {
+      return '输入仅看 UP 的昵称或 UID...';
+    }
+    if (this.sheetKind === 'blockedKws' || this.sheetKind === 'onlyKws') {
+      return '输入关键词或 /正则表达式/...';
+    }
+    return '输入分区名称，或点击下方常用分区...';
+  }
+
+  private listSheetCardIcon(): Resource {
+    if (this.sheetKind === 'whitelistUps') {
+      return $r('sys.symbol.person_badge_checkmark');
+    }
+    if (this.sheetKind === 'onlyUps') {
+      return $r('sys.symbol.person_badge_star');
+    }
+    if (this.sheetKind === 'blockedKws') {
+      return $r('sys.symbol.doc_text_badge_nosign');
+    }
+    if (this.sheetKind === 'onlyKws') {
+      return $r('sys.symbol.doc_text_badge_checkmark');
+    }
+    if (this.sheetKind === 'blockedZones') {
+      return $r('sys.symbol.nosign');
+    }
+    return $r('sys.symbol.square_grid_2x2');
+  }
+
+  private listSheetCardLabel(): string {
+    if (this.sheetKind === 'whitelistUps') {
+      return '豁免白名单 UP 主';
+    }
+    if (this.sheetKind === 'onlyUps') {
+      return '仅看 UP 主';
+    }
+    if (this.sheetKind === 'blockedKws') {
+      return '已添加屏蔽词 / 正则';
+    }
+    if (this.sheetKind === 'onlyKws') {
+      return '已添加仅看关键词';
+    }
+    if (this.sheetKind === 'blockedZones') {
+      return '已屏蔽分区';
+    }
+    return '已选仅看分区';
+  }
+
+  private openUpSpaceFromSheet(mid: number, name: string): void {
+    if (mid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    this.sheetOpen = false;
+    const p: UpSpaceRouteParam = { mid: mid, name: name, face: '' };
+    this.stack.pushPathByName('up_space', p);
+  }
+
+  private openBlacklistPageFromSheet(): void {
+    Haptics.tap();
+    this.sheetOpen = false;
+    const p: SettingsRouteParam = { anchorId: this.sheetKind === 'whitelistUps' ? 'bl_whitelist' : 'bl_ups' };
+    this.stack.pushPathByName('settings_blacklist', p);
   }
 
   private addTag(raw: string): void {
@@ -287,10 +426,22 @@ export struct SettingsHomeFilterPage {
     }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'whitelistUps') {
-      const asNum: number = Number(val);
-      next.whitelistUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
-    } else if (this.sheetKind === 'onlyUps' && next.onlyUps.indexOf(val) < 0) {
-      next.onlyUps.push(val);
+      const parsed = parseUpRuleInput(val);
+      if (parsed === null) {
+        return;
+      }
+      if (hasDuplicateUpEntry(next.whitelistUps, parsed)) {
+        this.tagDraft = '';
+        Toast.info('该 UP 已在共享白名单中');
+        return;
+      }
+      next.whitelistUps.push({ mid: parsed.mid, name: parsed.name });
+    } else if (this.sheetKind === 'onlyUps') {
+      const lowerVal: string = val.toLowerCase();
+      const dup: boolean = next.onlyUps.some((s: string) => s.trim().toLowerCase() === lowerVal);
+      if (!dup) {
+        next.onlyUps.push(val);
+      }
     } else if (this.sheetKind === 'blockedKws' && next.blockedKeywords.indexOf(val) < 0) {
       next.blockedKeywords.push(val);
     } else if (this.sheetKind === 'onlyKws' && next.onlyKeywords.indexOf(val) < 0) {
@@ -305,23 +456,54 @@ export struct SettingsHomeFilterPage {
     Haptics.tick();
   }
 
-  private removeTagAt(idx: number): void {
+  private removeUpRow(row: UnifiedUpRowItem): void {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'whitelistUps') {
-      next.whitelistUps.splice(idx, 1);
+      const lowerTarget: string = row.name.trim().toLowerCase();
+      next.whitelistUps = next.whitelistUps.filter((b: BlockedUpEntry) => {
+        if (row.mid > 0) {
+          return b.mid !== row.mid;
+        }
+        return !(b.mid <= 0 && (b.name ?? '').trim().toLowerCase() === lowerTarget);
+      });
     } else if (this.sheetKind === 'onlyUps') {
-      next.onlyUps.splice(idx, 1);
-    } else if (this.sheetKind === 'blockedKws') {
-      next.blockedKeywords.splice(idx, 1);
-    } else if (this.sheetKind === 'onlyKws') {
-      next.onlyKeywords.splice(idx, 1);
-    } else if (this.sheetKind === 'blockedZones') {
-      next.blockedZones.splice(idx, 1);
-    } else if (this.sheetKind === 'onlyZones') {
-      next.onlyZones.splice(idx, 1);
+      const lowerTarget: string = row.rawValue.trim().toLowerCase();
+      next.onlyUps = next.onlyUps.filter((s: string) => {
+        if (row.mid > 0) {
+          const parsed = parseUpRuleInput(s);
+          if (parsed !== null && parsed.mid === row.mid) {
+            return false;
+          }
+        }
+        return s.trim().toLowerCase() !== lowerTarget;
+      });
     }
     this.commit(next);
     Haptics.soft();
+  }
+
+  private removeRuleByText(text: string): void {
+    const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+    if (this.sheetKind === 'blockedKws') {
+      next.blockedKeywords = next.blockedKeywords.filter((k: string) => k.trim() !== text);
+    } else if (this.sheetKind === 'onlyKws') {
+      next.onlyKeywords = next.onlyKeywords.filter((k: string) => k.trim() !== text);
+    } else if (this.sheetKind === 'blockedZones') {
+      next.blockedZones = next.blockedZones.filter((k: string) => k.trim() !== text);
+    } else if (this.sheetKind === 'onlyZones') {
+      next.onlyZones = next.onlyZones.filter((k: string) => k.trim() !== text);
+    }
+    this.commit(next);
+    Haptics.soft();
+  }
+
+  @Builder
+  sheetCardDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.pal.line)
+      .margin({ left: 14 })
   }
 
   private listSheetTitle(): string {
@@ -563,78 +745,277 @@ export struct SettingsHomeFilterPage {
         }
       })
     } else {
-      // 通用标签列表编辑（白名单 / 仅看 UP / 关键词 / 分区）
+      // 统一列表编辑抽屉（共享白名单 / 仅看 UP / 关键词 / 分区，与黑白名单页同款圆角卡片与两行条目视觉）
       Column({ space: 12 }) {
-        Text(this.listSheetTitle())
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-
         Row({ space: 8 }) {
-          TextInput({ text: this.tagDraft, placeholder: '输入后点击添加...' })
-            .layoutWeight(1)
-            .height(40)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => { this.tagDraft = v; })
-            .onSubmit(() => { this.addTag(this.tagDraft); })
-
-          Text('添加')
-            .fontSize(Tokens.fsFoot)
+          Text(this.listSheetTitle())
+            .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (shouldShowListSearchToggle(
+            this.isUpListSheet() ? this.activeUpRowsAll().length : this.activeRuleRowsAll().length,
+            this.sheetSearchOpen
+          )) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(13)
+                .fontColor([this.sheetSearchOpen ? this.pal.accent : this.pal.dim])
+            }
+            .id('home_filter_sheet_search_toggle')
+            .accessibilityText('搜索列表条目')
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.sheetSearchOpen ? this.pal.accentSoft : this.pal.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tick();
+              this.sheetSearchOpen = !this.sheetSearchOpen;
+              if (!this.sheetSearchOpen) {
+                this.sheetSearchQuery = '';
+              }
+            })
+          }
+
+          if (this.sheetKind === 'whitelistUps') {
+            Row({ space: 3 }) {
+              Text('黑白名单')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(10)
+                .fontColor([this.pal.accent])
+            }
+            .id('home_filter_open_blacklist_btn')
+            .padding({ left: 10, right: 8, top: 6, bottom: 6 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .onClick(() => { this.addTag(this.tagDraft); })
+            .backgroundColor(this.pal.accentSoft)
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.openBlacklistPageFromSheet();
+            })
+          }
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.sheetSearchOpen) {
+          UnifiedListSearchBar({
+            query: this.sheetSearchQuery,
+            placeholder: this.isUpListSheet() ? '搜索昵称或 UID...' : '搜索已添加的规则...',
+            inputId: 'home_filter_sheet_search_input',
+            onQueryChange: (v: string) => { this.sheetSearchQuery = v; },
+            onClear: () => { this.sheetSearchQuery = ''; }
+          })
+        } else {
+          Row({ space: 8 }) {
+            TextInput({ text: this.tagDraft, placeholder: this.listSheetInputPlaceholder() })
+              .id('home_filter_sheet_add_input')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(Tokens.fsFoot)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface2)
+              .fontColor(this.pal.fg)
+              .placeholderColor(this.pal.dim2)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.tagDraft = v; })
+              .onSubmit(() => { this.addTag(this.tagDraft); })
+
+            Text('添加')
+              .id('home_filter_sheet_add_btn')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.pal.accentInk)
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.accent)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => { this.addTag(this.tagDraft); })
+          }
+          .width('100%')
+        }
 
         if (this.sheetKind === 'blockedZones' || this.sheetKind === 'onlyZones') {
           Text('常用分区快捷点选')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(COMMON_BILI_ZONES, (z: string) => {
-              Text('+ ' + z)
-                .fontSize(12)
-                .fontColor(this.currentList().indexOf(z) >= 0 ? Tokens.accent : Tokens.dim)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.currentList().indexOf(z) >= 0 ? Tokens.accentSoft : Tokens.surface2)
-                .margin({ right: 6, bottom: 6 })
-                .onClick(() => { this.addTag(z); })
+              Row({ space: 4 }) {
+                SymbolGlyph(this.hasActiveZone(z) ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus'))
+                  .fontSize(10.5)
+                  .fontColor([this.hasActiveZone(z) ? this.pal.accent : this.pal.dim])
+                Text(z)
+                  .fontSize(12)
+                  .fontWeight(this.hasActiveZone(z) ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.hasActiveZone(z) ? this.pal.accent : this.pal.dim)
+              }
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.hasActiveZone(z) ? this.pal.accentSoft : this.pal.surface2)
+              .margin({ right: 6, bottom: 6 })
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => { this.toggleZoneQuick(z); })
             }, (z: string) => z)
           }
           .width('100%')
         }
 
-        if (this.currentList().length === 0) {
-          Text('暂无规则条目')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .padding({ top: 10, bottom: 10 })
-        } else {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.currentList(), (t: string, idx: number) => {
-              Row({ space: 6 }) {
-                Text(t).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
-              }
-              .padding({ left: 11, right: 9, top: 6, bottom: 6 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
-              .margin({ right: 8, bottom: 8 })
-              .onClick(() => { this.removeTagAt(idx); })
-            }, (t: string, idx: number) => t + '_' + idx)
+        Column() {
+          Row({ space: 8 }) {
+            SymbolGlyph(this.listSheetCardIcon())
+              .fontSize(17)
+              .fontColor([this.pal.accent])
+              .flexShrink(0)
+            Text(this.listSheetCardLabel())
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .layoutWeight(1)
+            Text(formatListCountLabel(
+              this.isUpListSheet() ? this.activeUpRowsFiltered().length : this.activeRuleRowsFiltered().length,
+              this.isUpListSheet() ? this.activeUpRowsAll().length : this.activeRuleRowsAll().length,
+              this.isUpListSheet() ? '人' : '条',
+              this.sheetSearchQuery
+            ))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.pal.dim2)
+              .flexShrink(0)
           }
           .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.isUpListSheet()) {
+            if (this.activeUpRowsAll().length === 0) {
+              this.sheetCardDivider()
+              Text(this.sheetKind === 'whitelistUps'
+                ? '暂无白名单 UP，加入后全站免受关键词与质量阈值过滤'
+                : '暂无仅看 UP，开启首页质量筛选后仅展示所列 UP 内容')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim2)
+                .lineHeight(18)
+                .width('100%')
+                .padding(14)
+            } else if (this.activeUpRowsFiltered().length === 0) {
+              this.sheetCardDivider()
+              Text('未找到匹配「' + this.sheetSearchQuery.trim() + '」的 UP')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim2)
+                .width('100%')
+                .padding(14)
+            } else {
+              Scroll() {
+                Column() {
+                  ForEach(this.activeUpRowsFiltered(), (row: UnifiedUpRowItem) => {
+                    Column() {
+                      this.sheetCardDivider()
+                      UnifiedUpRowView({
+                        kind: this.activeUpKind(),
+                        mid: row.mid,
+                        primaryText: row.primaryText,
+                        secondaryText: row.secondaryText,
+                        canOpenSpace: row.canOpenSpace,
+                        inSheet: true,
+                        loggedIn: false,
+                        showAccountSync: false,
+                        actionLabel: '移出',
+                        accentAction: false,
+                        rowId: 'home_filter_up_row_' + row.stableKey,
+                        removeBtnId: 'home_filter_remove_' + row.stableKey,
+                        onOpenSpace: () => {
+                          this.openUpSpaceFromSheet(row.mid, row.name);
+                        },
+                        onRemove: () => {
+                          this.removeUpRow(row);
+                        }
+                      })
+                    }
+                    .width('100%')
+                  }, (row: UnifiedUpRowItem) => row.stableKey)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .constraintSize({
+                maxHeight: resolveListSheetMaxHeightVp(this.winHeightVp, false, this.sheetSearchOpen)
+              })
+              .align(Alignment.Top)
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+            }
+          } else {
+            if (this.activeRuleRowsAll().length === 0) {
+              this.sheetCardDivider()
+              Text(this.sheetKind === 'blockedZones' || this.sheetKind === 'onlyZones'
+                ? '暂未添加分区规则，可在上方输入或直接点选常用分区'
+                : '暂无关键词规则，支持普通子串与 /广告|推广/i 格式正则表达式')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim2)
+                .lineHeight(18)
+                .width('100%')
+                .padding(14)
+            } else if (this.activeRuleRowsFiltered().length === 0) {
+              this.sheetCardDivider()
+              Text('未找到匹配「' + this.sheetSearchQuery.trim() + '」的规则')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.pal.dim2)
+                .width('100%')
+                .padding(14)
+            } else {
+              Scroll() {
+                Column() {
+                  ForEach(this.activeRuleRowsFiltered(), (row: UnifiedRuleRowItem) => {
+                    Column() {
+                      this.sheetCardDivider()
+                      UnifiedRuleRowView({
+                        text: row.text,
+                        isRegex: row.isRegex,
+                        inSheet: true,
+                        actionLabel: '移除',
+                        removeBtnId: 'home_filter_rule_remove_' + row.text,
+                        onRemove: () => {
+                          this.removeRuleByText(row.text);
+                        }
+                      })
+                    }
+                    .width('100%')
+                  }, (row: UnifiedRuleRowItem) => row.stableKey)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .constraintSize({
+                maxHeight: resolveListSheetMaxHeightVp(
+                  this.winHeightVp,
+                  this.sheetKind === 'blockedZones' || this.sheetKind === 'onlyZones',
+                  this.sheetSearchOpen
+                )
+              })
+              .align(Alignment.Top)
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+            }
+          }
         }
+        .id('home_filter_unified_list_card')
+        .width('100%')
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(this.pal.surface2)
+        .border({ width: 0.5, color: this.pal.line })
+        .clip(true)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
@@ -652,8 +1033,9 @@ export struct SettingsHomeFilterPage {
 
   build() {
     NavDestination() {
-      Scroll(this.scroller) {
-        Column() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll(this.scroller) {
+          Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -942,7 +1324,7 @@ export struct SettingsHomeFilterPage {
                 icon: $r('sys.symbol.person_badge_nosign'),
                 title: '屏蔽 UP',
                 subtitle: '支持查看拉黑时间、填写拉黑备注与切换排序',
-                valueText: this.blockedUpTotalCount() > 0 ? (this.blockedUpTotalCount() + ' 项') : '',
+                valueText: this.blockedUpTotalCount() > 0 ? (this.blockedUpTotalCount() + ' 人') : '',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('blockedUps'); }
@@ -953,22 +1335,24 @@ export struct SettingsHomeFilterPage {
                 icon: $r('sys.symbol.person_badge_checkmark'),
                 title: '共享 UP 白名单',
                 subtitle: '白名单 UP 在全站免受关键词与质量阈值过滤',
-                valueText: this.filter.whitelistUps.length > 0 ? (this.filter.whitelistUps.length + ' 项') : '',
+                valueText: this.whitelistUpRows.length > 0 ? (this.whitelistUpRows.length + ' 人') : '',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('whitelistUps'); }
               })
+              .id('home_filter_whitelist_ups_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.person_badge_star'),
                 title: '仅看 UP',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
-                valueText: this.filter.onlyUps.length > 0 ? (this.filter.onlyUps.length + ' 项') : '',
+                valueText: this.onlyUpRows.length > 0 ? (this.onlyUpRows.length + ' 人') : '',
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('onlyUps'); }
               })
+              .id('home_filter_only_ups_row')
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -1000,42 +1384,46 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.doc_text_badge_nosign'),
                 title: '屏蔽标题关键词',
-                valueText: this.filter.blockedKeywords.length > 0 ? (this.filter.blockedKeywords.length + ' 项') : '',
+                valueText: this.blockedKwRows.length > 0 ? (this.blockedKwRows.length + ' 条') : '',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('blockedKws'); }
               })
+              .id('home_filter_blocked_kws_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.doc_text_badge_checkmark'),
                 title: '仅看标题关键词',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
-                valueText: this.filter.onlyKeywords.length > 0 ? (this.filter.onlyKeywords.length + ' 项') : '',
+                valueText: this.onlyKwRows.length > 0 ? (this.onlyKwRows.length + ' 条') : '',
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('onlyKws'); }
               })
+              .id('home_filter_only_kws_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.nosign'),
                 title: '屏蔽分区',
-                valueText: this.filter.blockedZones.length > 0 ? (this.filter.blockedZones.length + ' 项') : '',
+                valueText: this.blockedZoneRows.length > 0 ? (this.blockedZoneRows.length + ' 项') : '',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('blockedZones'); }
               })
+              .id('home_filter_blocked_zones_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.square_grid_2x2'),
                 title: '仅看分区',
                 subtitle: this.filter.enabled ? '' : '需先开启上方「启用首页质量筛选」',
-                valueText: this.filter.onlyZones.length > 0 ? (this.filter.onlyZones.length + ' 项') : '',
+                valueText: this.onlyZoneRows.length > 0 ? (this.onlyZoneRows.length + ' 项') : '',
                 disabled: !this.filter.enabled,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_kw_zone', 760),
                 onTap: () => { this.openSheet('onlyZones'); }
               })
+              .id('home_filter_only_zones_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.eye_slash'),
@@ -1134,8 +1522,15 @@ export struct SettingsHomeFilterPage {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
-      .backgroundColor(Tokens.bg)
-      .bindSheet($$this.sheetOpen, this.filterSheet(), this.filterSheetOpts())
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.sheetOpen, this.filterSheet(), this.filterSheetOpts())
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1150,6 +1545,6 @@ export struct SettingsHomeFilterPage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pal.bg)
   }
 }

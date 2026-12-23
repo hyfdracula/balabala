@@ -125,7 +125,7 @@ export struct SettingsSimpleModePage {
     if (id === 'home_filter') { return $r('sys.symbol.funnel'); }
     if (id === 'dafeiyu') { return $r('sys.symbol.AI_shield'); }
     if (id === 'blacklist') { return $r('sys.symbol.nosign'); }
-    if (id === 'webdav') { return $r('sys.symbol.gearshape'); }
+    if (id === 'webdav') { return $r('sys.symbol.arrow_left_arrow_right'); }
     if (id === 'mine_modules') { return $r('sys.symbol.slider_horizontal_2'); }
     if (id === 'incognito') { return $r('sys.symbol.eye_slash'); }
     if (id === 'open_bili_links') { return $r('sys.symbol.link'); }

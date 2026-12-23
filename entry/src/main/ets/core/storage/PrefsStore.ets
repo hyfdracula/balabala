@@ -279,6 +279,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'app_icon',
   'play_settings',
   'danmaku',
+  'webdav',
   'incognito',
   'open_bili_links',
   'wifi_download',
