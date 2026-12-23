@@ -16,6 +16,12 @@ import {
   CommentHitUser
 } from './AiCommentGuard';
 import { DafeiyuMatchResult, DafeiyuRuleEngine } from './DafeiyuRuleEngine';
+import {
+  DYN_LOTTERY_FILTER_OFF,
+  DynLotteryFilterMode,
+  normalizeDynLotteryFilterMode,
+  shouldFilterDynamicByLotteryMode
+} from './DynamicLotteryRules';
 
 export interface CommentFilterOutcome {
   items: CommentItem[];
@@ -163,6 +169,7 @@ export function computeDynamicFilterSignature(cfg: AppSettings): string {
     (cfg.blockChargeDyn ? '1' : '0') + '|' +
     (cfg.blockDynVideo ? '1' : '0') + '|' +
     (cfg.blockDynLive ? '1' : '0') + '|' +
+    normalizeDynLotteryFilterMode(cfg.dynLotteryFilterMode) + '|' +
     cfg.dynBlockedKeywords.join('\u0001') + '|' +
     blockedSig.join('\u0002') + '|' +
     String(cfg.homeFilter.whitelistUps.length);
@@ -682,6 +689,10 @@ export class HomeFilterEngine {
         continue;
       }
       if (appCfg.blockDynLive && isLiveNotificationDynamic(d)) {
+        continue;
+      }
+      const lotteryMode: DynLotteryFilterMode = normalizeDynLotteryFilterMode(appCfg.dynLotteryFilterMode);
+      if (lotteryMode !== DYN_LOTTERY_FILTER_OFF && shouldFilterDynamicByLotteryMode(d, lotteryMode)) {
         continue;
       }
       if (!whitelisted && appCfg.blockDynVideo && d.type === 'DYNAMIC_TYPE_AV') {

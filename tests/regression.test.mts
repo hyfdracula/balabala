@@ -376,6 +376,13 @@ import {
   parseBiliLink
 } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
+  CLIPBOARD_BANNER_AUTO_HIDE_MS,
+  CLIPBOARD_LINK_PROMPT_DEFAULT,
+  extractClipboardBiliCandidate,
+  resolveClipboardBannerBottomVp,
+  shouldShowClipboardLinkPrompt
+} from '../entry/src/main/ets/common/ClipboardLinkRules.ets';
+import {
   EMPTY_WATCH_PROGRESS_DISPLAY,
   WatchProgressMemoryIndex,
   countWatchedDisplays,
@@ -905,8 +912,29 @@ import {
   detectRawDynamicIsGoods,
   hasRichTextGoodsNode,
   mapDynamicThumbErrorMessage,
+  parseDynamicItem,
   shouldUseArchiveLikeForDynamic
 } from '../entry/src/main/ets/core/api/BiliDynamicApi.ets';
+import {
+  DYN_LOTTERY_FILTER_ALL,
+  DYN_LOTTERY_FILTER_DEFAULT,
+  DYN_LOTTERY_FILTER_OFF,
+  DYN_LOTTERY_FILTER_RESULT_ONLY,
+  detectRawDynamicIsLottery,
+  dynLotteryFilterShortLabel,
+  dynLotteryFilterSubtitle,
+  dynLotteryFilterToastFeedback,
+  hasLotteryUrlInText,
+  hasRichTextLotteryNode,
+  isLotteryNoticeText,
+  isLotteryNotificationDynamic,
+  isLotteryResultNoticeDynamic,
+  isLotteryResultNoticeText,
+  isLotteryUrl,
+  isReserveLotteryInfo,
+  normalizeDynLotteryFilterMode,
+  shouldFilterDynamicByLotteryMode
+} from '../entry/src/main/ets/core/filter/DynamicLotteryRules.ets';
 import {
   extractCommentJumpMeta,
   hasCommercialUrlInText,
@@ -1741,6 +1769,15 @@ import {
   storyIsSponsorSegmentHit,
   storyResolveUserSeekSponsorJump
 } from '../entry/src/main/ets/feature/story/StorySponsorRules.ets';
+import {
+  resolveStoryToolSheetLayout,
+  STORY_MORE_SHEET_MAX_VP,
+  STORY_MORE_SHEET_RATIO,
+  STORY_QUALITY_SHEET_MAX_VP,
+  STORY_QUALITY_SHEET_RATIO,
+  STORY_TOOL_SHEET_DEFAULT_MAX_VP,
+  STORY_TOOL_SHEET_DEFAULT_RATIO
+} from '../entry/src/main/ets/feature/story/StorySheetLayoutRules.ets';
 import {
   FAV_SWIPE_CLICK_GUARD_MS,
   FAV_SWIPE_DIR_RATIO,
@@ -5434,24 +5471,27 @@ describe('Suite 32: Sub-reply sheet horizontal swipe, hit-test guard & wide-spli
     assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: false, anySheetOpen: false }), false);
     assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
 
-    // Sub-reply sheet open in non-fullscreen -> disable Swiper, reject pan gesture, and block info-panel hit-test
-    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), true);
+    // Sub-reply sheet open in non-fullscreen:
+    // Keep Swiper PanEvent permanently mounted (never tear down via disableSwipe(true) -> RemovePanEvent),
+    // and rely on InfoPanel BLOCK_DESCENDANTS + live onGestureRecognizerJudgeBegin rejection (#410 x #557)
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), false);
     assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: true, subSheetDismissing: false, anySheetOpen: true }), true);
     assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: true, isFullscreen: false }), true);
 
-    // Sub-reply sheet dismissing (~250ms transition where subSheetOpen=false, subSheetDismissing=true):
-    // Reactive attributes must already be false (never depend on non-@State subSheetDismissing),
-    // while live gesture judge continues rejecting stray horizontal swipes until onDisappear clears subSheetDismissing
+    // Sub-reply sheet dismissing (660~1233ms API 26 spring tail where subSheetOpen=false, subSheetDismissing=true):
+    // Visual exit finishes in ~200-250ms; Swiper must accept horizontal swipes immediately after subSheetOpen=false
+    // instead of rejecting for ~1s and letting ArkUI degenerate the drag into a comment-row CLK RACC (#557)
     assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: false }), false);
     assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
-    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false }), false);
 
-    // Fullscreen sub-reply sheet: info panel is Visibility.None, no need to set BLOCK_DESCENDANTS; Swiper stays disabled
+    // Fullscreen sub-reply sheet: info panel is Visibility.None, no need to set BLOCK_DESCENDANTS; gesture judge still rejects
     assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: true, isFullscreen: true }), false);
-    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), true);
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: true, subSheetDismissing: false, anySheetOpen: true }), true);
 
-    // Other modal sheets open -> Swiper stays disabled while info-panel BLOCK_DESCENDANTS is scoped to enableOutsideInteractive subSheet
-    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: true }), true);
+    // Other modal sheets open -> gesture judge rejects without tearing down Swiper PanEvent; BLOCK_DESCENDANTS stays scoped to subSheet
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: true }), false);
     assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: false, anySheetOpen: true }), true);
     assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
 
@@ -34570,6 +34610,887 @@ describe('Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Rou
       ['AppCtx.ets', ctxSrc],
       ['PlayerIntroTab.ets', introSrc]
     ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 188: Post-SubReply Horizontal Swipe Recovery & Zero PanEvent Teardown (#557)
+// ============================================================================
+describe('Suite 188: Post-SubReply Horizontal Swipe Recovery & Zero PanEvent Teardown (#557)', () => {
+  it('never tears down Swiper PanEvent via disableSwipe(true) and allows horizontal swipe immediately once subSheetOpen turns false despite bindSheet spring-tail subSheetDismissing', () => {
+    // Open sub-reply sheet: keep Swiper PanEvent mounted, block via BLOCK_DESCENDANTS + live gesture judge
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: true, anySheetOpen: true }), false);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: true, isFullscreen: false }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: true, subSheetDismissing: false, anySheetOpen: true }), true);
+
+    // Right after dismiss (subSheetOpen=false, subSheetDismissing=true during 660~1233ms API 26 spring tail):
+    // 1) Swiper MUST immediately allow horizontal swipe (comments -> intro/related) so ArkUI never falls back to Row CLK RACC
+    assert.equal(playerShouldDisablePanelSwipe({ subSheetOpen: false, anySheetOpen: false }), false);
+    assert.equal(playerShouldBlockInfoPanelHitTest({ subSheetOpen: false, isFullscreen: false }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false, commentTextSelecting: false }), false);
+
+    // 2) Active free-text selection or another open sheet still rejects Swiper pan
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false, commentTextSelecting: true }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({ subSheetOpen: false, subSheetDismissing: true, anySheetOpen: true }), true);
+
+    // 3) Meanwhile, bindSheet reopen anti-collision guard (#509) stays intact while subSheetDismissing=true
+    const guard = createPlayerCommentSubReplyTapGuard();
+    recordPlayerCommentTouchDown(guard, 120, 480, true);
+    recordPlayerCommentTouchEnd(guard, 120, 480, 5000);
+    assert.equal(playerShouldIgnoreCommentSubReplyOpen(guard, true, 5005), true);
+  });
+
+  it('keeps PlayerPage changedTouches fallback, removes SubReplyPreviewCard pre-guard duplicate haptic, and stays Emoji-free (#557)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerWatchRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyPreviewCard.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('ev.changedTouches'), true,
+      'PlayerPage handleCommentTouch must fallback to ev.changedTouches when ev.touches is empty on Up/Cancel');
+    assert.equal(previewSrc.includes('Haptics.tap()'), false,
+      'SubReplyPreviewCard must delegate Haptics.tap() to host openSubReplies so suppressed drags never produce phantom vibration');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerWatchRules.ets', rulesSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['SubReplyPreviewCard.ets', previewSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 189: Dynamic Feed Lottery Notification Filter (dynLotteryFilterMode: off / result_only / all, #558)
+// ============================================================================
+describe('Suite 189: Dynamic Feed Lottery Notification Filter (dynLotteryFilterMode, #558)', () => {
+  it('normalizes 3-mode lottery filter values and exposes consistent labels and feedback', () => {
+    assert.equal(DYN_LOTTERY_FILTER_DEFAULT, 'off');
+    assert.equal(normalizeDynLotteryFilterMode('off'), 'off');
+    assert.equal(normalizeDynLotteryFilterMode('result_only'), 'result_only');
+    assert.equal(normalizeDynLotteryFilterMode('all'), 'all');
+    assert.equal(normalizeDynLotteryFilterMode('  RESULT_ONLY  '), 'result_only');
+    assert.equal(normalizeDynLotteryFilterMode(true), 'all');
+    assert.equal(normalizeDynLotteryFilterMode(false), 'off');
+    assert.equal(normalizeDynLotteryFilterMode('unknown'), 'off');
+    assert.equal(normalizeDynLotteryFilterMode(undefined), 'off');
+
+    assert.equal(dynLotteryFilterShortLabel('off'), '关闭');
+    assert.equal(dynLotteryFilterShortLabel('result_only'), '仅开奖通知');
+    assert.equal(dynLotteryFilterShortLabel('all'), '全部抽奖');
+    assert.ok(dynLotteryFilterSubtitle('result_only').includes('开奖'));
+    assert.ok(dynLotteryFilterSubtitle('all').includes('互动抽奖'));
+    assert.ok(dynLotteryFilterToastFeedback('result_only').includes('仅屏蔽'));
+    assert.ok(dynLotteryFilterToastFeedback('all').includes('全部抽奖'));
+  });
+
+  it('detects structured Bilibili lottery API payloads and preserves normal live reserves and videos', () => {
+    assert.equal(isLotteryUrl('https://www.bilibili.com/h5/lottery/result?business_id=12345'), true);
+    assert.equal(isLotteryUrl('https://t.bilibili.com/lottery/h5/index/#/result?business_id=99'), true);
+    assert.equal(isLotteryUrl('bilibili://lottery/detail?lottery_id=5566'), true);
+    assert.equal(isLotteryUrl('https://www.bilibili.com/blackboard/activity-xyz.html?lottery_id=8899'), true);
+    assert.equal(isLotteryUrl('https://www.bilibili.com/video/BV1xx411c7mD'), false);
+    assert.equal(isLotteryUrl('https://live.bilibili.com/12345'), false);
+    assert.equal(hasLotteryUrlInText('查看开奖 https://www.bilibili.com/h5/lottery/result?business_id=1'), true);
+    assert.equal(hasLotteryUrlInText('观看视频 https://www.bilibili.com/video/BV1xx411c7mD'), false);
+
+    assert.equal(hasRichTextLotteryNode([{ type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '互动抽奖', rid: '301330' }]), true);
+    assert.equal(hasRichTextLotteryNode([{ type: 'RICH_TEXT_NODE_TYPE_TOPIC', orig_text: '#互动抽奖#' }]), true);
+    assert.equal(hasRichTextLotteryNode([{ type: 'RICH_TEXT_NODE_TYPE_AT', text: '@哔哩哔哩抽奖工具' }]), true);
+    assert.equal(hasRichTextLotteryNode([{ type: 'RICH_TEXT_NODE_TYPE_TOPIC', orig_text: '#原神#' }]), false);
+
+    // 1. Official interactive lottery node even with completely neutral plain text
+    const rawRichLottery = {
+      id_str: '9001',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 401742377, name: '原神', official_verify: { type: 1 } },
+        module_dynamic: {
+          desc: {
+            text: '祝大家新年快乐！',
+            rich_text_nodes: [{ type: 'RICH_TEXT_NODE_TYPE_LOTTERY', orig_text: '互动抽奖', text: '互动抽奖', rid: '1234' }]
+          }
+        }
+      }
+    };
+    const parsedRichLottery = parseDynamicItem(rawRichLottery);
+    assert.ok(parsedRichLottery !== null);
+    assert.equal(parsedRichLottery!.isLottery, true);
+    assert.equal(isLotteryNotificationDynamic(parsedRichLottery!), true);
+    assert.equal(isLotteryResultNoticeDynamic(parsedRichLottery!), false, 'campaign post must stay visible under result_only');
+
+    // 2. Opus dynamic with RICH_TEXT_NODE_TYPE_LOTTERY inside major.opus.summary
+    const rawOpusLottery = {
+      id_str: '9002',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 1340190821, name: '崩坏：星穹铁道' },
+        module_dynamic: {
+          major: {
+            type: 'MAJOR_TYPE_OPUS',
+            opus: {
+              title: '星铁周边福利',
+              summary: {
+                text: '感谢开拓者一路同行',
+                rich_text_nodes: [{ type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '互动抽奖' }]
+              }
+            }
+          }
+        }
+      }
+    };
+    const parsedOpusLottery = parseDynamicItem(rawOpusLottery);
+    assert.equal(parsedOpusLottery?.isLottery, true);
+
+    // 3. ADDITIONAL_TYPE_RESERVE with desc3 (预约有奖) vs normal livestream reserve without prize
+    const rawPrizeReserve = {
+      id_str: '9003',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: { mid: 1955897084, name: '鸣潮' },
+        module_dynamic: {
+          desc: { text: '版本前瞻特别通讯即将开启' },
+          additional: {
+            type: 'ADDITIONAL_TYPE_RESERVE',
+            reserve: {
+              rid: 5001,
+              title: '2.3版本前瞻直播预约',
+              desc1: { text: '明天 19:00 直播' },
+              desc3: { text: '预约有奖：抽PS5、周边礼盒等好礼', jump_url: 'https://www.bilibili.com/h5/lottery/result?business_id=5001' },
+              lottery_type: 1
+            }
+          }
+        }
+      }
+    };
+    const parsedPrizeReserve = parseDynamicItem(rawPrizeReserve);
+    assert.equal(parsedPrizeReserve?.isLottery, true);
+    assert.equal(parsedPrizeReserve?.reserve?.isLottery, true);
+    assert.equal(isReserveLotteryInfo(parsedPrizeReserve?.reserve), true);
+
+    const rawPlainReserve = {
+      id_str: '9004',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: { mid: 1955897084, name: '鸣潮' },
+        module_dynamic: {
+          desc: { text: '2.3版本前瞻特别通讯将于本周五19:00开启！' },
+          additional: {
+            type: 'ADDITIONAL_TYPE_RESERVE',
+            reserve: {
+              rid: 5002,
+              title: '直播预约：2.3版本前瞻特别通讯',
+              desc1: { text: '周五 19:00 直播' },
+              desc2: { text: '12.5万人预约' }
+            }
+          }
+        }
+      }
+    };
+    const parsedPlainReserve = parseDynamicItem(rawPlainReserve);
+    assert.equal(parsedPlainReserve?.isLottery, undefined);
+    assert.equal(parsedPlainReserve?.reserve?.isLottery, undefined);
+    assert.equal(isReserveLotteryInfo(parsedPlainReserve?.reserve), false);
+    assert.equal(isLotteryNotificationDynamic(parsedPlainReserve!), false);
+
+    // 4. ADDITIONAL_TYPE_UPOWER_LOTTERY (charging lottery)
+    const rawUpowerLottery = {
+      id_str: '9005',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: { mid: 1001, name: '某UP主' },
+        module_dynamic: {
+          desc: { text: '本月包月充电福利已上线' },
+          additional: {
+            type: 'ADDITIONAL_TYPE_UPOWER_LOTTERY',
+            upower_lottery: {
+              title: '充电专属福利抽奖',
+              desc: { text: '充电即可参与抽奖' },
+              jump_url: 'https://www.bilibili.com/h5/upower/lottery'
+            }
+          }
+        }
+      }
+    };
+    const parsedUpowerLottery = parseDynamicItem(rawUpowerLottery);
+    assert.equal(parsedUpowerLottery?.isLottery, true);
+    assert.equal(parsedUpowerLottery?.reserve?.isLottery, true);
+
+    // 5. Forwarded lottery dynamic propagates isLottery from orig; official auto winner forward matches result_only too
+    const rawForwardOfLottery = {
+      id_str: '9006',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      modules: {
+        module_author: { mid: 2002, name: '普通好友' },
+        module_dynamic: { desc: { text: '拉低中奖率' } }
+      },
+      orig: rawRichLottery
+    };
+    const parsedFwd = parseDynamicItem(rawForwardOfLottery);
+    assert.equal(parsedFwd?.isLottery, true);
+    assert.equal(isLotteryNotificationDynamic(parsedFwd!), true);
+    assert.equal(isLotteryResultNoticeDynamic(parsedFwd!), false);
+
+    const rawAutoWinNotice = {
+      id_str: '9007',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      modules: {
+        module_author: { mid: 401742377, name: '原神', official_verify: { type: 1 } },
+        module_dynamic: {
+          desc: { text: '恭喜@鄙人太菜@未返本佣@神影魔空等10位同学中奖，已私信通知，详情请点击抽奖查看。' }
+        }
+      },
+      orig: rawRichLottery
+    };
+    const parsedAutoWin = parseDynamicItem(rawAutoWinNotice);
+    assert.equal(parsedAutoWin?.isLottery, true);
+    assert.equal(isLotteryResultNoticeDynamic(parsedAutoWin!), true);
+    assert.equal(isLotteryNotificationDynamic(parsedAutoWin!), true);
+
+    // 6. module_tag & pub_action & DYNAMIC_TYPE_LOTTERY
+    assert.equal(detectRawDynamicIsLottery('DYNAMIC_TYPE_LOTTERY', null), true);
+    assert.equal(detectRawDynamicIsLottery('DYNAMIC_TYPE_WORD', { module_tag: { text: '互动抽奖' } }), true);
+    assert.equal(detectRawDynamicIsLottery('DYNAMIC_TYPE_WORD', { module_author: { pub_action: '发起了抽奖' } }), true);
+    assert.equal(detectRawDynamicIsLottery('DYNAMIC_TYPE_AV', { module_author: { pub_action: '投稿了视频' } }), false);
+  });
+
+  it('distinguishes result notices from campaigns and keeps zero false positives on gacha, PVs, birthdays, and awards', () => {
+    const resultPositives: string[] = [
+      '恭喜@鄙人太菜@未返本佣@神影魔空等10位同学中奖，已私信通知，详情请点击抽奖查看。',
+      '恭喜@某位旅行者中奖，已私信通知，详情请点击抽奖查看。',
+      '【开奖公告】《明日方舟》感谢庆典转发活动已开奖，恭喜以下10位博士中奖！请中奖博士在7日内填写收件地址，逾期视为自动放弃。',
+      '《鸣潮》2.3版本活动获奖名单公示！恭喜以下漂泊者中奖，请中奖玩家尽快通过私信核对收货地址以便奖品寄出。',
+      '【中奖名单】峡谷福利抽奖结果已公布，恭喜以下幸运玩家获得皮肤与现金红包！'
+    ];
+    for (const s of resultPositives) {
+      assert.equal(isLotteryResultNoticeText(s), true, 'Expected result-notice positive: ' + s);
+      assert.equal(isLotteryNoticeText(s), true, 'Expected all-lottery positive: ' + s);
+    }
+
+    const campaignOnlyPositives: string[] = [
+      '互动抽奖 #原神# #青枰# #倾楸决弈#\n▌倾楸决弈 · 青枰\n寻闲方寸，忘忧橘中',
+      '【互动抽奖】关注@原神 并转发本动态，抽10位旅行者送角色立牌！',
+      '「绳网福利」转关抽5个小月卡，通过@哔哩哔哩抽奖工具 自动开奖！',
+      '「翁法罗斯」福利活动\n【参与方式】关注并转发本动态\n【活动奖励】随机抽取20位开拓者送出周边礼盒\n【开奖时间】5月1日',
+      '预约直播参与抽奖！关注官号并在评论区分享你最喜欢的角色，我们将随机抽取15位指挥官送出周边大礼！',
+      '本期版本福利抽奖活动现已开启，参与即有机会赢取限定周边礼盒！',
+      '#转发抽奖# 关注+评论抽3位送648基金'
+    ];
+    for (const s of campaignOnlyPositives) {
+      assert.equal(isLotteryResultNoticeText(s), false, 'Campaign must NOT be misclassified as result-only: ' + s);
+      assert.equal(isLotteryNoticeText(s), true, 'Expected campaign lottery positive: ' + s);
+    }
+
+    const negatives: string[] = [
+      '《原神》5.5版本角色活动祈愿即将开启，限定五星角色概率UP！祝各位旅行者抽卡欧气满满，十连出金！',
+      '新卡池终于开了！我攒了180抽准备抽2+1，祝评论区的大家抽卡不歪！',
+      '《崩坏：星穹铁道》版本停服维护公告：维护结束后发放300星琼补偿，请前往游戏内邮件领取。',
+      '《绝区零》新角色PV现已发布，快来一起观看吧！',
+      '#原神# #多莉# #生日快乐#\n嘿嘿，这么多摩拉，我们来玩有奖问答的游戏好了，只要答对了，这些就都是你的！',
+      '《原神》同人插画大赛获奖名单公示，感谢各位画师的精彩创作！',
+      '今天买饮料再来一瓶居然中奖了，太开心啦！',
+      '最近动态里好多人在搞互动抽奖，刷得我眼花缭乱',
+      '这期视频花了一周剪辑，感谢大家一键三连支持',
+      '在评论区分享一下，我今天抽了80发保底才出金',
+      '短句'
+    ];
+    for (const s of negatives) {
+      assert.equal(isLotteryResultNoticeText(s), false, 'Expected non-result negative: ' + s);
+      assert.equal(isLotteryNoticeText(s), false, 'Expected non-lottery negative: ' + s);
+    }
+
+    // Video title containing lottery words must NOT cause false positive when dynamic text is normal
+    const blindBoxVideo = makeDynamicFeedItem({
+      id: 'd_blind_box',
+      type: 'DYNAMIC_TYPE_AV',
+      videoBvid: 'BV1blindbox1',
+      videoTitle: '花10000元线下抽奖箱抽盲盒，居然真的中奖了！',
+      text: '这期太离谱了哈哈哈'
+    });
+    assert.equal(isLotteryNotificationDynamic(blindBoxVideo), false);
+    assert.equal(shouldFilterDynamicByLotteryMode(blindBoxVideo, 'all'), false);
+  });
+
+  it('enforces off / result_only / all cleanly while keeping default-off and blacklist/whitelist invariants intact', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevBlockedMids = PrefsStore.loadBlockedMids();
+    try {
+      const base = defaultAppSettings();
+      assert.equal(base.dynLotteryFilterMode, 'off', 'dynLotteryFilterMode must default to off to preserve existing UX');
+      PrefsStore.saveBlockedMids([]);
+
+      const officialDripCampaign = makeDynamicFeedItem({
+        id: 'd_off_drip_lot',
+        type: 'DYNAMIC_TYPE_DRAW',
+        authorMid: 401742377,
+        authorName: '原神',
+        authorOfficialVerify: 1,
+        text: '互动抽奖 #原神# #青枰# #倾楸决弈#\n▌倾楸决弈 · 青枰',
+        isLottery: true
+      });
+      const officialAutoWinner = makeDynamicFeedItem({
+        id: 'd_off_auto_win',
+        type: 'DYNAMIC_TYPE_FORWARD',
+        authorMid: 401742377,
+        authorName: '原神',
+        authorOfficialVerify: 1,
+        text: '恭喜@鄙人太菜@未返本佣@神影魔空等10位同学中奖，已私信通知，详情请点击抽奖查看。',
+        origAuthorName: '原神',
+        origText: officialDripCampaign.text,
+        origItem: officialDripCampaign,
+        isLottery: true
+      });
+      const officialWinnerList = makeDynamicFeedItem({
+        id: 'd_off_win_list',
+        type: 'DYNAMIC_TYPE_OPUS',
+        authorMid: 1340190821,
+        authorName: '崩坏：星穹铁道',
+        authorOfficialVerify: 1,
+        text: '【开奖公告】版本活动抽奖结果已公布，恭喜以下开拓者中奖！'
+      });
+      const officialNormalPv = makeDynamicFeedItem({
+        id: 'd_off_pv',
+        type: 'DYNAMIC_TYPE_AV',
+        authorMid: 401742377,
+        authorName: '原神',
+        authorOfficialVerify: 1,
+        videoBvid: 'BV1pv1234567',
+        videoTitle: '《原神》角色预告-「达妮卡：锚刃旋游」',
+        text: '#原神# #达妮卡#\n《原神》角色预告-「达妮卡：锚刃旋游」'
+      });
+      const normalLiveNotice = makeDynamicFeedItem({
+        id: 'd_live',
+        type: 'DYNAMIC_TYPE_LIVE_RCMD',
+        authorMid: 1955897084,
+        authorName: '鸣潮',
+        liveRoomId: 888999
+      });
+      const blockedUpNormal = makeDynamicFeedItem({
+        id: 'd_blocked_up',
+        type: 'DYNAMIC_TYPE_DRAW',
+        authorMid: 999888,
+        authorName: '拉黑账号',
+        text: '普通日常动态'
+      });
+
+      const feed = [
+        officialDripCampaign,
+        officialAutoWinner,
+        officialWinnerList,
+        officialNormalPv,
+        normalLiveNotice,
+        blockedUpNormal
+      ];
+
+      // 1. Default off: only blacklisted UP removed
+      const offCfg = defaultAppSettings();
+      offCfg.homeFilter.blockedUps = [{ mid: 999888, name: '拉黑账号' }];
+      PrefsStore.saveSettings(offCfg);
+      assert.deepEqual(
+        HomeFilterEngine.filterDynamics(feed, false).map(d => d.id),
+        ['d_off_drip_lot', 'd_off_auto_win', 'd_off_win_list', 'd_off_pv', 'd_live']
+      );
+
+      // 2. result_only: hides winner-result notices (even for whitelisted official accounts),
+      //    while PRESERVING official character drip post with interactive lottery + PV + live notice
+      const resOnlyCfg = defaultAppSettings();
+      resOnlyCfg.dynLotteryFilterMode = 'result_only';
+      resOnlyCfg.homeFilter.blockedUps = [{ mid: 999888, name: '拉黑账号' }];
+      resOnlyCfg.homeFilter.whitelistUps = [{ mid: 401742377, name: '原神' }];
+      PrefsStore.saveSettings(resOnlyCfg);
+      assert.deepEqual(
+        HomeFilterEngine.filterDynamics(feed, false).map(d => d.id),
+        ['d_off_drip_lot', 'd_off_pv', 'd_live']
+      );
+
+      // 3. all: hides all lottery notices + interactive lottery campaigns (even for whitelisted official accounts),
+      //    while keeping whitelist exemption for dynBlockedKeywords & blockDynVideo intact
+      const allCfg = defaultAppSettings();
+      allCfg.dynLotteryFilterMode = 'all';
+      allCfg.blockDynVideo = true;
+      allCfg.dynBlockedKeywords = ['角色预告'];
+      allCfg.homeFilter.blockedUps = [{ mid: 999888, name: '拉黑账号' }];
+      allCfg.homeFilter.whitelistUps = [{ mid: 401742377, name: '原神' }];
+      PrefsStore.saveSettings(allCfg);
+      assert.deepEqual(
+        HomeFilterEngine.filterDynamics(feed, false).map(d => d.id),
+        ['d_off_pv', 'd_live']
+      );
+
+      // DynamicStatStore preserves isLottery across stat clones and detail merges
+      const cloned = cloneDynamicItemWithStat(officialDripCampaign, {
+        likeCount: 88,
+        commentCount: 12,
+        forwardCount: 34,
+        isLiked: true
+      });
+      assert.equal(cloned.isLottery, true);
+      const reg = new DynamicStatRegistry();
+      const merged = reg.mergeDetailItem(
+        officialDripCampaign,
+        makeDynamicFeedItem({ id: officialDripCampaign.id, text: officialDripCampaign.text, likeCount: 99 })
+      );
+      assert.equal(merged.isLottery, true);
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveBlockedMids(prevBlockedMids);
+    }
+  });
+
+  it('routes dynLotteryFilterMode strictly to filter domain, updates signature/backup/search & locks cross-host contracts with zero Emoji', () => {
+    const def = defaultAppSettings();
+    const resOnly = { ...def, dynLotteryFilterMode: 'result_only' as const };
+    const allOn = { ...def, dynLotteryFilterMode: 'all' as const };
+
+    assert.equal(classifyPrefsFieldDomain('dynLotteryFilterMode'), 'filter');
+    assert.deepEqual(computeChangedPrefsDomains(def, resOnly), {
+      appearance: false,
+      danmaku: false,
+      playback: false,
+      filter: true,
+      general: false,
+      upRemarks: false,
+      any: true
+    });
+
+    const sigOff = computeDynamicFilterSignature(def);
+    const sigRes = computeDynamicFilterSignature(resOnly);
+    const sigAll = computeDynamicFilterSignature(allOn);
+    assert.notEqual(sigOff, sigRes);
+    assert.notEqual(sigRes, sigAll);
+    assert.notEqual(sigOff, sigAll);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.DYN_LOTTERY_FILTER_MODE), 'off');
+    PrefsStore.syncRuntimeAppStorage(resOnly);
+    assert.equal(AppStorage.get(StorageKeys.DYN_LOTTERY_FILTER_MODE), 'result_only');
+    PrefsStore.syncRuntimeAppStorage(allOn);
+    assert.equal(AppStorage.get(StorageKeys.DYN_LOTTERY_FILTER_MODE), 'all');
+    PrefsStore.syncRuntimeAppStorage(def);
+
+    // Filter rules export/import round-trip (including legacy boolean fallback)
+    const exported = buildFilterRulesBundleJson(resOnly, []);
+    const restored = defaultAppSettings();
+    assert.equal(applyImportedFilterRulesToSettings(exported, restored).ok, true);
+    assert.equal(restored.dynLotteryFilterMode, 'result_only');
+
+    const legacyBoolJson = JSON.stringify({
+      schema: FILTER_RULES_SCHEMA_V1,
+      schemaVersion: 1,
+      blockLotteryDyn: true
+    });
+    const restoredLegacy = defaultAppSettings();
+    assert.equal(applyImportedFilterRulesToSettings(legacyBoolJson, restoredLegacy).ok, true);
+    assert.equal(restoredLegacy.dynLotteryFilterMode, 'all');
+
+    // Settings search index coverage
+    for (const q of ['抽奖通知', '屏蔽抽奖', '互动抽奖', '游戏官号', '中奖名单', '恭喜中奖', '预约有奖']) {
+      const hits = SETTINGS_SEARCH_INDEX.filter(
+        it => matchSettingsSearchRank(it, q, false, false) > 0
+      );
+      assert.ok(
+        hits.some(it => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'),
+        `Settings search query "${q}" must hit settings_dyn_comment#dyn_filter`
+      );
+    }
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/filter/DynamicLotteryRules.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+    const dynSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('dynLotteryFilterMode: DynLotteryFilterMode;'), true);
+    assert.equal(prefsSrc.includes('dynLotteryFilterMode: DYN_LOTTERY_FILTER_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("parsed['dynLotteryFilterMode']"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.DYN_LOTTERY_FILTER_MODE'), true);
+    assert.equal(backupSrc.includes("'dynLotteryFilterMode'"), true);
+    assert.equal(dynSettingsSrc.includes("id('settings_block_lottery_dyn_row')"), true);
+    assert.equal(dynSettingsSrc.includes("id('settings_block_lottery_dyn_sheet')"), true);
+    assert.equal(dynSettingsSrc.includes('c.dynLotteryFilterMode = nextMode'), true);
+    assert.equal(dynTabSrc.includes('computeDynamicFilterSignature(cfg)'), true);
+    assert.equal(upSpaceSrc.includes('computeDynamicFilterSignature('), true);
+
+    const opusIdx = dynApiSrc.indexOf('private static async fetchUpOpusSinglePage');
+    const detailIdx = dynApiSrc.indexOf('static async fetchDynamicDetail');
+    assert.ok(opusIdx > 0 && detailIdx > opusIdx);
+    const opusBlock = dynApiSrc.slice(opusIdx, detailIdx);
+    assert.equal(opusBlock.includes('isLotteryNoticeText(opContent)'), true);
+    assert.equal(opusBlock.includes('HomeFilterEngine.filterDynamics(opOut, true)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['DynamicLotteryRules.ets', rulesSrc],
+      ['SettingsDynCommentPage.ets', dynSettingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 190: Story More & Quality Sheet Bounded SheetScroll Layout & Sibling Alignment (#560)
+// ============================================================================
+describe('Suite 190: Story More & Quality Sheet Bounded SheetScroll Layout & Sibling Alignment (#560)', () => {
+  it('computes bounded bottom/side sheet geometry across portrait 100%/105%+, short viewport, wide portrait & landscape', () => {
+    // 1. Portrait phone 100% (390x844) -> bounded bottom height, never FIT_CONTENT
+    const phone100 = resolveStoryToolSheetLayout(390, 844, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(phone100.preferSide, false);
+    assert.equal(phone100.useFitContent, false);
+    assert.equal(phone100.heightVp, 608);
+    assert.equal(phone100.showDragBar, true);
+
+    // 2. Portrait phone 105% display scale (371x804) & 120% scale (325x703)
+    const phone105 = resolveStoryToolSheetLayout(371, 804, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(phone105.useFitContent, false);
+    assert.equal(phone105.heightVp, 579);
+    assert.ok(phone105.heightVp < 804 - 24);
+    const phone120 = resolveStoryToolSheetLayout(325, 703, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(phone120.useFitContent, false);
+    assert.equal(phone120.heightVp, 506);
+
+    // 3. Large portrait phone (412x915) -> capped cleanly at STORY_MORE_SHEET_MAX_VP (640vp)
+    const largePhone = resolveStoryToolSheetLayout(412, 915, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(largePhone.preferSide, false);
+    assert.equal(largePhone.useFitContent, false);
+    assert.equal(largePhone.heightVp, STORY_MORE_SHEET_MAX_VP);
+
+    // 4. Short viewport / wide foldable / split screen (390x420 & 520x380) -> 86% clamped inside viewport
+    const shortVp = resolveStoryToolSheetLayout(390, 420, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(shortVp.preferSide, false);
+    assert.equal(shortVp.useFitContent, false);
+    assert.equal(shortVp.heightVp, 361);
+    const narrowLand = resolveStoryToolSheetLayout(520, 380, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(narrowLand.preferSide, false);
+    assert.equal(narrowLand.useFitContent, false);
+    assert.equal(narrowLand.heightVp, 327);
+
+    // 5. Unfolded foldable / tablet portrait (w >= 600 && w <= h) -> MUST stay bounded bottom, NOT fall back to FIT_CONTENT
+    const foldSquare = resolveStoryToolSheetLayout(720, 760, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(foldSquare.preferSide, false);
+    assert.equal(foldSquare.useFitContent, false);
+    assert.equal(foldSquare.heightVp, 547);
+    const tabPortrait = resolveStoryToolSheetLayout(800, 1200, true, STORY_TOOL_SHEET_DEFAULT_MAX_VP, STORY_TOOL_SHEET_DEFAULT_RATIO, false);
+    assert.equal(tabPortrait.preferSide, false);
+    assert.equal(tabPortrait.useFitContent, false);
+    assert.equal(tabPortrait.heightVp, STORY_TOOL_SHEET_DEFAULT_MAX_VP);
+
+    // 6. Wide landscape (w >= 600 && w > h) -> SheetType.SIDE right drawer without dragBar
+    const wideLand = resolveStoryToolSheetLayout(1200, 800, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(wideLand.preferSide, true);
+    assert.equal(wideLand.useFitContent, false);
+    assert.equal(wideLand.sideWidthVp, 400);
+    assert.equal(wideLand.showDragBar, false);
+    const phoneLand = resolveStoryToolSheetLayout(844, 390, true, STORY_QUALITY_SHEET_MAX_VP, STORY_QUALITY_SHEET_RATIO, true);
+    assert.equal(phoneLand.preferSide, true);
+    assert.equal(phoneLand.sideWidthVp, 400);
+
+    // 7. Non-scrollable sheet (e.g. danmaku compose fallback) preserves FIT_CONTENT
+    const nonScroll = resolveStoryToolSheetLayout(390, 844, false);
+    assert.equal(nonScroll.preferSide, false);
+    assert.equal(nonScroll.useFitContent, true);
+    assert.equal(nonScroll.showDragBar, false);
+
+    // 8. Invalid / unmeasured viewport safely falls back to 390x844
+    const fallback = resolveStoryToolSheetLayout(0, Number.NaN, true, STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true);
+    assert.equal(fallback.useFitContent, false);
+    assert.equal(fallback.heightVp, 608);
+  });
+
+  it('eliminates unconstrained nested Scroll inside bindSheet for StoryMoreSheet, storyQualitySheet & sibling PlayerShareSheetView and binds bounded storyToolSheetOpts (#560)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySheetLayoutRules.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const shareSheetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+
+    // StoryMoreSheetView must use single-layer Column(.height('auto')) for native bindSheet SheetScroll, zero nested Scroll()
+    assert.equal(moreSrc.includes('Scroll('), false, 'StoryMoreSheet.ets must not wrap content in an unconstrained Scroll()');
+    assert.equal(moreSrc.includes(".id('story_more_sheet_body')"), true);
+    assert.equal(moreSrc.includes(".height('auto')"), true);
+
+    // StoryPage.ets must wire moreSheetOpen & qualitySheetOpen through storyToolSheetOpts(..., true, ...), never FIT_CONTENT
+    assert.equal(storySrc.includes('resolveStoryToolSheetLayout('), true);
+    assert.equal(storySrc.includes('.bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), this.storyToolSheetOpts('), true);
+    assert.equal(storySrc.includes('.bindSheet($$this.qualitySheetOpen, this.storyQualitySheet(), this.storyToolSheetOpts('), true);
+    assert.equal(storySrc.includes('.bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), Mat.sheetOpts('), false);
+    assert.equal(storySrc.includes('.bindSheet($$this.qualitySheetOpen, this.storyQualitySheet(), Mat.sheetOpts('), false);
+
+    // storyQualitySheet() must also avoid unconstrained nested Scroll()
+    const qualityStart = storySrc.indexOf('storyQualitySheet() {');
+    const qualityEnd = storySrc.indexOf('build() {', qualityStart);
+    assert.ok(qualityStart > 0 && qualityEnd > qualityStart);
+    const qualityBody = storySrc.slice(qualityStart, qualityEnd);
+    assert.equal(qualityBody.includes('Scroll('), false, 'storyQualitySheet() must not nest Scroll() inside bindSheet');
+    assert.equal(qualityBody.includes(".height('auto')"), true);
+
+    // Whole-repo sibling alignment: PlayerShareSheetView inside PlayerEpisodeShareSheets.ets must not wrap root in vertical Scroll()
+    // (only the inner horizontal whisper-contact avatar strip uses ScrollDirection.Horizontal)
+    const shareViewStart = shareSheetsSrc.indexOf('export struct PlayerShareSheetView');
+    assert.ok(shareViewStart > 0);
+    const shareViewBody = shareSheetsSrc.slice(shareViewStart);
+    const shareBuildIdx = shareViewBody.indexOf('build() {');
+    assert.ok(shareBuildIdx > 0);
+    const shareBuildHead = shareViewBody.slice(shareBuildIdx, shareBuildIdx + 200);
+    assert.equal(shareBuildHead.includes('Scroll('), false, 'PlayerShareSheetView.build() root must be Column, not an outer vertical Scroll()');
+    assert.equal(shareViewBody.split('Scroll(').length - 1, 1, 'PlayerShareSheetView may only keep the single horizontal whisper-contact Scroll');
+    assert.equal(shareViewBody.includes('ScrollDirection.Horizontal'), true);
+    assert.equal(shareViewBody.includes(".id('player_share_sheet_body')"), true);
+    assert.equal(shareViewBody.includes(".height('auto')"), true);
+
+    // Zero literal Emoji across all modified/added files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StorySheetLayoutRules.ets', rulesSrc],
+      ['StoryMoreSheet.ets', moreSrc],
+      ['StoryPage.ets', storySrc],
+      ['PlayerEpisodeShareSheets.ets', shareSheetsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 191: QQ Share Card / HarmonyOS NEXT Default-App Boundary, Link Parsing & Zero-Permission Clipboard Quick-Open (#561)
+// ============================================================================
+describe('Suite 191: QQ Share Card / HarmonyOS NEXT Default-App Boundary, Link Parsing & Zero-Permission Clipboard Quick-Open (#561)', () => {
+  it('parses QQ Ark JSON escaped URLs (\\/, \\u0026, &amp;, trailing }), qqdocurl Want params, and bilibili://ugc/video schemes', () => {
+    const bvid = avToBv(170001);
+
+    // 1. QQ Ark JSON payload with escaped slashes, \u0026 query separators, and leading non-Bili preview URL
+    const qqArk = '{"app":"com.tencent.structmsg","meta":{"news":{"preview":"https:\\/\\/i0.hdslb.com\\/bfs\\/archive\\/cover.jpg","jumpUrl":"https:\\/\\/www.bilibili.com\\/video\\/' + bvid + '?p=2\\u0026t=45"}}}';
+    const parsedArk = parseBiliLink(qqArk);
+    assert.ok(parsedArk !== null);
+    assert.equal(parsedArk!.kind, 'video');
+    assert.equal(parsedArk!.bvid, bvid);
+    assert.equal(parsedArk!.pageIndex, 2);
+    assert.equal(parsedArk!.startMs, 45000);
+
+    // 2. HTML-escaped &amp; query params and trailing JSON brace on shortlink
+    const htmlEscaped = parseBiliLink('https://www.bilibili.com/video/' + bvid + '?p=3&amp;t=1m10s');
+    assert.ok(htmlEscaped !== null);
+    assert.equal(htmlEscaped!.pageIndex, 3);
+    assert.equal(htmlEscaped!.startMs, 70000);
+
+    const trailingBrace = parseBiliLink('{url:https://b23.tv/QqCard99}');
+    assert.ok(trailingBrace !== null);
+    assert.equal(trailingBrace!.kind, 'shortlink');
+    assert.equal(trailingBrace!.shortUrl, 'https://b23.tv/QqCard99');
+
+    // 3. bilibili://ugc/video/{aid} custom scheme variant
+    const ugcScheme = parseBiliLink('bilibili://ugc/video/170001?t=20');
+    assert.ok(ugcScheme !== null);
+    assert.equal(ugcScheme!.kind, 'video');
+    assert.equal(ugcScheme!.aid, 170001);
+    assert.equal(ugcScheme!.bvid, bvid);
+    assert.equal(ugcScheme!.startMs, 20000);
+
+    // 4. Want parameters using QQ qqdocurl / ark_url keys
+    const fromQqDoc = extractIncomingUriFromWant({
+      parameters: {
+        qqdocurl: 'https://b23.tv/QqDoc77'
+      }
+    } as any);
+    assert.equal(fromQqDoc, 'https://b23.tv/QqDoc77');
+
+    const fromArkUrl = extractIncomingUriFromWant({
+      parameters: {
+        ark_url: 'https://www.bilibili.com/video/' + bvid
+      }
+    } as any);
+    assert.equal(fromArkUrl, 'https://www.bilibili.com/video/' + bvid);
+  });
+
+  it('evaluates zero-permission clipboard quick-open gating, candidate extraction, and multi-device bottom offset math', () => {
+    assert.equal(CLIPBOARD_LINK_PROMPT_DEFAULT, true);
+    assert.ok(CLIPBOARD_BANNER_AUTO_HIDE_MS >= 6000 && CLIPBOARD_BANNER_AUTO_HIDE_MS <= 15000);
+
+    const baseInput = {
+      openBiliLinks: true,
+      clipboardLinkPrompt: true,
+      hasData: true,
+      hasUrlPattern: true,
+      changeCount: 7,
+      lastHandledChangeCount: 6,
+      navStackDepth: 0,
+      playerRouteActive: false,
+      bigImgOpen: false,
+      audioPlayerSheetOpen: false,
+      videoPreviewOpen: false
+    };
+    assert.equal(shouldShowClipboardLinkPrompt(baseInput), true);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { openBiliLinks: false })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { clipboardLinkPrompt: false })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { hasData: false })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { hasUrlPattern: false })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { changeCount: 0 })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { lastHandledChangeCount: 7 })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { navStackDepth: 1 })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { playerRouteActive: true })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { bigImgOpen: true })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { audioPlayerSheetOpen: true })), false);
+    assert.equal(shouldShowClipboardLinkPrompt(Object.assign({}, baseInput, { videoPreviewOpen: true })), false);
+
+    // Candidate extraction prioritizes parseable Bilibili link across text vs uri
+    assert.equal(
+      extractClipboardBiliCandidate('普通备注', 'https://b23.tv/FromUri1'),
+      'https://b23.tv/FromUri1'
+    );
+    assert.equal(
+      extractClipboardBiliCandidate('【视频】 https://b23.tv/FromTxt2', 'https://example.com'),
+      '【视频】 https://b23.tv/FromTxt2'
+    );
+    assert.equal(extractClipboardBiliCandidate('  https://example.com  ', ''), 'https://example.com');
+    assert.equal(extractClipboardBiliCandidate('', ''), '');
+
+    // Multi-device bottom offset avoids dock, side rail, and audio mini bar
+    const phoneBottom = resolveClipboardBannerBottomVp({
+      winWidthVp: 390,
+      winHeightVp: 844,
+      bottomInsetVp: 28,
+      dockBottomOffsetVp: 0,
+      dockWidth: 'standard',
+      dockAutoHide: false,
+      dockHidden: false,
+      sideRailActive: false,
+      audioBottomBarActive: false
+    });
+    const phoneWithAudio = resolveClipboardBannerBottomVp({
+      winWidthVp: 390,
+      winHeightVp: 844,
+      bottomInsetVp: 28,
+      dockBottomOffsetVp: 0,
+      dockWidth: 'standard',
+      dockAutoHide: false,
+      dockHidden: false,
+      sideRailActive: false,
+      audioBottomBarActive: true
+    });
+    const tabletSideRail = resolveClipboardBannerBottomVp({
+      winWidthVp: 900,
+      winHeightVp: 640,
+      bottomInsetVp: 20,
+      dockBottomOffsetVp: 0,
+      dockWidth: 'standard',
+      dockAutoHide: false,
+      dockHidden: false,
+      sideRailActive: true,
+      audioBottomBarActive: false
+    });
+    assert.ok(phoneBottom >= 90 && phoneBottom <= 140);
+    assert.equal(phoneWithAudio - phoneBottom, 66);
+    assert.equal(tabletSideRail, 34);
+  });
+
+  it('guards module.json5 Deep Linking entities/hosts (zero browser spoofing), PrefsStore closed-loop, Format self-copy guard, Settings honest HarmonyOS NEXT guide, cross-ticket #558x#561 fusion, and zero Emoji (#561)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    const entryAb = (modJson.module.abilities ?? []).find((a: any) => a.name === 'EntryAbility');
+    assert.ok(entryAb);
+    const viewSkills = (entryAb.skills ?? []).filter((s: any) => (s.actions ?? []).includes('ohos.want.action.viewData'));
+    assert.ok(viewSkills.length >= 2);
+    for (const sk of viewSkills) {
+      assert.equal((sk.entities ?? []).includes('entity.system.browsable'), true);
+      assert.equal((sk.entities ?? []).includes('entity.system.default'), true);
+      // Must NOT spoof generic web browser (bare https/http without host)
+      for (const u of sk.uris ?? []) {
+        if (u.scheme === 'https' || u.scheme === 'http') {
+          assert.ok(typeof u.host === 'string' && u.host.length > 0, 'https/http skill must specify Bilibili host and never spoof system browser');
+        }
+        if (typeof u.pathStartWith === 'string') {
+          assert.equal(u.pathStartWith.startsWith('/'), false, 'module.json5 pathStartWith must never start with leading slash');
+        }
+      }
+    }
+    const allViewUris = viewSkills.flatMap((s: any) => s.uris ?? []);
+    assert.ok(allViewUris.some((u: any) => u.scheme === 'https' && u.host === 'music.bilibili.com' && u.pathStartWith === 'h5/music-detail'));
+    assert.ok(allViewUris.some((u: any) => u.scheme === 'https' && u.host === 'member.bilibili.com' && u.pathStartWith === 'mall/upower-manage/qa'));
+
+    // PrefsStore / PrefsDomains / StorageKeys / PrefsBackupHelper closed-loop
+    assert.equal(StorageKeys.CLIPBOARD_LINK_PROMPT, 'clipboardLinkPrompt');
+    const def = defaultAppSettings();
+    assert.equal(def.clipboardLinkPrompt, true);
+    assert.equal(classifyPrefsFieldDomain('clipboardLinkPrompt'), 'general');
+    const toggled = Object.assign({}, def, { clipboardLinkPrompt: false });
+    const diff = computeChangedPrefsDomains(def, toggled);
+    assert.equal(diff.general, true);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.filter, false);
+    PrefsStore.syncRuntimeAppStorage(toggled);
+    assert.equal(AppStorage.get(StorageKeys.CLIPBOARD_LINK_PROMPT), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.CLIPBOARD_LINK_PROMPT), true);
+
+    // Cross-ticket #558 x #561 fusion: simultaneous change routes filter & general independently
+    const dualChanged = Object.assign({}, def, { dynLotteryFilterMode: 'result_only' as const, clipboardLinkPrompt: false });
+    const dualDiff = computeChangedPrefsDomains(def, dualChanged);
+    assert.equal(dualDiff.filter, true);
+    assert.equal(dualDiff.general, true);
+    assert.equal(dualDiff.playback, false);
+    assert.equal(dualDiff.appearance, false);
+
+    const appCtxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppCtx.ets'), 'utf8');
+    const formatSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Format.ets'), 'utf8');
+    const detectorSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ClipboardLinkDetector.ets'), 'utf8');
+    const bannerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ClipboardLinkBanner.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ClipboardLinkRules.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+
+    assert.equal(appCtxSrc.includes("return 'com.balabala.app';"), true);
+    assert.equal(appCtxSrc.includes('static async openSystemAppsSettings()'), true);
+    assert.equal(appCtxSrc.includes("uri: 'application_and_service_settings'"), true);
+    assert.equal(formatSrc.includes('ClipboardLinkDetector.markSelfCopied();'), true);
+    assert.equal(detectorSrc.includes('detectPatterns([pasteboard.Pattern.URL])'), true);
+    assert.equal(detectorSrc.includes('getChangeCount()'), true);
+    assert.equal(bannerSrc.includes("id('clipboard_link_banner')"), true);
+    assert.equal(bannerSrc.includes("id('clipboard_link_banner_paste')"), true);
+    assert.equal(bannerSrc.includes("id('clipboard_link_banner_close')"), true);
+    // PasteButton security compliance: banner must NOT apply backdropBlur / blur on PasteButton host
+    assert.equal(bannerSrc.includes('backdropBlur'), false);
+    assert.equal(indexSrc.includes('ClipboardLinkBanner({'), true);
+    assert.ok(
+      indexSrc.indexOf('ClipboardLinkBanner({') > indexSrc.indexOf('GlassToastHost()'),
+      'ClipboardLinkBanner must mount AFTER full-screen GlassToastHost to satisfy HarmonyOS AceSecurityComponent anti-occlusion check'
+    );
+    assert.equal(indexSrc.includes('scheduleClipboardLinkProbe('), true);
+    assert.equal(settingsSrc.includes("id('settings_open_bili_links_row')"), true);
+    assert.equal(settingsSrc.includes("id('settings_clipboard_link_prompt_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_link_guide_apps_btn')"), true);
+    assert.equal(settingsSrc.includes("id('settings_link_guide_paste_btn')"), true);
+    assert.equal(settingsSrc.includes('AppCtx.openSystemAppsSettings()'), true);
+    assert.equal(settingsSrc.includes('不会显示「默认应用 / 默认打开」选项'), true);
+    assert.equal(settingsSrc.includes('屏蔽抽奖通知'), true);
+    assert.equal(backupSrc.includes("'clipboardLinkPrompt'"), true);
+    assert.equal(backupSrc.includes("'dynLotteryFilterMode'"), true);
+
+    const regGuide = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_links_fav');
+    assert.ok(regGuide !== undefined);
+    assert.ok(matchSettingsSearchRank(regGuide!, '默认应用', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regGuide!, 'QQ 分享卡片', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regGuide!, '剪贴板 粘贴直达', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['ClipboardLinkRules.ets', rulesSrc],
+      ['ClipboardLinkDetector.ets', detectorSrc],
+      ['ClipboardLinkBanner.ets', bannerSrc],
+      ['AppCtx.ets', appCtxSrc],
+      ['SettingsPage.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ];
+    for (const [name, src] of checkedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

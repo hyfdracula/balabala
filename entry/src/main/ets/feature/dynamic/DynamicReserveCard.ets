@@ -94,7 +94,8 @@ export class DynamicReserveStore {
       btnJumpText: r.btnJumpText,
       btnJumpUrl: r.btnJumpUrl,
       dynId: r.dynId,
-      fetchedAt: r.fetchedAt
+      fetchedAt: r.fetchedAt,
+      isLottery: r.isLottery
     };
   }
 

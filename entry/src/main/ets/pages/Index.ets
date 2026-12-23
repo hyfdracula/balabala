@@ -18,6 +18,13 @@ import {
 import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
+import { ClipboardLinkBanner } from '../common/ClipboardLinkBanner';
+import { ClipboardLinkDetector } from '../common/ClipboardLinkDetector';
+import {
+  CLIPBOARD_BANNER_AUTO_HIDE_MS,
+  CLIPBOARD_LINK_PROMPT_DEFAULT,
+  shouldShowClipboardLinkPrompt
+} from '../common/ClipboardLinkRules';
 import { FloatingBarSpec } from '../common/Chrome';
 import {
   resolveFirstVisiblePrimaryTab,
@@ -188,12 +195,14 @@ struct Index {
   @StorageLink('dockTopItemsKey') dockTopItemsKey: string = '';
   @StorageLink('videoPreviewOpenTick') @Watch('onVideoPreviewOpenTick') videoPreviewOpenTick: number = 0;
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
+  @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptOn: boolean = CLIPBOARD_LINK_PROMPT_DEFAULT;
 
   @State private themeMode: string = THEME_AUTO;
   @State private privacyAccepted: boolean = PrefsStore.isPrivacyAccepted();
   @State private legalKind: LegalDocKind = 'privacy';
   @State private legalSheetOpen: boolean = false;
   @State private videoPreviewOpen: boolean = false;
+  @State private clipboardBannerChangeCount: number = 0;
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
   @State private themeVeilSnap: image.PixelMap | null = null;
@@ -272,6 +281,10 @@ struct Index {
   private navMounted: boolean = false;
   private incomingConsumeTimer: number = -1;
   private incomingPushTimer: number = -1;
+  private clipboardProbeTimer: number = -1;
+  private clipboardHideTimer: number = -1;
+  private clipboardProbeSeq: number = 0;
+  private pageDisposed: boolean = false;
   private exitConfirmOpen: boolean = false;
   private lastRootBackAt: number = 0;
   private lastRootBackTab: number = -1;
@@ -290,6 +303,9 @@ struct Index {
       const names: string[] = this.stack.getAllPathName();
       AppStorage.setOrCreate('navStackDepth', names.length);
       AppStorage.setOrCreate('navTopRoute', names.length > 0 ? names[names.length - 1] : '');
+      if (names.length > 0 && this.clipboardBannerChangeCount > 0) {
+        this.dismissClipboardBanner();
+      }
     } catch (_e) {
       AppStorage.setOrCreate('navStackDepth', 0);
       AppStorage.setOrCreate('navTopRoute', '');
@@ -315,6 +331,8 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
+    this.clearClipboardTimers();
     this.exitConfirmOpen = false;
     this.resetDoubleBackExitState();
     SmartGrip.dispose();
@@ -339,6 +357,7 @@ struct Index {
     if (this.navMounted && this.incomingLinkReq !== '') {
       this.scheduleConsumeIncomingLink(0);
     }
+    this.scheduleClipboardLinkProbe(280);
     if (SafeArea.isInDarkSurface()) {
       SafeArea.syncSystemBar(true, '#000000', true);
     } else {
@@ -1431,8 +1450,96 @@ struct Index {
     }
   }
 
+  private clearClipboardTimers(): void {
+    if (this.clipboardProbeTimer >= 0) {
+      clearTimeout(this.clipboardProbeTimer);
+      this.clipboardProbeTimer = -1;
+    }
+    if (this.clipboardHideTimer >= 0) {
+      clearTimeout(this.clipboardHideTimer);
+      this.clipboardHideTimer = -1;
+    }
+  }
+
+  private dismissClipboardBanner(): void {
+    if (this.clipboardHideTimer >= 0) {
+      clearTimeout(this.clipboardHideTimer);
+      this.clipboardHideTimer = -1;
+    }
+    if (this.clipboardBannerChangeCount !== 0) {
+      this.clipboardBannerChangeCount = 0;
+    }
+  }
+
+  private onClipboardLinkPromptChanged(): void {
+    if (!this.clipboardLinkPromptOn) {
+      this.dismissClipboardBanner();
+    }
+  }
+
+  private scheduleClipboardLinkProbe(delayMs: number): void {
+    if (this.pageDisposed || !this.privacyAccepted) {
+      return;
+    }
+    if (this.clipboardProbeTimer >= 0) {
+      clearTimeout(this.clipboardProbeTimer);
+      this.clipboardProbeTimer = -1;
+    }
+    const seq: number = ++this.clipboardProbeSeq;
+    this.clipboardProbeTimer = setTimeout(() => {
+      this.clipboardProbeTimer = -1;
+      void this.runClipboardLinkProbe(seq);
+    }, delayMs);
+  }
+
+  private async runClipboardLinkProbe(seq: number): Promise<void> {
+    if (this.pageDisposed || seq !== this.clipboardProbeSeq || !this.privacyAccepted) {
+      return;
+    }
+    const cfg = PrefsStore.settings();
+    const preDepth: number = AppStorage.get<number>('navStackDepth') ?? 0;
+    const prePlayerActive: boolean = AppStorage.get<boolean>('playerRouteActive') === true;
+    if (!cfg.openBiliLinks || !cfg.clipboardLinkPrompt || preDepth > 0 || prePlayerActive ||
+      this.bigImgOpen || this.audioPlayerSheetOpen || this.videoPreviewOpen) {
+      return;
+    }
+    const foundCount: number = await ClipboardLinkDetector.probeExternalUrlChangeCount();
+    if (this.pageDisposed || seq !== this.clipboardProbeSeq || foundCount <= 0) {
+      return;
+    }
+    const curCfg = PrefsStore.settings();
+    const curDepth: number = AppStorage.get<number>('navStackDepth') ?? 0;
+    const curPlayerActive: boolean = AppStorage.get<boolean>('playerRouteActive') === true;
+    const shouldShow: boolean = shouldShowClipboardLinkPrompt({
+      openBiliLinks: curCfg.openBiliLinks,
+      clipboardLinkPrompt: curCfg.clipboardLinkPrompt,
+      hasData: true,
+      hasUrlPattern: true,
+      changeCount: foundCount,
+      lastHandledChangeCount: ClipboardLinkDetector.getLastHandledChangeCount(),
+      navStackDepth: curDepth,
+      playerRouteActive: curPlayerActive,
+      bigImgOpen: this.bigImgOpen,
+      audioPlayerSheetOpen: this.audioPlayerSheetOpen,
+      videoPreviewOpen: this.videoPreviewOpen
+    });
+    if (!shouldShow) {
+      return;
+    }
+    this.clipboardBannerChangeCount = foundCount;
+    if (this.clipboardHideTimer >= 0) {
+      clearTimeout(this.clipboardHideTimer);
+      this.clipboardHideTimer = -1;
+    }
+    this.clipboardHideTimer = setTimeout(() => {
+      this.clipboardHideTimer = -1;
+      this.clipboardBannerChangeCount = 0;
+    }, CLIPBOARD_BANNER_AUTO_HIDE_MS);
+  }
+
   private onAppForegroundResumeTick(): void {
     this.reconcileSystemTheme();
+    this.scheduleClipboardLinkProbe(280);
   }
 
   private reconcileSystemTheme(): void {
@@ -3495,6 +3602,17 @@ struct Index {
       .width('100%')
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
+
+      // 首页零权限外部剪贴板链接快捷直达悬浮条：必须置于全屏 GlassToastHost 之后，避免鸿蒙 AceSecurityComponent 判定 PasteButton 被上层透明容器覆盖
+      if (this.clipboardBannerChangeCount > 0 && this.privacyAccepted && !this.bigImgOpen &&
+        !this.audioPlayerSheetOpen && !this.videoPreviewOpen) {
+        ClipboardLinkBanner({
+          changeCount: this.clipboardBannerChangeCount,
+          onDismiss: () => {
+            this.dismissClipboardBanner();
+          }
+        })
+      }
 
       // 独立 0x0 锚点挂载全屏模态视频长按详情大卡片（覆盖底栏/顶栏与任意页面，零列表开销）
       Row()

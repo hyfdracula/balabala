@@ -179,8 +179,8 @@ export struct StoryMoreSheetView {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 14 }) {
+    // 单层 Column 直接交由 bindSheet 内置 SheetScroll 垂直滚动，避免无高度约束的嵌套 Scroll 吞掉垂直滑动导致滑不动与底部截断
+    Column({ space: 14 }) {
         Row({ space: 8 }) {
           Text('更多操作')
             .fontSize(Tokens.fsSection)
@@ -605,11 +605,10 @@ export struct StoryMoreSheetView {
             .padding({ top: 12, bottom: 12 })
         }
       }
+      .id('story_more_sheet_body')
       .width('100%')
+      .height('auto')
       .padding({ left: 16, right: 16, top: 8, bottom: Math.max(24, this.bottomInset + 16) })
-    }
-    .width('100%')
-    .scrollBar(BarState.Off)
-    .backgroundColor(Color.Transparent)
+      .backgroundColor(Color.Transparent)
   }
 }

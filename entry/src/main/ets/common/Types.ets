@@ -239,6 +239,7 @@ export interface DynamicReserveInfo {
   btnJumpUrl: string;
   dynId: string;
   fetchedAt: number;
+  isLottery?: boolean;
 }
 
 export interface DynamicQaJumpInfo {
@@ -280,6 +281,7 @@ export interface DynamicFeedItem {
   origVideoCover: string;
   isGoods?: boolean;
   isChargeOnly?: boolean;
+  isLottery?: boolean;
   liveRoomId?: number;
   liveTitle?: string;
   liveCover?: string;

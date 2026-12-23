@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { ClipboardLinkDetector } from './ClipboardLinkDetector';
 
 /**
  * 常用格式化与 B 站内容辅助工具（播放量、时长、相对时间、HTTPS 图片修复）。
@@ -276,6 +277,7 @@ export class Format {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       pasteboard.getSystemPasteboard().setDataSync(data);
+      ClipboardLinkDetector.markSelfCopied();
       return true;
     } catch (_e) {
       return false;

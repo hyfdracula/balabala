@@ -1,4 +1,3 @@
-import { Haptics } from './Haptics';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
@@ -145,7 +144,6 @@ export struct SubReplyPreviewCard {
   }
 
   private triggerOpen(targetSub?: CommentItem): void {
-    Haptics.tap();
     this.onOpenSubReplies(targetSub);
   }
 

@@ -72,7 +72,12 @@ export interface PanelSwipeDisableInput {
 
 export interface PanelSwipeGestureRejectInput {
   subSheetOpen: boolean;
-  subSheetDismissing: boolean;
+  /**
+   * 仅作调用方透传兼容字段：楼中楼 `bindSheet` 视觉退场约 200~250ms，而 API 26 弹簧尾帧至 `onDisappear`
+   * 实测长达 660~1233ms（兜底 1400ms）；`subSheetDismissing` 仅应保护 `bindSheet` 防重弹/配置冻结，
+   * 绝不可继续拒绝底层信息区 `Swiper` 横滑切页（否则横滑会被拒并退化为评论行 `CLK RACC`）。
+   */
+  subSheetDismissing?: boolean;
   anySheetOpen: boolean;
   commentTextSelecting?: boolean;
 }
@@ -245,19 +250,26 @@ export function playerBottomFabKind(input: BottomFabInput): BottomFabKind {
 }
 
 /**
- * 信息区主/双栏 Swiper 是否通过响应式 `.disableSwipe(...)` 禁用左右滑动切页：
- * 仅依赖 `@State` 布尔开关（严禁混入非 `@State` 退场标记，避免退场结束后未触发重绘而永久锁死滑切）。
+ * 信息区主/双栏 Swiper 是否通过 `.disableSwipe(...)` 卸载内置 PanEvent：
+ * - 严禁因 `subSheetOpen` / 瞬态弹窗反复切换 `disableSwipe(true <-> false)`，
+ *   因为 ArkUI `SwiperPattern` 在 `disableSwipe(true)` 时会物理移除底层 `PanEvent`（`Remove pan event when disable swipe`），
+ *   退出弹窗后再经 `InitPanEvent` 动态重绑在嵌套 `Swiper -> List` 场景下存在手势竞技场失活风险；
+ * - 弹窗期间的防穿透由 `InfoPanel` 整树 `HitTestMode.BLOCK_DESCENDANTS`（非全屏楼中楼）+ 模态遮罩（其余弹窗）
+ *   + `Swiper.onGestureRecognizerJudgeBegin` 实时手势仲裁双层兜底，零 C++ `PanEvent` 拆装抖动。
  */
-export function playerShouldDisablePanelSwipe(input: PanelSwipeDisableInput): boolean {
-  return input.subSheetOpen || input.anySheetOpen;
+export function playerShouldDisablePanelSwipe(_input: PanelSwipeDisableInput): boolean {
+  return false;
 }
 
 /**
  * 信息区 Swiper 手势裁判回调（`onGestureRecognizerJudgeBegin`）是否拒绝内置横向拖动手势：
- * 实时回调在每次触摸触发，可安全叠加非 `@State` 的 `subSheetDismissing`，覆盖楼中楼退场过渡帧。
+ * - 弹窗真正处于打开态（`subSheetOpen || anySheetOpen`）或正在评论正文自由选字（`commentTextSelecting`）时拒绝横滑；
+ * - 严禁在 `subSheetDismissing` 期间继续拒绝横滑：API 26 `bindSheet` 视觉退场仅 ~200-250ms，
+ *   而不可见弹簧尾帧至 `onDisappear` 实测长达 660~1233ms（兜底 1400ms）；继续拒滑会导致返回评论区后
+ *   横滑切回简介失效，且 ArkUI 因无横向 Pan 消费而把整段横滑退化为底层评论卡 `CLK RACC`。
  */
 export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureRejectInput): boolean {
-  return input.subSheetOpen || input.subSheetDismissing || input.anySheetOpen || input.commentTextSelecting === true;
+  return input.subSheetOpen || input.anySheetOpen || input.commentTextSelecting === true;
 }
 
 /**

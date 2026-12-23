@@ -120,6 +120,16 @@ import {
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { StoryLockOverlay } from './StoryLockOverlay';
 import { StoryMoreSheetView, storyCopyVideoLink, storyToggleWatchLaterAction } from './StoryMoreSheet';
+import {
+  resolveStoryToolSheetLayout,
+  STORY_MORE_SHEET_MAX_VP,
+  STORY_MORE_SHEET_RATIO,
+  STORY_QUALITY_SHEET_MAX_VP,
+  STORY_QUALITY_SHEET_RATIO,
+  STORY_TOOL_SHEET_DEFAULT_MAX_VP,
+  STORY_TOOL_SHEET_DEFAULT_RATIO,
+  StoryToolSheetLayoutSpec
+} from './StorySheetLayoutRules';
 import { StoryContinuationSnapshot, StoryContinuationStore } from './StoryProtocolHelpers';
 import {
   STORY_SPEED_HYSTERESIS_VP,
@@ -3618,23 +3628,33 @@ export struct StoryPage {
     return Mat.danmakuComposeSheetOpts(true, this.hdsOn, onDisappear, true, false, this.glassStrength);
   }
 
-  private storyToolSheetOpts(onDisappear: () => void, scrollablePanel: boolean = false, titleText: string = ''): SheetOptions {
-    const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
-    const landscapeSide: boolean = scrollablePanel && w >= 600 && w > h;
-    const sheetH: SheetSize | Length = landscapeSide
+  private storyToolSheetOpts(
+    onDisappear: () => void,
+    scrollablePanel: boolean = false,
+    titleText: string = '',
+    portraitMaxVp: number = STORY_TOOL_SHEET_DEFAULT_MAX_VP,
+    portraitRatio: number = STORY_TOOL_SHEET_DEFAULT_RATIO,
+    preferDragBar: boolean = false
+  ): SheetOptions {
+    const layout: StoryToolSheetLayoutSpec = resolveStoryToolSheetLayout(
+      this.storyViewportWidth(),
+      this.storyViewportHeight(),
+      scrollablePanel,
+      portraitMaxVp,
+      portraitRatio,
+      preferDragBar
+    );
+    const sheetH: SheetSize | Length = layout.preferSide
       ? SheetSize.LARGE
-      : (scrollablePanel && w < 600
-        ? Math.max(260, Math.min(540, Math.round(h * 0.66)))
-        : SheetSize.FIT_CONTENT);
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, false, false, true);
+      : (layout.useFitContent ? SheetSize.FIT_CONTENT : layout.heightVp);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, false, layout.showDragBar, true);
     if (titleText !== '') {
       opts.title = { title: titleText };
     }
-    if (landscapeSide) {
+    if (layout.preferSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
-      opts.width = Math.max(320, Math.min(400, Math.round(w * 0.52)));
+      opts.width = layout.sideWidthVp;
     } else {
       opts.preferType = SheetType.BOTTOM;
     }
@@ -6818,8 +6838,8 @@ export struct StoryPage {
 
   @Builder
   storyQualitySheet() {
-    Scroll() {
-      Column({ space: 8 }) {
+    // 单层 Column 交由 bindSheet 内置 SheetScroll 垂直滚动，避免多档清晰度或高显示比例下嵌套 Scroll 滑不动
+    Column({ space: 8 }) {
         Row({ space: 8 }) {
           Text('竖屏清晰度与全景')
             .fontSize(Tokens.fsSection)
@@ -6938,11 +6958,9 @@ export struct StoryPage {
         }, (opt: StoryQualityOption) => 'sq_' + opt.qn + '_' + (PrefsStore.settings().storyQuality === opt.qn ? '1' : '0') + '_' + this.activeQuality)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 26 })
-    }
-    .width('100%')
-    .scrollBar(BarState.Off)
-    .backgroundColor(Tokens.bg)
+      .height('auto')
+      .padding({ left: 16, right: 16, top: 8, bottom: Math.max(26, this.bottomInset + 16) })
+      .backgroundColor(Color.Transparent)
   }
 
   build() {
@@ -8106,9 +8124,9 @@ export struct StoryPage {
         Row().width(0).height(0)
           .bindSheet($$this.favSheetOpen, this.storyFavSheet(), this.storyFavSheetOpts())
         Row().width(0).height(0)
-          .bindSheet($$this.qualitySheetOpen, this.storyQualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.qualitySheetOpen, this.storyQualitySheet(), this.storyToolSheetOpts(() => {
             this.qualitySheetOpen = false;
-          }, false, true, true))
+          }, true, '', STORY_QUALITY_SHEET_MAX_VP, STORY_QUALITY_SHEET_RATIO, true))
         Row().width(0).height(0)
           .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), this.storyDmComposeSheetOpts(() => {
             this.dmComposeOpen = false;
@@ -8118,9 +8136,9 @@ export struct StoryPage {
             this.dmSettingsSheetOpen = false;
           }, true))
         Row().width(0).height(0)
-          .bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), this.storyToolSheetOpts(() => {
             this.moreSheetOpen = false;
-          }, false, true, true))
+          }, true, '', STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true))
         StorySubtitleSheetHost({
           open: $subtitleSheetOpen,
           subModel: this.subModel,

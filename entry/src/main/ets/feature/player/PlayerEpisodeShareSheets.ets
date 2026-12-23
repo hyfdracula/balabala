@@ -1035,9 +1035,9 @@ export struct PlayerShareSheetView {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 12 }) {
-        // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
+    // 单层 Column 直接交由 bindSheet 内置 SheetScroll 垂直滚动，避免无高度约束的嵌套 Scroll 吞掉垂直滑动（对齐 #560）
+    Column({ space: 12 }) {
+      // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.BottomEnd }) {
           if (this.cover !== '') {
@@ -1563,12 +1563,11 @@ export struct PlayerShareSheetView {
           .width('100%')
       }
       .width('100%')
-      }
-      .width('100%')
-      .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
     }
+    .id('player_share_sheet_body')
     .width('100%')
-    .scrollBar(BarState.Off)
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
     .backgroundColor(Color.Transparent)
   }
 }

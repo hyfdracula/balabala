@@ -74,7 +74,8 @@
           },
           {
             "entities": [
-              "entity.system.browsable"
+              "entity.system.browsable",
+              "entity.system.default"
             ],
             "actions": [
               "ohos.want.action.viewData"
@@ -93,7 +94,8 @@
           },
           {
             "entities": [
-              "entity.system.browsable"
+              "entity.system.browsable",
+              "entity.system.default"
             ],
             "actions": [
               "ohos.want.action.viewData"
@@ -394,6 +396,16 @@
               {
                 "scheme": "http",
                 "host": "t.bilibili.com"
+              },
+              {
+                "scheme": "https",
+                "host": "music.bilibili.com",
+                "pathStartWith": "h5/music-detail"
+              },
+              {
+                "scheme": "https",
+                "host": "member.bilibili.com",
+                "pathStartWith": "mall/upower-manage/qa"
               }
             ]
           },

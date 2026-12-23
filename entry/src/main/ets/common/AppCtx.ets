@@ -84,7 +84,7 @@ export class AppCtx {
       }
     } catch (_e) {
     }
-    return 'com.balabala.harmony';
+    return 'com.balabala.app';
   }
 
   static abilityName(): string {
@@ -223,7 +223,7 @@ export class AppCtx {
     }
   }
 
-  /** 跳转系统设置 -> 指定应用信息页（便于检查/配置「打开受支持的链接」与默认打开方式） */
+  /** 跳转系统设置 -> 指定应用信息页（注：HarmonyOS NEXT 非默认浏览器/文件类应用信息页无「默认打开」入口） */
   static async openSystemAppSettings(targetBundle?: string): Promise<boolean> {
     if (AppCtx.abilityCtx === null) {
       return false;
@@ -244,6 +244,33 @@ export class AppCtx {
       return true;
     } catch (_e) {
       return false;
+    }
+  }
+
+  /** 跳转系统设置 -> 「应用和元服务」总列表（便于查看或管理已安装的 B 站官方客户端及其他应用） */
+  static async openSystemAppsSettings(): Promise<boolean> {
+    if (AppCtx.abilityCtx === null) {
+      return false;
+    }
+    const appsWant: Want = {
+      bundleName: 'com.huawei.hmos.settings',
+      abilityName: 'com.huawei.hmos.settings.MainAbility',
+      uri: 'application_and_service_settings'
+    };
+    try {
+      await AppCtx.abilityCtx.startAbility(appsWant);
+      return true;
+    } catch (_e) {
+      const rootWant: Want = {
+        bundleName: 'com.huawei.hmos.settings',
+        abilityName: 'com.huawei.hmos.settings.MainAbility'
+      };
+      try {
+        await AppCtx.abilityCtx.startAbility(rootWant);
+        return true;
+      } catch (_re) {
+        return false;
+      }
     }
   }
 }

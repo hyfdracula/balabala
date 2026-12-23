@@ -22,6 +22,7 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { normalizeDualSplitRatio, normalizeWideSplitRatio } from '../../common/Adaptive';
+import { CLIPBOARD_LINK_PROMPT_DEFAULT } from '../../common/ClipboardLinkRules';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import {
   PlayerControlLayoutConfig,
@@ -142,6 +143,11 @@ import {
   DynamicSwipeMode,
   normalizeDynamicSwipeMode
 } from '../../feature/dynamic/DynamicSwipePolicy';
+import {
+  DYN_LOTTERY_FILTER_DEFAULT,
+  DynLotteryFilterMode,
+  normalizeDynLotteryFilterMode
+} from '../filter/DynamicLotteryRules';
 import {
   EXIT_CONFIRM_DIALOG,
   ExitConfirmMode,
@@ -685,6 +691,7 @@ export interface AppSettings extends DockCustomSnapshot {
   blockChargeDyn: boolean;
   blockDynVideo: boolean;
   blockDynLive: boolean; // 不在动态流中显示 UP 开播通知与直播卡片（默认关闭，保留顶部「正在直播」栏与头像直播标识）
+  dynLotteryFilterMode: DynLotteryFilterMode; // 'off' 关闭（默认）| 'result_only' 仅屏蔽开奖/中奖结果通知 | 'all' 屏蔽全部抽奖与开奖通知动态
   dynBlockedKeywords: string[];
   blockGoodsComment: boolean;
   blockSoftAdComment: boolean; // 屏蔽纯文本淘口令、外卖/闪购密令与电商推广短链评论（默认关闭，含 UP 主置顶与楼中楼）
@@ -767,6 +774,7 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // 通用（不含云空间）
   openBiliLinks: boolean;
+  clipboardLinkPrompt: boolean; // 切回首页时零权限探测剪贴板链接并展示安全「粘贴直达」悬浮条
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
@@ -1074,6 +1082,7 @@ export function defaultAppSettings(): AppSettings {
     blockChargeDyn: false,
     blockDynVideo: false,
     blockDynLive: false,
+    dynLotteryFilterMode: DYN_LOTTERY_FILTER_DEFAULT,
     dynBlockedKeywords: [],
     blockGoodsComment: false,
     blockSoftAdComment: false,
@@ -1150,6 +1159,7 @@ export function defaultAppSettings(): AppSettings {
     asrApiKey: '',
 
     openBiliLinks: true,
+    clipboardLinkPrompt: CLIPBOARD_LINK_PROMPT_DEFAULT,
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
@@ -2016,6 +2026,12 @@ export class PrefsStore {
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
         out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
         out.blockDynLive = mergeBool('blockDynLive', def.blockDynLive);
+        const rawLotteryMode: Object | undefined = parsed['dynLotteryFilterMode'];
+        out.dynLotteryFilterMode = normalizeDynLotteryFilterMode(
+          typeof rawLotteryMode === 'string'
+            ? rawLotteryMode
+            : (typeof parsed['blockLotteryDyn'] === 'boolean' ? (parsed['blockLotteryDyn'] as boolean) : def.dynLotteryFilterMode)
+        );
         const rawDynKws = parsed['dynBlockedKeywords'];
         if (Array.isArray(rawDynKws)) {
           const cleanDyn: string[] = [];
@@ -2198,6 +2214,7 @@ export class PrefsStore {
         out.asrApiKey = mergeStr('asrApiKey', def.asrApiKey);
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
+        out.clipboardLinkPrompt = mergeBool('clipboardLinkPrompt', def.clipboardLinkPrompt);
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
         const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';
@@ -2768,6 +2785,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.DYN_SWIPE_MODE, resolvedDynSwipeMode);
     AppStorage.setOrCreate('dynSwipeDirectSwitch', resolvedDynSwipeMode === DYN_SWIPE_DIRECT);
     AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive);
+    AppStorage.setOrCreate(StorageKeys.DYN_LOTTERY_FILTER_MODE, normalizeDynLotteryFilterMode(cfg.dynLotteryFilterMode));
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_DYN, cfg.blockSoftAdDyn);
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_COMMENT, cfg.blockSoftAdComment);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
@@ -2805,6 +2823,7 @@ export class PrefsStore {
       StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY,
       normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)
     );
+    AppStorage.setOrCreate(StorageKeys.CLIPBOARD_LINK_PROMPT, cfg.clipboardLinkPrompt);
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);

@@ -239,13 +239,27 @@ function normalizeCustomScheme(raw: string): string {
 }
 
 function trimEmbeddedUrlPunctuation(raw: string): string {
-  return raw.replace(/[),.;!?\]>”’）》」』]+$/, '');
+  return raw.replace(/[),.;!?\]}>”’）》」』]+$/, '');
+}
+
+function unescapeShareTextUrl(raw: string): string {
+  let out: string = raw;
+  if (out.indexOf('\\/') >= 0) {
+    out = out.replace(/\\\//g, '/');
+  }
+  if (out.indexOf('\\u0026') >= 0 || out.indexOf('\\u0026'.toUpperCase()) >= 0) {
+    out = out.replace(/\\u0026/gi, '&');
+  }
+  if (out.indexOf('&amp;') >= 0 || out.indexOf('&AMP;') >= 0) {
+    out = out.replace(/&amp;/gi, '&');
+  }
+  return out;
 }
 
 function extractEmbeddedUrlCandidates(raw: string): string[] {
-  const normalized: string = raw.indexOf('\\/') >= 0 ? raw.replace(/\\\//g, '/') : raw;
+  const normalized: string = unescapeShareTextUrl(raw);
   const out: string[] = [];
-  const schemeRe: RegExp = /(?:https?|bilibili|bili|balabala):\/\/[^\s"'<>，。；！？、】）》」』”’]+/gi;
+  const schemeRe: RegExp = /(?:https?|bilibili|bili|balabala):\/\/[^\s"'<>，。；！？、】）》」』”’}]+/gi;
   let m: RegExpExecArray | null = schemeRe.exec(normalized);
   while (m !== null) {
     const cleaned: string = trimEmbeddedUrlPunctuation(m[0]);
@@ -284,6 +298,12 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
   if (clean.indexOf('\\/') >= 0 && /(?:https?|bilibili|bili|balabala):\\\/\\\//i.test(clean)) {
     clean = clean.replace(/\\\//g, '/');
+  }
+  if (clean.indexOf('\\u0026') >= 0 || clean.indexOf('\\U0026') >= 0) {
+    clean = clean.replace(/\\u0026/gi, '&');
+  }
+  if (clean.indexOf('&amp;') >= 0 || clean.indexOf('&AMP;') >= 0) {
+    clean = clean.replace(/&amp;/gi, '&');
   }
   if (clean.startsWith('//')) {
     clean = 'https:' + clean;
@@ -394,9 +414,9 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
   }
 
-  // 4. 视频 AV / 纯数字 AID（华为浏览器 m.bilibili.com 唤起最常见的 bilibili://video/{aid} / story/{aid} / united_video/{aid} 及 av{id}.html）
+  // 4. 视频 AV / 纯数字 AID（华为浏览器 m.bilibili.com 唤起最常见的 bilibili://video/{aid} / story/{aid} / united_video/{aid} / ugc/video/{aid} 及 av{id}.html）
   const schemeAidMatch: RegExpMatchArray | null =
-    basePath.match(/^bilibili:\/\/(?:video|story|united_video|player|bangumi_video)\/(?:av)?(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/^bilibili:\/\/(?:video|story|united_video|ugc\/video|player|bangumi_video)\/(?:av)?(\d+)(?:\.html?|\/|$)/i) ??
     basePath.match(/bilibili\.com\/(?:s\/)?video\/(?:av)?(\d+)(?:\.html?|\/|$)/i) ??
     basePath.match(/(?:^|\/)av(\d+)(?:\.html?|\/|$)/i);
   if (schemeAidMatch !== null && schemeAidMatch.length > 1) {
@@ -699,6 +719,8 @@ export function extractIncomingUriFromWant(want: Want): string {
     'share_url',
     'jump_url',
     'jumpUrl',
+    'qqdocurl',
+    'ark_url',
     'rawUrl',
     'rawurl',
     'content',

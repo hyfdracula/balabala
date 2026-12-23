@@ -65,6 +65,7 @@ export class StorageKeys {
   static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';
   static readonly DYN_STAT_REV: string = 'dynStatRev';
   static readonly BLOCK_DYN_LIVE: string = 'blockDynLive';
+  static readonly DYN_LOTTERY_FILTER_MODE: string = 'dynLotteryFilterMode';
   static readonly BLOCK_SOFT_AD_DYN: string = 'blockSoftAdDyn';
   static readonly BLOCK_SOFT_AD_COMMENT: string = 'blockSoftAdComment';
 
@@ -151,4 +152,5 @@ export class StorageKeys {
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';
+  static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';
 }

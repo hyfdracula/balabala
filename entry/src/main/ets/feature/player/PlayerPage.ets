@@ -5133,8 +5133,10 @@ export struct PlayerPage {
   }
 
   private handleCommentTouch(ev: TouchEvent): void {
-    const hasTouch: boolean = ev.touches !== undefined && ev.touches.length > 0;
-    if (!hasTouch) {
+    const primaryTouch: TouchObject | undefined = (ev.touches !== undefined && ev.touches.length > 0)
+      ? ev.touches[0]
+      : ((ev.changedTouches !== undefined && ev.changedTouches.length > 0) ? ev.changedTouches[0] : undefined);
+    if (primaryTouch === undefined) {
       if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
         this.commentTouchActioned = false;
         recordPlayerCommentTouchEnd(this.commentSubTapGuard, this.commentSubTapGuard.startX, this.commentSubTapGuard.startY, Date.now());
@@ -5142,8 +5144,8 @@ export struct PlayerPage {
       }
       return;
     }
-    const tx: number = ev.touches[0].windowX;
-    const ty: number = ev.touches[0].windowY;
+    const tx: number = primaryTouch.windowX;
+    const ty: number = primaryTouch.windowY;
     if (ev.type === TouchType.Down) {
       this.commentTouchStartX = tx;
       this.commentTouchStartY = ty;

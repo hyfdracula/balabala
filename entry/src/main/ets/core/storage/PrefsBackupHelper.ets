@@ -5,6 +5,7 @@ import {
   AudioTrackItem,
   LocalAudioPlaylist
 } from '../../common/Types';
+import { normalizeDynLotteryFilterMode } from '../filter/DynamicLotteryRules';
 import {
   AppSettings,
   BlockedUpEntry,
@@ -230,7 +231,7 @@ export function extractEncryptedSecretsFromObject(obj: Record<string, Object>): 
 
 const FILTER_RULE_KEYS: string[] = [
   'homeFilter', 'dynBlockedKeywords', 'replyBlockedKeywords', 'replyMinLevel',
-  'blockGoodsDyn', 'blockSoftAdDyn', 'blockChargeDyn', 'blockDynVideo', 'blockDynLive',
+  'blockGoodsDyn', 'blockSoftAdDyn', 'blockChargeDyn', 'blockDynVideo', 'blockDynLive', 'dynLotteryFilterMode',
   'blockGoodsComment', 'blockSoftAdComment',
   'aiCommentFilterMode', 'aiCommentEngine', 'aiCommentThreshold', 'aiCommentAvatarScan',
   'dafeiyuTier', 'dafeiyuSubMode', 'dafeiyuWords', 'dafeiyuNames', 'dafeiyuShowCount',
@@ -243,12 +244,12 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics',
-  'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive',
+  'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery'
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {
@@ -592,6 +593,7 @@ export function buildFilterRulesBundleJson(cfg: AppSettings, blockedMids: number
   bundle['blockChargeDyn'] = cfg.blockChargeDyn as Object;
   bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
   bundle['blockDynLive'] = cfg.blockDynLive as Object;
+  bundle['dynLotteryFilterMode'] = normalizeDynLotteryFilterMode(cfg.dynLotteryFilterMode) as Object;
   bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
   bundle['blockSoftAdComment'] = cfg.blockSoftAdComment as Object;
   bundle['aiCommentFilterMode'] = cfg.aiCommentFilterMode as Object;
@@ -981,6 +983,13 @@ export function applyImportedFilterRulesToSettings(
     }
     if (typeof obj['blockDynLive'] === 'boolean') {
       cfg.blockDynLive = obj['blockDynLive'] as boolean;
+      touchedAny = true;
+    }
+    if (typeof obj['dynLotteryFilterMode'] === 'string') {
+      cfg.dynLotteryFilterMode = normalizeDynLotteryFilterMode(obj['dynLotteryFilterMode'] as string);
+      touchedAny = true;
+    } else if (typeof obj['blockLotteryDyn'] === 'boolean') {
+      cfg.dynLotteryFilterMode = normalizeDynLotteryFilterMode(obj['blockLotteryDyn'] as boolean);
       touchedAny = true;
     }
     if (typeof obj['blockGoodsComment'] === 'boolean') {

@@ -101,6 +101,7 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'blockChargeDyn',
   'blockDynVideo',
   'blockDynLive',
+  'dynLotteryFilterMode',
   'dynBlockedKeywords',
   'blockGoodsComment',
   'blockSoftAdComment',

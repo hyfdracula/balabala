@@ -1,0 +1,173 @@
+import { BiliLinkNavigator } from './BiliLinkNavigator';
+import { parseBiliLink } from './BiliLinkParser';
+import { ClipboardLinkDetector } from './ClipboardLinkDetector';
+import { resolveClipboardBannerBottomVp } from './ClipboardLinkRules';
+import { Haptics } from './Haptics';
+import { StorageKeys } from './StorageKeys';
+import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
+import { currentThemePalette } from './ThemeAppearance';
+import { Toast } from './Toast';
+import { ThemePalette, Tokens } from './Tokens';
+
+/**
+ * 首页底部剪贴板链接快捷直达悬浮条：
+ * - 严格遵守鸿蒙安全控件 PasteButton 合规要求：外层使用实色高对比卡片（无 blur / scale / opacity<1 遮挡或变形），
+ *   确保用户点按安全粘贴按钮 100% 通过系统临时剪贴板授权校验；
+ * - 适配直板手机、折叠屏、阔折叠与平板侧边导航栏，自动避让底栏与独立「听」底条。
+ */
+@Component
+export struct ClipboardLinkBanner {
+  @Prop changeCount: number = 0;
+  @Consume('stack') stack: NavPathStack;
+  onDismiss: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('bottomInset') bottomInset: number = 0;
+  @StorageLink('dockWidth') dockWidth: string = 'standard';
+  @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('dockHidden') dockHidden: boolean = false;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = 0;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private bannerBottomVp(): number {
+    return resolveClipboardBannerBottomVp({
+      winWidthVp: this.winWidthVp,
+      winHeightVp: this.winHeightVp,
+      bottomInsetVp: this.bottomInset,
+      dockBottomOffsetVp: this.dockBottomOffsetVp,
+      dockWidth: this.dockWidth,
+      dockAutoHide: this.dockAutoHide,
+      dockHidden: this.dockHidden,
+      sideRailActive: isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
+      audioBottomBarActive: this.audioActive && !this.audioMiniRightMode
+    });
+  }
+
+  private async handlePasteClick(result: PasteButtonOnClickResult): Promise<void> {
+    if (this.changeCount > 0) {
+      ClipboardLinkDetector.markChangeCountHandled(this.changeCount);
+    }
+    if (result !== PasteButtonOnClickResult.SUCCESS) {
+      Toast.info('未能读取剪贴板，请重试');
+      return;
+    }
+    try {
+      const candidate: string = await ClipboardLinkDetector.readAuthorizedCandidate();
+      this.onDismiss();
+      if (candidate === '') {
+        Toast.info('剪贴板为空，请先复制 B 站链接或分享文案');
+        return;
+      }
+      if (parseBiliLink(candidate) === null) {
+        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bilibili.com）');
+        return;
+      }
+      Haptics.success();
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: candidate
+      });
+    } catch (_e) {
+      this.onDismiss();
+      Toast.err('读取剪贴板失败，请重试');
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row({ space: 10 }) {
+        Row() {
+          SymbolGlyph($r('sys.symbol.link'))
+            .fontSize(16)
+            .fontColor([this.pal.accent])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.pal.accentSoft)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+
+        Column({ space: 2 }) {
+          Text('检测到剪贴板链接')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('点右侧粘贴直达 B 站视频或动态')
+            .fontSize(11)
+            .fontColor(this.pal.dim)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        PasteButton({
+          icon: PasteIconStyle.LINES,
+          text: PasteDescription.PASTE,
+          buttonType: ButtonType.Capsule
+        })
+          .id('clipboard_link_banner_paste')
+          .height(34)
+          .iconSize(14)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal.accentInk)
+          .iconColor(this.pal.accentInk)
+          .backgroundColor(this.pal.accent)
+          .textIconSpace(5)
+          .padding({ left: 13, right: 13, top: 6, bottom: 6 })
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            void this.handlePasteClick(result);
+          })
+
+        Row() {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(13)
+            .fontColor([this.pal.dim])
+        }
+        .id('clipboard_link_banner_close')
+        .width(28)
+        .height(28)
+        .borderRadius(14)
+        .backgroundColor(this.pal.surface2)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+        .onClick(() => {
+          Haptics.tap();
+          if (this.changeCount > 0) {
+            ClipboardLinkDetector.markChangeCountHandled(this.changeCount);
+          }
+          this.onDismiss();
+        })
+      }
+      .id('clipboard_link_banner')
+      .width('100%')
+      .constraintSize({ maxWidth: 440 })
+      .padding({ left: 12, right: 10, top: 10, bottom: 10 })
+      .borderRadius(22)
+      .backgroundColor(this.pal.surface)
+      .border({ width: 0.85, color: this.pal.line })
+      .shadow({
+        radius: 22,
+        color: this.pal.isDark ? '#70000000' : '#240F172A',
+        offsetX: 0,
+        offsetY: 8
+      })
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Default)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, bottom: this.bannerBottomVp() })
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+}

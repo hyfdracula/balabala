@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
   },
@@ -116,7 +116,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '导出/导入设置 JSON 文件、系统分享备份、坚果云 / Alist 云端同步与屏蔽规则导入导出' },
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
-      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: '微信 / QQ / 浏览器 / 系统分享唤起与默认打开引导' },
+      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
@@ -887,9 +887,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 带货与软广过滤 / 未登录全量评论 / 评论长按复制 / 评论信息框间距 / 楼中楼预览、回复栏与排序 / 折叠 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑切 UP 与卡片跟手 / 隐藏直播通知 / 屏蔽抽奖通知 / 带货与软广过滤 / 未登录全量评论 / 评论长按复制 / 评论信息框间距 / 楼中楼预览、回复栏与排序 / 折叠 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论长按复制 长按复制 复制评论 自由复制 漫游 选字复制 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼回复栏 回复栏 挡视野 悬浮按钮 按钮弹出 收起回复栏 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 阻尼预览 松手切换 直接切换 卡片跟手 卡片接续 跟手滑动 官方风格 回弹吸附 直播 直播通知 开播通知 不显示直播通知 隐藏直播通知 关闭直播通知 抽奖 抽奖通知 屏蔽抽奖 互动抽奖 预约有奖 开奖公告 中奖名单 游戏官号 带货 软广 广告 口令 淘口令 密令 外卖 闪购 商业短链 置顶广告 充电 动态视频 排序 评论长按复制 长按复制 复制评论 自由复制 漫游 选字复制 评论间距 评论信息框间距 信息框 留白 内边距 外边距 紧凑 极紧凑 宽松 密度 楼中楼 楼中楼预览 外层预览 回复预览 楼中楼回复栏 回复栏 挡视野 悬浮按钮 按钮弹出 收起回复栏 楼中楼排序 升序 降序 正序 倒序 最早置顶 最早回复 未登录 游客 全部评论 完整评论 gRPC 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -923,6 +923,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '隐藏动态中的直播通知（不显示动态流开播通知卡片，保留顶部正在直播栏）',
     subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
     keywords: '动态 动态页 动态流 直播 直播通知 开播 开播通知 关闭直播通知 不显示直播通知 隐藏直播通知 屏蔽直播通知 屏蔽直播 直播卡片 直播动态 重复直播 顶部直播',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'dyn_filter',
+    basic: true,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_dyn_block_lottery',
+    title: '屏蔽抽奖通知动态（仅屏蔽开奖通知 / 屏蔽全部互动抽奖与预约有奖）',
+    subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
+    keywords: '动态 动态页 动态流 抽奖 抽奖通知 屏蔽抽奖 隐藏抽奖 关闭抽奖 过滤抽奖 互动抽奖 官方抽奖 预约抽奖 预约有奖 充电抽奖 开奖 开奖公告 开奖通知 开奖公示 开奖结果 中奖名单 获奖名单 恭喜中奖 转发抽奖 评论抽奖 福利抽奖 游戏官号 游戏官方 官号 抽奖刷屏',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',
@@ -1221,9 +1232,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_links_fav',
-    title: '用 BalaBala 打开哔哩哔哩链接（微信 / QQ / 浏览器 / 系统分享唤起引导与粘贴直达）',
+    title: '用 BalaBala 打开哔哩哔哩链接（QQ / 微信唤起引导、默认应用说明与首页剪贴板粘贴直达）',
     subtitle: '同步与通用 → 用 BalaBala 打开哔哩哔哩链接',
-    keywords: '微信 wechat QQ qq 链接 跳转 唤起 打开链接 哔哩哔哩 默认打开 b23.tv d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴直达 外部链接',
+    keywords: '微信 wechat QQ qq 分享卡片 卡片 链接 跳转 唤起 打开链接 哔哩哔哩 默认应用 默认打开 b23.tv d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴 粘贴直达 自动提示 复制链接 外部链接',
     group: '同步与通用',
     route: '__link_guide__',
     basic: true,

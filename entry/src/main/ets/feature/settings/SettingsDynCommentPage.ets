@@ -17,6 +17,16 @@ import {
 } from '../dynamic/DynamicSwipePolicy';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import {
+  DYN_LOTTERY_FILTER_ALL,
+  DYN_LOTTERY_FILTER_OFF,
+  DYN_LOTTERY_FILTER_RESULT_ONLY,
+  DynLotteryFilterMode,
+  dynLotteryFilterShortLabel,
+  dynLotteryFilterSubtitle,
+  dynLotteryFilterToastFeedback,
+  normalizeDynLotteryFilterMode
+} from '../../core/filter/DynamicLotteryRules';
+import {
   commentSubPreviewSettingValueText,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode,
@@ -117,6 +127,24 @@ const SUB_REPLY_INPUT_MODE_OPTS: PickOption[] = SUB_REPLY_INPUT_OPTIONS.map((opt
   label: opt.label,
   desc: opt.desc
 }));
+
+const DYN_LOTTERY_FILTER_OPTS: PickOption[] = [
+  {
+    id: DYN_LOTTERY_FILTER_OFF,
+    label: '关闭（默认）',
+    desc: '不过滤任何抽奖相关动态，保留原有动态流体验'
+  },
+  {
+    id: DYN_LOTTERY_FILTER_RESULT_ONLY,
+    label: '仅屏蔽开奖 / 中奖结果通知',
+    desc: '仅隐藏「恭喜@xxx中奖，已私信通知」与开奖公告、中奖名单，保留游戏官号附带互动抽奖的新角色/版本发布动态'
+  },
+  {
+    id: DYN_LOTTERY_FILTER_ALL,
+    label: '屏蔽全部抽奖动态（含互动抽奖 / 预约有奖）',
+    desc: '同时隐藏全部开奖通知、互动抽奖、预约有奖、充电抽奖与转发抽奖动态（含转发的原动态）'
+  }
+];
 
 const DYN_SWIPE_MODE_OPTS: PickOption[] = [
   {
@@ -309,9 +337,26 @@ export struct SettingsDynCommentPage {
     return normalizeDynamicSwipeMode(this.cfg.dynSwipeMode, this.cfg.dynSwipeDirectSwitch);
   }
 
+  private activeDynLotteryFilterMode(): DynLotteryFilterMode {
+    return normalizeDynLotteryFilterMode(this.cfg.dynLotteryFilterMode);
+  }
+
   @Builder
   dynCommentSheet() {
-    if (this.sheetKind === 'dynSwipeMode') {
+    if (this.sheetKind === 'dynLotteryFilter') {
+      OptionSheetContent({
+        title: '屏蔽抽奖通知动态',
+        options: DYN_LOTTERY_FILTER_OPTS,
+        selectedId: this.activeDynLotteryFilterMode(),
+        onPick: (id: string) => {
+          const nextMode: DynLotteryFilterMode = normalizeDynLotteryFilterMode(id);
+          this.save((c: AppSettings) => { c.dynLotteryFilterMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.info(dynLotteryFilterToastFeedback(nextMode));
+        }
+      })
+        .id('settings_block_lottery_dyn_sheet')
+    } else if (this.sheetKind === 'dynSwipeMode') {
       OptionSheetContent({
         title: '动态左右滑切换 UP 方式',
         options: DYN_SWIPE_MODE_OPTS,
@@ -589,6 +634,18 @@ export struct SettingsDynCommentPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynLive = v; }); }
                 })
                   .id('settings_block_dyn_live_toggle')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.gift'),
+                  title: '屏蔽抽奖通知动态',
+                  subtitle: dynLotteryFilterSubtitle(this.activeDynLotteryFilterMode()),
+                  valueText: dynLotteryFilterShortLabel(this.activeDynLotteryFilterMode()),
+                  showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
+                  onTap: () => { this.openSheet('dynLotteryFilter'); }
+                })
+                  .id('settings_block_lottery_dyn_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.doc_text_badge_nosign'),

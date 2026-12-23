@@ -29,6 +29,11 @@ import {
   UploadedDynPic
 } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import {
+  detectRawDynamicIsLottery,
+  isLotteryNoticeText,
+  isLotteryUrl
+} from '../filter/DynamicLotteryRules';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
@@ -310,7 +315,12 @@ function parseReserveAdditional(
       btnJumpText: jumpStyleObj !== null ? asStr(jumpStyleObj['text']).trim() : '',
       btnJumpUrl: btnJumpUrl,
       dynId: dynId,
-      fetchedAt: Date.now()
+      fetchedAt: Date.now(),
+      isLottery: (desc3 !== '' ||
+        asNum(resObj['lottery_type'], 0) > 0 ||
+        isLotteryUrl(desc3JumpUrl) ||
+        isLotteryUrl(jumpUrl) ||
+        isLotteryUrl(btnJumpUrl)) ? true : undefined
     };
   }
 
@@ -357,7 +367,8 @@ function parseReserveAdditional(
       btnJumpText: btnJumpTextRaw !== '' ? btnJumpTextRaw : (btnCheckTextRaw !== '' ? btnCheckTextRaw : '去参与'),
       btnJumpUrl: finalJumpUrl,
       dynId: dynId,
-      fetchedAt: Date.now()
+      fetchedAt: Date.now(),
+      isLottery: true
     };
   }
   return undefined;
@@ -589,7 +600,7 @@ function extractUpowerQaFromText(text: string, authorMid: number): DynamicQaJump
   return undefined;
 }
 
-function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
+export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
   const idStr: string = asStr(raw['id_str']);
   const id: string = idStr !== '' ? idStr : asStr(raw['id']);
   if (id === '' && depth === 0) {
@@ -844,6 +855,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
 
   let isGoods: boolean = detectRawDynamicIsGoods(dyn, text);
   let isChargeOnly: boolean = false;
+  let isLottery: boolean = detectRawDynamicIsLottery(rawType, modules, basic);
   let isAigc: boolean = basic !== null && (basic['aigc'] === true || asNum(basic['aigc']) === 1);
   const disputeObj: Record<string, Object> | null = asObj(modules['module_dispute']);
   const dynNotice: ContentNoticeInfo = AiContentLabel.extractFromDynamicDispute(disputeObj, isAigc);
@@ -940,6 +952,9 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
       }
       if (parsedOrig.isChargeOnly === true) {
         isChargeOnly = true;
+      }
+      if (parsedOrig.isLottery === true) {
+        isLottery = true;
       }
       if (parsedOrig.isAigc === true) {
         isAigc = true;
@@ -1060,6 +1075,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     origVideoCover: origVideoCover,
     isGoods: isGoods,
     isChargeOnly: isChargeOnly,
+    isLottery: isLottery ? true : undefined,
     liveRoomId: liveRoomId,
     liveTitle: liveTitle,
     liveCover: liveCover,
@@ -2000,6 +2016,7 @@ export class BiliDynamicApi {
         const opContent: string = asStr(obj['content']);
         const opQa: DynamicQaJumpInfo | undefined = extractUpowerQaFromText(opContent, hostMid);
         const opHasCommercialUrl: boolean = hasCommercialUrlInText(opContent);
+        const opIsLottery: boolean = isLotteryNoticeText(opContent) || isLotteryUrl(asStr(obj['jump_url']));
         opOut.push({
           id: oid,
           type: 'DYNAMIC_TYPE_OPUS',
@@ -2031,6 +2048,7 @@ export class BiliDynamicApi {
           origVideoCover: '',
           isGoods: opHasCommercialUrl ? true : undefined,
           isChargeOnly: opQa !== undefined ? true : undefined,
+          isLottery: opIsLottery ? true : undefined,
           upowerQa: opQa
         });
       }

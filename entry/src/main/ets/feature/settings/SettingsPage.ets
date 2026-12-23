@@ -1,9 +1,9 @@
-import { pasteboard } from '@kit.BasicServicesKit';
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { parseBiliLink } from '../../common/BiliLinkParser';
+import { ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   EXIT_CONFIRM_DIALOG,
@@ -520,18 +520,7 @@ export struct SettingsPage {
       return;
     }
     try {
-      const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
-      const data: pasteboard.PasteData = await board.getData();
-      const primaryText: string = (data.getPrimaryText() ?? '').trim();
-      const primaryUri: string = (data.getPrimaryUri() ?? '').trim();
-      let candidate: string = '';
-      if (primaryText !== '' && parseBiliLink(primaryText) !== null) {
-        candidate = primaryText;
-      } else if (primaryUri !== '' && parseBiliLink(primaryUri) !== null) {
-        candidate = primaryUri;
-      } else {
-        candidate = primaryText !== '' ? primaryText : primaryUri;
-      }
+      const candidate: string = await ClipboardLinkDetector.readAuthorizedCandidate();
       if (candidate === '') {
         Toast.info('剪贴板为空，请先复制 B 站链接或分享文案');
         return;
@@ -584,14 +573,14 @@ export struct SettingsPage {
 
   @Builder
   linkGuideSheet() {
-    Column({ space: 12 }) {
+    Column({ space: 11 }) {
       Text('微信、QQ 与外部 B 站链接唤起引导')
         .fontSize(Tokens.fsSection)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.pal.fg)
         .width('100%')
 
-      Text('BalaBala 已注册 bilibili://、bili://、b23.tv、d.bilibili.com 与 bilibili.com 网页链接（Deep Linking）以及鸿蒙系统分享接收通道。因 App Linking 域名校验归 B 站官方托管且微信内嵌页仅放行官方开放标签，从微信/QQ 跳转可按以下方式直达：')
+      Text('BalaBala 已注册 bilibili://、bili:// 与鸿蒙系统分享接收通道。纯血鸿蒙的「默认应用」仅覆盖浏览器、视频文件等系统类别，且 b23.tv / bilibili.com 网页直达（App Linking）受 B 站官网域名校验限制仅授予官方客户端，因此系统「BalaBala 应用信息页」中不会显示「默认应用 / 默认打开」选项。从 QQ / 微信打开请使用以下方式：')
         .fontSize(Tokens.fsCaption)
         .fontColor(this.pal.dim)
         .lineHeight(18)
@@ -600,36 +589,68 @@ export struct SettingsPage {
       Column({ space: 10 }) {
         this.linkGuideStepRow(
           '1',
-          '微信 / QQ 内点开 B 站卡片或链接',
-          '在微信/QQ 内置页面（含「请用浏览器打开」中转页）点右上角「···」选「在浏览器打开 / 其他应用打开」或「系统分享」→ 选择「BalaBala」即可直达对应视频/番剧/直播/动态。'
+          'QQ / 微信内点开 B 站卡片或链接',
+          '在内置页面点右上角「···」选「系统分享 / 分享到其他应用」→「BalaBala」；或选「在浏览器打开」后点网页「打开 App」通过 bilibili:// 协议拉起 BalaBala。'
         )
         this.linkGuideStepRow(
           '2',
-          '若已安装官方哔哩哔哩被拦截',
-          '前往系统「设置 → 应用和元服务 → 哔哩哔哩 → 默认打开」关闭其默认打开支持的链接，或先在浏览器点击「打开 App」在系统弹窗中选择 BalaBala。'
+          '复制分享链接或文案切回首页一键直达',
+          '在 QQ / 微信复制链接或含 b23.tv / BV / av 号的文本后切回 BalaBala，首页底部将自动弹出快捷粘贴条，点安全「粘贴」即可直达（搜索框也支持直接粘贴）。'
         )
         this.linkGuideStepRow(
           '3',
-          '复制链接或整段微信/QQ 分享文案直达',
-          '复制链接或含 b23.tv / BV / av 号的分享文案后，点下方「粘贴」按钮即可一键解析并打开（搜索框也支持直接粘贴）。'
+          '若本机同时安装了官方哔哩哔哩',
+          '官方版通过 B 站域名校验会优先接管网页卡片；如需在浏览器点「打开 App」直接进 BalaBala，可在系统「应用和元服务」中停用或卸载官方版，或改用系统分享与粘贴直达。'
         )
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+      .padding({ left: 12, right: 12, top: 11, bottom: 11 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(this.pal.surface2)
+
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text('切回首页自动提示剪贴板链接')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.fg)
+            .width('100%')
+          Text('仅零权限检测链接格式，点安全粘贴后才读取')
+            .fontSize(11)
+            .fontColor(this.pal.dim)
+            .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.cfg.clipboardLinkPrompt })
+          .id('settings_clipboard_link_prompt_toggle')
+          .selectedColor(this.pal.accent)
+          .onChange((v: boolean) => {
+            if (v !== this.cfg.clipboardLinkPrompt) {
+              this.save((c: AppSettings) => { c.clipboardLinkPrompt = v; });
+              Toast.info(v ? '已开启首页剪贴板链接快捷提示' : '已关闭首页剪贴板链接快捷提示');
+            }
+          })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.pal.surface2)
+      .alignItems(VerticalAlign.Center)
 
       Row({ space: 10 }) {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.gearshape'))
             .fontSize(15)
             .fontColor([this.pal.fg])
-          Text('前往系统应用设置')
+          Text('应用和元服务')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal.fg)
             .maxLines(1)
         }
+        .id('settings_link_guide_apps_btn')
         .height(40)
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
@@ -639,9 +660,9 @@ export struct SettingsPage {
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {
           Haptics.tap();
-          void AppCtx.openSystemAppSettings().then((ok: boolean) => {
+          void AppCtx.openSystemAppsSettings().then((ok: boolean) => {
             if (!ok) {
-              Toast.info('请在系统「设置 → 应用和元服务」中调整默认打开');
+              Toast.info('请在系统「设置 → 应用和元服务」中管理已安装应用');
             }
           });
         })
@@ -651,6 +672,7 @@ export struct SettingsPage {
           text: PasteDescription.PASTE,
           buttonType: ButtonType.Capsule
         })
+          .id('settings_link_guide_paste_btn')
           .height(40)
           .iconSize(15)
           .fontSize(13.5)
@@ -1181,7 +1203,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
                       title: '动态与评论',
-                      subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、评论长按复制、评论信息框间距、楼中楼预览、评论详情楼主原评论、回复栏样式与排序、评论折叠与通用豁免',
+                      subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、评论长按复制、评论信息框间距、楼中楼预览、评论详情楼主原评论、回复栏样式与排序、评论折叠与通用豁免',
                       valueText: this.cfg.defaultCommentSort === 2 ? '按时间' : '按热度',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
@@ -1444,7 +1466,7 @@ export struct SettingsPage {
                     SettingsSplitToggleRow({
                       icon: $r('sys.symbol.link'),
                       title: '用 BalaBala 打开哔哩哔哩链接',
-                      subtitle: '支持微信 / QQ / 浏览器 / 系统分享唤起 · 点击查看引导与粘贴直达',
+                      subtitle: 'QQ / 微信 / 浏览器 / 系统分享与剪贴板直达 · 点击查看鸿蒙唤起引导',
                       isOn: this.cfg.openBiliLinks,
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
@@ -1456,6 +1478,7 @@ export struct SettingsPage {
                         Toast.info(v ? '已开启外部 B 站链接自动跳转' : '已关闭外部链接自动跳转（点击此项仍可查看引导）');
                       }
                     })
+                      .id('settings_open_bili_links_row')
                   }
                   if (this.isRowVis('wifi_download')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links'])) {
@@ -1721,7 +1744,7 @@ export struct SettingsPage {
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_mode', n); })
 
-              Text('设置仅保存在本机。关闭「用 BalaBala 打开哔哩哔哩链接」后，系统列表仍保留本应用入口，但进入后停留在首页。')
+              Text('设置仅保存在本机。纯血鸿蒙应用信息页无「默认应用」链接开关，从 QQ / 微信打开请点「用 BalaBala 打开哔哩哔哩链接」查看分享与粘贴直达引导。')
                 .fontSize(11.5)
                 .fontColor(this.pal.dim2)
                 .lineHeight(17)
