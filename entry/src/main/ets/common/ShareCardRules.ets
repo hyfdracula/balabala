@@ -8,10 +8,15 @@
 export const SHARE_THUMB_MAX_BYTES: number = 28672;
 export const SHARE_THUMB_PRIMARY_MAX_EDGE: number = 280;
 export const SHARE_THUMB_FALLBACK_MAX_EDGE: number = 160;
+export const SHARE_SQUARE_THUMB_PRIMARY_EDGE: number = 240;
+export const SHARE_SQUARE_THUMB_FALLBACK_EDGE: number = 160;
+export const SHARE_SQUARE_THUMB_URI_MAX_EDGE: number = 400;
 export const SHARE_POSTER_COVER_MAX_EDGE: number = 760;
 export const SHARE_CACHE_MAX_FILES: number = 12;
 export const SHARE_THUMB_QUALITIES: number[] = [72, 52, 34, 20];
 export const SHARE_THUMB_FALLBACK_QUALITIES: number[] = [45, 25];
+export const SHARE_SQUARE_THUMB_QUALITIES: number[] = [82, 68, 52, 36, 22];
+export const SHARE_SQUARE_THUMB_FALLBACK_QUALITIES: number[] = [50, 32, 20];
 
 export interface ShareVideoPayload {
   title: string;
@@ -40,6 +45,11 @@ export interface ShareCropRect {
   sy: number;
   sw: number;
   sh: number;
+}
+
+export interface ShareSquareThumbPlan {
+  crop: ShareCropRect;
+  targetEdge: number;
 }
 
 export interface ShareCardCopyModel {
@@ -168,6 +178,47 @@ export function computeCenterCropRect(
     sw: srcW,
     sh: cropH
   };
+}
+
+/**
+ * 计算 1:1 方形视频封面缩略图的居中裁切区与输出边长：
+ * - 对齐 HarmonyOS ShareKit 链接模板推荐 1:1 缩略图比例与微信/QQ 卡片方形缩略图槽位；
+ * - 兼容 16:9 / 16:10 / 4:3 / 竖屏 9:16 封面，小图不强行放大失真。
+ */
+export function computeSquareThumbnailPlan(
+  srcW: number,
+  srcH: number,
+  maxEdge: number
+): ShareSquareThumbPlan {
+  const safeMax: number = Math.max(64, Math.floor(maxEdge));
+  if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW <= 0 || srcH <= 0) {
+    return {
+      crop: { sx: 0, sy: 0, sw: 1, sh: 1 },
+      targetEdge: safeMax
+    };
+  }
+  const crop: ShareCropRect = computeCenterCropRect(srcW, srcH, 1, 1);
+  const shortEdge: number = Math.min(crop.sw, crop.sh);
+  const targetEdge: number = Math.max(64, Math.min(safeMax, Math.round(shortEdge)));
+  return {
+    crop: crop,
+    targetEdge: targetEdge
+  };
+}
+
+/** 解析系统分享临时文件根目录：优先使用官方 ShareKit 推荐的持久化 filesDir，缺失时回退 cacheDir */
+export function resolveShareStorageBaseDir(filesDir: string, cacheDir: string): string {
+  const f: string = filesDir.trim();
+  if (f !== '') {
+    return f;
+  }
+  return cacheDir.trim();
+}
+
+/** 构造 1:1 方形缩略图缓存文件名（与历史非方形 thumb_*.jpg 隔离，避免旧缓存串用） */
+export function buildShareThumbFilename(cacheKey: string): string {
+  const cleanKey: string = cacheKey.trim() !== '' ? cacheKey.trim() : 'default';
+  return 'thumb_sq_' + cleanKey + '.jpg';
 }
 
 /** 格式化视频时长为 mm:ss 或 h:mm:ss */
@@ -320,4 +371,41 @@ export function wrapCardTitleLines(
     lines.push(cur.trimEnd());
   }
   return lines;
+}
+
+export type ShareActionCardTone = 'neutral' | 'selected';
+
+export interface ShareActionCardStyleTokens {
+  tone: ShareActionCardTone;
+  cardBgToken: 'surface2' | 'accentTintCard';
+  cardBorderToken: 'line' | 'accentTintBorder';
+  cardBorderWidth: number;
+  iconBgToken: 'surface3' | 'accentSoft';
+}
+
+/**
+ * 分享面板动作卡片视觉语义规则：
+ * - 仅当动作项属于可选状态项且处于选中态时才使用选中态令牌（accentTintCard / accentTintBorder / accentSoft）；
+ * - 站外「系统分享」「封面图卡」均为无状态即时触发动作，必须统一使用中性动作卡片令牌，避免误示为已选中。
+ */
+export function resolveShareActionCardStyle(
+  selectable: boolean,
+  selected: boolean
+): ShareActionCardStyleTokens {
+  if (selectable && selected) {
+    return {
+      tone: 'selected',
+      cardBgToken: 'accentTintCard',
+      cardBorderToken: 'accentTintBorder',
+      cardBorderWidth: 0.8,
+      iconBgToken: 'accentSoft'
+    };
+  }
+  return {
+    tone: 'neutral',
+    cardBgToken: 'surface2',
+    cardBorderToken: 'line',
+    cardBorderWidth: 0.5,
+    iconBgToken: 'surface3'
+  };
 }

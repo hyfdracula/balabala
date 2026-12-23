@@ -12,6 +12,11 @@ import { ShareCardRenderer } from './ShareCardRenderer';
 import {
   SHARE_CACHE_MAX_FILES,
   SHARE_POSTER_COVER_MAX_EDGE,
+  SHARE_SQUARE_THUMB_FALLBACK_EDGE,
+  SHARE_SQUARE_THUMB_FALLBACK_QUALITIES,
+  SHARE_SQUARE_THUMB_PRIMARY_EDGE,
+  SHARE_SQUARE_THUMB_QUALITIES,
+  SHARE_SQUARE_THUMB_URI_MAX_EDGE,
   SHARE_THUMB_FALLBACK_MAX_EDGE,
   SHARE_THUMB_FALLBACK_QUALITIES,
   SHARE_THUMB_MAX_BYTES,
@@ -22,8 +27,10 @@ import {
   SharePixelSize,
   ShareVideoPayload,
   buildShareCardCopy,
+  buildShareThumbFilename,
   computeBoundedImageSize,
-  resolveShareCoverSource
+  resolveShareCoverSource,
+  resolveShareStorageBaseDir
 } from './ShareCardRules';
 import { Toast } from './Toast';
 
@@ -36,6 +43,12 @@ interface PreparedShareAssets {
   thumbBytes: Uint8Array | undefined;
   thumbUri: string;
   posterUri: string;
+  squareThumbOk: boolean;
+}
+
+interface SquareThumbPackResult {
+  bytes: Uint8Array | undefined;
+  squareThumbOk: boolean;
 }
 
 interface CacheFileEntry {
@@ -86,7 +99,11 @@ export class ShareHelper {
   private static activeShareBusy: boolean = false;
 
   private static ensureShareCacheDir(ctx: common.UIAbilityContext): string {
-    const dir: string = ctx.cacheDir + '/' + SHARE_CACHE_SUBDIR;
+    const baseDir: string = resolveShareStorageBaseDir(
+      ctx.filesDir !== undefined ? ctx.filesDir : '',
+      ctx.cacheDir !== undefined ? ctx.cacheDir : ''
+    );
+    const dir: string = baseDir + '/' + SHARE_CACHE_SUBDIR;
     try {
       fileIo.mkdirSync(dir, true);
     } catch (_e) {
@@ -151,7 +168,19 @@ export class ShareHelper {
   private static readLocalCoverBytes(localUri: string): ArrayBuffer | undefined {
     let file: fileIo.File | null = null;
     try {
-      file = fileIo.openSync(localUri, fileIo.OpenMode.READ_ONLY);
+      try {
+        file = fileIo.openSync(localUri, fileIo.OpenMode.READ_ONLY);
+      } catch (_openErr) {
+        if (localUri.startsWith('file://')) {
+          const resolvedPath: string = new fileUri.FileUri(localUri).path;
+          if (resolvedPath !== '') {
+            file = fileIo.openSync(resolvedPath, fileIo.OpenMode.READ_ONLY);
+          }
+        }
+      }
+      if (file === null) {
+        return undefined;
+      }
       const st: fileIo.Stat = fileIo.statSync(file.fd);
       if (st.size <= 0 || st.size > MAX_LOCAL_COVER_READ_BYTES) {
         return undefined;
@@ -180,8 +209,8 @@ export class ShareHelper {
       const resp: http.HttpResponse = await req.request(url, {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 2500,
-        readTimeout: 3500,
+        connectTimeout: 3500,
+        readTimeout: 4500,
         header: {
           'Referer': 'https://www.bilibili.com/',
           'User-Agent': 'Mozilla/5.0 (HarmonyOS) AppleWebKit/537.36'
@@ -267,6 +296,104 @@ export class ShareHelper {
     return await tryTier(SHARE_THUMB_FALLBACK_MAX_EDGE, SHARE_THUMB_FALLBACK_QUALITIES);
   }
 
+  /**
+   * 统一 1:1 方形视频缩略图压缩阶梯（由 prepareShareAssets 与 prepareVideoThumbnailBytes 共用，零重复实现）：
+   * - 优先 240x240 阶梯压缩 -> 160x160 保底压缩 -> 非方形降采样兜底 -> 原图直出兜底。
+   */
+  private static async packSquareThumbnailWithStatus(
+    coverPm: image.PixelMap | null,
+    imgSrc: image.ImageSource | null,
+    srcW: number,
+    srcH: number,
+    rawBuf: ArrayBuffer | undefined
+  ): Promise<SquareThumbPackResult> {
+    if (coverPm !== null) {
+      const primarySq: ArrayBuffer | undefined = await ShareCardRenderer.renderSquareThumbJpeg(
+        coverPm,
+        SHARE_SQUARE_THUMB_PRIMARY_EDGE,
+        SHARE_SQUARE_THUMB_QUALITIES,
+        SHARE_THUMB_MAX_BYTES
+      );
+      if (primarySq !== undefined && primarySq.byteLength > 0) {
+        return { bytes: new Uint8Array(primarySq), squareThumbOk: true };
+      }
+      const fallbackSq: ArrayBuffer | undefined = await ShareCardRenderer.renderSquareThumbJpeg(
+        coverPm,
+        SHARE_SQUARE_THUMB_FALLBACK_EDGE,
+        SHARE_SQUARE_THUMB_FALLBACK_QUALITIES,
+        SHARE_THUMB_MAX_BYTES
+      );
+      if (fallbackSq !== undefined && fallbackSq.byteLength > 0) {
+        return { bytes: new Uint8Array(fallbackSq), squareThumbOk: true };
+      }
+    }
+    if (imgSrc !== null) {
+      const bounded: Uint8Array | undefined = await ShareHelper.packBoundedThumbnail(imgSrc, srcW, srcH);
+      if (bounded !== undefined && bounded.byteLength > 0) {
+        return { bytes: bounded, squareThumbOk: false };
+      }
+    }
+    if (rawBuf !== undefined && rawBuf.byteLength > 0 && rawBuf.byteLength <= SHARE_THUMB_MAX_BYTES) {
+      return { bytes: new Uint8Array(rawBuf), squareThumbOk: false };
+    }
+    return { bytes: undefined, squareThumbOk: false };
+  }
+
+  /**
+   * 独立生成 <= 28KB 的 1:1 方形视频封面缩略图字节（供系统分享 thumbnail 及后续微信 OpenSDK thumbData 复用）
+   */
+  static async prepareVideoThumbnailBytes(rawCoverUrl: string): Promise<Uint8Array | undefined> {
+    const rawBuf: ArrayBuffer | undefined = await ShareHelper.fetchRawCoverBytes(rawCoverUrl);
+    if (rawBuf === undefined || rawBuf.byteLength <= 0) {
+      return undefined;
+    }
+    let imgSrc: image.ImageSource | null = null;
+    let coverPm: image.PixelMap | null = null;
+    try {
+      let srcW: number = 0;
+      let srcH: number = 0;
+      try {
+        imgSrc = image.createImageSource(rawBuf);
+        const info: image.ImageInfo = await imgSrc.getImageInfo();
+        srcW = info.size.width;
+        srcH = info.size.height;
+      } catch (_ie) {
+        imgSrc = null;
+      }
+      if (imgSrc !== null) {
+        try {
+          const hdSize: SharePixelSize = computeBoundedImageSize(srcW, srcH, SHARE_POSTER_COVER_MAX_EDGE);
+          coverPm = await imgSrc.createPixelMap({
+            desiredSize: { width: hdSize.width, height: hdSize.height }
+          });
+        } catch (_pe) {
+          coverPm = null;
+        }
+      }
+      const packed: SquareThumbPackResult = await ShareHelper.packSquareThumbnailWithStatus(
+        coverPm,
+        imgSrc,
+        srcW,
+        srcH,
+        rawBuf
+      );
+      return packed.bytes;
+    } finally {
+      if (coverPm !== null) {
+        try {
+          await coverPm.release();
+        } catch (_pme) {
+        }
+      }
+      if (imgSrc !== null) {
+        try {
+          await imgSrc.release();
+        } catch (_ise) {
+        }
+      }
+    }
+  }
+
   private static async prepareShareAssets(
     ctx: common.UIAbilityContext,
     copy: ShareCardCopyModel,
@@ -275,12 +402,13 @@ export class ShareHelper {
     includePoster: boolean
   ): Promise<PreparedShareAssets> {
     const cacheDir: string = ShareHelper.ensureShareCacheDir(ctx);
-    const thumbFilePath: string = cacheDir + '/thumb_' + copy.cacheKey + '.jpg';
+    const thumbFilePath: string = cacheDir + '/' + buildShareThumbFilename(copy.cacheKey);
     const posterFilePath: string = cacheDir + '/card_' + copy.cacheKey + '.jpg';
 
     let thumbBytes: Uint8Array | undefined = undefined;
     let thumbUri: string = '';
     let posterUri: string = '';
+    let squareThumbOk: boolean = false;
 
     const rawBuf: ArrayBuffer | undefined = await ShareHelper.fetchRawCoverBytes(rawCoverUrl);
     let imgSrc: image.ImageSource | null = null;
@@ -301,13 +429,6 @@ export class ShareHelper {
         }
       }
 
-      if (includeThumb && imgSrc !== null) {
-        thumbBytes = await ShareHelper.packBoundedThumbnail(imgSrc, srcW, srcH);
-        if (thumbBytes === undefined && rawBuf !== undefined && rawBuf.byteLength <= SHARE_THUMB_MAX_BYTES) {
-          thumbBytes = new Uint8Array(rawBuf);
-        }
-      }
-
       if ((includePoster || includeThumb) && imgSrc !== null) {
         try {
           const hdSize: SharePixelSize = computeBoundedImageSize(srcW, srcH, SHARE_POSTER_COVER_MAX_EDGE);
@@ -320,9 +441,40 @@ export class ShareHelper {
       }
 
       if (includeThumb) {
-        if (rawBuf !== undefined && isJpegMagic(rawBuf) && rawBuf.byteLength <= DIRECT_JPEG_SAVE_LIMIT) {
+        const packed: SquareThumbPackResult = await ShareHelper.packSquareThumbnailWithStatus(
+          posterCoverPm,
+          imgSrc,
+          srcW,
+          srcH,
+          rawBuf
+        );
+        thumbBytes = packed.bytes;
+        if (packed.squareThumbOk) {
+          squareThumbOk = true;
+        }
+
+        if (posterCoverPm !== null) {
+          const hdSqJpg: ArrayBuffer | undefined = await ShareCardRenderer.renderSquareThumbJpeg(
+            posterCoverPm,
+            SHARE_SQUARE_THUMB_URI_MAX_EDGE,
+            [86],
+            0
+          );
+          if (hdSqJpg !== undefined && hdSqJpg.byteLength > 0) {
+            thumbUri = ShareHelper.writeSandboxFile(thumbFilePath, hdSqJpg);
+            squareThumbOk = true;
+          }
+        }
+        if (thumbUri === '' && thumbBytes !== undefined && thumbBytes.byteLength > 0) {
+          const copyBuf: ArrayBuffer = thumbBytes.buffer.slice(
+            thumbBytes.byteOffset,
+            thumbBytes.byteOffset + thumbBytes.byteLength
+          );
+          thumbUri = ShareHelper.writeSandboxFile(thumbFilePath, copyBuf);
+        } else if (thumbUri === '' && rawBuf !== undefined && isJpegMagic(rawBuf) &&
+          rawBuf.byteLength <= DIRECT_JPEG_SAVE_LIMIT) {
           thumbUri = ShareHelper.writeSandboxFile(thumbFilePath, rawBuf);
-        } else if (posterCoverPm !== null) {
+        } else if (thumbUri === '' && posterCoverPm !== null) {
           try {
             hdPacker = image.createImagePacker();
             const hdJpg: ArrayBuffer = await hdPacker.packToData(posterCoverPm, {
@@ -334,12 +486,6 @@ export class ShareHelper {
             }
           } catch (_he) {
           }
-        } else if (thumbBytes !== undefined && thumbBytes.byteLength > 0) {
-          const copyBuf: ArrayBuffer = thumbBytes.buffer.slice(
-            thumbBytes.byteOffset,
-            thumbBytes.byteOffset + thumbBytes.byteLength
-          );
-          thumbUri = ShareHelper.writeSandboxFile(thumbFilePath, copyBuf);
         }
       }
 
@@ -374,7 +520,8 @@ export class ShareHelper {
     return {
       thumbBytes: thumbBytes,
       thumbUri: thumbUri,
-      posterUri: posterUri
+      posterUri: posterUri,
+      squareThumbOk: squareThumbOk
     };
   }
 
@@ -475,14 +622,16 @@ export class ShareHelper {
           'multi ok records=' + String(recordCount) +
           ' thumbBytes=' + String(thumbLen) +
           ' thumbUri=' + (assets.thumbUri !== '' ? '1' : '0') +
+          ' square=' + (assets.squareThumbOk ? '1' : '0') +
           ' poster=' + (assets.posterUri !== '' ? '1' : '0')
         );
         hilog.info(
           0x0000,
           LOG_TAG,
-          'shareVideoPayload ok records=%{public}d thumbBytes=%{public}d poster=%{public}d',
+          'shareVideoPayload ok records=%{public}d thumbBytes=%{public}d square=%{public}d poster=%{public}d',
           recordCount,
           thumbLen,
+          assets.squareThumbOk ? 1 : 0,
           assets.posterUri !== '' ? 1 : 0
         );
         return true;

@@ -40,6 +40,7 @@ export class PlayerPanelDataStore {
   relatedDataRev: number = 0;
   commentsDataRev: number = 0;
   metaDataRev: number = 0;
+  viewPointsDataRev: number = 0;
   aiDataRev: number = 0;
   staffDataRev: number = 0;
   seasonHasCover: boolean = false;
@@ -180,6 +181,9 @@ export class PlayerPanelDataStore {
     this.ownerCollections = nextCollections;
     this.videoTags = nextTags;
     this.videoBgmTracks = resolvedBgm;
+    if (!sameVp) {
+      this.viewPointsDataRev += 1;
+    }
     if (sameVp && sameCol && sameTags && sameBgm) {
       return this.metaDataRev;
     }

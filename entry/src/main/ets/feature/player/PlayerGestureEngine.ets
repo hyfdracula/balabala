@@ -77,6 +77,13 @@ export interface ClampedVerticalDragStep {
   clampedHigh: boolean;
 }
 
+export interface ClampedLongPressSpeedStep {
+  nextIdx: number;
+  nextAnchorX: number;
+  clampedLow: boolean;
+  clampedHigh: boolean;
+}
+
 export interface BrightnessStepResult {
   brightness: number;
   pct: number;
@@ -528,14 +535,98 @@ export function playerComputeLongPressSpeedStep(
   stepVp: number = 48,
   hysteresisVp: number = 34
 ): number {
-  let nextIdx: number = Math.max(0, Math.min(speeds.length - 1, currentIdx));
-  while (nextIdx < speeds.length - 1 && dx >= (nextIdx - baseIdx) * stepVp + hysteresisVp) {
+  if (speeds.length === 0) {
+    return 0;
+  }
+  const safeCurrent: number = Number.isFinite(currentIdx) ? Math.round(currentIdx) : 0;
+  let nextIdx: number = Math.max(0, Math.min(speeds.length - 1, safeCurrent));
+  if (!Number.isFinite(dx)) {
+    return nextIdx;
+  }
+  const safeStepVp: number = Number.isFinite(stepVp) && stepVp > 0 ? stepVp : 48;
+  const safeHysteresisVp: number = Number.isFinite(hysteresisVp) && hysteresisVp > 0 ? hysteresisVp : 34;
+  const safeBaseIdx: number = Number.isFinite(baseIdx)
+    ? Math.max(0, Math.min(speeds.length - 1, Math.round(baseIdx)))
+    : 0;
+  while (nextIdx < speeds.length - 1 && dx >= (nextIdx - safeBaseIdx) * safeStepVp + safeHysteresisVp) {
     nextIdx += 1;
   }
-  while (nextIdx > 0 && dx <= (nextIdx - baseIdx) * stepVp - hysteresisVp) {
+  while (nextIdx > 0 && dx <= (nextIdx - safeBaseIdx) * safeStepVp - safeHysteresisVp) {
     nextIdx -= 1;
   }
   return nextIdx;
+}
+
+/**
+ * 有界长按左右滑调速步进计算（PlayerPage 与 StoryPage 共用，对齐 #436 音量/亮度边界重锚策略）：
+ * - 正常区间内保持原锚点 anchorX 与起始档位 baseIdx 不变，避免多帧浮点累计误差并保持 speedChangedDuringHold 语义；
+ * - 抵达最低档（0）继续左滑越过该档位中心，或抵达最高档（maxIdx）继续右滑越过该档位中心时，
+ *   立即将边界档位中心重锚至当前触点 x（仅更新 nextAnchorX，不改动 baseIdx），
+ *   消除滑到端点后继续外滑再反向滑动需先消耗空行程的死区问题，同时保留反向跨档的防误触迟滞。
+ */
+export function playerComputeClampedLongPressSpeedStep(
+  x: number,
+  anchorX: number,
+  baseIdx: number,
+  currentIdx: number,
+  speeds: number[] = LONG_SLIDE_SPEEDS,
+  stepVp: number = 48,
+  hysteresisVp: number = 34
+): ClampedLongPressSpeedStep {
+  const safeAnchorX: number = Number.isFinite(anchorX) ? anchorX : 0;
+  const safeX: number = Number.isFinite(x) ? x : safeAnchorX;
+  const maxIdx: number = speeds.length - 1;
+  if (maxIdx <= 0) {
+    return {
+      nextIdx: 0,
+      nextAnchorX: safeAnchorX,
+      clampedLow: false,
+      clampedHigh: false
+    };
+  }
+  const safeStepVp: number = Number.isFinite(stepVp) && stepVp > 0 ? stepVp : 48;
+  const safeHysteresisVp: number = Number.isFinite(hysteresisVp) && hysteresisVp > 0 ? hysteresisVp : 34;
+  const safeBaseIdx: number = Number.isFinite(baseIdx)
+    ? Math.max(0, Math.min(maxIdx, Math.round(baseIdx)))
+    : 0;
+  const safeCurrentIdx: number = Number.isFinite(currentIdx)
+    ? Math.max(0, Math.min(maxIdx, Math.round(currentIdx)))
+    : safeBaseIdx;
+
+  const dx: number = safeX - safeAnchorX;
+  const nextIdx: number = playerComputeLongPressSpeedStep(
+    dx,
+    safeBaseIdx,
+    safeCurrentIdx,
+    speeds,
+    safeStepVp,
+    safeHysteresisVp
+  );
+  const minCenterDx: number = (0 - safeBaseIdx) * safeStepVp;
+  const maxCenterDx: number = (maxIdx - safeBaseIdx) * safeStepVp;
+
+  if (nextIdx === 0 && dx <= minCenterDx) {
+    return {
+      nextIdx: 0,
+      nextAnchorX: safeX - minCenterDx,
+      clampedLow: true,
+      clampedHigh: false
+    };
+  }
+  if (nextIdx === maxIdx && dx >= maxCenterDx) {
+    return {
+      nextIdx: maxIdx,
+      nextAnchorX: safeX - maxCenterDx,
+      clampedLow: false,
+      clampedHigh: true
+    };
+  }
+  return {
+    nextIdx,
+    nextAnchorX: safeAnchorX,
+    clampedLow: false,
+    clampedHigh: false
+  };
 }
 
 /**

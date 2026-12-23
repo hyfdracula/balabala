@@ -5,7 +5,9 @@ import { QrMatrix, encodeQrMatrix } from './QrCodeMatrix';
 import {
   ShareCardCopyModel,
   ShareCropRect,
+  ShareSquareThumbPlan,
   computeCenterCropRect,
+  computeSquareThumbnailPlan,
   wrapCardTitleLines
 } from './ShareCardRules';
 
@@ -352,6 +354,75 @@ export class ShareCardRenderer {
         try {
           await fallbackQrPm.release();
         } catch (_qe) {
+        }
+      }
+    }
+  }
+
+  /**
+   * 离屏居中裁切生成 1:1 方形视频封面缩略图 JPEG：
+   * - 对齐 HarmonyOS ShareKit 链接模板推荐 1:1 缩略图规范及微信/QQ 链接卡片方形槽位；
+   * - maxBytes > 0 时按画质阶梯压缩至上限内（适配 ShareKit 32KB 及微信 OpenSDK 64KB 约束）。
+   */
+  static async renderSquareThumbJpeg(
+    coverPixelMap: image.PixelMap | null,
+    maxEdge: number,
+    qualities: number[],
+    maxBytes: number
+  ): Promise<ArrayBuffer | undefined> {
+    if (coverPixelMap === null || qualities.length === 0) {
+      return undefined;
+    }
+    let outPm: image.PixelMap | null = null;
+    let packer: image.ImagePacker | null = null;
+    try {
+      const info: image.ImageInfo = await coverPixelMap.getImageInfo();
+      const plan: ShareSquareThumbPlan = computeSquareThumbnailPlan(
+        info.size.width,
+        info.size.height,
+        maxEdge
+      );
+      const edge: number = plan.targetEdge;
+      const canvas: OffscreenCanvas = new OffscreenCanvas(edge, edge, LengthMetricsUnit.PX);
+      const ctx: OffscreenCanvasRenderingContext2D = canvas.getContext('2d', new RenderingContextSettings(true));
+      ctx.fillStyle = '#181A20';
+      ctx.fillRect(0, 0, edge, edge);
+      ctx.drawImage(
+        coverPixelMap,
+        plan.crop.sx,
+        plan.crop.sy,
+        plan.crop.sw,
+        plan.crop.sh,
+        0,
+        0,
+        edge,
+        edge
+      );
+      outPm = ctx.getPixelMap(0, 0, edge, edge);
+      packer = image.createImagePacker();
+      for (let i = 0; i < qualities.length; i++) {
+        const packed: ArrayBuffer = await packer.packToData(outPm, {
+          format: 'image/jpeg',
+          quality: qualities[i]
+        });
+        if (packed.byteLength > 0 && (maxBytes <= 0 || packed.byteLength <= maxBytes)) {
+          return packed;
+        }
+      }
+      return undefined;
+    } catch (_err) {
+      return undefined;
+    } finally {
+      if (packer !== null) {
+        try {
+          await packer.release();
+        } catch (_pe) {
+        }
+      }
+      if (outPm !== null) {
+        try {
+          await outPm.release();
+        } catch (_oe) {
         }
       }
     }

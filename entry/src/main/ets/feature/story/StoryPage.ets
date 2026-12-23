@@ -181,11 +181,12 @@ import {
   storyShouldTriggerPeriodicHeartbeat
 } from './StoryFeedRules';
 import {
+  ClampedLongPressSpeedStep,
   LongPressEndOutcome,
   LongPressVerticalResult,
   normalizeSpeedLockHintMode,
   PlayerGestureHudModel,
-  playerComputeLongPressSpeedStep,
+  playerComputeClampedLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
   playerResolveLongPressEndOutcome,
   SeekHapticTracker,
@@ -7206,15 +7207,17 @@ export struct StoryPage {
                           this.gestureHud.longPressLockArmed = vertRes.armed;
                           Haptics.tick();
                         }
-                        const dx: number = tx - this.longPressStartX;
-                        const nextIdx: number = playerComputeLongPressSpeedStep(
-                          dx,
+                        const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
+                          tx,
+                          this.longPressStartX,
                           this.longPressBaseIdx,
                           this.longPressCurrentIdx,
                           STORY_SPEEDS,
                           STORY_SPEED_STEP_VP,
                           STORY_SPEED_HYSTERESIS_VP
                         );
+                        this.longPressStartX = speedStep.nextAnchorX;
+                        const nextIdx: number = speedStep.nextIdx;
                         if (nextIdx !== this.longPressCurrentIdx) {
                           this.longPressCurrentIdx = nextIdx;
                           const nextSp: number = STORY_SPEEDS[nextIdx];

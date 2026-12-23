@@ -371,6 +371,7 @@ import {
   BRIGHTNESS_HAPTIC_MIN,
   BrightnessHapticTracker,
   BrightnessStepResult,
+  ClampedLongPressSpeedStep,
   ClampedVerticalDragStep,
   LongPressEndOutcome,
   LongPressVerticalResult,
@@ -381,8 +382,8 @@ import {
   playerClampVideoPan,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
+  playerComputeClampedLongPressSpeedStep,
   playerComputeClampedVerticalStep,
-  playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
   playerComputePinchZoomStep,
   playerFindNearestLongSlideSpeedIdx,
@@ -1121,9 +1122,10 @@ export struct PlayerPage {
   private pendingCommentJump: CommentJumpTarget | null = null;
   private subListScroller: Scroller = new Scroller();
   @State private episodeSheetOpen: boolean = false;
-  @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
+  @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season' | 'chapters'
   @State private episodeSortDesc: boolean = false;
   @State private episodeLocateNonce: number = 0;
+  @State private chapterLocateNonce: number = 0;
   private commentPage: number = 1;
 
   @State private aiSummary: AiSummaryItem | null = null;
@@ -3054,6 +3056,9 @@ export struct PlayerPage {
     this.sliderBarTouchActive = false;
     this.sliderClickCommitted = false;
     this.dmHitBridge.setTimeMs(clean);
+    if (this.viewPoints.length > 0) {
+      this.syncActiveChapterIndex(clean);
+    }
     this.lastHeartbeatSec = Math.floor(clean / 1000);
     if (bumpDanmaku) {
       this.danmakuSeekRev += 1;
@@ -3380,6 +3385,9 @@ export struct PlayerPage {
     );
     if (heroSyncPosMs >= 0) {
       this.currentMs = heroSyncPosMs;
+      if (this.viewPoints.length > 0) {
+        this.syncActiveChapterIndex(heroSyncPosMs);
+      }
     }
     if (this.pendingWideGamutAfterHero) {
       this.pendingWideGamutAfterHero = false;
@@ -8545,6 +8553,9 @@ export struct PlayerPage {
       const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
       const latestSessionPos: number = this.latestTimeUpdateSessionSeq === this.videoSessionSeq ? this.latestTimeUpdateMs : 0;
       const bestMs: number = Math.max(this.currentMs, latestSessionPos, livePos);
+      if (this.viewPoints.length > 0 && !this.isDraggingSlider) {
+        this.syncActiveChapterIndex(bestMs);
+      }
       if (bestMs >= 1000) {
         const durSec: number = this.durationMs > 0
           ? Math.floor(this.durationMs / 1000)
@@ -8557,6 +8568,9 @@ export struct PlayerPage {
       void WatchProgressSync.ensureCloudSyncedForEpisodes(effEps, this.detail !== null && this.detail.isBangumi === true);
     }
     this.episodeSheetKind = preferKind;
+    if (preferKind === 'chapters' || (!this.canSwitchEpisodeList() && this.hasChapters())) {
+      this.chapterLocateNonce += 1;
+    }
     this.episodeSheetOpen = true;
     this.scheduleAutoHideControls();
   }
@@ -8715,6 +8729,9 @@ export struct PlayerPage {
     this.latestTimeUpdateMs = clamped;
     this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
     this.dmHitBridge.setTimeMs(clamped);
+    if (this.viewPoints.length > 0) {
+      this.syncActiveChapterIndex(clamped);
+    }
     this.danmakuSeekRev += 1;
     if (this.danmakuOn && this.currentCid > 0) {
       this.ensureDanmakuForMs(clamped, true);
@@ -9882,6 +9899,7 @@ export struct PlayerPage {
 
   private seekToChapter(vp: VideoViewPoint, closeSheet: boolean = false): void {
     Haptics.tick();
+    this.chapterLocateNonce += 1;
     if (closeSheet) {
       this.episodeSheetOpen = false;
     }
@@ -11127,6 +11145,9 @@ export struct PlayerPage {
         this.latestTimeUpdateMs = livePos;
         this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
         this.dmHitBridge.setTimeMs(livePos);
+        if (this.viewPoints.length > 0) {
+          this.syncActiveChapterIndex(livePos);
+        }
       }
       const liveDur: number = adopted.ctrl.getCurrentDurationMs();
       if (liveDur > 0) { this.durationMs = liveDur; this.hasPlayerDuration = true; }
@@ -13519,12 +13540,18 @@ export struct PlayerPage {
     }
     if (plan.shouldSeekCast) {
       this.currentMs = plan.targetMs;
+      if (this.viewPoints.length > 0) {
+        this.syncActiveChapterIndex(plan.targetMs);
+      }
       void CastManager.shared().seekToSec(plan.clampedSec);
     } else if (plan.shouldBypassNetworkHold) {
       this.bypassNetworkHold = true;
       this.dataSaverHold = false;
       this.cellularConfirmHold = false;
       this.currentMs = plan.targetMs;
+      if (this.viewPoints.length > 0) {
+        this.syncActiveChapterIndex(plan.targetMs);
+      }
       const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
         (this.detail === null && this.param.isBangumi === true && !this.switchedInPlace);
       if (isBangumi) {
@@ -14267,6 +14294,9 @@ export struct PlayerPage {
     );
     if (rotSyncPosMs >= 0) {
       this.currentMs = rotSyncPosMs;
+      if (this.viewPoints.length > 0) {
+        this.syncActiveChapterIndex(rotSyncPosMs);
+      }
     }
     if (!this.isFullscreen) {
       this.syncPanelViewportIfVisible();
@@ -14300,6 +14330,9 @@ export struct PlayerPage {
         );
         if (settleSyncPosMs >= 0) {
           this.currentMs = settleSyncPosMs;
+          if (this.viewPoints.length > 0) {
+            this.syncActiveChapterIndex(settleSyncPosMs);
+          }
         }
         if (!this.isFullscreen) {
           this.syncPanelViewportIfVisible();
@@ -18015,6 +18048,7 @@ export struct PlayerPage {
       pagesDataRev: this.panelData.syncPages(this.detail !== null ? this.detail.pages : []),
       seasonDataRev: this.panelData.syncSeasonEpisodes(this.effectiveSeasonEpisodes()),
       metaDataRev: this.panelData.syncMeta(this.viewPoints, this.ownerCollections, this.videoTags, this.videoBgmTracks),
+      chapterLocateNonce: this.chapterLocateNonce,
       episodeSortDesc: this.episodeSortDesc,
       panelData: this.panelData,
       chapterRangeLabelFn: (vp: VideoViewPoint, idx: number): string => this.chapterRangeLabel(vp, idx),
@@ -19864,6 +19898,7 @@ export struct PlayerPage {
           .fontColor([this.isMinimalControlChrome() ? '#CCFFFFFF' : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B3FFFFFF')])
           .symbolShadow(this.ctrlMinSymbolShadow())
       }
+      .id('player_overlay_chapter_pill')
       .padding({ left: this.ctrlMetrics().chapterPadH, right: Math.max(4, this.ctrlMetrics().chapterPadH - 1), top: this.ctrlMetrics().chapterPadV, bottom: this.ctrlMetrics().chapterPadV })
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.ctrlBg(inScope, '#73000000'))
@@ -20850,6 +20885,7 @@ export struct PlayerPage {
       episodeSortDesc: this.episodeSortDesc,
       isPanelVisible: !this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning && (isDual || this.activeTab === 'intro'),
       episodeLocateNonce: this.episodeLocateNonce,
+      chapterLocateNonce: this.chapterLocateNonce,
       relatedDataRev: this.panelData.syncRelated(this.related),
       relatedCols: isDual ? 1 : this.panelMetrics.relatedCols,
       relatedEntered: this.relatedEntered,
@@ -20949,7 +20985,8 @@ export struct PlayerPage {
       },
       onJumpViewPoint: (vp: VideoViewPoint) => {
         Haptics.tick();
-        this.seekAndSync(vp.fromSec * 1000);
+        this.chapterLocateNonce += 1;
+        this.seekAndSync(vp.fromSec * 1000, true);
         Toast.playerInfo('跳转分段：' + vp.content);
       },
       onSeekToChapter: (vp: VideoViewPoint) => {
@@ -21802,13 +21839,15 @@ export struct PlayerPage {
                     }
                   }
                   if (cfg.longPressSlideSpeed) {
-                    const dx: number = x - this.longPressStartX;
-                    const nextIdx: number = playerComputeLongPressSpeedStep(
-                      dx,
+                    const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
+                      x,
+                      this.longPressStartX,
                       this.longPressBaseSpeedIdx,
                       this.longPressCurrentSpeedIdx,
                       LONG_SLIDE_SPEEDS
                     );
+                    this.longPressStartX = speedStep.nextAnchorX;
+                    const nextIdx: number = speedStep.nextIdx;
                     if (nextIdx !== this.longPressCurrentSpeedIdx) {
                       this.longPressCurrentSpeedIdx = nextIdx;
                       const nextSp: number = LONG_SLIDE_SPEEDS[nextIdx];
@@ -24521,6 +24560,9 @@ export struct PlayerPage {
           this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {
           this.lastUiTimeSyncTs = Date.now();
           this.currentMs = this.latestTimeUpdateMs;
+          if (this.viewPoints.length > 0) {
+            this.syncActiveChapterIndex(this.latestTimeUpdateMs);
+          }
           if (!this.audioOnlyMode) {
             this.dmHitBridge.setTimeMs(this.latestTimeUpdateMs);
           }

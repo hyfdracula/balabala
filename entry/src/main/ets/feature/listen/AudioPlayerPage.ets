@@ -27,10 +27,18 @@ import { DynamicStatStore } from '../dynamic/DynamicStatStore';
 import { SeekHapticTracker } from '../player/PlayerGestureEngine';
 import {
   buildEpisodeLocateSig,
+  EPISODE_SMOOTH_SCROLL_MAX_DISTANCE,
+  resolveActivePartIndex,
+  resolveAudioChaptersListTargetIndex,
+  resolveAudioChaptersListTotalItems,
   resolveEpisodeDisplayIndex,
   resolveEpisodeInitialIndex,
-  shouldScrollToEpisodeLocate
+  shouldRelocateEpisodeOnExtentChange,
+  shouldRetryEpisodeLocateAfterSettle,
+  shouldScrollToEpisodeLocate,
+  shouldUseSmoothEpisodeScroll
 } from '../player/PlayerEpisodeLocateHelpers';
+import { playerChapterIndexAtMs } from '../player/PlayerPureHelpers';
 import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from '../player/PlayerSliderClockRules';
 
 const PHONE_VIEW_TABS: SegmentOption[] = [
@@ -107,7 +115,9 @@ export struct AudioPlayerPage {
   @State private lyrics: SubtitleCue[] = [];
   @State private activeLyricIdx: number = -1;
   @State private chapters: VideoViewPoint[] = [];
+  @State private activeChapterIdx: number = -1;
   @State private parts: VideoPagePart[] = [];
+  @State private currentPartCid: number = 0;
   @State private seasonEps: VideoSeasonEpisode[] = [];
   @State private seasonTitle: string = '';
   @State private audioTracks: VideoStreamTrack[] = [];
@@ -125,9 +135,18 @@ export struct AudioPlayerPage {
 
   private lyricScroller: Scroller = new Scroller();
   private queueListScroller: ListScroller = new ListScroller();
+  private chaptersPartsScroller: ListScroller = new ListScroller();
   private queueListReady: boolean = false;
+  private chaptersPartsListReady: boolean = false;
+  private chaptersPartsVisibleStart: number = -1;
+  private chaptersPartsVisibleEnd: number = -1;
+  private lastChaptersPartsHeightVp: number = 0;
+  private chaptersPartsUserBrowsed: boolean = false;
   private lastLocatedQueueSig: string = '';
+  private lastLocatedChaptersPartsSig: string = '';
   private queueLocateTimer: number = -1;
+  private chaptersPartsLocateTimer: number = -1;
+  private chaptersPartsVerifyTimer: number = -1;
   private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
   private readonly topBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly segBarModifier: CommonModifier = new CommonModifier().clip(false);
@@ -167,7 +186,11 @@ export struct AudioPlayerPage {
   aboutToAppear(): void {
     this.pageDisposed = false;
     this.queueListReady = false;
+    this.chaptersPartsListReady = false;
+    this.chaptersPartsUserBrowsed = false;
+    this.lastChaptersPartsHeightVp = 0;
     this.lastLocatedQueueSig = '';
+    this.lastLocatedChaptersPartsSig = '';
     this.syncManagerData();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
   }
@@ -175,15 +198,135 @@ export struct AudioPlayerPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.clearQueueLocateTimer();
+    this.clearChaptersPartsLocateTimer();
+    this.clearChaptersPartsVerifyTimer();
     this.seekHaptics.reset();
     this.queueListReady = false;
+    this.chaptersPartsListReady = false;
+    this.chaptersPartsVisibleStart = -1;
+    this.chaptersPartsVisibleEnd = -1;
+    this.lastChaptersPartsHeightVp = 0;
+    this.chaptersPartsUserBrowsed = false;
     this.lastLocatedQueueSig = '';
+    this.lastLocatedChaptersPartsSig = '';
   }
 
   private clearQueueLocateTimer(): void {
     if (this.queueLocateTimer >= 0) {
       clearTimeout(this.queueLocateTimer);
       this.queueLocateTimer = -1;
+    }
+  }
+
+  private clearChaptersPartsLocateTimer(): void {
+    if (this.chaptersPartsLocateTimer >= 0) {
+      clearTimeout(this.chaptersPartsLocateTimer);
+      this.chaptersPartsLocateTimer = -1;
+    }
+  }
+
+  private clearChaptersPartsVerifyTimer(): void {
+    if (this.chaptersPartsVerifyTimer >= 0) {
+      clearTimeout(this.chaptersPartsVerifyTimer);
+      this.chaptersPartsVerifyTimer = -1;
+    }
+  }
+
+  private isChaptersTabVisible(): boolean {
+    return this.isSplitLayout() ? this.splitTab === 'chapters' : this.phoneTab === 'chapters';
+  }
+
+  private audioActivePartIdx(): number {
+    return this.parts.length > 1 ? resolveActivePartIndex(this.parts, this.currentPartCid, 0) : -1;
+  }
+
+  private audioChaptersPartsTargetIdx(): number {
+    const hasAlbumHeader: boolean = this.parts.length > 1 || this.seasonEps.length > 1;
+    return resolveAudioChaptersListTargetIndex(
+      hasAlbumHeader,
+      this.parts.length,
+      this.audioActivePartIdx(),
+      this.chapters.length,
+      this.activeChapterIdx
+    );
+  }
+
+  private audioChaptersPartsTotalItems(): number {
+    const hasAlbumHeader: boolean = this.parts.length > 1 || this.seasonEps.length > 1;
+    return resolveAudioChaptersListTotalItems(hasAlbumHeader, this.parts.length, this.chapters.length);
+  }
+
+  private chaptersPartsInitialIndex(): number {
+    return resolveEpisodeInitialIndex(
+      this.audioChaptersPartsTargetIdx(),
+      this.audioChaptersPartsTotalItems(),
+      false,
+      1
+    );
+  }
+
+  private scheduleChaptersPartsLocate(smooth: boolean, forceRelocate: boolean = false): void {
+    this.clearChaptersPartsLocateTimer();
+    this.chaptersPartsLocateTimer = setTimeout(() => {
+      this.chaptersPartsLocateTimer = -1;
+      this.locateChaptersParts(smooth, forceRelocate);
+    }, 16);
+  }
+
+  private scheduleChaptersPartsVerify(targetSig: string, targetIdx: number, total: number, delayMs: number): void {
+    this.clearChaptersPartsVerifyTimer();
+    this.chaptersPartsVerifyTimer = setTimeout(() => {
+      this.chaptersPartsVerifyTimer = -1;
+      if (this.pageDisposed || !this.chaptersPartsListReady || !this.isChaptersTabVisible() ||
+        this.chaptersPartsUserBrowsed || this.lastLocatedChaptersPartsSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(targetIdx, total, this.chaptersPartsVisibleStart, this.chaptersPartsVisibleEnd)) {
+        return;
+      }
+      try {
+        this.chaptersPartsScroller.scrollToIndex(
+          targetIdx,
+          false,
+          targetIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
+  }
+
+  private locateChaptersParts(smooth: boolean, forceRelocate: boolean = false): void {
+    if (this.pageDisposed || !this.chaptersPartsListReady || !this.isChaptersTabVisible()) {
+      return;
+    }
+    const total: number = this.audioChaptersPartsTotalItems();
+    const targetIdx: number = this.audioChaptersPartsTargetIdx();
+    if (targetIdx < 0 || total <= 1) {
+      return;
+    }
+    const sig: string = buildEpisodeLocateSig(this.audioTrackKey, this.currentPartCid, this.chapters.length, targetIdx, total);
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedChaptersPartsSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, targetIdx, total, forceRelocate)) {
+      this.lastLocatedChaptersPartsSig = sig;
+      return;
+    }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      targetIdx,
+      this.chaptersPartsVisibleStart,
+      this.chaptersPartsVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearChaptersPartsVerifyTimer();
+    try {
+      this.chaptersPartsScroller.scrollToIndex(
+        targetIdx,
+        useSmooth,
+        targetIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+      );
+      this.lastLocatedChaptersPartsSig = sig;
+      this.scheduleChaptersPartsVerify(sig, targetIdx, total, useSmooth ? 340 : 200);
+    } catch (_e) {
     }
   }
 
@@ -226,8 +369,10 @@ export struct AudioPlayerPage {
 
   private onAudioTrackKeyChange(): void {
     this.seekHaptics.reset();
+    this.chaptersPartsUserBrowsed = false;
     this.syncTrackLikeRelation(false);
     this.scheduleQueueLocate(true);
+    this.scheduleChaptersPartsLocate(false, true);
   }
 
   private onAuthRefresh(): void {
@@ -270,8 +415,10 @@ export struct AudioPlayerPage {
 
   private syncManagerData(): void {
     const mgr: AudioPlayerManager = AudioPlayerManager.shared();
+    const cur: AudioTrackItem | null = mgr.getCurrentTrack();
     this.queueList = mgr.getQueue();
     this.currentIdx = mgr.getCurrentIndex();
+    this.currentPartCid = cur !== null ? cur.cid : 0;
     this.lyrics = mgr.getLyrics();
     this.chapters = mgr.getChapters();
     this.parts = mgr.getCurrentParts();
@@ -279,20 +426,37 @@ export struct AudioPlayerPage {
     this.seasonTitle = mgr.getCurrentSeasonTitle();
     this.audioTracks = mgr.getAvailableAudioTracks();
     this.updateActiveLyricIndex();
+    this.updateActiveChapterIndex(false);
     this.syncTrackLikeRelation(false);
     this.scheduleQueueLocate(true);
+    if (this.isChaptersTabVisible() && (!this.chaptersPartsUserBrowsed || this.lastLocatedChaptersPartsSig === '')) {
+      this.scheduleChaptersPartsLocate(false);
+    }
   }
 
   private onAppForegroundResume(): void {
     AudioPlayerManager.shared().syncForegroundState();
     if (!this.dragging) {
       this.updateActiveLyricIndex();
+      this.updateActiveChapterIndex(false);
     }
   }
 
   private onPosMsUpdate(): void {
     if (!this.dragging && !AvPlayerController.isAppInBackground()) {
       this.updateActiveLyricIndex();
+      this.updateActiveChapterIndex(true);
+    }
+  }
+
+  private updateActiveChapterIndex(smooth: boolean): void {
+    const nextIdx: number = playerChapterIndexAtMs(this.chapters, this.audioPosMs);
+    if (nextIdx !== this.activeChapterIdx) {
+      this.activeChapterIdx = nextIdx;
+      if (nextIdx >= 0 && this.isChaptersTabVisible() &&
+        (!this.chaptersPartsUserBrowsed || this.lastLocatedChaptersPartsSig === '')) {
+        this.scheduleChaptersPartsLocate(smooth && this.lastLocatedChaptersPartsSig !== '');
+      }
     }
   }
 
@@ -764,9 +928,9 @@ export struct AudioPlayerPage {
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
     } else {
-      Scroll() {
-        Column({ space: 14 }) {
-          if (this.parts.length > 1 || this.seasonEps.length > 1) {
+      List({ space: 8, initialIndex: this.chaptersPartsInitialIndex(), scroller: this.chaptersPartsScroller }) {
+        if (this.parts.length > 1 || this.seasonEps.length > 1) {
+          ListItem() {
             Row() {
               Text(this.parts.length > 1
                 ? ('专辑分 P（' + String(this.parts.length) + ' 首）')
@@ -791,83 +955,144 @@ export struct AudioPlayerPage {
             .width('100%')
             .alignItems(VerticalAlign.Center)
           }
+        }
 
-          if (this.parts.length > 1) {
-            Column({ space: 6 }) {
-              ForEach(this.parts, (pt: VideoPagePart) => {
-                Row({ space: 10 }) {
-                  Text('P' + String(pt.page))
-                    .fontSize(11.5)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                    .borderRadius(6)
-                    .backgroundColor(Tokens.accentSoft)
-                  Text(pt.part !== '' ? pt.part : ('第 ' + String(pt.page) + ' 集'))
-                    .fontSize(13.5)
-                    .fontColor(Tokens.fg)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1)
-                  Text(Format.duration(pt.duration))
-                    .fontSize(12)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
-                .onClick(() => {
-                  Haptics.tap();
-                  void AudioPlayerManager.shared().switchToPart(pt);
-                })
-              }, (pt: VideoPagePart) => 'pt_' + String(pt.cid))
+        if (this.parts.length > 1) {
+          ForEach(this.parts, (pt: VideoPagePart, pIdx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Text('P' + String(pt.page))
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pIdx === this.audioActivePartIdx() ? Tokens.accentInk : Tokens.accent)
+                  .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                  .borderRadius(6)
+                  .backgroundColor(pIdx === this.audioActivePartIdx() ? Tokens.accent : Tokens.accentSoft)
+                Text(pt.part !== '' ? pt.part : ('第 ' + String(pt.page) + ' 集'))
+                  .fontSize(13.5)
+                  .fontWeight(pIdx === this.audioActivePartIdx() ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(pIdx === this.audioActivePartIdx() ? Tokens.accent : Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text(Format.duration(pt.duration))
+                  .fontSize(12)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(pIdx === this.audioActivePartIdx() ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: pIdx === this.audioActivePartIdx() ? 1 : 0, color: Tokens.accentTintBorder })
+              .onClick(() => {
+                Haptics.tap();
+                this.chaptersPartsUserBrowsed = false;
+                void AudioPlayerManager.shared().switchToPart(pt);
+              })
             }
-            .width('100%')
-          }
+          }, (pt: VideoPagePart) => 'pt_' + String(pt.cid))
+        }
 
-          if (this.chapters.length > 0) {
-            Column({ space: 6 }) {
-              Text('时间轴章节（' + String(this.chapters.length) + '）')
-                .fontSize(Tokens.fsBody)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
-                .width('100%')
-              ForEach(this.chapters, (vp: VideoViewPoint, idx: number) => {
-                Row({ space: 10 }) {
-                  Text(Format.duration(vp.fromSec))
-                    .fontSize(12)
+        if (this.chapters.length > 0) {
+          ListItem() {
+            Text('时间轴章节（' + String(this.chapters.length) + '）')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .width('100%')
+              .padding({ top: this.parts.length > 1 ? 6 : 0 })
+          }
+          ForEach(this.chapters, (vp: VideoViewPoint, idx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Text(Format.duration(vp.fromSec))
+                  .fontSize(12)
+                  .fontWeight(idx === this.activeChapterIdx ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(idx === this.activeChapterIdx ? Tokens.accentInk : Tokens.accent)
+                  .textAlign(TextAlign.Center)
+                  .constraintSize({ minWidth: 46 })
+                  .padding(idx === this.activeChapterIdx ? { left: 6, right: 6, top: 2, bottom: 2 } : { left: 0, right: 0, top: 0, bottom: 0 })
+                  .borderRadius(idx === this.activeChapterIdx ? 5 : 0)
+                  .backgroundColor(idx === this.activeChapterIdx ? Tokens.accent : Color.Transparent)
+                Text(vp.content)
+                  .fontSize(13.5)
+                  .fontWeight(idx === this.activeChapterIdx ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(idx === this.activeChapterIdx ? Tokens.accent : Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                if (idx === this.activeChapterIdx) {
+                  Text('播放中')
+                    .fontSize(10.5)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accent)
-                    .width(46)
-                  Text(vp.content)
-                    .fontSize(13.5)
-                    .fontColor(Tokens.fg)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .flexShrink(0)
                 }
-                .width('100%')
-                .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
-                .onClick(() => {
-                  Haptics.tick();
-                  AudioPlayerManager.shared().seekTo(vp.fromSec * 1000);
-                })
-              }, (vp: VideoViewPoint, idx: number) => 'vp_' + String(idx) + '_' + String(vp.fromSec))
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(idx === this.activeChapterIdx ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: idx === this.activeChapterIdx ? 1 : 0, color: Tokens.accentTintBorder })
+              .onClick(() => {
+                Haptics.tick();
+                this.chaptersPartsUserBrowsed = false;
+                this.activeChapterIdx = idx;
+                AudioPlayerManager.shared().seekTo(vp.fromSec * 1000);
+              })
             }
-            .width('100%')
-          }
+          }, (vp: VideoViewPoint, idx: number) => 'vp_' + String(idx) + '_' + String(vp.fromSec))
         }
-        .width('100%')
-        .padding({ top: 6, bottom: 16 })
       }
+      .id('audio_player_chapters_parts_list')
       .width('100%')
       .height('100%')
-      .align(Alignment.TopStart)
+      .padding({ top: 6, bottom: 16 })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .onScrollIndex((start: number, end: number) => {
+        this.chaptersPartsVisibleStart = start;
+        this.chaptersPartsVisibleEnd = end;
+      })
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.clearChaptersPartsVerifyTimer();
+        } else if (ev.type === TouchType.Move) {
+          this.chaptersPartsUserBrowsed = true;
+          this.clearChaptersPartsVerifyTimer();
+          this.clearChaptersPartsLocateTimer();
+        }
+      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const h: number = Number(newArea.height);
+        if (Number.isFinite(h) && h > 0) {
+          const prevH: number = this.lastChaptersPartsHeightVp;
+          this.lastChaptersPartsHeightVp = h;
+          const resized: boolean = shouldRelocateEpisodeOnExtentChange(prevH, h, this.audioChaptersPartsTotalItems());
+          this.chaptersPartsListReady = true;
+          this.updateActiveChapterIndex(false);
+          if (resized && !this.chaptersPartsUserBrowsed) {
+            this.scheduleChaptersPartsLocate(false, true);
+          } else if (!this.chaptersPartsUserBrowsed || this.lastLocatedChaptersPartsSig === '') {
+            this.locateChaptersParts(false);
+          }
+        } else {
+          this.chaptersPartsListReady = false;
+        }
+      })
+      .onDisAppear(() => {
+        this.clearChaptersPartsLocateTimer();
+        this.clearChaptersPartsVerifyTimer();
+        this.chaptersPartsListReady = false;
+        this.chaptersPartsVisibleStart = -1;
+        this.chaptersPartsVisibleEnd = -1;
+        this.lastChaptersPartsHeightVp = 0;
+        this.chaptersPartsUserBrowsed = false;
+        this.lastLocatedChaptersPartsSig = '';
+      })
     }
   }
 

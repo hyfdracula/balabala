@@ -121,13 +121,22 @@ import {
 } from '../entry/src/main/ets/common/OfficialVerifyRules.ets';
 import { encodeQrMatrix } from '../entry/src/main/ets/common/QrCodeMatrix.ets';
 import {
+  SHARE_SQUARE_THUMB_FALLBACK_EDGE,
+  SHARE_SQUARE_THUMB_FALLBACK_QUALITIES,
+  SHARE_SQUARE_THUMB_PRIMARY_EDGE,
+  SHARE_SQUARE_THUMB_QUALITIES,
+  SHARE_SQUARE_THUMB_URI_MAX_EDGE,
   SHARE_THUMB_MAX_BYTES,
   buildShareCardCopy,
+  buildShareThumbFilename,
   computeBoundedImageSize,
   computeCenterCropRect,
+  computeSquareThumbnailPlan,
   extractShareMetaCode,
   formatShareDuration,
+  resolveShareActionCardStyle,
   resolveShareCoverSource,
+  resolveShareStorageBaseDir,
   stripBiliCoverSuffix,
   wrapCardTitleLines
 } from '../entry/src/main/ets/common/ShareCardRules.ets';
@@ -1098,6 +1107,7 @@ import {
   buildStubDetailForCard,
   formatVideoScale,
   isAuthoritativeVideoDetail,
+  LONG_SLIDE_SPEEDS,
   MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS,
   PlayerHistoryEntry,
   pruneVideoHistorySnapshots,
@@ -1118,6 +1128,7 @@ import {
   playerClampVideoPan,
   playerClassifyPanIntent,
   playerComputeBrightnessStep,
+  playerComputeClampedLongPressSpeedStep,
   playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
@@ -1895,11 +1906,17 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerQualitySwitchRules.ets';
 import {
   buildEpisodeLocateSig,
+  buildStableChapterListItems,
   EPISODE_SMOOTH_SCROLL_MAX_DISTANCE,
+  hasChapterThumbnails,
   isEpisodeIndexVisible,
   resolveActivePartIndex,
+  resolveAudioChaptersListTargetIndex,
+  resolveAudioChaptersListTotalItems,
   resolveEpisodeDisplayIndex,
   resolveEpisodeInitialIndex,
+  shouldForceRelocateOnPanelVisible,
+  shouldRelocateEpisodeOnExtentChange,
   shouldRelocateEpisodeOnWidthChange,
   shouldRetryEpisodeLocateAfterSettle,
   shouldScrollToEpisodeLocate,
@@ -36433,6 +36450,549 @@ describe('Suite 195: Danmaku Full-Pipeline Resilience — Scoped DisplaySync, Pa
       ['LivePlayerPage.ets', liveSrc]
     ];
     for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#568 x #572 x #560)
+// ============================================================================
+describe('Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#568 x #572 x #560)', () => {
+  it('resolves neutral card tokens for stateless share actions and selected tokens only when selectable && selected', () => {
+    const neutralDefault = resolveShareActionCardStyle(false, false);
+    assert.deepEqual(neutralDefault, {
+      tone: 'neutral',
+      cardBgToken: 'surface2',
+      cardBorderToken: 'line',
+      cardBorderWidth: 0.5,
+      iconBgToken: 'surface3'
+    });
+
+    // Even if selected=true is passed for a stateless action (selectable=false), stay neutral
+    assert.deepEqual(resolveShareActionCardStyle(false, true), neutralDefault);
+    // Selectable but unselected item remains neutral
+    assert.deepEqual(resolveShareActionCardStyle(true, false), neutralDefault);
+
+    // Only selectable && selected item may use accentTintCard / accentTintBorder / accentSoft
+    assert.deepEqual(resolveShareActionCardStyle(true, true), {
+      tone: 'selected',
+      cardBgToken: 'accentTintCard',
+      cardBorderToken: 'accentTintBorder',
+      cardBorderWidth: 0.8,
+      iconBgToken: 'accentSoft'
+    });
+  });
+
+  it('fuses #568 neutral symmetry, #572 WeChat tip, #560 SheetScroll root, and reactive pal across PlayerShareSheetView with zero Emoji', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRules.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+
+    const shareStructStart = sheetSrc.indexOf('export struct PlayerShareSheetView');
+    assert.ok(shareStructStart >= 0, 'PlayerShareSheetView must exist');
+    const shareStructSrc = sheetSrc.slice(shareStructStart);
+
+    const extSectionStart = shareStructSrc.indexOf("Text('站外分享与快捷复制')");
+    assert.ok(extSectionStart >= 0, 'external share section must exist');
+    const extSectionSrc = shareStructSrc.slice(extSectionStart);
+
+    // #568 neutral symmetry + reactive ThemePalette elevation across the whole PlayerShareSheetView
+    assert.equal(shareStructSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+    assert.equal(shareStructSrc.includes('resolveShareActionCardStyle(false, false)'), true);
+    assert.equal(extSectionSrc.includes("id('player_share_system_btn')"), true);
+    assert.equal(extSectionSrc.includes("id('player_share_poster_btn')"), true);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 2);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 2);
+    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 2);
+
+    // Cross-ticket guard (#568 x #572): neither system share nor poster card may hardcode selected-state tokens
+    assert.equal(extSectionSrc.includes('accentTintCard'), false, 'external share cards must not use accentTintCard');
+    assert.equal(extSectionSrc.includes('accentTintBorder'), false, 'external share cards must not use accentTintBorder');
+    assert.equal(extSectionSrc.includes('accentSoft'), false, 'external share cards must not use accentSoft');
+
+    // Whole-sheet reactive ThemePalette upgrade: zero stale static color Tokens.* in PlayerShareSheetView
+    assert.equal(/\bTokens\.(fg|dim|dim2|surface|surface2|surface3|line|accent|accentInk|accentSoft|accentTintCard|accentTintBorder|err)\b/.test(shareStructSrc), false);
+
+    // #560 SheetScroll root + #572 WeChat tip preserved cleanly
+    assert.equal(shareStructSrc.includes(".id('player_share_sheet_body')"), true);
+    assert.equal(extSectionSrc.includes("Text('微信/QQ 带封面扫码')"), true);
+    assert.equal((extSectionSrc.match(/id\('player_share_wechat_tip'\)/g) || []).length, 1);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ShareCardRules.ets', rulesSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 197: 1:1 Square Share Thumbnail, filesDir Staging & Deduplicated Helper (#572)
+// ============================================================================
+describe('Suite 197: 1:1 Square Share Thumbnail, filesDir Staging & Deduplicated Helper (#572)', () => {
+  it('computes 1:1 center-crop plans for landscape, portrait, square, tiny, and invalid covers', () => {
+    const p16x10 = computeSquareThumbnailPlan(640, 400, SHARE_SQUARE_THUMB_PRIMARY_EDGE);
+    assert.equal(p16x10.crop.sx, 120);
+    assert.equal(p16x10.crop.sy, 0);
+    assert.equal(p16x10.crop.sw, 400);
+    assert.equal(p16x10.crop.sh, 400);
+    assert.equal(p16x10.targetEdge, 240);
+
+    const p16x10Hd = computeSquareThumbnailPlan(640, 400, SHARE_SQUARE_THUMB_URI_MAX_EDGE);
+    assert.equal(p16x10Hd.targetEdge, 400);
+
+    const p16x9 = computeSquareThumbnailPlan(1920, 1080, SHARE_SQUARE_THUMB_URI_MAX_EDGE);
+    assert.equal(p16x9.crop.sx, 420);
+    assert.equal(p16x9.crop.sy, 0);
+    assert.equal(p16x9.crop.sw, 1080);
+    assert.equal(p16x9.crop.sh, 1080);
+    assert.equal(p16x9.targetEdge, 400);
+
+    const pPortrait = computeSquareThumbnailPlan(600, 900, SHARE_SQUARE_THUMB_PRIMARY_EDGE);
+    assert.equal(pPortrait.crop.sx, 0);
+    assert.equal(pPortrait.crop.sy, 150);
+    assert.equal(pPortrait.crop.sw, 600);
+    assert.equal(pPortrait.crop.sh, 600);
+    assert.equal(pPortrait.targetEdge, 240);
+
+    const pSmallNoUpscale = computeSquareThumbnailPlan(120, 90, SHARE_SQUARE_THUMB_URI_MAX_EDGE);
+    assert.equal(pSmallNoUpscale.crop.sx, 15);
+    assert.equal(pSmallNoUpscale.crop.sw, 90);
+    assert.equal(pSmallNoUpscale.crop.sh, 90);
+    assert.equal(pSmallNoUpscale.targetEdge, 90);
+
+    const pTinyFloor = computeSquareThumbnailPlan(40, 40, SHARE_SQUARE_THUMB_PRIMARY_EDGE);
+    assert.equal(pTinyFloor.targetEdge, 64);
+
+    const pInvalid = computeSquareThumbnailPlan(0, -10, SHARE_SQUARE_THUMB_PRIMARY_EDGE);
+    assert.equal(pInvalid.targetEdge, 240);
+    assert.equal(pInvalid.crop.sw, 1);
+    assert.equal(pInvalid.crop.sh, 1);
+  });
+
+  it('prefers filesDir over cacheDir, generates isolated thumb_sq filenames, and obeys quality/size invariants', () => {
+    assert.equal(
+      resolveShareStorageBaseDir('/data/storage/el2/base/haps/entry/files', '/data/storage/el2/base/haps/entry/cache'),
+      '/data/storage/el2/base/haps/entry/files'
+    );
+    assert.equal(
+      resolveShareStorageBaseDir('  ', '/data/storage/el2/base/haps/entry/cache'),
+      '/data/storage/el2/base/haps/entry/cache'
+    );
+    assert.equal(buildShareThumbFilename('a1b2c3d4'), 'thumb_sq_a1b2c3d4.jpg');
+    assert.equal(buildShareThumbFilename('  '), 'thumb_sq_default.jpg');
+
+    assert.equal(SHARE_THUMB_MAX_BYTES <= 32768, true);
+    assert.equal(SHARE_SQUARE_THUMB_PRIMARY_EDGE > SHARE_SQUARE_THUMB_FALLBACK_EDGE, true);
+    assert.equal(SHARE_SQUARE_THUMB_URI_MAX_EDGE >= SHARE_SQUARE_THUMB_PRIMARY_EDGE, true);
+    for (let i = 1; i < SHARE_SQUARE_THUMB_QUALITIES.length; i++) {
+      assert.equal(SHARE_SQUARE_THUMB_QUALITIES[i] < SHARE_SQUARE_THUMB_QUALITIES[i - 1], true);
+    }
+    for (let i = 1; i < SHARE_SQUARE_THUMB_FALLBACK_QUALITIES.length; i++) {
+      assert.equal(SHARE_SQUARE_THUMB_FALLBACK_QUALITIES[i] < SHARE_SQUARE_THUMB_FALLBACK_QUALITIES[i - 1], true);
+    }
+  });
+
+  it('wires 1:1 square thumbnail pipeline, deduplicated packer, filesDir staging, FileUri fallback & zero Emoji (#572)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRules.ets'), 'utf8');
+    const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRenderer.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareHelper.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+
+    assert.equal(rulesSrc.includes('export function computeSquareThumbnailPlan('), true);
+    assert.equal(rulesSrc.includes('export function resolveShareStorageBaseDir('), true);
+    assert.equal(rulesSrc.includes('export function buildShareThumbFilename('), true);
+    assert.equal(rendererSrc.includes('static async renderSquareThumbJpeg('), true);
+    assert.equal(rendererSrc.includes('computeSquareThumbnailPlan('), true);
+    assert.equal(helperSrc.includes('resolveShareStorageBaseDir('), true);
+    assert.equal(helperSrc.includes('buildShareThumbFilename('), true);
+    assert.equal(helperSrc.includes('ShareCardRenderer.renderSquareThumbJpeg('), true);
+    assert.equal(helperSrc.includes('static async prepareVideoThumbnailBytes('), true);
+    assert.equal(helperSrc.includes('private static async packSquareThumbnailWithStatus('), true);
+    assert.equal((helperSrc.match(/ShareHelper\.packSquareThumbnailWithStatus\(/g) || []).length, 2);
+    assert.equal(helperSrc.includes('new fileUri.FileUri(localUri).path'), true);
+    assert.equal((sheetSrc.match(/id\('player_share_wechat_tip'\)/g) || []).length, 1);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['ShareCardRules.ets', rulesSrc],
+      ['ShareCardRenderer.ets', rendererSrc],
+      ['ShareHelper.ets', helperSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 198: Video Chapter / Segment Auto-Locate Across Sheet, Intro & Audio (#570)
+// ============================================================================
+describe('Suite 198: Video Chapter / Segment Auto-Locate Across Sheet, Intro & Audio (#570)', () => {
+  it('builds stable chapter entries with surgical ArrayDataSource sync and zero reload on active switches', () => {
+    const vps = Array.from({ length: 12 }, (_v, i) => ({
+      fromSec: i * 120,
+      toSec: (i + 1) * 120,
+      content: `第${i + 1}段 主题讲解`,
+      imgUrl: i % 2 === 0 ? `https://img/${i}.jpg` : ''
+    }));
+    assert.equal(hasChapterThumbnails(vps as any), true);
+    assert.equal(hasChapterThumbnails([{ fromSec: 0, toSec: 60, content: '开场', imgUrl: '' }] as any), false);
+    assert.equal(hasChapterThumbnails([]), false);
+
+    const events: string[] = [];
+    const ds = new ArrayDataSource<any>();
+    ds.registerDataChangeListener({
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    } as any);
+
+    const s1 = buildStableChapterListItems([], vps as any, 2, 'csheet');
+    assert.equal(s1.length, 12);
+    assert.equal(s1[2].active, true);
+    assert.equal(s1[0].active, false);
+    ds.sync(s1, (c: any) => c.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.vp === b.vp));
+    assert.deepEqual(events, ['reload']);
+
+    // Switching active chapter from 2 -> 9 must emit ONLY surgical onDataChange on 2 and 9
+    events.length = 0;
+    const s2 = buildStableChapterListItems(s1, vps as any, 9, 'csheet');
+    assert.equal(s2[0], s1[0], 'untouched chapter entry must reuse reference');
+    assert.equal(s2[2].stableId, s1[2].stableId);
+    assert.notEqual(s2[2].key, s1[2].key);
+    assert.equal(s2[9].stableId, s1[9].stableId);
+    assert.notEqual(s2[9].key, s1[9].key);
+    ds.sync(s2, (c: any) => c.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.vp === b.vp));
+    assert.deepEqual(events, ['change:2', 'change:9']);
+
+    // No-op re-sync with same active chapter emits zero events
+    events.length = 0;
+    const s2Again = buildStableChapterListItems(s2, vps as any, 9, 'csheet');
+    assert.equal(s2Again[9], s2[9]);
+    ds.sync(s2Again, (c: any) => c.stableId, (a: any, b: any) => a === b || (a.key === b.key && a.vp === b.vp));
+    assert.deepEqual(events, []);
+
+    // Negative / NaN activeChapterIdx marks all chapters inactive cleanly
+    const sNone = buildStableChapterListItems(s2, vps as any, Number.NaN, 'csheet');
+    assert.equal(sNone.some((x) => x.active), false);
+  });
+
+  it('isolates PlayerPanelDataStore.viewPointsDataRev from async tags/collections/BGM updates and handles vertical extent relocation', () => {
+    const store = new PlayerPanelDataStore();
+    const vps1 = [
+      { fromSec: 0, toSec: 90, content: '开场', imgUrl: '' },
+      { fromSec: 90, toSec: 240, content: '实测', imgUrl: '' }
+    ];
+    store.syncMeta(vps1 as any, [], [], []);
+    assert.equal(store.viewPointsDataRev, 1);
+    const revAfterVp = store.metaDataRev;
+
+    // Async tags & collections arrival increments metaDataRev, NOT viewPointsDataRev
+    store.syncMeta(vps1 as any, [{ id: 1, title: '合集A', count: 5 } as any], ['数码', '测评'], []);
+    assert.ok(store.metaDataRev > revAfterVp);
+    assert.equal(store.viewPointsDataRev, 1, 'viewPointsDataRev must remain unchanged when viewPoints ref is identical');
+
+    // New viewPoints array bumps viewPointsDataRev
+    const vps2 = [
+      { fromSec: 0, toSec: 60, content: '新开场', imgUrl: '' },
+      { fromSec: 60, toSec: 180, content: '新实测', imgUrl: '' }
+    ];
+    store.syncMeta(vps2 as any, store.ownerCollections, store.videoTags, store.videoBgmTracks);
+    assert.equal(store.viewPointsDataRev, 2);
+
+    // Extent change helper covers both horizontal width and vertical bindSheet height transitions
+    assert.equal(shouldRelocateEpisodeOnExtentChange(480, 320, 10), true);
+    assert.equal(shouldRelocateEpisodeOnExtentChange(480, 492, 10), false);
+    assert.equal(shouldRelocateEpisodeOnExtentChange(0, 480, 10), false);
+    assert.equal(shouldRelocateEpisodeOnExtentChange(480, 320, 1), false);
+    assert.equal(shouldRelocateEpisodeOnWidthChange(390, 720, 10), true);
+
+    // Exiting fullscreen: hidden resize or drifted viewport forces relocate even when activeChapterIdx stayed identical
+    assert.equal(shouldForceRelocateOnPanelVisible(true, 9, 10, 7, 9), true);
+    assert.equal(shouldForceRelocateOnPanelVisible(false, 9, 10, 4, 6), true);
+    assert.equal(shouldForceRelocateOnPanelVisible(false, 9, 10, 7, 9), false);
+    assert.equal(shouldForceRelocateOnPanelVisible(false, 9, 10, -1, -1), false);
+    assert.equal(shouldForceRelocateOnPanelVisible(true, 0, 1, 0, 0), false);
+    assert.equal(shouldForceRelocateOnPanelVisible(true, -1, 10, 0, 2), false);
+  });
+
+  it('computes exact AudioPlayerPage chapters-and-parts List target indices across all layout combinations', () => {
+    // Chapters only (no album header, <=1 part): [header(0), ch0(1), ch1(2), ..., ch9(10)]
+    assert.equal(resolveAudioChaptersListTotalItems(false, 1, 10), 11);
+    assert.equal(resolveAudioChaptersListTargetIndex(false, 1, -1, 10, 0), 1);
+    assert.equal(resolveAudioChaptersListTargetIndex(false, 1, -1, 10, 7), 8);
+    assert.equal(resolveAudioChaptersListTargetIndex(false, 1, -1, 10, 99), 10);
+    assert.equal(resolveAudioChaptersListTargetIndex(false, 1, -1, 10, -1), -1);
+
+    // Multi-P (5 parts) + chapters (8 chapters) + album header: [album(0), p0..p4(1..5), chHeader(6), ch0..ch7(7..14)]
+    assert.equal(resolveAudioChaptersListTotalItems(true, 5, 8), 15);
+    assert.equal(resolveAudioChaptersListTargetIndex(true, 5, 2, 8, 4), 11);
+    // No active chapter yet -> falls back to active part index (1 + 2 = 3)
+    assert.equal(resolveAudioChaptersListTargetIndex(true, 5, 2, 8, -1), 3);
+
+    // Multi-P only (no chapters) + album header: [album(0), p0..p4(1..5)]
+    assert.equal(resolveAudioChaptersListTotalItems(true, 5, 0), 6);
+    assert.equal(resolveAudioChaptersListTargetIndex(true, 5, 3, 0, -1), 4);
+  });
+
+  it('wires chapter auto-locate across PlayerEpisodeShareSheets, PlayerIntroTab, PlayerPage & AudioPlayerPage with zero Emoji (#570)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets'), 'utf8');
+    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPanelDataStore.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    // Sheet: watches activeKind / activeChapterIdx / metaDataRev / chapterLocateNonce, LazyForEach chaptersSource, settle verify & user browse guard
+    assert.equal(sheetSrc.includes("@Prop @Watch('onActiveKindChange') activeKind: string = 'parts';"), true);
+    assert.equal(sheetSrc.includes("@Prop @Watch('onChapterStateChange') activeChapterIdx: number = -1;"), true);
+    assert.equal(sheetSrc.includes("@Prop @Watch('onChapterStateChange') metaDataRev: number = 0;"), true);
+    assert.equal(sheetSrc.includes("@Prop @Watch('onChapterLocateNonceChange') chapterLocateNonce: number = 0;"), true);
+    assert.equal(sheetSrc.includes("} else if (this.activeKind === 'chapters') {"), true);
+    assert.equal(sheetSrc.includes('LazyForEach(this.chaptersSource,'), true);
+    assert.equal(sheetSrc.includes('this.panelData.viewPointsDataRev'), true);
+    assert.equal(sheetSrc.includes('this.scheduleChapterLocateVerify('), true);
+    assert.equal(sheetSrc.includes('this.clearChapterVerifyTimer()'), true);
+    assert.equal(sheetSrc.includes("id('player_episode_sheet_chapters_list')"), true);
+    assert.equal(sheetSrc.includes("id('player_episode_sheet_tab_chapters')"), true);
+
+    // Intro tab: both segment strip and chapter strip use List + LazyForEach + ListScroller + visibility-gated locate + settle verify
+    assert.equal(introSrc.includes("@Prop @Watch('onChaptersTrackChange') metaDataRev: number = 0;"), true);
+    assert.equal(introSrc.includes("@Prop @Watch('onChaptersTrackChange') activeChapterIdx: number = -1;"), true);
+    assert.equal(introSrc.includes("@Prop @Watch('onChapterLocateNonceChange') chapterLocateNonce: number = 0;"), true);
+    assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.segmentsListScroller })'), true);
+    assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.chaptersListScroller })'), true);
+    assert.equal(introSrc.includes('this.segmentsListScroller.scrollToIndex('), true);
+    assert.equal(introSrc.includes('this.chaptersListScroller.scrollToIndex('), true);
+    assert.equal(introSrc.includes('this.clearSegmentsLocateTimer()'), true);
+    assert.equal(introSrc.includes('this.clearChaptersLocateTimer()'), true);
+    assert.equal(introSrc.includes('this.clearSegmentsVerifyTimer()'), true);
+    assert.equal(introSrc.includes('this.clearChaptersVerifyTimer()'), true);
+    assert.equal(introSrc.includes("id('player_intro_segments_list')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_list')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_all_btn')"), true);
+    assert.equal(introSrc.includes('shouldForceRelocateOnPanelVisible('), true);
+    // Preserve #563 portrait drag scroll guard on outer Intro List
+    assert.equal(introSrc.includes('shouldBlockScrollForStageDrag'), true);
+
+    // PlayerPage: chapterLocateNonce + pre-open activeChapterIdx sync + overlay chapter pill id
+    assert.equal(playerSrc.includes('@State private chapterLocateNonce: number = 0;'), true);
+    assert.equal(playerSrc.includes('chapterLocateNonce: this.chapterLocateNonce,'), true);
+    assert.equal(playerSrc.includes('this.chapterLocateNonce += 1;'), true);
+    assert.equal(playerSrc.includes("id('player_overlay_chapter_pill')"), true);
+
+    // AudioPlayerPage sibling: activeChapterIdx tracking + chaptersPartsScroller List + auto-locate + extent-change parity
+    assert.equal(audioSrc.includes('playerChapterIndexAtMs(this.chapters, this.audioPosMs)'), true);
+    assert.equal(audioSrc.includes('List({ space: 8, initialIndex: this.chaptersPartsInitialIndex(), scroller: this.chaptersPartsScroller })'), true);
+    assert.equal(audioSrc.includes('this.chaptersPartsScroller.scrollToIndex('), true);
+    assert.equal(audioSrc.includes('this.clearChaptersPartsLocateTimer()'), true);
+    assert.equal(audioSrc.includes('this.clearChaptersPartsVerifyTimer()'), true);
+    assert.equal(audioSrc.includes('shouldRelocateEpisodeOnExtentChange(prevH, h, this.audioChaptersPartsTotalItems())'), true);
+    assert.equal(audioSrc.includes("id('audio_player_chapters_parts_list')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerEpisodeLocateHelpers.ets', helperSrc],
+      ['PlayerPanelDataStore.ets', storeSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['AudioPlayerPage.ets', audioSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 199: Clamped Long-Press Horizontal Speed Slide Boundary Re-Anchoring (#571)
+// ============================================================================
+describe('Suite 199: Clamped Long-Press Horizontal Speed Slide Boundary Re-Anchoring (#571)', () => {
+  it('re-anchors PlayerPage max (3.0x) and min (0.5x) endpoints immediately after overshoot without dead travel', () => {
+    const baseIdx = 4; // 2.0x in LONG_SLIDE_SPEEDS [0.5, 1.0, 1.25, 1.5, 2.0, 3.0]
+    let curIdx = baseIdx;
+    let anchorX = 200;
+
+    // 1. Cross into 3.0x at +34vp (x=234) without reaching slot-5 center (248): anchor stays fixed and 20vp jitter guard holds
+    const sEnterMax = playerComputeClampedLongPressSpeedStep(234, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sEnterMax.nextIdx, 5);
+    assert.equal(sEnterMax.nextAnchorX, 200);
+    assert.equal(sEnterMax.clampedHigh, false);
+    curIdx = sEnterMax.nextIdx;
+    anchorX = sEnterMax.nextAnchorX;
+
+    // Small 19vp tremor left (x=215) must NOT flicker back to 2.0x
+    const sJitter = playerComputeClampedLongPressSpeedStep(215, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sJitter.nextIdx, 5);
+    assert.equal(sJitter.nextAnchorX, 200);
+
+    // 2. Overshoot far right past 3.0x to x=380 (+180vp from original start)
+    const sOverMax = playerComputeClampedLongPressSpeedStep(380, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sOverMax.nextIdx, 5);
+    assert.equal(sOverMax.clampedHigh, true);
+    assert.equal(sOverMax.clampedLow, false);
+    assert.equal(sOverMax.nextAnchorX, 332); // 380 - (5 - 4) * 48
+    curIdx = sOverMax.nextIdx;
+    anchorX = sOverMax.nextAnchorX;
+
+    // 3. Reverse left from x=380: 33vp stays 3.0x (anti-jitter), exact 34vp (x=346) drops immediately to 2.0x
+    const sBeforeDrop = playerComputeClampedLongPressSpeedStep(347, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sBeforeDrop.nextIdx, 5);
+    assert.equal(sBeforeDrop.nextAnchorX, 332);
+
+    const sDrop2 = playerComputeClampedLongPressSpeedStep(346, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sDrop2.nextIdx, 4); // 2.0x
+    assert.equal(sDrop2.clampedHigh, false);
+    assert.equal(sDrop2.nextAnchorX, 332);
+    curIdx = sDrop2.nextIdx;
+    anchorX = sDrop2.nextAnchorX;
+
+    // Subsequent steps descend cleanly every 48vp all the way to 0.5x
+    const expectedDown: Array<[number, number]> = [
+      [298, 3], // 1.5x
+      [250, 2], // 1.25x
+      [202, 1], // 1.0x
+      [154, 0]  // 0.5x
+    ];
+    for (const [x, expIdx] of expectedDown) {
+      const st = playerComputeClampedLongPressSpeedStep(x, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+      assert.equal(st.nextIdx, expIdx);
+      assert.equal(st.nextAnchorX, 332);
+      curIdx = st.nextIdx;
+      anchorX = st.nextAnchorX;
+    }
+
+    // 4. Overshoot far left past 0.5x (slot-0 center is 332 - 4*48 = 140) down to x=20
+    const sOverMin = playerComputeClampedLongPressSpeedStep(20, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sOverMin.nextIdx, 0);
+    assert.equal(sOverMin.clampedLow, true);
+    assert.equal(sOverMin.clampedHigh, false);
+    assert.equal(sOverMin.nextAnchorX, 212); // 20 - (0 - 4) * 48
+    curIdx = sOverMin.nextIdx;
+    anchorX = sOverMin.nextAnchorX;
+
+    // 5. Reverse right from x=20: 33vp stays 0.5x, exact 34vp (x=54) rises immediately to 1.0x
+    const sBeforeRise = playerComputeClampedLongPressSpeedStep(53, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sBeforeRise.nextIdx, 0);
+    const sRise1 = playerComputeClampedLongPressSpeedStep(54, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sRise1.nextIdx, 1); // 1.0x
+    assert.equal(sRise1.clampedLow, false);
+    assert.equal(sRise1.nextAnchorX, 212);
+    curIdx = sRise1.nextIdx;
+    anchorX = sRise1.nextAnchorX;
+
+    // Continue rising every 48vp back to 3.0x while original baseIdx (4) remains unchanged for speedChangedDuringHold
+    const sRiseMax = playerComputeClampedLongPressSpeedStep(246, anchorX, baseIdx, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sRiseMax.nextIdx, 5); // 54 + 4*48 = 246
+    assert.equal(sRiseMax.nextIdx !== baseIdx, true);
+  });
+
+  it('handles starting directly at 3.0x or 0.5x without losing swipe-up-to-lock stability or leaking dead travel', () => {
+    let curIdx = 5;
+    let anchorX = 200;
+    const sOutMax = playerComputeClampedLongPressSpeedStep(320, anchorX, 5, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sOutMax.nextIdx, 5);
+    assert.equal(sOutMax.clampedHigh, true);
+    assert.equal(sOutMax.nextAnchorX, 320);
+    anchorX = sOutMax.nextAnchorX;
+
+    const sSwipeUpDrift = playerComputeClampedLongPressSpeedStep(300, anchorX, 5, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sSwipeUpDrift.nextIdx, 5);
+    const sRevFromMax = playerComputeClampedLongPressSpeedStep(286, anchorX, 5, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sRevFromMax.nextIdx, 4);
+
+    curIdx = 0;
+    anchorX = 180;
+    const sOutMin = playerComputeClampedLongPressSpeedStep(40, anchorX, 0, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sOutMin.nextIdx, 0);
+    assert.equal(sOutMin.clampedLow, true);
+    assert.equal(sOutMin.nextAnchorX, 40);
+    anchorX = sOutMin.nextAnchorX;
+
+    const sRevFromMin = playerComputeClampedLongPressSpeedStep(74, anchorX, 0, curIdx, LONG_SLIDE_SPEEDS);
+    assert.equal(sRevFromMin.nextIdx, 1);
+  });
+
+  it('re-anchors StoryPage STORY_SPEEDS (52vp/36vp) symmetrically at 3.0x and 1.0x and handles single-frame fast flicks', () => {
+    const baseIdx = 2; // 2.0x in STORY_SPEEDS [1.0, 1.5, 2.0, 3.0]
+    let curIdx = baseIdx;
+    let anchorX = 200;
+
+    const sFastMax = playerComputeClampedLongPressSpeedStep(
+      500, anchorX, baseIdx, curIdx, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP
+    );
+    assert.equal(sFastMax.nextIdx, 3);
+    assert.equal(sFastMax.clampedHigh, true);
+    assert.equal(sFastMax.nextAnchorX, 448);
+    curIdx = sFastMax.nextIdx;
+    anchorX = sFastMax.nextAnchorX;
+
+    const sStoryDrop = playerComputeClampedLongPressSpeedStep(
+      464, anchorX, baseIdx, curIdx, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP
+    );
+    assert.equal(sStoryDrop.nextIdx, 2);
+    curIdx = sStoryDrop.nextIdx;
+    anchorX = sStoryDrop.nextAnchorX;
+
+    const sFastMin = playerComputeClampedLongPressSpeedStep(
+      30, anchorX, baseIdx, curIdx, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP
+    );
+    assert.equal(sFastMin.nextIdx, 0);
+    assert.equal(sFastMin.clampedLow, true);
+    assert.equal(sFastMin.nextAnchorX, 134);
+    curIdx = sFastMin.nextIdx;
+    anchorX = sFastMin.nextAnchorX;
+
+    const sStoryRise1 = playerComputeClampedLongPressSpeedStep(
+      66, anchorX, baseIdx, curIdx, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP
+    );
+    assert.equal(sStoryRise1.nextIdx, 1);
+    const sStoryRise3 = playerComputeClampedLongPressSpeedStep(
+      170, sStoryRise1.nextAnchorX, baseIdx, sStoryRise1.nextIdx, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP
+    );
+    assert.equal(sStoryRise3.nextIdx, 3);
+  });
+
+  it('handles non-finite inputs, empty/single speed tables, and zero step defensively without NaN poisoning', () => {
+    const rNaN = playerComputeClampedLongPressSpeedStep(Number.NaN, Number.NaN, Number.NaN, Number.NaN, LONG_SLIDE_SPEEDS, 0, -5);
+    assert.equal(Number.isFinite(rNaN.nextAnchorX), true);
+    assert.equal(rNaN.nextIdx >= 0 && rNaN.nextIdx < LONG_SLIDE_SPEEDS.length, true);
+
+    const rEmpty = playerComputeClampedLongPressSpeedStep(100, 50, 0, 0, []);
+    assert.equal(rEmpty.nextIdx, 0);
+    assert.equal(rEmpty.nextAnchorX, 50);
+
+    const rSingle = playerComputeClampedLongPressSpeedStep(250, 50, 0, 0, [2.0]);
+    assert.equal(rSingle.nextIdx, 0);
+    assert.equal(rSingle.nextAnchorX, 50);
+  });
+
+  it('wires clamped long-press speed re-anchoring across PlayerPage and sibling StoryPage with zero literal Emoji', () => {
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(engineSrc.includes('export function playerComputeClampedLongPressSpeedStep('), true);
+    assert.equal(playerSrc.includes('playerComputeClampedLongPressSpeedStep('), true);
+    assert.equal(playerSrc.includes('this.longPressStartX = speedStep.nextAnchorX;'), true);
+    assert.equal(playerSrc.includes('speedChangedDuringHold: this.longPressCurrentSpeedIdx !== this.longPressBaseSpeedIdx'), true);
+
+    assert.equal(storySrc.includes('playerComputeClampedLongPressSpeedStep('), true);
+    assert.equal(storySrc.includes('this.longPressStartX = speedStep.nextAnchorX;'), true);
+    assert.equal(storySrc.includes('speedChangedDuringHold: this.longPressCurrentIdx !== this.longPressBaseIdx'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc]
+    ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

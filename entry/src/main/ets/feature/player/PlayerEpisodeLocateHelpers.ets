@@ -1,10 +1,68 @@
-import { VideoPagePart } from '../../common/Types';
+import { VideoPagePart, VideoViewPoint } from '../../common/Types';
 
 /**
- * 播放页与音频台选集/队列列表（分 P / 合集 / 番剧正片 / 章节 / 离线缓存选集 / 听单播放队列）自动定位纯逻辑辅助（零 HarmonyOS SDK 依赖，可单测）：
- * - 统一收敛当前播放分 P 下标解析、正/倒序展示下标映射、`List({ initialIndex })` 安全前导下标与去重签名；
+ * 播放页与音频台选集/队列列表（分 P / 合集 / 番剧正片 / 章节分段 / 离线缓存选集 / 听单播放队列）自动定位纯逻辑辅助（零 HarmonyOS SDK 依赖，可单测）：
+ * - 统一收敛当前播放分 P 下标解析、正/倒序展示下标映射、`List({ initialIndex })` 安全前导下标、去重签名、章节外科差分构建与音频章节列表目标下标；
  * - 严格防护负数、NaN 与越界下标，避免 ArkUI `List({ initialIndex })` 因非法值静默回退到第 0 项。
  */
+
+export interface ChapterListEntry {
+  vp: VideoViewPoint;
+  idx: number;
+  active: boolean;
+  stableId: string;
+  key: string;
+}
+
+/**
+ * 构建章节分段列表条目并复用未变化条目引用（配合 `ArrayDataSource.sync(..., sameItem)` 实现 O(1) 外科级 `onDataChange`）：
+ * - `stableId` 在 `activeChapterIdx` 切换期间保持不变，避免 `ForEach` / `LazyForEach` 销毁重建行导致缩略图闪烁；
+ * - 仅旧高亮行与新高亮行的 `key` 发生变更，无多余全量 `onDataReloaded`。
+ */
+export function buildStableChapterListItems(
+  prev: ChapterListEntry[],
+  viewPoints: VideoViewPoint[],
+  activeChapterIdx: number,
+  idPrefix: string
+): ChapterListEntry[] {
+  const total: number = viewPoints.length;
+  const out: ChapterListEntry[] = new Array<ChapterListEntry>(total);
+  const safeActive: number = Number.isFinite(activeChapterIdx) ? Math.floor(activeChapterIdx) : -1;
+  const canReuseByIndex: boolean = prev.length === total;
+  for (let i = 0; i < total; i++) {
+    const vp: VideoViewPoint = viewPoints[i];
+    const active: boolean = i === safeActive;
+    const stableId: string = idPrefix + '_' + String(i) + '_' + String(vp.fromSec);
+    const key: string = stableId + '_' + (active ? '1' : '0');
+    if (canReuseByIndex) {
+      const old: ChapterListEntry = prev[i];
+      if (old.key === key && old.stableId === stableId && old.idx === i && old.active === active &&
+        old.vp.fromSec === vp.fromSec && old.vp.toSec === vp.toSec &&
+        old.vp.content === vp.content && old.vp.imgUrl === vp.imgUrl) {
+        out[i] = old;
+        continue;
+      }
+    }
+    out[i] = {
+      vp: vp,
+      idx: i,
+      active: active,
+      stableId: stableId,
+      key: key
+    };
+  }
+  return out;
+}
+
+/** 判断章节列表是否包含缩略图封面，用于简介页横向章节 List 的精确高度计算 */
+export function hasChapterThumbnails(viewPoints: VideoViewPoint[]): boolean {
+  for (let i = 0; i < viewPoints.length; i++) {
+    if (viewPoints[i].imgUrl !== '') {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** 解析当前正在播放的分 P 原始下标（优先精确匹配 currentCid，其次钳制回退下标；无数据时返回 -1） */
 export function resolveActivePartIndex(
@@ -169,10 +227,10 @@ export function shouldRetryEpisodeLocateAfterSettle(
   return !isEpisodeIndexVisible(displayIdx, visibleStart, visibleEnd);
 }
 
-/** 判定横向选集容器宽度显著变化（退全屏旋转、折叠屏开合、平板分栏拖拽、自由多窗缩放）时是否需按新视窗重定位 */
-export function shouldRelocateEpisodeOnWidthChange(
-  prevWidthVp: number,
-  nextWidthVp: number,
+/** 判定列表主轴容器尺寸显著变化（横向列表宽度变化或半模态纵向列表高度/形态变化）时是否需按新视窗重定位 */
+export function shouldRelocateEpisodeOnExtentChange(
+  prevExtentVp: number,
+  nextExtentVp: number,
   totalCount: number,
   minDeltaVp: number = 24
 ): boolean {
@@ -180,9 +238,86 @@ export function shouldRelocateEpisodeOnWidthChange(
   if (safeTotal <= 1) {
     return false;
   }
-  if (!Number.isFinite(prevWidthVp) || !Number.isFinite(nextWidthVp) || prevWidthVp <= 0 || nextWidthVp <= 0) {
+  if (!Number.isFinite(prevExtentVp) || !Number.isFinite(nextExtentVp) || prevExtentVp <= 0 || nextExtentVp <= 0) {
     return false;
   }
   const safeMin: number = Number.isFinite(minDeltaVp) && minDeltaVp > 0 ? minDeltaVp : 24;
-  return Math.abs(nextWidthVp - prevWidthVp) >= safeMin;
+  return Math.abs(nextExtentVp - prevExtentVp) >= safeMin;
+}
+
+/** 判定横向选集容器宽度显著变化（退全屏旋转、折叠屏开合、平板分栏拖拽、自由多窗缩放）时是否需按新视窗重定位 */
+export function shouldRelocateEpisodeOnWidthChange(
+  prevWidthVp: number,
+  nextWidthVp: number,
+  totalCount: number,
+  minDeltaVp: number = 24
+): boolean {
+  return shouldRelocateEpisodeOnExtentChange(prevWidthVp, nextWidthVp, totalCount, minDeltaVp);
+}
+
+/**
+ * 判定简介面板从不可见恢复可见（如横屏全屏退回竖屏或切回简介 Tab）时是否应强制重定位：
+ * - 若隐藏期间曾发生视口宽度变化（例如横屏旋转期间水平 List 偏移被宽视口钳制回缩，但 `onAreaChange` 发生在 `isPanelVisible=false` 保护窗内），
+ *   或当前已上报可视区间已不包含目标下标，则必须强制重定位，不能被相同去重签名 `sig === lastSig` 静默跳过。
+ */
+export function shouldForceRelocateOnPanelVisible(
+  hadHiddenResize: boolean,
+  displayIdx: number,
+  totalCount: number,
+  visibleStart: number,
+  visibleEnd: number
+): boolean {
+  const safeTotal: number = Number.isFinite(totalCount) && totalCount > 0 ? Math.floor(totalCount) : 0;
+  if (safeTotal <= 1 || !Number.isFinite(displayIdx) || displayIdx < 0 || displayIdx >= safeTotal) {
+    return false;
+  }
+  if (hadHiddenResize) {
+    return true;
+  }
+  if (Number.isFinite(visibleStart) && Number.isFinite(visibleEnd) && visibleStart >= 0 && visibleEnd >= visibleStart) {
+    return !isEpisodeIndexVisible(displayIdx, visibleStart, visibleEnd);
+  }
+  return false;
+}
+
+/** 计算听视频「章节分P」统一 List 的总 ListItem 数量 */
+export function resolveAudioChaptersListTotalItems(
+  hasAlbumHeader: boolean,
+  partsCount: number,
+  chaptersCount: number
+): number {
+  const safeParts: number = Number.isFinite(partsCount) && partsCount > 1 ? Math.floor(partsCount) : 0;
+  const safeChapters: number = Number.isFinite(chaptersCount) && chaptersCount > 0 ? Math.floor(chaptersCount) : 0;
+  let total: number = hasAlbumHeader ? 1 : 0;
+  total += safeParts;
+  if (safeChapters > 0) {
+    total += 1 + safeChapters;
+  }
+  return total;
+}
+
+/**
+ * 计算听视频「章节分P」统一 List 中应自动定位的 ListItem 下标：
+ * - 优先定位当前播放章节（含前置专辑头、分 P 列表与「时间轴章节」标题行偏移）；
+ * - 若无有效当前章节且存在多分 P，则定位当前正在播放的分 P 行；否则返回 -1。
+ */
+export function resolveAudioChaptersListTargetIndex(
+  hasAlbumHeader: boolean,
+  partsCount: number,
+  activePartIdx: number,
+  chaptersCount: number,
+  activeChapterIdx: number
+): number {
+  const headerOffset: number = hasAlbumHeader ? 1 : 0;
+  const safeParts: number = Number.isFinite(partsCount) && partsCount > 1 ? Math.floor(partsCount) : 0;
+  const safeChapters: number = Number.isFinite(chaptersCount) && chaptersCount > 0 ? Math.floor(chaptersCount) : 0;
+  if (safeChapters > 0 && Number.isFinite(activeChapterIdx) && activeChapterIdx >= 0) {
+    const clampedChapter: number = Math.min(safeChapters - 1, Math.floor(activeChapterIdx));
+    return headerOffset + safeParts + 1 + clampedChapter;
+  }
+  if (safeParts > 0 && Number.isFinite(activePartIdx) && activePartIdx >= 0) {
+    const clampedPart: number = Math.min(safeParts - 1, Math.floor(activePartIdx));
+    return headerOffset + clampedPart;
+  }
+  return -1;
 }

@@ -4,9 +4,14 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { EmotePickerBar } from '../../common/RichEmoteText';
+import {
+  ShareActionCardStyleTokens,
+  resolveShareActionCardStyle
+} from '../../common/ShareCardRules';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
   VideoPagePart,
@@ -22,10 +27,16 @@ import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   buildEpisodeLocateSig,
+  buildStableChapterListItems,
+  ChapterListEntry,
+  EPISODE_SMOOTH_SCROLL_MAX_DISTANCE,
   resolveActivePartIndex,
   resolveEpisodeDisplayIndex,
   resolveEpisodeInitialIndex,
-  shouldScrollToEpisodeLocate
+  shouldRelocateEpisodeOnExtentChange,
+  shouldRetryEpisodeLocateAfterSettle,
+  shouldScrollToEpisodeLocate,
+  shouldUseSmoothEpisodeScroll
 } from './PlayerEpisodeLocateHelpers';
 import { formatPlayerSeasonPreviewToggleLabel } from './PlayerSeasonCardHelpers';
 
@@ -48,7 +59,7 @@ interface IndexedPagePart {
 /** 播放页分 P / 合集 / 番剧正片 / 章节分段三合一选集浮层（支持按下预热流与正序/倒序切换） */
 @Component
 export struct PlayerEpisodeListSheetView {
-  @Prop activeKind: string = 'parts'; // 'parts' | 'season' | 'chapters'
+  @Prop @Watch('onActiveKindChange') activeKind: string = 'parts'; // 'parts' | 'season' | 'chapters'
   @Prop tabCount: number = 1;
   @Prop hasMultiParts: boolean = false;
   @Prop hasSeasonEpisodes: boolean = false;
@@ -65,10 +76,11 @@ export struct PlayerEpisodeListSheetView {
   @Prop currentQuality: number = 80;
   @Prop @Watch('onEpisodeSourceChange') currentPartIdx: number = 0;
   @Prop @Watch('onEpisodeSourceChange') currentSeasonEpIdx: number = 0;
-  @Prop activeChapterIdx: number = -1;
+  @Prop @Watch('onChapterStateChange') activeChapterIdx: number = -1;
   @Prop @Watch('onEpisodeSourceChange') pagesDataRev: number = 0;
   @Prop @Watch('onEpisodeSourceChange') seasonDataRev: number = 0;
-  @Prop metaDataRev: number = 0;
+  @Prop @Watch('onChapterStateChange') metaDataRev: number = 0;
+  @Prop @Watch('onChapterLocateNonceChange') chapterLocateNonce: number = 0;
   @Prop @Watch('onSortOrderChange') episodeSortDesc: boolean = false;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
@@ -95,28 +107,58 @@ export struct PlayerEpisodeListSheetView {
   private chapterListScroller: ListScroller = new ListScroller();
   private seasonEpSource: ArrayDataSource<OrderedSeasonEpisode> = new ArrayDataSource<OrderedSeasonEpisode>();
   private pagesSource: ArrayDataSource<IndexedPagePart> = new ArrayDataSource<IndexedPagePart>();
+  private chaptersSource: ArrayDataSource<ChapterListEntry> = new ArrayDataSource<ChapterListEntry>();
+  private lastChapterItems: ChapterListEntry[] = [];
   private disposed: boolean = false;
   private partsListReady: boolean = false;
   private seasonListReady: boolean = false;
   private chapterListReady: boolean = false;
+  private partsVisibleStart: number = -1;
+  private partsVisibleEnd: number = -1;
+  private seasonVisibleStart: number = -1;
+  private seasonVisibleEnd: number = -1;
+  private chapterVisibleStart: number = -1;
+  private chapterVisibleEnd: number = -1;
+  private lastPartsListHeightVp: number = 0;
+  private lastSeasonListHeightVp: number = 0;
+  private lastChapterListHeightVp: number = 0;
+  private chapterUserBrowsed: boolean = false;
   private lastLocatedPartSig: string = '';
   private lastLocatedSeasonSig: string = '';
   private lastLocatedChapterSig: string = '';
   private locateTimer: number = -1;
+  private partsVerifyTimer: number = -1;
+  private seasonVerifyTimer: number = -1;
+  private chapterVerifyTimer: number = -1;
   private sortResetTimer: number = -1;
 
   aboutToAppear(): void {
     this.disposed = false;
+    this.chapterUserBrowsed = false;
     this.syncEpisodeSources();
+    this.syncChapterSource();
   }
 
   aboutToDisappear(): void {
     this.disposed = true;
     this.clearLocateTimer();
+    this.clearPartsVerifyTimer();
+    this.clearSeasonVerifyTimer();
+    this.clearChapterVerifyTimer();
     this.clearSortResetTimer();
     this.partsListReady = false;
     this.seasonListReady = false;
     this.chapterListReady = false;
+    this.partsVisibleStart = -1;
+    this.partsVisibleEnd = -1;
+    this.seasonVisibleStart = -1;
+    this.seasonVisibleEnd = -1;
+    this.chapterVisibleStart = -1;
+    this.chapterVisibleEnd = -1;
+    this.lastPartsListHeightVp = 0;
+    this.lastSeasonListHeightVp = 0;
+    this.lastChapterListHeightVp = 0;
+    this.chapterUserBrowsed = false;
     this.lastLocatedPartSig = '';
     this.lastLocatedSeasonSig = '';
     this.lastLocatedChapterSig = '';
@@ -129,6 +171,27 @@ export struct PlayerEpisodeListSheetView {
     }
   }
 
+  private clearPartsVerifyTimer(): void {
+    if (this.partsVerifyTimer >= 0) {
+      clearTimeout(this.partsVerifyTimer);
+      this.partsVerifyTimer = -1;
+    }
+  }
+
+  private clearSeasonVerifyTimer(): void {
+    if (this.seasonVerifyTimer >= 0) {
+      clearTimeout(this.seasonVerifyTimer);
+      this.seasonVerifyTimer = -1;
+    }
+  }
+
+  private clearChapterVerifyTimer(): void {
+    if (this.chapterVerifyTimer >= 0) {
+      clearTimeout(this.chapterVerifyTimer);
+      this.chapterVerifyTimer = -1;
+    }
+  }
+
   private clearSortResetTimer(): void {
     if (this.sortResetTimer >= 0) {
       clearTimeout(this.sortResetTimer);
@@ -136,12 +199,38 @@ export struct PlayerEpisodeListSheetView {
     }
   }
 
+  private onActiveKindChange(): void {
+    if (this.activeKind === 'chapters') {
+      this.chapterUserBrowsed = false;
+      this.syncChapterSource();
+    } else {
+      this.syncEpisodeSources();
+    }
+    this.scheduleLocateActive(false);
+  }
+
   private onEpisodeSourceChange(): void {
     this.syncEpisodeSources();
+    this.syncChapterSource();
     this.scheduleLocateActive(true);
   }
 
-  private scheduleLocateActive(smooth: boolean): void {
+  private onChapterStateChange(): void {
+    this.syncChapterSource();
+    if (this.activeKind === 'chapters' && (!this.chapterUserBrowsed || this.lastLocatedChapterSig === '')) {
+      this.scheduleLocateActive(this.lastLocatedChapterSig !== '');
+    }
+  }
+
+  private onChapterLocateNonceChange(): void {
+    this.chapterUserBrowsed = false;
+    this.syncChapterSource();
+    if (this.activeKind === 'chapters') {
+      this.scheduleLocateActive(false, true);
+    }
+  }
+
+  private scheduleLocateActive(smooth: boolean, forceRelocate: boolean = false): void {
     this.clearLocateTimer();
     this.locateTimer = setTimeout(() => {
       this.locateTimer = -1;
@@ -149,9 +238,11 @@ export struct PlayerEpisodeListSheetView {
         return;
       }
       if (this.activeKind === 'parts') {
-        this.locateParts(smooth);
+        this.locateParts(smooth, forceRelocate);
       } else if (this.activeKind === 'season') {
-        this.locateSeason(smooth);
+        this.locateSeason(smooth, forceRelocate);
+      } else if (this.activeKind === 'chapters') {
+        this.locateChapters(smooth, forceRelocate);
       }
     }, 16);
   }
@@ -261,6 +352,21 @@ export struct PlayerEpisodeListSheetView {
     );
   }
 
+  private syncChapterSource(): void {
+    const out: ChapterListEntry[] = buildStableChapterListItems(
+      this.lastChapterItems,
+      this.panelData.viewPoints,
+      this.activeChapterIdx,
+      'csheet'
+    );
+    this.lastChapterItems = out;
+    this.chaptersSource.sync(
+      out,
+      (c: ChapterListEntry) => c.stableId,
+      (a: ChapterListEntry, b: ChapterListEntry) => a === b || (a.key === b.key && a.vp === b.vp)
+    );
+  }
+
   private activePartIdx(): number {
     return resolveActivePartIndex(this.panelData.pages, this.currentCid, this.currentPartIdx);
   }
@@ -282,7 +388,71 @@ export struct PlayerEpisodeListSheetView {
     return resolveEpisodeInitialIndex(this.activeChapterIdx, this.panelData.viewPoints.length, false, 1);
   }
 
-  private locateParts(smooth: boolean): void {
+  private schedulePartsLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
+    this.clearPartsVerifyTimer();
+    this.partsVerifyTimer = setTimeout(() => {
+      this.partsVerifyTimer = -1;
+      if (this.disposed || !this.partsListReady || this.activeKind !== 'parts' || this.lastLocatedPartSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.partsVisibleStart, this.partsVisibleEnd)) {
+        return;
+      }
+      try {
+        this.partsListScroller.scrollToIndex(
+          displayIdx,
+          false,
+          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
+  }
+
+  private scheduleSeasonLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
+    this.clearSeasonVerifyTimer();
+    this.seasonVerifyTimer = setTimeout(() => {
+      this.seasonVerifyTimer = -1;
+      if (this.disposed || !this.seasonListReady || this.activeKind !== 'season' || this.lastLocatedSeasonSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.seasonVisibleStart, this.seasonVisibleEnd)) {
+        return;
+      }
+      try {
+        this.seasonListScroller.scrollToIndex(
+          displayIdx,
+          false,
+          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
+  }
+
+  private scheduleChapterLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
+    this.clearChapterVerifyTimer();
+    this.chapterVerifyTimer = setTimeout(() => {
+      this.chapterVerifyTimer = -1;
+      if (this.disposed || !this.chapterListReady || this.activeKind !== 'chapters' ||
+        this.chapterUserBrowsed || this.lastLocatedChapterSig !== targetSig) {
+        return;
+      }
+      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.chapterVisibleStart, this.chapterVisibleEnd)) {
+        return;
+      }
+      try {
+        this.chapterListScroller.scrollToIndex(
+          displayIdx,
+          false,
+          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
+        );
+      } catch (_e) {
+      }
+    }, delayMs);
+  }
+
+  private locateParts(smooth: boolean, forceRelocate: boolean = false): void {
     if (this.disposed || !this.partsListReady) {
       return;
     }
@@ -292,22 +462,32 @@ export struct PlayerEpisodeListSheetView {
       return;
     }
     const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.pagesDataRev, displayIdx, total);
-    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedPartSig, displayIdx, total)) {
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedPartSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceRelocate)) {
       this.lastLocatedPartSig = sig;
       return;
     }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      displayIdx,
+      this.partsVisibleStart,
+      this.partsVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearPartsVerifyTimer();
     try {
       this.partsListScroller.scrollToIndex(
         displayIdx,
-        smooth,
+        useSmooth,
         displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
       );
       this.lastLocatedPartSig = sig;
+      this.schedulePartsLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 220);
     } catch (_e) {
     }
   }
 
-  private locateSeason(smooth: boolean): void {
+  private locateSeason(smooth: boolean, forceRelocate: boolean = false): void {
     if (this.disposed || !this.seasonListReady) {
       return;
     }
@@ -317,22 +497,32 @@ export struct PlayerEpisodeListSheetView {
       return;
     }
     const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.seasonDataRev, displayIdx, total);
-    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedSeasonSig, displayIdx, total)) {
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedSeasonSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceRelocate)) {
       this.lastLocatedSeasonSig = sig;
       return;
     }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      displayIdx,
+      this.seasonVisibleStart,
+      this.seasonVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearSeasonVerifyTimer();
     try {
       this.seasonListScroller.scrollToIndex(
         displayIdx,
-        smooth,
+        useSmooth,
         displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
       );
       this.lastLocatedSeasonSig = sig;
+      this.scheduleSeasonLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 220);
     } catch (_e) {
     }
   }
 
-  private locateChapters(smooth: boolean): void {
+  private locateChapters(smooth: boolean, forceRelocate: boolean = false): void {
     if (this.disposed || !this.chapterListReady) {
       return;
     }
@@ -341,18 +531,36 @@ export struct PlayerEpisodeListSheetView {
     if (displayIdx < 0) {
       return;
     }
-    const sig: string = buildEpisodeLocateSig(this.currentBvid, this.currentCid, this.metaDataRev, displayIdx, total);
-    if (!shouldScrollToEpisodeLocate(sig, this.lastLocatedChapterSig, displayIdx, total)) {
+    const sig: string = buildEpisodeLocateSig(
+      this.currentBvid,
+      this.currentCid,
+      this.panelData.viewPointsDataRev,
+      displayIdx,
+      total,
+      this.chapterLocateNonce
+    );
+    const forceLocate: boolean = forceRelocate || this.chapterLocateNonce > 0;
+    const prevSig: string = forceRelocate ? '' : this.lastLocatedChapterSig;
+    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceLocate)) {
       this.lastLocatedChapterSig = sig;
       return;
     }
+    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
+      displayIdx,
+      this.chapterVisibleStart,
+      this.chapterVisibleEnd,
+      smooth,
+      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
+    );
+    this.clearChapterVerifyTimer();
     try {
       this.chapterListScroller.scrollToIndex(
         displayIdx,
-        smooth,
+        useSmooth,
         displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
       );
       this.lastLocatedChapterSig = sig;
+      this.scheduleChapterLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 220);
     } catch (_e) {
     }
   }
@@ -577,6 +785,7 @@ export struct PlayerEpisodeListSheetView {
           }
           if (this.hasChapters) {
             Text('章节分段 (' + this.sheetViewPoints().length + ')')
+              .id('player_episode_sheet_tab_chapters')
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.activeKind === 'chapters' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeKind === 'chapters' ? Tokens.accent : Tokens.dim)
@@ -595,18 +804,18 @@ export struct PlayerEpisodeListSheetView {
 
       if (this.activeKind === 'chapters' && this.sheetViewPoints().length > 0) {
         List({ space: 8, initialIndex: this.chaptersInitialIndex(), scroller: this.chapterListScroller }) {
-          ForEach(this.sheetViewPoints(), (vp: VideoViewPoint, vIdx: number) => {
+          LazyForEach(this.chaptersSource, (entry: ChapterListEntry) => {
             ListItem() {
               Row({ space: 10 }) {
-                if (vp.imgUrl !== '') {
+                if (entry.vp.imgUrl !== '') {
                   Stack({ alignContent: Alignment.BottomEnd }) {
-                    Image(vp.imgUrl)
+                    Image(entry.vp.imgUrl)
                       .width(88)
                       .height(50)
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface3)
-                    Text(Format.duration(vp.fromSec))
+                    Text(Format.duration(entry.vp.fromSec))
                       .fontSize(9.5)
                       .fontWeight(FontWeight.Bold)
                       .fontColor('#FFFFFF')
@@ -619,33 +828,33 @@ export struct PlayerEpisodeListSheetView {
                   .height(50)
                   .flexShrink(0)
                 } else {
-                  Text(Format.duration(vp.fromSec))
+                  Text(Format.duration(entry.vp.fromSec))
                     .fontSize(11)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(vIdx === this.activeChapterIdx ? Tokens.accentInk : Tokens.accent)
+                    .fontColor(entry.active ? Tokens.accentInk : Tokens.accent)
                     .textAlign(TextAlign.Center)
                     .constraintSize({ minWidth: 48 })
                     .padding({ left: 8, right: 8, top: 5, bottom: 5 })
                     .borderRadius(Tokens.rSm)
-                    .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accent : Tokens.accentSoft)
+                    .backgroundColor(entry.active ? Tokens.accent : Tokens.accentSoft)
                     .flexShrink(0)
                 }
 
                 Column({ space: 3 }) {
-                  Text(String(vIdx + 1) + '. ' + vp.content)
+                  Text(String(entry.idx + 1) + '. ' + entry.vp.content)
                     .fontSize(Tokens.fsBody)
-                    .fontWeight(vIdx === this.activeChapterIdx ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(vIdx === this.activeChapterIdx ? Tokens.accent : Tokens.fg)
+                    .fontWeight(entry.active ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(entry.active ? Tokens.accent : Tokens.fg)
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(this.chapterRangeLabelFn(vp, vIdx))
+                  Text(this.chapterRangeLabelFn(entry.vp, entry.idx))
                     .fontSize(11)
                     .fontColor(Tokens.dim2)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                if (vIdx === this.activeChapterIdx) {
+                if (entry.active) {
                   Text('播放中')
                     .fontSize(10.5)
                     .fontWeight(FontWeight.Medium)
@@ -656,19 +865,22 @@ export struct PlayerEpisodeListSheetView {
                     .flexShrink(0)
                 }
               }
+              .id('player_episode_sheet_chapter_item_' + String(entry.idx))
               .width('100%')
               .padding({ left: 12, right: 12, top: 9, bottom: 9 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(vIdx === this.activeChapterIdx ? Tokens.accentTintCard : Tokens.surface2)
-              .border({ width: vIdx === this.activeChapterIdx ? 1 : 0, color: Tokens.accentTintBorder })
+              .backgroundColor(entry.active ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: entry.active ? 1 : 0, color: Tokens.accentTintBorder })
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .onClick(() => {
-                this.onSelectChapter(vp);
+                this.onSelectChapter(entry.vp);
               })
             }
-          }, (vp: VideoViewPoint, vIdx: number) => 'csheet_' + vIdx + '_' + vp.fromSec + '_' + (vIdx === this.activeChapterIdx ? '1' : '0'))
+          }, (entry: ChapterListEntry) => entry.key)
         }
+        .id('player_episode_sheet_chapters_list')
+        .cachedCount(8)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 20 })
@@ -678,17 +890,42 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onScrollIndex((start: number, end: number) => {
+          this.chapterVisibleStart = start;
+          this.chapterVisibleEnd = end;
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Down) {
+            this.clearChapterVerifyTimer();
+          } else if (ev.type === TouchType.Move) {
+            this.chapterUserBrowsed = true;
+            this.clearChapterVerifyTimer();
+            this.clearLocateTimer();
+          }
+        })
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const h: number = Number(newArea.height);
           if (Number.isFinite(h) && h > 0) {
+            const prevH: number = this.lastChapterListHeightVp;
+            this.lastChapterListHeightVp = h;
+            const resized: boolean = shouldRelocateEpisodeOnExtentChange(prevH, h, this.panelData.viewPoints.length);
             this.chapterListReady = true;
-            this.locateChapters(false);
+            if (resized && !this.chapterUserBrowsed) {
+              this.scheduleLocateActive(false, true);
+            } else if (!this.chapterUserBrowsed || this.lastLocatedChapterSig === '') {
+              this.locateChapters(false);
+            }
           } else {
             this.chapterListReady = false;
           }
         })
         .onDisAppear(() => {
+          this.clearChapterVerifyTimer();
           this.chapterListReady = false;
+          this.chapterVisibleStart = -1;
+          this.chapterVisibleEnd = -1;
+          this.lastChapterListHeightVp = 0;
+          this.chapterUserBrowsed = false;
           this.lastLocatedChapterSig = '';
         })
       } else if (this.activeKind === 'parts' && this.sheetPages().length > 0) {
@@ -774,17 +1011,37 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onScrollIndex((start: number, end: number) => {
+          this.partsVisibleStart = start;
+          this.partsVisibleEnd = end;
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Down) {
+            this.clearPartsVerifyTimer();
+          }
+        })
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const h: number = Number(newArea.height);
           if (Number.isFinite(h) && h > 0) {
+            const prevH: number = this.lastPartsListHeightVp;
+            this.lastPartsListHeightVp = h;
+            const resized: boolean = shouldRelocateEpisodeOnExtentChange(prevH, h, this.panelData.pages.length);
             this.partsListReady = true;
-            this.locateParts(false);
+            if (resized) {
+              this.scheduleLocateActive(false, true);
+            } else {
+              this.locateParts(false);
+            }
           } else {
             this.partsListReady = false;
           }
         })
         .onDisAppear(() => {
+          this.clearPartsVerifyTimer();
           this.partsListReady = false;
+          this.partsVisibleStart = -1;
+          this.partsVisibleEnd = -1;
+          this.lastPartsListHeightVp = 0;
           this.lastLocatedPartSig = '';
         })
       } else if (this.sheetSeasonEpisodes().length > 0) {
@@ -964,17 +1221,37 @@ export struct PlayerEpisodeListSheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onScrollIndex((start: number, end: number) => {
+          this.seasonVisibleStart = start;
+          this.seasonVisibleEnd = end;
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Down) {
+            this.clearSeasonVerifyTimer();
+          }
+        })
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const h: number = Number(newArea.height);
           if (Number.isFinite(h) && h > 0) {
+            const prevH: number = this.lastSeasonListHeightVp;
+            this.lastSeasonListHeightVp = h;
+            const resized: boolean = shouldRelocateEpisodeOnExtentChange(prevH, h, this.panelData.seasonEpisodes.length);
             this.seasonListReady = true;
-            this.locateSeason(false);
+            if (resized) {
+              this.scheduleLocateActive(false, true);
+            } else {
+              this.locateSeason(false);
+            }
           } else {
             this.seasonListReady = false;
           }
         })
         .onDisAppear(() => {
+          this.clearSeasonVerifyTimer();
           this.seasonListReady = false;
+          this.seasonVisibleStart = -1;
+          this.seasonVisibleEnd = -1;
+          this.lastSeasonListHeightVp = 0;
           this.lastLocatedSeasonSig = '';
         })
       }
@@ -1017,10 +1294,37 @@ export struct PlayerShareSheetView {
   onOpenLogin: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private shareEmoteOpen: boolean = false;
   private readonly shareInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+
+  private externalShareCardStyle(): ShareActionCardStyleTokens {
+    return resolveShareActionCardStyle(false, false);
+  }
+
+  private externalShareCardBg(): string {
+    return this.externalShareCardStyle().cardBgToken === 'accentTintCard'
+      ? this.pal.accentTintCard
+      : this.pal.surface2;
+  }
+
+  private externalShareCardBorderColor(): string {
+    return this.externalShareCardStyle().cardBorderToken === 'accentTintBorder'
+      ? this.pal.accentTintBorder
+      : this.pal.line;
+  }
+
+  private externalShareCardBorderWidth(): number {
+    return this.externalShareCardStyle().cardBorderWidth;
+  }
+
+  private externalShareIconBg(): string {
+    return this.externalShareCardStyle().iconBgToken === 'accentSoft'
+      ? this.pal.accentSoft
+      : this.pal.surface3;
+  }
 
   private selectedContact(): WhisperSessionItem | null {
     if (this.selectedContactMid <= 0) {
@@ -1046,17 +1350,17 @@ export struct PlayerShareSheetView {
               .height(64)
               .borderRadius(Tokens.rSm)
               .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface3)
+              .backgroundColor(this.pal.surface3)
           } else {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.play_video'))
                 .fontSize(22)
-                .fontColor([Tokens.dim])
+                .fontColor([this.pal.dim])
             }
             .width(104)
             .height(64)
             .borderRadius(Tokens.rSm)
-            .backgroundColor(Tokens.surface3)
+            .backgroundColor(this.pal.surface3)
           }
           if (this.durationSec > 0 && !this.isLive) {
             Text(Format.duration(this.durationSec))
@@ -1077,7 +1381,7 @@ export struct PlayerShareSheetView {
           Text(this.title !== '' ? this.title : this.bvid)
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .lineHeight(18)
@@ -1086,7 +1390,7 @@ export struct PlayerShareSheetView {
             if (this.ownerName !== '') {
               Text(this.ownerName)
                 .fontSize(11)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: 120 })
@@ -1094,7 +1398,7 @@ export struct PlayerShareSheetView {
             if (this.bvid !== '' && !this.isLive) {
               Text(this.bvid)
                 .fontSize(10.5)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .maxLines(1)
             }
           }
@@ -1108,8 +1412,8 @@ export struct PlayerShareSheetView {
       .width('100%')
       .padding(10)
       .borderRadius(Tokens.rCard)
-      .backgroundColor(Tokens.surface2)
-      .border({ width: 0.5, color: Tokens.line })
+      .backgroundColor(this.pal.surface2)
+      .border({ width: 0.5, color: this.pal.line })
       .alignItems(VerticalAlign.Center)
 
       // 2. 转发至 B 站动态（以官方视频卡片形式发布动态，非纯链接）
@@ -1118,16 +1422,16 @@ export struct PlayerShareSheetView {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
               .fontSize(14)
-              .fontColor([Tokens.accent])
+              .fontColor([this.pal.accent])
             Text('转发到 B 站动态（附带视频卡片）')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Blank()
             if (this.shareCount > 0) {
               Text(Format.count(this.shareCount) + ' 次转发')
                 .fontSize(11)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
             }
           }
           .width('100%')
@@ -1165,14 +1469,14 @@ export struct PlayerShareSheetView {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.face_smiling'))
                   .fontSize(17)
-                  .fontColor([this.shareEmoteOpen ? Tokens.accent : Tokens.dim])
+                  .fontColor([this.shareEmoteOpen ? this.pal.accent : this.pal.dim])
               }
               .id('player_share_repost_emote_btn')
               .accessibilityText('选择表情')
               .width(36)
               .height(36)
               .borderRadius(18)
-              .backgroundColor(this.shareEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(this.shareEmoteOpen ? this.pal.accentSoft : this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 Haptics.tick();
@@ -1186,12 +1490,12 @@ export struct PlayerShareSheetView {
                 .id('player_share_repost_dyn_btn')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .textAlign(TextAlign.Center)
                 .layoutWeight(1)
                 .padding({ top: 10, bottom: 10 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .opacity(this.busy ? 0.65 : 1)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
@@ -1205,15 +1509,15 @@ export struct PlayerShareSheetView {
             Row({ space: 10 }) {
               Text('登录 B 站账号即可一键以视频卡片转发到动态或好友私信')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .layoutWeight(1)
               Text('去登录')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accentInk)
+                .fontColor(this.pal.accentInk)
                 .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .backgroundColor(this.pal.accent)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   this.onOpenLogin();
@@ -1222,7 +1526,7 @@ export struct PlayerShareSheetView {
             .width('100%')
             .padding({ left: 12, right: 10, top: 9, bottom: 9 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.pal.surface2)
             .alignItems(VerticalAlign.Center)
           }
         }
@@ -1235,14 +1539,14 @@ export struct PlayerShareSheetView {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.message'))
               .fontSize(14)
-              .fontColor([Tokens.fg])
+              .fontColor([this.pal.fg])
             Text('转发给最近私信好友（视频卡片）')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Blank()
             if (this.contactsLoading) {
-              LoadingProgress().width(14).height(14).color(Tokens.accent)
+              LoadingProgress().width(14).height(14).color(this.pal.accent)
             }
           }
           .width('100%')
@@ -1260,36 +1564,36 @@ export struct PlayerShareSheetView {
                           .height(44)
                           .borderRadius(22)
                           .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
+                          .backgroundColor(this.pal.surface2)
                           .border({
                             width: this.selectedContactMid === s.talkerId ? 2 : 0.5,
-                            color: this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.line
+                            color: this.selectedContactMid === s.talkerId ? this.pal.accent : this.pal.line
                           })
                       } else {
                         Stack({ alignContent: Alignment.Center }) {
                           SymbolGlyph($r('sys.symbol.person_fill'))
                             .fontSize(20)
-                            .fontColor([Tokens.dim])
+                            .fontColor([this.pal.dim])
                         }
                         .width(44)
                         .height(44)
                         .borderRadius(22)
-                        .backgroundColor(Tokens.surface2)
+                        .backgroundColor(this.pal.surface2)
                         .border({
                           width: this.selectedContactMid === s.talkerId ? 2 : 0.5,
-                          color: this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.line
+                          color: this.selectedContactMid === s.talkerId ? this.pal.accent : this.pal.line
                         })
                       }
                       if (this.selectedContactMid === s.talkerId) {
                         Stack({ alignContent: Alignment.Center }) {
                           SymbolGlyph($r('sys.symbol.checkmark'))
                             .fontSize(9)
-                            .fontColor([Tokens.accentInk])
+                            .fontColor([this.pal.accentInk])
                         }
                         .width(16)
                         .height(16)
                         .borderRadius(8)
-                        .backgroundColor(Tokens.accent)
+                        .backgroundColor(this.pal.accent)
                       }
                     }
                     .width(44)
@@ -1298,7 +1602,7 @@ export struct PlayerShareSheetView {
                     Text(PrefsStore.formatUpName(s.talkerId, s.uname))
                       .fontSize(10.5)
                       .fontWeight(this.selectedContactMid === s.talkerId ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.fg)
+                      .fontColor(this.selectedContactMid === s.talkerId ? this.pal.accent : this.pal.fg)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width(56)
@@ -1328,13 +1632,13 @@ export struct PlayerShareSheetView {
                   .id('player_share_send_whisper_btn')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontColor(this.pal.accent)
                   .textAlign(TextAlign.Center)
                   .width('100%')
                   .padding({ top: 9, bottom: 9 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .border({ width: 0.8, color: Tokens.accentTintBorder })
+                  .backgroundColor(this.pal.accentSoft)
+                  .border({ width: 0.8, color: this.pal.accentTintBorder })
                   .opacity(this.busy ? 0.65 : 1)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
@@ -1350,16 +1654,16 @@ export struct PlayerShareSheetView {
             Row({ space: 8 }) {
               Text('暂无可转发的私信好友')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .layoutWeight(1)
               Text('重新加载')
                 .id('player_share_reload_contacts_btn')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontColor(this.pal.accent)
                 .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.pal.accentSoft)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tap();
@@ -1377,12 +1681,12 @@ export struct PlayerShareSheetView {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
             .fontSize(13)
-            .fontColor([Tokens.err])
+            .fontColor([this.pal.err])
             .flexShrink(0)
           Text(this.shareErrorMsg)
             .id('player_share_whisper_error_tip')
             .fontSize(11.5)
-            .fontColor(Tokens.err)
+            .fontColor(this.pal.err)
             .lineHeight(16)
             .layoutWeight(1)
         }
@@ -1398,7 +1702,7 @@ export struct PlayerShareSheetView {
         Text('站外分享与快捷复制')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .width('100%')
 
         Row({ space: 10 }) {
@@ -1406,24 +1710,24 @@ export struct PlayerShareSheetView {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.paperplane_fill'))
                 .fontSize(17)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
             }
             .width(36)
             .height(36)
             .borderRadius(18)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.externalShareIconBg())
             .flexShrink(0)
 
             Column({ space: 2 }) {
               Text('系统分享')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text('链接 / 图卡 / 文案')
                 .fontSize(10.5)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -1434,8 +1738,8 @@ export struct PlayerShareSheetView {
           .layoutWeight(1)
           .padding({ left: 10, right: 10, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.accentTintCard)
-          .border({ width: 0.8, color: Tokens.accentTintBorder })
+          .backgroundColor(this.externalShareCardBg())
+          .border({ width: this.externalShareCardBorderWidth(), color: this.externalShareCardBorderColor() })
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
@@ -1446,24 +1750,24 @@ export struct PlayerShareSheetView {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.picture_on_square'))
                 .fontSize(17)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
             }
             .width(36)
             .height(36)
             .borderRadius(18)
-            .backgroundColor(Tokens.surface3)
+            .backgroundColor(this.externalShareIconBg())
             .flexShrink(0)
 
             Column({ space: 2 }) {
               Text('封面图卡')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text('微信/QQ 封面扫码')
+              Text('微信/QQ 带封面扫码')
                 .fontSize(10.5)
-                .fontColor(Tokens.dim)
+                .fontColor(this.pal.dim)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
@@ -1474,8 +1778,8 @@ export struct PlayerShareSheetView {
           .layoutWeight(1)
           .padding({ left: 10, right: 10, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.externalShareCardBg())
+          .border({ width: this.externalShareCardBorderWidth(), color: this.externalShareCardBorderColor() })
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
@@ -1488,10 +1792,10 @@ export struct PlayerShareSheetView {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.link'))
               .fontSize(14)
-              .fontColor([Tokens.fg])
+              .fontColor([this.pal.fg])
             Text('复制链接')
               .fontSize(11.5)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
           }
           .id('player_share_copy_link_btn')
@@ -1500,8 +1804,8 @@ export struct PlayerShareSheetView {
           .alignItems(VerticalAlign.Center)
           .padding({ top: 9, bottom: 9, left: 6, right: 6 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onCopyLink();
@@ -1510,10 +1814,10 @@ export struct PlayerShareSheetView {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.doc_plaintext'))
               .fontSize(14)
-              .fontColor([Tokens.fg])
+              .fontColor([this.pal.fg])
             Text('标题+链接')
               .fontSize(11.5)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
               .maxLines(1)
           }
           .id('player_share_copy_title_link_btn')
@@ -1522,8 +1826,8 @@ export struct PlayerShareSheetView {
           .alignItems(VerticalAlign.Center)
           .padding({ top: 9, bottom: 9, left: 6, right: 6 })
           .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-          .border({ width: 0.5, color: Tokens.line })
+          .backgroundColor(this.pal.surface2)
+          .border({ width: 0.5, color: this.pal.line })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             this.onCopyTitleAndLink();
@@ -1533,10 +1837,10 @@ export struct PlayerShareSheetView {
             Row({ space: 5 }) {
               SymbolGlyph($r('sys.symbol.play_square'))
                 .fontSize(14)
-                .fontColor([Tokens.fg])
+                .fontColor([this.pal.fg])
               Text('复制BV号')
                 .fontSize(11.5)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
                 .maxLines(1)
             }
             .id('player_share_copy_bvid_btn')
@@ -1545,8 +1849,8 @@ export struct PlayerShareSheetView {
             .alignItems(VerticalAlign.Center)
             .padding({ top: 9, bottom: 9, left: 6, right: 6 })
             .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
-            .border({ width: 0.5, color: Tokens.line })
+            .backgroundColor(this.pal.surface2)
+            .border({ width: 0.5, color: this.pal.line })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => {
               this.onCopyBvid();
@@ -1555,10 +1859,12 @@ export struct PlayerShareSheetView {
         }
         .width('100%')
 
-        Text('系统分享可切换链接/图卡/文案；微信/QQ 推荐用封面图卡。')
+        Text('系统分享已附 1:1 封面缩略图；微信暂未适配系统链接缩略图，发微信请用「封面图卡」或在系统面板切换「封面图卡」。')
+          .id('player_share_wechat_tip')
           .fontSize(10.5)
-          .fontColor(Tokens.dim)
-          .maxLines(1)
+          .lineHeight(15)
+          .fontColor(this.pal.dim)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }
