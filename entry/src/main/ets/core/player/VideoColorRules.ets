@@ -18,8 +18,83 @@ export const SDR_FULL_COLOR_MODES: string[] = [
 export const VPE_SDR2HDR_MIN_EDGE: number = 300;
 export const VPE_SDR2HDR_MAX_EDGE: number = 3000;
 
+export const VPE_PROBE_TIER_UNSUPPORTED: number = 0;
+export const VPE_PROBE_TIER_ENGINE_FALLBACK: number = 1;
+export const VPE_PROBE_TIER_EXACT: number = 2;
+
 export type ColorSurfaceKind = 'direct' | 'vpe';
 export type ColorHdrKind = 'default' | 'aihdr';
+
+/**
+ * 将鸿蒙 `display.colorSpaces` (`colorSpaceManager.ColorSpace`) 数值集合归并为易读广色域标签（按 BT.2020 / Display P3 / sRGB 排序去重）：
+ * - BT.2020：BT2020_HLG(9) / BT2020_PQ(10) / BT2020_HLG_LIMIT(19) / BT2020_PQ_LIMIT(20) / LINEAR_BT2020(25) / H_LOG(26) / DISPLAY_BT2020_SRGB(27)；
+ * - Display P3：DCI_P3(2) / DISPLAY_P3(3) / P3_HLG(11) / P3_PQ(12) / DISPLAY_P3_LIMIT(14) / P3_HLG_LIMIT(21) / P3_PQ_LIMIT(22) / LINEAR_P3(23)；
+ * - sRGB：SRGB(4) / SRGB_LIMIT(15) / LINEAR_SRGB(24)。
+ */
+export function extractDisplayColorSpaceLabels(codes: number[]): string[] {
+  let hasBt2020: boolean = false;
+  let hasP3: boolean = false;
+  let hasSrgb: boolean = false;
+  if (Array.isArray(codes)) {
+    for (let i = 0; i < codes.length; i++) {
+      const c: number = Number(codes[i]);
+      if (c === 9 || c === 10 || c === 19 || c === 20 || c === 25 || c === 26 || c === 27) {
+        hasBt2020 = true;
+      } else if (c === 2 || c === 3 || c === 11 || c === 12 || c === 14 || c === 21 || c === 22 || c === 23) {
+        hasP3 = true;
+      } else if (c === 4 || c === 15 || c === 24) {
+        hasSrgb = true;
+      }
+    }
+  }
+  const labels: string[] = [];
+  if (hasBt2020) {
+    labels.push('BT.2020');
+  }
+  if (hasP3) {
+    labels.push('Display P3');
+  }
+  if (hasSrgb) {
+    labels.push('sRGB');
+  }
+  return labels;
+}
+
+export function hasDisplayBt2020ColorSpace(codes: number[]): boolean {
+  return extractDisplayColorSpaceLabels(codes).indexOf('BT.2020') >= 0;
+}
+
+/**
+ * 综合两级原生 VPE 探测等级与当前屏幕 HDR / BT.2020 硬件能力判定是否开放 VPE BT.2020 硬件升转：
+ * - Tier 2（`VPE_PROBE_TIER_EXACT`）：CAPI 静态能力表直接命中 SDR2HDR 组合，直接放行；
+ * - Tier 1（`VPE_PROBE_TIER_ENGINE_FALLBACK`）：系统存在厂商 VPE CSC 扩展库且实测可创建 CSC 处理器，
+ *   但 CAPI 静态能力表未收录 API 22+ SDR2HDR 映射项（Mate 90 Pro Max 等鸿蒙机型典型表现）；
+ *   仅当屏幕同时具备硬件 HDR 或 BT.2020 广色域能力时放行，避免纯 SDR 虚拟屏误开启；
+ * - Tier 0（`VPE_PROBE_TIER_UNSUPPORTED`）：无厂商 VPE CSC 插件或无法创建实例，直接判定不支持。
+ */
+export function resolveVpeHardwareSupport(
+  probeTier: number,
+  displayHdrSupported: boolean,
+  displayBt2020Supported: boolean
+): boolean {
+  if (probeTier >= VPE_PROBE_TIER_EXACT) {
+    return true;
+  }
+  if (probeTier >= VPE_PROBE_TIER_ENGINE_FALLBACK) {
+    return displayHdrSupported || displayBt2020Supported;
+  }
+  return false;
+}
+
+export function sdrColorVpeProbeStatusText(vpeSupported: boolean, probeTier: number): string {
+  if (!vpeSupported) {
+    return '当前设备系统未开放 VPE SDR2HDR 管线';
+  }
+  if (probeTier >= VPE_PROBE_TIER_EXACT) {
+    return '支持（系统已声明 SDR2HDR，\u22643000\u00D73000 生效，超 3000px 自动回退）';
+  }
+  return '支持（已就绪 VPE 硬件转换引擎，\u22643000\u00D73000 生效，异常自动回退）';
+}
 
 export interface PureColorPlanInput {
   rawMode: string;

@@ -974,27 +974,41 @@ import {
 } from '../entry/src/main/ets/core/player/SystemMediaBridge.ets';
 import { decodeDanmakuSegmentChunked } from '../entry/src/main/ets/core/danmaku/DanmakuProto.ets';
 import {
+  BILI_COIN_ICON_FILL_RES_NAME,
+  BILI_COIN_ICON_OUTLINE_RES_NAME,
+  normalizeBiliCoinIconSizeVp,
+  resolveBiliCoinIconRes,
+  resolveBiliCoinIconResName
+} from '../entry/src/main/ets/common/BiliCoinIcon.ets';
+import {
+  extractDisplayColorSpaceLabels,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   hasAnySdrColorHardwareSupport,
+  hasDisplayBt2020ColorSpace,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
   pureColorPlanEqual,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
-  shouldShowPlayerToolboxSdrColor
+  shouldShowPlayerToolboxSdrColor,
+  VPE_PROBE_TIER_ENGINE_FALLBACK,
+  VPE_PROBE_TIER_EXACT,
+  VPE_PROBE_TIER_UNSUPPORTED
 } from '../entry/src/main/ets/core/player/VideoColorRules.ets';
 import {
   resolveAuthoritativeVideoCid,
@@ -34153,8 +34167,7 @@ describe('Suite 183: Player Intro Collections & Tags Multi-Line Wrap Layout (#55
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
-});
-// ============================================================================
+});// ============================================================================
 // Suite 184: Batch Original Image Save Rules & BigImageViewer Long-Press UX (#525)
 // ============================================================================
 describe('Suite 184: Batch Original Image Save Rules & BigImageViewer Long-Press UX (#525)', () => {
@@ -35357,8 +35370,7 @@ describe('Suite 189: Dynamic Feed Lottery Notification Filter (dynLotteryFilterM
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
-});
-// ============================================================================
+});// ============================================================================
 // Suite 190: Story More & Quality Sheet Bounded SheetScroll Layout & Sibling Alignment (#560)
 // ============================================================================
 describe('Suite 190: Story More & Quality Sheet Bounded SheetScroll Layout & Sibling Alignment (#560)', () => {
@@ -35716,7 +35728,6 @@ describe('Suite 191: QQ Share Card / HarmonyOS NEXT Default-App Boundary, Link P
     }
   });
 });
-
 // ============================================================================
 // Suite 192: Portrait Video Pull-Down Stage Expansion (#563 x #557)
 // ============================================================================
@@ -36594,7 +36605,6 @@ describe('Suite 195: Danmaku Full-Pipeline Resilience — Scoped DisplaySync, Pa
     }
   });
 });
-
 // ============================================================================
 // Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#568 x #572 x #560)
 // ============================================================================
@@ -37349,7 +37359,6 @@ describe('Suite 200: QQ Connect Ark Image Share Card Protocol, Signing & Wiring 
     }
   });
 });
-
 // ============================================================================
 // Suite 201: Dolby Vision Profile 8 Compatible Unlock, Profile 5 Guard & ISO BMFF Patch (#576)
 // ============================================================================
@@ -37881,7 +37890,6 @@ describe('Suite 202: High-Speed Multi-CDN Offline Cache Download Engine (#577)',
     }
   });
 });
-
 // ============================================================================
 // Suite 203: Local Blacklist Blocked Time, Note & Explicit Sort Rules (#578)
 // ============================================================================
@@ -38135,7 +38143,6 @@ describe('Suite 203: Local Blacklist Blocked Time, Note & Explicit Sort Rules (#
     }
   });
 });
-
 // ============================================================================
 // Suite 204: Unified Official Continuous Square Style Across Home Feed, Multi-Col Related, Search & Settings (#581)
 // ============================================================================
@@ -38622,7 +38629,6 @@ describe('Suite 205: Half-Screen Pull-Down to Story & Landscape Story Entry (#58
     }
   });
 });
-
 // ============================================================================
 // Suite 206: Universal Spring Page Transitions & Jank-Free Transition Settle (#586 x #573)
 // ============================================================================
@@ -38779,6 +38785,227 @@ describe('Suite 206: Universal Spring Page Transitions & Jank-Free Transition Se
       ['NetUtil.ets', netUtilSrc]
     ];
     for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 207: Official Bilibili Coin Vector Icon Across Player Action Bar & Coin Sheet (#580)
+// ============================================================================
+describe('Suite 207: Official Bilibili Coin Vector Icon Across Player Action Bar & Coin Sheet (#580)', () => {
+  it('resolves outline vs filled official coin resources and clamps icon size safely', () => {
+    assert.equal(resolveBiliCoinIconResName(false), BILI_COIN_ICON_OUTLINE_RES_NAME);
+    assert.equal(resolveBiliCoinIconResName(true), BILI_COIN_ICON_FILL_RES_NAME);
+    assert.deepEqual(resolveBiliCoinIconRes(false), { __res: 'app.media.ic_bili_coin_outline' });
+    assert.deepEqual(resolveBiliCoinIconRes(true), { __res: 'app.media.ic_bili_coin_fill' });
+
+    assert.equal(normalizeBiliCoinIconSizeVp(21), 21);
+    assert.equal(normalizeBiliCoinIconSizeVp(19), 19);
+    assert.equal(normalizeBiliCoinIconSizeVp(24), 24);
+    assert.equal(normalizeBiliCoinIconSizeVp(0), 21);
+    assert.equal(normalizeBiliCoinIconSizeVp(-5), 21);
+    assert.equal(normalizeBiliCoinIconSizeVp(Number.NaN), 21);
+    assert.equal(normalizeBiliCoinIconSizeVp(4), 12);
+    assert.equal(normalizeBiliCoinIconSizeVp(120), 64);
+  });
+
+  it('ships valid pure-fill dual-winding official Bilibili coin SVGs, eliminates all repo sys.symbol.coins_circle usages, and keeps atomic ThemePalette in PlayerCoinSheetView (#580)', () => {
+    const fillSvg = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/media/ic_bili_coin_fill.svg'), 'utf8');
+    const outlineSvg = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/media/ic_bili_coin_outline.svg'), 'utf8');
+
+    for (const [label, svg] of [['ic_bili_coin_fill.svg', fillSvg], ['ic_bili_coin_outline.svg', outlineSvg]]) {
+      assert.equal(svg.includes('viewBox="0 0 28 28"'), true, label + ' must declare 28x28 viewBox');
+      assert.equal(svg.includes('fill="#000000"'), true, label + ' must use pure filled path for fillColor tinting');
+      assert.equal(svg.includes('fill-rule="evenodd"'), true, label + ' must declare fill-rule=evenodd');
+      assert.equal(svg.includes('stroke='), false, label + ' must avoid stroke attributes so fillColor always tints cleanly');
+      assert.equal(svg.includes('fill="none"'), false, label + ' must avoid fill=none (breaks fillColor under supportSvg2)');
+    }
+    // Fill SVG has 2 closed subpaths (outer circle + inner Bi cutout); outline SVG has 3 (outer ring + inner ring + inner Bi)
+    assert.equal((fillSvg.match(/Z/g) || []).length, 2);
+    assert.equal((outlineSvg.match(/Z/g) || []).length, 3);
+
+    const coinIconSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BiliCoinIcon.ets'), 'utf8');
+    const actionBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerActionBar.ets'), 'utf8');
+    const sheetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
+    const motionWidgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/MotionWidgets.ets'), 'utf8');
+    const settingsWidgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'), 'utf8');
+
+    assert.equal(coinIconSrc.includes('.fillColor(this.tintColor)'), true);
+    assert.equal(coinIconSrc.includes('.draggable(false)'), true, 'must prevent long-press coin gesture hijacking');
+    assert.equal(coinIconSrc.includes('.syncLoad(true)'), true, 'must prevent 1-frame pop-in on state toggle');
+    assert.equal(coinIconSrc.includes('.hitTestBehavior(HitTestMode.None)'), true);
+
+    assert.equal(actionBarSrc.includes('BiliCoinIcon({'), true);
+    assert.equal(actionBarSrc.includes('filled: this.coined,'), true);
+    assert.equal(actionBarSrc.includes('svgIcon: this.actionBarItemSvgIcon(itemId),'), true);
+    assert.equal(actionBarSrc.includes('coins_circle'), false, 'PlayerActionBar.ets must not fall back to sys.symbol.coins_circle');
+
+    assert.equal(sheetsSrc.includes('BiliCoinIcon({'), true);
+    assert.equal(sheetsSrc.includes('coins_circle'), false, 'PlayerMediaSheets.ets must not fall back to sys.symbol.coins_circle');
+
+    // Repo-wide ratchet: zero sys.symbol.coins_circle remaining anywhere under entry/src/main/ets
+    for (const file of listEtsFiles(path.join(REPO_ROOT, 'entry/src/main/ets'))) {
+      const src = fs.readFileSync(file, 'utf8');
+      assert.equal(src.includes('coins_circle'), false, 'Residual coins_circle found in ' + path.relative(REPO_ROOT, file));
+    }
+
+    // PlayerCoinSheetView uses reactive this.pal.* atomically across the entire sheet (no leftover static Tokens color properties)
+    const coinSheetStart = sheetsSrc.indexOf('export struct PlayerCoinSheetView');
+    assert.ok(coinSheetStart > 0);
+    const coinSheetBody = sheetsSrc.slice(coinSheetStart);
+    assert.equal(coinSheetBody.includes('this.pal.accent'), true);
+    assert.equal(coinSheetBody.includes('this.pal.accentInk'), true);
+    assert.equal(coinSheetBody.includes('this.pal.surface2'), true);
+    assert.equal(/\bTokens\.(accent|accentInk|accentSoft|fg|dim|dim2|surface2|line)\b/.test(coinSheetBody), false, 'PlayerCoinSheetView must use this.pal.* consistently');
+
+    // VividSpinIcon supports svgIcon with a single shared animation wrapper (no duplicated rotate/scale animation chains)
+    assert.equal(motionWidgetsSrc.includes('svgIcon?: Resource = undefined;'), true);
+    assert.equal(motionWidgetsSrc.includes('Image(this.svgIcon)'), true);
+    assert.equal((motionWidgetsSrc.match(/Motion\.iconRotateAnim\(/g) || []).length, 1, 'VividSpinIcon must keep a single shared animation wrapper');
+    assert.equal(settingsWidgetsSrc.includes('@Prop svgIcon?: Resource = undefined;'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['BiliCoinIcon.ets', coinIconSrc],
+      ['PlayerActionBar.ets', actionBarSrc],
+      ['PlayerMediaSheets.ets', sheetsSrc],
+      ['MotionWidgets.ets', motionWidgetsSrc],
+      ['SettingsWidgets.ets', settingsWidgetsSrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 208: VPE BT.2020 Two-Tier Capability Probe & Display BT.2020 ColorSpace Detection (#589)
+// ============================================================================
+describe('Suite 208: VPE BT.2020 Two-Tier Capability Probe & Display BT.2020 ColorSpace Detection (#589)', () => {
+  it('extractDisplayColorSpaceLabels and hasDisplayBt2020ColorSpace recognize BT.2020, Display P3 and sRGB codes in canonical order', () => {
+    assert.deepEqual(extractDisplayColorSpaceLabels([]), []);
+    assert.equal(hasDisplayBt2020ColorSpace([]), false);
+
+    // Pure SDR / sRGB display (e.g. basic emulator)
+    assert.deepEqual(extractDisplayColorSpaceLabels([4, 15, 24]), ['sRGB']);
+    assert.equal(hasDisplayBt2020ColorSpace([4, 15, 24]), false);
+
+    // Wide-gamut P3 display without BT.2020
+    assert.deepEqual(extractDisplayColorSpaceLabels([4, 3, 2, 11, 14]), ['Display P3', 'sRGB']);
+    assert.equal(hasDisplayBt2020ColorSpace([4, 3, 2, 11, 14]), false);
+
+    // Mate 90 Pro Max native BT.2020 display (DISPLAY_BT2020_SRGB=27, BT2020_HLG=9, BT2020_PQ=10, etc.)
+    assert.deepEqual(
+      extractDisplayColorSpaceLabels([4, 3, 27, 9, 10, 19, 20, 25, 26, 27]),
+      ['BT.2020', 'Display P3', 'sRGB']
+    );
+    for (const code of [9, 10, 19, 20, 25, 26, 27]) {
+      assert.equal(hasDisplayBt2020ColorSpace([code]), true, 'BT.2020 code ' + String(code) + ' must be recognized');
+    }
+    // Unrelated codes (UNKNOWN=0, ADOBE_RGB=1, CUSTOM=5, BT709=6, BT601=7/8/17/18)
+    assert.deepEqual(extractDisplayColorSpaceLabels([0, 1, 5, 6, 7, 8, 16, 17, 18]), []);
+  });
+
+  it('resolveVpeHardwareSupport enables VPE BT.2020 for Tier 1 engine fallback on HDR/BT.2020 displays while blocking SDR-only and Tier 0 devices', () => {
+    // Tier 2 exact CAPI SDR2HDR hit: always enabled
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_EXACT, false, false), true);
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_EXACT, true, true), true);
+
+    // Tier 1 engine fallback (Mate 90 Pro Max: CAPI static table omits SDR2HDR, but vendor CSC ext + create succeeds):
+    // enabled when display reports HDR or BT.2020, blocked on SDR-only displays
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_ENGINE_FALLBACK, true, true), true);
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_ENGINE_FALLBACK, true, false), true);
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_ENGINE_FALLBACK, false, true), true);
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_ENGINE_FALLBACK, false, false), false);
+
+    // Tier 0 unsupported (emulator / missing libvideoprocessingengine_ext.z.so): always blocked even if display claims HDR/BT.2020
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_UNSUPPORTED, true, true), false);
+    assert.equal(resolveVpeHardwareSupport(VPE_PROBE_TIER_UNSUPPORTED, false, false), false);
+  });
+
+  it('sdrColorVpeProbeStatusText differentiates unsupported, Tier 1 engine fallback, and Tier 2 exact declaration', () => {
+    const unsupported = sdrColorVpeProbeStatusText(false, VPE_PROBE_TIER_UNSUPPORTED);
+    assert.equal(unsupported.includes('未开放'), true);
+
+    const tier1 = sdrColorVpeProbeStatusText(true, VPE_PROBE_TIER_ENGINE_FALLBACK);
+    assert.equal(tier1.includes('已就绪 VPE 硬件转换引擎'), true);
+    assert.equal(tier1.includes('异常自动回退'), true);
+
+    const tier2 = sdrColorVpeProbeStatusText(true, VPE_PROBE_TIER_EXACT);
+    assert.equal(tier2.includes('系统已声明 SDR2HDR'), true);
+    assert.equal(tier2.includes('超 3000px 自动回退'), true);
+  });
+
+  it('verifies #589 native two-tier probe, NAPI binding, SafeArea shared foldable display lookup, VideoColorController live display resolution, and zero Emoji', () => {
+    const hppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.h'), 'utf8');
+    const cppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/video_color_enhancer.cpp'), 'utf8');
+    const napiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/napi_init.cpp'), 'utf8');
+    const dtsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/types/libvr_render/index.d.ts'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorRules.ets'), 'utf8');
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/VideoColorController.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    // C++ two-tier probe & OPERATION_NOT_PERMITTED env init guard
+    assert.equal(hppSrc.includes('struct VpeProbeInfo'), true);
+    assert.equal(hppSrc.includes('GetVpeSdr2HdrProbeInfo(bool forceRefresh = false)'), true);
+    assert.equal(cppSrc.includes('VIDEO_PROCESSING_ERROR_OPERATION_NOT_PERMITTED'), true);
+    assert.equal(cppSrc.includes('QueryBaseVpeCscSupported()'), true);
+    assert.equal(cppSrc.includes('ProbeVpeCscInstanceCreation()'), true);
+    assert.equal(cppSrc.includes('kVpeProbeTierEngineFallback'), true);
+    assert.equal(cppSrc.includes('kVpeProbeTierExactSdr2Hdr'), true);
+
+    // NAPI & .d.ts exports
+    assert.equal(napiSrc.includes('GetVpeSdr2HdrProbeStateNapi'), true);
+    assert.equal(napiSrc.includes('"getVpeSdr2HdrProbeState"'), true);
+    assert.equal(dtsSrc.includes('export interface VpeProbeState'), true);
+    assert.equal(dtsSrc.includes('getVpeSdr2HdrProbeState: (forceRefresh?: boolean) => VpeProbeState'), true);
+
+    // SafeArea BT.2020 colorSpaces detection & shared foldable window-display resolver
+    assert.equal(safeSrc.includes('private static resolveCurrentWindowDisplay(): display.Display'), true);
+    assert.ok((safeSrc.match(/SafeArea\.resolveCurrentWindowDisplay\(\)/g) || []).length >= 2, 'HDR & colorSpace queries must share resolveCurrentWindowDisplay');
+    assert.equal(safeSrc.includes('static getSupportedColorSpaceLabels(): string[]'), true);
+    assert.equal(safeSrc.includes('static isDisplayBt2020Supported(): boolean'), true);
+    assert.equal(safeSrc.includes('d.colorSpaces'), true);
+
+    // VideoColorController caches native probe state only and resolves live display HDR/BT.2020 + 200ms error poll
+    assert.equal(ctrlSrc.includes('vrRender.getVpeSdr2HdrProbeState(forceRefresh)'), true);
+    assert.equal(ctrlSrc.includes('export function getVpeSdr2HdrProbeTier('), true);
+    assert.equal(ctrlSrc.includes('resolveVpeHardwareSupport('), true);
+    assert.equal(ctrlSrc.includes('SafeArea.isDisplayBt2020Supported()'), true);
+    assert.equal(ctrlSrc.includes('}, 200);'), true);
+
+    // SettingsPlayerPages probe card shows display wide gamut and tier-aware VPE status
+    assert.equal(setSrc.includes('SafeArea.getSupportedColorSpaceLabels()'), true);
+    assert.equal(setSrc.includes('getVpeSdr2HdrProbeTier(forceRefreshVpe)'), true);
+    assert.equal(setSrc.includes('sdrColorVpeProbeStatusText(this.vpeHardwareSupported, this.vpeProbeTier)'), true);
+    assert.equal(setSrc.includes('- 屏幕广色域能力：'), true);
+
+    // Sibling VideoColor consumers all route through unified VideoColorController / VideoColorStageHost
+    const siblingFiles = [
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/common/InAppPip.ets'
+    ];
+    for (const rel of siblingFiles) {
+      const sibSrc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(sibSrc.includes('VideoColorController'), true, rel + ' must consume unified VideoColorController');
+      assert.equal(sibSrc.includes('vrRender.isVpeSdr2HdrSupported'), false, rel + ' must not bypass VideoColorController');
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['video_color_enhancer.h', hppSrc],
+      ['video_color_enhancer.cpp', cppSrc],
+      ['napi_init.cpp', napiSrc],
+      ['index.d.ts', dtsSrc],
+      ['VideoColorRules.ets', rulesSrc],
+      ['SafeArea.ets', safeSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['SettingsPlayerPages.ets', setSrc]
+    ]) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

@@ -1,13 +1,15 @@
-import vrRender, { VrSessionHandle } from 'libvr_render.so';
+import vrRender, { VpeProbeState, VrSessionHandle } from 'libvr_render.so';
 import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
 import { AvPlayerController } from './AvPlayerController';
 import {
   ColorHdrKind,
   ColorSurfaceKind,
+  extractDisplayColorSpaceLabels,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   hasAnySdrColorHardwareSupport,
+  hasDisplayBt2020ColorSpace,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
@@ -15,6 +17,7 @@ import {
   pureColorPlanEqual,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
@@ -22,12 +25,16 @@ import {
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor,
+  VPE_PROBE_TIER_ENGINE_FALLBACK,
+  VPE_PROBE_TIER_EXACT,
+  VPE_PROBE_TIER_UNSUPPORTED,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
 } from './VideoColorRules';
@@ -35,9 +42,11 @@ import {
 export {
   ColorHdrKind,
   ColorSurfaceKind,
+  extractDisplayColorSpaceLabels,
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   hasAnySdrColorHardwareSupport,
+  hasDisplayBt2020ColorSpace,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
@@ -45,6 +54,7 @@ export {
   pureColorPlanEqual,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
+  resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
@@ -52,12 +62,16 @@ export {
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
   shouldShowPlayerToolboxSdrColor,
+  VPE_PROBE_TIER_ENGINE_FALLBACK,
+  VPE_PROBE_TIER_EXACT,
+  VPE_PROBE_TIER_UNSUPPORTED,
   VPE_SDR2HDR_MAX_EDGE,
   VPE_SDR2HDR_MIN_EDGE
 } from './VideoColorRules';
@@ -121,28 +135,88 @@ export interface ColorStageSyncOutcome {
   surfaceKindChanged: boolean;
 }
 
-let cachedVpeSupportChecked: boolean = false;
-let cachedVpeSupportResult: boolean = false;
+let cachedVpeProbeChecked: boolean = false;
+let cachedVpeProbeState: VpeProbeState = {
+  tier: VPE_PROBE_TIER_UNSUPPORTED,
+  envOk: false,
+  exactSdr2Hdr: false,
+  baseCsc: false,
+  cscCreate: false
+};
 
-export function isVpeSdr2HdrHardwareSupported(forceRefresh: boolean = false): boolean {
-  if (cachedVpeSupportChecked && !forceRefresh) {
-    return cachedVpeSupportResult;
+function readNativeVpeProbeState(forceRefresh: boolean = false): VpeProbeState {
+  if (cachedVpeProbeChecked && !forceRefresh) {
+    return cachedVpeProbeState;
   }
-  let ok: boolean = false;
+  let state: VpeProbeState = {
+    tier: VPE_PROBE_TIER_UNSUPPORTED,
+    envOk: false,
+    exactSdr2Hdr: false,
+    baseCsc: false,
+    cscCreate: false
+  };
   let probeCompleted: boolean = false;
   try {
-    ok = vrRender.isVpeSdr2HdrSupported(forceRefresh) === true;
-    probeCompleted = true;
+    const raw: VpeProbeState | undefined = vrRender.getVpeSdr2HdrProbeState(forceRefresh);
+    if (raw !== undefined && raw !== null && typeof raw.tier === 'number') {
+      state = {
+        tier: raw.tier,
+        envOk: raw.envOk === true,
+        exactSdr2Hdr: raw.exactSdr2Hdr === true,
+        baseCsc: raw.baseCsc === true,
+        cscCreate: raw.cscCreate === true
+      };
+      probeCompleted = true;
+    } else {
+      const legacyOk: boolean = vrRender.isVpeSdr2HdrSupported(forceRefresh) === true;
+      state.tier = legacyOk ? VPE_PROBE_TIER_EXACT : VPE_PROBE_TIER_UNSUPPORTED;
+      state.exactSdr2Hdr = legacyOk;
+      probeCompleted = true;
+    }
   } catch (err) {
-    ok = false;
-    DiagLog.record('COLOR', 'probe VPE support err=' + String(err));
+    DiagLog.record('COLOR', 'probe VPE state err=' + String(err));
+    try {
+      const legacyOk: boolean = vrRender.isVpeSdr2HdrSupported(forceRefresh) === true;
+      state.tier = legacyOk ? VPE_PROBE_TIER_EXACT : VPE_PROBE_TIER_UNSUPPORTED;
+      state.exactSdr2Hdr = legacyOk;
+      probeCompleted = true;
+    } catch (legacyErr) {
+      DiagLog.record('COLOR', 'probe VPE support err=' + String(legacyErr));
+    }
   }
   if (probeCompleted) {
-    cachedVpeSupportChecked = true;
-    cachedVpeSupportResult = ok;
+    cachedVpeProbeChecked = true;
+    cachedVpeProbeState = state;
   }
-  DiagLog.record('COLOR', 'probe VPE SDR2HDR supported=' + (ok ? '1' : '0') + (forceRefresh ? ' refresh=1' : ''));
-  return ok;
+  const dispHdr: boolean = SafeArea.isDisplayHdrSupported();
+  const dispBt2020: boolean = SafeArea.isDisplayBt2020Supported();
+  const resolved: boolean = resolveVpeHardwareSupport(state.tier, dispHdr, dispBt2020);
+  DiagLog.record(
+    'COLOR',
+    'probe VPE SDR2HDR tier=' + String(state.tier) +
+      ' env=' + (state.envOk ? '1' : '0') +
+      ' exact=' + (state.exactSdr2Hdr ? '1' : '0') +
+      ' baseCsc=' + (state.baseCsc ? '1' : '0') +
+      ' create=' + (state.cscCreate ? '1' : '0') +
+      ' dispHdr=' + (dispHdr ? '1' : '0') +
+      ' dispBt2020=' + (dispBt2020 ? '1' : '0') +
+      ' supported=' + (resolved ? '1' : '0') +
+      (forceRefresh ? ' refresh=1' : '')
+  );
+  return state;
+}
+
+export function getVpeSdr2HdrProbeTier(forceRefresh: boolean = false): number {
+  return readNativeVpeProbeState(forceRefresh).tier;
+}
+
+export function isVpeSdr2HdrHardwareSupported(forceRefresh: boolean = false): boolean {
+  const probe: VpeProbeState = readNativeVpeProbeState(forceRefresh);
+  return resolveVpeHardwareSupport(
+    probe.tier,
+    SafeArea.isDisplayHdrSupported(),
+    SafeArea.isDisplayBt2020Supported()
+  );
 }
 
 export function getSdrColorCapabilities(forceRefreshVpe: boolean = false): SdrColorCapabilities {
@@ -326,7 +400,7 @@ export class VideoColorController {
         }
       } catch (_e) {
       }
-    }, 500);
+    }, 200);
   }
 
   private stopErrorWatch(): void {

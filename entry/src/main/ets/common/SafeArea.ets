@@ -2,7 +2,7 @@ import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
-import { hdrCapability } from '@kit.ArkGraphics2D';
+import { colorSpaceManager, hdrCapability } from '@kit.ArkGraphics2D';
 import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
@@ -14,6 +14,7 @@ import {
   shouldEnableLandscapeMultiWindow
 } from './LandscapeMultiWindowGuard';
 import { StorageKeys } from './StorageKeys';
+import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
 const GRAVITY_SAMPLE_INTERVAL_NS: number = 100000000; // 100ms (10Hz)
@@ -464,24 +465,25 @@ export class SafeArea {
     await SafeArea.applyOrientationIfNeeded(win, target, true);
   }
 
+  /** 优先解析主窗口当前所在物理屏幕（兼容折叠屏内外屏实时切换），失败回退默认屏 */
+  private static resolveCurrentWindowDisplay(): display.Display {
+    if (SafeArea.mainWin !== null) {
+      try {
+        const props: window.WindowProperties = SafeArea.mainWin.getWindowProperties();
+        if (typeof props.displayId === 'number' && props.displayId >= 0) {
+          return display.getDisplayByIdSync(props.displayId);
+        }
+      } catch (_winDispErr) {
+      }
+    }
+    return display.getDefaultDisplaySync();
+  }
+
   /** 检测当前屏幕支持的视频 HDR 格式标签列表（按 HDR Vivid / HDR10 / HLG / AIHDR 排序去重，优先读取主窗口所在屏幕兼容折叠屏内外屏） */
   static getSupportedHdrFormatLabels(): string[] {
     const labels: string[] = [];
     try {
-      let disp: display.Display | null = null;
-      if (SafeArea.mainWin !== null) {
-        try {
-          const props: window.WindowProperties = SafeArea.mainWin.getWindowProperties();
-          if (typeof props.displayId === 'number' && props.displayId >= 0) {
-            disp = display.getDisplayByIdSync(props.displayId);
-          }
-        } catch (_winDispErr) {
-          disp = null;
-        }
-      }
-      if (disp === null) {
-        disp = display.getDefaultDisplaySync();
-      }
+      const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
       const collectFrom = (d: display.Display): void => {
         const formats: Array<hdrCapability.HDRFormat> = d.hdrFormats;
         if (!Array.isArray(formats)) {
@@ -534,6 +536,43 @@ export class SafeArea {
   /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid / AIHDR），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
     return SafeArea.getSupportedHdrFormatLabels().length > 0;
+  }
+
+  /** 检测当前屏幕支持的色域标签列表（BT.2020 / Display P3 / sRGB，优先读取主窗口所在屏幕兼容折叠屏内外屏） */
+  static getSupportedColorSpaceLabels(): string[] {
+    const rawCodes: number[] = [];
+    try {
+      const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
+      const collectFrom = (d: display.Display): void => {
+        const spaces: Array<colorSpaceManager.ColorSpace> = d.colorSpaces;
+        if (!Array.isArray(spaces)) {
+          return;
+        }
+        for (let i = 0; i < spaces.length; i++) {
+          const code: number = Number(spaces[i]);
+          if (Number.isFinite(code) && rawCodes.indexOf(code) < 0) {
+            rawCodes.push(code);
+          }
+        }
+      };
+      collectFrom(disp);
+      if (rawCodes.length === 0) {
+        try {
+          const defDisp: display.Display = display.getDefaultDisplaySync();
+          if (defDisp.id !== disp.id) {
+            collectFrom(defDisp);
+          }
+        } catch (_defErr) {
+        }
+      }
+    } catch (_e) {
+    }
+    return extractDisplayColorSpaceLabels(rawCodes);
+  }
+
+  /** 检测当前屏幕是否原生支持 BT.2020 广色域（含 BT2020_HLG / BT2020_PQ / DISPLAY_BT2020_SRGB 等） */
+  static isDisplayBt2020Supported(): boolean {
+    return SafeArea.getSupportedColorSpaceLabels().indexOf('BT.2020') >= 0;
   }
 
   /** 检测当前屏幕是否支持鸿蒙系统视频 AI-HDR（对应 HDRFormat.VIDEO_AIHDR，用于 XComponent HdrType.AIHDR） */

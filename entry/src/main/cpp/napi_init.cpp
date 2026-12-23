@@ -156,6 +156,45 @@ napi_value IsVpeSdr2HdrSupportedNapi(napi_env env, napi_callback_info info) {
     return result;
 }
 
+napi_value GetVpeSdr2HdrProbeStateNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool forceRefresh = false;
+    if (argc >= 1 && args[0] != nullptr) {
+        napi_valuetype vtype = napi_undefined;
+        if (napi_typeof(env, args[0], &vtype) == napi_ok && vtype == napi_boolean) {
+            napi_get_value_bool(env, args[0], &forceRefresh);
+        }
+    }
+    const balabala_color::VpeProbeInfo probe =
+        balabala_color::ColorSessionManager::Instance().GetVpeSdr2HdrProbeInfo(forceRefresh);
+    napi_value result = nullptr;
+    napi_create_object(env, &result);
+
+    napi_value vTier = nullptr;
+    napi_create_int32(env, probe.tier, &vTier);
+    napi_set_named_property(env, result, "tier", vTier);
+
+    napi_value vEnvOk = nullptr;
+    napi_get_boolean(env, probe.envOk, &vEnvOk);
+    napi_set_named_property(env, result, "envOk", vEnvOk);
+
+    napi_value vExact = nullptr;
+    napi_get_boolean(env, probe.exactSdr2Hdr, &vExact);
+    napi_set_named_property(env, result, "exactSdr2Hdr", vExact);
+
+    napi_value vBaseCsc = nullptr;
+    napi_get_boolean(env, probe.baseCscSupported, &vBaseCsc);
+    napi_set_named_property(env, result, "baseCsc", vBaseCsc);
+
+    napi_value vCreateOk = nullptr;
+    napi_get_boolean(env, probe.cscCreateOk, &vCreateOk);
+    napi_set_named_property(env, result, "cscCreate", vCreateOk);
+
+    return result;
+}
+
 napi_value CreateColorSessionNapi(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -563,6 +602,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setPaused", nullptr, SetPausedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroySession", nullptr, DestroySessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"isVpeSdr2HdrSupported", nullptr, IsVpeSdr2HdrSupportedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getVpeSdr2HdrProbeState", nullptr, GetVpeSdr2HdrProbeStateNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createColorSession", nullptr, CreateColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"resizeColorSession", nullptr, ResizeColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setColorPaused", nullptr, SetColorPausedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -1,3 +1,4 @@
+import { BiliCoinIcon, resolveBiliCoinIconRes } from '../../common/BiliCoinIcon';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -216,11 +217,11 @@ export struct PlayerActionBarView {
         .fontColor((this.liked || this.isLikeCharging()) ? this.pal.accent : this.pal.dim)
         .contentTransition((this.isLikeCharging() || this.previewMode) ? undefined : Motion.numTransitionIfPos(this.likeCount))
     } else if (id === ACTION_BAR_COIN) {
-      SymbolGlyph($r('sys.symbol.coins_circle'))
-        .fontSize(this.activePlan().iconSizeVp)
-        .maxFontScale(1.15)
-        .fontColor([(this.coined || this.coinCharging) ? this.pal.accent : this.pal.fg])
-        .symbolEffect(Motion.replaceEffect(), this.coined ? 1 : 0)
+      BiliCoinIcon({
+        filled: this.coined,
+        iconSize: this.activePlan().iconSizeVp,
+        tintColor: (this.coined || this.coinCharging) ? this.pal.accent : this.pal.fg
+      })
       Text(this.coinCharging
         ? '长按投币...'
         : (this.coined
@@ -552,12 +553,12 @@ export struct PlayerActionBarCustomizeContent {
       : '已恢复显示独立「一键三连」按钮');
   }
 
-  private actionBarItemIcon(id: PlayerActionBarItemId): Resource {
+  private actionBarItemIcon(id: PlayerActionBarItemId): Resource | undefined {
     if (id === ACTION_BAR_LIKE) {
       return $r('sys.symbol.hand_thumbsup');
     }
     if (id === ACTION_BAR_COIN) {
-      return $r('sys.symbol.coins_circle');
+      return undefined;
     }
     if (id === ACTION_BAR_FAV) {
       return $r('sys.symbol.star');
@@ -569,6 +570,10 @@ export struct PlayerActionBarCustomizeContent {
       return $r('sys.symbol.arrowshape_turn_up_right');
     }
     return $r('sys.symbol.clock');
+  }
+
+  private actionBarItemSvgIcon(id: PlayerActionBarItemId): Resource | undefined {
+    return id === ACTION_BAR_COIN ? resolveBiliCoinIconRes(false) : undefined;
   }
 
   private shouldShowOrderedItemDivider(id: PlayerActionBarItemId): boolean {
@@ -819,6 +824,7 @@ export struct PlayerActionBarCustomizeContent {
             }
             SettingsReorderToggleRow({
               icon: this.actionBarItemIcon(itemId),
+              svgIcon: this.actionBarItemSvgIcon(itemId),
               title: playerActionBarItemTitle(itemId),
               subtitle: playerActionBarItemDesc(itemId),
               isOn: this.cfg.items.indexOf(itemId) >= 0,

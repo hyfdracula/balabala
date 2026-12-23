@@ -620,6 +620,7 @@ export struct SettingsSplitToggleRow {
 @Component
 export struct SettingsReorderToggleRow {
   @Prop icon?: Resource = undefined;
+  @Prop svgIcon?: Resource = undefined;
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
@@ -640,9 +641,10 @@ export struct SettingsReorderToggleRow {
 
   build() {
     Row({ space: 10 }) {
-      if (this.icon !== undefined) {
+      if (this.svgIcon !== undefined || this.icon !== undefined) {
         VividSpinIcon({
-          symbol: this.icon,
+          symbol: this.icon !== undefined ? this.icon : $r('sys.symbol.star'),
+          svgIcon: this.svgIcon,
           entered: this.entered,
           cardDelay: this.cardDelay,
           glyphSize: 22,

@@ -15,6 +15,7 @@ let aiGlowRoundCounter: number = 0;
 @Component
 export struct VividSpinIcon {
   symbol: Resource = $r('sys.symbol.star');
+  svgIcon?: Resource = undefined;
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   @Prop glyphSize: number = 22;
@@ -37,22 +38,35 @@ export struct VividSpinIcon {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph(this.symbol)
-        .fontSize(this.glyphSize)
-        .maxFontScale(1.15)
-        .fontColor([this.tintColor()])
-        .opacity(Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0) : 1)
-        .animation(this.entered ? Motion.iconOpacityAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
-        .scale({
-          x: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1,
-          y: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1
-        })
-        .animation(this.entered ? Motion.iconScaleAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
-        .rotate({
-          z: 1,
-          angle: Motion.isFlagship(this.motionMode) ? (this.entered ? 0 : 180) : 0
-        })
-        .animation(this.entered ? Motion.iconRotateAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.svgIcon !== undefined) {
+          Image(this.svgIcon)
+            .width(this.glyphSize)
+            .height(this.glyphSize)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.tintColor())
+            .draggable(false)
+            .syncLoad(true)
+            .hitTestBehavior(HitTestMode.None)
+        } else {
+          SymbolGlyph(this.symbol)
+            .fontSize(this.glyphSize)
+            .maxFontScale(1.15)
+            .fontColor([this.tintColor()])
+        }
+      }
+      .opacity(Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0) : 1)
+      .animation(this.entered ? Motion.iconOpacityAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
+      .scale({
+        x: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1,
+        y: Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0.14) : 1
+      })
+      .animation(this.entered ? Motion.iconScaleAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
+      .rotate({
+        z: 1,
+        angle: Motion.isFlagship(this.motionMode) ? (this.entered ? 0 : 180) : 0
+      })
+      .animation(this.entered ? Motion.iconRotateAnim(this.cardDelay, this.motionMode, this.animationSpeed) : null)
     }
     .width(this.slotSize)
     .height(this.slotSize)

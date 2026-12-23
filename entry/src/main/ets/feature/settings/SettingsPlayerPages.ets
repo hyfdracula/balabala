@@ -41,6 +41,7 @@ import {
   normalizeDolbyVisionMode
 } from '../../core/player/DolbyVisionPolicy';
 import {
+  getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
@@ -51,6 +52,7 @@ import {
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel
 } from '../../core/player/VideoColorController';
@@ -496,8 +498,10 @@ export struct SettingsPlayerPage {
   @State private fsPreviewNetKind: CompactNetworkKind = 'wifi';
   @State private fsPreviewNetLabel: string = 'Wi-Fi';
   @State private displayHdrLabels: string[] = SafeArea.getSupportedHdrFormatLabels();
+  @State private displayColorSpaceLabels: string[] = SafeArea.getSupportedColorSpaceLabels();
   @State private aiHdrDisplaySupported: boolean = SafeArea.isDisplayAiHdrSupported();
   @State private vpeHardwareSupported: boolean = false;
+  @State private vpeProbeTier: number = 0;
   @State private sysAiHdrEnabled: boolean | null = null;
   @State private entered: boolean = true;
 
@@ -575,8 +579,10 @@ export struct SettingsPlayerPage {
 
   private refreshSdrColorCapabilities(forceRefreshVpe: boolean = false): void {
     this.displayHdrLabels = SafeArea.getSupportedHdrFormatLabels();
+    this.displayColorSpaceLabels = SafeArea.getSupportedColorSpaceLabels();
     this.aiHdrDisplaySupported = SafeArea.isDisplayAiHdrSupported();
-    this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(forceRefreshVpe);
+    this.vpeProbeTier = getVpeSdr2HdrProbeTier(forceRefreshVpe);
+    this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(false);
     if (!this.aiHdrDisplaySupported) {
       this.sysAiHdrEnabled = null;
       return;
@@ -598,6 +604,9 @@ export struct SettingsPlayerPage {
 
   private sdrColorHardwareSummary(): string {
     const parts: string[] = [];
+    if (this.displayColorSpaceLabels.indexOf('BT.2020') >= 0) {
+      parts.push('屏幕色域：BT.2020');
+    }
     parts.push('屏幕 AI-HDR：' + (this.aiHdrDisplaySupported ? '支持' : '不支持'));
     if (this.aiHdrDisplaySupported && this.sysAiHdrEnabled !== null) {
       parts.push('系统全彩：' + (this.sysAiHdrEnabled ? '已开启' : '未开启'));
@@ -2367,6 +2376,13 @@ export struct SettingsPlayerPage {
                 .fontSize(11.5)
                 .fontColor(this.displayHdrLabels.length > 0 ? Tokens.ok : Tokens.dim2)
                 .width('100%')
+              Text('- 屏幕广色域能力：' + (this.displayColorSpaceLabels.length > 0
+                ? this.displayColorSpaceLabels.join(' / ')
+                : '未检测到广色域信息'))
+                .fontSize(11.5)
+                .fontColor(this.displayColorSpaceLabels.indexOf('BT.2020') >= 0 ||
+                  this.displayColorSpaceLabels.indexOf('Display P3') >= 0 ? Tokens.ok : Tokens.dim2)
+                .width('100%')
               Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' + (this.aiHdrDisplaySupported ? '支持，可触发原生 HdrType.AIHDR 提亮' : '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）'))
                 .fontSize(11.5)
                 .fontColor(this.aiHdrDisplaySupported ? Tokens.ok : Tokens.dim2)
@@ -2379,7 +2395,8 @@ export struct SettingsPlayerPage {
                 .fontSize(11.5)
                 .fontColor(this.aiHdrDisplaySupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' + (this.vpeHardwareSupported ? '支持（≤3000×3000 生效，超 3000px 自动回退）' : '当前设备系统未开放 VPE SDR2HDR 管线'))
+              Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' +
+                sdrColorVpeProbeStatusText(this.vpeHardwareSupported, this.vpeProbeTier))
                 .fontSize(11.5)
                 .fontColor(this.vpeHardwareSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')

@@ -1,7 +1,10 @@
+import { BiliCoinIcon } from '../../common/BiliCoinIcon';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { SafeArea } from '../../common/SafeArea';
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { FansMedalItem, FavFolderItem, LiveQualityOption } from '../../common/Types';
 import { isHdrQuality, liveQualityLabelOf, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SPEED_LIST } from './PlayerModels';
@@ -776,6 +779,7 @@ export struct PlayerCoinSheetView {
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private selectedCoins: number = 1;
@@ -821,17 +825,21 @@ export struct PlayerCoinSheetView {
   coinOptionCard(amount: number) {
     Column({ space: 8 }) {
       Row({ space: 4 }) {
-        SymbolGlyph($r('sys.symbol.coins_circle'))
-          .fontSize(24)
-          .fontColor([this.isCoinAmountEnabled(amount)
-            ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
-            : Tokens.dim2])
+        BiliCoinIcon({
+          filled: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount,
+          iconSize: 24,
+          tintColor: this.isCoinAmountEnabled(amount)
+            ? (this.selectedCoins === amount ? this.pal.accent : this.pal.fg)
+            : this.pal.dim2
+        })
         if (amount === 2) {
-          SymbolGlyph($r('sys.symbol.coins_circle'))
-            .fontSize(24)
-            .fontColor([this.isCoinAmountEnabled(amount)
-              ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
-              : Tokens.dim2])
+          BiliCoinIcon({
+            filled: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount,
+            iconSize: 24,
+            tintColor: this.isCoinAmountEnabled(amount)
+              ? (this.selectedCoins === amount ? this.pal.accent : this.pal.fg)
+              : this.pal.dim2
+          })
         }
       }
       .justifyContent(FlexAlign.Center)
@@ -840,23 +848,23 @@ export struct PlayerCoinSheetView {
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.isCoinAmountEnabled(amount)
-          ? (this.selectedCoins === amount ? Tokens.accent : Tokens.fg)
-          : Tokens.dim2)
+          ? (this.selectedCoins === amount ? this.pal.accent : this.pal.fg)
+          : this.pal.dim2)
         .maxLines(1)
 
       Text(this.coinAmountSubtitle(amount))
         .fontSize(11)
-        .fontColor(this.isCoinAmountEnabled(amount) ? Tokens.dim : Tokens.dim2)
+        .fontColor(this.isCoinAmountEnabled(amount) ? this.pal.dim : this.pal.dim2)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .layoutWeight(1)
     .padding({ left: 12, right: 12, top: 16, bottom: 14 })
     .borderRadius(Tokens.rCard)
-    .backgroundColor(this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? Tokens.accentSoft : Tokens.surface2)
+    .backgroundColor(this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? this.pal.accentSoft : this.pal.surface2)
     .border({
       width: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? 1.5 : 0.8,
-      color: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? Tokens.accent : Tokens.line
+      color: this.isCoinAmountEnabled(amount) && this.selectedCoins === amount ? this.pal.accent : this.pal.line
     })
     .opacity(this.isCoinAmountEnabled(amount) ? 1 : 0.5)
     .clickEffect(this.isCoinAmountEnabled(amount) ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : undefined)
@@ -878,7 +886,7 @@ export struct PlayerCoinSheetView {
             ? ('已投 ' + String(this.coinedCount) + ' 币，还可再投 ' + String(this.remainingCoins()) + ' 币')
             : (this.maxCoinAllowed >= 2 ? '原创视频最多可投 2 枚硬币' : '转载视频最多可投 1 枚硬币')))
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -897,22 +905,22 @@ export struct PlayerCoinSheetView {
             if (this.selectLike) {
               SymbolGlyph($r('sys.symbol.checkmark'))
                 .fontSize(12)
-                .fontColor([Tokens.accentInk])
+                .fontColor([this.pal.accentInk])
             }
           }
           .width(18)
           .height(18)
           .borderRadius(5)
-          .backgroundColor(this.selectLike ? Tokens.accent : Color.Transparent)
-          .border({ width: 1.2, color: this.selectLike ? Tokens.accent : Tokens.dim2 })
+          .backgroundColor(this.selectLike ? this.pal.accent : Color.Transparent)
+          .border({ width: 1.2, color: this.selectLike ? this.pal.accent : this.pal.dim2 })
 
           Text(this.alreadyLiked ? '保持点赞状态' : '投币时同时点赞')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
           Blank()
           Text('长按投币按钮可直投 1 币')
             .fontSize(11)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
         .width('100%')
         .padding({ left: 4, right: 4, top: 2, bottom: 2 })
@@ -927,14 +935,14 @@ export struct PlayerCoinSheetView {
             : ('确认投 ' + String(this.isTwoCoinsAvailable() ? this.selectedCoins : 1) + ' 枚硬币'))
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
+            .fontColor(this.pal.accentInk)
             .textAlign(TextAlign.Center)
             .width('100%')
         }
         .width('100%')
         .height(44)
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accent)
+        .backgroundColor(this.pal.accent)
         .opacity(this.coinPending ? 0.65 : 1)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {
@@ -948,16 +956,16 @@ export struct PlayerCoinSheetView {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
             .fontSize(20)
-            .fontColor([Tokens.accent])
+            .fontColor([this.pal.accent])
           Text('感谢支持！该视频已达到投币上限')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
         .padding({ top: 14, bottom: 14 })
         .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
       }
     }
     .width('100%')

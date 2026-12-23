@@ -16,6 +16,17 @@
 namespace balabala_color {
 
 constexpr int32_t kColorModeVpeBt2020 = 1;
+constexpr int32_t kVpeProbeTierUnsupported = 0;
+constexpr int32_t kVpeProbeTierEngineFallback = 1;
+constexpr int32_t kVpeProbeTierExactSdr2Hdr = 2;
+
+struct VpeProbeInfo {
+    int32_t tier = kVpeProbeTierUnsupported;
+    bool envOk = false;
+    bool exactSdr2Hdr = false;
+    bool baseCscSupported = false;
+    bool cscCreateOk = false;
+};
 
 class IColorSession {
 public:
@@ -63,6 +74,7 @@ public:
     static ColorSessionManager& Instance();
 
     bool IsVpeSdr2HdrSupported(bool forceRefresh = false);
+    VpeProbeInfo GetVpeSdr2HdrProbeInfo(bool forceRefresh = false);
     int32_t CreateSession(
         uint64_t displaySurfaceId,
         int32_t widthPx,

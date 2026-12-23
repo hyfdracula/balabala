@@ -12,6 +12,7 @@ constexpr const char* kColorLogTag = "VideoColor";
 
 struct VpeSdr2HdrProfile {
     bool supported = false;
+    VpeProbeInfo probeInfo{};
     OH_NativeBuffer_ColorSpace inColorSpace = OH_COLORSPACE_BT709_LIMIT;
     OH_NativeBuffer_ColorSpace outColorSpace = OH_COLORSPACE_BT2020_HLG_LIMIT;
     OH_NativeBuffer_MetadataType outMetadataType = OH_VIDEO_HDR_HLG;
@@ -30,16 +31,78 @@ bool EnsureVpeEnvInitializedLocked() {
     VideoProcessing_ErrorCode ret = OH_VideoProcessing_InitializeEnvironment();
     OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
         "VPE InitializeEnvironment ret=%{public}d", static_cast<int32_t>(ret));
-    if (ret == VIDEO_PROCESSING_SUCCESS) {
+    if (ret == VIDEO_PROCESSING_SUCCESS || ret == VIDEO_PROCESSING_ERROR_OPERATION_NOT_PERMITTED) {
         g_vpeEnvInitialized = true;
         return true;
     }
     return false;
 }
 
+bool QueryBaseVpeCscSupported() {
+    struct BaselinePair {
+        OH_NativeBuffer_MetadataType inMeta;
+        OH_NativeBuffer_ColorSpace inCs;
+        OH_NativeBuffer_Format inFmt;
+        OH_NativeBuffer_MetadataType outMeta;
+        OH_NativeBuffer_ColorSpace outCs;
+        OH_NativeBuffer_Format outFmt;
+    };
+    // Guaranteed baseline VPE CSC conversions registered in HarmonyOS VPE CAPI capability table
+    // whenever vendor libvideoprocessingengine_ext.z.so is present (HDR2HDR / HDR2SDR / SDR2SDR).
+    const BaselinePair baselines[] = {
+        {
+            OH_VIDEO_HDR_HDR10, OH_COLORSPACE_BT2020_PQ_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_P010,
+            OH_VIDEO_HDR_HLG, OH_COLORSPACE_BT2020_HLG_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_P010
+        },
+        {
+            OH_VIDEO_HDR_VIVID, OH_COLORSPACE_BT2020_HLG_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_P010,
+            OH_VIDEO_NONE, OH_COLORSPACE_BT709_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP
+        },
+        {
+            OH_VIDEO_NONE, OH_COLORSPACE_BT601_EBU_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP,
+            OH_VIDEO_NONE, OH_COLORSPACE_BT709_LIMIT, NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP
+        }
+    };
+    for (const BaselinePair& b : baselines) {
+        VideoProcessing_ColorSpaceInfo inInfo{};
+        inInfo.metadataType = b.inMeta;
+        inInfo.colorSpace = b.inCs;
+        inInfo.pixelFormat = b.inFmt;
+
+        VideoProcessing_ColorSpaceInfo outInfo{};
+        outInfo.metadataType = b.outMeta;
+        outInfo.colorSpace = b.outCs;
+        outInfo.pixelFormat = b.outFmt;
+
+        if (OH_VideoProcessing_IsColorSpaceConversionSupported(&inInfo, &outInfo)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ProbeVpeCscInstanceCreation() {
+    OH_VideoProcessing* probeProc = nullptr;
+    VideoProcessing_ErrorCode ret = OH_VideoProcessing_Create(
+        &probeProc, VIDEO_PROCESSING_TYPE_COLOR_SPACE_CONVERSION);
+    if (ret == VIDEO_PROCESSING_SUCCESS && probeProc != nullptr) {
+        OH_VideoProcessing_Destroy(probeProc);
+        return true;
+    }
+    if (probeProc != nullptr) {
+        OH_VideoProcessing_Destroy(probeProc);
+    }
+    OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
+        "VPE CSC create probe failed ret=%{public}d", static_cast<int32_t>(ret));
+    return false;
+}
+
 bool QueryVpeSdr2HdrProfile(VpeSdr2HdrProfile& outProfile, bool forceRefresh = false) {
     std::lock_guard<std::mutex> lk(g_vpeSupportMu);
     if (g_vpeSupportChecked && !forceRefresh) {
+        if (!g_vpeEnvInitialized) {
+            (void)EnsureVpeEnvInitializedLocked();
+        }
         outProfile = g_vpeProfile;
         return g_vpeProfile.supported;
     }
@@ -69,6 +132,7 @@ bool QueryVpeSdr2HdrProfile(VpeSdr2HdrProfile& outProfile, bool forceRefresh = f
     };
 
     VpeSdr2HdrProfile matched{};
+    matched.probeInfo.envOk = envOk;
     for (const CandidatePair& pair : pairCandidates) {
         std::vector<OH_NativeBuffer_Format> supportedOuts;
         for (OH_NativeBuffer_Format candOut : outCandidates) {
@@ -95,11 +159,38 @@ bool QueryVpeSdr2HdrProfile(VpeSdr2HdrProfile& outProfile, bool forceRefresh = f
         }
         if (!supportedOuts.empty()) {
             matched.supported = true;
+            matched.probeInfo.tier = kVpeProbeTierExactSdr2Hdr;
+            matched.probeInfo.exactSdr2Hdr = true;
+            matched.probeInfo.baseCscSupported = true;
+            matched.probeInfo.cscCreateOk = true;
             matched.inColorSpace = pair.inCs;
             matched.outColorSpace = pair.outCs;
             matched.outMetadataType = pair.outMeta;
             matched.outFormats = std::move(supportedOuts);
             break;
+        }
+    }
+
+    // HarmonyOS / OpenHarmony video_processing_capi_capability.cpp checks static SDR2SDR/HDR2SDR/HDR2HDR
+    // lookup sets and omits SDR2HDR entries even when vendor libvideoprocessingengine_ext.z.so supports
+    // API 22+ SDR2HDR at runtime (ColorSpaceConverterVideoNative bypasses the CAPI static table and queries
+    // ExtensionManager directly). Verify live VPE CSC vendor extension + instance creation as Tier-1 fallback.
+    if (!matched.supported) {
+        const bool baseCsc = QueryBaseVpeCscSupported();
+        const bool createOk = baseCsc ? ProbeVpeCscInstanceCreation() : false;
+        matched.probeInfo.baseCscSupported = baseCsc;
+        matched.probeInfo.cscCreateOk = createOk;
+        if (baseCsc && createOk) {
+            matched.supported = true;
+            matched.probeInfo.tier = kVpeProbeTierEngineFallback;
+            matched.inColorSpace = OH_COLORSPACE_BT709_LIMIT;
+            matched.outColorSpace = OH_COLORSPACE_BT2020_HLG_LIMIT;
+            matched.outMetadataType = OH_VIDEO_HDR_HLG;
+            matched.outFormats = {
+                NATIVEBUFFER_PIXEL_FMT_YCBCR_P010,
+                NATIVEBUFFER_PIXEL_FMT_YCRCB_P010,
+                NATIVEBUFFER_PIXEL_FMT_RGBA_1010102
+            };
         }
     }
 
@@ -112,9 +203,13 @@ bool QueryVpeSdr2HdrProfile(VpeSdr2HdrProfile& outProfile, bool forceRefresh = f
         ? static_cast<int32_t>(NATIVEBUFFER_PIXEL_FMT_YCBCR_P010)
         : static_cast<int32_t>(matched.outFormats[0]);
     OH_LOG_Print(LOG_APP, LOG_INFO, kColorLogDomain, kColorLogTag,
-        "VPE SDR2HDR probe envOk=%{public}d supported=%{public}d inCs=%{public}d outCs=%{public}d outMeta=%{public}d fmtCnt=%{public}zu firstFmt=%{public}d",
+        "VPE SDR2HDR probe envOk=%{public}d tier=%{public}d supported=%{public}d exact=%{public}d baseCsc=%{public}d createOk=%{public}d inCs=%{public}d outCs=%{public}d outMeta=%{public}d fmtCnt=%{public}zu firstFmt=%{public}d",
         envOk ? 1 : 0,
+        matched.probeInfo.tier,
         matched.supported ? 1 : 0,
+        matched.probeInfo.exactSdr2Hdr ? 1 : 0,
+        matched.probeInfo.baseCscSupported ? 1 : 0,
+        matched.probeInfo.cscCreateOk ? 1 : 0,
         static_cast<int32_t>(matched.inColorSpace),
         static_cast<int32_t>(matched.outColorSpace),
         static_cast<int32_t>(matched.outMetadataType),
@@ -187,6 +282,10 @@ bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
         if (ret != VIDEO_PROCESSING_SUCCESS || processor_ == nullptr) {
             OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
                 "OH_VideoProcessing_Create failed ret=%{public}d", static_cast<int32_t>(ret));
+            if (processor_ != nullptr) {
+                OH_VideoProcessing_Destroy(processor_);
+                processor_ = nullptr;
+            }
             OH_NativeWindow_DestroyNativeWindow(outWindow_);
             outWindow_ = nullptr;
             return false;
@@ -325,6 +424,12 @@ ColorSessionManager& ColorSessionManager::Instance() {
 bool ColorSessionManager::IsVpeSdr2HdrSupported(bool forceRefresh) {
     VpeSdr2HdrProfile unused{};
     return QueryVpeSdr2HdrProfile(unused, forceRefresh);
+}
+
+VpeProbeInfo ColorSessionManager::GetVpeSdr2HdrProbeInfo(bool forceRefresh) {
+    VpeSdr2HdrProfile profile{};
+    (void)QueryVpeSdr2HdrProfile(profile, forceRefresh);
+    return profile.probeInfo;
 }
 
 int32_t ColorSessionManager::CreateSession(

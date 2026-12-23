@@ -17,7 +17,16 @@ export const setCamera: (
 export const setPaused: (sessionId: number, paused: boolean) => void;
 export const destroySession: (sessionId: number) => void;
 
+export interface VpeProbeState {
+  tier: number;
+  envOk: boolean;
+  exactSdr2Hdr: boolean;
+  baseCsc: boolean;
+  cscCreate: boolean;
+}
+
 export const isVpeSdr2HdrSupported: (forceRefresh?: boolean) => boolean;
+export const getVpeSdr2HdrProbeState: (forceRefresh?: boolean) => VpeProbeState;
 export const createColorSession: (
   displaySurfaceId: string,
   widthPx: number,
