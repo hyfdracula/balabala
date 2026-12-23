@@ -8,6 +8,7 @@
 export type SearchBackAction =
   | 'close_history_sheet'
   | 'close_order_sheet'
+  | 'close_hot_ranking_sheet'
   | 'exit_history_edit'
   | 'close_tab_popup'
   | 'return_to_landing'
@@ -16,6 +17,7 @@ export type SearchBackAction =
 export interface SearchBackState {
   historyActionSheetOpen: boolean;
   orderSheetOpen?: boolean;
+  hotRankingSheetOpen?: boolean;
   historyEditMode: boolean;
   tabPopupOpen: boolean;
   searched: boolean;
@@ -64,6 +66,9 @@ export function resolveSearchBackAction(state: SearchBackState): SearchBackActio
   }
   if (state.orderSheetOpen === true) {
     return 'close_order_sheet';
+  }
+  if (state.hotRankingSheetOpen === true) {
+    return 'close_hot_ranking_sheet';
   }
   if (state.historyEditMode) {
     return 'exit_history_edit';

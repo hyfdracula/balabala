@@ -335,6 +335,7 @@ export struct PlayerIntroTabView {
   onBlockRelatedUp: (v: VideoCardItem) => void = () => {};
   onNotInterestedRelated: (v: VideoCardItem, reason: VideoNotInterestedReason) => void = () => {};
   onIntroScroll: (yOffset: number) => void = () => {};
+  shouldBlockScrollForStageDrag: (scrollOffset: number, scrollSource: ScrollSource) => boolean = () => false;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -2357,6 +2358,12 @@ export struct PlayerIntroTabView {
     .cachedCount(3)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
+    })
     .onDidScroll(() => {
       try {
         this.onIntroScroll(this.scroller.currentOffset().yOffset);
@@ -2381,6 +2388,7 @@ export struct PlayerRelatedTabView {
   onBlockUp: (v: VideoCardItem) => void = () => {};
   onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => void = () => {};
   onRelatedScroll: (yOffset: number) => void = () => {};
+  shouldBlockScrollForStageDrag: (scrollOffset: number, scrollSource: ScrollSource) => boolean = () => false;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -2446,6 +2454,12 @@ export struct PlayerRelatedTabView {
     .cachedCount(3)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+      if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
+        return { offsetRemain: 0 };
+      }
+      return undefined;
+    })
     .onDidScroll(() => {
       try {
         this.onRelatedScroll(this.scroller.currentOffset().yOffset);

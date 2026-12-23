@@ -5,6 +5,11 @@ import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { LiveDanmakuEmote, LiveDanmakuMsg, LiveSuperChatMsg } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import {
+  computeLiveWsReconnectDelayMs,
+  LIVE_WS_MAX_RETRIES,
+  shouldLiveWsRefreshTokenOnReconnect
+} from '../danmaku/DanmakuResilienceRules';
 import { LiveEmoteApi } from './LiveEmoteApi';
 import { parseLiveWsDanmakuPayload, ParsedLiveWsEmoteData } from './LiveEmoteProtocol';
 
@@ -447,9 +452,11 @@ export class LiveWsClient {
   private connectGen: number = 0;
   private realRoomId: number = 0;
   private serverInfo: LiveDanmuServerInfo | null = null;
+  private serverInfoFetchedAt: number = 0;
   private hostIdx: number = 0;
   private retryCount: number = 0;
   private authAcked: boolean = false;
+  private connecting: boolean = false;
   private guestFallbackTried: boolean = false;
   private cb: LiveWsCallbacks;
   private decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
@@ -461,15 +468,24 @@ export class LiveWsClient {
     this.cb = cb;
   }
 
+  isConnectedOrConnecting(): boolean {
+    if (this.closed) {
+      return false;
+    }
+    return this.connecting || this.reconnectTimer >= 0 || (this.ws !== null && this.authAcked);
+  }
+
   async connect(roomId: number): Promise<void> {
     this.disconnect();
     this.closed = false;
+    this.connecting = true;
     this.connectGen += 1;
     const gen: number = this.connectGen;
     this.retryCount = 0;
     this.hostIdx = 0;
     this.guestFallbackTried = false;
     if (roomId <= 0) {
+      this.connecting = false;
       return;
     }
 
@@ -487,6 +503,7 @@ export class LiveWsClient {
       return;
     }
     if (info === null || info.token === '') {
+      this.connecting = false;
       DiagLog.record('LIVE_WS', 'getDanmuInfo failed room=' + String(resolvedId));
       if (this.cb.onStatus !== undefined) {
         this.cb.onStatus(false, '弹幕鉴权失败，点此重试');
@@ -494,6 +511,7 @@ export class LiveWsClient {
       return;
     }
     this.serverInfo = info;
+    this.serverInfoFetchedAt = Date.now();
     await this.openSocket(gen);
   }
 
@@ -609,6 +627,7 @@ export class LiveWsClient {
     }
     this.closeSocketOnly();
     this.authAcked = false;
+    this.connecting = true;
     const info: LiveDanmuServerInfo = this.serverInfo;
     const wssUrl: string = info.hosts[this.hostIdx % info.hosts.length];
 
@@ -693,7 +712,8 @@ export class LiveWsClient {
       return;
     }
     this.clearReconnectTimer();
-    if (this.retryCount >= 4) {
+    if (this.retryCount >= LIVE_WS_MAX_RETRIES) {
+      this.connecting = false;
       if (this.cb.onStatus !== undefined) {
         this.cb.onStatus(false, '弹幕连接断开，点此重连');
       }
@@ -701,26 +721,33 @@ export class LiveWsClient {
     }
     this.retryCount += 1;
     this.hostIdx += 1;
+    this.connecting = true;
     const needGuestFallback: boolean = authFailed && !this.guestFallbackTried &&
       this.serverInfo !== null && this.serverInfo.uid > 0;
+    const needRefreshToken: boolean = needGuestFallback ||
+      shouldLiveWsRefreshTokenOnReconnect(authFailed, this.retryCount, Date.now() - this.serverInfoFetchedAt);
     if (this.cb.onStatus !== undefined) {
       this.cb.onStatus(false, '正在重连实时弹幕(' + String(this.retryCount) + ')...');
     }
-    const delayMs: number = Math.min(4000, 600 * this.retryCount);
+    const delayMs: number = computeLiveWsReconnectDelayMs(this.retryCount);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = -1;
       if (this.closed || gen !== this.connectGen) {
         return;
       }
       void (async () => {
-        if (needGuestFallback) {
-          this.guestFallbackTried = true;
-          const guestInfo: LiveDanmuServerInfo | null = await this.fetchDanmuServerInfo(this.realRoomId, true);
+        if (needRefreshToken) {
+          const useGuest: boolean = needGuestFallback || this.guestFallbackTried;
+          if (needGuestFallback) {
+            this.guestFallbackTried = true;
+          }
+          const refreshedInfo: LiveDanmuServerInfo | null = await this.fetchDanmuServerInfo(this.realRoomId, useGuest);
           if (this.closed || gen !== this.connectGen) {
             return;
           }
-          if (guestInfo !== null && guestInfo.token !== '') {
-            this.serverInfo = guestInfo;
+          if (refreshedInfo !== null && refreshedInfo.token !== '') {
+            this.serverInfo = refreshedInfo;
+            this.serverInfoFetchedAt = Date.now();
             this.hostIdx = 0;
           }
         }
@@ -750,6 +777,8 @@ export class LiveWsClient {
 
   disconnect(): void {
     this.closed = true;
+    this.connecting = false;
+    this.authAcked = false;
     this.connectGen += 1;
     this.clearReconnectTimer();
     this.closeSocketOnly();
@@ -828,6 +857,7 @@ export class LiveWsClient {
         }
         if (authCode === 0) {
           this.authAcked = true;
+          this.connecting = false;
           this.retryCount = 0;
           this.sendHeartbeatNow();
           if (this.cb.onStatus !== undefined) {

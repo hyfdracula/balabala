@@ -1,6 +1,7 @@
 import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_MAX, VIDEO_SCALE_MIN, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
 
-export type PlayerDragMode = '' | 'pending' | 'seek' | 'fullscreen' | 'brightness' | 'volume' | 'pan' | 'vr_look';
+export type PlayerDragMode =
+  '' | 'pending' | 'seek' | 'fullscreen' | 'brightness' | 'volume' | 'pan' | 'vr_look' | 'portrait_expand';
 
 export interface PanClassifyInput {
   startX: number;
@@ -15,6 +16,7 @@ export interface PanClassifyInput {
   slideSeekOn: boolean;
   centerSwipeFullscreen: string;
   allowCenterSwipeDownToPortrait?: boolean;
+  allowCenterSwipeDownPortraitExpand?: boolean;
   verticalGestureMode: string;
   smartGripInvertActive: boolean;
   smartGripThumbLeft: boolean;
@@ -484,13 +486,14 @@ export function playerClassifyPanIntent(input: PanClassifyInput): PlayerDragMode
     return input.allowPending ? 'pending' : '';
   }
 
-  // 中区 1/3 竖滑进退全屏（含可选的横屏全屏下滑切竖屏全屏）
-  if (
-    input.startX >= input.stageW * 0.34 &&
-    input.startX <= input.stageW * 0.66 &&
-    (input.centerSwipeFullscreen !== 'off' || (input.allowCenterSwipeDownToPortrait === true && input.offsetY > 0))
-  ) {
-    return 'fullscreen';
+  // 中区 1/3 竖滑：竖屏未放大态下拉优先放大视频舞台（仅限 up_enter 空操作方向），其余保持进退全屏
+  if (input.startX >= input.stageW * 0.34 && input.startX <= input.stageW * 0.66) {
+    if (input.allowCenterSwipeDownPortraitExpand === true && input.offsetY > 0) {
+      return 'portrait_expand';
+    }
+    if (input.centerSwipeFullscreen !== 'off' || (input.allowCenterSwipeDownToPortrait === true && input.offsetY > 0)) {
+      return 'fullscreen';
+    }
   }
 
   if (input.verticalGestureMode === 'off') {

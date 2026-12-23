@@ -533,6 +533,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerWideSplitRatio: number; // 三折叠/平板横屏左右分栏时左侧视频区宽度占比（0=自动对齐官方 67.5%，否则 [0.48, 0.78]）
   playerSplitDragResizeOn: boolean; // 左右分栏与下方双栏交界处显示可拖拽分割手柄，按住左右滑动实时调节评论区大小（默认关闭，保持原有静态分栏）
   playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
+  portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -929,6 +930,7 @@ export function defaultAppSettings(): AppSettings {
     playerWideSplitRatio: 0,
     playerSplitDragResizeOn: false,
     playerDualSplitRatio: 0,
+    portraitVideoPullExpand: true,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1655,6 +1657,7 @@ export class PrefsStore {
         out.playerWideSplitRatio = normalizeWideSplitRatio(mergeNum('playerWideSplitRatio', def.playerWideSplitRatio));
         out.playerSplitDragResizeOn = mergeBool('playerSplitDragResizeOn', def.playerSplitDragResizeOn);
         out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
+        out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -2812,6 +2815,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
+    AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);

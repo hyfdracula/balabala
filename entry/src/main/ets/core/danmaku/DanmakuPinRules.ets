@@ -54,9 +54,10 @@ export function shouldRunDanmakuDisplaySync(
   liveItemsCount: number,
   pendingLiveCount: number,
   activeCount: number,
-  canvasDirty: boolean
+  canvasDirty: boolean,
+  appInBackground: boolean = false
 ): boolean {
-  if (!isPlaying || !dmEnabled || pausedForTransition) {
+  if (!isPlaying || !dmEnabled || pausedForTransition || appInBackground) {
     return false;
   }
   if (activeCount > 0 || canvasDirty) {

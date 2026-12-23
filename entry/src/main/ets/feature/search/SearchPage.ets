@@ -34,6 +34,7 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
+import { mergeUniqueSearchVideos } from '../../core/api/BiliSearchGrpcCodec';
 import { BiliUserApi, RelationActionResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
@@ -75,6 +76,16 @@ import {
   SearchLandingSectionId
 } from './SearchLandingConfig';
 import { SearchLandingOrderSheetContent } from './SearchLandingOrderSheet';
+import { SearchHotItemRow, SearchHotRankingSheetContent } from './SearchHotRankingSheet';
+import {
+  hasMoreSearchHotItems,
+  resolveSearchHotQuery,
+  SEARCH_HOT_FULL_LIMIT,
+  SEARCH_HOT_PREVIEW_LIMIT,
+  SearchHotItem,
+  shouldAutoRefreshFullHotRanking,
+  sliceSearchHotPreview
+} from './SearchHotRules';
 import { SearchFeaturedUpCard } from './SearchFeaturedUpCard';
 import {
   EMPTY_FEATURED_UP_DECISION,
@@ -143,6 +154,9 @@ export struct SearchPage {
 
   @State private query: string = '';
   @State private searchedKeyword: string = '';
+  @State private correctedKeyword: string = '';
+  @State private forceOriginalQuery: boolean = false;
+  @State private searchHasMore: boolean = true;
   @State private activeTab: string = 'video';
   @State private videoOrder: string = 'totalrank';
   @State private videoDuration: number = 0;
@@ -150,7 +164,10 @@ export struct SearchPage {
   @State private discoverWords: string[] = [];
   @State private discoverRefreshing: boolean = false;
   @State private discoverSpinAngle: number = 0;
-  @State private hotWords: string[] = [];
+  @State private hotItems: SearchHotItem[] = [];
+  @State private hotRefreshing: boolean = false;
+  @State private hotSpinAngle: number = 0;
+  @State private hotRankingSheetOpen: boolean = false;
   @State private autoFocusInput: boolean = false;
   @State private history: string[] = [];
   @State private historyEditMode: boolean = false;
@@ -212,10 +229,12 @@ export struct SearchPage {
   private searchReqSeq: number = 0;
   private discoverRefreshIdx: number = 0;
   private discoverReqSeq: number = 0;
+  private hotReqSeq: number = 0;
   private focusAfterHero: boolean = false;
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
   private pageNum: number = 1;
+  private searchNextCursor: string = '';
   private filterBarScroller: Scroller = new Scroller();
   private suggestTimer: number = -1;
   private focusTimer: number = -1;
@@ -224,6 +243,7 @@ export struct SearchPage {
   private lastHistoryLongPressAt: number = 0;
   private closedHistorySheetOpts: SheetOptions | null = null;
   private closedOrderSheetOpts: SheetOptions | null = null;
+  private closedHotRankingSheetOpts: SheetOptions | null = null;
   private readonly videoDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
   private readonly bangumiDataSource: ArrayDataSource<BangumiCardItem> = new ArrayDataSource<BangumiCardItem>();
   private readonly liveDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
@@ -273,6 +293,7 @@ export struct SearchPage {
     this.tabPopupOpen = false;
     this.historyActionSheetOpen = false;
     this.orderSheetOpen = false;
+    this.hotRankingSheetOpen = false;
     this.historyEditMode = false;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
@@ -319,6 +340,7 @@ export struct SearchPage {
     return {
       historyActionSheetOpen: this.historyActionSheetOpen,
       orderSheetOpen: this.orderSheetOpen,
+      hotRankingSheetOpen: this.hotRankingSheetOpen,
       historyEditMode: this.historyEditMode,
       tabPopupOpen: this.tabPopupOpen,
       searched: this.searched,
@@ -360,6 +382,10 @@ export struct SearchPage {
     this.pageNum = plan.nextPageNum;
     if (plan.clearResults) {
       this.searchedKeyword = '';
+      this.correctedKeyword = '';
+      this.forceOriginalQuery = false;
+      this.searchNextCursor = '';
+      this.searchHasMore = true;
       this.featuredUpDecision = EMPTY_FEATURED_UP_DECISION;
       this.followBusyMid = 0;
       this.videos = [];
@@ -384,7 +410,7 @@ export struct SearchPage {
       if (!this.hideDiscover && this.discoverWords.length === 0 && !this.discoverRefreshing) {
         void this.loadDiscoverWords();
       }
-      if (!this.hideHot && this.hotWords.length === 0) {
+      if (!this.hideHot && this.hotItems.length === 0 && !this.hotRefreshing) {
         void this.loadHotWords();
       }
     }
@@ -399,6 +425,11 @@ export struct SearchPage {
     }
     if (action === 'close_order_sheet') {
       this.orderSheetOpen = false;
+      Haptics.soft();
+      return true;
+    }
+    if (action === 'close_hot_ranking_sheet') {
+      this.hotRankingSheetOpen = false;
       Haptics.soft();
       return true;
     }
@@ -800,7 +831,7 @@ export struct SearchPage {
     this.clearFocusTimers();
     const requestOnce = (): void => {
       if (this.searched || this.initialKeyword !== '' || this.heroActive ||
-        this.historyEditMode || this.historyActionSheetOpen || this.orderSheetOpen) {
+        this.historyEditMode || this.historyActionSheetOpen || this.orderSheetOpen || this.hotRankingSheetOpen) {
         return;
       }
       try {
@@ -822,7 +853,9 @@ export struct SearchPage {
     if (!this.hideDiscover && this.discoverWords.length === 0) {
       void this.loadDiscoverWords();
     }
-    if (!this.hideHot && this.hotWords.length === 0) {
+    if (this.hideHot) {
+      this.hotRankingSheetOpen = false;
+    } else if (this.hotItems.length === 0 && !this.hotRefreshing) {
       void this.loadHotWords();
     }
   }
@@ -838,7 +871,7 @@ export struct SearchPage {
       this.hideDiscover,
       this.discoverWords.length > 0,
       this.hideHot,
-      this.hotWords.length > 0
+      this.hotItems.length > 0
     );
   }
 
@@ -851,7 +884,43 @@ export struct SearchPage {
     Haptics.tick();
     this.blurSearchInput();
     this.historyEditMode = false;
+    this.hotRankingSheetOpen = false;
     this.orderSheetOpen = true;
+  }
+
+  private openHotRankingSheet(): void {
+    Haptics.tick();
+    this.blurSearchInput();
+    this.tabPopupOpen = false;
+    this.historyEditMode = false;
+    this.historyActionSheetOpen = false;
+    this.orderSheetOpen = false;
+    this.hotRankingSheetOpen = true;
+    if (shouldAutoRefreshFullHotRanking(this.hotItems.length, this.hotRefreshing, SEARCH_HOT_PREVIEW_LIMIT)) {
+      void this.loadHotWords(false);
+    }
+  }
+
+  private hotRankingSheetOptions(): SheetOptions {
+    if (!this.hotRankingSheetOpen && this.closedHotRankingSheetOpts !== null) {
+      return this.closedHotRankingSheetOpts;
+    }
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      SheetSize.LARGE,
+      () => {
+        this.hotRankingSheetOpen = false;
+      },
+      false,
+      true,
+      false,
+      this.glassStrength
+    );
+    opts.preferType = SheetType.BOTTOM;
+    if (!this.hotRankingSheetOpen) {
+      this.closedHotRankingSheetOpts = opts;
+    }
+    return opts;
   }
 
   private orderSheetOptions(): SheetOptions {
@@ -898,7 +967,9 @@ export struct SearchPage {
     cfg.hideSearchHot = hidden;
     PrefsStore.saveSettings(cfg);
     this.hideHot = hidden;
-    if (!hidden && this.hotWords.length === 0) {
+    if (hidden) {
+      this.hotRankingSheetOpen = false;
+    } else if (this.hotItems.length === 0 && !this.hotRefreshing) {
       void this.loadHotWords();
     }
     Toast.ok(hidden ? '已关闭「B 站热搜」，可在「设置 → 搜索与过滤」中重新开启' : '已开启「B 站热搜」');
@@ -936,8 +1007,37 @@ export struct SearchPage {
     }
   }
 
-  private async loadHotWords(): Promise<void> {
-    this.hotWords = await BiliFeedApi.fetchHotSearch();
+  private async loadHotWords(manualRefresh: boolean = false): Promise<void> {
+    if (manualRefresh && this.hotRefreshing) {
+      return;
+    }
+    const reqSeq: number = ++this.hotReqSeq;
+    this.hotRefreshing = true;
+    if (manualRefresh) {
+      this.hotSpinAngle += 360;
+    }
+    try {
+      const list: SearchHotItem[] = await BiliFeedApi.fetchHotSearchList(SEARCH_HOT_FULL_LIMIT);
+      if (this.pageDisposed || reqSeq !== this.hotReqSeq) {
+        return;
+      }
+      if (list.length > 0) {
+        this.hotItems = list;
+        if (manualRefresh) {
+          Toast.ok('热搜榜已更新');
+        }
+      } else if (manualRefresh) {
+        Toast.info('暂时无法刷新热搜榜，请稍后再试');
+      }
+    } catch (_e) {
+      if (!this.pageDisposed && reqSeq === this.hotReqSeq && manualRefresh) {
+        Toast.info('暂时无法刷新热搜榜，请稍后再试');
+      }
+    } finally {
+      if (!this.pageDisposed && reqSeq === this.hotReqSeq) {
+        this.hotRefreshing = false;
+      }
+    }
   }
 
   private scheduleSuggest(raw: string): void {
@@ -1087,13 +1187,13 @@ export struct SearchPage {
     return out;
   }
 
-  private async doSearch(kw: string, reset: boolean): Promise<void> {
+  private async doSearch(kw: string, reset: boolean, forceOriginal: boolean = false): Promise<void> {
     const clean: string = kw.trim();
     if (clean === '') {
       return;
     }
-    if (!reset && this.loading) {
-      // 首屏/换词搜索尚未返回时忽略触底加载，避免加载更多抢先改写序号导致新结果被丢弃
+    if (!reset && (this.loading || !this.searchHasMore)) {
+      // 首屏/换词搜索尚未返回或已无更多分页时忽略触底加载，避免抢先改写序号或空转请求
       return;
     }
     const reqSeq: number = ++this.searchReqSeq;
@@ -1142,36 +1242,55 @@ export struct SearchPage {
     this.historyEditMode = false;
     this.historyActionSheetOpen = false;
     this.orderSheetOpen = false;
+    this.hotRankingSheetOpen = false;
     this.searched = true;
     this.loading = true;
     this.errorMsg = '';
+    const effectiveForceOriginal: boolean = reset ? forceOriginal : this.forceOriginalQuery;
     if (reset) {
       this.blurSearchInput();
       this.pageNum = 1;
+      this.searchNextCursor = '';
+      this.searchHasMore = true;
+      this.correctedKeyword = '';
+      this.forceOriginalQuery = forceOriginal;
       if (PrefsStore.settings().recordSearchHistory) {
         this.history = PrefsStore.addSearchHistory(clean);
       }
     }
-    const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum, this.videoOrder, this.videoDuration);
+    const res: SearchResultBundle = await BiliFeedApi.searchAll(
+      clean,
+      this.pageNum,
+      this.videoOrder,
+      this.videoDuration,
+      reset ? '' : this.searchNextCursor,
+      effectiveForceOriginal
+    );
     if (isStaleSearchResponse(this.pageDisposed, reqSeq, this.searchReqSeq, this.searched)) {
       // 已被更新的搜索（换词 / 换排序 / 换时长 / 退回搜索主页）取代，丢弃过期响应，防止旧词结果回写
       return;
     }
     this.loading = false;
+    this.searchNextCursor = res.nextCursor ?? '';
     if (reset) {
       this.searchedKeyword = clean;
+      this.correctedKeyword = effectiveForceOriginal ? '' : (res.correctedKeyword ?? '');
       this.videos = res.videos;
       this.ups = res.ups;
       this.bangumis = res.bangumis;
       this.lives = res.lives;
       this.recomputeFeaturedUpDecision();
       this.syncFeaturedUpFollowStateIfNeeded();
+      this.searchHasMore = res.hasMore !== undefined ? res.hasMore : (res.videos.length > 0);
     } else {
-      const next: VideoCardItem[] = this.videos.slice();
-      for (let i = 0; i < res.videos.length; i++) {
-        next.push(res.videos[i]);
+      const merged: VideoCardItem[] = mergeUniqueSearchVideos(this.videos, res.videos);
+      const addedCount: number = merged.length - this.videos.length;
+      this.videos = merged;
+      if (res.hasMore !== undefined) {
+        this.searchHasMore = res.hasMore && (addedCount > 0 || this.searchNextCursor !== '');
+      } else {
+        this.searchHasMore = addedCount > 0;
       }
-      this.videos = next;
     }
     if (res.videos.length > 0) {
       this.pageNum += 1;
@@ -1200,6 +1319,7 @@ export struct SearchPage {
     this.lastHistoryLongPressAt = Date.now();
     Haptics.long();
     this.blurSearchInput();
+    this.hotRankingSheetOpen = false;
     this.actionHistoryTarget = kw;
     this.historyActionSheetOpen = true;
   }
@@ -1343,6 +1463,29 @@ export struct SearchPage {
       },
       onClose: () => {
         this.orderSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  hotRankingSheetBuilder() {
+    SearchHotRankingSheetContent({
+      items: this.hotItems,
+      refreshing: this.hotRefreshing,
+      spinAngle: this.hotSpinAngle,
+      bottomInset: this.bottomInset,
+      onSelectItem: (picked: SearchHotItem) => {
+        this.hotRankingSheetOpen = false;
+        const kw: string = resolveSearchHotQuery(picked);
+        if (kw !== '') {
+          void this.doSearch(kw, true);
+        }
+      },
+      onRefresh: () => {
+        void this.loadHotWords(true);
+      },
+      onClose: () => {
+        this.hotRankingSheetOpen = false;
       }
     })
   }
@@ -1657,11 +1800,36 @@ export struct SearchPage {
           .fontSize(Tokens.fsSub)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.pal.fg)
+          .maxLines(1)
         Blank()
         Row({ space: 2 }) {
           if (this.isFirstVisibleLandingSection(SEARCH_SECTION_HOT)) {
             this.quickSortActionPill()
           }
+
+          Row({ space: 2 }) {
+            Text('完整榜单')
+              .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.15)
+              .maxLines(1)
+              .fontColor(this.pal.dim)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(11)
+              .fontColor([this.pal.dim2])
+          }
+          .id('search_hot_full_btn')
+          .accessibilityText('查看 B 站完整热搜榜')
+          .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.openHotRankingSheet();
+          })
+
+          Row()
+            .width(0.5)
+            .height(10)
+            .backgroundColor(this.pal.line)
 
           Row({ space: 3 }) {
             SymbolGlyph($r('sys.symbol.eye_slash'))
@@ -1669,8 +1837,11 @@ export struct SearchPage {
               .fontColor([this.pal.dim2])
             Text('隐藏')
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.15)
+              .maxLines(1)
               .fontColor(this.pal.dim2)
           }
+          .id('search_hot_hide_btn')
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .borderRadius(Tokens.rPill)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1684,32 +1855,58 @@ export struct SearchPage {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-        ForEach(this.hotWords, (kw: string, idx: number) => {
-          Row({ space: 12 }) {
-            Text(String(idx + 1))
+      Column({ space: 0 }) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          ForEach(sliceSearchHotPreview(this.hotItems, SEARCH_HOT_PREVIEW_LIMIT), (item: SearchHotItem) => {
+            SearchHotItemRow({
+              item: item,
+              showHeat: false,
+              showChevron: false,
+              compact: true,
+              cardStyle: false,
+              onTap: (picked: SearchHotItem) => {
+                const kw: string = resolveSearchHotQuery(picked);
+                if (kw !== '') {
+                  void this.doSearch(kw, true);
+                }
+              }
+            })
+              .id('search_hot_item_' + (item.rank - 1))
+              .width(this.winWidthVp >= 640 ? '50%' : '100%')
+          }, (item: SearchHotItem) => item.id)
+        }
+        .width('100%')
+
+        if (hasMoreSearchHotItems(this.hotItems.length, SEARCH_HOT_PREVIEW_LIMIT)) {
+          Row()
+            .width('100%')
+            .height(0.5)
+            .margin({ top: 4 })
+            .backgroundColor(this.pal.line)
+
+          Row({ space: 4 }) {
+            Text('查看完整榜单（共 ' + this.hotItems.length + ' 条）')
               .fontSize(Tokens.fsFoot)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(idx < 3 ? this.pal.accent : this.pal.dim2)
-              .width(20)
-              .textAlign(TextAlign.Center)
-            Text(kw)
-              .fontSize(Tokens.fsBody)
-              .fontColor(this.pal.fg)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.accent)
+              .maxFontScale(1.15)
               .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(12)
+              .fontColor([this.pal.accent])
           }
-          .id('search_hot_item_' + idx)
-          .width(this.winWidthVp >= 640 ? '50%' : '100%')
-          .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+          .id('search_hot_more_footer_btn')
+          .accessibilityText('查看 B 站完整热搜榜，共 ' + this.hotItems.length + ' 条')
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding({ top: 11, bottom: 9 })
           .borderRadius(Tokens.rMd)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
-            Haptics.tap();
-            void this.doSearch(kw, true);
+            this.openHotRankingSheet();
           })
-        }, (kw: string, idx: number) => kw + '_' + idx)
+        }
       }
       .width('100%')
       .padding(6)
@@ -1834,9 +2031,20 @@ export struct SearchPage {
     }
   }
 
+  private effectiveSearchKeyword(): string {
+    if (!this.forceOriginalQuery && this.correctedKeyword !== '') {
+      return this.correctedKeyword;
+    }
+    return this.searchedKeyword;
+  }
+
+  private shouldShowSpellCorrectionBanner(): boolean {
+    return this.correctedKeyword !== '' && !this.forceOriginalQuery && !this.isWordFilterActive();
+  }
+
   private recomputeFeaturedUpDecision(): void {
     this.featuredUpDecision = resolveFeaturedSearchUp({
-      query: this.searchedKeyword,
+      query: this.effectiveSearchKeyword(),
       ups: this.ups,
       videos: this.videos,
       videoOrder: this.videoOrder,
@@ -1990,7 +2198,7 @@ export struct SearchPage {
                   if (this.videoOrder !== o.id) {
                     Haptics.tick();
                     this.videoOrder = o.id;
-                    void this.doSearch(this.query, true);
+                    void this.doSearch(this.query, true, this.forceOriginalQuery);
                   }
                 })
             }, (o: SegmentOption) => o.id + '_' + (this.videoOrder === o.id ? '1' : '0') + '_' + (this.searchResultImmersive ? 'i' : 'n'))
@@ -2013,7 +2221,7 @@ export struct SearchPage {
                   if (this.videoDuration !== dv) {
                     Haptics.tick();
                     this.videoDuration = dv;
-                    void this.doSearch(this.query, true);
+                    void this.doSearch(this.query, true, this.forceOriginalQuery);
                   }
                 })
             }, (d: SegmentOption) => 'dur_' + d.id + '_' + (String(this.videoDuration) === d.id ? '1' : '0') + '_' + (this.searchResultImmersive ? 'i' : 'n'))
@@ -2281,10 +2489,52 @@ export struct SearchPage {
   }
 
   @Builder
+  spellCorrectionHeaderBanner() {
+    if (this.shouldShowSpellCorrectionBanner()) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.wand_and_stars'))
+          .fontSize(13)
+          .fontColor([this.pal.accent])
+          .flexShrink(0)
+        Text('已自动匹配「' + this.correctedKeyword + '」')
+          .fontSize(12)
+          .fontColor(this.pal.dim)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('仍搜原词')
+          .id('search_correction_orig_btn')
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal.accent)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.accentSoft)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tick();
+            const rawKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
+            void this.doSearch(rawKw, true, true);
+          })
+      }
+      .id('search_correction_banner')
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .margin({ bottom: 10 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+
+  @Builder
   featuredSearchHeader() {
-    if (this.shouldShowFeaturedUps() || this.shouldShowFeaturedBangumis()) {
+    if (this.shouldShowSpellCorrectionBanner() || this.shouldShowFeaturedUps() || this.shouldShowFeaturedBangumis()) {
       Column({ space: 0 }) {
-        if (shouldPlaceFeaturedUpBeforeBangumi(this.featuredUpDecision, this.bangumis, this.searchedKeyword)) {
+        this.spellCorrectionHeaderBanner()
+        if (shouldPlaceFeaturedUpBeforeBangumi(this.featuredUpDecision, this.bangumis, this.effectiveSearchKeyword())) {
           this.featuredUpHeaderSection()
           this.featuredBangumiHeader()
         } else {
@@ -2310,6 +2560,13 @@ export struct SearchPage {
     } else if (this.activeTab === 'video') {
       if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedUps() && !this.shouldShowFeaturedBangumis()) {
         Column() {
+          if (this.shouldShowSpellCorrectionBanner()) {
+            Column() {
+              this.spellCorrectionHeaderBanner()
+            }
+            .width('100%')
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          }
           EmptyStateView({
             symbol: $r('sys.symbol.magnifyingglass'),
             title: '没有找到相关视频',
@@ -2356,7 +2613,7 @@ export struct SearchPage {
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
-          if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
+          if (!this.loading && this.searchHasMore && this.videos.length > 0 && !this.isWordFilterActive()) {
             const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
             void this.doSearch(loadKw, false);
           }
@@ -2501,23 +2758,28 @@ export struct SearchPage {
   videoLoadMoreFooter() {
     Row({ space: 6 }) {
       if (this.loading) {
-        LoadingProgress().width(16).height(16).color(Tokens.accent)
+        LoadingProgress().width(16).height(16).color(this.pal.accent)
         Text('正在加载更多...')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
-      } else if (this.videos.length > 0) {
+          .fontColor(this.pal.dim2)
+      } else if (this.videos.length > 0 && this.searchHasMore) {
         Text('上拉自动加载 · 点击立即加载')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .onClick(() => {
-            if (!this.loading) {
+            if (!this.loading && this.searchHasMore) {
               const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
               void this.doSearch(loadKw, false);
             }
           })
+      } else if (this.videos.length > 0 && !this.searchHasMore) {
+        Text('已加载全部结果')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(this.pal.dim2)
+          .padding({ top: 4, bottom: 4 })
       }
     }
     .width('100%')
@@ -2741,6 +3003,9 @@ export struct SearchPage {
               if (isEditing && this.orderSheetOpen) {
                 this.orderSheetOpen = false;
               }
+              if (isEditing && this.hotRankingSheetOpen) {
+                this.hotRankingSheetOpen = false;
+              }
               if (isEditing && this.historyEditMode) {
                 this.historyEditMode = false;
               }
@@ -2822,7 +3087,7 @@ export struct SearchPage {
                     if (this.videoOrder !== o.id) {
                       Haptics.tick();
                       this.videoOrder = o.id;
-                      void this.doSearch(this.query, true);
+                      void this.doSearch(this.query, true, this.forceOriginalQuery);
                     }
                   })
               }, (o: SegmentOption) => 'ord_' + o.id + '_' + (this.videoOrder === o.id ? '1' : '0'))
@@ -2854,7 +3119,7 @@ export struct SearchPage {
                     if (this.videoDuration !== dv) {
                       Haptics.tick();
                       this.videoDuration = dv;
-                      void this.doSearch(this.query, true);
+                      void this.doSearch(this.query, true, this.forceOriginalQuery);
                     }
                   })
               }, (d: SegmentOption) => 'dur_' + d.id + '_' + (String(this.videoDuration) === d.id ? '1' : '0'))
@@ -3119,6 +3384,13 @@ export struct SearchPage {
             if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedUps() && !this.shouldShowFeaturedBangumis()) {
               Column() {
                 Blank().height(this.resultTopPad())
+                if (this.shouldShowSpellCorrectionBanner()) {
+                  Column() {
+                    this.spellCorrectionHeaderBanner()
+                  }
+                  .width('100%')
+                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+                }
                 EmptyStateView({
                   symbol: $r('sys.symbol.magnifyingglass'),
                   title: '没有找到相关视频',
@@ -3168,7 +3440,7 @@ export struct SearchPage {
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
               .onReachEnd(() => {
-                if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
+                if (!this.loading && this.searchHasMore && this.videos.length > 0 && !this.isWordFilterActive()) {
                   const loadKw: string = this.searchedKeyword !== '' ? this.searchedKeyword : this.query;
                   void this.doSearch(loadKw, false);
                 }
@@ -3370,6 +3642,16 @@ export struct SearchPage {
             this.orderSheetBuilder(),
             this.orderSheetOptions()
           )
+
+        Row()
+          .width(0)
+          .height(0)
+          .hitTestBehavior(HitTestMode.None)
+          .bindSheet(
+            $$this.hotRankingSheetOpen,
+            this.hotRankingSheetBuilder(),
+            this.hotRankingSheetOptions()
+          )
       }
       .width('100%')
       .height('100%')
@@ -3416,6 +3698,7 @@ export struct SearchPage {
       this.tabPopupOpen = false;
       this.historyActionSheetOpen = false;
       this.orderSheetOpen = false;
+      this.hotRankingSheetOpen = false;
       this.historyEditMode = false;
       this.clearBackPopTimer();
     })
@@ -3425,6 +3708,7 @@ export struct SearchPage {
       this.tabPopupOpen = false;
       this.historyActionSheetOpen = false;
       this.orderSheetOpen = false;
+      this.hotRankingSheetOpen = false;
       this.historyEditMode = false;
     })
     .onShown(() => {
@@ -3443,6 +3727,9 @@ export struct SearchPage {
         if (this.orderSheetOpen) {
           this.orderSheetOpen = false;
         }
+        if (this.hotRankingSheetOpen) {
+          this.hotRankingSheetOpen = false;
+        }
         try {
           this.getUIContext().getFocusController().requestFocus('balabala_search_input');
         } catch (_e) {
@@ -3455,7 +3742,7 @@ export struct SearchPage {
         this.settleHeroImmediate();
       }
       if (this.initialKeyword === '' && !this.searched && this.query === '' &&
-        !this.historyEditMode && !this.historyActionSheetOpen && !this.orderSheetOpen) {
+        !this.historyEditMode && !this.historyActionSheetOpen && !this.orderSheetOpen && !this.hotRankingSheetOpen) {
         if (this.heroActive || this.heroPushRunning) {
           this.focusAfterHero = true;
         } else {

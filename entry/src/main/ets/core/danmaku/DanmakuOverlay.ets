@@ -1,5 +1,8 @@
+import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import displaySync from '@ohos.graphics.displaySync';
+import { AppCtx } from '../../common/AppCtx';
+import { DiagLog } from '../../common/DiagLog';
 import { StorageKeys } from '../../common/StorageKeys';
 import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
@@ -18,6 +21,12 @@ import {
   shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from './DanmakuPinRules';
+import {
+  DanmakuSyncWatchdogAction,
+  DanmakuTimeJumpAction,
+  decideDanmakuTimeJump,
+  evaluateDanmakuSyncWatchdog
+} from './DanmakuResilienceRules';
 
 interface ActiveDanmaku {
   activeUid: number;
@@ -326,6 +335,7 @@ export struct DanmakuOverlay {
   @Prop @Watch('onStyleChanged') fontWeightMode: string = 'medium';
   @Prop @Watch('onStyleChanged') fontFamily: string = DANMAKU_FONT_DEFAULT;
   @StorageLink(StorageKeys.DANMAKU_FONT_REV) @Watch('onStyleChanged') danmakuFontRev: number = 0;
+  @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBackgroundChange') appInBackground: boolean = false;
   @Prop @Watch('onStyleChanged') topMargin: number = 2;
   @Prop @Watch('onStyleChanged') bottomAvoid: number = 10;
   @Prop @Watch('onStyleChanged') densityMode: string = 'balanced';
@@ -362,8 +372,12 @@ export struct DanmakuOverlay {
   private liveClockMs: number = 0;
   private pendingLive: DanmakuItem[] = [];
   private canvasDirty: boolean = false;
+  private canvasReady: boolean = false;
   private mounted: boolean = false;
   private syncRunning: boolean = false;
+  private framesSinceSyncStart: number = 0;
+  private syncRestartAttempts: number = 0;
+  private syncWatchdogTimer: number = -1;
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
@@ -638,20 +652,13 @@ export struct DanmakuOverlay {
     if (!this.isLive) {
       this.lastVideoMs = this.effectiveCurrentMs();
     }
-    this.sync = displaySync.create();
-    try {
-      this.sync.setExpectedFrameRateRange({ expected: 60, min: 30, max: 60 });
-    } catch (_e) {
-    }
-    this.sync.on('frame', (info: displaySync.IntervalInfo) => {
-      this.onFrame(info.timestamp);
-    });
+    this.createDisplaySync();
     this.updateLoopState();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
-    this.syncRunning = false;
+    this.disposeDisplaySync();
     if (this.hitBridge !== null && this.boundHitTest !== null && this.hitBridge.hitTest === this.boundHitTest) {
       this.hitBridge.unbindOverlay();
       this.hitBridge.hitTest = () => null;
@@ -662,14 +669,6 @@ export struct DanmakuOverlay {
     }
     this.boundHitTest = null;
     this.boundHitTestMatch = null;
-    if (this.sync !== null) {
-      try {
-        this.sync.stop();
-        this.sync.off('frame');
-      } catch (_e) {
-      }
-      this.sync = null;
-    }
     this.active = [];
     this.pendingLive = [];
     this.clearPinnedState();
@@ -677,6 +676,88 @@ export struct DanmakuOverlay {
     this.recentCounts.clear();
     this.spawnedIds.clear();
     this.clearEmoteCache(true);
+  }
+
+  private runInUiContext(task: () => void): void {
+    try {
+      const uiCtx: UIContext = this.getUIContext();
+      uiCtx.runScopedTask(task);
+      return;
+    } catch (_e) {
+    }
+    const fallbackUi: UIContext | null = AppCtx.ui();
+    if (fallbackUi !== null) {
+      try {
+        fallbackUi.runScopedTask(task);
+        return;
+      } catch (_fe) {
+      }
+    }
+    task();
+  }
+
+  private clearSyncWatchdog(): void {
+    if (this.syncWatchdogTimer >= 0) {
+      clearTimeout(this.syncWatchdogTimer);
+      this.syncWatchdogTimer = -1;
+    }
+  }
+
+  private createDisplaySync(): void {
+    this.disposeDisplaySync();
+    const ds: displaySync.DisplaySync = displaySync.create();
+    try {
+      ds.setExpectedFrameRateRange({ expected: 60, min: 30, max: 60 });
+    } catch (_e) {
+    }
+    ds.on('frame', (info: displaySync.IntervalInfo) => {
+      this.onFrame(info.timestamp);
+    });
+    this.sync = ds;
+  }
+
+  private disposeDisplaySync(): void {
+    this.clearSyncWatchdog();
+    this.syncRunning = false;
+    this.framesSinceSyncStart = 0;
+    this.lastFrameNs = 0;
+    if (this.sync !== null) {
+      const oldSync: displaySync.DisplaySync = this.sync;
+      this.sync = null;
+      try {
+        oldSync.stop();
+        oldSync.off('frame');
+      } catch (_e) {
+      }
+    }
+  }
+
+  private armSyncWatchdog(): void {
+    this.clearSyncWatchdog();
+    this.syncWatchdogTimer = setTimeout(() => {
+      this.syncWatchdogTimer = -1;
+      if (!this.mounted || this.appInBackground) {
+        return;
+      }
+      const wantRun: boolean = this.shouldRunSyncNow();
+      const action: DanmakuSyncWatchdogAction = evaluateDanmakuSyncWatchdog(
+        wantRun,
+        this.syncRunning,
+        this.framesSinceSyncStart,
+        this.syncRestartAttempts,
+        4
+      );
+      if (action === 'ok' || action === 'give_up') {
+        return;
+      }
+      this.syncRestartAttempts += 1;
+      DiagLog.record('DM', 'sync_watchdog action=' + action + ' try=' + String(this.syncRestartAttempts) +
+        ' live=' + (this.isLive ? '1' : '0') + ' items=' + String(this.liveItems.length));
+      if (action === 'recreate') {
+        this.createDisplaySync();
+      }
+      this.updateLoopState(true);
+    }, 450);
   }
 
   private rememberSpawnedId(id: string): void {
@@ -867,7 +948,12 @@ export struct DanmakuOverlay {
       this.updateLoopState();
       return;
     }
-    this.cursorIdx = this.findStartIndex(Math.max(0, this.effectiveCurrentMs() - 150));
+    const curMs: number = this.effectiveCurrentMs();
+    if (this.active.length === 0) {
+      this.lastVideoMs = curMs;
+    }
+    this.cursorIdx = this.findStartIndex(Math.max(0, curMs - 150));
+    this.syncRestartAttempts = 0;
     this.updateLoopState();
   }
 
@@ -890,7 +976,37 @@ export struct DanmakuOverlay {
   }
 
   private onPlayingChange(): void {
+    this.syncRestartAttempts = 0;
     this.updateLoopState();
+  }
+
+  private onAppBackgroundChange(): void {
+    if (!this.mounted) {
+      return;
+    }
+    if (this.appInBackground) {
+      this.clearSyncWatchdog();
+      this.syncRunning = false;
+      this.framesSinceSyncStart = 0;
+      this.lastFrameNs = 0;
+      if (this.sync !== null) {
+        try {
+          this.sync.stop();
+        } catch (_e) {
+        }
+      }
+      return;
+    }
+    this.syncRestartAttempts = 0;
+    if (!this.isLive) {
+      const curMs: number = this.effectiveCurrentMs();
+      this.cursorIdx = this.findStartIndex(Math.max(0, curMs - 150));
+      this.lastVideoMs = curMs;
+    }
+    if (!this.isPlaying && this.dmEnabled && this.canvasReady && this.active.length > 0 && this.canvasW > 0 && this.canvasH > 0) {
+      this.renderCurrentFrame();
+    }
+    this.updateLoopState(true);
   }
 
   private onTransitionPauseChange(): void {
@@ -898,7 +1014,9 @@ export struct DanmakuOverlay {
       return;
     }
     if (this.pausedForTransition) {
+      this.clearSyncWatchdog();
       this.syncRunning = false;
+      this.framesSinceSyncStart = 0;
       if (this.sync !== null) {
         try {
           this.sync.stop();
@@ -916,7 +1034,8 @@ export struct DanmakuOverlay {
         this.renderCurrentFrame();
       }
     }
-    this.updateLoopState();
+    this.syncRestartAttempts = 0;
+    this.updateLoopState(true);
   }
 
   private onEnabledChange(): void {
@@ -1026,24 +1145,63 @@ export struct DanmakuOverlay {
       this.liveItems.length,
       this.pendingLive.length,
       this.active.length,
-      this.canvasDirty
+      this.canvasDirty,
+      this.appInBackground
     );
   }
 
-  private updateLoopState(): void {
-    if (this.sync === null || !this.mounted) {
+  private updateLoopState(forceRestart: boolean = false): void {
+    if (!this.mounted) {
       return;
     }
     const wantRun: boolean = this.shouldRunSyncNow();
     if (wantRun) {
-      if (!this.syncRunning) {
-        this.lastFrameNs = 0;
-        this.syncRunning = true;
-        this.sync.start();
+      if (this.sync === null) {
+        this.createDisplaySync();
       }
-    } else if (this.syncRunning) {
-      this.syncRunning = false;
-      this.sync.stop();
+      if (this.sync === null) {
+        return;
+      }
+      if (!this.syncRunning || forceRestart) {
+        if (this.syncRunning) {
+          try {
+            this.sync.stop();
+          } catch (_se) {
+          }
+        }
+        this.lastFrameNs = 0;
+        this.framesSinceSyncStart = 0;
+        this.syncRunning = true;
+        const targetSync: displaySync.DisplaySync = this.sync;
+        // 鸿蒙官方要求：异步回调（网络/WS/AVPlayer/定时器）调用 DisplaySync.start() 必须绑定到有效 UIContext，
+        // 否则会静默绑定到错误上下文导致 on('frame') 永久不触发（弹幕失灵）。
+        this.runInUiContext(() => {
+          if (!this.mounted || this.sync !== targetSync || !this.syncRunning) {
+            return;
+          }
+          try {
+            targetSync.start();
+          } catch (_e) {
+            this.syncRunning = false;
+          }
+        });
+        if (this.syncRunning) {
+          this.armSyncWatchdog();
+        }
+      }
+    } else {
+      this.clearSyncWatchdog();
+      if (this.syncRunning) {
+        this.syncRunning = false;
+        this.framesSinceSyncStart = 0;
+        this.lastFrameNs = 0;
+        if (this.sync !== null) {
+          try {
+            this.sync.stop();
+          } catch (_se2) {
+          }
+        }
+      }
     }
   }
 
@@ -1112,7 +1270,14 @@ export struct DanmakuOverlay {
   }
 
   private onFrame(timestampNs: number): void {
-    if (this.pausedForTransition || !this.dmEnabled || !this.isPlaying || this.canvasW <= 0 || this.canvasH <= 0) {
+    this.framesSinceSyncStart += 1;
+    if (this.syncWatchdogTimer >= 0) {
+      this.clearSyncWatchdog();
+    }
+    if (this.syncRestartAttempts > 0) {
+      this.syncRestartAttempts = 0;
+    }
+    if (this.pausedForTransition || this.appInBackground || !this.dmEnabled || !this.isPlaying || this.canvasW <= 0 || this.canvasH <= 0) {
       return;
     }
     let dtSec: number = 0.016;
@@ -1136,15 +1301,18 @@ export struct DanmakuOverlay {
     }
 
     const curMs: number = this.effectiveCurrentMs();
-    const jumpThreshold: number = Math.max(2500, Math.round(2400 * Math.max(1.0, this.livePlaybackSpeed)));
-    if (Math.abs(curMs - this.lastVideoMs) > jumpThreshold) {
+    const jumpAct: DanmakuTimeJumpAction = decideDanmakuTimeJump(curMs, this.lastVideoMs, this.livePlaybackSpeed);
+    if (jumpAct === 'clear_all') {
       this.active = [];
       this.clearPinnedState();
       this.recentTexts.clear();
       this.recentCounts.clear();
       this.spawnedIds.clear();
       this.cursorIdx = this.findStartIndex(curMs);
-    } else if (curMs < this.lastVideoMs - 500) {
+    } else if (jumpAct === 'rewind_reset_ids') {
+      this.recentTexts.clear();
+      this.recentCounts.clear();
+      this.spawnedIds.clear();
       this.cursorIdx = this.findStartIndex(curMs);
     }
     this.lastVideoMs = curMs;
@@ -1683,10 +1851,30 @@ export struct DanmakuOverlay {
     Canvas(this.ctx)
       .width('100%')
       .height('100%')
+      .onReady(() => {
+        this.canvasReady = true;
+        this.canvasDirty = false;
+        const cw: number = this.ctx.width;
+        const ch: number = this.ctx.height;
+        if (Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0 && (this.canvasW <= 0 || this.canvasH <= 0)) {
+          this.canvasW = cw;
+          this.canvasH = ch;
+        }
+        if (this.pausedForTransition) {
+          this.needsRelayoutAfterTransition = true;
+          return;
+        }
+        if (this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
+          this.relayoutActive();
+          this.renderCurrentFrame();
+        }
+        this.updateLoopState();
+      })
       .onAreaChange((_oldVal: Area, newVal: Area) => {
         const w: number = Number(newVal.width);
         const h: number = Number(newVal.height);
         if (Number.isFinite(w) && Number.isFinite(h) && (w !== this.canvasW || h !== this.canvasH)) {
+          const wasZero: boolean = this.canvasW <= 0 || this.canvasH <= 0;
           this.canvasW = w;
           this.canvasH = h;
           if (this.pausedForTransition) {
@@ -1694,9 +1882,12 @@ export struct DanmakuOverlay {
             this.needsRelayoutAfterTransition = true;
             return;
           }
-          if (w > 0 && h > 0 && this.active.length > 0) {
+          if (this.dmEnabled && w > 0 && h > 0 && this.active.length > 0) {
             this.relayoutActive();
             this.renderCurrentFrame();
+          }
+          if (wasZero && w > 0 && h > 0) {
+            this.updateLoopState();
           }
         }
       })

@@ -157,6 +157,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'playerWideSplitRatio',
   'playerSplitDragResizeOn',
   'playerDualSplitRatio',
+  'portraitVideoPullExpand',
   'autoRotateReturnComments',
   'autoSystemPipOnBackground',
   'autoFullscreenOnEnter',

@@ -56,6 +56,7 @@ import {
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { DanmakuPrefsSnapshot, danmakuPrefsEqual, danmakuPrefsFromSettings } from '../../core/danmaku/DanmakuPrefsModel';
 import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
+import { shouldResetDanmakuOnCidChange } from '../../core/danmaku/DanmakuResilienceRules';
 import {
   DANMAKU_SEND_COLORS,
   DanmakuQuickPanel,
@@ -1001,6 +1002,15 @@ export struct StoryPage {
       const resolvedBvNow: string = this.resolveItemBvid(item);
       if (resolvedBvNow !== '' && item.cid > 0) {
         this.onlineCtrl.loadForActive(resolvedBvNow, item.cid);
+      }
+      if (item.cid > 0 && this.currentCid !== item.cid) {
+        if (shouldResetDanmakuOnCidChange(this.currentCid, item.cid)) {
+          this.resetStoryDanmakuForCidChange();
+        }
+        this.currentCid = item.cid;
+        if (this.storyDanmakuOn) {
+          this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
+        }
       }
     }
     if (resolvedOwnerMidNow > 0) {
@@ -2996,6 +3006,9 @@ export struct StoryPage {
         slot.cid = cid;
         item.cid = cid;
         if (this.activeSlotId === slot.itemId) {
+          if (shouldResetDanmakuOnCidChange(oldCid, cid)) {
+            this.resetStoryDanmakuForCidChange();
+          }
           this.currentCid = cid;
           if (this.storyDanmakuOn) {
             void this.loadDanmakuFor(cid, this.sessionSeq);
@@ -3427,6 +3440,9 @@ export struct StoryPage {
       existingSlot.ctrl.setMetadata(targetItem.title, targetItem.ownerName, targetItem.cover, this.durationMs);
       const started: boolean = existingSlot.ctrl.play();
       if (started) {
+        if (nativeSt === 'playing' || existingSlot.ctrl.getState() === 'playing') {
+          this.isPlaying = true;
+        }
         DiagLog.record('STORY', 'switch hit=' + nativeSt + ' idx=' + String(idx));
         if (!this.firstFrameReady) {
           this.armStallWatchdog(seq, existingSlot.itemId, existingSlot.bvid, existingSlot.cid, storyQn);
@@ -3902,6 +3918,14 @@ export struct StoryPage {
   }
 
   private mergeStoryDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] { return storyMergeDanmakus(existing, incoming); }
+
+  private resetStoryDanmakuForCidChange(): void {
+    this.danmakus = [];
+    this.dmHitBridge.setItems([]);
+    this.loadedDmSegments.clear();
+    this.loadingDmSegments.clear();
+    this.dmSegFailAt.clear();
+  }
 
   private ensureStoryDanmakuForMs(ms: number, seq: number): void {
     if (!this.storyDanmakuOn || this.currentCid <= 0 || !this.pageActive || seq !== this.sessionSeq) {
@@ -8331,6 +8355,9 @@ export struct StoryPage {
           this.dmHitBridge.setTimeMs(active.currentMs);
           this.subCtrl.syncAtMs(active.currentMs);
           this.checkStorySponsorAtMs(active.currentMs, false);
+        }
+        if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
+          this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
         }
         ctrl.reconcileUiStateNow();
         const curItemForRet: VideoCardItem | null = this.currentItem();

@@ -136,6 +136,7 @@ export struct PlayerAiTabView {
   @Prop asrStatusHint: string = '';
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
+  scroller: Scroller = new Scroller();
   onSelectSubMode: (id: string) => void = () => {};
   onLoadAiSummary: () => void = () => {};
   onUseCustomAiSummary: () => void = () => {};
@@ -145,6 +146,7 @@ export struct PlayerAiTabView {
   onOpenAiSettings: () => void = () => {};
   onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
   onForceAsrTranscript: (forceRefresh: boolean) => Promise<SubtitleCue[]> = async () => [];
+  shouldBlockScrollForStageDrag: (scrollOffset: number, scrollSource: ScrollSource) => boolean = () => false;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -349,7 +351,7 @@ export struct PlayerAiTabView {
           .layoutWeight(1)
           .width('100%')
       } else {
-        Scroll() {
+        Scroll(this.scroller) {
           Column({ space: 12 }) {
             if (this.aiLoading) {
               Stack({ alignContent: Alignment.Center }) {
@@ -834,6 +836,12 @@ export struct PlayerAiTabView {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onWillScroll((_xOffset: number, yOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): OffsetResult | void => {
+          if (this.shouldBlockScrollForStageDrag(yOffset, scrollSource)) {
+            return { xOffset: 0, yOffset: 0 };
+          }
+          return undefined;
+        })
       }
     }
     .width('100%')

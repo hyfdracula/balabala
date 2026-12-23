@@ -80,6 +80,7 @@ export interface PanelSwipeGestureRejectInput {
   subSheetDismissing?: boolean;
   anySheetOpen: boolean;
   commentTextSelecting?: boolean;
+  portraitExpandDragging?: boolean;
 }
 
 export interface InfoPanelHitTestBlockInput {
@@ -109,6 +110,14 @@ export interface DualSplitResizeHandleVisibleInput {
   windowRotating: boolean;
   orientationTransitioning: boolean;
   subSheetOpen: boolean;
+}
+
+export interface PortraitExpandHandleVisibleInput {
+  eligible: boolean;
+  videoCollapsed: boolean;
+  heroActive: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
 }
 
 /**
@@ -269,7 +278,10 @@ export function playerShouldDisablePanelSwipe(_input: PanelSwipeDisableInput): b
  *   横滑切回简介失效，且 ArkUI 因无横向 Pan 消费而把整段横滑退化为底层评论卡 `CLK RACC`。
  */
 export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureRejectInput): boolean {
-  return input.subSheetOpen || input.anySheetOpen || input.commentTextSelecting === true;
+  return input.subSheetOpen ||
+    input.anySheetOpen ||
+    input.commentTextSelecting === true ||
+    input.portraitExpandDragging === true;
 }
 
 /**
@@ -319,6 +331,18 @@ export function playerShouldShowDualSplitResizeHandle(input: DualSplitResizeHand
     !input.windowRotating &&
     !input.orientationTransitioning &&
     !input.subSheetOpen;
+}
+
+/**
+ * 竖屏视频信息区顶部下拉放大拉手是否应渲染：
+ * 仅在竖屏/方形视频非全屏单栏可用态、且未收起视频/非转场旋转过渡期显示。
+ */
+export function playerShouldShowPortraitExpandHandle(input: PortraitExpandHandleVisibleInput): boolean {
+  return input.eligible &&
+    !input.videoCollapsed &&
+    !input.heroActive &&
+    !input.windowRotating &&
+    !input.orientationTransitioning;
 }
 
 /**

@@ -534,6 +534,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_portrait_video_pull_expand',
+    title: '竖屏视频下拉放大视频区域（对标官方竖屏详情页）',
+    simpleTitle: '竖屏视频下拉放大视频区域',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '竖屏视频 下拉放大 下拉增大 增大视频区域 下拉增大视频区域 视频区域 增大视频 放大视频 竖屏详情 竖屏播放页 拖拽放大 上滑恢复 官方样式 拉手',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'panel_tabs',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_panel_tabs',
     title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',

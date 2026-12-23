@@ -133,6 +133,7 @@ export class StorageKeys {
   static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
+  static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';

@@ -57,6 +57,7 @@ import {
   danmakuWritePrefsToSettings
 } from '../../core/danmaku/DanmakuPrefsModel';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
+import { shouldReviveLiveWsOnForeground } from '../../core/danmaku/DanmakuResilienceRules';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
 import {
   extractInlineEmoteUrlMap,
@@ -936,11 +937,20 @@ export struct LivePlayerPage {
     this.syncGravitySensorWatch();
   }
 
+  private ensureLiveWsAliveOnResume(): void {
+    const rid: number = this.currentRoomId();
+    const alive: boolean = this.liveWs !== null && this.liveWs.isConnectedOrConnecting();
+    if (shouldReviveLiveWsOnForeground(this.pageActive, this.pageDisposed, rid, alive)) {
+      this.connectLiveWs(rid);
+    }
+  }
+
   private onAppForegroundResume(): void {
     if (!this.pageActive || this.pageDisposed) {
       return;
     }
     this.resetTransientGestureState();
+    this.ensureLiveWsAliveOnResume();
     if (this.avCtrl !== null) {
       const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
       this.isPlaying = effectivePlaying;
@@ -4671,6 +4681,7 @@ export struct LivePlayerPage {
     .onShown(() => {
       this.pageActive = true;
       this.resetTransientGestureState();
+      this.ensureLiveWsAliveOnResume();
       if (this.avCtrl !== null) {
         const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
         this.isPlaying = effectivePlaying;

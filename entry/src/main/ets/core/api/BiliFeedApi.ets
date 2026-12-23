@@ -17,10 +17,35 @@ import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
-import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { WatchProgressSync } from '../storage/WatchProgressSync';
+import {
+  BILI_GRPC_BASE,
+  buildAppGrpcHeaders,
+  decodeGrpcStatusFromHeaders,
+  frameGrpcPayload,
+  GrpcStatusDecoded,
+  GrpcUnframeResult,
+  unframeGrpcPayload
+} from './BiliReplyGrpcCodec';
+import {
+  BILI_GRPC_SEARCH_ALL,
+  decodeSearchAllReply,
+  encodeSearchAllReq,
+  extractCorrectedKeywordFromSuggest,
+  GrpcSearchAuthorRaw,
+  GrpcSearchBangumiRaw,
+  GrpcSearchVideoRaw,
+  isValidWebSearchVideoRaw,
+  mapDurationToGrpcDurationList,
+  mapWebOrderToGrpcSearchOrder,
+  mergeGrpcAuthorsIntoUps,
+  mergeUniqueSearchBangumis,
+  parseSearchDurationText,
+  SearchAllGrpcDecoded
+} from './BiliSearchGrpcCodec';
 import {
   storyNormalizeVideoKey,
   storySelectStaleFallback,
@@ -57,6 +82,13 @@ import {
   resolveBiliUserSearchKeyword,
   sortSearchUpsByKeyword
 } from '../../feature/search/SearchFeaturedUpRules';
+import {
+  clampSearchHotLimit,
+  parseSearchHotItemList,
+  SEARCH_HOT_FULL_LIMIT,
+  SEARCH_HOT_PREVIEW_LIMIT,
+  SearchHotItem
+} from '../../feature/search/SearchHotRules';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
@@ -129,6 +161,17 @@ export interface SearchResultBundle {
   bangumis: BangumiCardItem[];
   lives: VideoCardItem[];
   error: string;
+  nextCursor?: string;
+  hasMore?: boolean;
+  correctedKeyword?: string;
+  source?: string;
+}
+
+interface AppRestSearchOutcome {
+  videos: VideoCardItem[];
+  authors: SearchUpItem[];
+  correctedKeyword: string;
+  hasMore: boolean;
 }
 
 export interface FeedResult {
@@ -2534,47 +2577,70 @@ export class BiliFeedApi {
     return await BiliFeedApi.fetchLiveByArea(0, page, pageSize);
   }
 
-  static async fetchHotSearch(): Promise<string[]> {
-    const out: string[] = [];
+  /**
+   * 拉取 B 站结构化实时热搜榜（默认 50 条完整榜单，三路容灾降级）：
+   * 1) 首选 Web WBI /x/web-interface/wbi/search/square?limit=N（最高 50 条，含官方角标 icon 与热度 heat_score）；
+   * 2) 失败或仅返回降级短列表时补充请求官方 App 完整榜单 /x/v2/search/trending/ranking?limit=N；
+   * 3) 最后兜底 s.search.bilibili.com/main/hotword?limit=N；统一经 parseSearchHotItemList 去广告、去重与顺位重排。
+   */
+  static async fetchHotSearchList(limit: number = SEARCH_HOT_FULL_LIMIT): Promise<SearchHotItem[]> {
+    const cap: number = clampSearchHotLimit(limit);
+    const minAcceptableFull: number = cap > SEARCH_HOT_PREVIEW_LIMIT ? Math.min(cap, 20) : 1;
+    let best: SearchHotItem[] = [];
+
     const wbiRes: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/search/square',
-      { 'limit': '14' }
+      { 'limit': String(cap) }
     );
     if (wbiRes.ok && wbiRes.raw !== null) {
       const data: Record<string, Object> | null = asObj(wbiRes.raw['data']);
       const trending: Record<string, Object> | null = data !== null ? asObj(data['trending']) : null;
       const list = trending !== null ? trending['list'] : undefined;
-      if (Array.isArray(list)) {
-        for (let i = 0; i < list.length && out.length < 16; i++) {
-          const obj: Record<string, Object> | null = asObj(list[i] as Object);
-          if (obj !== null) {
-            const kw: string = asStr(obj['show_name'] ?? obj['keyword']);
-            if (kw !== '') {
-              out.push(kw);
-            }
-          }
-        }
+      const parsed: SearchHotItem[] = parseSearchHotItemList(list as Object | undefined, cap);
+      if (parsed.length > best.length) {
+        best = parsed;
       }
     }
-    if (out.length > 0) {
-      return out;
+    if (best.length >= minAcceptableFull) {
+      return best;
     }
-    const res: HttpJsonResult = await BiliHttp.getJson('https://s.search.bilibili.com/main/hotword');
-    if (res.raw === null) {
-      return [];
-    }
-    const list = res.raw['list'];
-    if (!Array.isArray(list)) {
-      return [];
-    }
-    for (let i = 0; i < list.length && out.length < 16; i++) {
-      const obj: Record<string, Object> | null = asObj(list[i] as Object);
-      if (obj !== null) {
-        const kw: string = asStr(obj['show_name'] ?? obj['keyword']);
-        if (kw !== '') {
-          out.push(kw);
-        }
+
+    const appRes: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/search/trending/ranking',
+      { 'limit': String(cap) },
+      { '__no_cookie__': '1', 'user-agent': LIVE_APP_UA }
+    );
+    if (appRes.ok && appRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(appRes.raw['data']);
+      const list = data !== null ? data['list'] : undefined;
+      const parsed: SearchHotItem[] = parseSearchHotItemList(list as Object | undefined, cap);
+      if (parsed.length > best.length) {
+        best = parsed;
       }
+    }
+    if (best.length >= minAcceptableFull) {
+      return best;
+    }
+
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://s.search.bilibili.com/main/hotword',
+      { 'limit': String(cap) }
+    );
+    if (res.raw !== null) {
+      const list = res.raw['list'];
+      const parsed: SearchHotItem[] = parseSearchHotItemList(list as Object | undefined, cap);
+      if (parsed.length > best.length) {
+        best = parsed;
+      }
+    }
+    return best;
+  }
+
+  static async fetchHotSearch(): Promise<string[]> {
+    const items: SearchHotItem[] = await BiliFeedApi.fetchHotSearchList(SEARCH_HOT_FULL_LIMIT);
+    const out: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      out.push(items[i].showName);
     }
     return out;
   }
@@ -2927,211 +2993,585 @@ export class BiliFeedApi {
     return out;
   }
 
+  private static buildWebSearchHeaders(keyword: string): Record<string, string> {
+    return {
+      'origin': 'https://search.bilibili.com',
+      'referer': 'https://search.bilibili.com/all?keyword=' + encodeURIComponent(keyword)
+    };
+  }
+
+  private static convertGrpcSearchVideo(
+    raw: GrpcSearchVideoRaw,
+    idxPrefix: string,
+    idx: number
+  ): VideoCardItem {
+    const bvid: string = raw.bvid !== '' ? raw.bvid : (raw.aid > 0 ? avToBv(raw.aid) : '');
+    const videoKey: string = bvid !== '' ? bvid : String(raw.aid);
+    const rawCharge: boolean = raw.isChargeOnly || ChargeContentLabel.isChargeBadgeText(raw.badgeText);
+    if (bvid !== '' && rawCharge) {
+      ChargeContentLabel.rememberVideoCharge(bvid, true);
+    }
+    const isCharge: boolean = rawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+    const cachedNotice: ContentNoticeInfo | null = bvid !== '' ? AiContentLabel.getCachedVideoNotice(bvid) : null;
+    const effMsg: string = cachedNotice !== null ? cachedNotice.msg : '';
+    const effLink: string = cachedNotice !== null ? cachedNotice.link : '';
+    const viewCount: number = raw.play > 0 ? raw.play : parseCountText(raw.viewContent);
+    return {
+      id: idxPrefix + '_' + videoKey + '_' + idx,
+      bvid: bvid,
+      aid: raw.aid,
+      cid: raw.cid,
+      title: Format.stripHtml(raw.title),
+      cover: Format.imgUrl(raw.cover, 480),
+      ownerName: Format.stripHtml(raw.author),
+      ownerMid: raw.mid,
+      ownerFace: Format.imgUrl(raw.face, 100),
+      viewCount: viewCount,
+      danmakuCount: raw.danmaku,
+      likeCount: 0,
+      duration: parseSearchDurationText(raw.durationText),
+      pubdate: raw.ptime,
+      tname: '',
+      badgeText: raw.badgeText,
+      isLive: false,
+      roomId: 0,
+      progressSec: 0,
+      width: raw.width,
+      height: raw.height,
+      isChargeOnly: isCharge,
+      trackId: raw.trackId !== '' ? raw.trackId : undefined,
+      argueMsg: effMsg !== '' ? effMsg : undefined,
+      argueLink: effLink !== '' ? effLink : undefined,
+      isAigc: AiContentLabel.isAiNotice(effMsg) ? true : undefined
+    };
+  }
+
+  private static convertGrpcSearchAuthor(raw: GrpcSearchAuthorRaw): SearchUpItem {
+    const verifyDesc: string = Format.stripHtml(raw.officialVerifyDesc).trim();
+    return {
+      mid: raw.mid,
+      uname: Format.stripHtml(raw.uname),
+      face: Format.imgUrl(raw.face, 120),
+      sign: raw.sign,
+      fans: raw.fans,
+      videos: raw.archives,
+      officialVerify: raw.officialVerifyType >= 0 ? raw.officialVerifyType : undefined,
+      officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
+      officialVerifyType: raw.officialVerifyType,
+      officialVerifyDesc: verifyDesc,
+      isLive: raw.isLive && raw.roomId > 0,
+      roomId: raw.roomId,
+      level: raw.level,
+      isUpuser: raw.isUp
+    };
+  }
+
+  private static convertGrpcSearchBangumi(raw: GrpcSearchBangumiRaw): BangumiCardItem {
+    const typeName: string = raw.seasonTypeName !== '' ? raw.seasonTypeName : '番剧';
+    return {
+      seasonId: raw.seasonId,
+      epId: raw.epId,
+      title: Format.stripHtml(raw.title),
+      cover: Format.imgUrl(raw.cover, 480),
+      badge: typeName,
+      indexShow: raw.indexShow,
+      score: raw.score,
+      desc: Format.stripHtml(raw.desc),
+      seasonTypeName: typeName
+    };
+  }
+
+  /** 调用 B 站官方移动端 gRPC 搜索接口 `bilibili.polymer.app.search.v1.Search/SearchAll` */
+  private static async fetchSearchAllGrpc(
+    keyword: string,
+    grpcOrder: number,
+    duration: number,
+    nextCursor: string,
+    forceOriginal: boolean,
+    tidList: string = ''
+  ): Promise<SearchAllGrpcDecoded | null> {
+    const reqBytes: Uint8Array = encodeSearchAllReq({
+      keyword: keyword,
+      order: grpcOrder,
+      tidList: tidList,
+      durationList: mapDurationToGrpcDurationList(duration),
+      isOrgQuery: forceOriginal,
+      pageSize: 20,
+      nextCursor: nextCursor
+    });
+    const framed: ArrayBuffer = frameGrpcPayload(reqBytes);
+    const appBuvid: string = BiliHttp.appBuvid();
+    const wantsAuth: boolean = BiliHttp.hasLoginCookie();
+    const accessKey: string = wantsAuth ? await BiliAuthApi.ensureAppAccessKey() : '';
+    const mid: number = (wantsAuth && accessKey !== '') ? BiliHttp.cookieMid() : 0;
+    const eid: string = mid > 0 ? BiliHttp.auroraEid(mid) : '';
+
+    const executeOnce = async (ak: string, reqMid: number, reqEid: string): Promise<SearchAllGrpcDecoded | null> => {
+      const headers: Record<string, string> = buildAppGrpcHeaders(appBuvid, ak, reqMid, reqEid);
+      const res: HttpBytesResult = await BiliHttp.postRawBytes(BILI_GRPC_BASE + BILI_GRPC_SEARCH_ALL, framed, headers);
+      const st: GrpcStatusDecoded = decodeGrpcStatusFromHeaders(res.headers);
+      if (st.grpcStatus > 0) {
+        DiagLog.record('SEARCH', 'grpc_err st=' + String(st.grpcStatus) + ' code=' + String(st.bizCode));
+        if ((st.bizCode === -101 || st.bizCode === -663) && ak !== '') {
+          BiliAuthApi.invalidateAppAccessKey('search_grpc code=' + String(st.bizCode));
+        }
+        return null;
+      }
+      if (!res.ok || res.data === null || res.data.byteLength < 5) {
+        DiagLog.record('SEARCH', 'grpc_empty http=' + String(res.statusCode));
+        return null;
+      }
+      const unframed: GrpcUnframeResult = unframeGrpcPayload(res.data);
+      if (!unframed.ok || unframed.payload === null) {
+        DiagLog.record('SEARCH', 'grpc_unframe_fail ' + unframed.errorMsg);
+        return null;
+      }
+      return decodeSearchAllReply(unframed.payload, keyword);
+    };
+
+    const first: SearchAllGrpcDecoded | null = await executeOnce(accessKey, mid, eid);
+    if (first !== null) {
+      return first;
+    }
+    if (accessKey !== '') {
+      // 登录凭据异常时自动降级游客 gRPC 重试，避免过期 access_key 阻断搜索
+      return await executeOnce('', 0, '');
+    }
+    return null;
+  }
+
+  /** 专供 `order=stow`（最多收藏，gRPC 综合枚举未开放）的官方 App REST `/x/v2/search` 通道 */
+  private static async fetchSearchAppRest(
+    keyword: string,
+    page: number,
+    order: string,
+    duration: number,
+    forceOriginal: boolean
+  ): Promise<AppRestSearchOutcome | null> {
+    const wantsAuth: boolean = BiliHttp.hasLoginCookie();
+    const accessKey: string = wantsAuth ? await BiliAuthApi.ensureAppAccessKey() : '';
+    const mid: number = (wantsAuth && accessKey !== '') ? BiliHttp.cookieMid() : 0;
+    const baseParams: Record<string, string> = {
+      'keyword': keyword,
+      'pn': String(Math.max(1, page)),
+      'ps': '20',
+      'order': order,
+      'highlight': '1',
+      'c_locale': 'zh_CN',
+      's_locale': 'zh_CN'
+    };
+    const durStr: string = mapDurationToGrpcDurationList(duration);
+    if (durStr !== '') {
+      baseParams['duration_list'] = durStr;
+    }
+    if (forceOriginal) {
+      baseParams['is_org_query'] = '1';
+    }
+    if (accessKey !== '') {
+      baseParams['access_key'] = accessKey;
+    }
+    const signed: Record<string, string> = signLiveAppParams(baseParams);
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/search',
+      signed,
+      buildAppFeedHeaders(accessKey, mid)
+    );
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawItems = data !== null ? data['item'] : undefined;
+    if (!Array.isArray(rawItems)) {
+      return null;
+    }
+    const videos: VideoCardItem[] = [];
+    const authors: SearchUpItem[] = [];
+    let correctedKeyword: string = '';
+    for (let i = 0; i < rawItems.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
+      if (obj === null) {
+        continue;
+      }
+      const gotoVal: string = asStr(obj['goto']);
+      if (gotoVal === 'suggest_keyword') {
+        const extracted: string = extractCorrectedKeywordFromSuggest(
+          asStr(obj['content']), asStr(obj['title']), keyword
+        );
+        if (extracted !== '') {
+          correctedKeyword = extracted;
+        }
+        continue;
+      }
+      if (gotoVal === 'author_new' || gotoVal === 'author') {
+        const aMid: number = Math.floor(asNum(obj['mid'] ?? obj['param']));
+        if (aMid <= 0) {
+          continue;
+        }
+        const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(obj);
+        const verifyDesc: string = Format.stripHtml(ov.title).trim();
+        const roomId: number = Math.max(0, Math.floor(asNum(obj['roomid'] ?? obj['room_id'])));
+        const liveStatus: number = Math.floor(asNum(obj['live_status']));
+        authors.push({
+          mid: aMid,
+          uname: Format.stripHtml(asStr(obj['title'] ?? obj['uname'])),
+          face: Format.imgUrl(asStr(obj['cover'] ?? obj['face']), 120),
+          sign: asStr(obj['sign']),
+          fans: Math.max(0, Math.floor(asNum(obj['fans']))),
+          videos: Math.max(0, Math.floor(asNum(obj['archives'] ?? obj['videos']))),
+          officialVerify: ov.type >= 0 ? ov.type : undefined,
+          officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
+          officialVerifyType: ov.type,
+          officialVerifyDesc: verifyDesc,
+          isLive: liveStatus === 1 && roomId > 0,
+          roomId: roomId,
+          level: Math.max(0, Math.floor(asNum(obj['level']))),
+          isUpuser: obj['is_up'] === true || asNum(obj['archives'] ?? obj['videos']) > 0
+        });
+        continue;
+      }
+      if (gotoVal !== 'av') {
+        continue;
+      }
+      const aid: number = Math.floor(asNum(obj['param'] ?? obj['aid']));
+      const shareObj: Record<string, Object> | null = asObj(obj['share']);
+      const shareVideo: Record<string, Object> | null = shareObj !== null ? asObj(shareObj['video']) : null;
+      const rawBv: string = shareVideo !== null ? asStr(shareVideo['bvid']) : asStr(obj['bvid']);
+      const bvid: string = rawBv !== '' ? rawBv : (aid > 0 ? avToBv(aid) : '');
+      if (bvid === '' && aid <= 0) {
+        continue;
+      }
+      const cid: number = shareVideo !== null ? Math.floor(asNum(shareVideo['cid'])) : Math.floor(asNum(obj['cid']));
+      const videoKey: string = bvid !== '' ? bvid : String(aid);
+      const rawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
+      if (bvid !== '' && rawCharge) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const isCharge: boolean = rawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+      const cachedNotice: ContentNoticeInfo | null = bvid !== '' ? AiContentLabel.getCachedVideoNotice(bvid) : null;
+      const effMsg: string = cachedNotice !== null ? cachedNotice.msg : '';
+      const effLink: string = cachedNotice !== null ? cachedNotice.link : '';
+      const viewCount: number = asNum(obj['play']) > 0
+        ? Math.floor(asNum(obj['play']))
+        : parseCountText(obj['view_content']);
+      videos.push({
+        id: 'sa_' + page + '_' + order + '_' + videoKey + '_' + i,
+        bvid: bvid,
+        aid: aid,
+        cid: cid,
+        title: Format.stripHtml(asStr(obj['title'])),
+        cover: Format.imgUrl(asStr(obj['cover']), 480),
+        ownerName: Format.stripHtml(asStr(obj['author'])),
+        ownerMid: Math.floor(asNum(obj['mid'])),
+        ownerFace: Format.imgUrl(asStr(obj['face']), 100),
+        viewCount: viewCount,
+        danmakuCount: Math.max(0, Math.floor(asNum(obj['danmaku']))),
+        likeCount: 0,
+        duration: parseSearchDurationText(asStr(obj['duration'])),
+        pubdate: Math.max(0, Math.floor(asNum(obj['ptime']))),
+        tname: '',
+        badgeText: '',
+        isLive: false,
+        roomId: 0,
+        progressSec: 0,
+        isChargeOnly: isCharge,
+        argueMsg: effMsg !== '' ? effMsg : undefined,
+        argueLink: effLink !== '' ? effLink : undefined,
+        isAigc: AiContentLabel.isAiNotice(effMsg) ? true : undefined
+      });
+    }
+    return {
+      videos: videos,
+      authors: authors,
+      correctedKeyword: forceOriginal ? '' : correctedKeyword,
+      hasMore: videos.length >= 8
+    };
+  }
+
   static async searchAll(
     keyword: string,
     page: number = 1,
     order: string = 'totalrank',
-    duration: number = 0
+    duration: number = 0,
+    nextCursor: string = '',
+    forceOriginal: boolean = false
   ): Promise<SearchResultBundle> {
     const kw: string = keyword.trim();
     if (kw === '') {
-      return { videos: [], ups: [], bangumis: [], lives: [], error: '' };
+      return { videos: [], ups: [], bangumis: [], lives: [], error: '', hasMore: false };
     }
-    const vParams: Record<string, string> = {
-      'search_type': 'video',
-      'keyword': kw,
-      'page': String(page),
-      'page_size': '20',
-      'order': order
-    };
-    if (duration > 0) {
-      vParams['duration'] = String(duration);
-    }
-    const vRes: HttpJsonResult = await BiliHttp.getWbiJson(
-      BILI_API_BASE + '/x/web-interface/wbi/search/type',
-      vParams
-    );
+
     const videos: VideoCardItem[] = [];
-    if (vRes.ok && vRes.raw !== null) {
-      const data: Record<string, Object> | null = asObj(vRes.raw['data']);
-      const list = data !== null ? data['result'] : undefined;
-      if (Array.isArray(list)) {
-        for (let i = 0; i < list.length; i++) {
-          const obj: Record<string, Object> | null = asObj(list[i] as Object);
-          if (obj === null) {
-            continue;
+    const primaryAuthors: SearchUpItem[] = [];
+    const primaryBangumis: BangumiCardItem[] = [];
+    let correctedKeyword: string = '';
+    let outNextCursor: string = '';
+    let outHasMore: boolean = false;
+    let outSource: string = 'web';
+    let primaryOk: boolean = false;
+    let webErrMsg: string = '';
+
+    // 1. 优先走 B 站官方移动端 gRPC 综合搜索（具备自动纠错、实体消歧与高质相关性排序），
+    //    `order=stow` 走官方 App REST `/x/v2/search`，异常时无缝降级 Web WBI 接口
+    const grpcOrder: number = mapWebOrderToGrpcSearchOrder(order);
+    if (grpcOrder >= 0 && (page === 1 || nextCursor !== '')) {
+      const grpcRes: SearchAllGrpcDecoded | null = await BiliFeedApi.fetchSearchAllGrpc(
+        kw, grpcOrder, duration, page === 1 ? '' : nextCursor, forceOriginal
+      );
+      if (grpcRes !== null) {
+        const hasAnyContent: boolean =
+          grpcRes.videos.length > 0 || grpcRes.authors.length > 0 || grpcRes.bangumis.length > 0;
+        if (hasAnyContent || page > 1) {
+          primaryOk = true;
+          outSource = 'grpc';
+          outNextCursor = grpcRes.nextCursor;
+          outHasMore = grpcRes.nextCursor !== '' && grpcRes.videos.length > 0;
+          if (!forceOriginal && grpcRes.correctedKeyword !== '') {
+            correctedKeyword = grpcRes.correctedKeyword;
           }
-          const item: VideoCardItem | null = parseStandardVideo(obj, 'sv_' + page + '_' + order, i);
-          if (item !== null) {
-            videos.push(item);
+          for (let i = 0; i < grpcRes.videos.length; i++) {
+            videos.push(BiliFeedApi.convertGrpcSearchVideo(grpcRes.videos[i], 'sg_' + page + '_' + order, i));
+          }
+          if (page === 1) {
+            for (let i = 0; i < grpcRes.authors.length; i++) {
+              primaryAuthors.push(BiliFeedApi.convertGrpcSearchAuthor(grpcRes.authors[i]));
+            }
+            for (let i = 0; i < grpcRes.bangumis.length; i++) {
+              primaryBangumis.push(BiliFeedApi.convertGrpcSearchBangumi(grpcRes.bangumis[i]));
+            }
           }
         }
+      }
+    } else if (order === 'stow') {
+      const appRes: AppRestSearchOutcome | null = await BiliFeedApi.fetchSearchAppRest(
+        kw, page, 'stow', duration, forceOriginal
+      );
+      if (appRes !== null && (appRes.videos.length > 0 || appRes.authors.length > 0 || page > 1)) {
+        primaryOk = true;
+        outSource = 'app';
+        outHasMore = appRes.hasMore;
+        if (!forceOriginal && appRes.correctedKeyword !== '') {
+          correctedKeyword = appRes.correctedKeyword;
+        }
+        for (let i = 0; i < appRes.videos.length; i++) {
+          videos.push(appRes.videos[i]);
+        }
+        if (page === 1) {
+          for (let i = 0; i < appRes.authors.length; i++) {
+            primaryAuthors.push(appRes.authors[i]);
+          }
+        }
+      }
+    }
+
+    if (!primaryOk) {
+      const vParams: Record<string, string> = {
+        'search_type': 'video',
+        'keyword': kw,
+        'page': String(page),
+        'page_size': '20',
+        'order': order
+      };
+      if (duration > 0) {
+        vParams['duration'] = String(duration);
+      }
+      const vRes: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/web-interface/wbi/search/type',
+        vParams,
+        BiliFeedApi.buildWebSearchHeaders(kw)
+      );
+      if (vRes.ok && vRes.raw !== null) {
+        const data: Record<string, Object> | null = asObj(vRes.raw['data']);
+        const list = data !== null ? data['result'] : undefined;
+        if (Array.isArray(list)) {
+          for (let i = 0; i < list.length; i++) {
+            const obj: Record<string, Object> | null = asObj(list[i] as Object);
+            if (obj === null || !isValidWebSearchVideoRaw(obj)) {
+              continue;
+            }
+            const item: VideoCardItem | null = parseStandardVideo(obj, 'sv_' + page + '_' + order, i);
+            if (item !== null) {
+              videos.push(item);
+            }
+          }
+        }
+        outHasMore = videos.length > 0;
+      } else {
+        webErrMsg = vRes.message !== '' ? vRes.message : '搜索失败';
       }
     }
 
     let ups: SearchUpItem[] = [];
-    const bangumis: BangumiCardItem[] = [];
+    let bangumis: BangumiCardItem[] = [];
     const lives: VideoCardItem[] = [];
     if (page === 1) {
-      const userKw: string = resolveBiliUserSearchKeyword(kw);
-      const extraRes = await Promise.all([
-        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
-          'search_type': 'bili_user', 'keyword': userKw, 'page': '1', 'page_size': '10'
-        }),
-        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
-          'search_type': 'media_bangumi', 'keyword': kw, 'page': '1', 'page_size': '12'
-        }),
-        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
-          'search_type': 'media_ft', 'keyword': kw, 'page': '1', 'page_size': '12'
-        }),
-        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
-          'search_type': 'live_room', 'keyword': kw, 'page': '1', 'page_size': '12'
-        })
-      ]);
+      const effectiveKw: string = (!forceOriginal && correctedKeyword !== '') ? correctedKeyword : kw;
+      {
+        const kw: string = effectiveKw;
+        const auxHeaders: Record<string, string> = BiliFeedApi.buildWebSearchHeaders(kw);
+        const userKw: string = resolveBiliUserSearchKeyword(kw);
+        const extraRes = await Promise.all([
+          BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+            'search_type': 'bili_user', 'keyword': userKw, 'page': '1', 'page_size': '10'
+          }, auxHeaders),
+          BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+            'search_type': 'media_bangumi', 'keyword': kw, 'page': '1', 'page_size': '12'
+          }, auxHeaders),
+          BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+            'search_type': 'media_ft', 'keyword': kw, 'page': '1', 'page_size': '12'
+          }, auxHeaders),
+          BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+            'search_type': 'live_room', 'keyword': kw, 'page': '1', 'page_size': '12'
+          }, auxHeaders)
+        ]);
 
-      const uRes: HttpJsonResult = extraRes[0];
-      if (uRes.ok && uRes.raw !== null) {
-        const uData: Record<string, Object> | null = asObj(uRes.raw['data']);
-        const uList = uData !== null ? uData['result'] : undefined;
-        if (Array.isArray(uList)) {
-          for (let i = 0; i < uList.length; i++) {
-            const uObj: Record<string, Object> | null = asObj(uList[i] as Object);
-            if (uObj === null) {
+        const webUps: SearchUpItem[] = [];
+        const uRes: HttpJsonResult = extraRes[0];
+        if (uRes.ok && uRes.raw !== null) {
+          const uData: Record<string, Object> | null = asObj(uRes.raw['data']);
+          const uList = uData !== null ? uData['result'] : undefined;
+          if (Array.isArray(uList)) {
+            for (let i = 0; i < uList.length; i++) {
+              const uObj: Record<string, Object> | null = asObj(uList[i] as Object);
+              if (uObj === null) {
+                continue;
+              }
+              const mid: number = Math.floor(asNum(uObj['mid']));
+              if (mid <= 0) {
+                continue;
+              }
+              const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(uObj);
+              const verifyDesc: string = Format.stripHtml(ov.title).trim();
+              const rawLive: Object | undefined = uObj['is_live'];
+              const isLive: boolean = rawLive === true || Math.floor(asNum(rawLive, 0)) === 1;
+              const roomId: number = Math.max(0, Math.floor(asNum(uObj['room_id'], 0)));
+              const level: number = Math.max(0, Math.floor(asNum(uObj['level'], 0)));
+              const rawUpuser: Object | undefined = uObj['is_upuser'];
+              const isUpuser: boolean = rawUpuser === true || Math.floor(asNum(rawUpuser, 0)) === 1;
+              webUps.push({
+                mid: mid,
+                uname: Format.stripHtml(asStr(uObj['uname'])),
+                face: Format.imgUrl(asStr(uObj['upic']), 120),
+                sign: asStr(uObj['usign']),
+                fans: Math.max(0, Math.floor(asNum(uObj['fans']))),
+                videos: Math.max(0, Math.floor(asNum(uObj['videos']))),
+                officialVerify: ov.type >= 0 ? ov.type : undefined,
+                officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
+                officialVerifyType: ov.type,
+                officialVerifyDesc: verifyDesc,
+                isLive: isLive && roomId > 0,
+                roomId: roomId,
+                level: level,
+                isUpuser: isUpuser
+              });
+            }
+          }
+        }
+        ups = mergeGrpcAuthorsIntoUps(primaryAuthors, webUps);
+        if (ups.length > 1) {
+          ups = sortSearchUpsByKeyword(ups, kw, (mid: number) => PrefsStore.getUpRemark(mid));
+        }
+
+        const webBangumis: BangumiCardItem[] = [];
+        const seenSeasonIds: Set<number> = new Set<number>();
+        const parseMediaResult = (mRes: HttpJsonResult, fallbackBadge: string): void => {
+          if (!mRes.ok || mRes.raw === null) {
+            return;
+          }
+          const mData: Record<string, Object> | null = asObj(mRes.raw['data']);
+          const mList = mData !== null ? mData['result'] : undefined;
+          if (!Array.isArray(mList)) {
+            return;
+          }
+          for (let i = 0; i < mList.length; i++) {
+            const bo: Record<string, Object> | null = asObj(mList[i] as Object);
+            if (bo === null) {
               continue;
             }
-            const mid: number = Math.floor(asNum(uObj['mid']));
-            if (mid <= 0) {
+            const sid: number = asNum(bo['season_id']);
+            if (sid <= 0 || seenSeasonIds.has(sid)) {
               continue;
             }
-            const ov: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(uObj);
-            const verifyDesc: string = Format.stripHtml(ov.title).trim();
-            const rawLive: Object | undefined = uObj['is_live'];
-            const isLive: boolean = rawLive === true || Math.floor(asNum(rawLive, 0)) === 1;
-            const roomId: number = Math.max(0, Math.floor(asNum(uObj['room_id'], 0)));
-            const level: number = Math.max(0, Math.floor(asNum(uObj['level'], 0)));
-            const rawUpuser: Object | undefined = uObj['is_upuser'];
-            const isUpuser: boolean = rawUpuser === true || Math.floor(asNum(rawUpuser, 0)) === 1;
-            ups.push({
-              mid: mid,
-              uname: Format.stripHtml(asStr(uObj['uname'])),
-              face: Format.imgUrl(asStr(uObj['upic']), 120),
-              sign: asStr(uObj['usign']),
-              fans: Math.max(0, Math.floor(asNum(uObj['fans']))),
-              videos: Math.max(0, Math.floor(asNum(uObj['videos']))),
-              officialVerify: ov.type >= 0 ? ov.type : undefined,
-              officialDesc: verifyDesc !== '' ? verifyDesc : undefined,
-              officialVerifyType: ov.type,
-              officialVerifyDesc: verifyDesc,
-              isLive: isLive && roomId > 0,
-              roomId: roomId,
-              level: level,
-              isUpuser: isUpuser
+            seenSeasonIds.add(sid);
+            const mediaScore: Record<string, Object> | null = asObj(bo['media_score']);
+            let firstEpId: number = 0;
+            const rawEps = bo['eps'];
+            if (Array.isArray(rawEps) && rawEps.length > 0) {
+              const ep0: Record<string, Object> | null = asObj(rawEps[0] as Object);
+              if (ep0 !== null) {
+                firstEpId = asNum(ep0['id']);
+              }
+            }
+            const typeName: string = asStr(bo['season_type_name']) !== '' ? asStr(bo['season_type_name']) : fallbackBadge;
+            webBangumis.push({
+              seasonId: sid,
+              epId: firstEpId,
+              title: Format.stripHtml(asStr(bo['title'])),
+              cover: Format.imgUrl(asStr(bo['cover']), 480),
+              badge: typeName,
+              indexShow: asStr(bo['index_show']),
+              score: mediaScore !== null && asNum(mediaScore['score']) > 0 ? String(asNum(mediaScore['score'])) : '',
+              desc: Format.stripHtml(asStr(bo['desc'])),
+              seasonTypeName: typeName
             });
           }
-        }
-      }
-      if (ups.length > 1) {
-        ups = sortSearchUpsByKeyword(ups, kw, (mid: number) => PrefsStore.getUpRemark(mid));
-      }
-
-      const seenSeasonIds: Set<number> = new Set<number>();
-      const parseMediaResult = (mRes: HttpJsonResult, fallbackBadge: string): void => {
-        if (!mRes.ok || mRes.raw === null) {
-          return;
-        }
-        const mData: Record<string, Object> | null = asObj(mRes.raw['data']);
-        const mList = mData !== null ? mData['result'] : undefined;
-        if (!Array.isArray(mList)) {
-          return;
-        }
-        for (let i = 0; i < mList.length; i++) {
-          const bo: Record<string, Object> | null = asObj(mList[i] as Object);
-          if (bo === null) {
-            continue;
-          }
-          const sid: number = asNum(bo['season_id']);
-          if (sid <= 0 || seenSeasonIds.has(sid)) {
-            continue;
-          }
-          seenSeasonIds.add(sid);
-          const mediaScore: Record<string, Object> | null = asObj(bo['media_score']);
-          let firstEpId: number = 0;
-          const rawEps = bo['eps'];
-          if (Array.isArray(rawEps) && rawEps.length > 0) {
-            const ep0: Record<string, Object> | null = asObj(rawEps[0] as Object);
-            if (ep0 !== null) {
-              firstEpId = asNum(ep0['id']);
-            }
-          }
-          const typeName: string = asStr(bo['season_type_name']) !== '' ? asStr(bo['season_type_name']) : fallbackBadge;
-          bangumis.push({
-            seasonId: sid,
-            epId: firstEpId,
-            title: Format.stripHtml(asStr(bo['title'])),
-            cover: Format.imgUrl(asStr(bo['cover']), 480),
-            badge: typeName,
-            indexShow: asStr(bo['index_show']),
-            score: mediaScore !== null && asNum(mediaScore['score']) > 0 ? String(asNum(mediaScore['score'])) : '',
-            desc: Format.stripHtml(asStr(bo['desc'])),
-            seasonTypeName: typeName
-          });
-        }
-      };
-      parseMediaResult(extraRes[1], '番剧');
-      parseMediaResult(extraRes[2], '影视');
-      if (bangumis.length > 1) {
-        const kwLow: string = kw.toLowerCase();
-        const matchRank = (title: string): number => {
-          const tl: string = title.trim().toLowerCase();
-          if (tl === kwLow) {
-            return 0;
-          }
-          if (tl.startsWith(kwLow)) {
-            return 1;
-          }
-          if (tl.indexOf(kwLow) >= 0) {
-            return 2;
-          }
-          return 3;
         };
-        bangumis.sort((a: BangumiCardItem, b: BangumiCardItem) => matchRank(a.title) - matchRank(b.title));
-      }
+        parseMediaResult(extraRes[1], '番剧');
+        parseMediaResult(extraRes[2], '影视');
+        bangumis = mergeUniqueSearchBangumis(primaryBangumis, webBangumis);
+        if (bangumis.length > 1) {
+          const kwLow: string = kw.toLowerCase();
+          const matchRank = (title: string): number => {
+            const tl: string = title.trim().toLowerCase();
+            if (tl === kwLow) {
+              return 0;
+            }
+            if (tl.startsWith(kwLow)) {
+              return 1;
+            }
+            if (tl.indexOf(kwLow) >= 0) {
+              return 2;
+            }
+            return 3;
+          };
+          bangumis.sort((a: BangumiCardItem, b: BangumiCardItem) => matchRank(a.title) - matchRank(b.title));
+        }
 
-      const lRes: HttpJsonResult = extraRes[3];
-      if (lRes.ok && lRes.raw !== null) {
-        const lData: Record<string, Object> | null = asObj(lRes.raw['data']);
-        const lList = lData !== null ? lData['result'] : undefined;
-        if (Array.isArray(lList)) {
-          for (let i = 0; i < lList.length; i++) {
-            const lo: Record<string, Object> | null = asObj(lList[i] as Object);
-            if (lo === null) {
-              continue;
+        const lRes: HttpJsonResult = extraRes[3];
+        if (lRes.ok && lRes.raw !== null) {
+          const lData: Record<string, Object> | null = asObj(lRes.raw['data']);
+          const lList = lData !== null ? lData['result'] : undefined;
+          if (Array.isArray(lList)) {
+            for (let i = 0; i < lList.length; i++) {
+              const lo: Record<string, Object> | null = asObj(lList[i] as Object);
+              if (lo === null) {
+                continue;
+              }
+              const roomId: number = asNum(lo['roomid']);
+              if (roomId <= 0) {
+                continue;
+              }
+              lives.push({
+                id: 'slive_' + roomId,
+                bvid: '',
+                aid: roomId,
+                cid: roomId,
+                title: Format.stripHtml(asStr(lo['title'])),
+                cover: Format.imgUrl(asStr(lo['user_cover'] ?? lo['cover']), 640),
+                ownerName: Format.stripHtml(asStr(lo['uname'])),
+                ownerMid: asNum(lo['uid']),
+                ownerFace: Format.imgUrl(asStr(lo['uface']), 100),
+                viewCount: asNum(lo['online']),
+                danmakuCount: 0,
+                likeCount: 0,
+                duration: 0,
+                pubdate: 0,
+                tname: asStr(lo['cate_name']),
+                badgeText: '直播',
+                isLive: true,
+                roomId: roomId,
+                progressSec: 0
+              });
             }
-            const roomId: number = asNum(lo['roomid']);
-            if (roomId <= 0) {
-              continue;
-            }
-            lives.push({
-              id: 'slive_' + roomId,
-              bvid: '',
-              aid: roomId,
-              cid: roomId,
-              title: Format.stripHtml(asStr(lo['title'])),
-              cover: Format.imgUrl(asStr(lo['user_cover'] ?? lo['cover']), 640),
-              ownerName: Format.stripHtml(asStr(lo['uname'])),
-              ownerMid: asNum(lo['uid']),
-              ownerFace: Format.imgUrl(asStr(lo['uface']), 100),
-              viewCount: asNum(lo['online']),
-              danmakuCount: 0,
-              likeCount: 0,
-              duration: 0,
-              pubdate: 0,
-              tname: asStr(lo['cate_name']),
-              badgeText: '直播',
-              isLive: true,
-              roomId: roomId,
-              progressSec: 0
-            });
           }
         }
       }
@@ -3143,11 +3583,15 @@ export class BiliFeedApi {
       ups: ups,
       bangumis: bangumis,
       lives: lives,
-      error: !vRes.ok && videos.length === 0 ? (vRes.message !== '' ? vRes.message : '搜索失败') : ''
+      error: !primaryOk && videos.length === 0 ? webErrMsg : '',
+      nextCursor: outNextCursor,
+      hasMore: outHasMore,
+      correctedKeyword: correctedKeyword,
+      source: outSource
     };
   }
 
-  /** 专供「听」音频空间的站内搜索（支持限定音乐区 tids=3 或全站播客/音频检索） */
+  /** 专供「听」音频空间的站内搜索（优先移动端 gRPC 通道，支持限定音乐区 tids=3 或全站检索，异常回退 Web WBI 并过滤非视频项） */
   static async searchMusicVideos(
     keyword: string,
     page: number = 1,
@@ -3157,6 +3601,19 @@ export class BiliFeedApi {
     const kw: string = keyword.trim();
     if (kw === '') {
       return { items: [], error: '' };
+    }
+    const grpcOrder: number = mapWebOrderToGrpcSearchOrder(order);
+    if (page === 1 && grpcOrder >= 0) {
+      const grpcRes: SearchAllGrpcDecoded | null = await BiliFeedApi.fetchSearchAllGrpc(
+        kw, grpcOrder, 0, '', false, tids > 0 ? String(tids) : ''
+      );
+      if (grpcRes !== null && grpcRes.videos.length > 0) {
+        const gOut: VideoCardItem[] = [];
+        for (let i = 0; i < grpcRes.videos.length; i++) {
+          gOut.push(BiliFeedApi.convertGrpcSearchVideo(grpcRes.videos[i], 'msg_' + tids + '_' + page, i));
+        }
+        return { items: HomeFilterEngine.filterVideosForScope(gOut, 'search'), error: '' };
+      }
     }
     const params: Record<string, string> = {
       'search_type': 'video',
@@ -3170,7 +3627,8 @@ export class BiliFeedApi {
     }
     const res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/search/type',
-      params
+      params,
+      BiliFeedApi.buildWebSearchHeaders(kw)
     );
     if (!res.ok || res.raw === null) {
       return { items: [], error: res.message !== '' ? res.message : '搜索音频失败' };
@@ -3181,7 +3639,7 @@ export class BiliFeedApi {
     if (Array.isArray(list)) {
       for (let i = 0; i < list.length; i++) {
         const obj: Record<string, Object> | null = asObj(list[i] as Object);
-        if (obj === null) {
+        if (obj === null || !isValidWebSearchVideoRaw(obj)) {
           continue;
         }
         const item: VideoCardItem | null = parseStandardVideo(obj, 'msv_' + tids + '_' + page, i);

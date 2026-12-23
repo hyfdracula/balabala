@@ -208,6 +208,24 @@ import {
 } from '../entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets';
 
 import {
+  BILI_GRPC_SEARCH_ALL,
+  decodeSearchAllReply,
+  encodeSearchAllReq,
+  extractCorrectedKeywordFromSuggest,
+  GRPC_SEARCH_ORDER_CLICK,
+  GRPC_SEARCH_ORDER_DANMAKU,
+  GRPC_SEARCH_ORDER_DEFAULT,
+  GRPC_SEARCH_ORDER_PUBDATE,
+  isValidWebSearchVideoRaw,
+  mapDurationToGrpcDurationList,
+  mapWebOrderToGrpcSearchOrder,
+  mergeGrpcAuthorsIntoUps,
+  mergeUniqueSearchBangumis,
+  mergeUniqueSearchVideos,
+  parseSearchDurationText
+} from '../entry/src/main/ets/core/api/BiliSearchGrpcCodec.ets';
+
+import {
   BILI_GRPC_IM_SEND_MSG,
   BILI_GRPC_IM_SHARE_LIST,
   BILI_IM_GRPC_FALLBACK_BASE,
@@ -302,6 +320,22 @@ import {
   shouldPenalizeCdnOnProxyError,
   shouldPromoteRollingForegroundSession
 } from '../entry/src/main/ets/core/player/DashStreamCachePolicy.ets';
+import {
+  clampSearchHotLimit,
+  formatSearchHotHeat,
+  hasMoreSearchHotItems,
+  isCommercialSearchHotRaw,
+  normalizeSearchHotIconUrl,
+  parseSearchHotItemList,
+  resolveSearchHotQuery,
+  resolveSearchHotSheetColumns,
+  sameSearchHotItem,
+  SEARCH_HOT_FULL_LIMIT,
+  SEARCH_HOT_PREVIEW_LIMIT,
+  SEARCH_HOT_WEB_MAX_LIMIT,
+  shouldAutoRefreshFullHotRanking,
+  sliceSearchHotPreview
+} from '../entry/src/main/ets/feature/search/SearchHotRules.ets';
 import {
   buildSearchLandingResetPlan,
   isStaleSearchResponse,
@@ -1276,6 +1310,7 @@ import {
   playerShouldKeepScreenOn,
   playerShouldRejectPanelSwipeGesture,
   playerShouldShowDualSplitResizeHandle,
+  playerShouldShowPortraitExpandHandle,
   playerShouldShowSplitResizeHandle,
   playerTabIndexOf,
   recordPlayerCommentTouchDown,
@@ -1488,6 +1523,37 @@ import {
   shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from '../entry/src/main/ets/core/danmaku/DanmakuPinRules.ets';
+import {
+  classifyDanmakuSegmentPayload,
+  computeLiveWsReconnectDelayMs,
+  decideDanmakuTimeJump,
+  evaluateDanmakuSyncWatchdog,
+  LIVE_WS_MAX_RETRIES,
+  LIVE_WS_TOKEN_REFRESH_AGE_MS,
+  shouldAttemptGuestDanmakuFallback,
+  shouldLiveWsRefreshTokenOnReconnect,
+  shouldResetDanmakuOnCidChange,
+  shouldRetryDanmakuWithWbiRefresh,
+  shouldReviveLiveWsOnForeground
+} from '../entry/src/main/ets/core/danmaku/DanmakuResilienceRules.ets';
+import {
+  canCenterVideoSwipeExpandPortraitStage,
+  isPortraitExpandableVideo,
+  PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS,
+  PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS,
+  PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
+  PortraitExpandDragTracker,
+  resolvePortraitExpandDragFinish,
+  resolvePortraitExpandDragStep,
+  resolvePortraitExpandProgress,
+  resolvePortraitStageEffectiveHeight,
+  resolvePortraitStageExpandBounds,
+  shouldCapturePanelPullGesture
+} from '../entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets';
+import {
+  geoPortraitStageExpandBounds,
+  geoResolvedPortraitStageHeight
+} from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
@@ -33931,7 +33997,6 @@ describe('Suite 183: Player Intro Collections & Tags Multi-Line Wrap Layout (#55
     }
   });
 });
-
 // ============================================================================
 // Suite 184: Batch Original Image Save Rules & BigImageViewer Long-Press UX (#525)
 // ============================================================================
@@ -35136,7 +35201,6 @@ describe('Suite 189: Dynamic Feed Lottery Notification Filter (dynLotteryFilterM
     }
   });
 });
-
 // ============================================================================
 // Suite 190: Story More & Quality Sheet Bounded SheetScroll Layout & Sibling Alignment (#560)
 // ============================================================================
@@ -35489,6 +35553,884 @@ describe('Suite 191: QQ Share Card / HarmonyOS NEXT Default-App Boundary, Link P
       ['AppCtx.ets', appCtxSrc],
       ['SettingsPage.ets', settingsSrc],
       ['SettingsRegistry.ets', registrySrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 192: Portrait Video Pull-Down Stage Expansion (#563 x #557)
+// ============================================================================
+describe('Suite 192: Portrait Video Pull-Down Stage Expansion (#563)', () => {
+  it('computes accurate portrait/square expand bounds across slab phones, foldables, tablets, and short viewports', () => {
+    assert.equal(PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT, true);
+    assert.equal(isPortraitExpandableVideo(1080, 1920), true);
+    assert.equal(isPortraitExpandableVideo(1080, 1440), true);
+    assert.equal(isPortraitExpandableVideo(1080, 1350), true);
+    assert.equal(isPortraitExpandableVideo(1080, 1080), true);
+    assert.equal(isPortraitExpandableVideo(1920, 1080), false);
+    assert.equal(isPortraitExpandableVideo(1440, 1080), false);
+    assert.equal(isPortraitExpandableVideo(16, 9), false);
+    assert.equal(isPortraitExpandableVideo(0, 1920), false);
+
+    // Flagship slab phone (412x915, topInset 42) playing 9:16 vertical video matches official ~64.6% stage+top ratio
+    const slabVp = {
+      winW: 412, winH: 915, stageW: 412, stageH: 232, panelWinW: 412, panelWinH: 915,
+      topInset: 42, isFullscreen: false, isLive: false, videoW: 1080, videoH: 1920,
+      largeScreen: false, portraitStageExpanded: false, portraitStageDragHeightVp: -1,
+      portraitStageExpandEnabled: true, audioOnlyMode: false, bottomDualPanel: false
+    };
+    const slabBounds = geoPortraitStageExpandBounds(slabVp);
+    assert.equal(slabBounds.eligible, true);
+    assert.equal(slabBounds.normalH, 232);
+    assert.equal(slabBounds.expandedH, 549);
+    assert.equal(slabBounds.spanVp, 317);
+    assert.ok((slabBounds.expandedH + 42) / 915 >= 0.62 && (slabBounds.expandedH + 42) / 915 <= 0.66);
+    assert.ok((915 - 42 - slabBounds.expandedH) >= 232);
+
+    // Normal state keeps existing 16:9 height; expanded state grows both stage and render box > 2.3x
+    assert.equal(geoEffectiveStageH(slabVp), 232);
+    assert.equal(geoActivePortraitStageHeight(slabVp, false), 232);
+    const expandedVp = Object.assign({}, slabVp, { portraitStageExpanded: true });
+    assert.equal(geoResolvedPortraitStageHeight(expandedVp), 549);
+    assert.equal(geoEffectiveStageH(expandedVp), 549);
+    assert.equal(geoActivePortraitStageHeight(expandedVp, false), 549);
+    assert.equal(geoActivePortraitStageHeight(expandedVp, true), 48);
+    const normalBox = computeVideoRenderBox(412, geoEffectiveStageH(slabVp), 1080, 1920, 'fit');
+    const expandedBox = computeVideoRenderBox(412, geoEffectiveStageH(expandedVp), 1080, 1920, 'fit');
+    assert.ok(expandedBox.h > normalBox.h * 2.3);
+    assert.ok(expandedBox.w > normalBox.w * 2.3);
+
+    // 1:1 square video caps at natural width-matched height (412vp, zero vertical letterbox)
+    const sqBounds = geoPortraitStageExpandBounds(Object.assign({}, slabVp, { videoW: 1080, videoH: 1080 }));
+    assert.equal(sqBounds.eligible, true);
+    assert.equal(sqBounds.expandedH, 412);
+
+    // 16:9 landscape video, fullscreen, wide split, bottom dual, live, audio-only, setting off, and short outer screen stay ineligible
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { videoW: 1920, videoH: 1080 })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { isFullscreen: true })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { isLive: true })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { audioOnlyMode: true })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { bottomDualPanel: true })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { portraitStageExpandEnabled: false })).eligible, false);
+    // Unfolded foldable (Mate X 700x760 largeScreen) uses side-by-side portrait split -> wideSplit -> ineligible
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { winW: 700, winH: 760, largeScreen: true })).eligible, false);
+    // Pura X 1:1 outer screen (380x400) & multi-window half-height (390x440) -> insufficient room -> ineligible
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { winW: 380, winH: 400, topInset: 28 })).eligible, false);
+    assert.equal(geoPortraitStageExpandBounds(Object.assign({}, slabVp, { winW: 390, winH: 440, topInset: 0 })).eligible, false);
+
+    // Real-time drag height overrides expanded/normal cleanly and clamps within [normalH, expandedH]
+    assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, false, 380), 380);
+    assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, false, 999), 549);
+    assert.equal(resolvePortraitStageEffectiveHeight(slabBounds, true, 120), 232);
+    assert.equal(resolvePortraitExpandProgress(slabBounds, 232), 0);
+    assert.equal(resolvePortraitExpandProgress(slabBounds, 549), 1);
+  });
+
+  it('arbitrates drag steps, velocity/distance commits, panel pull tracker, scroll blocking, center-video swipe & #557 fusion without gesture conflicts', () => {
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 412, winH: 915, topInset: 42, normalH: 232,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(bounds.eligible, true);
+
+    // Step clamping
+    const stepMid = resolvePortraitExpandDragStep(bounds, 232, 160);
+    assert.equal(stepMid.stageH, 392);
+    assert.equal(stepMid.hitMinBound, false);
+    assert.equal(stepMid.hitMaxBound, false);
+    const stepMax = resolvePortraitExpandDragStep(bounds, 232, 500);
+    assert.equal(stepMax.stageH, 549);
+    assert.equal(stepMax.hitMaxBound, true);
+
+    // Commit by distance (>= 28% span = 89vp) vs cancel small drag vs commit by fast flick
+    assert.deepEqual(resolvePortraitExpandDragFinish(bounds, 260, 232, 100, false), { targetExpanded: false, changed: false });
+    assert.deepEqual(resolvePortraitExpandDragFinish(bounds, 340, 232, 80, false), { targetExpanded: true, changed: true });
+    assert.deepEqual(resolvePortraitExpandDragFinish(bounds, 256, 232, 650, false), { targetExpanded: true, changed: true });
+    assert.deepEqual(resolvePortraitExpandDragFinish(bounds, 520, 549, -650, true), { targetExpanded: false, changed: true });
+    assert.deepEqual(resolvePortraitExpandDragFinish(bounds, 510, 549, -50, true), { targetExpanded: true, changed: false });
+
+    // Panel capture arbitration: horizontal swipe & scrolled list pull-down must NOT be captured
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: false, activeListFromTop: 0,
+      deltaX: 2, deltaY: 16, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false, inVideoCollapseCooldown: false
+    }), 'expand');
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: false, activeListFromTop: 120,
+      deltaX: 0, deltaY: 20, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false, inVideoCollapseCooldown: false
+    }), 'none');
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: false, activeListFromTop: 0,
+      deltaX: 24, deltaY: 14, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false, inVideoCollapseCooldown: false
+    }), 'none');
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: true, activeListFromTop: 0,
+      deltaX: 1, deltaY: -18, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false, inVideoCollapseCooldown: false
+    }), 'collapse');
+
+    // Full PortraitExpandDragTracker lifecycle: pull down at top -> expand -> fling guard & collapse cooldown -> swipe up -> restore
+    const tracker = new PortraitExpandDragTracker();
+    tracker.onTouchDown(200, 320, 0, 232, 1000);
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, videoCollapsed: false, isExpanded: false, scrollOffset: -4,
+      isUserDrag: true, activeListFromTop: 0, nowMs: 1010
+    }), true);
+    const mv1 = tracker.onTouchMove(201, 336, 1020, bounds, false, false, false, false, false, false, false, false);
+    assert.equal(mv1.captured, true);
+    assert.equal(mv1.justStarted, true);
+    assert.equal(mv1.stageH, 240);
+    const mv2 = tracker.onTouchMove(202, 500, 1080, bounds, false, false, false, false, false, false, false, false);
+    assert.equal(mv2.captured, true);
+    assert.equal(mv2.stageH, 404);
+    const end1 = tracker.onTouchEnd(bounds, false, false, 1100);
+    assert.equal(end1.wasDragging, true);
+    assert.equal(end1.targetExpanded, true);
+    assert.equal(end1.changed, true);
+    assert.equal(tracker.isInPostDragFlingGuard(1100 + PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS - 10), true);
+    assert.equal(tracker.isInPostDragFlingGuard(1100 + PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS + 10), false);
+    assert.equal(tracker.isInCommentCollapseCooldown(1100 + PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS - 10), true);
+    assert.equal(tracker.isInCommentCollapseCooldown(1100 + PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS + 10), false);
+
+    // Swipe up while expanded restores normal 16:9 height
+    tracker.onTouchDown(200, 620, 0, 549, 2000);
+    const upMv = tracker.onTouchMove(200, 440, 2060, bounds, true, false, false, false, false, false, false, false);
+    assert.equal(upMv.captured, true);
+    assert.ok(upMv.stageH < 400);
+    const end2 = tracker.onTouchEnd(bounds, true, false, 2080);
+    assert.equal(end2.targetExpanded, false);
+    assert.equal(end2.changed, true);
+
+    // Center video swipe down expands ONLY in up_enter non-expanded mode; never conflicts with down_enter/upward fullscreen/bright/vol/seek
+    assert.equal(canCenterVideoSwipeExpandPortraitStage({
+      eligible: true, isFullscreen: false, videoCollapsed: false, isExpanded: false, centerSwipeFullscreen: 'up_enter'
+    }), true);
+    assert.equal(canCenterVideoSwipeExpandPortraitStage({
+      eligible: true, isFullscreen: false, videoCollapsed: false, isExpanded: false, centerSwipeFullscreen: 'down_enter'
+    }), false);
+    assert.equal(canCenterVideoSwipeExpandPortraitStage({
+      eligible: true, isFullscreen: false, videoCollapsed: false, isExpanded: true, centerSwipeFullscreen: 'up_enter'
+    }), false);
+
+    assert.equal(playerClassifyPanIntent({
+      startX: 206, startY: 110, offsetX: 2, offsetY: 22, stageW: 412, stageH: 232,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'up_enter', allowCenterSwipeDownPortraitExpand: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    }), 'portrait_expand');
+    assert.equal(playerClassifyPanIntent({
+      startX: 206, startY: 110, offsetX: 2, offsetY: -22, stageW: 412, stageH: 232,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'up_enter', allowCenterSwipeDownPortraitExpand: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    }), 'fullscreen');
+    assert.equal(playerClassifyPanIntent({
+      startX: 60, startY: 110, offsetX: 1, offsetY: 22, stageW: 412, stageH: 232,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'up_enter', allowCenterSwipeDownPortraitExpand: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    }), 'brightness');
+    assert.equal(playerClassifyPanIntent({
+      startX: 360, startY: 110, offsetX: 1, offsetY: 22, stageW: 412, stageH: 232,
+      allowPending: false, isLive: false, durationMs: 60000, slideSeekOn: true,
+      centerSwipeFullscreen: 'up_enter', allowCenterSwipeDownPortraitExpand: true,
+      verticalGestureMode: 'left_bright_right_vol', smartGripInvertActive: false,
+      smartGripThumbLeft: false, leftSlideBrightness: true, rightSlideVolume: true
+    }), 'volume');
+
+    // Cross-ticket #557 x #563: Swiper rejects horizontal pan during portrait drag while keeping subSheetDismissing decoupled
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false, subSheetDismissing: false, anySheetOpen: false, portraitExpandDragging: true
+    }), true);
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false, portraitExpandDragging: false
+    }), false);
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false, subSheetDismissing: true, anySheetOpen: false, portraitExpandDragging: true
+    }), true);
+    assert.equal(playerShouldShowPortraitExpandHandle({
+      eligible: true, videoCollapsed: false, heroActive: false, windowRotating: false, orientationTransitioning: false
+    }), true);
+    assert.equal(playerShouldShowPortraitExpandHandle({
+      eligible: true, videoCollapsed: true, heroActive: false, windowRotating: false, orientationTransitioning: false
+    }), false);
+  });
+
+  it('persists portraitVideoPullExpand in playback domain, syncs StorageKeys/Settings/Search, and satisfies UI/Emoji gates', () => {
+    assert.equal(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, 'portraitVideoPullExpand');
+    const def = defaultAppSettings();
+    assert.equal(def.portraitVideoPullExpand, true);
+    assert.equal(classifyPrefsFieldDomain('portraitVideoPullExpand'), 'playback');
+
+    const disabled = Object.assign({}, def, { portraitVideoPullExpand: false });
+    const diff = computeChangedPrefsDomains(def, disabled);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.general, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND), true);
+    PrefsStore.syncRuntimeAppStorage(disabled);
+    assert.equal(AppStorage.get(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_portrait_video_pull_expand');
+    assert.ok(regItem !== undefined, 'sr_portrait_video_pull_expand must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.ok(matchSettingsSearchRank(regItem!, '竖屏视频 下拉放大', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '增大视频区域', false, false) > 0);
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets'), 'utf8');
+    const handleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+
+    assert.equal(backupSrc.includes("'portraitVideoPullExpand'"), true);
+    assert.equal(handleSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+    assert.equal(playerSrc.includes("handleId: 'player_portrait_expand_handle'"), true);
+    assert.equal(playerSrc.includes("handleId: 'player_portrait_expand_handle_classic'"), true);
+    assert.equal(settingsSrc.includes("id('settings_portrait_video_pull_expand_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_portrait_video_pull_expand_toggle_simple')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPortraitExpandRules.ets', rulesSrc],
+      ['PlayerPortraitExpandHandle.ets', handleSrc],
+      ['SettingsPlayerPages.ets', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 193: Mobile gRPC Search Engine, Spell-Correction & Web Non-Video Guard (#564)
+// ============================================================================
+describe('Suite 193: Mobile gRPC Search Engine, Spell-Correction & Web Non-Video Guard (#564)', () => {
+  it('maps Web sort orders, durations, clock strings and filters non-video ketang cards cleanly', () => {
+    assert.equal(BILI_GRPC_SEARCH_ALL, '/bilibili.polymer.app.search.v1.Search/SearchAll');
+    assert.equal(mapWebOrderToGrpcSearchOrder('totalrank'), GRPC_SEARCH_ORDER_DEFAULT);
+    assert.equal(mapWebOrderToGrpcSearchOrder(''), GRPC_SEARCH_ORDER_DEFAULT);
+    assert.equal(mapWebOrderToGrpcSearchOrder('click'), GRPC_SEARCH_ORDER_CLICK);
+    assert.equal(mapWebOrderToGrpcSearchOrder('pubdate'), GRPC_SEARCH_ORDER_PUBDATE);
+    assert.equal(mapWebOrderToGrpcSearchOrder('dm'), GRPC_SEARCH_ORDER_DANMAKU);
+    assert.equal(mapWebOrderToGrpcSearchOrder('stow'), -1);
+
+    assert.equal(mapDurationToGrpcDurationList(0), '');
+    assert.equal(mapDurationToGrpcDurationList(1), '1');
+    assert.equal(mapDurationToGrpcDurationList(4), '4');
+    assert.equal(mapDurationToGrpcDurationList(5), '');
+
+    assert.equal(parseSearchDurationText('8:52'), 532);
+    assert.equal(parseSearchDurationText('2:38:05'), 9485);
+    assert.equal(parseSearchDurationText('共5集 3:26:07'), 12367);
+    assert.equal(parseSearchDurationText('共2集 43:59'), 2639);
+    assert.equal(parseSearchDurationText('120'), 120);
+    assert.equal(parseSearchDurationText(''), 0);
+
+    // Web search/type mixes paid classroom cards (type: 'ketang', bvid: '', id: courseId) that must never become fake BV cards
+    assert.equal(isValidWebSearchVideoRaw({ type: 'ketang', id: 190402215, bvid: '' }), false);
+    assert.equal(isValidWebSearchVideoRaw({ type: 'live_room', id: 9961695, bvid: '' }), false);
+    assert.equal(isValidWebSearchVideoRaw({ type: 'video', id: 123, bvid: '' }), false);
+    assert.equal(isValidWebSearchVideoRaw({ type: 'video', aid: 117829139431432, bvid: '' }), true);
+    assert.equal(isValidWebSearchVideoRaw({ type: 'video', bvid: 'BV1gGU6zTELV' }), true);
+    assert.equal(isValidWebSearchVideoRaw({ bvid: 'BV1gGU6zTELV' }), true);
+
+    assert.equal(
+      extractCorrectedKeywordFromSuggest('滔搏电子竞技俱乐部', '已匹配"滔搏电子竞技俱乐部"的搜索结果', '滔博电子竞技俱乐部'),
+      '滔搏电子竞技俱乐部'
+    );
+    assert.equal(
+      extractCorrectedKeywordFromSuggest('', '已匹配"滔搏电子竞技俱乐部"的搜索结果', '滔博电子竞技俱乐部'),
+      '滔搏电子竞技俱乐部'
+    );
+    assert.equal(
+      extractCorrectedKeywordFromSuggest('滔搏电子竞技俱乐部', '', '滔搏电子竞技俱乐部'),
+      ''
+    );
+  });
+
+  it('encodes SearchAllRequest and decodes SearchAllResponse with spell correction, official UP, video, bangumi, ad skipping & pagination cursor', () => {
+    const reqBytes = encodeSearchAllReq({
+      keyword: '滔博电子竞技俱乐部',
+      order: GRPC_SEARCH_ORDER_PUBDATE,
+      tidList: '3',
+      durationList: '2',
+      isOrgQuery: true,
+      pageSize: 20,
+      nextCursor: 'CAIS_CURSOR_1'
+    });
+    assert.ok(reqBytes.byteLength > 20);
+    let pos = 0;
+    const seenFields: Record<number, string | number> = {};
+    while (pos < reqBytes.byteLength) {
+      const tag = readVarint(reqBytes, pos, reqBytes.byteLength);
+      assert.equal(tag.ok, true);
+      pos = tag.nextPos;
+      const fnum = Number(tag.val >> 3n);
+      const wire = Number(tag.val & 7n);
+      if (wire === 0) {
+        const v = readVarint(reqBytes, pos, reqBytes.byteLength);
+        seenFields[fnum] = Number(v.val);
+        pos = v.nextPos;
+      } else if (wire === 2) {
+        const sl = readLengthDelimited(reqBytes, pos, reqBytes.byteLength);
+        seenFields[fnum] = decodeUtf8Pure(reqBytes, sl.start, sl.end);
+        pos = sl.nextPos;
+      }
+    }
+    assert.equal(seenFields[1], '滔博电子竞技俱乐部');
+    assert.equal(seenFields[2], 2);
+    assert.equal(seenFields[3], '3');
+    assert.equal(seenFields[4], '2');
+    assert.equal(seenFields[7], 1);
+    assert.ok(typeof seenFields[10] === 'string' && seenFields[10].includes('CAIS_CURSOR_1'));
+
+    const resp: number[] = [];
+    appendStringField(resp, 1, '滔博电子竞技俱乐部');
+    appendStringField(resp, 2, 'track_999');
+
+    const sugCard: number[] = [];
+    appendStringField(sugCard, 1, '已匹配"滔搏电子竞技俱乐部"的搜索结果');
+    appendStringField(sugCard, 6, '滔搏电子竞技俱乐部');
+    const itemSug: number[] = [];
+    appendStringField(itemSug, 3, 'suggest_keyword');
+    appendBytesField(itemSug, 15, new Uint8Array(sugCard));
+    appendBytesField(resp, 4, new Uint8Array(itemSug));
+
+    const ovOrg: number[] = [];
+    appendIntField(ovOrg, 1, 1);
+    appendStringField(ovOrg, 2, '滔搏电子竞技俱乐部官方账号');
+    const auCard: number[] = [];
+    appendStringField(auCard, 1, '<em class="keyword">滔搏电子竞技俱乐部</em>');
+    appendStringField(auCard, 2, 'https://i0.hdslb.com/bfs/face/tes.jpg');
+    appendIntField(auCard, 6, 1105581);
+    appendIntField(auCard, 7, 6);
+    appendStringField(auCard, 8, '官方账号简介');
+    appendIntField(auCard, 9, 1);
+    appendIntField(auCard, 10, 836);
+    appendIntField(auCard, 11, 300634025);
+    appendIntField(auCard, 12, 9961695);
+    appendBytesField(auCard, 14, new Uint8Array(ovOrg));
+    appendIntField(auCard, 28, 2);
+    const itemAu: number[] = [];
+    appendStringField(itemAu, 2, '300634025');
+    appendStringField(itemAu, 3, 'author_new');
+    appendBytesField(itemAu, 23, new Uint8Array(auCard));
+    appendBytesField(resp, 4, new Uint8Array(itemAu));
+
+    const ovNone: number[] = [];
+    appendVarintField(ovNone, 1, 0xffffffffffffffffn);
+    const auUnv: number[] = [];
+    appendStringField(auUnv, 1, '普通用户');
+    appendIntField(auUnv, 11, 123456);
+    appendBytesField(auUnv, 14, new Uint8Array(ovNone));
+    const itemAuUnv: number[] = [];
+    appendStringField(itemAuUnv, 2, '123456');
+    appendStringField(itemAuUnv, 3, 'author_new');
+    appendBytesField(itemAuUnv, 23, new Uint8Array(auUnv));
+    appendBytesField(resp, 4, new Uint8Array(itemAuUnv));
+
+    const itemAd: number[] = [];
+    appendStringField(itemAd, 2, '99999');
+    appendStringField(itemAd, 3, 'video_ad');
+    appendStringField(itemAd, 25, '{"ad":true}');
+    appendBytesField(resp, 4, new Uint8Array(itemAd));
+
+    const svVideo: number[] = [];
+    appendStringField(svVideo, 1, 'BV1gGU6zTELV');
+    appendIntField(svVideo, 2, 44663767651);
+    const shareMsg: number[] = [];
+    appendBytesField(shareMsg, 2, new Uint8Array(svVideo));
+    const badgeMsg: number[] = [];
+    appendStringField(badgeMsg, 1, '充电专属');
+    const avCard: number[] = [];
+    appendStringField(avCard, 1, '历九弥新，向新而行-TES九周年短片');
+    appendStringField(avCard, 2, 'https://i0.hdslb.com/bfs/archive/tes9.jpg');
+    appendBytesField(avCard, 6, new Uint8Array(shareMsg));
+    appendIntField(avCard, 8, 23847);
+    appendIntField(avCard, 9, 56);
+    appendStringField(avCard, 10, '滔搏电子竞技俱乐部');
+    appendStringField(avCard, 12, '8:52');
+    appendBytesField(avCard, 13, new Uint8Array(badgeMsg));
+    appendIntField(avCard, 14, 300634025);
+    appendStringField(avCard, 22, 'https://i2.hdslb.com/bfs/face/tes.jpg');
+    appendIntField(avCard, 23, 1797930140);
+    const itemAv: number[] = [];
+    appendStringField(itemAv, 1, 'bilibili://video/117829139431432?player_width=1080&player_height=1920&player_rotate=0');
+    appendStringField(itemAv, 2, '117829139431432');
+    appendStringField(itemAv, 3, 'av');
+    appendBytesField(itemAv, 37, new Uint8Array(avCard));
+    appendBytesField(resp, 4, new Uint8Array(itemAv));
+
+    const epMsg: number[] = [];
+    appendStringField(epMsg, 2, '88001');
+    const bgmCard: number[] = [];
+    appendStringField(bgmCard, 1, '<em>孤独摇滚</em>！');
+    appendStringField(bgmCard, 2, 'https://i0.hdslb.com/bfs/bangumi/bocchi.jpg');
+    const scoreBuf = new ArrayBuffer(8);
+    new DataView(scoreBuf).setFloat64(0, 9.6, true);
+    const scoreBytes = new Uint8Array(scoreBuf);
+    bgmCard.push((9 << 3) | 1);
+    for (let i = 0; i < 8; i++) {
+      bgmCard.push(scoreBytes[i]);
+    }
+    appendStringField(bgmCard, 13, '全12话');
+    appendStringField(bgmCard, 15, '番剧');
+    appendBytesField(bgmCard, 16, new Uint8Array(epMsg));
+    appendIntField(bgmCard, 20, 43164);
+    const itemBgm: number[] = [];
+    appendStringField(itemBgm, 2, '43164');
+    appendStringField(itemBgm, 3, 'bangumi');
+    appendBytesField(itemBgm, 38, new Uint8Array(bgmCard));
+    appendBytesField(resp, 4, new Uint8Array(itemBgm));
+
+    const pagReply: number[] = [];
+    appendStringField(pagReply, 1, 'CAIS_NEXT_PAGE_2');
+    appendBytesField(resp, 11, new Uint8Array(pagReply));
+
+    const decoded = decodeSearchAllReply(new Uint8Array(resp), '滔博电子竞技俱乐部');
+    assert.equal(decoded.correctedKeyword, '滔搏电子竞技俱乐部');
+    assert.equal(decoded.nextCursor, 'CAIS_NEXT_PAGE_2');
+    assert.equal(decoded.videos.length, 1);
+    assert.equal(decoded.videos[0].bvid, 'BV1gGU6zTELV');
+    assert.equal(decoded.videos[0].cid, 44663767651);
+    assert.equal(decoded.videos[0].width, 1080);
+    assert.equal(decoded.videos[0].height, 1920);
+    assert.equal(decoded.videos[0].isChargeOnly, true);
+    assert.equal(decoded.authors.length, 2);
+    assert.equal(decoded.authors[0].uname, '滔搏电子竞技俱乐部');
+    assert.equal(decoded.authors[0].officialVerifyType, 1);
+    assert.equal(decoded.authors[0].isLive, false);
+    assert.equal(decoded.authors[1].officialVerifyType, -1);
+    assert.equal(decoded.bangumis.length, 1);
+    assert.equal(decoded.bangumis[0].seasonId, 43164);
+    assert.equal(decoded.bangumis[0].epId, 88001);
+    assert.equal(decoded.bangumis[0].score, '9.6');
+    assert.equal(decoded.bangumis[0].title, '孤独摇滚！');
+  });
+
+  it('deduplicates paginated search videos and promotes spell-corrected official UP over low-fan spoof account', () => {
+    const v1 = {
+      id: 'sg_1_BV1gGU6zTELV_0', bvid: 'BV1gGU6zTELV', aid: 117829139431432, cid: 1,
+      title: 'TES九周年', cover: '', ownerName: '滔搏电子竞技俱乐部', ownerMid: 300634025, ownerFace: '',
+      viewCount: 23800, danmakuCount: 56, likeCount: 0, duration: 532, pubdate: 1797930140,
+      tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
+    };
+    const v1Dup = Object.assign({}, v1, { id: 'sg_2_BV1gGU6zTELV_0', bvid: 'bv1gGU6zTELV' });
+    const v2 = Object.assign({}, v1, { id: 'sg_2_BV1HbmRzZEYt_1', bvid: 'BV1HbmRzZEYt', aid: 117799913525428, title: 'TES.Creme断开连接' });
+    const merged = mergeUniqueSearchVideos([v1], [v1Dup, v2]);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[1].bvid, 'BV1HbmRzZEYt');
+
+    const officialUp = {
+      mid: 300634025, uname: '滔搏电子竞技俱乐部', face: 'https://face/tes.jpg', sign: '官方',
+      fans: 1105581, videos: 836, officialVerify: 1, officialVerifyType: 1, officialVerifyDesc: '滔搏电子竞技俱乐部官方账号',
+      isLive: false, roomId: 9961695, level: 6, isUpuser: true
+    };
+    const spoofUp = {
+      mid: 396759977, uname: '滔博电子竞技俱乐部', face: '', sign: '',
+      fans: 40, videos: 0, officialVerifyType: -1, officialVerifyDesc: '', isLive: false, roomId: 0, level: 2, isUpuser: false
+    };
+    const combinedUps = mergeGrpcAuthorsIntoUps([officialUp], [spoofUp, officialUp]);
+    assert.equal(combinedUps.length, 2);
+    assert.equal(combinedUps[0].mid, 300634025);
+
+    const decision = resolveFeaturedSearchUp({
+      query: '滔搏电子竞技俱乐部',
+      ups: combinedUps,
+      videos: [v1, v2],
+      videoOrder: 'totalrank',
+      videoDuration: 0,
+      wordFilterActive: false
+    });
+    assert.ok(decision.up !== null);
+    assert.equal(decision.up!.mid, 300634025);
+    assert.equal(decision.matchKind, 'exact_name');
+
+    const mergedBgms = mergeUniqueSearchBangumis(
+      [{ seasonId: 43164, epId: 88001, title: '孤独摇滚', cover: '', badge: '番剧', indexShow: '全12话', score: '9.6', desc: '', seasonTypeName: '番剧' }],
+      [
+        { seasonId: 43164, epId: 88001, title: '孤独摇滚', cover: '', badge: '番剧', indexShow: '全12话', score: '9.6', desc: '', seasonTypeName: '番剧' },
+        { seasonId: 43165, epId: 88002, title: '孤独摇滚 总集篇', cover: '', badge: '电影', indexShow: '', score: '9.5', desc: '', seasonTypeName: '电影' }
+      ]
+    );
+    assert.equal(mergedBgms.length, 2);
+  });
+
+  it('locks down BiliFeedApi gRPC/App search routing, ketang guard, SearchPage correction banner (including empty-state escape hatch) & zero literal Emoji (#564)', () => {
+    const codecSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliSearchGrpcCodec.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const listenSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/ListenTabPage.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('BILI_GRPC_SEARCH_ALL'), true);
+    assert.equal(apiSrc.includes('fetchSearchAllGrpc('), true);
+    assert.equal(apiSrc.includes('fetchSearchAppRest('), true);
+    assert.equal(apiSrc.includes('isValidWebSearchVideoRaw(obj)'), true);
+    assert.equal(apiSrc.includes('mergeGrpcAuthorsIntoUps('), true);
+    assert.equal(apiSrc.includes('mergeUniqueSearchBangumis('), true);
+    assert.equal(apiSrc.includes('buildWebSearchHeaders('), true);
+    assert.equal(listenSrc.includes('BiliFeedApi.searchMusicVideos('), true);
+
+    assert.equal(pageSrc.includes('mergeUniqueSearchVideos('), true);
+    assert.equal(pageSrc.includes("id('search_correction_banner')"), true);
+    assert.equal(pageSrc.includes("id('search_correction_orig_btn')"), true);
+    assert.equal(pageSrc.includes('this.effectiveSearchKeyword()'), true);
+    assert.equal(pageSrc.includes('this.searchNextCursor'), true);
+    assert.ok(
+      pageSrc.split('this.spellCorrectionHeaderBanner()').length - 1 >= 3,
+      'SearchPage must render spellCorrectionHeaderBanner in both normal header and empty-state escape branches'
+    );
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['BiliSearchGrpcCodec.ets', codecSrc],
+      ['BiliFeedApi.ets', apiSrc],
+      ['SearchPage.ets', pageSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 194: Search Hot Ranking Full List Parsing, Multi-Tier Fetch & Sheet UX (#565 x #564)
+// ============================================================================
+describe('Suite 194: Search Hot Ranking Full List Parsing, Multi-Tier Fetch & Sheet UX (#565)', () => {
+  it('clamps limit to Web/App safe bounds, normalizes HTTPS badges, filters ads/dupes & preserves full 50-item ranking', () => {
+    assert.equal(SEARCH_HOT_PREVIEW_LIMIT, 14);
+    assert.equal(SEARCH_HOT_FULL_LIMIT, 50);
+    assert.equal(SEARCH_HOT_WEB_MAX_LIMIT, 50);
+
+    assert.equal(clampSearchHotLimit(0), 50);
+    assert.equal(clampSearchHotLimit(-5), 50);
+    assert.equal(clampSearchHotLimit(Number.NaN), 50);
+    assert.equal(clampSearchHotLimit(14), 14);
+    assert.equal(clampSearchHotLimit(50), 50);
+    assert.equal(clampSearchHotLimit(100), 50);
+
+    assert.equal(
+      normalizeSearchHotIconUrl(' http://i0.hdslb.com/bfs/activity-plat/test.png '),
+      'https://i0.hdslb.com/bfs/activity-plat/test.png'
+    );
+    assert.equal(
+      normalizeSearchHotIconUrl('//i0.hdslb.com/bfs/icon.png'),
+      'https://i0.hdslb.com/bfs/icon.png'
+    );
+    assert.equal(normalizeSearchHotIconUrl('https://i0.hdslb.com/bfs/ok.png'), 'https://i0.hdslb.com/bfs/ok.png');
+    assert.equal(normalizeSearchHotIconUrl('javascript:alert(1)'), '');
+    assert.equal(normalizeSearchHotIconUrl(''), '');
+
+    assert.equal(isCommercialSearchHotRaw({ is_commercial: 1 }), true);
+    assert.equal(isCommercialSearchHotRaw({ is_commercial: '1' }), true);
+    assert.equal(isCommercialSearchHotRaw({ is_commercial: true }), true);
+    assert.equal(isCommercialSearchHotRaw({ business: 'AD' }), true);
+    assert.equal(isCommercialSearchHotRaw({ goto: 'ad' }), true);
+    assert.equal(isCommercialSearchHotRaw({ stat_datas: { is_commercial: '1' } }), true);
+    assert.equal(isCommercialSearchHotRaw({ is_commercial: '0', stat_datas: { is_commercial: '0' } }), false);
+
+    const raw: Array<Record<string, Object>> = [
+      {
+        show_name: ' 热门标题一 ',
+        keyword: '热搜词一',
+        icon: 'http://i0.hdslb.com/bfs/hot.png',
+        heat_score: 2247858,
+        word_type: 9,
+        is_commercial: '0'
+      },
+      {
+        show_name: '广告推广词',
+        keyword: '广告推广词',
+        is_commercial: '1'
+      },
+      {
+        show_name: '热门标题一重复',
+        keyword: '热搜词一',
+        heat_score: 100
+      },
+      {
+        show_name: '   ',
+        keyword: ''
+      }
+    ];
+    for (let i = 2; i <= 55; i++) {
+      raw.push({
+        show_name: `热搜条目 ${i}`,
+        keyword: `热搜词 ${i}`,
+        icon: i % 5 === 0 ? '//i0.hdslb.com/bfs/new.png' : '',
+        heat_score: 500000 - i * 3000,
+        word_type: 8
+      });
+    }
+
+    const parsed = parseSearchHotItemList(raw, SEARCH_HOT_FULL_LIMIT);
+    assert.equal(parsed.length, 50);
+    assert.equal(parsed[0].rank, 1);
+    assert.equal(parsed[0].showName, '热门标题一');
+    assert.equal(parsed[0].keyword, '热搜词一');
+    assert.equal(parsed[0].id, 'hot_热搜词一');
+    assert.equal(parsed[0].icon, 'https://i0.hdslb.com/bfs/hot.png');
+    assert.equal(parsed[0].heatScore, 2247858);
+    assert.equal(parsed[0].wordType, 9);
+    assert.equal(parsed[1].rank, 2);
+    assert.equal(parsed[1].showName, '热搜条目 2');
+    assert.equal(parsed[49].rank, 50);
+    assert.equal(parsed[49].showName, '热搜条目 50');
+
+    const preview = sliceSearchHotPreview(parsed, SEARCH_HOT_PREVIEW_LIMIT);
+    assert.equal(preview.length, 14);
+    assert.equal(preview[13].rank, 14);
+    assert.equal(hasMoreSearchHotItems(parsed.length, SEARCH_HOT_PREVIEW_LIMIT), true);
+    assert.equal(hasMoreSearchHotItems(14, SEARCH_HOT_PREVIEW_LIMIT), false);
+    assert.equal(hasMoreSearchHotItems(10, SEARCH_HOT_PREVIEW_LIMIT), false);
+
+    assert.equal(resolveSearchHotQuery(parsed[0]), '热搜词一');
+    assert.equal(
+      resolveSearchHotQuery({ id: 'hot_x', rank: 1, showName: '仅展示名', keyword: '  ', icon: '', heatScore: 0, wordType: 0 }),
+      '仅展示名'
+    );
+
+    assert.equal(sameSearchHotItem(parsed[0], Object.assign({}, parsed[0])), true);
+    assert.equal(sameSearchHotItem(parsed[0], Object.assign({}, parsed[0], { rank: 2 })), false);
+    assert.equal(sameSearchHotItem(parsed[0], Object.assign({}, parsed[0], { heatScore: 1 })), false);
+
+    assert.equal(formatSearchHotHeat(0), '');
+    assert.equal(formatSearchHotHeat(-10), '');
+    assert.equal(formatSearchHotHeat(8500), '8500');
+    assert.equal(formatSearchHotHeat(2247858), '224.8万');
+    assert.equal(formatSearchHotHeat(125000000), '1.3亿');
+
+    assert.equal(resolveSearchHotSheetColumns(390), 1);
+    assert.equal(resolveSearchHotSheetColumns(559), 1);
+    assert.equal(resolveSearchHotSheetColumns(560), 2);
+    assert.equal(resolveSearchHotSheetColumns(840), 2);
+
+    assert.equal(shouldAutoRefreshFullHotRanking(10, false), true);
+    assert.equal(shouldAutoRefreshFullHotRanking(14, false), true);
+    assert.equal(shouldAutoRefreshFullHotRanking(15, false), false);
+    assert.equal(shouldAutoRefreshFullHotRanking(10, true), false);
+  });
+
+  it('arbitrates hot ranking sheet dismissal in SearchBackRules before exiting landing or popping page', () => {
+    const closeHot = resolveSearchBackAction({
+      historyActionSheetOpen: false,
+      orderSheetOpen: false,
+      hotRankingSheetOpen: true,
+      historyEditMode: true,
+      tabPopupOpen: false,
+      searched: false,
+      enteredFromLanding: true
+    });
+    assert.equal(closeHot, 'close_hot_ranking_sheet');
+    assert.equal(shouldConsumeSearchBackAction(closeHot), true);
+
+    assert.equal(
+      resolveSearchBackAction({
+        historyActionSheetOpen: true,
+        orderSheetOpen: false,
+        hotRankingSheetOpen: true,
+        historyEditMode: false,
+        tabPopupOpen: false,
+        searched: false,
+        enteredFromLanding: true
+      }),
+      'close_history_sheet'
+    );
+    assert.equal(
+      resolveSearchBackAction({
+        historyActionSheetOpen: false,
+        orderSheetOpen: true,
+        hotRankingSheetOpen: true,
+        historyEditMode: false,
+        tabPopupOpen: false,
+        searched: false,
+        enteredFromLanding: true
+      }),
+      'close_order_sheet'
+    );
+  });
+
+  it('wires 3-tier full hot-search API, SearchHotRankingSheet LazyForEach, SearchPage anchors, reactive ThemePalette & zero Emoji (#565)', () => {
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchHotRules.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchHotRankingSheet.ets'), 'utf8');
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const backSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchBackRules.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('static async fetchHotSearchList(limit: number = SEARCH_HOT_FULL_LIMIT): Promise<SearchHotItem[]>'), true);
+    assert.equal(apiSrc.includes("'/x/web-interface/wbi/search/square'"), true);
+    assert.equal(apiSrc.includes("'https://app.bilibili.com/x/v2/search/trending/ranking'"), true);
+    assert.equal(apiSrc.includes("'https://s.search.bilibili.com/main/hotword'"), true);
+    assert.equal(apiSrc.includes("{ 'limit': '14' }"), false, 'BiliFeedApi must not hardcode limit=14 for hot search');
+    assert.equal(apiSrc.includes('parseSearchHotItemList('), true);
+
+    assert.equal(sheetSrc.includes('struct SearchHotItemRow'), true);
+    assert.equal(sheetSrc.includes('struct SearchHotRankingSheetContent'), true);
+    assert.equal(sheetSrc.includes('ArrayDataSource<SearchHotItem>'), true);
+    assert.equal(sheetSrc.includes('LazyForEach(this.listDataSource,'), true);
+    assert.equal(sheetSrc.includes('resolveSearchHotSheetColumns(this.sheetWidthVp)'), true);
+    assert.equal(sheetSrc.includes("id('search_hot_ranking_sheet')"), true);
+    assert.equal(sheetSrc.includes("id('search_hot_ranking_list')"), true);
+    assert.equal(sheetSrc.includes("id('search_hot_sheet_refresh_btn')"), true);
+    assert.equal(sheetSrc.includes("id('search_hot_sheet_close_btn')"), true);
+    assert.equal(sheetSrc.includes("id('search_hot_sheet_item_' +"), true);
+    assert.equal(sheetSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+    const staticTokensColorRe = /\bTokens\.(accent|accentSoft|accentFg|fg|fg2|dim|dim2|dim3|surface|surface2|surface3|line|lineSoft|cardBg|panelBg|chipBg|bg|bg2)\b/;
+    assert.equal(staticTokensColorRe.test(sheetSrc), false, 'SearchHotRankingSheet must not read static Tokens.* colors');
+
+    assert.equal(searchSrc.includes("id('search_hot_full_btn')"), true);
+    assert.equal(searchSrc.includes("id('search_hot_more_footer_btn')"), true);
+    assert.equal(searchSrc.includes("id('search_hot_hide_btn')"), true);
+    assert.equal(searchSrc.includes('$$this.hotRankingSheetOpen'), true);
+    assert.equal(searchSrc.includes("action === 'close_hot_ranking_sheet'"), true);
+    assert.equal(searchSrc.includes('sliceSearchHotPreview(this.hotItems, SEARCH_HOT_PREVIEW_LIMIT)'), true);
+    assert.equal(searchSrc.includes('BiliFeedApi.fetchHotSearchList(SEARCH_HOT_FULL_LIMIT)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SearchHotRules.ets', rulesSrc],
+      ['SearchHotRankingSheet.ets', sheetSrc],
+      ['SearchBackRules.ets', backSrc],
+      ['SearchPage.ets', searchSrc],
+      ['BiliFeedApi.ets', apiSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 195: Danmaku Full-Pipeline Resilience — Scoped DisplaySync, Payload Validation, CID Reset & Live WS Recovery (#566)
+// ============================================================================
+describe('Suite 195: Danmaku Full-Pipeline Resilience — Scoped DisplaySync, Payload Validation, CID Reset & Live WS Recovery (#566)', () => {
+  it('validates seg.so payloads strictly so HTML/JSON/corrupt HTTP 200 responses are never cached as empty segments', () => {
+    assert.equal(classifyDanmakuSegmentPayload(304, '', new Uint8Array(0)), 'empty_valid');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', new Uint8Array(0)), 'empty_valid');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', new Uint8Array([0x0a, 0x05, 0x08, 0x01])), 'protobuf');
+    const jsonBytes = new TextEncoder().encode('  {"code":-352,"message":"风控"}');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/json; charset=utf-8', jsonBytes), 'json_error');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', jsonBytes), 'json_error');
+    const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html>412</html>');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'text/html', htmlBytes), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(200, '', htmlBytes), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'text/plain', new Uint8Array(0)), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', new Uint8Array([0x0b])), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', new Uint8Array([0x0c])), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(200, 'application/octet-stream', new Uint8Array([0x00])), 'invalid_payload');
+    assert.equal(classifyDanmakuSegmentPayload(412, '', new Uint8Array(0)), 'http_error');
+    assert.equal(classifyDanmakuSegmentPayload(500, '', null), 'http_error');
+
+    assert.equal(shouldRetryDanmakuWithWbiRefresh(200, 'json_error'), true);
+    assert.equal(shouldRetryDanmakuWithWbiRefresh(200, 'invalid_payload'), true);
+    assert.equal(shouldRetryDanmakuWithWbiRefresh(412, 'http_error'), true);
+    assert.equal(shouldRetryDanmakuWithWbiRefresh(403, 'http_error'), true);
+    assert.equal(shouldRetryDanmakuWithWbiRefresh(500, 'http_error'), false);
+
+    assert.equal(shouldAttemptGuestDanmakuFallback(true, 412, 'http_error'), true);
+    assert.equal(shouldAttemptGuestDanmakuFallback(true, 200, 'json_error'), true);
+    assert.equal(shouldAttemptGuestDanmakuFallback(true, 200, 'invalid_payload'), true);
+    assert.equal(shouldAttemptGuestDanmakuFallback(false, 412, 'http_error'), false);
+    assert.equal(shouldAttemptGuestDanmakuFallback(true, 502, 'http_error'), false);
+  });
+
+  it('guards DisplaySync background suspension, frame watchdog recovery, CID reset, and short-rewind ID clearing', () => {
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 120, 0, 5, true, true), false);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, false, 120, 0, 5, true, false), true);
+    assert.equal(shouldRunDanmakuDisplaySync(true, true, false, true, 0, 3, 2, true, true), false);
+
+    assert.equal(evaluateDanmakuSyncWatchdog(false, true, 0, 0, 4), 'ok');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, false, 0, 0, 4), 'ok');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 1, 0, 4), 'ok');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 0, 0, 4), 'restart');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 0, 1, 4), 'restart');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 0, 2, 4), 'recreate');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 0, 3, 4), 'recreate');
+    assert.equal(evaluateDanmakuSyncWatchdog(true, true, 0, 4, 4), 'give_up');
+
+    assert.equal(shouldResetDanmakuOnCidChange(1001, 2002), true);
+    assert.equal(shouldResetDanmakuOnCidChange(1001, 1001), false);
+    assert.equal(shouldResetDanmakuOnCidChange(0, 2002), false);
+
+    assert.equal(decideDanmakuTimeJump(1200, 1000, 1.0), 'normal');
+    assert.equal(decideDanmakuTimeJump(500, 1500, 1.0), 'rewind_reset_ids');
+    assert.equal(decideDanmakuTimeJump(10000, 1000, 1.0), 'clear_all');
+    assert.equal(decideDanmakuTimeJump(4000, 1000, 2.0), 'normal');
+    assert.equal(decideDanmakuTimeJump(6000, 1000, 2.0), 'clear_all');
+  });
+
+  it('refreshes live WS tokens on reconnect, backs off cleanly, and revives dropped sockets on foreground resume', () => {
+    assert.equal(LIVE_WS_MAX_RETRIES >= 6, true);
+    assert.equal(shouldLiveWsRefreshTokenOnReconnect(true, 1, 1000), true);
+    assert.equal(shouldLiveWsRefreshTokenOnReconnect(false, 1, 1000), false);
+    assert.equal(shouldLiveWsRefreshTokenOnReconnect(false, 2, 1000), true);
+    assert.equal(shouldLiveWsRefreshTokenOnReconnect(false, 1, LIVE_WS_TOKEN_REFRESH_AGE_MS), true);
+
+    assert.equal(computeLiveWsReconnectDelayMs(1), 600);
+    assert.equal(computeLiveWsReconnectDelayMs(2), 1200);
+    assert.equal(computeLiveWsReconnectDelayMs(3), 2400);
+    assert.equal(computeLiveWsReconnectDelayMs(4), 4000);
+    assert.equal(computeLiveWsReconnectDelayMs(5), 6000);
+    assert.equal(computeLiveWsReconnectDelayMs(6), 8000);
+
+    assert.equal(shouldReviveLiveWsOnForeground(true, false, 12345, false), true);
+    assert.equal(shouldReviveLiveWsOnForeground(true, false, 12345, true), false);
+    assert.equal(shouldReviveLiveWsOnForeground(false, false, 12345, false), false);
+    assert.equal(shouldReviveLiveWsOnForeground(true, true, 12345, false), false);
+    assert.equal(shouldReviveLiveWsOnForeground(true, false, 0, false), false);
+  });
+
+  it('locks down #566 scoped DisplaySync, Canvas.onReady, WBI retry/guest fallback, heroDanmakuMounted & sibling host wiring with zero Emoji', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuResilienceRules.ets'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'), 'utf8');
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuProto.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const wsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveWsClient.ets'), 'utf8');
+
+    assert.equal(overlaySrc.includes('runScopedTask('), true);
+    assert.equal(overlaySrc.includes('StorageKeys.APP_IN_BACKGROUND'), true);
+    assert.equal(overlaySrc.includes('.onReady(() => {'), true);
+    assert.equal(overlaySrc.includes('evaluateDanmakuSyncWatchdog('), true);
+    assert.equal(overlaySrc.includes('decideDanmakuTimeJump('), true);
+
+    assert.equal(protoSrc.includes('classifyDanmakuSegmentPayload('), true);
+    assert.equal(protoSrc.includes('shouldRetryDanmakuWithWbiRefresh('), true);
+    assert.equal(protoSrc.includes('shouldAttemptGuestDanmakuFallback('), true);
+    assert.equal(protoSrc.includes("'__guest__': '1'"), true);
+
+    assert.equal(playerSrc.includes('resetDanmakuForCidChange()'), true);
+    assert.equal(playerSrc.includes('shouldResetDanmakuOnCidChange('), true);
+    assert.equal(playerSrc.includes('!this.heroDanmakuMounted || this.deferredPostPushShownSync'), true);
+    assert.equal(playerSrc.includes('!this.heroDanmakuMounted || this.pendingDetailAfterHero !== null'), true);
+
+    assert.equal(storySrc.includes('shouldResetDanmakuOnCidChange('), true);
+    assert.equal(storySrc.includes('resetStoryDanmakuForCidChange()'), true);
+    assert.equal(liveSrc.includes('ensureLiveWsAliveOnResume()'), true);
+    assert.equal(liveSrc.includes('shouldReviveLiveWsOnForeground('), true);
+    assert.equal(wsSrc.includes('isConnectedOrConnecting(): boolean'), true);
+    assert.equal(wsSrc.includes('shouldLiveWsRefreshTokenOnReconnect('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['DanmakuResilienceRules.ets', rulesSrc],
+      ['DanmakuOverlay.ets', overlaySrc],
+      ['DanmakuProto.ets', protoSrc],
+      ['LiveWsClient.ets', wsSrc],
+      ['LivePlayerPage.ets', liveSrc]
     ];
     for (const [name, src] of checkedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');

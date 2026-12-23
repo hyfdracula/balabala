@@ -3357,6 +3357,20 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_player_intro_wrap_chips_toggle_simple')
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '竖屏视频下拉放大视频区域',
+                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可放大视频区域，上滑平滑恢复默认高度（默认开启）',
+                  isOn: this.cfg.portraitVideoPullExpand,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.portraitVideoPullExpand = v; });
+                    Toast.ok(v ? '已开启竖屏视频下拉放大视频区域' : '已关闭竖屏视频下拉放大');
+                  }
+                })
+                .id('settings_portrait_video_pull_expand_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -3872,6 +3886,20 @@ export struct SettingsPlayerPage {
                   }
                 })
                   .id('settings_split_drag_resize_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '竖屏视频下拉放大视频区域',
+                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时放大视频区域，上滑平滑恢复默认 16:9 高度（默认开启，对齐官方体验）',
+                  isOn: this.cfg.portraitVideoPullExpand,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.portraitVideoPullExpand = v; });
+                    Toast.ok(v ? '已开启竖屏视频下拉放大视频区域' : '已关闭竖屏视频下拉放大');
+                  }
+                })
+                  .id('settings_portrait_video_pull_expand_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),

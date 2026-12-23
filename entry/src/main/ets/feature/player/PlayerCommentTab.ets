@@ -300,6 +300,7 @@ export struct PlayerCommentTabView {
   onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onListTouch: (ev: TouchEvent) => void = () => {};
   onListWillScroll: (scrollOffset: number, scrollSource: ScrollSource) => void = () => {};
+  shouldBlockScrollForStageDrag: (scrollOffset: number, scrollSource: ScrollSource) => boolean = () => false;
   onListReachStart: () => void = () => {};
   onListScrollStop: () => void = () => {};
 
@@ -1026,8 +1027,12 @@ export struct PlayerCommentTabView {
         .onTouch((ev: TouchEvent) => {
           this.onListTouch(ev);
         })
-        .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
+        .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
+            return { offsetRemain: 0 };
+          }
           this.onListWillScroll(scrollOffset, scrollSource);
+          return undefined;
         })
         .onReachStart(() => {
           this.onListReachStart();

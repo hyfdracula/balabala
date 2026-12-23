@@ -2,6 +2,12 @@ import { util } from '@kit.ArkTS';
 import { DiagLog } from '../../common/DiagLog';
 import { DanmakuItem, VideoHighEnergy } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
+import {
+  classifyDanmakuSegmentPayload,
+  DanmakuPayloadVerdict,
+  shouldAttemptGuestDanmakuFallback,
+  shouldRetryDanmakuWithWbiRefresh
+} from './DanmakuResilienceRules';
 
 /**
  * 零依赖 Protobuf 线协议解码器（供同步直解与单测调用）：
@@ -382,18 +388,11 @@ export interface DanmakuSegmentResult {
   statusCode: number;
 }
 
-function isLikelyJsonErrorPayload(buffer: ArrayBuffer): boolean {
-  const bytes: Uint8Array = new Uint8Array(buffer);
-  let i: number = 0;
-  while (i < bytes.length && i < 16) {
-    const b: number = bytes[i];
-    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
-      i++;
-      continue;
-    }
-    return b === 0x7b; // '{'（正常 DmSegMobileReply 线协议首字段为 field 1 wire 2 = 0x0a，不会以 JSON 左花括号开头）
-  }
-  return false;
+interface DanmakuFetchAttempt {
+  done: boolean;
+  result: DanmakuSegmentResult;
+  verdict: DanmakuPayloadVerdict;
+  statusCode: number;
 }
 
 interface CachedDanmakuSegment {
@@ -453,12 +452,68 @@ export class BiliDanmakuApi {
     return decodeDanmakuSegmentChunked(buffer, isStale, 4);
   }
 
+  private static async tryFetchAndDecodeSegment(
+    url: string,
+    cacheKey: string,
+    extraHeaders?: Record<string, string>,
+    isStale?: () => boolean
+  ): Promise<DanmakuFetchAttempt> {
+    const res: HttpBytesResult = await BiliHttp.getBytes(url, extraHeaders);
+    if (isStale !== undefined && isStale()) {
+      return {
+        done: true,
+        result: { ok: false, items: [], statusCode: 0 },
+        verdict: 'http_error',
+        statusCode: 0
+      };
+    }
+    const ct: string = res.headers['content-type'] ?? '';
+    const bytes: Uint8Array | null = res.data !== null ? new Uint8Array(res.data) : null;
+    const verdict: DanmakuPayloadVerdict = classifyDanmakuSegmentPayload(res.statusCode, ct, bytes);
+    if (verdict === 'empty_valid') {
+      if (res.statusCode === 304) {
+        BiliDanmakuApi.putCachedSegment(cacheKey, []);
+      }
+      return {
+        done: true,
+        result: { ok: true, items: [], statusCode: res.statusCode },
+        verdict: verdict,
+        statusCode: res.statusCode
+      };
+    }
+    if (verdict === 'protobuf' && res.data !== null) {
+      const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(res.data, isStale);
+      if (isStale !== undefined && isStale()) {
+        return {
+          done: true,
+          result: { ok: false, items: [], statusCode: 0 },
+          verdict: 'http_error',
+          statusCode: 0
+        };
+      }
+      BiliDanmakuApi.putCachedSegment(cacheKey, items);
+      return {
+        done: true,
+        result: { ok: true, items: items, statusCode: res.statusCode },
+        verdict: verdict,
+        statusCode: res.statusCode
+      };
+    }
+    return {
+      done: false,
+      result: { ok: false, items: [], statusCode: res.statusCode },
+      verdict: verdict,
+      statusCode: res.statusCode
+    };
+  }
+
   /**
    * 拉取指定弹幕分片（每片 6 分钟，segmentIndex 从 1 开始）并返回明确成功/失败状态：
-   * - 优先走 WBI 签名 `/x/v2/dm/wbi/web/seg.so`（带 `buvid3` 与 `pid`），防风控返回 JSON `-352` 或 412；
-   * - 区分 B 站 304（该分片确无弹幕，记为成功空列表）与网络/风控失败（返回 `ok: false` 允许后续自动重试）；
-   * - WBI 路径异常或返回 JSON 风控响应时自动回退 `/x/v2/dm/web/seg.so` 重试一次；
-   * - 支持近期 4 片轻量 LRU 缓存与 `isStale` 切视频即刻中止解码。
+   * - 优先走 WBI 签名 `/x/v2/dm/wbi/web/seg.so`（带 `buvid3` 与 `pid`），校验响应 Content-Type 与 Protobuf 首字段结构，
+   *   彻底杜绝 CDN/WAF 返回 200 HTML/JSON 风控页被误解码为空列表并永久缓存；
+   * - 当 WBI 触发风控/失效（JSON `-352` / `412` / `403`）时，先强刷 WBI 密钥并真正重试一次 WBI 接口；
+   * - 仍失败时依次回退传统 `/x/v2/dm/web/seg.so` 与游客态（仅 `buvid3/buvid4`）WBI 接口保底，最大程度消除登录态风控导致弹幕失灵；
+   * - 区分 B 站 304（该分片确无弹幕，记为成功空列表）与网络/风控失败（返回 `ok: false` 允许后续自动重试）。
    */
   static async fetchSegmentResult(
     cid: number,
@@ -493,81 +548,97 @@ export class BiliDanmakuApi {
     }
 
     let lastStatus: number = 0;
-    let wbiJsonBlocked: boolean = false;
+    let lastVerdict: DanmakuPayloadVerdict = 'http_error';
+
+    // 1. 首选 WBI 签名接口
     try {
       const signed: Record<string, string> = await BiliHttp.signWbiParams(baseParams);
       if (isStale !== undefined && isStale()) {
         return { ok: false, items: [], statusCode: 0 };
       }
       const wbiUrl: string = BILI_API_BASE + '/x/v2/dm/wbi/web/seg.so?' + BiliHttp.buildQuery(signed);
-      const res: HttpBytesResult = await BiliHttp.getBytes(wbiUrl);
-      if (isStale !== undefined && isStale()) {
-        return { ok: false, items: [], statusCode: 0 };
+      const attempt1 = await BiliDanmakuApi.tryFetchAndDecodeSegment(wbiUrl, cacheKey, undefined, isStale);
+      if (attempt1.done) {
+        return attempt1.result;
       }
-      lastStatus = res.statusCode;
-      if (res.statusCode === 304) {
-        BiliDanmakuApi.putCachedSegment(cacheKey, []);
-        return { ok: true, items: [], statusCode: 304 };
-      }
-      if (res.ok && res.data !== null) {
-        if (res.data.byteLength === 0) {
-          BiliDanmakuApi.putCachedSegment(cacheKey, []);
-          return { ok: true, items: [], statusCode: res.statusCode };
-        }
-        if (!isLikelyJsonErrorPayload(res.data)) {
-          const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(res.data, isStale);
-          if (isStale !== undefined && isStale()) {
-            return { ok: false, items: [], statusCode: 0 };
-          }
-          BiliDanmakuApi.putCachedSegment(cacheKey, items);
-          return { ok: true, items: items, statusCode: res.statusCode };
-        }
-        wbiJsonBlocked = true;
-      }
+      lastStatus = attempt1.statusCode > 0 ? attempt1.statusCode : lastStatus;
+      lastVerdict = attempt1.verdict;
     } catch (_we) {
     }
 
     if (isStale !== undefined && isStale()) {
       return { ok: false, items: [], statusCode: 0 };
     }
-    if (wbiJsonBlocked) {
+
+    // 2. 若命中 WBI 风控/失效，强制刷新 WBI 密钥后真正重试 WBI 接口
+    if (shouldRetryDanmakuWithWbiRefresh(lastStatus, lastVerdict)) {
       try {
         await BiliHttp.getWbiMixinKey(true);
-      } catch (_ke) {
-      }
-    }
-    if (isStale !== undefined && isStale()) {
-      return { ok: false, items: [], statusCode: 0 };
-    }
-
-    const legacyUrl: string = BILI_API_BASE + '/x/v2/dm/web/seg.so?type=1&oid=' +
-      String(cid) + (aid > 0 ? ('&pid=' + String(Math.floor(aid))) : '') +
-      '&segment_index=' + String(segmentIndex);
-    const fallbackRes: HttpBytesResult = await BiliHttp.getBytes(legacyUrl);
-    if (isStale !== undefined && isStale()) {
-      return { ok: false, items: [], statusCode: 0 };
-    }
-    lastStatus = fallbackRes.statusCode > 0 ? fallbackRes.statusCode : lastStatus;
-    if (fallbackRes.statusCode === 304) {
-      BiliDanmakuApi.putCachedSegment(cacheKey, []);
-      return { ok: true, items: [], statusCode: 304 };
-    }
-    if (fallbackRes.ok && fallbackRes.data !== null) {
-      if (fallbackRes.data.byteLength === 0) {
-        BiliDanmakuApi.putCachedSegment(cacheKey, []);
-        return { ok: true, items: [], statusCode: fallbackRes.statusCode };
-      }
-      if (!isLikelyJsonErrorPayload(fallbackRes.data)) {
-        const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(fallbackRes.data, isStale);
         if (isStale !== undefined && isStale()) {
           return { ok: false, items: [], statusCode: 0 };
         }
-        BiliDanmakuApi.putCachedSegment(cacheKey, items);
-        return { ok: true, items: items, statusCode: fallbackRes.statusCode };
+        const retrySigned: Record<string, string> = await BiliHttp.signWbiParams(baseParams);
+        if (isStale !== undefined && isStale()) {
+          return { ok: false, items: [], statusCode: 0 };
+        }
+        const retryWbiUrl: string = BILI_API_BASE + '/x/v2/dm/wbi/web/seg.so?' + BiliHttp.buildQuery(retrySigned);
+        const attempt2 = await BiliDanmakuApi.tryFetchAndDecodeSegment(retryWbiUrl, cacheKey, undefined, isStale);
+        if (attempt2.done) {
+          return attempt2.result;
+        }
+        lastStatus = attempt2.statusCode > 0 ? attempt2.statusCode : lastStatus;
+        lastVerdict = attempt2.verdict;
+      } catch (_re) {
       }
     }
 
-    DiagLog.record('DM', 'seg_fail cid=' + String(cid) + ' seg=' + String(segmentIndex) + ' http=' + String(lastStatus));
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
+
+    // 3. 回退传统 seg.so 接口
+    const legacyUrl: string = BILI_API_BASE + '/x/v2/dm/web/seg.so?type=1&oid=' +
+      String(cid) + (aid > 0 ? ('&pid=' + String(Math.floor(aid))) : '') +
+      '&segment_index=' + String(segmentIndex);
+    try {
+      const attempt3 = await BiliDanmakuApi.tryFetchAndDecodeSegment(legacyUrl, cacheKey, undefined, isStale);
+      if (attempt3.done) {
+        return attempt3.result;
+      }
+      lastStatus = attempt3.statusCode > 0 ? attempt3.statusCode : lastStatus;
+      lastVerdict = attempt3.verdict;
+    } catch (_le) {
+    }
+
+    if (isStale !== undefined && isStale()) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
+
+    // 4. 登录态风控保底：剥离登录 Cookie，仅以 buvid3/buvid4 游客态走 WBI 拉取一次
+    if (shouldAttemptGuestDanmakuFallback(BiliHttp.hasLoginCookie(), lastStatus, lastVerdict)) {
+      try {
+        const guestSigned: Record<string, string> = await BiliHttp.signWbiParams(baseParams);
+        if (isStale !== undefined && isStale()) {
+          return { ok: false, items: [], statusCode: 0 };
+        }
+        const guestWbiUrl: string = BILI_API_BASE + '/x/v2/dm/wbi/web/seg.so?' + BiliHttp.buildQuery(guestSigned);
+        const attempt4 = await BiliDanmakuApi.tryFetchAndDecodeSegment(
+          guestWbiUrl,
+          cacheKey,
+          { '__guest__': '1' },
+          isStale
+        );
+        if (attempt4.done) {
+          return attempt4.result;
+        }
+        lastStatus = attempt4.statusCode > 0 ? attempt4.statusCode : lastStatus;
+        lastVerdict = attempt4.verdict;
+      } catch (_ge) {
+      }
+    }
+
+    DiagLog.record('DM', 'seg_fail cid=' + String(cid) + ' seg=' + String(segmentIndex) +
+      ' http=' + String(lastStatus) + ' verdict=' + lastVerdict);
     return { ok: false, items: [], statusCode: lastStatus };
   }
 

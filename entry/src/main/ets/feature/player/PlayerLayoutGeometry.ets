@@ -23,6 +23,11 @@ import {
   scaleControlDim
 } from './PlayerControlLayout';
 import { CutoutRectVp, WindowCutoutSnapshot } from '../../common/SafeArea';
+import {
+  PortraitStageExpandBounds,
+  resolvePortraitStageEffectiveHeight,
+  resolvePortraitStageExpandBounds
+} from './PlayerPortraitExpandRules';
 
 export {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -93,6 +98,16 @@ export interface PlayerViewport {
   portraitSplitRatio?: number;
   /** 正在拖动分栏分隔条时的实时目标舞台宽度（vp，>0 时优先生效并按安全边界裁剪） */
   dragStageWidthVp?: number;
+  /** 竖屏视频下拉放大当前是否处于放大态（仅非全屏、非分栏、非收起态生效） */
+  portraitStageExpanded?: boolean;
+  /** 竖屏视频下拉放大实时拖拽中的目标舞台高度（vp，>0 时优先生效并按安全边界裁剪） */
+  portraitStageDragHeightVp?: number;
+  /** 是否启用竖屏视频下拉放大舞台（默认 true） */
+  portraitStageExpandEnabled?: boolean;
+  /** 是否处于纯音频听视频模式（纯音频态自动关闭竖屏下拉放大） */
+  audioOnlyMode?: boolean;
+  /** 是否处于下方双栏信息面板模式（双栏模式自动关闭单栏下拉放大） */
+  bottomDualPanel?: boolean;
 }
 
 export const COLLAPSED_STAGE_HEIGHT_VP: number = 48;
@@ -291,16 +306,46 @@ export function geoEffectiveStageW(vp: PlayerViewport): number {
   return winW;
 }
 
+/** 计算当前视口下竖屏视频下拉放大舞台的安全上下界（纯函数，复用于几何与手势解算）。 */
+export function geoPortraitStageExpandBounds(vp: PlayerViewport): PortraitStageExpandBounds {
+  const normalH: number = geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+  return resolvePortraitStageExpandBounds({
+    winW: vp.winW,
+    winH: vp.winH,
+    topInset: vp.topInset,
+    normalH: normalH,
+    isFullscreen: vp.isFullscreen,
+    isWideSplit: geoIsWideSplitLayout(vp),
+    isBottomDual: vp.bottomDualPanel === true,
+    isLive: vp.isLive,
+    videoW: vp.videoW,
+    videoH: vp.videoH,
+    enabled: vp.portraitStageExpandEnabled !== false,
+    audioOnlyMode: vp.audioOnlyMode === true
+  });
+}
+
+/** 竖屏非收起态当前生效的舞台高度（融合默认 16:9 与竖屏视频下拉放大/实时拖拽高度）。 */
+export function geoResolvedPortraitStageHeight(vp: PlayerViewport): number {
+  const bounds: PortraitStageExpandBounds = geoPortraitStageExpandBounds(vp);
+  return resolvePortraitStageEffectiveHeight(
+    bounds,
+    vp.portraitStageExpanded === true,
+    vp.portraitStageDragHeightVp !== undefined ? vp.portraitStageDragHeightVp : -1
+  );
+}
+
 /**
  * 同步计算舞台逻辑高度（与 Flex 舞台尺寸表达式严格对齐）：
- * 竖屏收起视频时舞台容器仅剩 48vp，但 XComponent 渲染尺寸仍按完整竖屏舞台高度计算，避免展开瞬间画面跳缩裁切。
+ * 竖屏收起视频时舞台容器仅剩 48vp，但 XComponent 渲染尺寸仍按完整竖屏舞台高度计算，避免展开瞬间画面跳缩裁切；
+ * 竖屏视频下拉放大或实时拖拽时同步更新 XComponent 逻辑舞台高度，确保画面实时等比放大与弹幕/字幕对齐。
  */
 export function geoEffectiveStageH(vp: PlayerViewport): number {
   const winH: number = vp.winH > 100 ? vp.winH : (vp.stageH > 100 ? vp.stageH : 844);
   if (vp.isFullscreen || geoIsWideSplitLayout(vp)) {
     return winH;
   }
-  return geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+  return geoResolvedPortraitStageHeight(vp);
 }
 
 export function geoIsVideoCollapsedActive(vp: PlayerViewport, videoCollapsed: boolean): boolean {
@@ -310,7 +355,7 @@ export function geoIsVideoCollapsedActive(vp: PlayerViewport, videoCollapsed: bo
 export function geoActivePortraitStageHeight(vp: PlayerViewport, videoCollapsed: boolean): number {
   return geoIsVideoCollapsedActive(vp, videoCollapsed)
     ? COLLAPSED_STAGE_HEIGHT_VP
-    : geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+    : geoResolvedPortraitStageHeight(vp);
 }
 
 /** 折叠屏/大屏展开态视频下方双栏（左简介推荐 / 右评论）是否满足开启条件（不含全屏期间的状态保持）。 */
