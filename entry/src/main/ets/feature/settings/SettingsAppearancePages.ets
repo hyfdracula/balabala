@@ -60,12 +60,20 @@ import {
   Motion,
   MOTION_VIVID
 } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark } from '../../common/Theme';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ACCENT_PRESETS, AccentPreset, ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  PlayerInfoBoxStyle,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleShortLabel,
+  playerInfoBoxStyleToastText
+} from '../player/PlayerInfoBoxStylePolicy';
+import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
   SettingsAdvancedVisualPage,
   countPowerVisualSwitches,
@@ -190,6 +198,7 @@ const HOME_SWIPE_OPTIONS: PickOption[] = [
 @Component
 export struct SettingsAppearancePage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_appearance');
   @Prop anchorId: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -276,6 +285,7 @@ export struct SettingsAppearancePage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -1838,6 +1848,15 @@ export struct SettingsAppearancePage {
       .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+    } else if (this.activeSheet === 'infoBoxStyle') {
+      PlayerInfoBoxStyleSheet({
+        selectedStyle: normalizePlayerInfoBoxStyle(this.cfg.playerInfoBoxStyle),
+        onSelect: (style: PlayerInfoBoxStyle) => {
+          const normalized: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(style);
+          this.save((c: AppSettings) => { c.playerInfoBoxStyle = normalized; });
+          Toast.ok(playerInfoBoxStyleToastText(normalized));
+        }
+      })
     } else if (this.activeSheet === 'homeSwipe') {
       OptionSheetContent({
         title: '首页横滑切频道防误触阈值',
@@ -2091,6 +2110,18 @@ export struct SettingsAppearancePage {
                   cardDelay: this.cardDelayOf('c_ui', 380),
                   onTap: () => { this.openSheet('layout'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '卡片与信息区样式',
+                  subtitle: '圆角卡片式（默认）或官方方形接续式（首页推荐、评论区、相关推荐与搜索同步生效）',
+                  valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_ui', 380),
+                  onTap: () => { this.openSheet('infoBoxStyle'); }
+                })
+                  .id('settings_appearance_info_box_style_row')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
@@ -2108,7 +2139,11 @@ export struct SettingsAppearancePage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'layout', this.pal))
+              .border(settingsCardBorder(
+                this.hdsOn,
+                this.highlightAnchor === 'layout' || this.highlightAnchor === 'info_box_style',
+                this.pal
+              ))
               .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -2126,6 +2161,7 @@ export struct SettingsAppearancePage {
               .onAreaChange((_o: Area, n: Area) => {
                 this.wave.record('c_ui', n);
                 this.recordAnchor('layout', n);
+                this.recordAnchor('info_box_style', n);
               })
 
               if (!this.simpleSettingsMode) {
@@ -2509,6 +2545,10 @@ export struct SettingsAppearancePage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

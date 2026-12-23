@@ -2410,7 +2410,7 @@ export struct PlayerIntroTabView {
           }
         }
 
-        // UP 主合集与系列快捷入口（默认单行横向滑动，开启「合集·系列与标签换行显示」后多行自动换行完整展示）
+        // UP 主合集与系列快捷入口（默认多行自动换行完整展示；关闭「合集·系列与标签换行显示」可切回单行横向滑动）
         if (!this.isLive && !this.isBangumi && this.introOwnerCollections().length > 0) {
           if (this.playerIntroWrapChips) {
             Flex({
@@ -2599,7 +2599,7 @@ export struct PlayerIntroTabView {
           })
         }
 
-        // 视频标签（独立中性灰描边胶囊；默认单行横向滑动，开启「合集·系列与标签换行显示」后多行自动换行完整展示）
+        // 视频标签（独立中性灰描边胶囊；默认多行自动换行完整展示；关闭「合集·系列与标签换行显示」可切回单行横向滑动）
         if (this.introNormalizedVideoTags().length > 0) {
           if (this.playerIntroWrapChips) {
             Flex({
@@ -2702,13 +2702,16 @@ export struct PlayerIntroTabView {
               })
                 .reuseId(this.introLayout().relatedRowFlat ? 'player_rel_flat_1col' : 'player_rel_card_1col')
             } else {
-              Row({ space: 10 }) {
+              Row({ space: this.introLayout().continuous ? 12 : 10 }) {
                 ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
                   Column() {
                     VideoCardView({
                       item: item,
                       columns: 1,
                       compactList: this.panelWinW < 740,
+                      flatContinuous: this.introLayout().relatedRowFlat,
+                      flatPadH: this.introLayout().multiColItemPadH,
+                      flatPadV: this.introLayout().relatedRowPadV,
                       enableBloom: (row.rowIndex * row.cols + cIdx) < 8,
                       entered: this.relatedEntered,
                       distanceVp: (row.rowIndex * row.cols + cIdx) * 68,
@@ -2722,7 +2725,7 @@ export struct PlayerIntroTabView {
                         this.onNotInterestedRelated(v, reason);
                       }
                     })
-                      .reuseId('player_rel_card_grid')
+                      .reuseId(this.introLayout().relatedRowFlat ? 'player_rel_flat_grid' : 'player_rel_card_grid')
                   }
                   .layoutWeight(1)
                 }, (item: VideoCardItem) => 'rel_' + item.id)

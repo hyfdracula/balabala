@@ -4,6 +4,7 @@ import { BigImageSizeCache, BigImageSizeEntry } from './BigImageSizeRules';
 import { nextMonotonicBigImageTick } from './BigImageViewerRules';
 import { DiagLog } from './DiagLog';
 import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
+import { HeroSpringPairSpec, resolveHeroSpringSpec } from './PageTransitionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { PrefsStore } from '../core/storage/PrefsStore';
 
@@ -106,35 +107,60 @@ export class HeroTransition {
   private static activeNavFinish: (() => void) | null = null;
   private static activeNavKind: string = '';
 
-  /** 卡片展开至播放页的舒展弹簧（临界阻尼，无明显过冲） */
-  static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 460, 43);
-  /** 播放页一镜到底非线性变速进场曲线（优雅档舒展柔滑、均衡档利落平衡、快速档疾速直达） */
+  /** 卡片展开至播放页的舒展弹簧（欠阻尼柔弹，适度延长缓冲期供首帧加载） */
+  static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 29.5);
+  /** 播放页一镜到底灵动档三档物理回弹曲线 */
+  static readonly playerOpenSpring: ICurve = curves.springMotion(0.46, 0.80);
+  static readonly playerOpenSpringElegant: ICurve = curves.springMotion(0.76, 0.78);
+  static readonly playerOpenSpringFast: ICurve = curves.springMotion(0.27, 0.85);
+  /** 播放页一镜到底经典档非线性变速进场曲线 */
   static readonly playerOpenCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly playerOpenCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.30, 1.0);
   static readonly playerOpenCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
-  /** 播放页内切换推荐视频与返回上一视频的非线性轻盈曲线 */
+  /** 播放页内切换推荐视频与返回上一视频的物理回弹 / 经典非线性曲线 */
+  static readonly switchSpring: ICurve = curves.springMotion(0.42, 0.82);
+  static readonly switchSpringElegant: ICurve = curves.springMotion(0.70, 0.80);
+  static readonly switchSpringFast: ICurve = curves.springMotion(0.25, 0.86);
   static readonly switchCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly switchCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.32, 1.0);
   static readonly switchCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
-  /** 搜索/Story 圆钮弹出并平滑扩充至全屏的三档物理弹簧（临界阻尼零晃动，自然角频率按速度档严格拉开） */
-  static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 420, 41);
-  static readonly searchOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 150, 24.5);
-  static readonly searchOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 1150, 68);
-  /** 播放页 / 搜索页 / Story / 大图归位至源元素的非线性沉稳收敛曲线 */
+  /** 搜索/Story 圆钮弹出并平滑扩充至全屏的三档物理回弹弹簧（灵动档欠阻尼柔弹，经典档临界阻尼无过冲） */
+  static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 29.5);
+  static readonly searchOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 128, 17.6);
+  static readonly searchOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 960, 52.0);
+  static readonly searchOpenClassic: ICurve = curves.interpolatingSpring(0, 1, 340, 36.9);
+  static readonly searchOpenClassicElegant: ICurve = curves.interpolatingSpring(0, 1, 128, 22.6);
+  static readonly searchOpenClassicFast: ICurve = curves.interpolatingSpring(0, 1, 960, 62.0);
+  /** 播放页 / 搜索页 / Story / 大图归位至源元素的物理轻弹 / 经典收敛曲线 */
+  static readonly closeSpring: ICurve = curves.springMotion(0.40, 0.84);
+  static readonly closeSpringElegant: ICurve = curves.springMotion(0.68, 0.82);
+  static readonly closeSpringFast: ICurve = curves.springMotion(0.24, 0.87);
   static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly closeCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.32, 1.0);
   static readonly closeCurveFast: ICurve = curves.cubicBezierCurve(0.24, 0.90, 0.34, 1.0);
-  /** 大图展开的三档物理弹簧 */
-  static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 380, 39);
-  static readonly imageOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 135, 23);
-  static readonly imageOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 1020, 64);
+  /** 大图展开的三档物理回弹弹簧（灵动档欠阻尼柔弹，经典档临界阻尼） */
+  static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 310, 28.2);
+  static readonly imageOpenSpringElegant: ICurve = curves.interpolatingSpring(0, 1, 116, 16.8);
+  static readonly imageOpenSpringFast: ICurve = curves.interpolatingSpring(0, 1, 860, 49.2);
+  static readonly imageOpenClassic: ICurve = curves.interpolatingSpring(0, 1, 310, 35.2);
+  static readonly imageOpenClassicElegant: ICurve = curves.interpolatingSpring(0, 1, 116, 21.5);
+  static readonly imageOpenClassicFast: ICurve = curves.interpolatingSpring(0, 1, 860, 58.6);
   /** 视频全屏切入/切出专用非线性变速曲线（顺滑舒展、零突兀停顿） */
   static readonly fullscreenCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly fullscreenCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.32, 1.0);
   static readonly fullscreenCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
 
-  static playerOpenCurveFor(speed?: string): ICurve {
+  static playerOpenCurveFor(speed?: string, mode?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (Motion.isFlagship(mode)) {
+      if (s === ANIM_SPEED_ELEGANT) {
+        return HeroTransition.playerOpenSpringElegant;
+      }
+      if (s === ANIM_SPEED_FAST) {
+        return HeroTransition.playerOpenSpringFast;
+      }
+      return HeroTransition.playerOpenSpring;
+    }
     if (s === ANIM_SPEED_ELEGANT) {
       return HeroTransition.playerOpenCurveElegant;
     }
@@ -145,11 +171,22 @@ export class HeroTransition {
   }
 
   static playerOpenDuration(speed?: string): number {
-    return Motion.scaleDuration(315, speed, 110);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: HeroSpringPairSpec = resolveHeroSpringSpec(s);
+    return spec.openNominalMs;
   }
 
-  static playerCloseCurveFor(speed?: string): ICurve {
+  static playerCloseCurveFor(speed?: string, mode?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (Motion.isFlagship(mode)) {
+      if (s === ANIM_SPEED_ELEGANT) {
+        return HeroTransition.closeSpringElegant;
+      }
+      if (s === ANIM_SPEED_FAST) {
+        return HeroTransition.closeSpringFast;
+      }
+      return HeroTransition.closeSpring;
+    }
     if (s === ANIM_SPEED_ELEGANT) {
       return HeroTransition.closeCurveElegant;
     }
@@ -160,11 +197,22 @@ export class HeroTransition {
   }
 
   static playerCloseDuration(toPip: boolean = false, speed?: string): number {
-    return Motion.scaleDuration(toPip ? 265 : 280, speed, 100);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: HeroSpringPairSpec = resolveHeroSpringSpec(s);
+    return toPip ? spec.pipCloseNominalMs : spec.closeNominalMs;
   }
 
-  static switchCurveFor(speed?: string): ICurve {
+  static switchCurveFor(speed?: string, mode?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (Motion.isFlagship(mode)) {
+      if (s === ANIM_SPEED_ELEGANT) {
+        return HeroTransition.switchSpringElegant;
+      }
+      if (s === ANIM_SPEED_FAST) {
+        return HeroTransition.switchSpringFast;
+      }
+      return HeroTransition.switchSpring;
+    }
     if (s === ANIM_SPEED_ELEGANT) {
       return HeroTransition.switchCurveElegant;
     }
@@ -175,11 +223,22 @@ export class HeroTransition {
   }
 
   static switchDuration(hasFlyer: boolean, speed?: string): number {
-    return Motion.scaleDuration(hasFlyer ? 275 : 235, speed, 95);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: HeroSpringPairSpec = resolveHeroSpringSpec(s);
+    return hasFlyer ? spec.switchFlyNominalMs : spec.switchPlainNominalMs;
   }
 
-  static searchOpenSpringFor(speed?: string): ICurve {
+  static searchOpenSpringFor(speed?: string, mode?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (!Motion.isFlagship(mode)) {
+      if (s === ANIM_SPEED_ELEGANT) {
+        return HeroTransition.searchOpenClassicElegant;
+      }
+      if (s === ANIM_SPEED_FAST) {
+        return HeroTransition.searchOpenClassicFast;
+      }
+      return HeroTransition.searchOpenClassic;
+    }
     if (s === ANIM_SPEED_ELEGANT) {
       return HeroTransition.searchOpenSpringElegant;
     }
@@ -190,11 +249,22 @@ export class HeroTransition {
   }
 
   static searchCloseDuration(speed?: string): number {
-    return Motion.scaleDuration(280, speed, 100);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: HeroSpringPairSpec = resolveHeroSpringSpec(s);
+    return spec.searchCloseNominalMs;
   }
 
-  static imageOpenSpringFor(speed?: string): ICurve {
+  static imageOpenSpringFor(speed?: string, mode?: string): ICurve {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (!Motion.isFlagship(mode)) {
+      if (s === ANIM_SPEED_ELEGANT) {
+        return HeroTransition.imageOpenClassicElegant;
+      }
+      if (s === ANIM_SPEED_FAST) {
+        return HeroTransition.imageOpenClassicFast;
+      }
+      return HeroTransition.imageOpenClassic;
+    }
     if (s === ANIM_SPEED_ELEGANT) {
       return HeroTransition.imageOpenSpringElegant;
     }
@@ -216,14 +286,14 @@ export class HeroTransition {
   }
 
   static fullscreenDuration(speed?: string): number {
-    return Motion.scaleDuration(265, speed, 95);
+    return Motion.scaleDuration(285, speed, 105);
   }
 
   /** 登记当前在途的 Navigation 自定义转场收尾句柄，同时升格全局动画优先级防止后台预缓存抢占帧时间 */
   static beginNavTransition(kind: string, finishFn: () => void): void {
     HeroTransition.activeNavKind = kind;
     HeroTransition.activeNavFinish = finishFn;
-    Motion.beginTransitionPriority('hero_nav', Motion.scaleDuration(780, undefined, 360));
+    Motion.beginTransitionPriority('hero_nav', Motion.scaleDuration(1080, undefined, 460));
   }
 
   static endNavTransition(finishFn: () => void): void {

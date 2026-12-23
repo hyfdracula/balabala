@@ -19,6 +19,7 @@ import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -136,6 +137,7 @@ export struct FavoritesPage {
   private lastCollectedMoreErrAt: number = 0;
   private lastBangumiMoreErrAt: number = 0;
   private lastCinemaMoreErrAt: number = 0;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('favorites', ['favorites_bangumi']);
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -157,6 +159,8 @@ export struct FavoritesPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('fav_swiper');
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -281,6 +285,7 @@ export struct FavoritesPage {
         BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 30),
         BiliUserApi.fetchCollectedFoldersPage(mid, 1, 20)
       ]);
+      await Motion.awaitTransitionSettle(500);
       if (this.pageDisposed || seq !== this.loadSeq) {
         return;
       }
@@ -1604,8 +1609,8 @@ export struct FavoritesPage {
             .indicator(false)
             .cachedCount(2)
             .effectMode(EdgeEffect.Spring)
-            .duration(Motion.swiperDuration(260, this.animationSpeed))
-            .curve(Motion.smoothDecelFor(this.animationSpeed))
+            .duration(Motion.swiperDuration(330, this.animationSpeed))
+            .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
             .onAreaChange((_oldVal: Area, newVal: Area) => {
               const w: number = Number(newVal.width);
               if (Number.isFinite(w) && w > 100 && Math.abs(w - this.swiperWidthVp) > 0.5) {
@@ -1640,6 +1645,7 @@ export struct FavoritesPage {
               }
             })
             .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+              Motion.beginTransitionPriority('fav_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
               this.clearDragGuardTimer();
               this.swiperDragging = false;
               if (this.gestureSwipeActive) {
@@ -1659,6 +1665,7 @@ export struct FavoritesPage {
                 this.lastSwipeEndAt = Date.now();
                 this.gestureSwipeActive = false;
               }
+              Motion.endTransitionPriority('fav_swiper');
               this.resetDragProgress();
               if (this.programmaticTargetIdx >= 0) {
                 if (idx !== this.programmaticTargetIdx) {
@@ -1709,6 +1716,10 @@ export struct FavoritesPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onHidden(() => {

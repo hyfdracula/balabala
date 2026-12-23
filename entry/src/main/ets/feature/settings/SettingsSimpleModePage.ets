@@ -3,6 +3,7 @@ import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -44,6 +45,7 @@ const SIMPLE_CONFIG_TABS: SegmentOption[] = [
 @Component
 export struct SettingsSimpleModePage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_simple_mode');
   @Prop initialTab: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -88,6 +90,7 @@ export struct SettingsSimpleModePage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -469,6 +472,10 @@ export struct SettingsSimpleModePage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

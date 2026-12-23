@@ -4,6 +4,7 @@ import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -62,6 +63,7 @@ interface RemarkItemView {
 @Component
 export struct SettingsBlacklistPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_blacklist');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -142,6 +144,7 @@ export struct SettingsBlacklistPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.accountReqSeq += 1;
     KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false);
     this.wave.cancelEnter();
@@ -1609,6 +1612,10 @@ export struct SettingsBlacklistPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.reload();
       if (this.loggedIn && this.accountBlackList.length === 0 && !this.accountBlackLoading) {

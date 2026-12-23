@@ -63,6 +63,7 @@ import { LegalSheet } from '../common/LegalSheet';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../common/Motion';
 import { pushFreshPlayerRoute } from '../common/NavRouteHelper';
+import { NavBarTransitionHost, PageTransitionEngine } from '../common/PageTransitionEngine';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
@@ -291,6 +292,7 @@ struct Index {
   private lastRootBackTab: number = -1;
   private lastRootBackHomeTab: string = '';
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
+  private readonly navBarTrans: NavBarTransitionHost = new NavBarTransitionHost();
 
   private resetDoubleBackExitState(): void {
     this.lastRootBackAt = 0;
@@ -323,7 +325,13 @@ struct Index {
     this.syncNavRouteState();
     try {
       this.stack.setInterception({
+        willShow: (_from, _to, _operation, isAnimated: boolean) => {
+          if (isAnimated) {
+            Motion.beginTransitionPriority('nav_intercept', Motion.scaleDuration(520, undefined, 240));
+          }
+        },
         didShow: () => {
+          Motion.endTransitionPriority('nav_intercept');
           this.syncNavRouteState();
         }
       });
@@ -336,6 +344,9 @@ struct Index {
     this.clearClipboardTimers();
     this.exitConfirmOpen = false;
     this.resetDoubleBackExitState();
+    PageTransitionEngine.flushActiveTransition();
+    this.navBarTrans.unbind();
+    Motion.endTransitionPriority('nav_intercept');
     SmartGrip.dispose();
     this.bigImgDarkSurfaceActive = false;
     SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
@@ -3411,6 +3422,7 @@ struct Index {
             ShellPage()
           }, (rev: number) => 'shell_' + rev)
         }
+        .attributeModifier(this.navBarTrans)
         .width('100%')
         .height('100%')
       }
@@ -3424,109 +3436,109 @@ struct Index {
         }
       })
       .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined => {
-        if (!HeroTransition.isEnabled()) {
-          return undefined;
-        }
         if (from.mode === NavDestinationMode.DIALOG || to.mode === NavDestinationMode.DIALOG) {
           return undefined;
         }
-        if (operation === NavigationOperation.PUSH && to.name === 'player') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId, true);
-          if (handler !== undefined && handler.canPush()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPush(proxy);
-              },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPushEnded();
-              }
-            };
-            return anim;
+        if (HeroTransition.isEnabled()) {
+          if (operation === NavigationOperation.PUSH && to.name === 'player') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId, true);
+            if (handler !== undefined && handler.canPush()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPush(proxy);
+                },
+                onTransitionEnd: (_ok: boolean) => {
+                  handler.onPushEnded();
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
-        }
-        if (operation === NavigationOperation.POP && from.name === 'player') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId, false);
-          if (handler !== undefined && handler.canPop()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPop(proxy);
-              },
-              onTransitionEnd: (ok: boolean) => {
-                handler.onPopEnded(ok);
-              }
-            };
-            return anim;
+          if (operation === NavigationOperation.POP && from.name === 'player') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId, false);
+            if (handler !== undefined && handler.canPop()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPop(proxy);
+                },
+                onTransitionEnd: (ok: boolean) => {
+                  handler.onPopEnded(ok);
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
-        }
-        if (operation === NavigationOperation.PUSH && to.name === 'search') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId, true);
-          if (handler !== undefined && handler.canPush()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPush(proxy);
-              },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPushEnded();
-              }
-            };
-            return anim;
+          if (operation === NavigationOperation.PUSH && to.name === 'search') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId, true);
+            if (handler !== undefined && handler.canPush()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPush(proxy);
+                },
+                onTransitionEnd: (_ok: boolean) => {
+                  handler.onPushEnded();
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
-        }
-        if (operation === NavigationOperation.POP && from.name === 'search') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId, false);
-          if (handler !== undefined && handler.canPop()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPop(proxy);
-              },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPopEnded();
-              }
-            };
-            return anim;
+          if (operation === NavigationOperation.POP && from.name === 'search') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId, false);
+            if (handler !== undefined && handler.canPop()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPop(proxy);
+                },
+                onTransitionEnd: (_ok: boolean) => {
+                  handler.onPopEnded();
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
-        }
-        if (operation === NavigationOperation.PUSH && to.name === 'story') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(to.navDestinationId, true);
-          if (handler !== undefined && handler.canPush()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPush(proxy);
-              },
-              onTransitionEnd: (_ok: boolean) => {
-                handler.onPushEnded();
-              }
-            };
-            return anim;
+          if (operation === NavigationOperation.PUSH && to.name === 'story') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(to.navDestinationId, true);
+            if (handler !== undefined && handler.canPush()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPush(proxy);
+                },
+                onTransitionEnd: (_ok: boolean) => {
+                  handler.onPushEnded();
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
-        }
-        if (operation === NavigationOperation.POP && from.name === 'story') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(from.navDestinationId, false);
-          if (handler !== undefined && handler.canPop()) {
-            const anim: NavigationAnimatedTransition = {
-              timeout: Motion.navTransitionTimeoutMs(),
-              transition: (proxy: NavigationTransitionProxy) => {
-                handler.runPop(proxy);
-              },
-              onTransitionEnd: (ok: boolean) => {
-                handler.onPopEnded(ok);
-              }
-            };
-            return anim;
+          if (operation === NavigationOperation.POP && from.name === 'story') {
+            const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(from.navDestinationId, false);
+            if (handler !== undefined && handler.canPop()) {
+              PageTransitionEngine.flushActiveTransition();
+              const anim: NavigationAnimatedTransition = {
+                timeout: Motion.navTransitionTimeoutMs(),
+                transition: (proxy: NavigationTransitionProxy) => {
+                  handler.runPop(proxy);
+                },
+                onTransitionEnd: (ok: boolean) => {
+                  handler.onPopEnded(ok);
+                }
+              };
+              return anim;
+            }
           }
-          return undefined;
         }
-        return undefined;
+        // 非 Hero 场景统一交由 PageTransitionEngine 驱动全站物理回弹转场（零重绘 AttributeUpdater + 120Hz 弹簧）
+        return PageTransitionEngine.buildTransition(this.getUIContext(), from, to, operation);
       })
       .title(
         {

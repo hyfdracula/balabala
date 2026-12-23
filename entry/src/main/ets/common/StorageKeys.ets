@@ -145,6 +145,8 @@ export class StorageKeys {
   static readonly VERTICAL_LANDSCAPE_FS_BTN: string = 'verticalLandscapeFsBtn';
   static readonly PLAYER_FS_ORIENT_SWITCH_BTN: string = 'playerFsOrientSwitchBtn';
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
+  static readonly PLAYER_SWIPE_DOWN_STORY: string = 'playerSwipeDownStory';
+  static readonly PLAYER_LANDSCAPE_STORY_BTN: string = 'playerLandscapeStoryBtn';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
   static readonly STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku';

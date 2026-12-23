@@ -44,6 +44,7 @@ import {
   MOTION_CLASSIC,
   MOTION_VIVID
 } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -140,6 +141,7 @@ export function summarizeAdvancedVisual(cfg: AppSettings, hdsOn: boolean): strin
 @Component
 export struct SettingsAdvancedVisualPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_advanced_visual');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -195,6 +197,7 @@ export struct SettingsAdvancedVisualPage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -625,7 +628,7 @@ export struct SettingsAdvancedVisualPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.pal.accent)
             Blank()
-            Text('转场 ' + HeroTransition.playerOpenDuration(this.cfg.animationSpeed) + 'ms · 切页 ' + Motion.swiperDuration(260, this.cfg.animationSpeed) + 'ms')
+            Text('转场 ' + HeroTransition.playerOpenDuration(this.cfg.animationSpeed) + 'ms · 切页 ' + Motion.swiperDuration(330, this.cfg.animationSpeed) + 'ms')
               .id('anim_speed_preview_metrics')
               .fontSize(11)
               .fontColor(this.pal.dim2)
@@ -633,7 +636,7 @@ export struct SettingsAdvancedVisualPage {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          // 1. 非线性变速滑轨（同步验证一镜到底 / 页签滑动变速曲线）
+          // 1. 非线性/物理回弹滑轨（同步验证一镜到底 / 页面切入回弹曲线）
           Stack({ alignContent: Alignment.Start }) {
             Row()
               .width('100%')
@@ -648,13 +651,15 @@ export struct SettingsAdvancedVisualPage {
               .animation(this.speedPreviewActive
                 ? {
                   duration: HeroTransition.playerOpenDuration(this.cfg.animationSpeed),
-                  curve: HeroTransition.playerOpenCurveFor(this.cfg.animationSpeed),
+                  curve: HeroTransition.playerOpenCurveFor(this.cfg.animationSpeed, this.motionMode),
                   expectedFrameRateRange: Motion.highPriorityFrameRate()
                 }
                 : null)
           }
           .width('100%')
           .height(8)
+          .borderRadius(4)
+          .clip(true)
 
           // 2. 双卡错峰弹簧入场预览（同步验证物理弹簧与错峰延时倍率）
           Row({ space: 10 }) {
@@ -1968,6 +1973,10 @@ export struct SettingsAdvancedVisualPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

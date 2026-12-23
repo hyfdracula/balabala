@@ -24,6 +24,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -489,6 +490,7 @@ export struct MessagesPage {
   private threadScroller: Scroller = new Scroller();
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('msg');
   private pageDisposed: boolean = false;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('messages');
   @State private hdrEntered: boolean = true;
   private sweepTimer: number = -1;
 
@@ -791,6 +793,8 @@ export struct MessagesPage {
   aboutToDisappear(): void {
     this.syncMineUnreadTotal();
     this.pageDisposed = true;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('msg_swiper');
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -925,6 +929,9 @@ export struct MessagesPage {
     try {
       if (kind === 'whisper') {
         const res: WhisperSessionsResult = await BiliUserApi.fetchWhisperSessionsResult();
+        if (!isPullRefresh) {
+          await Motion.awaitTransitionSettle(500);
+        }
         if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
           return;
         }
@@ -938,6 +945,9 @@ export struct MessagesPage {
       } else {
         const unreadHint: number = expectedUnread > 0 ? expectedUnread : this.getTabUnread(kind);
         const page: MessageFeedFetchResult = await BiliUserApi.fetchMessagesWithStatus(kind);
+        if (!isPullRefresh) {
+          await Motion.awaitTransitionSettle(500);
+        }
         if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
           return;
         }
@@ -3585,8 +3595,8 @@ export struct MessagesPage {
         .indicator(false)
         .cachedCount(3)
         .effectMode(EdgeEffect.Spring)
-        .duration(Motion.swiperDuration(260, this.animationSpeed))
-        .curve(Motion.smoothDecelFor(this.animationSpeed))
+        .duration(Motion.swiperDuration(330, this.animationSpeed))
+        .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
         .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
           if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
             if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
@@ -3631,6 +3641,7 @@ export struct MessagesPage {
           }
         })
         .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+          Motion.beginTransitionPriority('msg_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
           this.clearDragGuardTimer();
           this.swiperDragging = false;
           if (this.gestureSwipeActive) {
@@ -3644,6 +3655,7 @@ export struct MessagesPage {
           this.resetDragProgress();
         })
         .onAnimationEnd((idx: number) => {
+          Motion.endTransitionPriority('msg_swiper');
           this.clearDragGuardTimer();
           this.swiperDragging = false;
           if (this.gestureSwipeActive) {
@@ -3701,6 +3713,10 @@ export struct MessagesPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

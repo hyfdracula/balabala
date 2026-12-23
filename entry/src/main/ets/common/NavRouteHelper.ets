@@ -1,4 +1,5 @@
 import { HeroTransition } from './HeroTransition';
+import { PageTransitionEngine } from './PageTransitionEngine';
 import { PlayerRouteParam, StoryRouteParam, VideoCardItem } from './Types';
 import { NetUtil } from '../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -121,6 +122,9 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
   if (HeroTransition.isPopInFlight()) {
     HeroTransition.flushActiveNavTransition();
   }
+  if (PageTransitionEngine.isTransitionInFlight()) {
+    PageTransitionEngine.flushActiveTransition();
+  }
   if (shouldRedirectPlayerParamToStory(param)) {
     HeroTransition.clearPendingStorySource();
     const sp: StoryRouteParam = {
@@ -143,6 +147,9 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
 export function pushFreshStoryRoute(stack: NavPathStack, param: StoryRouteParam, animated: boolean = true): void {
   if (HeroTransition.isPopInFlight()) {
     HeroTransition.flushActiveNavTransition();
+  }
+  if (PageTransitionEngine.isTransitionInFlight()) {
+    PageTransitionEngine.flushActiveTransition();
   }
   param.routeToken = allocateRouteToken();
   const info: NavPathInfo = new NavPathInfo('story', param);

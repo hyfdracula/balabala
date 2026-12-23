@@ -17,6 +17,7 @@ import {
   SubReplyPreviewSpacingMetrics
 } from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { resolveSubReplyPreviewRadius } from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
  * 外层评论列表统一楼中楼摘要预览卡片（复用于播放页、Story、动态详情、专栏详情四端）：
@@ -41,6 +42,7 @@ export struct SubReplyPreviewCard {
 
   @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.AI_COMMENT_FILTER_MODE) aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink(StorageKeys.AI_COMMENT_THRESHOLD) aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
@@ -280,7 +282,7 @@ export struct SubReplyPreviewCard {
             bottom: this.spacingMetrics().boxPadV
           })
           .margin({ top: this.spacingMetrics().topMargin })
-          .borderRadius(this.forceGlass ? Tokens.rMd : 10)
+          .borderRadius(resolveSubReplyPreviewRadius(this.playerInfoBoxStyle, this.forceGlass))
           .backgroundColor(this.cardBgColor())
           .border(this.cardBorderStyle())
           .alignItems(HorizontalAlign.Start)
@@ -311,7 +313,7 @@ export struct SubReplyPreviewCard {
             bottom: this.spacingMetrics().entryPadV
           })
           .margin({ top: this.spacingMetrics().topMargin })
-          .borderRadius(Tokens.rSm)
+          .borderRadius(resolveSubReplyPreviewRadius(this.playerInfoBoxStyle, this.forceGlass) === 6 ? 6 : Tokens.rSm)
           .backgroundColor(this.resolvePlan().upReplied ? this.accentSoftColor() : this.cardBgColor())
           .border(this.resolvePlan().upReplied ? { width: 0, color: Color.Transparent } : this.cardBorderStyle())
           .alignItems(VerticalAlign.Center)

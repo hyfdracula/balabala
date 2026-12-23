@@ -18,6 +18,7 @@ import {
   playerGlassTierShortLabel
 } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -103,7 +104,10 @@ import {
   normalizeStoryCompleteMode,
   storyCompleteModeSummary
 } from '../story/StoryFeedRules';
-import { formatIntroWrapChipsToast } from '../player/PlayerIntroChipLayoutHelpers';
+import {
+  formatIntroWrapChipsSubtitle,
+  formatIntroWrapChipsToast
+} from '../player/PlayerIntroChipLayoutHelpers';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -457,6 +461,7 @@ function cdnNodeIcon(id: string): Resource {
 @Component
 export struct SettingsPlayerPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_player');
   @Prop anchorId: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -534,6 +539,7 @@ export struct SettingsPlayerPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -3112,6 +3118,17 @@ export struct SettingsPlayerPage {
               if (this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                  title: '横屏视频顶栏「竖屏刷」按钮',
+                  subtitle: '普通播放横屏视频时在画面顶栏显示「竖屏刷」快捷按钮（关闭后仍可下拉或从工具箱进入）',
+                  isOn: this.cfg.playerLandscapeStoryBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerLandscapeStoryBtn = v; }); }
+                })
+                .id('settings_player_landscape_story_btn_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏横屏视频全屏按钮',
                   subtitle: '在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于画面下方显示「全屏播放 / 横屏全屏」按钮（默认开启）',
@@ -3343,8 +3360,8 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
-                  title: '播放页信息区样式',
-                  subtitle: '选择评论、相关推荐与直播弹幕展示样式：默认独立圆角卡片，可切换官方通栏接续分隔线样式',
+                  title: '卡片与信息区样式',
+                  subtitle: '选择圆角卡片式（默认）或官方方形接续式：首页推荐、评论区、相关推荐、搜索结果与直播弹幕同步生效',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -3384,7 +3401,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.square_stack_3d'),
                   title: '详情页合集·系列与标签换行显示',
-                  subtitle: '默认单行左右滑动；开启后在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动',
+                  subtitle: formatIntroWrapChipsSubtitle(this.cfg.playerIntroWrapChips, true),
                   isOn: this.cfg.playerIntroWrapChips,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3541,6 +3558,17 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fsOrient'); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                  title: '横屏视频顶栏「竖屏刷」按钮',
+                  subtitle: '普通播放横屏视频时在画面顶栏显示「竖屏刷」快捷按钮（关闭后仍可下拉或从更多工具箱进入）',
+                  isOn: this.cfg.playerLandscapeStoryBtn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerLandscapeStoryBtn = v; }); }
+                })
+                .id('settings_player_landscape_story_btn')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
@@ -3997,8 +4025,8 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
-                  title: '播放页信息区样式',
-                  subtitle: '选择播放页评论、相关推荐与直播弹幕流展示风格（圆角卡片式默认 / 官方接续式通栏分隔线，动态与专栏评论同步生效）',
+                  title: '卡片与信息区样式',
+                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页推荐、播放页评论、相关推荐、搜索列表、直播弹幕及动态/专栏评论同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -4038,7 +4066,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.square_stack_3d'),
                   title: '详情页合集·系列与标签换行显示',
-                  subtitle: '默认单行左右滑动；开启后在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动并减少左滑进评论区误触',
+                  subtitle: formatIntroWrapChipsSubtitle(this.cfg.playerIntroWrapChips, false),
                   isOn: this.cfg.playerIntroWrapChips,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
@@ -4596,6 +4624,10 @@ export struct SettingsPlayerPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
       this.refreshNetworkStatus();

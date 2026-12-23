@@ -3,12 +3,14 @@ import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption } from '../../common/SlidingSegment';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, VideoCardItem } from '../../common/Types';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setDockHidden, setTopBarHidden } from '../shell/ShellTopBar';
+import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
 
@@ -53,6 +55,8 @@ export struct HomeTabPage {
   @StorageLink('homeRankRid') @Watch('onExternalRankRid') syncedRankRid: number = 0;
   @StorageLink('homeLiveAreaId') @Watch('onExternalLiveArea') syncedLiveAreaId: number = 0;
   @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
+    PrefsStore.settings().playerInfoBoxStyle;
 
   // 通过 @Provide 向各频道根画布广播全局布局与容器几何参数（非激活子画布按需懒同步；属性名与子画布 @Provide 错开避免 ArkUI 140114 冲突）
   @Provide('homeLayoutMode') layoutMode: string = 'grid2';
@@ -80,10 +84,24 @@ export struct HomeTabPage {
   private pendingEnterPreview: boolean = false;
   private pendingWinWidthSync: boolean = false;
 
+  private calcFeedWidthVp(winW: number, layout: string): number {
+    const basePad: number = resolvePagePad(winW);
+    const listCols: number = layout === 'list' ? HomeLayoutCalc.colsFor('list', winW) : 1;
+    const outerPad: number = resolveHomeFeedOuterPadH(this.playerInfoBoxStyle, layout, winW, basePad, listCols);
+    return Math.max(240, winW - outerPad * 2);
+  }
+
+  private onInfoBoxStyleChange(): void {
+    const nextFeedW: number = this.calcFeedWidthVp(this.rootWinWidthVp, this.layoutMode);
+    if (Math.abs(nextFeedW - this.rootFeedWidthVp) > 1) {
+      this.rootFeedWidthVp = nextFeedW;
+    }
+  }
+
   aboutToAppear(): void {
     this.layoutMode = this.homeLayout;
     this.rootWinWidthVp = this.winWidthVp;
-    this.rootFeedWidthVp = Math.max(240, this.winWidthVp - resolvePagePad(this.winWidthVp) * 2);
+    this.rootFeedWidthVp = this.calcFeedWidthVp(this.winWidthVp, this.layoutMode);
     this.homeSwipeMode = PrefsStore.settings().homeSwipeMode;
 
     for (let i = 0; i < HOME_TABS.length; i++) {
@@ -238,11 +256,11 @@ export struct HomeTabPage {
     this.clearProgrammaticTimer();
     if (animate) {
       this.programmaticTargetIdx = targetIdx;
-      const swiperDur: number = Motion.swiperDuration(260, this.animationSpeed);
+      const swiperDur: number = Motion.swiperDuration(330, this.animationSpeed);
       this.programmaticTimer = setTimeout(() => {
         this.programmaticTimer = -1;
         this.programmaticTargetIdx = -1;
-      }, swiperDur + 190);
+      }, swiperDur + 260);
     } else {
       this.programmaticTargetIdx = -1;
     }
@@ -281,7 +299,7 @@ export struct HomeTabPage {
     const prevWinW: number = this.rootWinWidthVp;
     const prevFeedW: number = this.rootFeedWidthVp;
     const nextWinW: number = this.winWidthVp;
-    const nextFeedW: number = Math.max(240, nextWinW - resolvePagePad(nextWinW) * 2);
+    const nextFeedW: number = this.calcFeedWidthVp(nextWinW, this.layoutMode);
 
     const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
     if (activeBridge !== undefined) {
@@ -409,6 +427,10 @@ export struct HomeTabPage {
       activeBridge.prepareLayoutMorph(nextLayout);
     }
     this.layoutMode = nextLayout;
+    const nextFeedW: number = this.calcFeedWidthVp(this.rootWinWidthVp, nextLayout);
+    if (Math.abs(nextFeedW - this.rootFeedWidthVp) > 1) {
+      this.rootFeedWidthVp = nextFeedW;
+    }
     if (activeBridge !== undefined) {
       activeBridge.syncAfterLayoutMorph();
     }
@@ -492,8 +514,8 @@ export struct HomeTabPage {
       .indicator(false)
       .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
-      .duration(Motion.swiperDuration(260, this.animationSpeed))
-      .curve(Motion.smoothDecelFor(this.animationSpeed))
+      .duration(Motion.swiperDuration(330, this.animationSpeed))
+      .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
       .disableSwipe(this.homeSwipeMode === 'off')
       .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
         if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
@@ -548,6 +570,7 @@ export struct HomeTabPage {
         }
       })
       .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+        Motion.beginTransitionPriority('home_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
         this.clearDragGuardTimer();
         this.swiperDragging = false;
         if (this.gestureSwipeActive) {
@@ -561,6 +584,7 @@ export struct HomeTabPage {
         this.resetDragProgress();
       })
       .onAnimationEnd((idx: number) => {
+        Motion.endTransitionPriority('home_swiper');
         this.clearDragGuardTimer();
         this.swiperDragging = false;
         if (this.gestureSwipeActive) {

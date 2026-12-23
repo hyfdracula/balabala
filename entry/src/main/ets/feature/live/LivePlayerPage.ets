@@ -32,6 +32,7 @@ import {
   buildLiveFeedbackCard,
   VideoNotInterestedReason
 } from '../../common/VideoNotInterestedPolicy';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
@@ -216,6 +217,7 @@ import {
  */
 @Component
 export struct LivePlayerPage {
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('player');
   @Prop param: PlayerRouteParam = {
     bvid: '',
     aid: 0,
@@ -3162,6 +3164,7 @@ export struct LivePlayerPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.pageActive = false;
+    this.pageTrans.unbind();
     this.capturingVideoFrame = false;
     this.splitDragStageW = -1;
     this.resetTransientGestureState();
@@ -4673,6 +4676,10 @@ export struct LivePlayerPage {
     }
     .hideTitleBar(true)
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea(
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]

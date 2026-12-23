@@ -22,6 +22,7 @@ import { LegalDocKind } from '../../common/LegalDocs';
 import { LegalSheet } from '../../common/LegalSheet';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import {
   formatQqSettingsStatusText,
   resolveEffectiveQqShareConfig
@@ -107,6 +108,7 @@ const EXIT_CONFIRM_OPTIONS: PickOption[] = [
 @Component
 export struct SettingsPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings');
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -140,6 +142,8 @@ export struct SettingsPage {
   private enterTimer: number = -1;
   private scrollTimer: number = -1;
   private lastRev: number = -1;
+  private pageDisposed: boolean = false;
+  private cacheMeasureSeq: number = 0;
   private aiGroupY: number = 0;
   private generalGroupY: number = 0;
 
@@ -159,7 +163,9 @@ export struct SettingsPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     this.unregisterShortcutHandlers();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -229,7 +235,23 @@ export struct SettingsPage {
     this.cfg = PrefsStore.settings();
     this.lastRev = this.settingsRev;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
-    const bytes: number = NetUtil.measureCacheBytes();
+    const cachedBytes: number = NetUtil.peekCachedCacheBytes();
+    if (cachedBytes >= 0) {
+      this.cacheSizeText = Format.bytes(cachedBytes);
+    }
+    void this.refreshCacheSizeAsync(false);
+  }
+
+  private async refreshCacheSizeAsync(forceRefresh: boolean): Promise<void> {
+    const seq: number = ++this.cacheMeasureSeq;
+    await Motion.awaitTransitionSettle(520);
+    if (this.pageDisposed || seq !== this.cacheMeasureSeq) {
+      return;
+    }
+    const bytes: number = await NetUtil.measureCacheBytesAsync(forceRefresh);
+    if (this.pageDisposed || seq !== this.cacheMeasureSeq) {
+      return;
+    }
     this.cacheSizeText = Format.bytes(bytes);
   }
 
@@ -1016,8 +1038,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.paintpalette'),
                       title: '外观设置',
                       subtitle: this.simpleSettingsMode
-                        ? '主题、主题色、字体缩放、条目展示与震动反馈'
-                        : '主题、主题色、字体与界面缩放、条目展示、顶栏与底栏',
+                        ? '主题、主题色、字体缩放、条目展示与官方接续式卡片'
+                        : '主题、主题色、字体与界面缩放、条目与卡片样式、顶栏与底栏',
                       valueText: this.themeShortLabel() + ' · ' + this.accentShortLabel(),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
@@ -1191,7 +1213,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.house'),
                       title: '首页与推荐',
-                      subtitle: '推荐源、封面播放量与发布时间、刷新策略、沉浸封面、Story 快捷键与底部独立「听」入口',
+                      subtitle: '推荐源、卡片与信息区样式、封面播放量与发布时间、刷新策略、沉浸封面、Story 快捷键与底部独立「听」入口',
                       valueText: summarizeHomeFeed(this.cfg),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
@@ -1600,7 +1622,8 @@ export struct SettingsPage {
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
                         NetUtil.clearAppCache();
-                        this.cacheSizeText = Format.bytes(NetUtil.measureCacheBytes());
+                        this.cacheSizeText = '计算中...';
+                        void this.refreshCacheSizeAsync(true);
                         Haptics.success();
                         Toast.ok('已清理应用缓存与临时快照');
                       }
@@ -1858,6 +1881,10 @@ export struct SettingsPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
       this.registerShortcutHandlers();

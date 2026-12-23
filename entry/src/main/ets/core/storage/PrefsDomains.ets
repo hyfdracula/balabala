@@ -166,6 +166,8 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'verticalLandscapeFsBtn',
   'playerFsOrientSwitchBtn',
   'landscapeFsSwipeDownPortrait',
+  'playerSwipeDownStory',
+  'playerLandscapeStoryBtn',
   'exitFullscreenOnComplete',
   'defaultExpandDesc',
   'playerSeasonShowPreview',

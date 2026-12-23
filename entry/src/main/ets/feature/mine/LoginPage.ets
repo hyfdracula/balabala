@@ -8,6 +8,7 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AccountProfile, SavedAccountEntry } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import {
   BiliAuthApi,
   isSafePassportVerifyUrl,
@@ -208,6 +209,7 @@ export struct LoginPage {
   private smsTimer: number = -1;
   private qrLoadSeq: number = 0;
   private qrPollInFlight: boolean = false;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('login');
 
   aboutToAppear(): void {
     this.savedAccounts = PrefsStore.loadSavedAccounts();
@@ -216,6 +218,7 @@ export struct LoginPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.stopPolling();
     this.stopSmsTimer();
     BiliAuthApi.clearWebSessionData();
@@ -1554,6 +1557,10 @@ export struct LoginPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

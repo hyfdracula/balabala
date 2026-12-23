@@ -19,6 +19,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { FavDetailRouteParam, FavFolderItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import {
   BiliUserApi,
   FavFolderActionResult,
@@ -61,6 +62,7 @@ const SEASON_ORDER_TABS: SegmentOption[] = [
 @Component
 export struct FavDetailPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('fav_detail');
   @Prop param: FavDetailRouteParam = { mediaId: 0, title: '', cover: '', mediaCount: 0 };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -268,6 +270,7 @@ export struct FavDetailPage {
 
   aboutToDisappear(): void {
     this.pageAlive = false;
+    this.pageTrans.unbind();
     this.loadingAll = false;
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
@@ -299,6 +302,9 @@ export struct FavDetailPage {
         this.pageNum,
         20
       );
+      if (reset) {
+        await Motion.awaitTransitionSettle(500);
+      }
       if (!this.pageAlive || seq !== this.loadSeq) {
         return;
       }
@@ -362,6 +368,9 @@ export struct FavDetailPage {
       this.sortOrder,
       40
     );
+    if (reset) {
+      await Motion.awaitTransitionSettle(500);
+    }
     if (!this.pageAlive || seq !== this.loadSeq) {
       // 换排序 / 搜索关键词触发的重置已取代本次请求，丢弃过期分页
       return;
@@ -1192,6 +1201,10 @@ export struct FavDetailPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

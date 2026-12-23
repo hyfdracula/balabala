@@ -1,3 +1,4 @@
+import { resolvePagePad } from '../../common/Adaptive';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import {
@@ -21,8 +22,9 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ENTER_ANIM_GLOW, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -32,6 +34,10 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  HomeFeedCardBoxLayout,
+  resolveHomeFeedCardBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
 import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard, COVER_MEMORY_READY, markCoverDecodedReady, CardRect, HomeLayoutCalc } from './VideoCardLayoutHelper';
 
@@ -77,7 +83,10 @@ export struct MorphVideoCard {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
@@ -499,11 +508,44 @@ export struct MorphVideoCard {
     return this.lookupIndex(this.item.id);
   }
 
+  private homeCardBox(): HomeFeedCardBoxLayout {
+    const basePad: number = resolvePagePad(this.feedWinWidthVp);
+    const listCols: number = this.layoutMode === 'list' ? HomeLayoutCalc.colsFor('list', this.feedWinWidthVp) : 1;
+    return resolveHomeFeedCardBoxLayout(this.playerInfoBoxStyle, this.layoutMode, this.feedWinWidthVp, basePad, listCols);
+  }
+
+  private cardShellBg(): ResourceColor {
+    const box: HomeFeedCardBoxLayout = this.homeCardBox();
+    if (this.morphActive) {
+      return this.pal.surface;
+    }
+    if (!box.showCardChrome) {
+      return !this.themeDark ? this.pal.surface : Color.Transparent;
+    }
+    if (box.continuous) {
+      return this.pal.surface;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private cardShellBorder(): BorderOptions {
+    const box: HomeFeedCardBoxLayout = this.homeCardBox();
+    if (!box.showCardChrome) {
+      return { width: { bottom: 0.5 }, color: this.pal.lineSoft };
+    }
+    if (box.continuous) {
+      return (this.themeDark && this.pureBlackDark)
+        ? { width: 0.5, color: this.pal.lineSoft }
+        : { width: 0, color: Color.Transparent };
+    }
+    return Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
   private currentRect(): CardRect {
     const idx: number = this.currentIndex();
     const key: string = String(idx) + '|' + this.layoutMode + '|' + String(Math.round(this.feedWidthVp)) +
       '|' + String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100)) +
-      '|' + String(this.dividerAfterIdx);
+      '|' + String(this.dividerAfterIdx) + '|' + this.playerInfoBoxStyle;
     if (this.cachedRect !== null && this.cachedRectKey === key) {
       return this.cachedRect;
     }
@@ -513,7 +555,8 @@ export struct MorphVideoCard {
       this.feedWidthVp,
       this.feedWinWidthVp,
       this.effectiveFontScale,
-      this.dividerAfterIdx
+      this.dividerAfterIdx,
+      this.playerInfoBoxStyle
     );
     this.cachedRectKey = key;
     this.cachedRect = rect;
@@ -844,7 +887,7 @@ export struct MorphVideoCard {
           this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
             this.menuOpen = false;
             HeroTransition.clearPendingStorySource();
-            this.captureCoverForPlayer(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd);
+            this.captureCoverForPlayer(this.homeCardBox().coverTopRadius);
             const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
             pushFreshStoryRoute(this.stack, sp);
           })
@@ -1119,13 +1162,18 @@ export struct MorphVideoCard {
         }
         .id(this.heroCoverId)
         .position({
-          x: this.layoutMode === 'list' ? 10 : 0,
-          y: this.layoutMode === 'list' ? 10 : 0
+          x: this.layoutMode === 'list' ? this.homeCardBox().listPadH : 0,
+          y: this.layoutMode === 'list' ? this.homeCardBox().listPadV : 0
         })
         .width(this.layoutMode === 'list' ? this.listCoverW() : this.currentRect().w)
         .height(this.layoutMode === 'list' ? 92 : this.currentRect().coverH)
-        .borderRadius(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
+        .borderRadius({
+          topLeft: this.homeCardBox().coverTopRadius,
+          topRight: this.homeCardBox().coverTopRadius,
+          bottomLeft: this.homeCardBox().coverBottomRadius,
+          bottomRight: this.homeCardBox().coverBottomRadius
+        })
+        .backgroundColor(this.pal.surface2)
         .clip(true)
         .animation(this.morphAnim())
 
@@ -1269,19 +1317,24 @@ export struct MorphVideoCard {
           .alignItems(HorizontalAlign.Start)
         }
         .position({
-          x: this.layoutMode === 'list' ? (this.listCoverW() + 20) : 0,
-          y: this.layoutMode === 'list' ? 10 : this.currentRect().coverH
+          x: this.layoutMode === 'list'
+            ? (this.homeCardBox().listPadH + this.listCoverW() + this.homeCardBox().listTextGap)
+            : 0,
+          y: this.layoutMode === 'list' ? this.homeCardBox().listPadV : this.currentRect().coverH
         })
-        .width(this.layoutMode === 'list' ? Math.max(100, this.currentRect().w - this.listCoverW() - 26) : this.currentRect().w)
+        .width(this.layoutMode === 'list'
+          ? Math.max(100, this.currentRect().w - this.homeCardBox().listPadH - this.listCoverW() -
+              this.homeCardBox().listTextGap - this.homeCardBox().listRightPad)
+          : this.currentRect().w)
         .height(this.currentRect().infoH)
         .padding(
           this.layoutMode === 'list'
             ? { left: 0, right: 0, top: 0, bottom: 0 }
             : (this.layoutMode === 'large'
-              ? { left: 12, right: 6, top: 10, bottom: 8 }
+              ? { left: this.homeCardBox().gridInfoPadH, right: this.homeCardBox().gridInfoPadRight, top: 10, bottom: 8 }
               : (this.layoutMode === 'grid3'
-                ? { left: 6, right: 2, top: 6, bottom: 5 }
-                : { left: 9, right: 4, top: 8, bottom: 6 }))
+                ? { left: this.homeCardBox().gridInfoPadH, right: this.homeCardBox().gridInfoPadRight, top: 6, bottom: 5 }
+                : { left: this.homeCardBox().gridInfoPadH, right: this.homeCardBox().gridInfoPadRight, top: 8, bottom: 6 }))
         )
         .alignItems(VerticalAlign.Top)
         .animation(this.morphAnim())
@@ -1311,10 +1364,10 @@ export struct MorphVideoCard {
       }
       .width('100%')
       .height('100%')
-      .borderRadius(this.layoutMode === 'large' ? Tokens.rLg : (this.layoutMode === 'grid3' ? Tokens.rMd : Tokens.rCard))
-      .backgroundColor(this.morphActive ? Tokens.surface : Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.feedCardShadow(this.hdsOn))
+      .borderRadius(this.homeCardBox().cardRadius)
+      .backgroundColor(this.cardShellBg())
+      .border(this.cardShellBorder())
+      .shadow(this.homeCardBox().showShadow ? Mat.feedCardShadow(this.hdsOn, this.pal) : undefined)
       .clip(true)
       .opacity(this.isCardRevealed() ? 1 : 0)
       .animation(this.isAnimatingEnter()
@@ -1328,7 +1381,7 @@ export struct MorphVideoCard {
       .animation(this.isAnimatingEnter()
         ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
         : null)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.homeCardBox().showCardChrome ? 0.96 : 0.985 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
@@ -1348,7 +1401,7 @@ export struct MorphVideoCard {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
-        this.captureCoverForPlayer(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd);
+        this.captureCoverForPlayer(this.homeCardBox().coverTopRadius);
         this.onOpen(this.item, this.geoKey());
       })
     }

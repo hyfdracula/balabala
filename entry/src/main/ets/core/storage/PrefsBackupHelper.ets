@@ -259,7 +259,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
-  'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
+  'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'portraitVideoPullExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
   'qqShareAppId', 'qqShareAppKey', 'qqShareStyle'
 ];

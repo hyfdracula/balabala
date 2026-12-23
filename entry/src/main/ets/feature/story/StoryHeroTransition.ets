@@ -248,15 +248,22 @@ export function runStoryOrbPushAnim(uiCtx: UIContext, cb: StoryOrbPushCallbacks)
   } catch (_e) {
     cb.onDone();
   }
-  return Motion.scaleDuration(740, undefined, 360);
+  return Motion.scaleDuration(1020, undefined, 460);
 }
 
 /** 驱动 Story -> 底部 Story 圆钮一镜到底归位动画（返回兜底超时毫秒数，全面联动全局三档动画速度） */
 export function runStoryOrbPopAnim(uiCtx: UIContext, cb: StoryOrbPopCallbacks): number {
-  const closeDurMs: number = Motion.scaleDuration(295, undefined, 105);
-  const tailDurMs: number = Math.max(40, Math.round(closeDurMs * 0.24));
+  const closeDurMs: number = HeroTransition.playerCloseDuration(false);
+  const tailDurMs: number = Math.max(48, Math.round(closeDurMs * 0.24));
+  const useSpring: boolean = Motion.isFlagship();
   try {
-    uiCtx.animateTo({
+    uiCtx.animateTo(useSpring ? {
+      curve: HeroTransition.playerCloseCurveFor(),
+      expectedFrameRateRange: Motion.highPriorityFrameRate(),
+      onFinish: () => {
+        cb.onDone();
+      }
+    } : {
       duration: closeDurMs,
       curve: HeroTransition.playerCloseCurveFor(),
       expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -267,14 +274,14 @@ export function runStoryOrbPopAnim(uiCtx: UIContext, cb: StoryOrbPopCallbacks): 
       cb.collapseBox();
     });
     uiCtx.animateTo({
-      duration: Math.max(55, Math.round(closeDurMs * 0.38)),
+      duration: Math.max(60, Math.round(closeDurMs * 0.42)),
       curve: Motion.smoothDecelFor(),
       expectedFrameRateRange: Motion.highPriorityFrameRate()
     }, () => {
       cb.hideContent();
     });
     uiCtx.animateTo({
-      duration: Math.max(65, Math.round(closeDurMs * 0.46)),
+      duration: Math.max(70, Math.round(closeDurMs * 0.46)),
       delay: Math.max(24, Math.round(closeDurMs * 0.22)),
       curve: Motion.std,
       expectedFrameRateRange: Motion.highPriorityFrameRate()
@@ -283,7 +290,7 @@ export function runStoryOrbPopAnim(uiCtx: UIContext, cb: StoryOrbPopCallbacks): 
     });
     uiCtx.animateTo({
       duration: tailDurMs,
-      delay: Math.max(0, closeDurMs - tailDurMs),
+      delay: Math.max(0, Math.round(closeDurMs * 0.76)),
       curve: Motion.std,
       expectedFrameRateRange: Motion.highPriorityFrameRate()
     }, () => {
@@ -292,7 +299,7 @@ export function runStoryOrbPopAnim(uiCtx: UIContext, cb: StoryOrbPopCallbacks): 
   } catch (_e) {
     cb.onDone();
   }
-  return closeDurMs + 180;
+  return closeDurMs + 340;
 }
 
 /** Story 卡片一镜到底独立共享封面飞行模型（@Observed + @ObjectLink 隔离 StoryPage 宿主重排） */
@@ -408,10 +415,17 @@ export function runStoryCardPushAnim(
   cb: StoryCardPushCallbacks
 ): number {
   const pushDurMs: number = HeroTransition.playerOpenDuration();
-  const pageRevealDurMs: number = Math.max(85, Math.round(pushDurMs * 0.78));
-  const pageRevealDelayMs: number = Math.max(12, Math.round(pushDurMs * 0.12));
+  const pageRevealDurMs: number = Math.max(95, Math.round(pushDurMs * 0.72));
+  const pageRevealDelayMs: number = Math.max(16, Math.round(pushDurMs * 0.14));
+  const useSpring: boolean = Motion.isFlagship();
   try {
-    uiCtx.animateTo({
+    uiCtx.animateTo(useSpring ? {
+      curve: HeroTransition.playerOpenCurveFor(),
+      expectedFrameRateRange: Motion.highPriorityFrameRate(),
+      onFinish: () => {
+        cb.onDone();
+      }
+    } : {
       duration: pushDurMs,
       curve: HeroTransition.playerOpenCurveFor(),
       expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -433,7 +447,7 @@ export function runStoryCardPushAnim(
   } catch (_e) {
     cb.onDone();
   }
-  return pushDurMs + 240;
+  return pushDurMs + 360;
 }
 
 /** 驱动 Story -> 卡片 一镜到底归位动画（返回兜底超时毫秒数，全面联动全局三档动画速度） */
@@ -446,10 +460,17 @@ export function runStoryCardPopAnim(
   cb: StoryCardPopCallbacks
 ): number {
   const closeDurMs: number = HeroTransition.playerCloseDuration(false);
-  const pageExitDurMs: number = Math.max(60, Math.round(closeDurMs * 0.48));
-  const flyTailDurMs: number = Math.max(36, Math.round(closeDurMs * 0.22));
+  const pageExitDurMs: number = Math.max(65, Math.round(closeDurMs * 0.46));
+  const flyTailDurMs: number = Math.max(44, Math.round(closeDurMs * 0.22));
+  const useSpring: boolean = Motion.isFlagship();
   try {
-    uiCtx.animateTo({
+    uiCtx.animateTo(useSpring ? {
+      curve: HeroTransition.playerCloseCurveFor(),
+      expectedFrameRateRange: Motion.highPriorityFrameRate(),
+      onFinish: () => {
+        cb.onDone();
+      }
+    } : {
       duration: closeDurMs,
       curve: HeroTransition.playerCloseCurveFor(),
       expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -469,7 +490,7 @@ export function runStoryCardPopAnim(
     });
     uiCtx.animateTo({
       duration: flyTailDurMs,
-      delay: Math.max(0, closeDurMs - flyTailDurMs),
+      delay: Math.max(0, Math.round(closeDurMs * 0.78)),
       curve: Motion.std,
       expectedFrameRateRange: Motion.highPriorityFrameRate()
     }, () => {
@@ -478,7 +499,7 @@ export function runStoryCardPopAnim(
   } catch (_e) {
     cb.onDone();
   }
-  return closeDurMs + 180;
+  return closeDurMs + 320;
 }
 
 /** Story 卡片一镜到底共享封面飞行叠加层（空闲态零节点开销，飞行期 HitTestMode.None 零触控拦截） */

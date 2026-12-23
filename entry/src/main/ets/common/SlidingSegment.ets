@@ -75,10 +75,10 @@ export struct SlidingSegment {
 
   private thumbAnimParam(): AnimateParam {
     if (Motion.isFlagship(this.motionMode)) {
-      return Motion.flagshipSnappy(0, this.animationSpeed);
+      return Motion.segmentThumbSpring(this.animationSpeed);
     }
     return {
-      duration: Motion.scaleDuration(240, this.animationSpeed, 85),
+      duration: Motion.scaleDuration(280, this.animationSpeed, 95),
       curve: Motion.smoothDecelFor(this.animationSpeed),
       expectedFrameRateRange: Motion.smoothFrameRate()
     };

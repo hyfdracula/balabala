@@ -20,6 +20,7 @@ import {
   WhisperMessageItem,
   WhisperSubCardItem
 } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi, WhisperMessagesFetchResult, WhisperSendResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
@@ -56,6 +57,7 @@ export struct WhisperChatPage {
   private lastCardLongPressAt: number = 0;
   private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
   private readonly chatInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('whisper_chat');
 
   aboutToAppear(): void {
     this.myMid = BiliHttp.cookieMid();
@@ -64,6 +66,7 @@ export struct WhisperChatPage {
   }
 
   aboutToDisappear(): void {
+    this.pageTrans.unbind();
     if (this.param.talkerId > 0) {
       const seq: string = this.latestAckSeqno !== '' ? this.latestAckSeqno : (this.param.maxSeqno ?? '');
       BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, this.param.sessionType ?? 1, seq);
@@ -1102,6 +1105,10 @@ export struct WhisperChatPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onBackPressed(() => {

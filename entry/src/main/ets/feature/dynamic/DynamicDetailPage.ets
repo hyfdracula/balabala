@@ -51,6 +51,7 @@ import {
   UploadedDynPic,
   VideoCardItem
 } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi, DynamicThumbResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
@@ -146,6 +147,7 @@ import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } 
 @Component
 export struct DynamicDetailPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('dynamic_detail');
   @Prop param: DynamicDetailRouteParam = {
     item: {
       id: '', type: '', authorMid: 0, authorName: '', authorFace: '', pubTime: '', pubAction: '',
@@ -397,6 +399,7 @@ export struct DynamicDetailPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.clearSubComposerFocusTimer();
     this.clearSubScrollTimer();
     resetCommentTapGuard(this.copyTapGuard);
@@ -502,6 +505,7 @@ export struct DynamicDetailPage {
   private async loadFullDetailAndComments(): Promise<void> {
     if (this.dyn.id !== '') {
       const full: DynamicFeedItem | null = await BiliUserApi.fetchDynamicDetail(this.dyn.id);
+      await Motion.awaitTransitionSettle(500);
       if (this.pageDisposed) {
         return;
       }
@@ -3705,6 +3709,10 @@ export struct DynamicDetailPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

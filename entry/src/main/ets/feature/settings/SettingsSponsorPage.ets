@@ -4,6 +4,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
@@ -46,6 +47,7 @@ const SPONSOR_ACTION_OPTS: PickOption[] = [
 @Component
 export struct SettingsSponsorPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_sponsor');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -103,6 +105,7 @@ export struct SettingsSponsorPage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -739,6 +742,10 @@ export struct SettingsSponsorPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

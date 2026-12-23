@@ -16,11 +16,20 @@ import {
 } from '../../common/HomeRefreshPolicy';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { HomeLayoutCalc } from '../home/VideoCardLayoutHelper';
+import {
+  PlayerInfoBoxStyle,
+  isContinuousPlayerInfoBox,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleShortLabel,
+  playerInfoBoxStyleToastText
+} from '../player/PlayerInfoBoxStylePolicy';
+import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
   isDefaultSearchLandingOrder,
   summarizeSearchLandingOrder
@@ -60,6 +69,9 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   const parts: string[] = [rcmdSourceShortLabel(cfg)];
   if (cfg.guestRcmdMode) {
     parts.push('游客态');
+  }
+  if (isContinuousPlayerInfoBox(cfg.playerInfoBoxStyle)) {
+    parts.push('官方接续');
   }
   if (!cfg.showCoverViewCount) {
     parts.push('隐藏播放量');
@@ -116,6 +128,7 @@ export function summarizeMineDisplay(cfg: AppSettings, simpleMode: boolean): str
 @Component
 export struct SettingsHomeFeedPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_home_feed');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -130,6 +143,7 @@ export struct SettingsHomeFeedPage {
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private rcmdSheetOpen: boolean = false;
   @State private refreshRowsSheetOpen: boolean = false;
+  @State private infoBoxStyleSheetOpen: boolean = false;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -162,6 +176,7 @@ export struct SettingsHomeFeedPage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -284,6 +299,18 @@ export struct SettingsHomeFeedPage {
   }
 
   @Builder
+  infoBoxStyleSheet() {
+    PlayerInfoBoxStyleSheet({
+      selectedStyle: normalizePlayerInfoBoxStyle(this.cfg.playerInfoBoxStyle),
+      onSelect: (style: PlayerInfoBoxStyle) => {
+        const normalized: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(style);
+        this.save((c: AppSettings) => { c.playerInfoBoxStyle = normalized; });
+        Toast.ok(playerInfoBoxStyleToastText(normalized));
+      }
+    })
+  }
+
+  @Builder
   pageTopBar() {
     SettingsHeader({
       title: '首页与推荐',
@@ -318,6 +345,18 @@ export struct SettingsHomeFeedPage {
                   cardDelay: this.cardDelayOf('c_rcmd', 40),
                   onTap: () => { this.rcmdSheetOpen = true; }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '卡片与信息区样式',
+                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页双列/长条推荐、播放页评论与相关推荐同步生效）',
+                  valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_rcmd', 40),
+                  onTap: () => { this.infoBoxStyleSheetOpen = true; }
+                })
+                  .id('settings_home_info_box_style_row')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.star_fill'),
@@ -771,6 +810,13 @@ export struct SettingsHomeFeedPage {
           .bindSheet($$this.refreshRowsSheetOpen, this.refreshRowsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.refreshRowsSheetOpen = false;
           }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.infoBoxStyleSheetOpen, this.infoBoxStyleSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.infoBoxStyleSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
@@ -781,6 +827,10 @@ export struct SettingsHomeFeedPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

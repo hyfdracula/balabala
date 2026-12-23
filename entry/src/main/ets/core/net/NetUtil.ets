@@ -1217,14 +1217,79 @@ export class NetUtil {
     }
   }
 
-  /** 计算应用缓存目录真实体积（字节） */
+  private static cacheSizeVal: number = -1;
+  private static cacheSizeMeasuredAt: number = 0;
+  private static cacheSizeInFlight: Promise<number> | null = null;
+  private static readonly CACHE_MEASURE_TTL_MS: number = 15000;
+
+  private static async calcDirBytesAsync(dirPath: string): Promise<number> {
+    let total: number = 0;
+    try {
+      const entries: string[] = await fileIo.listFile(dirPath);
+      for (let i = 0; i < entries.length; i++) {
+        const full: string = dirPath + '/' + entries[i];
+        try {
+          const st: fileIo.Stat = await fileIo.stat(full);
+          if (st.isDirectory()) {
+            total += await NetUtil.calcDirBytesAsync(full);
+          } else {
+            total += st.size;
+          }
+        } catch (_e) {
+        }
+      }
+    } catch (_e) {
+    }
+    return total;
+  }
+
+  /** 计算应用缓存目录真实体积（字节，同步旧接口保留兼容） */
   static measureCacheBytes(): number {
     const ctx = AppCtx.abilityOrNull();
     if (ctx === null) {
       return 0;
     }
     const cacheDir: string = ctx.cacheDir;
-    return NetUtil.calcDirBytes(cacheDir);
+    const total: number = NetUtil.calcDirBytes(cacheDir);
+    NetUtil.cacheSizeVal = total;
+    NetUtil.cacheSizeMeasuredAt = Date.now();
+    return total;
+  }
+
+  /** 读取最近一次已缓存的缓存体积（-1 表示尚未统计），供 UI 首帧零阻塞即时展示 */
+  static peekCachedCacheBytes(): number {
+    return NetUtil.cacheSizeVal;
+  }
+
+  /** 异步非阻塞计算应用缓存目录体积（15s 内存缓存 + 并发合并，彻底消除进入设置页主线程同步磁盘遍历卡顿） */
+  static measureCacheBytesAsync(forceRefresh: boolean = false): Promise<number> {
+    const now: number = Date.now();
+    if (!forceRefresh && NetUtil.cacheSizeVal >= 0 && (now - NetUtil.cacheSizeMeasuredAt) < NetUtil.CACHE_MEASURE_TTL_MS) {
+      return Promise.resolve(NetUtil.cacheSizeVal);
+    }
+    if (!forceRefresh && NetUtil.cacheSizeInFlight !== null) {
+      return NetUtil.cacheSizeInFlight;
+    }
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return Promise.resolve(0);
+    }
+    const cacheDir: string = ctx.cacheDir;
+    const task: Promise<number> = NetUtil.calcDirBytesAsync(cacheDir).then((total: number) => {
+      NetUtil.cacheSizeVal = total;
+      NetUtil.cacheSizeMeasuredAt = Date.now();
+      if (NetUtil.cacheSizeInFlight === task) {
+        NetUtil.cacheSizeInFlight = null;
+      }
+      return total;
+    }).catch(() => {
+      if (NetUtil.cacheSizeInFlight === task) {
+        NetUtil.cacheSizeInFlight = null;
+      }
+      return NetUtil.cacheSizeVal >= 0 ? NetUtil.cacheSizeVal : 0;
+    });
+    NetUtil.cacheSizeInFlight = task;
+    return task;
   }
 
   /** 清理应用缓存目录与首页冷启动临时快照 */
@@ -1233,6 +1298,9 @@ export class NetUtil {
     if (ctx !== null) {
       NetUtil.clearDirContents(ctx.cacheDir);
     }
+    NetUtil.cacheSizeVal = -1;
+    NetUtil.cacheSizeMeasuredAt = 0;
+    NetUtil.cacheSizeInFlight = null;
     PrefsStore.saveHomeSnapshot([]);
     for (let i = 0; i < NetUtil.cacheClearHooks.length; i++) {
       try {

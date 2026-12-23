@@ -29,6 +29,7 @@ import {
   HeroSourceSnapshot,
   HeroTransition
 } from '../../common/HeroTransition';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import {
   hasModifierKey,
@@ -500,13 +501,16 @@ import {
   PlayerFsOrientCtrlBtn,
   PlayerPortraitToLandscapeOverlay,
   playerToggleFsOrientSwitchSetting,
+  playerToggleLandscapeStoryBtnSetting,
   playerToggleVerticalLandscapeFsSetting
 } from './PlayerFsOrientPill';
 import {
-  playerCanShowControlBarOrientSwitch, playerCanShowPortraitToLandscapePill, playerCanSwitchFsOrientation,
-  PlayerCenterFsSwipeAction, PlayerCenterFsSwipeOutcome, playerComputePortraitFsLandscapeBtnTopY,
-  playerCountBottomExtraPills, PlayerFsOrientationOverride, playerResolveCenterFsSwipeIntent,
-  playerResolveEffectivePortraitFs, playerShouldShowOrientBtnLabel, StoryFsReturnBridge
+  playerCanEnterStoryNow,
+  playerCanShowControlBarOrientSwitch, playerCanShowPortraitToLandscapePill, playerCanShowTopStoryPill,
+  playerCanSwitchFsOrientation, PlayerCenterFsSwipeAction, PlayerCenterFsSwipeOutcome,
+  playerComputePortraitFsLandscapeBtnTopY, playerCountBottomExtraPills, PlayerFsOrientationOverride,
+  playerResolveCenterFsSwipeIntent, playerResolveEffectivePortraitFs, playerResolveStoryHandoffResumeMs,
+  playerShouldShowOrientBtnLabel, PlayerStoryReturnBridge, StoryFsReturnBridge, StoryFsReturnPayload
 } from './PlayerFsOrientSwitchRules';
 import { PlayerSplitResizeHandle, persistDualSplitRatioPref } from './PlayerSplitDivider';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -720,6 +724,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_AUDIO_QUICK_TARGET) playerAudioQuickTarget: string = PrefsStore.settings().playerAudioQuickTarget;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = PrefsStore.settings().verticalLandscapeFsBtn;
   @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
+  @StorageLink(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN) playerLandscapeStoryBtn: boolean = PrefsStore.settings().playerLandscapeStoryBtn;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
   @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
@@ -848,6 +853,7 @@ export struct PlayerPage {
   @State private isOrientationTransitioning: boolean = false;
 
   private navDestId: string = '';
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('player');
   private navDestCtx: NavDestinationContext | null = null;
   private boundRouteSig: string = '';
   private boundRouteToken: number = 0;
@@ -2631,6 +2637,8 @@ export struct PlayerPage {
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('player_swiper');
     this.capturingVideoFrame = false;
     this.modalBlockedOrientFlip = false;
     this.sessionScope.dispose();
@@ -3664,15 +3672,22 @@ export struct PlayerPage {
         HeroTransition.beginNavTransition('push', done);
 
         const pushDurMs: number = HeroTransition.playerOpenDuration();
-        const pageRevealDurMs: number = Math.max(85, Math.round(pushDurMs * 0.78));
-        const pageRevealDelayMs: number = Math.max(12, Math.round(pushDurMs * 0.12));
-        this.sessionScope.schedulePage('hero.fallback', pushDurMs + 240, () => {
+        const pageRevealDurMs: number = Math.max(95, Math.round(pushDurMs * 0.72));
+        const pageRevealDelayMs: number = Math.max(16, Math.round(pushDurMs * 0.14));
+        const useSpringOpen: boolean = Motion.isFlagship(this.motionMode);
+        this.sessionScope.schedulePage('hero.fallback', pushDurMs + 360, () => {
           done();
         });
 
         try {
-          // 合并为 2 组 120Hz 高优先级纯 GPU 非线性变速动画（零布局宽高重排，优雅/均衡/快速三档同步变速）
-          this.getUIContext().animateTo({
+          // 合并为 120Hz 高优先级纯 GPU 物理回弹/非线性变速动画（零布局宽高重排，优雅/均衡/快速三档同步变速）
+          this.getUIContext().animateTo(useSpringOpen ? {
+            curve: HeroTransition.playerOpenCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
+            onFinish: () => {
+              done();
+            }
+          } : {
             duration: pushDurMs,
             curve: HeroTransition.playerOpenCurveFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -3686,6 +3701,10 @@ export struct PlayerPage {
             this.heroFlyTy = dstRect.top;
             this.heroFlyRadius = 0;
             this.heroScrimAlpha = this.themeDark ? 0.40 : 0.24;
+            if (useSpringOpen) {
+              this.heroPageScale = 1;
+              this.heroPageTy = 0;
+            }
           });
           this.getUIContext().animateTo({
             duration: pageRevealDurMs,
@@ -3694,8 +3713,10 @@ export struct PlayerPage {
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
             this.heroPageOpacity = 1;
-            this.heroPageScale = 1;
-            this.heroPageTy = 0;
+            if (!useSpringOpen) {
+              this.heroPageScale = 1;
+              this.heroPageTy = 0;
+            }
             this.heroOverlayOpacity = 1;
           });
         } catch (_e) {
@@ -3805,9 +3826,10 @@ export struct PlayerPage {
         });
 
         const closeDurMs: number = HeroTransition.playerCloseDuration(toPip);
-        const pageExitDurMs: number = Math.max(60, Math.round(closeDurMs * 0.48));
-        const flyTailDurMs: number = Math.max(36, Math.round(closeDurMs * 0.20));
-        this.sessionScope.schedulePage('hero.fallback', closeDurMs + 180, () => {
+        const pageExitDurMs: number = Math.max(65, Math.round(closeDurMs * 0.46));
+        const flyTailDurMs: number = Math.max(44, Math.round(closeDurMs * 0.22));
+        const useSpringClose: boolean = Motion.isFlagship(this.motionMode);
+        this.sessionScope.schedulePage('hero.fallback', closeDurMs + 320, () => {
           done();
         });
 
@@ -3818,8 +3840,14 @@ export struct PlayerPage {
         }
 
         try {
-          // 120Hz 高优先级纯 GPU 非线性变速归位（驱动独立封面图层 scale/translate 与主体层淡出，零布局重排）
-          this.getUIContext().animateTo({
+          // 120Hz 高优先级纯 GPU 物理轻弹/非线性变速归位（驱动独立封面图层 scale/translate 与主体层淡出，零布局重排）
+          this.getUIContext().animateTo(useSpringClose ? {
+            curve: HeroTransition.playerCloseCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
+            onFinish: () => {
+              done();
+            }
+          } : {
             duration: closeDurMs,
             curve: HeroTransition.playerCloseCurveFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -3846,7 +3874,7 @@ export struct PlayerPage {
           });
           this.getUIContext().animateTo({
             duration: flyTailDurMs,
-            delay: Math.max(0, closeDurMs - flyTailDurMs),
+            delay: Math.max(0, Math.round(closeDurMs * 0.78)),
             curve: Motion.std,
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
@@ -6168,6 +6196,42 @@ export struct PlayerPage {
     return this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
   }
 
+  private isCurrentBangumiSession(): boolean {
+    if (this.detail !== null && this.detail.isBangumi === true) {
+      return true;
+    }
+    return this.detail === null && !this.switchedInPlace &&
+      (this.param.isBangumi === true || (this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0);
+  }
+
+  private isCurrentOfflineSession(): boolean {
+    return this.sessionPreferOffline || this.activeLocalFilePath !== '';
+  }
+
+  private canEnterStoryNow(forSwipeGesture: boolean = false): boolean {
+    return playerCanEnterStoryNow({
+      isLive: this.param.isLive === true,
+      isBangumi: this.isCurrentBangumiSession(),
+      isOffline: this.isCurrentOfflineSession(),
+      hasValidBvid: this.currentBvid.trim() !== '',
+      audioOnlyMode: this.audioOnlyMode,
+      videoCollapsed: this.isVideoCollapsedActive(),
+      forSwipeGesture: forSwipeGesture
+    });
+  }
+
+  private shouldShowTopStoryPill(): boolean {
+    return playerCanShowTopStoryPill({
+      isFullscreen: this.isFullscreen,
+      isPortraitVideo: this.isPortraitVideo(),
+      landscapeStoryBtnOn: this.playerLandscapeStoryBtn,
+      canEnterStory: this.canEnterStoryNow(false),
+      stageW: this.stageW,
+      hasHomeBtn: this.shouldShowHomeButton(),
+      audioOnlyMode: this.audioOnlyMode
+    });
+  }
+
   private isPortraitTopBarCrowdedForSubtitle(): boolean {
     if (this.isFullscreen || this.isWideSplitLayout()) {
       return false;
@@ -6179,7 +6243,7 @@ export struct PlayerPage {
     return playerShouldOverflowPortraitTopSubtitle(
       this.stageW,
       this.shouldShowHomeButton(),
-      this.param.isLive !== true && this.isPortraitVideo(),
+      this.shouldShowTopStoryPill(),
       this.isVrVideo || this.vrModeActive,
       !this.isCleanControlBar() || this.castState.protocol !== 'none',
       playerShouldShowQuickAudioBtn(this.param.isLive === true, this.playerQuickAudioBtn),
@@ -6220,7 +6284,7 @@ export struct PlayerPage {
   private isPortraitTopSubtitleCompact(): boolean {
     return !this.isFullscreen && (
       this.shouldShowHomeButton() ||
-      (this.param.isLive !== true && this.isPortraitVideo()) ||
+      this.shouldShowTopStoryPill() ||
       this.isVrVideo ||
       this.vrModeActive ||
       !this.isCleanControlBar() ||
@@ -6540,7 +6604,7 @@ export struct PlayerPage {
     if (this.showTopBarTitle()) {
       return this.stageW >= (520 + extraLeft);
     }
-    const hasStoryPill: boolean = this.isPortraitVideo() && !this.isFullscreen;
+    const hasStoryPill: boolean = this.shouldShowTopStoryPill();
     const hasVrPill: boolean = this.isVrVideo || this.vrModeActive;
     const hasSubPill: boolean = this.resolvedControlSlots().topSubtitle;
     const hasCastBtn: boolean = this.resolvedControlSlots().topCast;
@@ -6856,7 +6920,11 @@ export struct PlayerPage {
   }
 
   private openCurrentInStory(): void {
-    if (this.param.isLive === true || this.currentBvid === '') {
+    if (!this.canEnterStoryNow(false)) {
+      return;
+    }
+    if (this.fromStoryLandscapeFs) {
+      this.returnToStoryFromLandscapeFs();
       return;
     }
     Haptics.tap();
@@ -6876,6 +6944,10 @@ export struct PlayerPage {
       this.videoSessionSeq,
       false
     );
+    const livePosMs: number = this.avCtrl !== null
+      ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
+      : this.currentMs;
+    const resumeMs: number = playerResolveStoryHandoffResumeMs(livePosMs, this.durationMs);
     const card: VideoCardItem = {
       id: 'story_from_player_' + this.currentBvid,
       bvid: this.currentBvid,
@@ -6901,17 +6973,45 @@ export struct PlayerPage {
       badgeText: '',
       isLive: false,
       roomId: 0,
-      progressSec: Math.round(this.currentMs / 1000),
+      progressSec: Math.floor(resumeMs / 1000),
       width: this.videoW,
       height: this.videoH
     };
+    if (this.streamBundle !== null && this.currentCid > 0) {
+      PlayPreloadCache.putReady(
+        this.currentBvid,
+        this.currentCid,
+        this.currentQuality,
+        authDetail,
+        this.streamBundle,
+        null
+      );
+    }
+    this.resetTransientGestureState();
+    this.fsFloatingPanel = '';
+    this.moreSheetOpen = false;
+    if (this.isFullscreen) {
+      this.clearPendingFullscreenTimers();
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
+      this.screenLocked = false;
+      this.sessionFsOrientOverride = 'none';
+      void SafeArea.setFullscreenPlayer(false, false, false, PrefsStore.settings().autoRotatePlayer);
+    }
     this.pageActive = false;
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(false);
     }
+    PlayerStoryReturnBridge.clear();
     HeroTransition.clearPendingPlayerSource();
     HeroTransition.clearPendingStorySource();
-    const sp: StoryRouteParam = { initialItems: [card], startIndex: 0 };
+    const sp: StoryRouteParam = {
+      initialItems: [card],
+      startIndex: 0,
+      initialResumeMs: resumeMs > 0 ? resumeMs : undefined,
+      fromPlayerDetail: true
+    };
     pushFreshStoryRoute(this.stack, sp);
   }
 
@@ -14666,7 +14766,9 @@ export struct PlayerPage {
   }
 
   private executeCenterFsSwipeAction(action: PlayerCenterFsSwipeAction): void {
-    if (action === 'to_portrait_fullscreen') {
+    if (action === 'enter_story') {
+      this.openCurrentInStory();
+    } else if (action === 'to_portrait_fullscreen') {
       this.switchFullscreenOrientation('portrait');
     } else if (action === 'to_landscape_fullscreen') {
       this.switchFullscreenOrientation('landscape');
@@ -18771,6 +18873,8 @@ export struct PlayerPage {
       canSwitchFsOrientation: this.canSwitchFsOrientationNow(),
       verticalLandscapeFsBtn: this.verticalLandscapeFsBtn,
       playerFsOrientSwitchBtn: this.playerFsOrientSwitchBtn,
+      canEnterStory: this.canEnterStoryNow(false),
+      playerLandscapeStoryBtn: this.playerLandscapeStoryBtn,
       currentQualityLabel: this.resolvedQualityBadgeText(),
       isHdrActive: this.isHdrActive,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
@@ -18974,6 +19078,11 @@ export struct PlayerPage {
       },
       onToggleVerticalLandscapeFsBtn: () => { playerToggleVerticalLandscapeFsSetting(); },
       onTogglePlayerFsOrientSwitchBtn: () => { playerToggleFsOrientSwitchSetting(); },
+      onOpenStory: () => {
+        this.moreSheetOpen = false;
+        this.openCurrentInStory();
+      },
+      onToggleLandscapeStoryBtn: () => { playerToggleLandscapeStoryBtnSetting(); },
       onOpenActionBarCustom: () => {
         this.moreSheetOpen = false;
         this.fsFloatingPanel = '';
@@ -19560,8 +19669,10 @@ export struct PlayerPage {
             })
         }
 
-        if (this.param.isLive !== true && this.isPortraitVideo() && !this.isFullscreen) {
+        if (this.shouldShowTopStoryPill()) {
           Text('竖屏刷')
+            .id('player_top_story_btn')
+            .accessibilityText('进入竖屏刷观看')
             .fontSize(this.ctrlTopPillFont())
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
@@ -19576,6 +19687,7 @@ export struct PlayerPage {
             .shadow(this.ctrlShadow(inScope))
             .systemMaterial(this.ctrlMaterial(true, inScope))
             .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
             .onClick(() => {
               this.openCurrentInStory();
             })
@@ -21527,8 +21639,8 @@ export struct PlayerPage {
           .indicator(false)
           .cachedCount(1)
           .effectMode(EdgeEffect.Spring)
-          .duration(Motion.swiperDuration(260, this.animationSpeed))
-          .curve(Motion.smoothDecelFor(this.animationSpeed))
+          .duration(Motion.swiperDuration(330, this.animationSpeed))
+          .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
           .disableSwipe(this.shouldDisablePanelSwipe())
           .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
             if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
@@ -21538,6 +21650,7 @@ export struct PlayerPage {
             return GestureJudgeResult.CONTINUE;
           })
           .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+            Motion.beginTransitionPriority('player_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
             if (targetIdx >= 0 && targetIdx < this.dualRightTabDisplay.length) {
               this.dualRightSwiperInitIdx = targetIdx;
               const nextId: string = this.dualRightTabDisplay[targetIdx].id;
@@ -21573,6 +21686,9 @@ export struct PlayerPage {
                 }
               }
             }
+          })
+          .onAnimationEnd(() => {
+            Motion.endTransitionPriority('player_swiper');
           })
           .width('100%')
           .height('100%')
@@ -21649,8 +21765,8 @@ export struct PlayerPage {
     .indicator(false)
     .cachedCount(this.heroPanelPreloadReady ? 1 : 0)
     .effectMode(EdgeEffect.Spring)
-    .duration(Motion.swiperDuration(260, this.animationSpeed))
-    .curve(Motion.smoothDecelFor(this.animationSpeed))
+    .duration(Motion.swiperDuration(330, this.animationSpeed))
+    .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
     .disableSwipe(this.shouldDisablePanelSwipe())
     .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
       if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE &&
@@ -21660,6 +21776,7 @@ export struct PlayerPage {
       return GestureJudgeResult.CONTINUE;
     })
     .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+      Motion.beginTransitionPriority('player_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
       if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
         this.panelSwiperInitIdx = targetIdx;
         const nextId: string = this.panelTabs[targetIdx].id;
@@ -21695,6 +21812,9 @@ export struct PlayerPage {
           }
         }
       }
+    })
+    .onAnimationEnd(() => {
+      Motion.endTransitionPriority('player_swiper');
     })
     .layoutWeight(fillHeight ? 0 : 1)
     .height(fillHeight ? '100%' : undefined)
@@ -22299,6 +22419,8 @@ export struct PlayerPage {
                           canSwitchOrientation: this.canSwitchFsOrientationNow(),
                           centerSwipeMode: cfg.centerSwipeFullscreen,
                           swipeDownPortraitOn: cfg.landscapeFsSwipeDownPortrait,
+                          swipeDownStoryOn: cfg.playerSwipeDownStory,
+                          canEnterStory: this.canEnterStoryNow(true),
                           offsetY: e.offsetY
                         });
                         this.gestureHud.fsSwipeHudIsDown = swRes.isDown;
@@ -24580,12 +24702,14 @@ export struct PlayerPage {
     }
     .hideTitleBar(true)
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
     .ignoreLayoutSafeArea(
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
     .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg()))
     .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
       this.navDestCtx = ctx;
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
@@ -24698,8 +24822,47 @@ export struct PlayerPage {
           this.isBuffering = false;
         }
         this.avCtrl.reconcileUiStateNow();
-        void this.avCtrl.handleForegroundReturn(liveSid);
-        const shouldResumeNavReturn: boolean = this.resumeOnNavReturn;
+        const storyRet: StoryFsReturnPayload | null = (!this.switchingVideoSession && this.currentBvid !== '')
+          ? PlayerStoryReturnBridge.consumeFor(this.currentBvid)
+          : null;
+        let storyRetPosMs: number = 0;
+        if (storyRet !== null) {
+          storyRetPosMs = this.durationMs > 0
+            ? Math.max(0, Math.min(this.durationMs, storyRet.posMs))
+            : Math.max(0, storyRet.posMs);
+          this.currentMs = storyRetPosMs;
+          this.latestTimeUpdateMs = storyRetPosMs;
+          this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
+          this.dmHitBridge.setTimeMs(storyRetPosMs);
+          this.syncActiveChapterIndex(storyRetPosMs);
+          this.danmakuSeekRev += 1;
+          if (this.danmakuOn && this.currentCid > 0) {
+            this.ensureDanmakuForMs(storyRetPosMs, true);
+          }
+        }
+        const fgReturnTask: Promise<void> = this.avCtrl.handleForegroundReturn(liveSid);
+        if (storyRet !== null) {
+          const retTargetCtrl: AvPlayerController = this.avCtrl;
+          const retPosSnap: number = storyRetPosMs;
+          const retPlaySnap: boolean = storyRet.wasPlaying;
+          void fgReturnTask.then(() => {
+            if (this.pageDisposed || !this.pageActive || this.popCommitted || this.enteringPip || this.avCtrl !== retTargetCtrl) {
+              return;
+            }
+            if (retPosSnap > 0) {
+              retTargetCtrl.seekTo(retPosSnap);
+            }
+            if (retPlaySnap && !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
+              retTargetCtrl.setAvSessionEnabled(true);
+              if (!retTargetCtrl.play()) {
+                this.handleUserPlayPause(true);
+              }
+            }
+          });
+        } else {
+          void fgReturnTask;
+        }
+        const shouldResumeNavReturn: boolean = this.resumeOnNavReturn && storyRet === null;
         this.resumeOnNavReturn = false;
         if (shouldResumeNavReturn && !this.pageDisposed && !this.popCommitted && !this.enteringPip &&
           !this.avCtrl.isUserPaused() &&

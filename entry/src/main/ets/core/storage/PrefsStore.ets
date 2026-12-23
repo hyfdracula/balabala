@@ -40,6 +40,10 @@ import {
   normalizePlayerAudioQuickTarget
 } from '../../feature/player/PlayerAudioModeRules';
 import {
+  PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
+  PLAYER_SWIPE_DOWN_STORY_DEFAULT
+} from '../../feature/player/PlayerFsOrientSwitchRules';
+import {
   COMMENT_SUB_PREVIEW_DEFAULT,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode
@@ -163,7 +167,12 @@ import {
 } from '../../common/ExitConfirmPolicy';
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
-import { PLAYER_INTRO_WRAP_CHIPS_DEFAULT } from '../../feature/player/PlayerIntroChipLayoutHelpers';
+import {
+  PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
+  PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY,
+  PlayerIntroWrapChipsMigrationResult,
+  resolvePlayerIntroWrapChipsMigration
+} from '../../feature/player/PlayerIntroChipLayoutHelpers';
 import {
   HOME_REFRESH_ROWS_DEFAULT,
   normalizeHomeRefreshRows
@@ -561,12 +570,14 @@ export interface AppSettings extends DockCustomSnapshot {
   verticalLandscapeFsBtn: boolean; // 在 Story 竖屏连刷与播放页竖屏全屏观看横屏视频时，于视频下方显示「全屏播放 / 横屏全屏」按钮（默认开启）
   playerFsOrientSwitchBtn: boolean; // 在播放页全屏底栏显示横/竖屏全屏切换按钮（默认关闭，保持原有底栏布局）
   landscapeFsSwipeDownPortrait: boolean; // 横屏全屏中区下滑切换为竖屏全屏，再次下滑退出全屏（默认关闭，保持原下滑直接退出全屏）
+  playerSwipeDownStory: boolean; // 普通半屏播放时在画面中区下拉进入 Story 竖屏观看（上滑仍进全屏；默认开启）
+  playerLandscapeStoryBtn: boolean; // 普通播放横屏视频时在画面顶栏显示「竖屏刷」快捷入口（默认开启）
   exitFullscreenOnComplete: boolean;
   defaultExpandDesc: boolean; // 默认展开视频简介
   playerSeasonShowPreview: boolean; // 视频详情页合集列表直接显示横向视频预览（默认开启；关闭后改为官方精简单行横条）
   playerInfoBoxStyle: PlayerInfoBoxStyle; // 播放页信息区（评论/相关推荐/直播弹幕流及兄弟评论区）展示样式（card 圆角卡片式默认 | continuous 官方接续式）
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
-  playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认关闭，保持原有单行横向滑动）
+  playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认开启；关闭后可切回单行横向滑动）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
@@ -963,6 +974,8 @@ export function defaultAppSettings(): AppSettings {
     verticalLandscapeFsBtn: true,
     playerFsOrientSwitchBtn: false,
     landscapeFsSwipeDownPortrait: false,
+    playerSwipeDownStory: PLAYER_SWIPE_DOWN_STORY_DEFAULT,
+    playerLandscapeStoryBtn: PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
     exitFullscreenOnComplete: false,
     defaultExpandDesc: false,
     playerSeasonShowPreview: true,
@@ -1695,12 +1708,21 @@ export class PrefsStore {
         out.verticalLandscapeFsBtn = mergeBool('verticalLandscapeFsBtn', def.verticalLandscapeFsBtn);
         out.playerFsOrientSwitchBtn = mergeBool('playerFsOrientSwitchBtn', def.playerFsOrientSwitchBtn);
         out.landscapeFsSwipeDownPortrait = mergeBool('landscapeFsSwipeDownPortrait', def.landscapeFsSwipeDownPortrait);
+        out.playerSwipeDownStory = mergeBool('playerSwipeDownStory', def.playerSwipeDownStory);
+        out.playerLandscapeStoryBtn = mergeBool('playerLandscapeStoryBtn', def.playerLandscapeStoryBtn);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.playerSeasonShowPreview = mergeBool('playerSeasonShowPreview', def.playerSeasonShowPreview);
         out.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(mergeStr('playerInfoBoxStyle', def.playerInfoBoxStyle));
         out.showVideoBgmEntry = mergeBool('showVideoBgmEntry', def.showVideoBgmEntry);
         out.playerIntroWrapChips = mergeBool('playerIntroWrapChips', def.playerIntroWrapChips);
+        const introWrapMig: PlayerIntroWrapChipsMigrationResult = resolvePlayerIntroWrapChipsMigration(
+          out.playerIntroWrapChips,
+          isOverride,
+          PrefsStore.getBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, false)
+        );
+        out.playerIntroWrapChips = introWrapMig.nextValue;
+        const needPersistIntroWrapChips: boolean = introWrapMig.needPersist;
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
         out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
@@ -2417,7 +2439,7 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot)) {
+        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot || needPersistIntroWrapChips)) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
@@ -2429,6 +2451,9 @@ export class PrefsStore {
           }
           if (needPersistSubReplyShowRoot) {
             PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
+          }
+          if (needPersistIntroWrapChips) {
+            PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
           }
           PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
           PrefsStore.flushPrefSync();
@@ -2454,6 +2479,9 @@ export class PrefsStore {
     }
     if (!PrefsStore.getBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, false)) {
       PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
+    }
+    if (!PrefsStore.getBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, false)) {
+      PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
     }
 
     // 兼容旧版单键迁移
@@ -2638,6 +2666,7 @@ export class PrefsStore {
     PrefsStore.putBool('migrated_subtitle_btn_all_v1', true);
     PrefsStore.putBool('migrated_mine_history_module_v1', true);
     PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
+    PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
@@ -2925,6 +2954,8 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN, cfg.verticalLandscapeFsBtn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN, cfg.playerFsOrientSwitchBtn);
     AppStorage.setOrCreate(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT, cfg.landscapeFsSwipeDownPortrait);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_SWIPE_DOWN_STORY, cfg.playerSwipeDownStory);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN, cfg.playerLandscapeStoryBtn);
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);

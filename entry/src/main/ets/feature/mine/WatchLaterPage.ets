@@ -18,6 +18,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, WatchLaterActionResult } from '../../core/api/BiliVideoApi';
 import {
@@ -62,6 +63,7 @@ export struct WatchLaterPage {
   private sweepTimer: number = -1;
   private pageDisposed: boolean = false;
   private removingKeys: Set<string> = new Set<string>();
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('watch_later');
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -79,6 +81,7 @@ export struct WatchLaterPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.removingKeys.clear();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
@@ -104,7 +107,12 @@ export struct WatchLaterPage {
   private async load(): Promise<void> {
     this.loading = true;
     if (BiliHttp.hasLoginCookie()) {
-      this.items = await BiliUserApi.fetchWatchLater(1, 50);
+      const next: VideoCardItem[] = await BiliUserApi.fetchWatchLater(1, 50);
+      await Motion.awaitTransitionSettle(500);
+      if (this.pageDisposed) {
+        return;
+      }
+      this.items = next;
     } else {
       this.items = [];
     }
@@ -450,6 +458,10 @@ export struct WatchLaterPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

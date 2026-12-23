@@ -13,6 +13,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -166,6 +167,7 @@ export struct HistoryPage {
   private deletedKeyUntilMs: Map<string, number> = new Map<string, number>();
   private clearedAllUntilMs: number = 0;
   private pageDisposed: boolean = false;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('history');
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -189,6 +191,8 @@ export struct HistoryPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.pageVisible = false;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('history_swiper');
     this.cancelSearchDebounce();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
@@ -972,6 +976,13 @@ export struct HistoryPage {
       this.setHasMoreOf(tab, false);
     }
 
+    if (reset && !silent) {
+      await Motion.awaitTransitionSettle(500);
+      if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
+        return;
+      }
+    }
+
     if (tab === 'live') {
       const enriched: LiveHistoryEnrichResult = await this.enrichLiveHistoryItems(nextItems, true);
       if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
@@ -1717,8 +1728,8 @@ export struct HistoryPage {
       .indicator(false)
       .cachedCount(2)
       .effectMode(EdgeEffect.Spring)
-      .duration(Motion.swiperDuration(260, this.animationSpeed))
-      .curve(Motion.smoothDecelFor(this.animationSpeed))
+      .duration(Motion.swiperDuration(330, this.animationSpeed))
+      .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
       .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
         if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
           if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
@@ -1754,6 +1765,7 @@ export struct HistoryPage {
         }
       })
       .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+        Motion.beginTransitionPriority('history_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
         this.dragProgress = -1;
         this.lastDragProg = -1;
         if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
@@ -1762,6 +1774,7 @@ export struct HistoryPage {
         this.commitTabIndex(targetIdx, this.gestureSwipeActive);
       })
       .onAnimationEnd((idx: number) => {
+        Motion.endTransitionPriority('history_swiper');
         this.gestureSwipeActive = false;
         this.dragProgress = -1;
         this.lastDragProg = -1;
@@ -1791,6 +1804,10 @@ export struct HistoryPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(this.pal.bg)
     .onShown(() => {

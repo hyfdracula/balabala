@@ -1,0 +1,284 @@
+/**
+ * 全站页面切换物理回弹动效与转场负载调度纯逻辑策略模块（零 SDK 依赖，支持 Node 单测直跑）：
+ * - 统一标定所有 Navigation 推入/弹出、主壳底栏页签切换、Swiper 横向切页与一镜到底的弹簧参数；
+ * - 灵动档（vivid）采用欠阻尼物理弹簧提供柔韧回弹并适度延长响应/切换窗口，为目标页并发网络加载留出缓冲；
+ * - 经典档（classic / reduceMotion）自动降回过阻尼顺滑减速，严格遵守新旧体验并存与低动效偏好；
+ * - 对深色舞台页（player / story / live）启用防边缘露白阻尼约束，杜绝浅色主壳与深色页交界处闪现亮边。
+ */
+
+export const PAGE_SPEED_FAST: string = 'fast';
+export const PAGE_SPEED_BALANCED: string = 'balanced';
+export const PAGE_SPEED_ELEGANT: string = 'elegant';
+
+export const PAGE_MOTION_VIVID: string = 'vivid';
+export const PAGE_MOTION_CLASSIC: string = 'classic';
+
+export interface PageSpringSpec {
+  useSpring: boolean;
+  response: number;
+  dampingFraction: number;
+  /** 标称切换时长（ms，供回退/超时/预览展示使用，严格满足 fast < balanced < elegant 且比值 >= 3.0） */
+  nominalMs: number;
+  /** 安全兜底超时（ms，避免极端丢帧时 proxy.finishTransition 漏触发） */
+  fallbackMs: number;
+}
+
+export interface NavPageChoreographySpec {
+  push: PageSpringSpec;
+  pop: PageSpringSpec;
+  /** 水平位移专用阻尼（深色页防右侧过冲露白，常规页随主弹簧弹性回弹） */
+  enterSlideDamping: number;
+  /** 进入页初始右移占比（相对窗口宽度，0..1） */
+  enterStartXRatio: number;
+  /** 进入页初始缩放（配合 centerX='0%' 数学保底零露边） */
+  enterStartScale: number;
+  /** 退居下层页左移视差占比（相对窗口宽度，负值） */
+  underlayShiftXRatio: number;
+  /** 退居下层页缩放 */
+  underlayScale: number;
+  /** 退居下层页透明度 */
+  underlayOpacity: number;
+  /** 渐显/渐隐透明通道时长（ms） */
+  fadeMs: number;
+  /** Navigation 系统超时上限（ms） */
+  navTimeoutMs: number;
+}
+
+export interface ShellTabChoreographySpec {
+  spring: PageSpringSpec;
+  shiftVp: number;
+  startScale: number;
+  fadeInMs: number;
+  priorityHoldMs: number;
+}
+
+export interface HeroSpringPairSpec {
+  useSpring: boolean;
+  openResponse: number;
+  openDamping: number;
+  closeResponse: number;
+  closeDamping: number;
+  openNominalMs: number;
+  closeNominalMs: number;
+  pipCloseNominalMs: number;
+  searchCloseNominalMs: number;
+  switchFlyNominalMs: number;
+  switchPlainNominalMs: number;
+  searchStiffness: number;
+  searchDamping: number;
+  imageStiffness: number;
+  imageDamping: number;
+}
+
+export function normalizePageSpeed(raw?: string): string {
+  if (raw === PAGE_SPEED_FAST || raw === PAGE_SPEED_ELEGANT) {
+    return raw;
+  }
+  return PAGE_SPEED_BALANCED;
+}
+
+export function isPageMotionVivid(mode?: string): boolean {
+  return mode !== PAGE_MOTION_CLASSIC;
+}
+
+/** 判定是否为深色背景舞台路由（浅色主题下需收紧水平过冲防右侧露白边） */
+export function isDarkSurfaceNavRoute(routeName: string): boolean {
+  return routeName === 'player' || routeName === 'story' || routeName === 'live';
+}
+
+/** 判定本次 Navigation 操作是否允许走全局物理弹簧转场 */
+export function canUseCustomNavPageTransition(
+  isDialog: boolean,
+  windowRotating: boolean,
+  heroHandled: boolean,
+  hasTargetHost: boolean
+): boolean {
+  if (isDialog || windowRotating || heroHandled || !hasTargetHost) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 估算欠阻尼弹簧的理论过冲比例（0..1）：
+ * - dampingFraction >= 1.0 时严格为 0；
+ * - 0 < dampingFraction < 1.0 时为 exp(-pi * zeta / sqrt(1 - zeta^2))。
+ */
+export function estimateSpringOvershootRatio(dampingFraction: number): number {
+  if (!Number.isFinite(dampingFraction) || dampingFraction >= 1.0) {
+    return 0;
+  }
+  const z: number = Math.max(0.05, dampingFraction);
+  const denom: number = Math.sqrt(Math.max(0.0001, 1 - z * z));
+  return Math.exp((-Math.PI * z) / denom);
+}
+
+/** 解析 Navigation 全局二级页推入 / 弹出物理回弹编排参数 */
+export function resolveNavPageChoreography(
+  speed?: string,
+  mode?: string,
+  darkSurface: boolean = false
+): NavPageChoreographySpec {
+  const s: string = normalizePageSpeed(speed);
+  const vivid: boolean = isPageMotionVivid(mode);
+
+  const pushNom: number = s === PAGE_SPEED_FAST ? 205 : (s === PAGE_SPEED_ELEGANT ? 680 : 400);
+  const popNom: number = s === PAGE_SPEED_FAST ? 185 : (s === PAGE_SPEED_ELEGANT ? 620 : 365);
+  const pushResp: number = s === PAGE_SPEED_FAST ? 0.27 : (s === PAGE_SPEED_ELEGANT ? 0.78 : 0.48);
+  const popResp: number = s === PAGE_SPEED_FAST ? 0.25 : (s === PAGE_SPEED_ELEGANT ? 0.74 : 0.45);
+  const pushDamp: number = s === PAGE_SPEED_FAST ? 0.84 : (s === PAGE_SPEED_ELEGANT ? 0.77 : 0.79);
+  const popDamp: number = s === PAGE_SPEED_FAST ? 0.85 : (s === PAGE_SPEED_ELEGANT ? 0.78 : 0.80);
+
+  const enterSlideDamping: number = !vivid
+    ? 1.0
+    : (darkSurface ? 0.90 : pushDamp);
+
+  const fadeMs: number = s === PAGE_SPEED_FAST ? 85 : (s === PAGE_SPEED_ELEGANT ? 260 : 155);
+  const navTimeoutMs: number = s === PAGE_SPEED_FAST ? 720 : (s === PAGE_SPEED_ELEGANT ? 2180 : 1280);
+
+  return {
+    push: {
+      useSpring: vivid,
+      response: pushResp,
+      dampingFraction: pushDamp,
+      nominalMs: pushNom,
+      fallbackMs: pushNom + (s === PAGE_SPEED_ELEGANT ? 520 : 360)
+    },
+    pop: {
+      useSpring: vivid,
+      response: popResp,
+      dampingFraction: popDamp,
+      nominalMs: popNom,
+      fallbackMs: popNom + (s === PAGE_SPEED_ELEGANT ? 480 : 320)
+    },
+    enterSlideDamping: enterSlideDamping,
+    enterStartXRatio: darkSurface ? 0.28 : 0.34,
+    enterStartScale: vivid ? 0.945 : 0.98,
+    underlayShiftXRatio: -0.18,
+    underlayScale: vivid ? 0.955 : 0.985,
+    underlayOpacity: 0.84,
+    fadeMs: fadeMs,
+    navTimeoutMs: navTimeoutMs
+  };
+}
+
+/** 解析全站横向/纵向 Swiper 切页物理回弹参数（兼顾弹性跟手与目标页加载缓冲时间） */
+export function resolveSwiperSpringSpec(speed?: string, mode?: string): PageSpringSpec {
+  const s: string = normalizePageSpeed(speed);
+  const vivid: boolean = isPageMotionVivid(mode);
+  const nom: number = s === PAGE_SPEED_FAST ? 170 : (s === PAGE_SPEED_ELEGANT ? 560 : 330);
+  const resp: number = s === PAGE_SPEED_FAST ? 0.28 : (s === PAGE_SPEED_ELEGANT ? 0.76 : 0.46);
+  const damp: number = s === PAGE_SPEED_FAST ? 0.84 : (s === PAGE_SPEED_ELEGANT ? 0.77 : 0.79);
+  return {
+    useSpring: vivid,
+    response: resp,
+    dampingFraction: damp,
+    nominalMs: nom,
+    fallbackMs: nom + (s === PAGE_SPEED_ELEGANT ? 420 : 280)
+  };
+}
+
+/** 解析主壳底栏页签（首页 / 动态 / 听 / 我的）切换回弹编排参数 */
+export function resolveShellTabChoreography(speed?: string, mode?: string): ShellTabChoreographySpec {
+  const s: string = normalizePageSpeed(speed);
+  const vivid: boolean = isPageMotionVivid(mode);
+  const nom: number = s === PAGE_SPEED_FAST ? 185 : (s === PAGE_SPEED_ELEGANT ? 605 : 355);
+  const resp: number = s === PAGE_SPEED_FAST ? 0.26 : (s === PAGE_SPEED_ELEGANT ? 0.74 : 0.44);
+  const damp: number = s === PAGE_SPEED_FAST ? 0.84 : (s === PAGE_SPEED_ELEGANT ? 0.76 : 0.78);
+  const fadeInMs: number = s === PAGE_SPEED_FAST ? 80 : (s === PAGE_SPEED_ELEGANT ? 245 : 145);
+  return {
+    spring: {
+      useSpring: vivid,
+      response: resp,
+      dampingFraction: damp,
+      nominalMs: nom,
+      fallbackMs: nom + (s === PAGE_SPEED_ELEGANT ? 420 : 280)
+    },
+    shiftVp: vivid ? 32 : 16,
+    startScale: vivid ? 0.968 : 0.99,
+    fadeInMs: fadeInMs,
+    priorityHoldMs: nom + 160
+  };
+}
+
+/** 解析一镜到底（播放页 / 搜索圆钮 / Story / 大图）物理回弹与加载缓冲参数 */
+export function resolveHeroSpringSpec(speed?: string, mode?: string): HeroSpringPairSpec {
+  const s: string = normalizePageSpeed(speed);
+  const vivid: boolean = isPageMotionVivid(mode);
+
+  const openNom: number = s === PAGE_SPEED_FAST ? 208 : (s === PAGE_SPEED_ELEGANT ? 680 : 400);
+  const closeNom: number = s === PAGE_SPEED_FAST ? 182 : (s === PAGE_SPEED_ELEGANT ? 595 : 350);
+  const pipCloseNom: number = s === PAGE_SPEED_FAST ? 166 : (s === PAGE_SPEED_ELEGANT ? 544 : 320);
+  const searchCloseNom: number = s === PAGE_SPEED_FAST ? 177 : (s === PAGE_SPEED_ELEGANT ? 578 : 340);
+  const switchFlyNom: number = s === PAGE_SPEED_FAST ? 172 : (s === PAGE_SPEED_ELEGANT ? 561 : 330);
+  const switchPlainNom: number = s === PAGE_SPEED_FAST ? 148 : (s === PAGE_SPEED_ELEGANT ? 485 : 285);
+
+  const openResp: number = s === PAGE_SPEED_FAST ? 0.27 : (s === PAGE_SPEED_ELEGANT ? 0.76 : 0.46);
+  const openDamp: number = s === PAGE_SPEED_FAST ? 0.85 : (s === PAGE_SPEED_ELEGANT ? 0.78 : 0.80);
+  const closeResp: number = s === PAGE_SPEED_FAST ? 0.24 : (s === PAGE_SPEED_ELEGANT ? 0.68 : 0.40);
+  const closeDamp: number = s === PAGE_SPEED_FAST ? 0.87 : (s === PAGE_SPEED_ELEGANT ? 0.82 : 0.84);
+
+  // 搜索圆钮与大图展开：灵动档采用欠阻尼（zeta ~ 0.78..0.84）提供清晰回弹，经典档采用临界阻尼（zeta = 1.0）
+  let searchStiff: number = 340;
+  let searchDamp: number = 29.5; // zeta = 29.5 / (2*sqrt(340)) = 0.800
+  let imageStiff: number = 310;
+  let imageDamp: number = 28.2;  // zeta = 28.2 / (2*sqrt(310)) = 0.801
+  if (s === PAGE_SPEED_ELEGANT) {
+    searchStiff = 128;
+    searchDamp = vivid ? 17.6 : 22.6; // vivid zeta = 0.778
+    imageStiff = 116;
+    imageDamp = vivid ? 16.8 : 21.5;  // vivid zeta = 0.780
+  } else if (s === PAGE_SPEED_FAST) {
+    searchStiff = 960;
+    searchDamp = vivid ? 52.0 : 62.0; // vivid zeta = 0.839
+    imageStiff = 860;
+    imageDamp = vivid ? 49.2 : 58.6;  // vivid zeta = 0.839
+  } else if (!vivid) {
+    searchDamp = 36.9; // zeta = 1.0
+    imageDamp = 35.2;  // zeta = 1.0
+  }
+
+  return {
+    useSpring: vivid,
+    openResponse: openResp,
+    openDamping: openDamp,
+    closeResponse: closeResp,
+    closeDamping: closeDamp,
+    openNominalMs: openNom,
+    closeNominalMs: closeNom,
+    pipCloseNominalMs: pipCloseNom,
+    searchCloseNominalMs: searchCloseNom,
+    switchFlyNominalMs: switchFlyNom,
+    switchPlainNominalMs: switchPlainNom,
+    searchStiffness: searchStiff,
+    searchDamping: searchDamp,
+    imageStiffness: imageStiff,
+    imageDamping: imageDamp
+  };
+}
+
+/**
+ * 计算设置页瀑布入场（BloomWaveTracker）在当前页面转场在途时的平滑协同延时：
+ * - 无活跃页面转场时严格保留原 postLayoutDelayMs；
+ * - 页面正在推入滑动时自动错开首帧爆发，收束在 [postLayoutDelayMs, 180ms] 内以防长动画拖延过久。
+ */
+export function resolveBloomCoordinatedDelayMs(
+  postLayoutDelayMs: number,
+  remainingTransitionMs: number
+): number {
+  const base: number = Number.isFinite(postLayoutDelayMs) && postLayoutDelayMs > 0 ? Math.round(postLayoutDelayMs) : 40;
+  if (!Number.isFinite(remainingTransitionMs) || remainingTransitionMs <= 0) {
+    return base;
+  }
+  const leadWindow: number = Math.round(remainingTransitionMs * 0.42);
+  const clamped: number = Math.min(180, Math.max(base, leadWindow));
+  return clamped;
+}
+
+/** 限制异步数据提交等待转场收敛的最大等待上限，确保慢网零额外等待、快网零中段掉帧 */
+export function resolveTransitionSettleWaitCapMs(requestedMaxMs: number, speed?: string): number {
+  const req: number = Number.isFinite(requestedMaxMs) && requestedMaxMs > 0 ? Math.round(requestedMaxMs) : 520;
+  const s: string = normalizePageSpeed(speed);
+  const tierCap: number = s === PAGE_SPEED_FAST ? 320 : (s === PAGE_SPEED_ELEGANT ? 900 : 620);
+  return Math.max(120, Math.min(req, tierCap));
+}

@@ -24,6 +24,15 @@ export function playerToggleFsOrientSwitchSetting(): void {
   Toast.playerInfo(cfg.playerFsOrientSwitchBtn ? '已开启横竖屏全屏切换按钮' : '已隐藏横竖屏全屏切换按钮');
 }
 
+/** 播放工具箱/设置快捷切换「横屏视频顶栏竖屏刷按钮」持久化开关（立即热同步普通播放页顶栏）。 */
+export function playerToggleLandscapeStoryBtnSetting(): void {
+  const cfg: AppSettings = PrefsStore.settings();
+  cfg.playerLandscapeStoryBtn = !cfg.playerLandscapeStoryBtn;
+  PrefsStore.saveSettings(cfg);
+  Haptics.tick();
+  Toast.playerInfo(cfg.playerLandscapeStoryBtn ? '已开启横屏视频顶栏「竖屏刷」按钮' : '已隐藏横屏视频顶栏「竖屏刷」按钮');
+}
+
 /**
  * 竖屏容器（Story 竖屏连刷 / PlayerPage 竖屏全屏）横屏视频正下方「全屏播放 / 横屏全屏」胶囊按钮：
  * - 统一外层 `WithTheme(DARK)` 暗色光学作用域，兼顾浅色/深色/纯黑 OLED 及三档材质在纯黑背景上的高可读性；

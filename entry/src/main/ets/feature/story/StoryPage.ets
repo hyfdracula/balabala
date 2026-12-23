@@ -22,6 +22,7 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -203,6 +204,7 @@ import {
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
 import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
 import {
+  PlayerStoryReturnBridge,
   storyCanShowMoreLandscapeFsAction,
   storyComputeLandscapeFsBtnTopY,
   StoryFsReturnBridge,
@@ -435,6 +437,7 @@ export struct StoryPage {
   @State private heroPopFrozen: boolean = false;
   @State private heroPopSnap: image.PixelMap | null = null;
   private sessionQualityOverride: number = 0;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('story');
   private storyEntrySeedAid: number = 0;
   private storyEntrySeedCid: number = 0;
   private storyEntrySeedBvid: string = '';
@@ -472,6 +475,8 @@ export struct StoryPage {
   private readonly immersiveBarToken: string = SafeArea.newDarkToken('story_immersive');
   private readonly storyOrientToken: string = SafeArea.newDarkToken('story_orient');
   private lastAreaLandscape: boolean = false;
+  private pendingInitialResumeMs: number = 0;
+  private pendingInitialResumeItemId: string = '';
 
   private onWindowRotatingChange(): void {
     if (this.pageDisposed || this.windowRotating) {
@@ -3408,7 +3413,9 @@ export struct StoryPage {
       this.isPlaying = false;
       this.isBuffering = true;
       this.playError = '';
-      this.currentMs = 0;
+      this.currentMs = (targetItem.id === this.pendingInitialResumeItemId && this.pendingInitialResumeMs > 0)
+        ? this.pendingInitialResumeMs
+        : 0;
       this.durationMs = targetItem.duration * 1000;
       this.currentCid = targetItem.cid;
       if (targetItem.width !== undefined && targetItem.width > 0 && targetItem.height !== undefined && targetItem.height > 0) {
@@ -3504,8 +3511,14 @@ export struct StoryPage {
     this.isPlaying = false;
     this.isBuffering = true;
     this.playError = '';
-    this.currentMs = 0;
-    void this.loadSlotMedia(existingSlot, true, forceFresh);
+    let initResumeMs: number = 0;
+    if (!forceFresh && targetItem.id === this.pendingInitialResumeItemId && this.pendingInitialResumeMs > 0) {
+      initResumeMs = this.pendingInitialResumeMs;
+      this.pendingInitialResumeMs = 0;
+      this.pendingInitialResumeItemId = '';
+    }
+    this.currentMs = initResumeMs;
+    void this.loadSlotMedia(existingSlot, true, forceFresh, initResumeMs);
     this.scheduleNextPreload(idx, seq);
   }
 
@@ -4747,6 +4760,14 @@ export struct StoryPage {
       this.dataSource.setInitial(initList);
       this.items = initList;
       const first: VideoCardItem = initList[startIdx];
+      this.pendingInitialResumeMs = (this.param.initialResumeMs !== undefined &&
+        Number.isFinite(this.param.initialResumeMs) && this.param.initialResumeMs >= 1000)
+        ? Math.floor(this.param.initialResumeMs)
+        : 0;
+      this.pendingInitialResumeItemId = this.pendingInitialResumeMs > 0 ? first.id : '';
+      if (this.pendingInitialResumeMs > 0) {
+        this.currentMs = this.pendingInitialResumeMs;
+      }
       this.markStoryItemSeen(first);
       if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
         this.videoW = first.width;
@@ -4856,6 +4877,8 @@ export struct StoryPage {
     PrefsStore.flushRecentSeenImmediate();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('story_swiper');
     this.capturingVideoFrame = false;
     this.clearCaptureSheetTimer();
     this.clearHeroTimers();
@@ -5714,12 +5737,32 @@ export struct StoryPage {
     this.openDetailCurrent(true);
   }
 
+  private publishReturnProgressToPlayerIfNeeded(): void {
+    if (this.param.fromPlayerDetail !== true) {
+      return;
+    }
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur === null) {
+      return;
+    }
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const bv: string = (active !== null && active.bvid !== '') ? active.bvid : this.resolveItemBvid(cur);
+    if (bv === '') {
+      return;
+    }
+    const cid: number = (active !== null && active.cid > 0) ? active.cid : (cur.cid > 0 ? cur.cid : this.currentCid);
+    const posMs: number = active !== null ? Math.max(active.currentMs, active.ctrl.getCurrentPosMs()) : this.currentMs;
+    const wasPlayingNow: boolean = this.isPlaying || (active !== null && active.ctrl.isEffectiveUiPlaying());
+    PlayerStoryReturnBridge.setPending(bv, cid, posMs, wasPlayingNow);
+  }
+
   /** 将当前竖屏视频无缝移交至全局「听音乐」界面，关闭视频画面并保留当前进度续听 */
   private handoffCurrentToMusicPlayer(): void {
     if (this.popCommitted) {
       return;
     }
     StoryFsReturnBridge.clear();
+    PlayerStoryReturnBridge.clear();
     const it: VideoCardItem | null = this.currentItem();
     if (it === null || it.isLive) {
       return;
@@ -6351,6 +6394,7 @@ export struct StoryPage {
           if (hadPushInFlight) {
             this.finishActiveHeroPushIfAny();
           }
+          this.publishReturnProgressToPlayerIfNeeded();
           this.popCommitted = true;
           this.pageActive = false;
           SafeArea.leaveImmersiveBars(this.immersiveBarToken);
@@ -8007,12 +8051,13 @@ export struct StoryPage {
           .loop(false)
           .disableSwipe(this.screenLocked || (this.activeSlideVrOn && this.vrDragLocked))
           .cachedCount(1)
-          .curve(Motion.smoothDecelFor(this.animationSpeed))
-          .duration(Motion.swiperDuration(280, this.animationSpeed))
+          .curve(Motion.swiperSpringFor(this.animationSpeed))
+          .duration(Motion.swiperDuration(330, this.animationSpeed))
           .indicator(false)
           .width('100%')
           .height('100%')
           .onAnimationStart((_index: number, targetIndex: number, _extraInfo: SwiperAnimationEvent) => {
+            Motion.beginTransitionPriority('story_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
             if (targetIndex !== this.currentIndex && targetIndex >= 0 && targetIndex < this.items.length) {
               Haptics.soft();
               this.activateSlide(targetIndex, false);
@@ -8025,6 +8070,7 @@ export struct StoryPage {
             }
           })
           .onAnimationEnd((idx: number, _extraInfo: SwiperAnimationEvent) => {
+            Motion.endTransitionPriority('story_swiper');
             if (idx !== this.currentIndex && idx >= 0 && idx < this.items.length) {
               this.activateSlide(idx, false);
             }
@@ -8237,7 +8283,7 @@ export struct StoryPage {
         ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '50%' }
         : { x: 1, y: 1 })
       .opacity(this.heroActive ? this.heroContentOpacity : 1)
-      .renderGroup(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD)
+      .renderGroup(this.heroActive)
       .clip(true)
       .backgroundColor('#000000')
       .onAreaChange((_o: Area, n: Area) => {
@@ -8313,9 +8359,11 @@ export struct StoryPage {
     }
     .hideTitleBar(true)
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Color.Transparent)
     .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       this.willDisappearPending = false;
@@ -8483,6 +8531,7 @@ export struct StoryPage {
         if (hadPushInFlight) {
           this.finishActiveHeroPushIfAny();
         }
+        this.publishReturnProgressToPlayerIfNeeded();
         this.popCommitted = true;
         this.pageActive = false;
         this.setStoryScreenLocked(false, false);
@@ -8646,6 +8695,7 @@ export struct StoryPage {
       if (hadPushInFlight) {
         this.finishActiveHeroPushIfAny();
       }
+      this.publishReturnProgressToPlayerIfNeeded();
       this.popCommitted = true;
       this.pageActive = false;
       this.setStoryScreenLocked(false, false);

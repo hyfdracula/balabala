@@ -1,4 +1,14 @@
 import curves from '@ohos.curves';
+import {
+  NavPageChoreographySpec,
+  PageSpringSpec,
+  ShellTabChoreographySpec,
+  resolveBloomCoordinatedDelayMs,
+  resolveNavPageChoreography,
+  resolveShellTabChoreography,
+  resolveSwiperSpringSpec,
+  resolveTransitionSettleWaitCapMs
+} from './PageTransitionPolicy';
 
 export const MOTION_VIVID: string = 'vivid';
 export const MOTION_CLASSIC: string = 'classic';
@@ -44,12 +54,16 @@ export class BloomWaveTracker {
       }
       const cb: (() => void) | null = this.enterCallback;
       this.enterCallback = null;
+      const effectiveDelay: number = resolveBloomCoordinatedDelayMs(
+        this.enterDelayMs,
+        Motion.remainingTransitionMs('nav_page')
+      );
       this.enterTimer = setTimeout(() => {
         this.enterTimer = -1;
         if (cb !== null) {
           cb();
         }
-      }, this.enterDelayMs);
+      }, effectiveDelay);
     }
   }
 
@@ -205,6 +219,25 @@ export class Motion {
   static readonly parallaxSpringBalanced: ICurve = curves.springMotion(0.38, 0.90);
   static readonly parallaxSpringElegant: ICurve = curves.springMotion(0.66, 0.88);
   static readonly parallaxSpringFast: ICurve = curves.springMotion(0.20, 0.92);
+  /** 全站页面切换 / Swiper 切页 / 底栏切页物理回弹弹簧曲线（三档速度独立标定，欠阻尼柔韧回弹） */
+  static readonly navPushSpringBalanced: ICurve = curves.springMotion(0.48, 0.79);
+  static readonly navPushSpringElegant: ICurve = curves.springMotion(0.78, 0.77);
+  static readonly navPushSpringFast: ICurve = curves.springMotion(0.27, 0.84);
+  static readonly navPushDarkSlideBalanced: ICurve = curves.springMotion(0.48, 0.90);
+  static readonly navPushDarkSlideElegant: ICurve = curves.springMotion(0.78, 0.90);
+  static readonly navPushDarkSlideFast: ICurve = curves.springMotion(0.27, 0.90);
+  static readonly navPopSpringBalanced: ICurve = curves.springMotion(0.45, 0.80);
+  static readonly navPopSpringElegant: ICurve = curves.springMotion(0.74, 0.78);
+  static readonly navPopSpringFast: ICurve = curves.springMotion(0.25, 0.85);
+  static readonly swiperSpringBalanced: ICurve = curves.springMotion(0.46, 0.79);
+  static readonly swiperSpringElegant: ICurve = curves.springMotion(0.76, 0.77);
+  static readonly swiperSpringFast: ICurve = curves.springMotion(0.28, 0.84);
+  static readonly shellTabSpringBalanced: ICurve = curves.springMotion(0.44, 0.78);
+  static readonly shellTabSpringElegant: ICurve = curves.springMotion(0.74, 0.76);
+  static readonly shellTabSpringFast: ICurve = curves.springMotion(0.26, 0.84);
+  static readonly segmentThumbSpringBalanced: ICurve = curves.springMotion(0.38, 0.80);
+  static readonly segmentThumbSpringElegant: ICurve = curves.springMotion(0.64, 0.78);
+  static readonly segmentThumbSpringFast: ICurve = curves.springMotion(0.22, 0.86);
   /** 条目入场三套动效专属曲线（大幅增强感知度并拉开风格差异） */
   static readonly itemEnterScaleSpring: ICurve = curves.springMotion(0.46, 0.72);
   static readonly itemEnterScaleElegant: ICurve = curves.springMotion(0.78, 0.74);
@@ -229,6 +262,7 @@ export class Motion {
   private static priorityDeadlines: Map<string, number> = new Map<string, number>();
   private static priorityExpiryTimer: number = -1;
   private static idleHooks: Array<() => void> = [];
+  private static onceIdleHooks: Array<() => void> = [];
 
   /** 高优先级转场期望帧率（一镜到底、全屏切屏、界面主切入切出） */
   static highPriorityFrameRate(): ExpectedFrameRateRange {
@@ -313,14 +347,96 @@ export class Motion {
     return Math.max(0, Math.round(baseDelayMs * Motion.delayFactor(speed)));
   }
 
-  /** 全站 Swiper 页签切换统一变速时长（快速 135ms / 均衡 260ms / 优雅 442ms） */
+  /** 全站 Swiper 页签切换统一变速时长（快速 135ms / 均衡 260ms / 优雅 442ms，保留基线倍率契约） */
   static swiperDuration(baseMs: number = 260, speed?: string): number {
     return Motion.scaleDuration(baseMs, speed, 95);
   }
 
-  /** Navigation 自定义转场系统超时上限（按速度档自适应延长，避免优雅档被系统超时提前截断） */
+  /** 全站 Swiper 切页物理回弹弹簧曲线（灵动档欠阻尼柔韧回弹并继承手指初速度，经典档保持顺滑减速） */
+  static swiperSpringFor(speed?: string, mode?: string): ICurve {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.smoothDecelFor(speed);
+    }
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.swiperSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.swiperSpringFast;
+    }
+    return Motion.swiperSpringBalanced;
+  }
+
+  /** 全站 Swiper 切页高优先级窗口时长（毫秒），用于切页期间暂缓后台缓存 IO */
+  static swiperPriorityHoldMs(speed?: string): number {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: PageSpringSpec = resolveSwiperSpringSpec(s, MOTION_VIVID);
+    return spec.nominalMs + 160;
+  }
+
+  /** Navigation 自定义转场系统超时上限（按速度档自适应延长，避免弹簧尾段被系统超时提前截断） */
   static navTransitionTimeoutMs(speed?: string): number {
-    return Motion.scaleDuration(950, speed, 650);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const spec: NavPageChoreographySpec = resolveNavPageChoreography(s, MOTION_VIVID, false);
+    return spec.navTimeoutMs;
+  }
+
+  /** Navigation 二级页推入主物理回弹弹簧曲线（灵动档欠阻尼柔弹，经典档顺滑减速） */
+  static navPagePushCurve(speed?: string, mode?: string): ICurve {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.smoothDecelFor(speed);
+    }
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.navPushSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.navPushSpringFast;
+    }
+    return Motion.navPushSpringBalanced;
+  }
+
+  /** Navigation 二级页推入水平位移曲线（深色舞台页自动收紧阻尼防浅色主壳交界露白） */
+  static navPagePushSlideCurve(speed?: string, mode?: string, darkSurface: boolean = false): ICurve {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.smoothDecelFor(speed);
+    }
+    if (!darkSurface) {
+      return Motion.navPagePushCurve(speed, mode);
+    }
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.navPushDarkSlideElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.navPushDarkSlideFast;
+    }
+    return Motion.navPushDarkSlideBalanced;
+  }
+
+  /** Navigation 二级页弹出物理回弹弹簧曲线 */
+  static navPagePopCurve(speed?: string, mode?: string): ICurve {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.smoothDecelFor(speed);
+    }
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.navPopSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.navPopSpringFast;
+    }
+    return Motion.navPopSpringBalanced;
+  }
+
+  /** 分段胶囊滑块弹性随动参数（与加长后的 Swiper 回弹节奏自然呼应） */
+  static segmentThumbSpring(speed?: string): AnimateParam {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const curve: ICurve = s === ANIM_SPEED_ELEGANT
+      ? Motion.segmentThumbSpringElegant
+      : (s === ANIM_SPEED_FAST ? Motion.segmentThumbSpringFast : Motion.segmentThumbSpringBalanced);
+    const opts: AnimateParam = { curve: curve, expectedFrameRateRange: Motion.SMOOTH_FPS };
+    return opts;
   }
 
   static smoothDecelFor(speed?: string): ICurve {
@@ -473,7 +589,7 @@ export class Motion {
       } else {
         Motion.schedulePrioritySweep();
       }
-    }, Math.max(40, Math.min(2400, maxRemain + 24)));
+    }, Math.max(40, Math.min(2600, maxRemain + 24)));
   }
 
   private static notifyTransitionIdle(): void {
@@ -483,12 +599,22 @@ export class Motion {
       } catch (_e) {
       }
     }
+    if (Motion.onceIdleHooks.length > 0) {
+      const pending: Array<() => void> = Motion.onceIdleHooks.slice();
+      Motion.onceIdleHooks = [];
+      for (let i = 0; i < pending.length; i++) {
+        try {
+          pending[i]();
+        } catch (_e) {
+        }
+      }
+    }
   }
 
   /** 声明高优先级动画窗口：期间后台非关键预缓存与磁盘 IO 自动让行，结束后自动唤醒 */
   static beginTransitionPriority(token: string, maxHoldMs: number = 700): void {
     const key: string = token !== '' ? token : 'default';
-    const clampedHold: number = Math.max(120, Math.min(2400, maxHoldMs));
+    const clampedHold: number = Math.max(120, Math.min(2600, maxHoldMs));
     Motion.priorityDeadlines.set(key, Date.now() + clampedHold);
     Motion.schedulePrioritySweep();
   }
@@ -511,17 +637,94 @@ export class Motion {
     return Motion.pruneExpiredPriorities();
   }
 
+  /** 查询指定或全部活跃动画优先级窗口的剩余毫秒数（空闲态返回 0） */
+  static remainingTransitionMs(token?: string): number {
+    if (!Motion.pruneExpiredPriorities()) {
+      return 0;
+    }
+    const now: number = Date.now();
+    if (token !== undefined && token !== '') {
+      const dl: number | undefined = Motion.priorityDeadlines.get(token);
+      if (dl === undefined) {
+        return 0;
+      }
+      return dl > now ? (dl - now) : 0;
+    }
+    let maxRem: number = 0;
+    Motion.priorityDeadlines.forEach((dl: number) => {
+      const rem: number = dl - now;
+      if (rem > maxRem) {
+        maxRem = rem;
+      }
+    });
+    return maxRem;
+  }
+
   static registerTransitionIdleHook(fn: () => void): void {
     if (Motion.idleHooks.indexOf(fn) < 0) {
       Motion.idleHooks.push(fn);
     }
   }
 
-  /** 主外壳页签平滑切入切出动画参数（非线性变速 + 120Hz 高优先级 + 三档速度联动） */
-  static tabSwitchAnim(speed?: string): AnimateParam {
+  /**
+   * 等待当前高优先级页面转场收敛（空闲态零等待立即 resolve）：
+   * 供页面首屏数据请求与重型状态更新解耦——网络请求立即并发起跑，
+   * 若在转场动画中途提前返回，则平稳等到落位瞬间再提交 @State，杜绝滑入中段重建掉帧。
+   */
+  static awaitTransitionSettle(maxWaitMs: number = 520): Promise<void> {
+    if (!Motion.isTransitionPriorityActive()) {
+      return Promise.resolve();
+    }
+    const capMs: number = resolveTransitionSettleWaitCapMs(maxWaitMs, Motion.currentAnimSpeed());
+    return new Promise<void>((resolve: () => void) => {
+      let settled: boolean = false;
+      let timerId: number = -1;
+      const finish = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timerId >= 0) {
+          clearTimeout(timerId);
+          timerId = -1;
+        }
+        const idx: number = Motion.onceIdleHooks.indexOf(finish);
+        if (idx >= 0) {
+          Motion.onceIdleHooks.splice(idx, 1);
+        }
+        resolve();
+      };
+      Motion.onceIdleHooks.push(finish);
+      timerId = setTimeout(() => {
+        timerId = -1;
+        finish();
+      }, capMs);
+    });
+  }
+
+  /** 主外壳页签平滑物理回弹曲线（灵动档欠阻尼柔弹，经典档顺滑减速） */
+  static tabSwitchSpringCurve(speed?: string, mode?: string): ICurve {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.smoothDecelFor(speed);
+    }
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.shellTabSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.shellTabSpringFast;
+    }
+    return Motion.shellTabSpringBalanced;
+  }
+
+  /** 主外壳页签平滑切入切出动画参数（灵动档物理回弹 + 120Hz 高优先级 + 三档速度联动） */
+  static tabSwitchAnim(speed?: string, mode?: string): AnimateParam {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    const m: string = mode !== undefined ? Motion.normalize(mode) : (Motion.isFlagship() ? MOTION_VIVID : MOTION_CLASSIC);
+    const spec: ShellTabChoreographySpec = resolveShellTabChoreography(s, m);
     const opts: AnimateParam = {
-      duration: Motion.scaleDuration(235, speed, 85),
-      curve: Motion.smoothDecelFor(speed),
+      duration: spec.spring.nominalMs,
+      curve: Motion.tabSwitchSpringCurve(s, m),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS
     };
     return opts;

@@ -68,6 +68,13 @@ import {
   subtitleCtrlBtnTapModeShortLabel
 } from './PlayerSubtitleSheet';
 import { PlayerMoreToolTile } from './PlayerWidgets';
+import {
+  PLAYER_INFO_BOX_STYLE_OPTIONS,
+  PlayerInfoBoxStyle,
+  PlayerInfoBoxStyleOption,
+  normalizePlayerInfoBoxStyle,
+  playerInfoBoxStyleToastText
+} from './PlayerInfoBoxStylePolicy';
 
 /** 播放页更多工具箱浮层（画面比例/缩放、快捷磁贴、大肥鱼净化、VR、双语字幕、自动旋转、循环与定时关闭） */
 @Component
@@ -78,6 +85,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop canSwitchFsOrientation: boolean = false;
   @Prop verticalLandscapeFsBtn: boolean = true;
   @Prop playerFsOrientSwitchBtn: boolean = false;
+  @Prop canEnterStory: boolean = false;
+  @Prop playerLandscapeStoryBtn: boolean = true;
   @Prop currentQualityLabel: string = '1080P';
   @Prop isHdrActive: boolean = false;
   @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
@@ -185,6 +194,8 @@ export struct PlayerMoreOptionsSheetView {
   onSwitchFullscreenOrientation: () => void = () => {};
   onToggleVerticalLandscapeFsBtn: () => void = () => {};
   onTogglePlayerFsOrientSwitchBtn: () => void = () => {};
+  onOpenStory: () => void = () => {};
+  onToggleLandscapeStoryBtn: () => void = () => {};
   onOpenActionBarCustom: () => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -232,6 +243,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink('playbackRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @State private notInterestedOpen: boolean = false;
 
   private currentPlayerLayout(): PlayerControlLayoutConfig {
@@ -612,6 +624,17 @@ export struct PlayerMoreOptionsSheetView {
               }
             })
             .id('player_more_music_tile')
+          }
+          if (!this.isLive && this.canEnterStory) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+              label: '竖屏刷',
+              active: false,
+              onTap: () => {
+                this.onOpenStory();
+              }
+            })
+            .id('player_more_story_tile')
           }
           PlayerMoreToolTile({
             sym: $r('sys.symbol.arrow_clockwise'),
@@ -1193,6 +1216,39 @@ export struct PlayerMoreOptionsSheetView {
         }
 
         Row({ space: 8 }) {
+          Text('信息区与卡片样式')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Row({ space: 6 }) {
+            ForEach(PLAYER_INFO_BOX_STYLE_OPTIONS, (opt: PlayerInfoBoxStyleOption) => {
+              Text(opt.shortLabel)
+                .id((this.isLive ? 'live_more_info_box_style_' : 'player_more_info_box_style_') + opt.id)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(normalizePlayerInfoBoxStyle(this.playerInfoBoxStyle) === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(normalizePlayerInfoBoxStyle(this.playerInfoBoxStyle) === opt.id ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(normalizePlayerInfoBoxStyle(this.playerInfoBoxStyle) === opt.id ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const nextStyle: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(opt.id);
+                  if (normalizePlayerInfoBoxStyle(this.playerInfoBoxStyle) === nextStyle) {
+                    return;
+                  }
+                  Haptics.tick();
+                  const s: AppSettings = PrefsStore.settings();
+                  s.playerInfoBoxStyle = nextStyle;
+                  PrefsStore.saveSettings(s);
+                  Toast.playerOk(playerInfoBoxStyleToastText(nextStyle));
+                })
+            }, (opt: PlayerInfoBoxStyleOption) => 'mibs_' + opt.id)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
           Text('暂停时中央暂停图标')
             .fontSize(12)
             .fontColor(Tokens.dim)
@@ -1262,6 +1318,27 @@ export struct PlayerMoreOptionsSheetView {
         .alignItems(VerticalAlign.Center)
 
         if (!this.isLive) {
+          Row({ space: 8 }) {
+            Text('横屏视频「竖屏刷」按钮')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.playerLandscapeStoryBtn ? '已开启（默认）' : '已隐藏')
+              .id('player_more_landscape_story_btn_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerLandscapeStoryBtn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerLandscapeStoryBtn ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleLandscapeStoryBtn();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
           Row({ space: 8 }) {
             Text('竖屏横屏视频全屏按钮')
               .fontSize(12)

@@ -39,8 +39,9 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   BangumiCardItem,
   PlayerRouteParam,
@@ -64,6 +65,10 @@ import {
   playerResolveInitialAudioOnlyMode,
   playerShouldAllowAutoStoryWithAudioOnly
 } from '../player/PlayerAudioModeRules';
+import {
+  HomeFeedCardBoxLayout,
+  resolveHomeFeedCardBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import {
   setDockHidden,
   setShellTabScrolled,
@@ -195,7 +200,10 @@ export struct HomeFeedCanvas {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
+    PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
@@ -617,6 +625,33 @@ export struct HomeFeedCanvas {
     return resolvePagePad(this.feedWinWidthVp);
   }
 
+  private homeFeedBox(layoutOverride?: string): HomeFeedCardBoxLayout {
+    const mode: string = layoutOverride !== undefined ? layoutOverride : this.layoutMode;
+    const basePad: number = this.pagePadVp();
+    const listCols: number = mode === 'list' ? HomeLayoutCalc.colsFor('list', this.feedWinWidthVp) : 1;
+    return resolveHomeFeedCardBoxLayout(this.playerInfoBoxStyle, mode, this.feedWinWidthVp, basePad, listCols);
+  }
+
+  private gridOuterPadVp(): number {
+    return this.homeFeedBox().outerPadH;
+  }
+
+  private gridWrapperBg(): ResourceColor {
+    const box: HomeFeedCardBoxLayout = this.homeFeedBox();
+    return (box.usesSurfaceBg && !this.themeDark) ? this.pal.surface : Color.Transparent;
+  }
+
+  private onInfoBoxStyleChange(): void {
+    this.cachedProbeKey = '';
+    const nextFeedW: number = Math.max(240, this.feedWinWidthVp - this.gridOuterPadVp() * 2);
+    if (Math.abs(nextFeedW - this.feedWidthVp) > 1) {
+      this.feedWidthVp = nextFeedW;
+    }
+    if (this.isActive && !this.morphActive) {
+      this.syncViewportWindow(this.lastScrollY, true);
+    }
+  }
+
   private bangumiItemWidthPercent(): string {
     const cols: number = resolveBangumiColumns(this.feedWinWidthVp);
     return (100 / cols).toFixed(4) + '%';
@@ -698,7 +733,8 @@ export struct HomeFeedCanvas {
         prevFeedW,
         prevWinW,
         this.effectiveFontScale,
-        this.dividerAfterIdx
+        this.dividerAfterIdx,
+        this.playerInfoBoxStyle
       );
       const oldRect: CardRect = HomeLayoutCalc.rectOf(
         this.pendingResizeAnchorIdx,
@@ -706,7 +742,8 @@ export struct HomeFeedCanvas {
         prevFeedW,
         prevWinW,
         this.effectiveFontScale,
-        this.dividerAfterIdx
+        this.dividerAfterIdx,
+        this.playerInfoBoxStyle
       );
       this.pendingResizeDeltaInside = gridVisibleY - oldRect.y;
       this.pendingResizeHasAnchor = true;
@@ -733,7 +770,8 @@ export struct HomeFeedCanvas {
         this.feedWidthVp,
         this.feedWinWidthVp,
         this.effectiveFontScale,
-        this.dividerAfterIdx
+        this.dividerAfterIdx,
+        this.playerInfoBoxStyle
       );
       const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
       this.syncViewportWindow(targetY, true, this.layoutMode);
@@ -752,11 +790,20 @@ export struct HomeFeedCanvas {
 
   private ensureProbeMetrics(layout: string): void {
     const key: string = layout + '|' + String(Math.round(this.feedWidthVp)) + '|' +
-      String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100));
+      String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100)) +
+      '|' + this.playerInfoBoxStyle;
     if (key === this.cachedProbeKey) {
       return;
     }
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+    const probe: CardRect = HomeLayoutCalc.rectOf(
+      0,
+      layout,
+      this.feedWidthVp,
+      this.feedWinWidthVp,
+      this.effectiveFontScale,
+      0,
+      this.playerInfoBoxStyle
+    );
     this.cachedProbeKey = key;
     this.cachedProbeRowStep = Math.max(60, probe.h + probe.gapY);
     this.cachedProbeCardH = Math.max(40, probe.h);
@@ -890,7 +937,8 @@ export struct HomeFeedCanvas {
       this.feedWidthVp,
       this.feedWinWidthVp,
       this.effectiveFontScale,
-      this.dividerAfterIdx
+      this.dividerAfterIdx,
+      this.playerInfoBoxStyle
     );
     let targetScrollY: number = 0;
     if (scrollY > heroOff + 24 && gridCount > 0) {
@@ -900,15 +948,19 @@ export struct HomeFeedCanvas {
         this.feedWidthVp,
         this.feedWinWidthVp,
         this.effectiveFontScale,
-        this.dividerAfterIdx
+        this.dividerAfterIdx,
+        this.playerInfoBoxStyle
       );
+      const nextPad: number = this.homeFeedBox(nextLayout).outerPadH;
+      const nextFeedW: number = Math.max(240, this.feedWinWidthVp - nextPad * 2);
       const newRect: CardRect = HomeLayoutCalc.rectOf(
         anchorIdx,
         nextLayout,
-        this.feedWidthVp,
+        nextFeedW,
         this.feedWinWidthVp,
         this.effectiveFontScale,
-        this.dividerAfterIdx
+        this.dividerAfterIdx,
+        this.playerInfoBoxStyle
       );
       const deltaInsideCard: number = gridVisibleY - oldRect.y;
       targetScrollY = Math.max(0, newRect.y + deltaInsideCard + heroOff + 10);
@@ -2250,11 +2302,13 @@ export struct HomeFeedCanvas {
         this.layoutMode,
         this.feedWidthVp,
         this.feedWinWidthVp,
-        this.effectiveFontScale
+        this.effectiveFontScale,
+        this.playerInfoBoxStyle
       )
     })
     .width('100%')
     .height(HOME_REFRESH_DIVIDER_HEIGHT_VP)
+    .padding(this.gridOuterPadVp() === 0 ? { left: this.pagePadVp(), right: this.pagePadVp() } : 0)
     .alignItems(VerticalAlign.Center)
     .animation(this.morphActive ? Motion.baseElastic(0, this.animationSpeed) : null)
     .onClick(() => {
@@ -2329,7 +2383,7 @@ export struct HomeFeedCanvas {
                         .objectFit(ImageFit.Cover)
                         .autoResize(true)
                         .draggable(false)
-                        .borderRadius(Tokens.rMd)
+                        .borderRadius(this.homeFeedBox().bangumiCoverRadius)
                         .backgroundColor(Tokens.surface2)
                       if (this.bangumis[bIdx].badge !== '') {
                         Text(this.bangumis[bIdx].badge)
@@ -2364,7 +2418,10 @@ export struct HomeFeedCanvas {
                       }
                       .width('100%')
                       .padding({ left: 6, right: 6, top: 14, bottom: 5 })
-                      .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                      .borderRadius({
+                        bottomLeft: this.homeFeedBox().bangumiCoverRadius,
+                        bottomRight: this.homeFeedBox().bangumiCoverRadius
+                      })
                       .linearGradient({
                         angle: 180,
                         colors: [['#00000000', 0.0], ['#C4000000', 1.0]]
@@ -2562,7 +2619,7 @@ export struct HomeFeedCanvas {
                     }
                     .width('100%')
                     .height('100%')
-                    .borderRadius(Tokens.rLg)
+                    .borderRadius(this.homeFeedBox().heroBannerRadius)
                     .clip(true)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onTouch((ev: TouchEvent) => {
@@ -2621,7 +2678,7 @@ export struct HomeFeedCanvas {
                 .height(210)
                 .displayCount(this.feedWinWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 2 : 1)
                 .itemSpace(this.feedWinWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 10 : 0)
-                .borderRadius(Tokens.rLg)
+                .borderRadius(this.homeFeedBox().heroBannerRadius)
                 .clip(true)
                 .autoPlay(this.immersiveCoverAutoPlay && this.isActive)
                 .interval(4200)
@@ -2683,7 +2740,8 @@ export struct HomeFeedCanvas {
                   this.feedWidthVp,
                   this.feedWinWidthVp,
                   this.effectiveFontScale,
-                  this.dividerAfterIdx
+                  this.dividerAfterIdx,
+                  this.playerInfoBoxStyle
                 ))
                 .animation(this.morphActive ? Motion.baseElastic(0, this.animationSpeed) : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
@@ -2696,7 +2754,8 @@ export struct HomeFeedCanvas {
                 })
               }
               .width('100%')
-              .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
+              .backgroundColor(this.gridWrapperBg())
+              .padding({ left: this.gridOuterPadVp(), right: this.gridOuterPadVp() })
             }
 
             if (this.currentFooterState(false).kind !== 'hidden') {
@@ -3241,9 +3300,15 @@ export struct HomeChannelPane {
       .indicator(false)
       .cachedCount(1)
       .effectMode(EdgeEffect.Spring)
-      .duration(Motion.swiperDuration(280, this.animationSpeed))
-      .curve(Motion.smoothDecelFor(this.animationSpeed))
+      .duration(Motion.swiperDuration(330, this.animationSpeed))
+      .curve(Motion.swiperSpringFor(this.animationSpeed))
       .disableSwipe(true)
+      .onAnimationStart(() => {
+        Motion.beginTransitionPriority('home_sub_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
+      })
+      .onAnimationEnd(() => {
+        Motion.endTransitionPriority('home_sub_swiper');
+      })
       .onAppear(() => {
         this.subSwiperReady = true;
         if (this.subSwiperActualIdx < 0) {

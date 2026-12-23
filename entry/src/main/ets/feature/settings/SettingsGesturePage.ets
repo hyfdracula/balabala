@@ -2,6 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -115,6 +116,7 @@ function optLabel(opts: PickOption[], id: string): string {
 @Component
 export struct SettingsGesturePage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_gesture');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -161,6 +163,7 @@ export struct SettingsGesturePage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -558,6 +561,22 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.landscapeFsSwipeDownPortrait = v; }, false); }
               })
                 .id('settings_gesture_landscape_fs_swipe_down_portrait')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                title: '半屏下拉进入竖屏观看',
+                subtitle: this.cfg.centerSwipeFullscreen === 'up_enter'
+                  ? '普通播放横屏或竖屏视频时，画面中区下拉直接进入 Story 竖屏观看（上滑仍进横屏全屏）'
+                  : (this.cfg.centerSwipeFullscreen === 'off'
+                    ? '需先在上方开启「中区竖滑进退全屏 → 上滑进入全屏」'
+                    : '当前中区下滑已用于进入全屏，切为「上滑进入全屏」后可用'),
+                isOn: this.cfg.playerSwipeDownStory,
+                disabled: this.cfg.centerSwipeFullscreen !== 'up_enter',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerSwipeDownStory = v; }, false); }
+              })
+                .id('settings_gesture_swipe_down_story')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
@@ -1029,6 +1048,10 @@ export struct SettingsGesturePage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

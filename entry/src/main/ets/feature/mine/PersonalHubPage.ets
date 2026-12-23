@@ -38,6 +38,7 @@ import {
   VideoGalleryTarget
 } from '../../common/VideoGalleryHelper';
 import { formatGallerySavedBadge } from '../../common/VideoGalleryRules';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { formatTransferSpeed } from '../../core/net/MediaDownloadRules';
 import {
   buildPlayerRouteFromOfflineCache,
@@ -220,6 +221,7 @@ export struct PersonalHubPage {
   private focusApplied: boolean = false;
   private pageDisposed: boolean = false;
   private aiListScroller: ListScroller = new ListScroller();
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('hub_ai', ['hub_notes', 'hub_offline']);
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -238,6 +240,7 @@ export struct PersonalHubPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -2089,6 +2092,10 @@ export struct PersonalHubPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

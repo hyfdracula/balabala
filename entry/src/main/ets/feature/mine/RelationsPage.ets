@@ -2,6 +2,7 @@ import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -13,6 +14,7 @@ import {
   RelationsRouteParam,
   UpSpaceRouteParam
 } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import {
   AccountBlacklistActionResult,
   AccountBlacklistPageResult,
@@ -88,6 +90,7 @@ export struct RelationsPage {
   private searchDebounceTimer: number = -1;
   private searchInputCtrl: TextInputController = new TextInputController();
   private followingBrowseCache: RelationUserItem[] = [];
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('relations');
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -104,6 +107,7 @@ export struct RelationsPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.cancelSearchDebounce();
   }
 
@@ -334,6 +338,9 @@ export struct RelationsPage {
       res = usingGroup
         ? await BiliUserApi.fetchFollowGroupUsers(this.activeTagId, this.pageNum)
         : await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
+    }
+    if (reset) {
+      await Motion.awaitTransitionSettle(500);
     }
     if (this.pageDisposed || seq !== this.loadSeq) {
       return;
@@ -1293,6 +1300,10 @@ export struct RelationsPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

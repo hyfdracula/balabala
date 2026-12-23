@@ -19,6 +19,7 @@ import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -48,6 +49,10 @@ import {
   VideoCardView,
   VideoNotInterestedReason
 } from '../home/VideoCardView';
+import {
+  VideoListBoxLayout,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import {
   buildSearchLandingResetPlan,
   isStaleSearchResponse,
@@ -151,6 +156,7 @@ export struct SearchPage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private query: string = '';
   @State private searchedKeyword: string = '';
@@ -211,6 +217,7 @@ export struct SearchPage {
   @StorageLink('upRemarkRev') @Watch('onUpRemarkRevChange') upRemarkRev: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   private navDestId: string = '';
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('search');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('search');
   private ownStackIndex: number = -1;
   private heroSource: HeroSearchSnapshot | null = null;
@@ -290,6 +297,7 @@ export struct SearchPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.tabPopupOpen = false;
     this.historyActionSheetOpen = false;
     this.orderSheetOpen = false;
@@ -624,7 +632,7 @@ export struct SearchPage {
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, Motion.scaleDuration(740, undefined, 360));
+        }, Motion.scaleDuration(1020, undefined, 460));
 
         try {
           // 合并同相动画闭包并申请 120Hz 高优先级帧率，显著降低转场丢帧率
@@ -740,14 +748,21 @@ export struct SearchPage {
 
         const closeDurMs: number = HeroTransition.searchCloseDuration();
         const tailDurMs: number = Math.max(48, Math.round(closeDurMs * 0.24));
+        const useSpringClose: boolean = Motion.isFlagship(this.motionMode);
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, closeDurMs + 180);
+        }, closeDurMs + 320);
 
         try {
-          // 合并退场闭包 + 120Hz 高优先级非线性变速收敛
-          this.getUIContext().animateTo({
+          // 合并退场闭包 + 120Hz 高优先级物理轻弹/非线性收敛
+          this.getUIContext().animateTo(useSpringClose ? {
+            curve: HeroTransition.playerCloseCurveFor(),
+            expectedFrameRateRange: Motion.highPriorityFrameRate(),
+            onFinish: () => {
+              done();
+            }
+          } : {
             duration: closeDurMs,
             curve: HeroTransition.playerCloseCurveFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -763,7 +778,7 @@ export struct SearchPage {
             this.heroScrimAlpha = 0;
           });
           this.getUIContext().animateTo({
-            duration: Math.max(50, Math.round(closeDurMs * 0.36)),
+            duration: Math.max(55, Math.round(closeDurMs * 0.40)),
             curve: Motion.smoothDecelFor(),
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
@@ -784,7 +799,7 @@ export struct SearchPage {
           });
           this.getUIContext().animateTo({
             duration: tailDurMs,
-            delay: Math.max(0, closeDurMs - tailDurMs),
+            delay: Math.max(0, Math.round(closeDurMs * 0.76)),
             curve: Motion.std,
             expectedFrameRateRange: Motion.highPriorityFrameRate()
           }, () => {
@@ -988,6 +1003,9 @@ export struct SearchPage {
     }
     try {
       const list: string[] = await BiliFeedApi.fetchSearchDiscover(this.discoverRefreshIdx, prevWords);
+      if (!manualRefresh) {
+        await Motion.awaitTransitionSettle(460);
+      }
       if (this.pageDisposed || reqSeq !== this.discoverReqSeq) {
         return;
       }
@@ -1018,6 +1036,9 @@ export struct SearchPage {
     }
     try {
       const list: SearchHotItem[] = await BiliFeedApi.fetchHotSearchList(SEARCH_HOT_FULL_LIMIT);
+      if (!manualRefresh) {
+        await Motion.awaitTransitionSettle(460);
+      }
       if (this.pageDisposed || reqSeq !== this.hotReqSeq) {
         return;
       }
@@ -2529,6 +2550,14 @@ export struct SearchPage {
     }
   }
 
+  private searchListLayout(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.playerInfoBoxStyle,
+      resolveListColumns(this.winWidthVp),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
   @Builder
   featuredSearchHeader() {
     if (this.shouldShowSpellCorrectionBanner() || this.shouldShowFeaturedUps() || this.shouldShowFeaturedBangumis()) {
@@ -2543,6 +2572,10 @@ export struct SearchPage {
         }
       }
       .width('100%')
+      .padding({
+        left: this.searchListLayout().headerPadH,
+        right: this.searchListLayout().headerPadH
+      })
     }
   }
 
@@ -2579,9 +2612,9 @@ export struct SearchPage {
         .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.searchListLayout().listSpace }) {
           ListItemGroup({
-            space: 10,
+            space: this.searchListLayout().listSpace,
             header: () => { this.featuredSearchHeader(); },
             footer: () => { this.videoLoadMoreFooter(); }
           }) {
@@ -2591,6 +2624,9 @@ export struct SearchPage {
                   item: item,
                   columns: 1,
                   compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                  flatContinuous: this.searchListLayout().flatContinuous,
+                  flatPadH: this.searchListLayout().flatPadH,
+                  flatPadV: this.searchListLayout().flatPadV,
                   entered: true,
                   onOpen: (v: VideoCardItem, gid: string) => {
                     this.openVideo(v, gid);
@@ -2599,18 +2635,18 @@ export struct SearchPage {
                     this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
                   }
                 })
-                  .reuseId('search_video_card')
+                  .reuseId(this.searchListLayout().flatContinuous ? 'search_video_card_flat' : 'search_video_card')
               }
             }, (item: VideoCardItem) => item.id)
           }
         }
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
           if (!this.loading && this.searchHasMore && this.videos.length > 0 && !this.isWordFilterActive()) {
@@ -2657,29 +2693,32 @@ export struct SearchPage {
         .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.searchListLayout().listSpace }) {
           LazyForEach(this.liveDataSource, (lv: VideoCardItem) => {
             ListItem() {
               VideoCardView({
                 item: lv,
                 columns: 1,
                 compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                flatContinuous: this.searchListLayout().flatContinuous,
+                flatPadH: this.searchListLayout().flatPadH,
+                flatPadV: this.searchListLayout().flatPadV,
                 entered: true,
                 onOpen: (v: VideoCardItem, gid: string) => {
                   this.openVideo(v, gid);
                 }
               })
-                .reuseId('search_live_card')
+                .reuseId(this.searchListLayout().flatContinuous ? 'search_live_card_flat' : 'search_live_card')
             }
           }, (lv: VideoCardItem) => lv.id)
         }
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.bottomInset + 20 })
         .scrollBar(BarState.Off)
       }
     } else {
@@ -3400,9 +3439,9 @@ export struct SearchPage {
               .width('100%')
               .layoutWeight(1)
             } else {
-              List({ space: 10 }) {
+              List({ space: this.searchListLayout().listSpace }) {
                 ListItemGroup({
-                  space: 10,
+                  space: this.searchListLayout().listSpace,
                   header: () => { this.featuredSearchHeader(); },
                   footer: () => { this.videoLoadMoreFooter(); }
                 }) {
@@ -3412,6 +3451,9 @@ export struct SearchPage {
                         item: item,
                         columns: 1,
                         compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                        flatContinuous: this.searchListLayout().flatContinuous,
+                        flatPadH: this.searchListLayout().flatPadH,
+                        flatPadV: this.searchListLayout().flatPadV,
                         entered: true,
                         onOpen: (v: VideoCardItem, gid: string) => {
                           this.openVideo(v, gid);
@@ -3426,18 +3468,18 @@ export struct SearchPage {
                           this.handleSearchNotInterested(v, reason);
                         }
                       })
-                        .reuseId('search_video_card_wide')
+                        .reuseId(this.searchListLayout().flatContinuous ? 'search_video_card_wide_flat' : 'search_video_card_wide')
                     }
                   }, (item: VideoCardItem) => item.id)
                 }
                 .padding({ top: this.filterBarOpen ? 44 : 0 })
               }
               .cachedCount(6)
-              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.topInset + 100)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
               .onReachEnd(() => {
                 if (!this.loading && this.searchHasMore && this.videos.length > 0 && !this.isWordFilterActive()) {
@@ -3480,13 +3522,16 @@ export struct SearchPage {
               .width('100%')
               .layoutWeight(1)
             } else {
-              List({ space: 10 }) {
+              List({ space: this.searchListLayout().listSpace }) {
                 LazyForEach(this.liveDataSource, (lv: VideoCardItem) => {
                   ListItem() {
                     VideoCardView({
                       item: lv,
                       columns: 1,
                       compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                      flatContinuous: this.searchListLayout().flatContinuous,
+                      flatPadH: this.searchListLayout().flatPadH,
+                      flatPadV: this.searchListLayout().flatPadV,
                       entered: true,
                       onOpen: (v: VideoCardItem, gid: string) => {
                         this.openVideo(v, gid);
@@ -3498,17 +3543,17 @@ export struct SearchPage {
                         this.handleSearchNotInterested(v, reason);
                       }
                     })
-                      .reuseId('search_live_card_wide')
+                      .reuseId(this.searchListLayout().flatContinuous ? 'search_live_card_wide_flat' : 'search_live_card_wide')
                   }
                 }, (lv: VideoCardItem) => lv.id)
               }
               .cachedCount(6)
-              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
             }
           } else {
@@ -3587,6 +3632,7 @@ export struct SearchPage {
             ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '18%' }
             : { x: 1, y: 1 })
           .opacity(this.heroActive ? this.heroContentOpacity : 1)
+          .renderGroup(this.heroActive)
           .backgroundColor(this.themeBg)
 
           if (this.heroActive) {
@@ -3680,9 +3726,11 @@ export struct SearchPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Color.Transparent)
     .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       const destId: string = ctx.navDestinationId !== undefined ? ctx.navDestinationId : '';

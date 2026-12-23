@@ -3,6 +3,7 @@ import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -181,6 +182,7 @@ function findOpt(opts: PickOption[], id: string): string {
 @Component
 export struct SettingsDynCommentPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_dyn_comment');
   @Prop anchorId: string = '';
 
   @StorageLink('topInset') topInset: number = 40;
@@ -227,6 +229,7 @@ export struct SettingsDynCommentPage {
 
   aboutToDisappear(): void {
     this.wave.cancelEnter();
+    this.pageTrans.unbind();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
@@ -711,8 +714,8 @@ export struct SettingsDynCommentPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
-                  title: '信息框展示样式',
-                  subtitle: '选择圆角卡片式（默认）或官方通栏接续式分隔线排版（播放页评论、相关推荐、直播弹幕及动态/专栏评论同步生效）',
+                  title: '卡片与信息区样式',
+                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页推荐、评论区、相关推荐、搜索结果、直播弹幕及动态/专栏评论同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -1086,6 +1089,10 @@ export struct SettingsDynCommentPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .onShown(() => {
       this.syncFromStore();
     })

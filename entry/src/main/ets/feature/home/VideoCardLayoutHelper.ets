@@ -1,8 +1,14 @@
 import {
   resolveFeedColumns,
   resolveHomeLargeMaxWidth,
-  resolveListColumns
+  resolveListColumns,
+  resolvePagePad
 } from '../../common/Adaptive';
+import {
+  HomeFeedCardBoxLayout,
+  PLAYER_INFO_BOX_STYLE_DEFAULT,
+  resolveHomeFeedCardBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import {
   computeAnchorIndexWithDivider,
   computeDividerY,
@@ -129,16 +135,19 @@ export class HomeLayoutCalc {
     feedWidthVp: number,
     winWidthVp: number,
     fontScale: number = 1.0,
-    dividerAfterCount: number = 0
+    dividerAfterCount: number = 0,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT
   ): CardRect {
     const safeIdx: number = index < 0 ? 0 : index;
     const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
     const fsMul: number = Number.isFinite(fontScale) && fontScale > 1.0 ? Math.min(1.75, fontScale) : 1.0;
+    const basePad: number = resolvePagePad(winWidthVp);
 
     if (layout === 'list') {
       const cols: number = resolveListColumns(winWidthVp);
-      const gapX: number = 10;
-      const gapY: number = 10;
+      const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(infoBoxStyle, layout, winWidthVp, basePad, cols);
+      const gapX: number = box.gapX;
+      const gapY: number = box.gapY;
       const infoH: number = Math.round(92 * (1 + (fsMul - 1) * 0.82));
       const cardH: number = infoH + 20;
       const cardW: number = cols > 1 ? (width - gapX * (cols - 1)) / cols : width;
@@ -156,13 +165,14 @@ export class HomeLayoutCalc {
     }
 
     if (layout === 'large') {
+      const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(infoBoxStyle, layout, winWidthVp, basePad, 1);
       const cap: number = resolveHomeLargeMaxWidth(winWidthVp);
       const cardW: number = cap > 0 ? Math.min(width, cap) : width;
       const x: number = Math.max(0, Math.round((width - cardW) / 2));
       const coverH: number = Math.round(cardW / 1.77);
       const infoH: number = Math.round(84 * (1 + (fsMul - 1) * 0.85));
       const cardH: number = coverH + infoH;
-      const gapY: number = 12;
+      const gapY: number = box.gapY;
       const slot: GridSlotWithDivider = computeGridSlotWithDivider(safeIdx, 1, cardH, gapY, dividerAfterCount);
       return {
         x: x,
@@ -178,8 +188,9 @@ export class HomeLayoutCalc {
 
     const isGrid3: boolean = layout === 'grid3';
     const cols: number = HomeLayoutCalc.colsFor(layout, winWidthVp);
-    const gapX: number = isGrid3 ? 7 : 10;
-    const gapY: number = isGrid3 ? 8 : 11;
+    const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(infoBoxStyle, layout, winWidthVp, basePad, cols);
+    const gapX: number = box.gapX;
+    const gapY: number = box.gapY;
     const cardW: number = (width - gapX * (cols - 1)) / cols;
     const coverH: number = Math.round(cardW / (isGrid3 ? 1.55 : 1.72));
     const baseInfoH: number = isGrid3 ? 62 : 78;
@@ -203,12 +214,13 @@ export class HomeLayoutCalc {
     layout: string,
     feedWidthVp: number,
     winWidthVp: number,
-    fontScale: number = 1.0
+    fontScale: number = 1.0,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT
   ): number {
     if (dividerAfterCount <= 0) {
       return -1;
     }
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0);
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0, infoBoxStyle);
     return computeDividerY(dividerAfterCount, probe.cols, probe.h, probe.gapY);
   }
 
@@ -218,13 +230,14 @@ export class HomeLayoutCalc {
     feedWidthVp: number,
     winWidthVp: number,
     fontScale: number = 1.0,
-    dividerAfterCount: number = 0
+    dividerAfterCount: number = 0,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT
   ): number {
     if (count <= 0) {
       return 0;
     }
     const effDivider: number = (dividerAfterCount > 0 && dividerAfterCount < count) ? dividerAfterCount : 0;
-    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp, fontScale, effDivider);
+    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp, fontScale, effDivider, infoBoxStyle);
     return last.y + last.h;
   }
 
@@ -236,12 +249,13 @@ export class HomeLayoutCalc {
     feedWidthVp: number,
     winWidthVp: number,
     fontScale: number = 1.0,
-    dividerAfterCount: number = 0
+    dividerAfterCount: number = 0,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT
   ): number {
     if (count <= 1 || scrollY <= 24) {
       return 0;
     }
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0);
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale, 0, infoBoxStyle);
     return computeAnchorIndexWithDivider(scrollY, count, probe.cols, probe.h, probe.gapY, dividerAfterCount);
   }
 }

@@ -62,6 +62,10 @@ export interface StoryRouteParam {
   initialItems?: VideoCardItem[];
   startIndex?: number;
   routeToken?: number;
+  /** 从播放页切入 Story 时无缝接力续播的精确毫秒位置（>= 1000 生效） */
+  initialResumeMs?: number;
+  /** 是否由普通播放页进入（返回时将 Story 观看进度同步回播放页） */
+  fromPlayerDetail?: boolean;
 }
 
 export interface ActiveContinuePayload {

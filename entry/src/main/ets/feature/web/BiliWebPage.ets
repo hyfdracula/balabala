@@ -11,6 +11,7 @@ import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { UpSpaceRouteParam, WebRouteParam } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliHttp, HttpCookieEntry } from '../../core/net/BiliHttp';
 
 /**
@@ -60,6 +61,7 @@ class BiliWebBridge {
 @Component
 export struct BiliWebPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('web_view');
   @Prop param: WebRouteParam = { url: '' };
 
   @StorageLink('topInset') topInset: number = 40;
@@ -368,6 +370,7 @@ export struct BiliWebPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.controllerAttached = false;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
   }
@@ -685,6 +688,10 @@ export struct BiliWebPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

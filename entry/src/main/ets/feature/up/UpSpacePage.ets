@@ -17,6 +17,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
@@ -358,6 +359,7 @@ export struct UpSpacePage {
   private searchInputCtrl: TextInputController = new TextInputController();
   private focusTimer: number = -1;
   private lastOuterY: number = 0;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('up_space');
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -409,6 +411,8 @@ export struct UpSpacePage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
+    Motion.endTransitionPriority('up_swiper');
     if (this.focusTimer >= 0) {
       clearTimeout(this.focusTimer);
       this.focusTimer = -1;
@@ -506,6 +510,7 @@ export struct UpSpacePage {
           ok: false, mid: this.param.mid, attribute: 0, isFollowed: false, isMutual: false, isBlacklisted: false
         } as UserRelationStatusResult)
     ]);
+    await Motion.awaitTransitionSettle(500);
     if (this.pageDisposed) {
       return;
     }
@@ -4645,8 +4650,8 @@ export struct UpSpacePage {
     .indicator(false)
     .cachedCount(2)
     .effectMode(EdgeEffect.Spring)
-    .duration(Motion.swiperDuration(260, this.animationSpeed))
-    .curve(Motion.smoothDecelFor(this.animationSpeed))
+    .duration(Motion.swiperDuration(330, this.animationSpeed))
+    .curve(Motion.swiperSpringFor(this.animationSpeed))
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
       if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
         if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
@@ -4682,6 +4687,7 @@ export struct UpSpacePage {
       }
     })
     .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+      Motion.beginTransitionPriority('up_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
       this.tabDragProgress = -1;
       this.lastTabDragProg = -1;
       if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
@@ -4690,6 +4696,7 @@ export struct UpSpacePage {
       this.commitTabIndex(targetIdx, this.gestureSwipeActive);
     })
     .onAnimationEnd((idx: number) => {
+      Motion.endTransitionPriority('up_swiper');
       this.gestureSwipeActive = false;
       this.tabDragProgress = -1;
       this.lastTabDragProg = -1;
@@ -4850,6 +4857,10 @@ export struct UpSpacePage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

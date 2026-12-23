@@ -52,6 +52,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion, MOTION_VIVID } from '../../common/Motion';
+import { ShellTabChoreographySpec, resolveShellTabChoreography } from '../../common/PageTransitionPolicy';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
@@ -648,10 +649,11 @@ export struct ShellPage {
       clearTimeout(this.tabAnimTimer);
       this.tabAnimTimer = -1;
     }
-    if (PrefsStore.settings().reduceMotion || this.windowRotating) {
+    if (this.windowRotating) {
       this.tabContentOpacity = 1;
       this.tabContentShiftX = 0;
       this.tabContentScale = 1;
+      Motion.endTransitionPriority('shell_tab');
       return;
     }
     const visualOrder = (idx: number): number => {
@@ -662,29 +664,52 @@ export struct ShellPage {
     };
     const dir: number = visualOrder(nextIdx) >= visualOrder(prevIdx) ? 1 : -1;
     const seq: number = ++this.tabAnimSeq;
-    const animOpts: AnimateParam = Motion.tabSwitchAnim(this.animationSpeed);
-    const durMs: number = animOpts.duration !== undefined ? animOpts.duration : 220;
-    Motion.beginTransitionPriority('shell_tab', durMs + 60);
+    const spec: ShellTabChoreographySpec = resolveShellTabChoreography(this.animationSpeed, this.motionMode);
+    const animOpts: AnimateParam = Motion.tabSwitchAnim(this.animationSpeed, this.motionMode);
+    const durMs: number = animOpts.duration !== undefined ? animOpts.duration : spec.spring.nominalMs;
+    Motion.beginTransitionPriority('shell_tab', spec.priorityHoldMs);
     try {
       this.getUIContext().animateToImmediately({ duration: 0 }, () => {
         this.tabContentOpacity = 0.01;
-        this.tabContentShiftX = dir * 14;
-        this.tabContentScale = 0.988;
+        this.tabContentShiftX = dir * spec.shiftVp;
+        this.tabContentScale = spec.startScale;
       });
-      this.getUIContext().animateTo({
-        duration: durMs,
-        curve: animOpts.curve,
-        expectedFrameRateRange: Motion.highPriorityFrameRate(),
-        onFinish: () => {
-          if (seq === this.tabAnimSeq) {
-            Motion.endTransitionPriority('shell_tab');
+      if (spec.spring.useSpring) {
+        this.getUIContext().animateTo({
+          curve: animOpts.curve,
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
+          onFinish: () => {
+            if (seq === this.tabAnimSeq) {
+              Motion.endTransitionPriority('shell_tab');
+            }
           }
-        }
-      }, () => {
-        this.tabContentOpacity = 1;
-        this.tabContentShiftX = 0;
-        this.tabContentScale = 1;
-      });
+        }, () => {
+          this.tabContentShiftX = 0;
+          this.tabContentScale = 1;
+        });
+        this.getUIContext().animateTo({
+          duration: spec.fadeInMs,
+          curve: Motion.smoothDecelFor(this.animationSpeed),
+          expectedFrameRateRange: Motion.highPriorityFrameRate()
+        }, () => {
+          this.tabContentOpacity = 1;
+        });
+      } else {
+        this.getUIContext().animateTo({
+          duration: durMs,
+          curve: animOpts.curve,
+          expectedFrameRateRange: Motion.highPriorityFrameRate(),
+          onFinish: () => {
+            if (seq === this.tabAnimSeq) {
+              Motion.endTransitionPriority('shell_tab');
+            }
+          }
+        }, () => {
+          this.tabContentOpacity = 1;
+          this.tabContentShiftX = 0;
+          this.tabContentScale = 1;
+        });
+      }
     } catch (_e) {
       this.tabContentOpacity = 1;
       this.tabContentShiftX = 0;
@@ -699,7 +724,7 @@ export struct ShellPage {
         this.tabContentScale = 1;
         Motion.endTransitionPriority('shell_tab');
       }
-    }, durMs + 80);
+    }, spec.spring.fallbackMs);
   }
 
   private onExternalShellTab(): void {

@@ -212,38 +212,50 @@ export struct MineTabPage {
     if (fromTabSwitch) {
       this.triggerEntrance();
     }
-    if (!this.initialReloadStarted) {
-      if (this.deferredInitTimer >= 0) {
-        clearTimeout(this.deferredInitTimer);
-        this.deferredInitTimer = -1;
+    const runDeferredHydration = (): void => {
+      if (this.pageDisposed || !this.isMineForegroundVisible()) {
+        return;
       }
-      void this.reloadAll();
+      if (!this.initialReloadStarted) {
+        if (this.deferredInitTimer >= 0) {
+          clearTimeout(this.deferredInitTimer);
+          this.deferredInitTimer = -1;
+        }
+        void this.reloadAll();
+        return;
+      }
+      if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
+        void this.reloadAll();
+        return;
+      }
+      const hadAssets: boolean = this.pendingAssetsReload;
+      const hadHistory: boolean = this.pendingHistoryReload;
+      const hadBangumi: boolean = this.pendingBangumiReload;
+      if (hadAssets) {
+        this.pendingAssetsReload = false;
+        this.reloadLocalCounts();
+        if (BiliHttp.hasLoginCookie()) {
+          void this.refreshWatchLaterCount();
+          void this.refreshFavFoldersLight();
+        }
+      }
+      if (hadBangumi) {
+        this.pendingBangumiReload = false;
+        if (this.profile.isLogin && this.profile.mid > 0 && this.needsBangumiData()) {
+          void this.loadBangumiPreview(this.profile.mid);
+        }
+      }
+      if (hadHistory || hadAssets || becameVisible || fromTabSwitch) {
+        void this.refreshHistoryPreview(hadHistory || hadAssets);
+      }
+    };
+    if (fromTabSwitch && Motion.isTransitionPriorityActive()) {
+      void Motion.awaitTransitionSettle(460).then(() => {
+        runDeferredHydration();
+      });
       return;
     }
-    if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
-      void this.reloadAll();
-      return;
-    }
-    const hadAssets: boolean = this.pendingAssetsReload;
-    const hadHistory: boolean = this.pendingHistoryReload;
-    const hadBangumi: boolean = this.pendingBangumiReload;
-    if (hadAssets) {
-      this.pendingAssetsReload = false;
-      this.reloadLocalCounts();
-      if (BiliHttp.hasLoginCookie()) {
-        void this.refreshWatchLaterCount();
-        void this.refreshFavFoldersLight();
-      }
-    }
-    if (hadBangumi) {
-      this.pendingBangumiReload = false;
-      if (this.profile.isLogin && this.profile.mid > 0 && this.needsBangumiData()) {
-        void this.loadBangumiPreview(this.profile.mid);
-      }
-    }
-    if (hadHistory || hadAssets || becameVisible || fromTabSwitch) {
-      void this.refreshHistoryPreview(hadHistory || hadAssets);
-    }
+    runDeferredHydration();
   }
 
   private onMineVisibilityDepChange(): void {

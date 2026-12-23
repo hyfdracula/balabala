@@ -1,12 +1,16 @@
 /**
  * 播放页详情区「合集·系列」与「视频标签」展示排版纯逻辑（零 HarmonyOS SDK 依赖，支持 Node 秒级回归单测）：
- * - 默认 `playerIntroWrapChips = false` 维持既有单行横向滑动样式，严格遵守新旧体验并存原则；
- * - 开启后切换为多行自动换行完整展示（`FlexWrap.Wrap`），无需左右滑动即可看全合集·系列与视频标签，
- *   并消除内层横向 Scroll 与简介/评论页签左滑手势的竞争；
+ * - 默认 `playerIntroWrapChips = true` 直接采用多行自动换行完整展示（`FlexWrap.Wrap`），无需左右滑动即可看全
+ *   合集·系列与视频标签，并消除内层横向 Scroll 与简介/评论页签左滑手势的竞争；
+ * - 严格遵守新旧体验并存原则：用户仍可在设置页手动关闭切回单行横向滑动，通过一次性升级迁移键确保从 v1.8.4
+ *   升级上来时温和迁移至换行默认，而迁移后用户的手动关闭选择将被永久保留；
  * - 统一收口展示条数上限、溢出提示标签、长标题/长标签安全最大宽度与标签去重清洗，确保直板/折叠/平板/分栏一致。
  */
 
-export const PLAYER_INTRO_WRAP_CHIPS_DEFAULT: boolean = false;
+export const PLAYER_INTRO_WRAP_CHIPS_DEFAULT: boolean = true;
+
+/** 一次性升级迁移标记：将 v1.8.4 默认关闭（false）遗留配置温和迁至默认开启（true），之后永久尊重用户手动切换。 */
+export const PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY: string = 'migrated_player_intro_wrap_chips_v1';
 
 export const PLAYER_INTRO_COLLECTIONS_SCROLL_LIMIT: number = 8;
 
@@ -14,10 +18,31 @@ export const PLAYER_INTRO_COLLECTIONS_WRAP_LIMIT: number = 12;
 
 export type PlayerIntroChipLayoutMode = 'scroll' | 'wrap';
 
+export interface PlayerIntroWrapChipsMigrationResult {
+  nextValue: boolean;
+  needPersist: boolean;
+}
+
 export interface IntroCollectionSliceResult<T> {
   visible: T[];
   overflowCount: number;
   totalCount: number;
+}
+
+/**
+ * 旧版本升级一次性迁移决策：
+ * - `isOverride === true`（备份导入预览/恢复 JSON）或已迁移过时，原样保留 `currentValue`，绝不覆盖用户手动切换偏好；
+ * - 首次从 v1.8.4（遗留默认 `false`）升级上来时，一次性迁移为默认 `true` 并要求落盘写入迁移标记。
+ */
+export function resolvePlayerIntroWrapChipsMigration(
+  currentValue: boolean,
+  isOverride: boolean,
+  alreadyMigrated: boolean
+): PlayerIntroWrapChipsMigrationResult {
+  if (isOverride || alreadyMigrated) {
+    return { nextValue: currentValue, needPersist: false };
+  }
+  return { nextValue: PLAYER_INTRO_WRAP_CHIPS_DEFAULT, needPersist: true };
 }
 
 /** 解析简介区合集·系列与标签的当前排版模式 */
@@ -100,9 +125,21 @@ export function formatIntroCollectionsMoreLabel(overflowCount: number): string {
   return safe > 0 ? ('更多 +' + String(safe)) : '';
 }
 
+/** 格式化设置页「详情页合集·系列与标签换行显示」动态副标题 */
+export function formatIntroWrapChipsSubtitle(wrapChips: boolean, compact: boolean = false): string {
+  if (wrapChips) {
+    return compact
+      ? '当前默认：在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动；关闭后切回单行横向滑动'
+      : '当前默认：在简介页自动换行完整展示合集·系列与视频标签，无需左右滑动并减少左滑进评论区误触；关闭后切回单行横向滑动';
+  }
+  return compact
+    ? '当前已关闭：合集·系列与视频标签单行左右滑动；开启后自动换行完整展示'
+    : '当前已关闭：合集·系列与视频标签保持单行横向滑动；开启后自动换行完整展示并减少左滑进评论区误触';
+}
+
 /** 格式化设置切换后的轻提示文案 */
 export function formatIntroWrapChipsToast(wrapChips: boolean): string {
   return wrapChips
     ? '已开启详情页合集·系列与标签换行显示'
-    : '已恢复合集·系列与标签单行横向滑动';
+    : '已切回合集·系列与标签单行横向滑动';
 }

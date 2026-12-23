@@ -1124,7 +1124,7 @@ export struct VideoCardView {
     } else if (this.columns === 1) {
       Row({ space: this.compactList ? 8 : (this.narrowList ? 10 : 12) }) {
         Column() {
-          this.coverBox(this.flatContinuous ? Tokens.rSm : Tokens.rMd, 1.6)
+          this.coverBox(this.flatContinuous ? 6 : Tokens.rMd, 1.6)
         }
         .width(this.listCoverW())
         .flexShrink(0)
@@ -1227,7 +1227,9 @@ export struct VideoCardView {
         ? { left: this.flatPadH, right: this.flatPadH, top: this.flatPadV, bottom: this.flatPadV }
         : (this.compactList ? 8 : (this.narrowList ? 9 : 10)))
       .borderRadius(this.flatContinuous ? 0 : Tokens.rCard)
-      .backgroundColor(this.flatContinuous ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal))
+      .backgroundColor(this.flatContinuous
+        ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+        : Mat.cardBg(this.hdsOn, this.pal))
       .border(this.flatContinuous
         ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
         : Mat.cardBorder(this.hdsOn, this.pal))
@@ -1265,7 +1267,7 @@ export struct VideoCardView {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
-        this.captureCoverForPlayer(this.flatContinuous ? Tokens.rSm : Tokens.rMd);
+        this.captureCoverForPlayer(this.flatContinuous ? 6 : Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     } else {

@@ -43,6 +43,7 @@ import {
   UpSpaceRouteParam,
   UploadedDynPic
 } from '../../common/Types';
+import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
@@ -174,6 +175,7 @@ function decodeHtmlText(raw: string): string {
 @Component
 export struct ArticleDetailPage {
   @Consume('stack') stack: NavPathStack;
+  private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('article_detail');
   @Prop param: ArticleDetailRouteParam = { id: '' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -391,6 +393,7 @@ export struct ArticleDetailPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pageTrans.unbind();
     this.clearSubComposerFocusTimer();
     this.clearSubScrollTimer();
     resetCommentTapGuard(this.copyTapGuard);
@@ -2816,6 +2819,10 @@ export struct ArticleDetailPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .attributeModifier(this.pageTrans)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pageTrans.bind(ctx);
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {

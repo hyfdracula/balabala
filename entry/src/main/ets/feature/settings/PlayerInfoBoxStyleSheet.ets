@@ -5,6 +5,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
+  HomeFeedCardBoxLayout,
   PLAYER_INFO_BOX_CARD,
   PLAYER_INFO_BOX_STYLE_DEFAULT,
   PLAYER_INFO_BOX_STYLE_OPTIONS,
@@ -14,8 +15,10 @@ import {
   isContinuousPlayerInfoBox,
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleShortLabel,
+  resolveHomeFeedCardBoxLayout,
   resolvePlayerCommentBoxLayout,
-  resolvePlayerPanelUsesSurfaceBg
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveSubReplyPreviewRadius
 } from '../player/PlayerInfoBoxStylePolicy';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
@@ -50,6 +53,26 @@ export struct PlayerInfoBoxStyleSheet {
 
   private previewBox(): PlayerCommentBoxLayout {
     return resolvePlayerCommentBoxLayout(this.activeStyle(), this.commentCardSpacing, false, false, Tokens.pagePad);
+  }
+
+  private previewHomeBox(): HomeFeedCardBoxLayout {
+    return resolveHomeFeedCardBoxLayout(this.activeStyle(), 'grid2', this.winWidthVp, Tokens.pagePad, 1);
+  }
+
+  private previewHomeCardBg(): ResourceColor {
+    if (this.previewHomeBox().continuous) {
+      return this.pal.surface;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private previewHomeCardBorder(): BorderOptions {
+    if (this.previewHomeBox().continuous) {
+      return (this.themeDark && this.pureBlackDark)
+        ? { width: 0.5, color: this.pal.lineSoft }
+        : { width: 0, color: Color.Transparent };
+    }
+    return Mat.cardBorder(this.hdsOn, this.pal);
   }
 
   private previewShellBg(): string {
@@ -88,7 +111,7 @@ export struct PlayerInfoBoxStyleSheet {
       Column({ space: 12 }) {
         // 顶部标题、恢复默认按钮与当前样式胶囊
         Row({ space: 6 }) {
-          Text('播放页信息区样式')
+          Text('卡片与信息区样式')
             .fontSize(Tokens.fsSection)
             .minFontSize(13)
             .maxFontSize(Tokens.fsSection)
@@ -134,10 +157,76 @@ export struct PlayerInfoBoxStyleSheet {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // 实时视觉对照预览（评论信息框 + 相关推荐条同步呈现圆角卡片 vs 官方通栏接续）
+        // 实时视觉对照预览（首页双列推荐 + 评论与相关推荐同步呈现圆角卡片 vs 官方方形接续）
         Column({ space: 0 }) {
           Row() {
-            Text('实时排版预览')
+            Text('首页推荐预览')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.dim2)
+            Blank()
+            Text(this.isContinuous() ? '方形微圆角 · 直边封面 · 紧贴网格' : '大圆角独立卡片 · 宽留白')
+              .fontSize(10.5)
+              .fontColor(this.pal.dim2)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 5 })
+
+          Row({ space: this.previewHomeBox().gapX }) {
+            ForEach(['首页双列推荐 · 官方方形直边', '热门精选 · 封面底沿直边接续'], (cardTitle: string, idx: number) => {
+              Column() {
+                Row()
+                  .width('100%')
+                  .height(34)
+                  .backgroundColor(idx === 0 ? this.pal.accentSoft : this.pal.surface3)
+                  .borderRadius({
+                    topLeft: this.previewHomeBox().coverTopRadius,
+                    topRight: this.previewHomeBox().coverTopRadius,
+                    bottomLeft: this.previewHomeBox().coverBottomRadius,
+                    bottomRight: this.previewHomeBox().coverBottomRadius
+                  })
+                Column({ space: 2 }) {
+                  Text(cardTitle)
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  Text(idx === 0 ? 'BalaBala 精选' : 'UP 主投稿')
+                    .fontSize(9.5)
+                    .fontColor(this.pal.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .width('100%')
+                .padding({ left: this.previewHomeBox().gridInfoPadH, right: this.previewHomeBox().gridInfoPadRight, top: 5, bottom: 5 })
+                .alignItems(HorizontalAlign.Start)
+              }
+              .layoutWeight(1)
+              .borderRadius(this.previewHomeBox().cardRadius)
+              .backgroundColor(this.previewHomeCardBg())
+              .border(this.previewHomeCardBorder())
+              .clip(true)
+            }, (cardTitle: string) => 'hp_' + cardTitle)
+          }
+          .width('100%')
+          .padding({
+            left: this.isContinuous() ? 6 : 12,
+            right: this.isContinuous() ? 6 : 12,
+            top: 2,
+            bottom: 8
+          })
+          .backgroundColor(this.themeDark && this.pureBlackDark ? '#000000' : this.pal.bg)
+          .animation(Motion.flagshipSnappy())
+
+          Row()
+            .width('100%')
+            .height(0.5)
+            .backgroundColor(this.pal.line)
+
+          Row() {
+            Text('评论与推荐预览')
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.pal.dim2)
@@ -211,7 +300,7 @@ export struct PlayerInfoBoxStyleSheet {
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)
                 .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                .borderRadius(8)
+                .borderRadius(resolveSubReplyPreviewRadius(this.activeStyle(), false))
                 .backgroundColor(this.pal.surface2)
               }
               .layoutWeight(1)
@@ -257,7 +346,7 @@ export struct PlayerInfoBoxStyleSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
 
-                Text('视频播放页评论、相关推荐、直播间弹幕流以及动态/专栏评论区均同步生效。')
+                Text('首页推荐、播放页评论、相关推荐、搜索列表、直播弹幕及动态/专栏评论同步生效。')
                   .fontSize(12.5)
                   .lineHeight(18)
                   .fontColor(this.pal.fg)

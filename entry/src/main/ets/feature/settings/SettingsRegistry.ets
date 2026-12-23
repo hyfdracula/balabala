@@ -73,7 +73,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '外观与显示',
     items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、顶栏底栏与触感' },
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 50 款样式配色自由定制' }
     ]
@@ -90,7 +90,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
@@ -198,9 +198,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_layout_cards',
-    title: '首页与动态条目展示（双列 / 三列 / 长条 / 大封面）',
+    title: '首页与动态条目展示（双列 / 三列 / 长条 / 大封面）与卡片样式',
     subtitle: '外观与显示 → 外观设置 → 首页与卡片',
-    keywords: '条目展示 卡片 布局 双列 三列 长条 大封面 动态条目 列数 网格',
+    keywords: '条目展示 卡片 卡片样式 方形 方形接续 官方接续 圆角卡片 圆形卡片 布局 双列 三列 长条 大封面 动态条目 列数 网格 首页推荐 首页卡片',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'layout',
@@ -513,6 +513,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_landscape_story_btn',
+    title: '横屏视频顶栏「竖屏刷」按钮（普通播放一键进竖屏观看）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '竖屏刷 横屏视频 顶栏 按钮 入口 竖屏观看 Story 竖屏连刷 普通播放 半屏播放 一键竖屏',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_vertical_landscape_fs_btn',
     title: '竖屏横屏视频全屏按钮（Story 全屏播放 / 竖屏全屏切横屏）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
@@ -559,15 +570,15 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_info_box_style',
-    title: '播放页信息区样式（圆角卡片式默认 / 官方接续式通栏分隔线）',
-    simpleTitle: '播放页信息区样式（官方接续式 / 圆角卡片式）',
-    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '播放页信息区 信息区 信息框 信息框样式 信息框展示样式 评论框 评论信息框 评论卡片 相关推荐 卡片式 圆形卡片 圆角卡片 接续式 官方接续 官方样式 通栏 分隔线 扁平 列表样式 直播弹幕列表 弹幕框 动态评论 专栏评论',
-    group: '播放与手势',
-    route: 'settings_player',
+    title: '卡片与信息区样式（圆角卡片式默认 / 官方方形接续式）',
+    simpleTitle: '卡片与信息区样式（官方方形接续式 / 圆角卡片式）',
+    subtitle: '外观与显示 → 外观设置 → 首页与卡片（同步作用于首页推荐、评论、相关推荐与搜索）',
+    keywords: '卡片样式 卡片与信息区样式 播放页信息区 信息区 信息框 信息框样式 信息框展示样式 首页推荐 首页卡片 推荐视频 评论区 评论框 评论信息框 评论卡片 相关推荐 搜索结果 卡片式 圆形卡片 圆角卡片 方形 方形接续 接续式 官方接续 官方样式 通栏 分隔线 扁平 列表样式 直播弹幕列表 弹幕框 动态评论 专栏评论 全局样式',
+    group: '外观与显示',
+    route: 'settings_appearance',
     anchorId: 'info_box_style',
     basic: true,
-    simpleId: 'play_settings'
+    simpleId: 'appearance'
   },
   {
     id: 'sr_player_season_preview',
@@ -824,6 +835,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '横屏全屏下拉切竖屏全屏（中区下滑手势）',
     subtitle: '播放与手势 → 手势操控 → 滑动与点击',
     keywords: '横屏全屏 下拉 下滑 竖屏全屏 切竖屏 切换竖屏全屏 中区下滑 下拉切换 手势 全屏手势 竖屏浏览',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'slide',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_player_swipe_down_story',
+    title: '半屏下拉进入竖屏观看（普通播放中区下滑进 Story）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与点击',
+    keywords: '半屏 下拉 下滑 竖屏观看 竖屏刷 Story 竖屏连刷 横屏视频 正常播放 中区下滑 手势 官方下拉',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'slide',

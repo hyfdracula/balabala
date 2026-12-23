@@ -12,7 +12,7 @@ import { geoIsPortraitVideo } from './PlayerLayoutGeometry';
 export type PlayerFsOrientationOverride = 'none' | 'landscape' | 'portrait';
 
 export type PlayerCenterFsSwipeAction =
-  'none' | 'enter_fullscreen' | 'exit_fullscreen' | 'to_portrait_fullscreen' | 'to_landscape_fullscreen';
+  'none' | 'enter_fullscreen' | 'exit_fullscreen' | 'to_portrait_fullscreen' | 'to_landscape_fullscreen' | 'enter_story';
 
 export interface PlayerFsOrientResolveInput {
   fromRotation: boolean;
@@ -109,6 +109,28 @@ export interface PlayerCenterFsSwipeInput {
   swipeDownPortraitOn: boolean;
   offsetY: number;
   thresholdVp?: number;
+  swipeDownStoryOn?: boolean;
+  canEnterStory?: boolean;
+}
+
+export interface PlayerStoryEntryCapInput {
+  isLive: boolean;
+  isBangumi: boolean;
+  isOffline: boolean;
+  hasValidBvid: boolean;
+  audioOnlyMode?: boolean;
+  videoCollapsed?: boolean;
+  forSwipeGesture?: boolean;
+}
+
+export interface PlayerTopStoryPillInput {
+  isFullscreen: boolean;
+  isPortraitVideo: boolean;
+  landscapeStoryBtnOn: boolean;
+  canEnterStory: boolean;
+  stageW: number;
+  hasHomeBtn: boolean;
+  audioOnlyMode: boolean;
 }
 
 export interface PlayerCenterFsSwipeOutcome {
@@ -129,6 +151,8 @@ export interface StoryFsReturnPayload {
 export const STORY_FS_RETURN_TTL_MS: number = 15000;
 export const VERTICAL_FS_PILL_HEIGHT_VP: number = 34;
 export const VERTICAL_LANDSCAPE_FS_BTN_DEFAULT: boolean = true;
+export const PLAYER_SWIPE_DOWN_STORY_DEFAULT: boolean = true;
+export const PLAYER_LANDSCAPE_STORY_BTN_DEFAULT: boolean = true;
 
 /** 判定视频是否为横向画面（与 `geoIsPortraitVideo` 的 1.05 比例阈值严格对称）。 */
 export function playerIsLandscapeVideo(videoW: number, videoH: number): boolean {
@@ -329,54 +353,85 @@ export function playerComputePortraitFsLandscapeBtnTopY(input: PlayerPortraitFsB
 }
 
 /**
- * 播放页中区竖滑进退/切换全屏纯函数状态机：
- * - `swipeDownPortraitOn === false`（默认）：与既有中区竖滑进退全屏逻辑完全一致，零行为变更；
- * - `swipeDownPortraitOn === true`：
- *   1. 横屏全屏中区下滑 -> 切换为竖屏全屏（保留 `down_enter_up_exit` 的上滑退出全屏兼容）；
- *   2. 竖屏全屏中区下滑（或 `down_enter_up_exit` 上滑）-> 退出全屏；
- *   3. 竖屏全屏（非竖屏视频 + `up_enter` 模式）中区上滑 -> 切回横屏全屏，形成两段式自然闭环。
+ * 判断当前播放会话是否允许从普通播放页切入 Story 竖屏观看（#582）：
+ * - 严格排除直播、番剧/影视剧集、本地离线缓存与无效 BV 号，与 Story 页协议能力边界保持一致；
+ * - 下拉手势路径（`forSwipeGesture === true`）额外排除听视频纯音频与折叠小条态，防误触跳离。
+ */
+export function playerCanEnterStoryNow(input: PlayerStoryEntryCapInput): boolean {
+  if (input.isLive || input.isBangumi || input.isOffline || !input.hasValidBvid) {
+    return false;
+  }
+  if (input.forSwipeGesture === true && (input.audioOnlyMode === true || input.videoCollapsed === true)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 判断播放页非全屏顶栏是否展示「竖屏刷」快捷胶囊（#582）：
+ * - 竖屏视频在非全屏可进 Story 态下始终保持原有显示行为；
+ * - 横屏视频由 `landscapeStoryBtnOn` 控制（默认开启），并针对 326vp 极窄外屏叠加主页键场景自动退让至下拉手势与更多工具箱，杜绝挤出右上角「更多」按钮。
+ */
+export function playerCanShowTopStoryPill(input: PlayerTopStoryPillInput): boolean {
+  if (input.isFullscreen || !input.canEnterStory || input.audioOnlyMode) {
+    return false;
+  }
+  if (input.isPortraitVideo) {
+    return true;
+  }
+  if (!input.landscapeStoryBtnOn) {
+    return false;
+  }
+  if (Number.isFinite(input.stageW) && input.stageW > 0 && input.stageW < 340 && input.hasHomeBtn) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 计算普通播放页移交 Story 竖屏观看时的续播毫秒位置（#582）：
+ * - 不足 1 秒或临近片尾（距结尾 <= 2.5 秒）返回 0 从头起播；其余精确保留毫秒进度无缝衔接。
+ */
+export function playerResolveStoryHandoffResumeMs(currentMs: number, durationMs: number): number {
+  if (!Number.isFinite(currentMs) || currentMs < 1000) {
+    return 0;
+  }
+  if (Number.isFinite(durationMs) && durationMs > 0 && currentMs >= Math.max(0, durationMs - 2500)) {
+    return 0;
+  }
+  return Math.floor(currentMs);
+}
+
+/**
+ * 播放页中区竖滑进退/切换全屏与半屏下拉进竖屏观看纯函数状态机：
+ * - 非全屏态（`!isFullscreen`）：
+ *   1. 当 `centerSwipeMode === 'up_enter'` 且 `swipeDownStoryOn === true` 且 `canEnterStory === true` 时：
+ *      - 上滑（`dy <= 0`）仍保持原有进入全屏行为；
+ *      - 下拉（`dy > 0`）进入 Story 竖屏观看（`enter_story`），松手触发/拉回取消与进全屏手感对称；
+ *   2. `down_enter` / `down_enter_up_exit` 严格保留下滑进全屏，`off` 严格保持静默，不破坏任意既有手势预设。
+ * - 全屏态（`isFullscreen`）：
+ *   - `swipeDownPortraitOn === false`（默认）：与既有中区竖滑退出全屏逻辑完全一致，零行为变更；
+ *   - `swipeDownPortraitOn === true`：横屏全屏下滑切竖屏全屏，再次下滑退出，竖屏全屏上滑切回横屏全屏。
  */
 export function playerResolveCenterFsSwipeIntent(input: PlayerCenterFsSwipeInput): PlayerCenterFsSwipeOutcome {
   const threshold: number = input.thresholdVp !== undefined && input.thresholdVp > 0 ? input.thresholdVp : 48;
   const mode: string = input.centerSwipeMode;
   const dy: number = Number.isFinite(input.offsetY) ? input.offsetY : 0;
 
-  if (!input.swipeDownPortraitOn) {
-    if (mode === 'off') {
-      return { action: 'none', isDown: false, armed: false, hudText: '' };
-    }
-    if (!input.isFullscreen) {
-      const expectDown: boolean = mode === 'down_enter' || mode === 'down_enter_up_exit';
-      const dist: number = expectDown ? dy : -dy;
-      const armed: boolean = dist >= threshold;
-      const hudText: string = armed
-        ? '松手进入全屏（拉回取消）'
-        : (dist > 8 ? (expectDown ? '继续下滑进入全屏' : '继续上滑进入全屏') : '已取消进入全屏');
-      return {
-        action: armed ? 'enter_fullscreen' : 'none',
-        isDown: expectDown,
-        armed: armed,
-        hudText: hudText
-      };
-    }
-    const expectDown: boolean = mode !== 'down_enter_up_exit';
-    const dist: number = expectDown ? dy : -dy;
-    const armed: boolean = dist >= threshold;
-    const hudText: string = armed
-      ? '松手退出全屏（拉回取消）'
-      : (dist > 8 ? (expectDown ? '继续下滑退出全屏' : '继续上滑退出全屏') : '已取消退出全屏');
-    return {
-      action: armed ? 'exit_fullscreen' : 'none',
-      isDown: expectDown,
-      armed: armed,
-      hudText: hudText
-    };
-  }
-
-  // 非全屏态保持原中区进全屏设置不变
   if (!input.isFullscreen) {
     if (mode === 'off') {
       return { action: 'none', isDown: false, armed: false, hudText: '' };
+    }
+    if (mode === 'up_enter' && input.swipeDownStoryOn === true && input.canEnterStory === true && dy > 0) {
+      const armedStory: boolean = dy >= threshold;
+      return {
+        action: armedStory ? 'enter_story' : 'none',
+        isDown: true,
+        armed: armedStory,
+        hudText: armedStory
+          ? '松手进入竖屏观看（拉回取消）'
+          : (dy > 8 ? '继续下滑进入竖屏观看' : '已取消进入竖屏观看')
+      };
     }
     const expectDown: boolean = mode === 'down_enter' || mode === 'down_enter_up_exit';
     const dist: number = expectDown ? dy : -dy;
@@ -386,6 +441,24 @@ export function playerResolveCenterFsSwipeIntent(input: PlayerCenterFsSwipeInput
       : (dist > 8 ? (expectDown ? '继续下滑进入全屏' : '继续上滑进入全屏') : '已取消进入全屏');
     return {
       action: armed ? 'enter_fullscreen' : 'none',
+      isDown: expectDown,
+      armed: armed,
+      hudText: hudText
+    };
+  }
+
+  if (!input.swipeDownPortraitOn) {
+    if (mode === 'off') {
+      return { action: 'none', isDown: false, armed: false, hudText: '' };
+    }
+    const expectDown: boolean = mode !== 'down_enter_up_exit';
+    const dist: number = expectDown ? dy : -dy;
+    const armed: boolean = dist >= threshold;
+    const hudText: string = armed
+      ? '松手退出全屏（拉回取消）'
+      : (dist > 8 ? (expectDown ? '继续下滑退出全屏' : '继续上滑退出全屏') : '已取消退出全屏');
+    return {
+      action: armed ? 'exit_fullscreen' : 'none',
       isDown: expectDown,
       armed: armed,
       hudText: hudText
@@ -502,5 +575,48 @@ export class StoryFsReturnBridge {
 
   static clear(): void {
     StoryFsReturnBridge.pending = null;
+  }
+}
+
+/**
+ * 普通播放页经下拉或「竖屏刷」进入 Story 后，按返回键回到原播放页时的轻量级进度同步桥（#582）。
+ * 一次性消费 + 15 秒有效期 + 严格 BV 号匹配（若在 Story 中已上滑切至其他视频则不误跳原视频进度）。
+ */
+export class PlayerStoryReturnBridge {
+  private static pending: StoryFsReturnPayload | null = null;
+
+  static setPending(bvid: string, cid: number, posMs: number, wasPlaying: boolean, nowMs: number = Date.now()): void {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '') {
+      PlayerStoryReturnBridge.pending = null;
+      return;
+    }
+    PlayerStoryReturnBridge.pending = {
+      bvid: cleanBv,
+      cid: Number.isFinite(cid) && cid > 0 ? Math.floor(cid) : 0,
+      posMs: Number.isFinite(posMs) && posMs > 0 ? Math.floor(posMs) : 0,
+      wasPlaying: wasPlaying,
+      savedAtMs: nowMs
+    };
+  }
+
+  static consumeFor(bvid: string, nowMs: number = Date.now()): StoryFsReturnPayload | null {
+    const cur: StoryFsReturnPayload | null = PlayerStoryReturnBridge.pending;
+    if (cur === null) {
+      return null;
+    }
+    if (nowMs - cur.savedAtMs > STORY_FS_RETURN_TTL_MS) {
+      PlayerStoryReturnBridge.pending = null;
+      return null;
+    }
+    if (cur.bvid !== bvid.trim()) {
+      return null;
+    }
+    PlayerStoryReturnBridge.pending = null;
+    return cur;
+  }
+
+  static clear(): void {
+    PlayerStoryReturnBridge.pending = null;
   }
 }
