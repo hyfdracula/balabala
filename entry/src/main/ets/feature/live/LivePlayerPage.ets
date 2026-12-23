@@ -2894,6 +2894,13 @@ export struct LivePlayerPage {
     };
     const snapKey: string = InAppPipManager.makeMediaKey('', 0, rid, 0);
     PlayerPipSessionStore.saveLiveSnapshot(this.captureLivePipSnapshot(snapKey, rid));
+    if (this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP()) {
+      this.avCtrl.setPipStateListener(null);
+      await this.avCtrl.teardownPiPForExit('live_open_inapp_pip');
+      if (this.pageDisposed) {
+        return;
+      }
+    }
     let handoffCtrl: AvPlayerController | null = null;
     if (!this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
       handoffCtrl = this.avCtrl;

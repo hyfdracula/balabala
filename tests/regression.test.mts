@@ -830,6 +830,16 @@ import {
   subReplyShowRootSubtitle,
   subReplyShowRootToastFeedback
 } from '../entry/src/main/ets/core/comment/SubReplyRootPolicy.ets';
+import {
+  captureSubReplyScrollSnapshot,
+  clearPendingSubReplyScrollRestore,
+  clearSubReplyDialogScrollState,
+  computeSubReplyLeadingItemCount,
+  computeSubReplyScrollRefineDeltaVp,
+  createSubReplyScrollState,
+  resetSubReplyScrollState,
+  resolveSubReplyScrollRestoreTarget
+} from '../entry/src/main/ets/core/comment/SubReplyScrollRestore.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
   computeLiveAnchorSubtitle,
@@ -990,6 +1000,27 @@ import {
   shouldDowngradeSessionToAudio,
   shouldRebuildSessionForCast
 } from '../entry/src/main/ets/core/player/SystemMediaBridge.ets';
+import {
+  isSystemPipLiveOrTransitioningState,
+  resolvePlayerEnteringPipOnShown,
+  resolveSystemPipForegroundAction,
+  resolveSystemPipTeardownMode,
+  shouldAllowHeroPopToMiniWindow,
+  shouldExecuteScheduledForegroundPipStop,
+  shouldPausePlaybackOnSystemPipStopped,
+  shouldRetryStopPipAfterStartError,
+  shouldWaitForPipStoppedSignal,
+  SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS,
+  SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS,
+  SYSTEM_PIP_STOP_SETTLE_WAIT_MS,
+  SYSTEM_PIP_STATE_ABOUT_TO_RESTORE,
+  SYSTEM_PIP_STATE_ABOUT_TO_START,
+  SYSTEM_PIP_STATE_ABOUT_TO_STOP,
+  SYSTEM_PIP_STATE_ERROR,
+  SYSTEM_PIP_STATE_IDLE,
+  SYSTEM_PIP_STATE_STARTED,
+  SYSTEM_PIP_STATE_STOPPED
+} from '../entry/src/main/ets/core/player/SystemPipLifecycleRules.ets';
 import { decodeDanmakuSegmentChunked } from '../entry/src/main/ets/core/danmaku/DanmakuProto.ets';
 import {
   BILI_COIN_ICON_FILL_RES_NAME,
@@ -39923,6 +39954,438 @@ describe('Suite 212: LAN Multi-Device Settings Sync Protocol, Security Guards & 
       ['SettingsLanSyncSheet.ets', lanSheetSrc],
       ['SettingsBackupSheet.ets', backupSheetSrc],
       ['SettingsWebDavPage.ets', webdavSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suite 213: Sub-Reply Scroll Position Preservation Across Profile Return (#592)
+// ---------------------------------------------------------------------------
+
+describe('Suite 213: Sub-Reply Scroll Position Preservation Across Profile Return (#592)', () => {
+  const mkSub = (rpid: string, mid: number = 100): any => ({
+    rpid,
+    oid: '10001',
+    type: 1,
+    mid,
+    uname: 'user_' + rpid,
+    avatar: '',
+    level: 4,
+    content: 'reply ' + rpid,
+    likeCount: 1,
+    replyCount: 0,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: false,
+    isUpOwner: false,
+    subReplies: []
+  });
+
+  it('captures semantic reply/leading anchors, ignores untouched top-0 state, and handles dialog isolation (#592)', () => {
+    const items = [mkSub('r1'), mkSub('r2'), mkSub('r3'), mkSub('r4'), mkSub('r5')];
+    const leading = computeSubReplyLeadingItemCount(true, false);
+    assert.equal(leading, 1);
+    assert.equal(computeSubReplyLeadingItemCount(true, true), 2);
+    assert.equal(computeSubReplyLeadingItemCount(false, false), 0);
+
+    // At top (index=0, yOffset=0, itemTopY=0) -> returns null (no redundant restore)
+    assert.equal(
+      captureSubReplyScrollSnapshot('root1', '', items, leading, 0, true, 0, 0),
+      null
+    );
+    // At top with topPad=10 (index=0, yOffset=0, itemTopY=10) -> returns null
+    assert.equal(
+      captureSubReplyScrollSnapshot('root1', '', items, leading, 0, true, 10, 0),
+      null
+    );
+
+    // Scrolled halfway into tall root block (index=0, itemTopY=-145, yOffset=145)
+    const rootSnap = captureSubReplyScrollSnapshot('root1', '', items, leading, 0, true, -145, 145);
+    assert.ok(rootSnap !== null);
+    assert.equal(rootSnap!.anchorKind, 'leading');
+    assert.equal(rootSnap!.anchorRpid, '');
+    assert.equal(rootSnap!.listIndex, 0);
+    assert.equal(rootSnap!.itemTopY, -145);
+
+    // Scrolled down to reply r4 (listIndex = leading(1) + 3 = 4, partially scrolled -36vp)
+    const replySnap = captureSubReplyScrollSnapshot('root1', '', items, leading, 4, true, -36, 520);
+    assert.ok(replySnap !== null);
+    assert.equal(replySnap!.anchorKind, 'reply');
+    assert.equal(replySnap!.anchorRpid, 'r4');
+    assert.equal(replySnap!.listIndex, 4);
+    assert.equal(replySnap!.hasItemTopY, true);
+    assert.equal(replySnap!.itemTopY, -36);
+
+    // State container lifecycle: dialog close preserves pendingMainRestore for post-UpSpace return
+    const st = createSubReplyScrollState();
+    st.liveMainStart = 4;
+    st.liveDialogStart = 2;
+    st.savedMainBeforeDialog = replySnap;
+    st.pendingMainRestore = replySnap;
+    st.pendingDialogRestore = captureSubReplyScrollSnapshot('root1', 'dlg9', items, 1, 2, true, -12, 220);
+    clearSubReplyDialogScrollState(st);
+    assert.equal(st.liveDialogStart, 0);
+    assert.equal(st.savedMainBeforeDialog, null);
+    assert.equal(st.pendingDialogRestore, null);
+    assert.equal(st.pendingMainRestore, replySnap, 'exiting dialog must keep pendingMainRestore intact');
+
+    clearPendingSubReplyScrollRestore(st);
+    assert.equal(st.pendingMainRestore, null);
+    assert.equal(st.liveMainStart, 4, 'clearing pending restore must not wipe live cursor');
+
+    resetSubReplyScrollState(st);
+    assert.equal(st.liveMainStart, 0);
+  });
+
+  it('resolves exact rpid anchor across list mutations, blocks, showRoot changes, and dialog mismatches (#592)', () => {
+    const items = [mkSub('r1'), mkSub('r2'), mkSub('r3'), mkSub('r4'), mkSub('r5')];
+    // Captured when showRoot=true (leading=1), viewing r4 at listIndex=4 with itemTopY=-36
+    const snap = captureSubReplyScrollSnapshot('root1', '', items, 1, 4, true, -36, 520);
+    assert.ok(snap !== null);
+
+    // 1) Normal return with identical list
+    const normal = resolveSubReplyScrollRestoreTarget(snap, 'root1', '', items, 1);
+    assert.equal(normal.shouldRestore, true);
+    assert.equal(normal.targetIndex, 4);
+    assert.equal(normal.exactAnchorMatch, true);
+    assert.equal(normal.hasItemTopY, true);
+    assert.equal(normal.itemTopY, -36);
+
+    // 2) Return after user blocked r1 & r2 on UpSpacePage -> r4 shifted from listIndex 4 to 2!
+    const shrunk = [mkSub('r3'), mkSub('r4'), mkSub('r5')];
+    const reanchored = resolveSubReplyScrollRestoreTarget(snap, 'root1', '', shrunk, 1);
+    assert.equal(reanchored.shouldRestore, true);
+    assert.equal(reanchored.targetIndex, 2);
+    assert.equal(reanchored.exactAnchorMatch, true);
+    assert.equal(reanchored.hasItemTopY, true);
+
+    // 3) Return after showRoot toggled off (leading 1 -> 0) -> r4 shifted to 3
+    const noRoot = resolveSubReplyScrollRestoreTarget(snap, 'root1', '', items, 0);
+    assert.equal(noRoot.shouldRestore, true);
+    assert.equal(noRoot.targetIndex, 3);
+    assert.equal(noRoot.exactAnchorMatch, true);
+
+    // 4) Return after anchor r4 itself was blocked/removed -> falls back cleanly without stale itemTopY
+    const withoutR4 = [mkSub('r1'), mkSub('r2')];
+    const fallback = resolveSubReplyScrollRestoreTarget(snap, 'root1', '', withoutR4, 1, true);
+    assert.equal(fallback.shouldRestore, true);
+    assert.equal(fallback.targetIndex, 3); // clamped to totalItems - 1 (1 + 2 + 1 - 1 = 3)
+    assert.equal(fallback.exactAnchorMatch, false);
+    assert.equal(fallback.hasItemTopY, false);
+
+    // 5) Root or dialog mismatch strictly rejected (zero cross-thread leakage)
+    assert.equal(resolveSubReplyScrollRestoreTarget(snap, 'root2', '', items, 1).shouldRestore, false);
+    assert.equal(resolveSubReplyScrollRestoreTarget(snap, 'root1', 'dlg1', items, 1).shouldRestore, false);
+
+    // 6) Tall root block at index 0: restores when showRoot stays true, skips if showRoot turned off
+    const rootSnap = captureSubReplyScrollSnapshot('root1', '', items, 1, 0, true, -145, 145);
+    const rootOk = resolveSubReplyScrollRestoreTarget(rootSnap, 'root1', '', items, 1);
+    assert.equal(rootOk.shouldRestore, true);
+    assert.equal(rootOk.targetIndex, 0);
+    assert.equal(rootOk.exactAnchorMatch, true);
+    assert.equal(rootOk.itemTopY, -145);
+    const rootHidden = resolveSubReplyScrollRestoreTarget(rootSnap, 'root1', '', items, 0);
+    assert.equal(rootHidden.shouldRestore, false);
+  });
+
+  it('computes padding-invariant scrollBy refine delta with jitter deadzone and safe clamping (#592)', () => {
+    // Same padding=0: cur=0, saved=-42 -> scrollBy +42 (scroll content up so item returns to y=-42)
+    assert.equal(computeSubReplyScrollRefineDeltaVp(0, -42, 110, 500), 42);
+    // Same padding=10: cur=10, saved=-32 -> 10 - (-32) = +42 (padding cancels out identically!)
+    assert.equal(computeSubReplyScrollRefineDeltaVp(10, -32, 110, 500), 42);
+    // Item slightly below top edge (e.g. gap above): cur=0, saved=+8 -> -8
+    assert.equal(computeSubReplyScrollRefineDeltaVp(0, 8, 110, 500), -8);
+    // Deadzone < 1vp -> 0 (no micro-jitter)
+    assert.equal(computeSubReplyScrollRefineDeltaVp(0.4, -0.3, 110, 500), 0);
+    // Extreme/corrupted delta clamped to safe span
+    assert.equal(computeSubReplyScrollRefineDeltaVp(0, -5000, 120, 480), 480);
+    assert.equal(computeSubReplyScrollRefineDeltaVp(0, 5000, 120, 480), -480);
+    assert.equal(computeSubReplyScrollRefineDeltaVp(Number.NaN, -20, 120, 480), 0);
+  });
+
+  it('wires SubReplyScrollRestore across PlayerPage and PlayerSubReplySheet with safe dismiss/reopen guards and zero Emoji (#592)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/SubReplyScrollRestore.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // PlayerSubReplySheet must wire initialIndex, live onScrollIndex tracking, area-ready restore & user-scroll cancel
+    assert.equal(sheetSrc.includes('scrollState: SubReplyScrollState'), true);
+    assert.equal(sheetSrc.includes('initialIndex: this.resolveInitialMainListIndex()'), true);
+    assert.equal(sheetSrc.includes('initialIndex: this.resolveInitialDialogListIndex()'), true);
+    assert.equal(sheetSrc.includes('.onScrollIndex((start: number'), true);
+    assert.equal(sheetSrc.includes('computeSubReplyScrollRefineDeltaVp('), true);
+    assert.equal(sheetSrc.includes('.onScrollStart(() => {'), true);
+
+    // PlayerPage must capture scroll before closing for UpSpace/comment-link return, preserve subHasPrev during temporary hide,
+    // guard late onDisappear while subSheet.reopen timer is armed, and pass subScrollState + subDialogId
+    assert.equal(playerSrc.includes('private readonly subScrollState: SubReplyScrollState = createSubReplyScrollState();'), true);
+    assert.equal(playerSrc.includes('private prepareReopenSubSheetOnReturn(): void'), true);
+    assert.equal(playerSrc.includes('scrollState: this.subScrollState,'), true);
+    assert.equal(playerSrc.includes('subDialogId: this.subDialogId,'), true);
+    assert.equal(playerSrc.includes("this.sessionScope.hasPageTimer('subSheet.reopen')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SubReplyScrollRestore.ets', helperSrc],
+      ['PlayerSubReplySheet.ets', sheetSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suite 214: System PiP Lifecycle, Foreground Auto-Stop & Dual-Window Prevention (#593)
+// ---------------------------------------------------------------------------
+
+describe('Suite 214: System PiP Lifecycle, Foreground Auto-Stop & Dual-Window Prevention (#593)', () => {
+  it('detects live or transitioning system PiP states and picks stop_active vs teardown_standby cleanly', () => {
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_IDLE), false);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_STOPPED), false);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_ERROR), false);
+    assert.equal(isSystemPipLiveOrTransitioningState(true, false, false, SYSTEM_PIP_STATE_IDLE), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, true, false, SYSTEM_PIP_STATE_IDLE), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, true, SYSTEM_PIP_STATE_IDLE), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_ABOUT_TO_START), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_STARTED), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_ABOUT_TO_STOP), true);
+    assert.equal(isSystemPipLiveOrTransitioningState(false, false, false, SYSTEM_PIP_STATE_ABOUT_TO_RESTORE), true);
+
+    assert.equal(resolveSystemPipTeardownMode({
+      pipActive: true,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_STARTED,
+      hasStandbyController: true
+    }), 'stop_active');
+    assert.equal(resolveSystemPipTeardownMode({
+      pipActive: false,
+      pipRestoring: true,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_ABOUT_TO_RESTORE,
+      hasStandbyController: true
+    }), 'stop_active');
+    assert.equal(resolveSystemPipTeardownMode({
+      pipActive: false,
+      pipRestoring: false,
+      pipStopping: true,
+      lifecycleState: SYSTEM_PIP_STATE_ABOUT_TO_STOP,
+      hasStandbyController: false
+    }), 'stop_active');
+    assert.equal(resolveSystemPipTeardownMode({
+      pipActive: false,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_IDLE,
+      hasStandbyController: true
+    }), 'teardown_standby');
+    assert.equal(resolveSystemPipTeardownMode({
+      pipActive: false,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_IDLE,
+      hasStandbyController: false
+    }), 'none');
+  });
+
+  it('distinguishes launcher-icon foreground return from panelActionRestore and guards Hero pop / onShown / stop retry', () => {
+    assert.ok(SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS >= 100 && SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS <= 350);
+    assert.ok(SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS >= 50 && SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS <= 300);
+
+    // Launcher icon return: active system PiP without ABOUT_TO_RESTORE -> schedule_auto_stop
+    const launcherReturn = {
+      hostAlive: true,
+      appInBackground: false,
+      pipActive: true,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_STARTED
+    };
+    assert.equal(resolveSystemPipForegroundAction(launcherReturn), 'schedule_auto_stop');
+    assert.equal(shouldExecuteScheduledForegroundPipStop(launcherReturn), true);
+
+    // Native PiP restore button (panelActionRestore): defer_until_pip_settled (never duplicate stopPiP)
+    const nativeRestore = {
+      hostAlive: true,
+      appInBackground: false,
+      pipActive: true,
+      pipRestoring: true,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_ABOUT_TO_RESTORE
+    };
+    assert.equal(resolveSystemPipForegroundAction(nativeRestore), 'defer_until_pip_settled');
+    assert.equal(shouldExecuteScheduledForegroundPipStop(nativeRestore), false);
+
+    // Already stopping in WMS -> defer_until_pip_settled
+    assert.equal(resolveSystemPipForegroundAction({
+      hostAlive: true,
+      appInBackground: false,
+      pipActive: false,
+      pipRestoring: false,
+      pipStopping: true,
+      lifecycleState: SYSTEM_PIP_STATE_ABOUT_TO_STOP
+    }), 'defer_until_pip_settled');
+
+    // Back in background or host disposed -> never auto-stop
+    assert.equal(resolveSystemPipForegroundAction({
+      hostAlive: true,
+      appInBackground: true,
+      pipActive: true,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_STARTED
+    }), 'none');
+    assert.equal(resolveSystemPipForegroundAction({
+      hostAlive: false,
+      appInBackground: false,
+      pipActive: true,
+      pipRestoring: false,
+      pipStopping: false,
+      lifecycleState: SYSTEM_PIP_STATE_STARTED
+    }), 'none');
+
+    // Hero pop to mini window disabled while system PiP is still live/transitioning
+    assert.equal(shouldAllowHeroPopToMiniWindow({
+      heroEnabled: true,
+      isFullscreen: false,
+      enteringPip: false,
+      systemPipLiveOrTransitioning: false
+    }), true);
+    assert.equal(shouldAllowHeroPopToMiniWindow({
+      heroEnabled: true,
+      isFullscreen: false,
+      enteringPip: true,
+      systemPipLiveOrTransitioning: false
+    }), false);
+    assert.equal(shouldAllowHeroPopToMiniWindow({
+      heroEnabled: true,
+      isFullscreen: false,
+      enteringPip: false,
+      systemPipLiveOrTransitioning: true
+    }), false);
+
+    // PlayerPage.onShown must keep enteringPip=true when active system PiP is not restoring/stopping
+    assert.equal(resolvePlayerEnteringPipOnShown(true, false, false), true);
+    assert.equal(resolvePlayerEnteringPipOnShown(true, true, false), false);
+    assert.equal(resolvePlayerEnteringPipOnShown(true, false, true), false);
+    assert.equal(resolvePlayerEnteringPipOnShown(false, false, false), false);
+
+    // Retry stopPiP only on ABOUT_TO_START 1300012 race
+    assert.equal(shouldRetryStopPipAfterStartError(SYSTEM_PIP_STATE_ABOUT_TO_START), true);
+    assert.equal(shouldRetryStopPipAfterStartError(SYSTEM_PIP_STATE_STARTED), false);
+    assert.equal(shouldRetryStopPipAfterStartError(SYSTEM_PIP_STATE_STOPPED), false);
+
+    // Must wait for WMS STOPPED signal after stopPiP() resolves so old DoDestroy never deletes new auto-start handleId
+    assert.ok(SYSTEM_PIP_STOP_SETTLE_WAIT_MS >= 750 && SYSTEM_PIP_STOP_SETTLE_WAIT_MS <= 1500);
+    assert.equal(shouldWaitForPipStoppedSignal(true, SYSTEM_PIP_STATE_STARTED), true);
+    assert.equal(shouldWaitForPipStoppedSignal(true, SYSTEM_PIP_STATE_ABOUT_TO_STOP), true);
+    assert.equal(shouldWaitForPipStoppedSignal(true, SYSTEM_PIP_STATE_STOPPED), false);
+    assert.equal(shouldWaitForPipStoppedSignal(true, SYSTEM_PIP_STATE_ERROR), false);
+    assert.equal(shouldWaitForPipStoppedSignal(false, SYSTEM_PIP_STATE_STARTED), false);
+
+    // Background STOPPED pause arbitration: never pause on app-triggered stopPiP or foreground
+    assert.equal(shouldPausePlaybackOnSystemPipStopped({
+      appInBackground: false,
+      wasRestoring: false,
+      stoppedByApp: false,
+      state: SYSTEM_PIP_STATE_STOPPED,
+      reason: 'panelActionDelete',
+      bgPlayEnabled: false,
+      audioOnlyActive: false,
+      remoteCastActive: false
+    }), false);
+    assert.equal(shouldPausePlaybackOnSystemPipStopped({
+      appInBackground: true,
+      wasRestoring: false,
+      stoppedByApp: true,
+      state: SYSTEM_PIP_STATE_STOPPED,
+      reason: 'requestDelete',
+      bgPlayEnabled: false,
+      audioOnlyActive: false,
+      remoteCastActive: false
+    }), false);
+    assert.equal(shouldPausePlaybackOnSystemPipStopped({
+      appInBackground: true,
+      wasRestoring: false,
+      stoppedByApp: false,
+      state: SYSTEM_PIP_STATE_STOPPED,
+      reason: 'dragDelete',
+      bgPlayEnabled: true,
+      audioOnlyActive: false,
+      remoteCastActive: false
+    }), true);
+    assert.equal(shouldPausePlaybackOnSystemPipStopped({
+      appInBackground: true,
+      wasRestoring: true,
+      stoppedByApp: false,
+      state: SYSTEM_PIP_STATE_STOPPED,
+      reason: 'panelActionRestore',
+      bgPlayEnabled: false,
+      audioOnlyActive: false,
+      remoteCastActive: false
+    }), false);
+  });
+
+  it('wires SystemPiP auto-stop, exit teardown, handoff guard, preemption stop & zero Emoji across all player hosts (#593)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/SystemPipLifecycleRules.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    // AvPlayerController state machine, race-proof stopPiP & standby transition guard
+    assert.equal(avSrc.includes('async teardownPiPForExit('), true);
+    assert.equal(avSrc.includes('hasLiveOrTransitioningPiP(): boolean'), true);
+    assert.equal(avSrc.includes('if (this.pipCtrl !== null && !this.hasLiveOrTransitioningPiP())'), true);
+    assert.equal(avSrc.includes('private pipStopPromise: Promise<void> | null = null;'), true);
+    assert.equal(avSrc.includes("void prev.stopPiP('owner_preempted');"), true);
+    assert.equal(avSrc.includes('PiPWindow.PiPState.ABOUT_TO_STOP'), true);
+    assert.equal(avSrc.includes('shouldPausePlaybackOnSystemPipStopped({'), true);
+    assert.equal(avSrc.includes('shouldRetryStopPipAfterStartError(this.pipLifecycleState)'), true);
+    assert.equal(avSrc.includes('shouldWaitForPipStoppedSignal(stoppedOk, this.pipLifecycleState)'), true);
+
+    // PlayerPage: openInAppMiniWindow must await teardownPiPForExit BEFORE InAppPipManager.open
+    const openMiniIdx = playerSrc.indexOf('private async openInAppMiniWindow(');
+    const openMiniEnd = playerSrc.indexOf('private hasRestoredPipDetail()', openMiniIdx);
+    assert.ok(openMiniIdx > 0 && openMiniEnd > openMiniIdx);
+    const openMiniBlock = playerSrc.slice(openMiniIdx, openMiniEnd);
+    const stopIdx = openMiniBlock.indexOf("await this.avCtrl.teardownPiPForExit('open_inapp_pip')");
+    const openCallIdx = openMiniBlock.indexOf('InAppPipManager.open(');
+    assert.ok(stopIdx > 0 && openCallIdx > stopIdx, 'openInAppMiniWindow must stop active system PiP before opening InAppPipOverlay');
+
+    // PlayerPage: foreground auto-stop, onShown preservation, Hero guard & all exit paths including Story handoff
+    assert.equal(playerSrc.includes('private async executeForegroundPipAutoStop()'), true);
+    assert.equal(playerSrc.includes('resolveSystemPipForegroundAction({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerEnteringPipOnShown('), true);
+    assert.equal(playerSrc.includes('shouldAllowHeroPopToMiniWindow({'), true);
+    assert.equal(playerSrc.includes("void this.avCtrl.teardownPiPForExit('open_story')"), true);
+    assert.equal(playerSrc.includes("void this.avCtrl.teardownPiPForExit('player_back_pressed')"), true);
+    assert.equal(playerSrc.includes("void this.avCtrl.teardownPiPForExit('player_back')"), true);
+    assert.equal(playerSrc.includes("void this.avCtrl.teardownPiPForExit('player_back_home')"), true);
+    assert.equal(playerSrc.includes("void this.avCtrl.stopPiP('player_hidden_exit')"), true);
+
+    // InAppPipOverlay: foreground auto-stop, adopt guard before updateSurface, expand teardown & onDestroy transition guard
+    assert.equal(pipSrc.includes('private async executeForegroundPipAutoStop(seq: number)'), true);
+    assert.equal(pipSrc.includes('resolveSystemPipForegroundAction({'), true);
+    assert.equal(pipSrc.includes("await liveCtrl.teardownPiPForExit('inapp_expand')"), true);
+    assert.equal(pipSrc.includes('if (!this.systemPipActive && !this.avCtrl.hasLiveOrTransitioningPiP())'), true);
+    const adoptGuardIdx = pipSrc.indexOf("await ctrl.stopPiP('inapp_adopt_guard')");
+    const adoptRebindIdx = pipSrc.indexOf('ctrl.updateSurface(adoptSid)', adoptGuardIdx);
+    assert.ok(adoptGuardIdx > 0 && adoptRebindIdx > adoptGuardIdx, 'InAppPipOverlay must stop any live system PiP before rebinding adoptSid');
+
+    // LivePlayerPage sibling guard
+    assert.equal(liveSrc.includes("await this.avCtrl.teardownPiPForExit('live_open_inapp_pip')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SystemPipLifecycleRules.ets', rulesSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['InAppPip.ets', pipSrc],
+      ['LivePlayerPage.ets', liveSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

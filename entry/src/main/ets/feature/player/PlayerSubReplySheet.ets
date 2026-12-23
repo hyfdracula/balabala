@@ -55,6 +55,15 @@ import {
   shouldShowSubReplyHeaderLikePill,
   shouldShowSubReplyRoot
 } from '../../core/comment/SubReplyRootPolicy';
+import {
+  computeSubReplyLeadingItemCount,
+  computeSubReplyScrollRefineDeltaVp,
+  createSubReplyScrollState,
+  resolveSubReplyScrollRestoreTarget,
+  SubReplyScrollRestoreTarget,
+  SubReplyScrollSnapshot,
+  SubReplyScrollState
+} from '../../core/comment/SubReplyScrollRestore';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -86,6 +95,7 @@ export struct PlayerSubReplySheetView {
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
   @Prop @Watch('onSubDialogOpenChange') subDialogOpen: boolean = false;
+  @Prop subDialogId: string = '';
   @Prop subDialogAnchorRpid: string = '';
   @Prop subDialogReplies: CommentItem[] = [];
   @Prop subDialogLoading: boolean = false;
@@ -97,6 +107,7 @@ export struct PlayerSubReplySheetView {
 
   scroller: Scroller = new Scroller();
   dialogScroller: Scroller = new Scroller();
+  scrollState: SubReplyScrollState = createSubReplyScrollState();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
   isAiFoldedFn: (c: CommentItem, key: string) => boolean = () => false;
 
@@ -159,6 +170,10 @@ export struct PlayerSubReplySheetView {
   private readonly sheetKeyAnchorId: string = KeyboardShortcuts.allocId('player_sub_sheet_key_anchor');
   private composerFocusTimer: number = -1;
   private sheetKeyFocusTimer: number = -1;
+  private mainScrollRestoreTimer: number = -1;
+  private dialogScrollRestoreTimer: number = -1;
+  private mainListViewportH: number = 0;
+  private dialogListViewportH: number = 0;
   private disposed: boolean = false;
 
   aboutToAppear(): void {
@@ -172,6 +187,202 @@ export struct PlayerSubReplySheetView {
     this.disposed = true;
     this.clearComposerFocusTimer();
     this.clearSheetKeyFocusTimer();
+    this.clearMainScrollRestoreTimer();
+    this.clearDialogScrollRestoreTimer();
+  }
+
+  private clearMainScrollRestoreTimer(): void {
+    if (this.mainScrollRestoreTimer >= 0) {
+      clearTimeout(this.mainScrollRestoreTimer);
+      this.mainScrollRestoreTimer = -1;
+    }
+  }
+
+  private clearDialogScrollRestoreTimer(): void {
+    if (this.dialogScrollRestoreTimer >= 0) {
+      clearTimeout(this.dialogScrollRestoreTimer);
+      this.dialogScrollRestoreTimer = -1;
+    }
+  }
+
+  private cancelPendingMainScrollRestore(): void {
+    this.clearMainScrollRestoreTimer();
+    this.scrollState.pendingMainRestore = null;
+  }
+
+  private cancelPendingDialogScrollRestore(): void {
+    this.clearDialogScrollRestoreTimer();
+    this.scrollState.pendingDialogRestore = null;
+  }
+
+  private resolveMainScrollRestoreTarget(): SubReplyScrollRestoreTarget {
+    const showRoot: boolean = shouldShowSubReplyRoot(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot);
+    const showLoadPrev: boolean = this.subHasPrev && this.subReplies.length > 0;
+    const leading: number = computeSubReplyLeadingItemCount(showRoot, showLoadPrev);
+    return resolveSubReplyScrollRestoreTarget(
+      this.scrollState.pendingMainRestore,
+      this.hasSubRoot ? this.subRoot.rpid : '',
+      '',
+      this.subReplies,
+      leading,
+      true
+    );
+  }
+
+  private resolveInitialMainListIndex(): number {
+    const target: SubReplyScrollRestoreTarget = this.resolveMainScrollRestoreTarget();
+    return target.shouldRestore ? target.targetIndex : 0;
+  }
+
+  private resolveDialogScrollRestoreTarget(): SubReplyScrollRestoreTarget {
+    const leading: number = this.hasSubRoot ? 1 : 0;
+    return resolveSubReplyScrollRestoreTarget(
+      this.scrollState.pendingDialogRestore,
+      this.hasSubRoot ? this.subRoot.rpid : '',
+      this.subDialogId,
+      this.subDialogReplies,
+      leading,
+      true
+    );
+  }
+
+  private resolveInitialDialogListIndex(): number {
+    const target: SubReplyScrollRestoreTarget = this.resolveDialogScrollRestoreTarget();
+    return target.shouldRestore ? target.targetIndex : 0;
+  }
+
+  private scheduleMainScrollRestoreRetry(viewportH: number, attempt: number): void {
+    this.clearMainScrollRestoreTimer();
+    this.mainScrollRestoreTimer = setTimeout(() => {
+      this.mainScrollRestoreTimer = -1;
+      this.tryRestoreMainScroll(viewportH, attempt);
+    }, 32);
+  }
+
+  private scheduleDialogScrollRestoreRetry(viewportH: number, attempt: number): void {
+    this.clearDialogScrollRestoreTimer();
+    this.dialogScrollRestoreTimer = setTimeout(() => {
+      this.dialogScrollRestoreTimer = -1;
+      this.tryRestoreDialogScroll(viewportH, attempt);
+    }, 32);
+  }
+
+  private applyScrollRestoreAttempt(
+    targetScroller: Scroller,
+    target: SubReplyScrollRestoreTarget,
+    viewportH: number,
+    attempt: number,
+    scheduleRetry: (nextAttempt: number) => void,
+    commitRestored: (restoredIndex: number) => void
+  ): void {
+    let hasCurRect: boolean = false;
+    let curTopY: number = 0;
+    let curHeight: number = 0;
+    try {
+      const rect: RectResult = targetScroller.getItemRect(target.targetIndex);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasCurRect = true;
+        curTopY = rect.y;
+        curHeight = rect.height;
+      }
+    } catch (_e) {
+    }
+    if (!hasCurRect) {
+      if (attempt < 3) {
+        if (target.targetIndex > 0) {
+          try {
+            targetScroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+          } catch (_se) {
+          }
+        }
+        scheduleRetry(attempt + 1);
+      } else {
+        if (target.targetIndex > 0) {
+          try {
+            targetScroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+          } catch (_se) {
+          }
+        } else if (target.fallbackYOffset > 1) {
+          try {
+            targetScroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset, animation: false });
+          } catch (_se) {
+          }
+        }
+        commitRestored(target.targetIndex);
+      }
+      return;
+    }
+    if (target.hasItemTopY) {
+      const deltaVp: number = computeSubReplyScrollRefineDeltaVp(curTopY, target.itemTopY, curHeight, viewportH);
+      if (deltaVp !== 0) {
+        try {
+          targetScroller.scrollBy(0, deltaVp);
+        } catch (_se) {
+        }
+      }
+    } else if (target.targetIndex === 0 && target.fallbackYOffset > 1) {
+      try {
+        targetScroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset, animation: false });
+      } catch (_se) {
+      }
+    }
+    commitRestored(target.targetIndex);
+  }
+
+  private tryRestoreMainScroll(viewportH: number, attempt: number): void {
+    if (this.disposed || this.subDialogOpen || !this.hasSubRoot) {
+      return;
+    }
+    const pending: SubReplyScrollSnapshot | null = this.scrollState.pendingMainRestore;
+    if (pending === null) {
+      return;
+    }
+    const target: SubReplyScrollRestoreTarget = this.resolveMainScrollRestoreTarget();
+    if (!target.shouldRestore) {
+      this.scrollState.pendingMainRestore = null;
+      return;
+    }
+    this.applyScrollRestoreAttempt(
+      this.scroller,
+      target,
+      viewportH,
+      attempt,
+      (nextAttempt: number) => {
+        this.scheduleMainScrollRestoreRetry(viewportH, nextAttempt);
+      },
+      (restoredIndex: number) => {
+        this.scrollState.liveMainStart = restoredIndex;
+        this.scrollState.pendingMainRestore = null;
+      }
+    );
+  }
+
+  private tryRestoreDialogScroll(viewportH: number, attempt: number): void {
+    if (this.disposed || !this.subDialogOpen || !this.hasSubRoot) {
+      return;
+    }
+    const pending: SubReplyScrollSnapshot | null = this.scrollState.pendingDialogRestore;
+    if (pending === null) {
+      return;
+    }
+    const target: SubReplyScrollRestoreTarget = this.resolveDialogScrollRestoreTarget();
+    if (!target.shouldRestore) {
+      this.scrollState.pendingDialogRestore = null;
+      return;
+    }
+    this.applyScrollRestoreAttempt(
+      this.dialogScroller,
+      target,
+      viewportH,
+      attempt,
+      (nextAttempt: number) => {
+        this.scheduleDialogScrollRestoreRetry(viewportH, nextAttempt);
+      },
+      (restoredIndex: number) => {
+        this.scrollState.liveDialogStart = restoredIndex;
+        this.scrollState.pendingDialogRestore = null;
+      }
+    );
   }
 
   private clearComposerFocusTimer(): void {
@@ -257,6 +468,9 @@ export struct PlayerSubReplySheetView {
 
   private onSubDialogOpenChange(): void {
     this.scheduleFocusSheetKeyAnchor(40);
+    if (!this.subDialogOpen && this.scrollState.pendingMainRestore !== null && this.mainListViewportH > 0) {
+      this.scheduleMainScrollRestoreRetry(this.mainListViewportH, 0);
+    }
   }
 
   private scheduleFocusReplyInput(): void {
@@ -474,7 +688,11 @@ export struct PlayerSubReplySheetView {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.subSpacing().listSpace, scroller: this.scroller }) {
+        List({
+          space: this.subSpacing().listSpace,
+          initialIndex: this.resolveInitialMainListIndex(),
+          scroller: this.scroller
+        }) {
           if (shouldShowSubReplyRoot(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot)) {
             ListItem() {
               SubReplyRootBlock({
@@ -916,6 +1134,21 @@ export struct PlayerSubReplySheetView {
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
         })
+        .onScrollIndex((start: number, _end: number) => {
+          this.scrollState.liveMainStart = start;
+        })
+        .onScrollStart(() => {
+          this.cancelPendingMainScrollRestore();
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.mainListViewportH = h;
+            if (!this.subDialogOpen && this.scrollState.pendingMainRestore !== null) {
+              this.tryRestoreMainScroll(h, 0);
+            }
+          }
+        })
         .onReachEnd(() => {
           this.onLoadMore();
         })
@@ -944,7 +1177,11 @@ export struct PlayerSubReplySheetView {
               .width('100%')
               .justifyContent(FlexAlign.Center)
             } else {
-              List({ space: this.dialogSpacing().listSpace, scroller: this.dialogScroller }) {
+              List({
+                space: this.dialogSpacing().listSpace,
+                initialIndex: this.resolveInitialDialogListIndex(),
+                scroller: this.dialogScroller
+              }) {
                 if (this.hasSubRoot) {
                   ListItem() {
                     Row() {
@@ -1341,6 +1578,21 @@ export struct PlayerSubReplySheetView {
               .nestedScroll({
                 scrollForward: NestedScrollMode.SELF_FIRST,
                 scrollBackward: NestedScrollMode.SELF_FIRST
+              })
+              .onScrollIndex((start: number, _end: number) => {
+                this.scrollState.liveDialogStart = start;
+              })
+              .onScrollStart(() => {
+                this.cancelPendingDialogScrollRestore();
+              })
+              .onAreaChange((_oldArea: Area, newArea: Area) => {
+                const h: number = Number(newArea.height);
+                if (Number.isFinite(h) && h > 0) {
+                  this.dialogListViewportH = h;
+                  if (this.subDialogOpen && this.scrollState.pendingDialogRestore !== null) {
+                    this.tryRestoreDialogScroll(h, 0);
+                  }
+                }
               })
               .onReachEnd(() => {
                 this.onLoadMoreDialog();

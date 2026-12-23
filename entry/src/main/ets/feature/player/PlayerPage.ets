@@ -211,6 +211,16 @@ import {
 } from '../../core/comment/SubReplyInputPolicy';
 import { shouldShowSubReplyRoot } from '../../core/comment/SubReplyRootPolicy';
 import {
+  captureSubReplyScrollSnapshot,
+  clearPendingSubReplyScrollRestore,
+  clearSubReplyDialogScrollState,
+  computeSubReplyLeadingItemCount,
+  createSubReplyScrollState,
+  resetSubReplyScrollState,
+  SubReplyScrollSnapshot,
+  SubReplyScrollState
+} from '../../core/comment/SubReplyScrollRestore';
+import {
   appendUniqueId,
   buildCommentUpSpaceRoute,
   CommentJumpMatch,
@@ -262,6 +272,15 @@ import {
   VideoCidResolution
 } from '../../core/player/VideoCidRules';
 import { shouldDispatchUiProgressUpdate } from '../../core/player/SystemMediaBridge';
+import {
+  resolvePlayerEnteringPipOnShown,
+  resolveSystemPipForegroundAction,
+  shouldAllowHeroPopToMiniWindow,
+  shouldExecuteScheduledForegroundPipStop,
+  SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS,
+  SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS,
+  SystemPipForegroundAction
+} from '../../core/player/SystemPipLifecycleRules';
 import {
   resolveVideoShotFrame,
   VideoShotCache,
@@ -1137,6 +1156,7 @@ export struct PlayerPage {
   @State private highlightSubRpid: string = '';
   private pendingCommentJump: CommentJumpTarget | null = null;
   private subListScroller: Scroller = new Scroller();
+  private readonly subScrollState: SubReplyScrollState = createSubReplyScrollState();
   @State private episodeSheetOpen: boolean = false;
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season' | 'chapters'
   @State private episodeSortDesc: boolean = false;
@@ -1381,6 +1401,65 @@ export struct PlayerPage {
     });
   }
 
+  private captureSubReplyListScrollSnapshot(
+    scroller: Scroller,
+    rootRpid: string,
+    dialogId: string,
+    items: CommentItem[],
+    leadingCount: number,
+    startIdx: number
+  ): SubReplyScrollSnapshot | null {
+    let hasItemTopY: boolean = false;
+    let itemTopY: number = 0;
+    let yOffset: number = 0;
+    try {
+      const rect: RectResult = scroller.getItemRect(startIdx);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasItemTopY = true;
+        itemTopY = rect.y;
+      }
+    } catch (_e) {
+    }
+    try {
+      const off: OffsetResult = scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset) && off.yOffset > 0) {
+        yOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    return captureSubReplyScrollSnapshot(rootRpid, dialogId, items, leadingCount, startIdx, hasItemTopY, itemTopY, yOffset);
+  }
+
+  private captureCurrentMainSubReplyScroll(): SubReplyScrollSnapshot | null {
+    if (this.subRoot === null) {
+      return null;
+    }
+    const showRoot: boolean = shouldShowSubReplyRoot(true, this.subForceShowRoot, PrefsStore.settings().subReplyShowRoot);
+    const showLoadPrev: boolean = this.subHasPrev && this.subReplies.length > 0;
+    const leading: number = computeSubReplyLeadingItemCount(showRoot, showLoadPrev);
+    return this.captureSubReplyListScrollSnapshot(
+      this.subListScroller, this.subRoot.rpid, '', this.subReplies, leading, this.subScrollState.liveMainStart
+    );
+  }
+
+  private prepareReopenSubSheetOnReturn(): void {
+    const canReopen: boolean = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
+    this.reopenSubSheetOnReturn = canReopen;
+    if (!canReopen || this.subRoot === null) {
+      clearPendingSubReplyScrollRestore(this.subScrollState);
+      return;
+    }
+    if (this.subDialogOpen && this.subDialogId !== '') {
+      this.subScrollState.pendingDialogRestore = this.captureSubReplyListScrollSnapshot(
+        this.subDialogScroller, this.subRoot.rpid, this.subDialogId, this.subDialogReplies, 1, this.subScrollState.liveDialogStart
+      );
+      this.subScrollState.pendingMainRestore = this.subScrollState.savedMainBeforeDialog;
+    } else {
+      this.subScrollState.pendingMainRestore = this.captureCurrentMainSubReplyScroll();
+      this.subScrollState.pendingDialogRestore = null;
+    }
+  }
+
   private closeSubReplySheet(clearDialog: boolean = true): void {
     this.sessionScope.cancelSession('subSheet.scrollToTarget');
     const wasOpen: boolean = this.subSheetOpen;
@@ -1388,12 +1467,14 @@ export struct PlayerPage {
       this.beginSubSheetDismiss();
       this.subSheetOpen = false;
     }
-    this.subHasPrev = false;
     this.subLoadingPrev = false;
     this.subEmoteOpen = false;
     this.subComposerOpen = false;
     if (clearDialog) {
+      this.subHasPrev = false;
+      this.clearReopenSubSheetTimer();
       this.resetSubDialogState();
+      resetSubReplyScrollState(this.subScrollState);
     }
     if (wasOpen && !this.reopenSubSheetOnReturn && !this.hasAnySheetOpen()) {
       this.ensurePlayerKeyFocus(120);
@@ -2654,6 +2735,7 @@ export struct PlayerPage {
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
+    resetSubReplyScrollState(this.subScrollState);
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
@@ -3204,7 +3286,12 @@ export struct PlayerPage {
   }
 
   private canHeroPopToMiniWindow(): boolean {
-    return HeroTransition.isEnabled() && !this.isFullscreen;
+    return shouldAllowHeroPopToMiniWindow({
+      heroEnabled: HeroTransition.isEnabled(),
+      isFullscreen: this.isFullscreen,
+      enteringPip: this.enteringPip,
+      systemPipLiveOrTransitioning: this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP()
+    });
   }
 
   private canHeroPopToCard(): boolean {
@@ -3966,8 +4053,9 @@ export struct PlayerPage {
     if (!this.popCommitted) {
       return;
     }
+    this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
-      void this.avCtrl.teardownStandbyPiP();
+      void this.avCtrl.teardownPiPForExit('player_hero_pop_cleanup');
     }
     if (this.navDestId !== '' || this.heroHandlerObj !== null) {
       HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
@@ -4115,6 +4203,7 @@ export struct PlayerPage {
     this.playerV2MetaLoadedCid = 0;
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
+    resetSubReplyScrollState(this.subScrollState);
     this.videoCollapsed = false;
     this.videoCollapsedKeepWhilePlaying = false;
     this.resetPortraitExpandState(false);
@@ -7000,7 +7089,9 @@ export struct PlayerPage {
       void SafeArea.setFullscreenPlayer(false, false, false, PrefsStore.settings().autoRotatePlayer);
     }
     this.pageActive = false;
+    this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
+      void this.avCtrl.teardownPiPForExit('open_story');
       this.avCtrl.silenceAndPauseNow(false);
     }
     PlayerStoryReturnBridge.clear();
@@ -7552,8 +7643,9 @@ export struct PlayerPage {
       this.screenLocked = false;
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     }
+    this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
-      void this.avCtrl.teardownStandbyPiP();
+      void this.avCtrl.teardownPiPForExit('handoff_audio');
       this.avCtrl.silenceAndPauseNow(true);
     }
     void AudioPlayerManager.shared().handoffFromVideoPlayer(
@@ -7728,6 +7820,51 @@ export struct PlayerPage {
     this.syncColorDisplayState();
   }
 
+  private cancelPendingFgPipTimers(): void {
+    this.sessionScope.cancelPage('pip.fgAutoStop');
+    this.sessionScope.cancelPage('pip.rearmAfterFgStop');
+  }
+
+  private async executeForegroundPipAutoStop(): Promise<void> {
+    const ctrl: AvPlayerController | null = this.avCtrl;
+    if (ctrl === null || !shouldExecuteScheduledForegroundPipStop({
+      hostAlive: this.pageActive && !this.pageDisposed && !this.popCommitted && !this.openingInAppPip,
+      appInBackground: this.appBackgrounded || AvPlayerController.isAppInBackground(),
+      pipActive: ctrl.isPipActive(),
+      pipRestoring: ctrl.isPipRestoring(),
+      pipStopping: ctrl.isPipStopping(),
+      lifecycleState: ctrl.getPipLifecycleState()
+    })) {
+      return;
+    }
+    await ctrl.stopPiP('fg_return');
+    if (this.pageDisposed || !this.pageActive || this.appBackgrounded || this.popCommitted ||
+      this.openingInAppPip || this.avCtrl !== ctrl) {
+      return;
+    }
+    this.enteringPip = false;
+    const liveSid: string = this.queryLiveSurfaceId();
+    if (liveSid !== '') {
+      ctrl.updateSurface(liveSid, true);
+    }
+    const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
+    this.isPlaying = effectivePlaying;
+    if (!effectivePlaying) {
+      this.isBuffering = false;
+    }
+    ctrl.reconcileUiStateNow();
+    void ctrl.handleForegroundReturn(liveSid);
+    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
+    SafeArea.scheduleSettledInsetsRefresh();
+    this.syncKeepScreenOnState(true);
+    this.syncGravitySensorWatch();
+    this.sessionScope.schedulePage('pip.rearmAfterFgStop', SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS, () => {
+      if (!this.pageDisposed && this.pageActive && !this.appBackgrounded && !this.popCommitted && !this.openingInAppPip) {
+        this.syncAutoSystemPiP();
+      }
+    });
+  }
+
   private onAppForegroundResume(): void {
     if (!this.pageActive || this.pageDisposed || this.openingInAppPip || this.popCommitted) {
       return;
@@ -7751,8 +7888,25 @@ export struct PlayerPage {
         this.syncActiveChapterIndex(this.latestTimeUpdateMs);
       }
     }
+    let fgPipAction: SystemPipForegroundAction = 'none';
     if (this.avCtrl !== null) {
-      if (!this.avCtrl.isPipActive()) {
+      fgPipAction = resolveSystemPipForegroundAction({
+        hostAlive: true,
+        appInBackground: AvPlayerController.isAppInBackground(),
+        pipActive: this.avCtrl.isPipActive(),
+        pipRestoring: this.avCtrl.isPipRestoring(),
+        pipStopping: this.avCtrl.isPipStopping(),
+        lifecycleState: this.avCtrl.getPipLifecycleState()
+      });
+      if (fgPipAction === 'schedule_auto_stop') {
+        this.enteringPip = true;
+        this.sessionScope.schedulePage('pip.fgAutoStop', SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS, () => {
+          void this.executeForegroundPipAutoStop();
+        });
+      } else if (fgPipAction === 'defer_until_pip_settled') {
+        this.sessionScope.cancelPage('pip.fgAutoStop');
+      } else {
+        this.sessionScope.cancelPage('pip.fgAutoStop');
         this.enteringPip = false;
       }
       const liveSid: string = this.queryLiveSurfaceId();
@@ -7775,8 +7929,10 @@ export struct PlayerPage {
     if (this.colorHost.wantWideGamut()) {
       SafeArea.enterWideGamut(this.wideGamutToken);
     }
-    this.syncGravitySensorWatch();
-    this.syncAutoSystemPiP();
+    if (fgPipAction === 'none') {
+      this.syncGravitySensorWatch();
+      this.syncAutoSystemPiP();
+    }
     this.syncFsClockTimer(true);
   }
 
@@ -9120,6 +9276,7 @@ export struct PlayerPage {
     this.reopenSubSheetOnReturn = false;
     this.clearReopenSubSheetTimer();
     this.resetSubDialogState();
+    resetSubReplyScrollState(this.subScrollState);
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -9381,6 +9538,7 @@ export struct PlayerPage {
     this.clearSubSheetDismissFallbackTimer();
     this.subSheetDismissing = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
+    resetSubReplyScrollState(this.subScrollState);
     const wasSubSheetOpen: boolean = this.subSheetOpen;
     if (!wasSubSheetOpen) {
       this.subSheetSessionGen++;
@@ -10322,8 +10480,9 @@ export struct PlayerPage {
       }
       this.vrModeActive = true;
       this.syncColorDisplayState();
+      this.cancelPendingFgPipTimers();
       if (this.avCtrl !== null) {
-        void this.avCtrl.teardownStandbyPiP();
+        void this.avCtrl.teardownPiPForExit('enable_vr');
       }
       if (this.currentBvid !== '' && this.vrUserDisabledBvid === this.currentBvid) {
         this.vrUserDisabledBvid = '';
@@ -11141,11 +11300,22 @@ export struct PlayerPage {
     this.heroPopTargetPip = willHeroPip;
     this.heroPopDeferTeardown = willHeroPip;
     this.popCommitted = true;
+    this.cancelPendingFgPipTimers();
     this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (this.avCtrl !== null) {
       this.avCtrl.setPipStateListener(null);
-      void this.avCtrl.teardownStandbyPiP();
+      await this.avCtrl.teardownPiPForExit('open_inapp_pip');
+    }
+    this.enteringPip = false;
+    if (this.pageDisposed) {
+      if (willHeroPip) {
+        InAppPipManager.revealFromHero();
+      }
+      this.openingInAppPip = false;
+      this.exitingToMiniWindow = false;
+      this.heroPopTargetPip = false;
+      return;
     }
     if (!silentAuto) {
       Haptics.tap();
@@ -13726,7 +13896,7 @@ export struct PlayerPage {
       isPlayerOrStoryTop: true,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
-          this.reopenSubSheetOnReturn = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
+          this.prepareReopenSubSheetOnReturn();
           this.closeSubReplySheet(false);
         }
       },
@@ -13735,6 +13905,7 @@ export struct PlayerPage {
           return false;
         }
         this.reopenSubSheetOnReturn = false;
+        clearPendingSubReplyScrollRestore(this.subScrollState);
         const safeCid: number = Number.isFinite(parsed.cid) && parsed.cid > 0 ? Math.floor(parsed.cid) : 0;
         const safePage: number = Number.isFinite(parsed.pageIndex) && parsed.pageIndex > 1 ? Math.floor(parsed.pageIndex) : 0;
         const safeStart: number = Number.isFinite(parsed.startMs) && parsed.startMs > 0 ? Math.floor(parsed.startMs) : 0;
@@ -13773,6 +13944,7 @@ export struct PlayerPage {
         const switched: boolean = this.switchToBangumiInPlace(parsed, titleHint);
         if (switched) {
           this.reopenSubSheetOnReturn = false;
+          clearPendingSubReplyScrollRestore(this.subScrollState);
         }
         return switched;
       }
@@ -14710,8 +14882,9 @@ export struct PlayerPage {
     this.fromStoryLandscapeFs = false;
     this.sessionFsOrientOverride = 'none';
     this.resetOverlaysForFsOrientChange();
+    this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
-      void this.avCtrl.teardownStandbyPiP();
+      void this.avCtrl.teardownPiPForExit('return_to_story');
       this.avCtrl.silenceAndPauseNow(true, true, false);
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -15268,9 +15441,10 @@ export struct PlayerPage {
     }
     this.popCommitted = true;
     this.pageActive = false;
+    this.cancelPendingFgPipTimers();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (this.avCtrl !== null) {
-      void this.avCtrl.teardownStandbyPiP();
+      void this.avCtrl.teardownPiPForExit('player_back');
     }
     this.commitPopWithHeroPrep(hadPushInFlight, () => {
       this.stack.pop();
@@ -15318,8 +15492,9 @@ export struct PlayerPage {
     this.videoHistoryDepth = 0;
     this.popCommitted = true;
     this.pageActive = false;
+    this.cancelPendingFgPipTimers();
     if (this.avCtrl !== null) {
-      void this.avCtrl.teardownStandbyPiP();
+      void this.avCtrl.teardownPiPForExit('player_back_home');
     }
     if (needClearStack || prevShellTab !== 0) {
       this.switchedInPlace = true;
@@ -15347,8 +15522,9 @@ export struct PlayerPage {
       if (active) {
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       } else {
+        this.sessionScope.cancelPage('pip.fgAutoStop');
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.playerPanelSurfaceBg(), false);
-        const pipSettled: boolean = this.avCtrl === null || (!this.avCtrl.isPipActive() && !this.avCtrl.isPipRestoring());
+        const pipSettled: boolean = this.avCtrl === null || !this.avCtrl.hasLiveOrTransitioningPiP();
         if (pipSettled) {
           SafeArea.scheduleSettledInsetsRefresh();
           if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
@@ -15380,7 +15556,7 @@ export struct PlayerPage {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
-    if (enable && (this.avCtrl.isPipActive() || this.avCtrl.isPipRestoring())) {
+    if (enable && this.avCtrl.hasLiveOrTransitioningPiP()) {
       return;
     }
     if (enable && this.isFullscreenTransitionBusy()) {
@@ -17427,6 +17603,7 @@ export struct PlayerPage {
     this.subDialogHasMore = false;
     this.subDialogNextMinFloor = 0;
     this.subDialogNextOffset = '';
+    clearSubReplyDialogScrollState(this.subScrollState);
   }
 
   private cloneCommentWithVote(cur: CommentItem, nextLike: boolean, nextDislike: boolean, nextLikeCount: number): CommentItem {
@@ -17521,6 +17698,7 @@ export struct PlayerPage {
     this.sessionScope.cancelSession('subSheet.scrollToTarget');
     this.resetSubDialogState();
     this.reopenSubSheetOnReturn = false;
+    resetSubReplyScrollState(this.subScrollState);
     this.subForceShowRoot = false;
     this.highlightSubRpid = anchorRpid;
     this.subHasPrev = false;
@@ -17609,6 +17787,7 @@ export struct PlayerPage {
       getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
       onStart: (effectiveSort: number) => {
         this.highlightSubRpid = '';
+        resetSubReplyScrollState(this.subScrollState);
         this.subSortMode = effectiveSort;
         this.subHasMore = true;
         this.subHasPrev = false;
@@ -17659,6 +17838,11 @@ export struct PlayerPage {
     }
     localSeed.sort((a: CommentItem, b: CommentItem) => a.ctime - b.ctime);
 
+    if (!this.subDialogOpen) {
+      this.subScrollState.savedMainBeforeDialog = this.captureCurrentMainSubReplyScroll();
+    }
+    this.subScrollState.liveDialogStart = 0;
+    this.subScrollState.pendingDialogRestore = null;
     const seq: number = ++this.subDialogReqSeq;
     this.subDialogOpen = true;
     this.subDialogId = dlgId;
@@ -18325,6 +18509,7 @@ export struct PlayerPage {
       expandedCommentIds: this.expandedCommentIds,
       unfoldedAiCommentIds: this.unfoldedAiCommentIds,
       subDialogOpen: this.subDialogOpen,
+      subDialogId: this.subDialogId,
       subDialogAnchorRpid: this.subDialogAnchorRpid,
       subDialogReplies: this.subDialogReplies,
       subDialogLoading: this.subDialogLoading,
@@ -18335,6 +18520,7 @@ export struct PlayerPage {
       videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
       scroller: this.subListScroller,
       dialogScroller: this.subDialogScroller,
+      scrollState: this.subScrollState,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
       isAiFoldedFn: (c: CommentItem, key: string): boolean => this.isAiFolded(c, key),
       onClose: () => {
@@ -18354,7 +18540,7 @@ export struct PlayerPage {
         const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
         if (up !== null) {
           Haptics.tap();
-          this.reopenSubSheetOnReturn = this.subSheetOpen && !this.subSheetDismissing && this.subRoot !== null;
+          this.prepareReopenSubSheetOnReturn();
           this.closeSubReplySheet(false);
           if (this.isFullscreen) {
             this.isFullscreen = false;
@@ -18621,8 +18807,10 @@ export struct PlayerPage {
       this.subSheetOpen = false;
       this.subEmoteOpen = false;
       this.subComposerOpen = false;
-      if (!this.reopenSubSheetOnReturn) {
+      if (!this.reopenSubSheetOnReturn && !this.sessionScope.hasPageTimer('subSheet.reopen')) {
+        this.subHasPrev = false;
         this.resetSubDialogState();
+        resetSubReplyScrollState(this.subScrollState);
       }
     };
     const w: number = this.sheetViewportWidthVp();
@@ -24752,7 +24940,11 @@ export struct PlayerPage {
       this.willDisappearPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
-      this.enteringPip = false;
+      this.enteringPip = this.avCtrl !== null && resolvePlayerEnteringPipOnShown(
+        this.avCtrl.isPipActive(),
+        this.avCtrl.isPipRestoring(),
+        this.avCtrl.isPipStopping()
+      );
       this.openingInAppPip = false;
       if (!this.isFullscreen && this.panelFsOpacity < 1) {
         this.panelFsOpacity = 1;
@@ -24992,6 +25184,7 @@ export struct PlayerPage {
       if (isAppBackground) {
         // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
         this.appBackgrounded = true;
+        this.cancelPendingFgPipTimers();
         this.unmountVolPanel();
         this.clearFsClockTimer();
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
@@ -25051,6 +25244,13 @@ export struct PlayerPage {
         }
       } else {
         this.resumeOnNavReturn = false;
+        if ((this.willDisappearPending || this.popCommitted) &&
+          !this.exitingToMiniWindow &&
+          !this.openingInAppPip &&
+          this.avCtrl !== null &&
+          this.avCtrl.hasLiveOrTransitioningPiP()) {
+          void this.avCtrl.stopPiP('player_hidden_exit');
+        }
       }
     })
     .onBackPressed(() => {
@@ -25091,8 +25291,9 @@ export struct PlayerPage {
       }
       this.popCommitted = true;
       this.pageActive = false;
+      this.cancelPendingFgPipTimers();
       if (this.avCtrl !== null) {
-        void this.avCtrl.teardownStandbyPiP();
+        void this.avCtrl.teardownPiPForExit('player_back_pressed');
       }
       const willHeroCard: boolean = this.canHeroPopToCard();
       if (willHeroCard || hadPushInFlight) {

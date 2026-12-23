@@ -43,6 +43,13 @@ import { avToBv } from '../core/net/Md5';
 import { NetUtil } from '../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
 import {
+  resolveSystemPipForegroundAction,
+  shouldExecuteScheduledForegroundPipStop,
+  SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS,
+  SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS,
+  SystemPipForegroundAction
+} from '../core/player/SystemPipLifecycleRules';
+import {
   OfflinePlaybackDecision,
   resolveOfflinePlaybackCandidate
 } from '../core/player/OfflinePlaybackRules';
@@ -408,6 +415,8 @@ export struct InAppPipOverlay {
   private hideTimer: number = -1;
   private heroRevealGuardTimer: number = -1;
   private seekFeedbackTimer: number = -1;
+  private fgPipAutoStopTimer: number = -1;
+  private fgPipRearmTimer: number = -1;
   private seekAccumDeltaSec: number = 0;
   private seekPendingTargetMs: number = -1;
   private seekGuardUntilTs: number = 0;
@@ -436,10 +445,22 @@ export struct InAppPipOverlay {
   aboutToDisappear(): void {
     this.clearHideTimer();
     this.clearHeroRevealGuardTimer();
+    this.clearFgPipTimers();
     this.resetSeekFeedbackState();
     this.colorHost.dispose();
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     void this.releasePlayer(true);
+  }
+
+  private clearFgPipTimers(): void {
+    if (this.fgPipAutoStopTimer >= 0) {
+      clearTimeout(this.fgPipAutoStopTimer);
+      this.fgPipAutoStopTimer = -1;
+    }
+    if (this.fgPipRearmTimer >= 0) {
+      clearTimeout(this.fgPipRearmTimer);
+      this.fgPipRearmTimer = -1;
+    }
   }
 
   private syncKeepScreenOnState(force: boolean = false): void {
@@ -463,6 +484,9 @@ export struct InAppPipOverlay {
   }
 
   private onKeepScreenOnDepChange(): void {
+    if (this.appInBackground) {
+      this.clearFgPipTimers();
+    }
     this.syncKeepScreenOnState(false);
   }
 
@@ -604,19 +628,104 @@ export struct InAppPipOverlay {
     }
   }
 
+  private scheduleForegroundPipAutoStop(): void {
+    if (this.fgPipAutoStopTimer >= 0) {
+      clearTimeout(this.fgPipAutoStopTimer);
+    }
+    const seq: number = this.playSeq;
+    this.fgPipAutoStopTimer = setTimeout(() => {
+      this.fgPipAutoStopTimer = -1;
+      void this.executeForegroundPipAutoStop(seq);
+    }, SYSTEM_PIP_FG_AUTO_STOP_DELAY_MS);
+  }
+
+  private async executeForegroundPipAutoStop(seq: number): Promise<void> {
+    const ctrl: AvPlayerController | null = this.avCtrl;
+    if (seq !== this.playSeq || ctrl === null || !shouldExecuteScheduledForegroundPipStop({
+      hostAlive: this.payload !== undefined && !this.expanding,
+      appInBackground: this.appInBackground || AvPlayerController.isAppInBackground(),
+      pipActive: ctrl.isPipActive(),
+      pipRestoring: ctrl.isPipRestoring(),
+      pipStopping: ctrl.isPipStopping(),
+      lifecycleState: ctrl.getPipLifecycleState()
+    })) {
+      return;
+    }
+    await ctrl.stopPiP('inapp_fg_return');
+    if (seq !== this.playSeq || this.avCtrl !== ctrl || this.payload === undefined ||
+      this.expanding || this.appInBackground || AvPlayerController.isAppInBackground()) {
+      return;
+    }
+    this.systemPipActive = false;
+    this.pendingFgReturnAfterPipStop = false;
+    this.colorHost.setPausedIfActive(false);
+    let liveSid: string = this.effectiveSurfaceId();
+    if (this.colorHost.isDirect()) {
+      try {
+        const queried: string = this.xController.getXComponentSurfaceId();
+        if (queried !== '') {
+          liveSid = queried;
+          this.surfaceId = queried;
+        }
+      } catch (_se) {
+      }
+    }
+    if (liveSid !== '') {
+      ctrl.updateSurface(liveSid, true);
+    }
+    this.syncColorDisplayState();
+    if (this.colorHost.wantWideGamut()) {
+      SafeArea.enterWideGamut(this.wideGamutToken);
+    }
+    const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
+    this.isPlaying = effectivePlaying;
+    if (!effectivePlaying) {
+      this.isBuffering = false;
+    }
+    const freshPos: number = ctrl.getBestResumePosMs();
+    if (freshPos >= 0) {
+      this.currentMs = freshPos;
+    }
+    ctrl.reconcileUiStateNow();
+    void ctrl.handleForegroundReturn(liveSid);
+    SafeArea.scheduleSettledInsetsRefresh();
+    this.syncKeepScreenOnState(true);
+    if (this.fgPipRearmTimer >= 0) {
+      clearTimeout(this.fgPipRearmTimer);
+    }
+    this.fgPipRearmTimer = setTimeout(() => {
+      this.fgPipRearmTimer = -1;
+      if (seq === this.playSeq && this.avCtrl === ctrl && this.payload !== undefined &&
+        !this.expanding && !this.appInBackground && !AvPlayerController.isAppInBackground()) {
+        this.syncAutoSystemPiP();
+      }
+    }, SYSTEM_PIP_REARM_AFTER_FG_STOP_DELAY_MS);
+  }
+
   private onAppForegroundResume(): void {
     if (this.payload === undefined || this.avCtrl === null) {
       return;
     }
-    if (this.avCtrl.isPipActive()) {
-      if (this.avCtrl.isPipRestoring()) {
-        this.systemPipActive = false;
-        this.pendingFgReturnAfterPipStop = true;
-      } else {
-        this.systemPipActive = true;
-      }
+    const fgPipAction: SystemPipForegroundAction = resolveSystemPipForegroundAction({
+      hostAlive: !this.expanding,
+      appInBackground: AvPlayerController.isAppInBackground(),
+      pipActive: this.avCtrl.isPipActive(),
+      pipRestoring: this.avCtrl.isPipRestoring(),
+      pipStopping: this.avCtrl.isPipStopping(),
+      lifecycleState: this.avCtrl.getPipLifecycleState()
+    });
+    if (fgPipAction === 'defer_until_pip_settled') {
+      this.clearFgPipTimers();
+      this.systemPipActive = false;
+      this.pendingFgReturnAfterPipStop = true;
       return;
     }
+    if (fgPipAction === 'schedule_auto_stop') {
+      this.systemPipActive = true;
+      this.scheduleForegroundPipAutoStop();
+      return;
+    }
+    this.clearFgPipTimers();
     this.pendingFgReturnAfterPipStop = false;
     this.systemPipActive = false;
     this.colorHost.setPausedIfActive(false);
@@ -707,7 +816,8 @@ export struct InAppPipOverlay {
         this.pendingFgReturnAfterPipStop = false;
         this.clearHideTimer();
       } else {
-        const pipSettled: boolean = !ctrl.isPipActive() && !ctrl.isPipRestoring();
+        this.clearFgPipTimers();
+        const pipSettled: boolean = !ctrl.hasLiveOrTransitioningPiP();
         if (pipSettled) {
           SafeArea.scheduleSettledInsetsRefresh();
           if (this.pendingFgReturnAfterPipStop) {
@@ -753,7 +863,7 @@ export struct InAppPipOverlay {
     if (this.avCtrl === null || this.avCtrl.isDisposed()) {
       return;
     }
-    if (this.systemPipActive || this.avCtrl.isPipActive() || this.avCtrl.isPipRestoring()) {
+    if (this.systemPipActive || this.avCtrl.isPipRestoring() || this.avCtrl.hasLiveOrTransitioningPiP()) {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
@@ -986,6 +1096,7 @@ export struct InAppPipOverlay {
       this.colorPlan = this.colorHost.detach(true);
       this.clearHideTimer();
       this.clearHeroRevealGuardTimer();
+      this.clearFgPipTimers();
       this.resetSeekFeedbackState();
       this.queueStatus = resolvePipQueueStatus(undefined);
       this.suppressEnterAnim = false;
@@ -1035,6 +1146,7 @@ export struct InAppPipOverlay {
   }
 
   private async releasePlayer(invalidateSeq: boolean = true): Promise<void> {
+    this.clearFgPipTimers();
     if (invalidateSeq) {
       this.playSeq += 1;
     }
@@ -1328,6 +1440,13 @@ export struct InAppPipOverlay {
       const ctrl: AvPlayerController = adopted.ctrl;
       this.avCtrl = ctrl;
       this.handoffBundle = adopted.bundle;
+      if (ctrl.hasLiveOrTransitioningPiP()) {
+        await ctrl.stopPiP('inapp_adopt_guard');
+        if (seq !== this.playSeq || this.avCtrl !== ctrl || this.payload === undefined) {
+          return;
+        }
+      }
+      this.systemPipActive = false;
       const vw: number = ctrl.getVideoWidth();
       const vh: number = ctrl.getVideoHeight();
       if (vw > 0 && vh > 0) {
@@ -1569,6 +1688,7 @@ export struct InAppPipOverlay {
     const pipEnded: boolean = p.isLive !== true && isResumePositionCompleted(rawResumeMs, liveDurMs, wasCompletedInPip);
     const resumeMs: number | undefined = pipEnded ? undefined : (rawResumeMs > 0 ? rawResumeMs : undefined);
     this.clearHideTimer();
+    this.clearFgPipTimers();
     this.resetSeekFeedbackState();
     let seamlessAdopted: boolean = false;
     try {
@@ -1587,7 +1707,7 @@ export struct InAppPipOverlay {
         this.colorPlan = this.colorHost.detachForHandoff(liveCtrl);
         SafeArea.leaveWideGamut(this.wideGamutToken);
         liveCtrl.setPipStateListener(null);
-        await (liveCtrl.isPipActive() ? liveCtrl.stopPiP() : liveCtrl.teardownStandbyPiP());
+        await liveCtrl.teardownPiPForExit('inapp_expand');
         liveCtrl.detachCallbacks();
         const key: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
         InAppPipManager.stashExpandHandoff(key, liveCtrl, bundleSnap, hdrSnap);
@@ -2294,7 +2414,7 @@ export struct InAppPipOverlay {
                 const oldSid: string = this.surfaceId;
                 this.surfaceId = '';
                 if (this.avCtrl !== null) {
-                  if (!this.systemPipActive) {
+                  if (!this.systemPipActive && !this.avCtrl.hasLiveOrTransitioningPiP()) {
                     void this.avCtrl.teardownStandbyPiP();
                   }
                   this.avCtrl.markSurfaceDetached(oldSid);

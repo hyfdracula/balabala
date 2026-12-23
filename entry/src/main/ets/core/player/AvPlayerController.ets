@@ -74,6 +74,22 @@ import {
   SystemMediaBridge,
   SystemMediaHost
 } from './SystemMediaBridge';
+import {
+  isSystemPipLiveOrTransitioningState,
+  resolveSystemPipTeardownMode,
+  shouldPausePlaybackOnSystemPipStopped,
+  shouldRetryStopPipAfterStartError,
+  shouldWaitForPipStoppedSignal,
+  SYSTEM_PIP_STATE_ABOUT_TO_RESTORE,
+  SYSTEM_PIP_STATE_ABOUT_TO_START,
+  SYSTEM_PIP_STATE_ABOUT_TO_STOP,
+  SYSTEM_PIP_STATE_IDLE,
+  SYSTEM_PIP_STATE_STARTED,
+  SYSTEM_PIP_STATE_STOPPED,
+  SYSTEM_PIP_STOP_RETRY_WAIT_MS,
+  SYSTEM_PIP_STOP_SETTLE_WAIT_MS,
+  SystemPipTeardownMode
+} from './SystemPipLifecycleRules';
 
 export { computeVideoRenderBox, VideoRenderBox } from './PlaybackTransport';
 
@@ -371,6 +387,10 @@ export class AvPlayerController implements SystemMediaHost {
   private pipAutoStartDesired: boolean = false;
   private pipAutoStartWrittenTrue: boolean = false;
   private pipRestoring: boolean = false;
+  private pipStopping: boolean = false;
+  private pipLifecycleState: number = SYSTEM_PIP_STATE_IDLE;
+  private pipStopPromise: Promise<void> | null = null;
+  private pipStopWaiters: Array<() => void> = [];
   private pipComponentController: XComponentController | null = null;
   private pipNavigationId: string = '';
   private pipInitPromise: Promise<PiPWindow.PiPController | null> | null = null;
@@ -1813,6 +1833,36 @@ export class AvPlayerController implements SystemMediaHost {
     return this.pipRestoring;
   }
 
+  isPipStopping(): boolean {
+    return this.pipStopping || this.pipLifecycleState === SYSTEM_PIP_STATE_ABOUT_TO_STOP;
+  }
+
+  getPipLifecycleState(): number {
+    return this.pipLifecycleState;
+  }
+
+  hasLiveOrTransitioningPiP(): boolean {
+    return isSystemPipLiveOrTransitioningState(
+      this.pipActive,
+      this.pipRestoring,
+      this.pipStopping,
+      this.pipLifecycleState
+    );
+  }
+
+  private flushPipStopWaiters(): void {
+    if (this.pipStopWaiters.length === 0) {
+      return;
+    }
+    const waiters: Array<() => void> = this.pipStopWaiters.splice(0, this.pipStopWaiters.length);
+    for (let i = 0; i < waiters.length; i++) {
+      try {
+        waiters[i]();
+      } catch (_we) {
+      }
+    }
+  }
+
   isAutoPiPArmed(): boolean {
     return this.pipAutoStartArmed && this.pipCtrl !== null && !this.audioOnlyActive;
   }
@@ -2412,6 +2462,9 @@ export class AvPlayerController implements SystemMediaHost {
     SystemMediaBridge.cancelPendingSessionDestroy();
     const prev: AvPlayerController | null = AvPlayerController.activeOwner;
     if (prev !== null && prev !== this) {
+      if (prev.hasLiveOrTransitioningPiP()) {
+        void prev.stopPiP('owner_preempted');
+      }
       prev.silenceAndPauseNow(false);
       SystemMediaBridge.transferSessionOwner(prev, this.avSessionEnabled ? this : null);
     }
@@ -5965,6 +6018,12 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.disposed) {
       return null;
     }
+    if (this.pipStopPromise !== null) {
+      await this.pipStopPromise;
+      if (this.disposed) {
+        return null;
+      }
+    }
     try {
       if (!canIUse('SystemCapability.Window.SessionManager') || !PiPWindow.isPiPEnabled()) {
         DiagLog.record('PLAYER', 'PiP disabled by OS (isPiPEnabled=false)');
@@ -5981,7 +6040,7 @@ export class AvPlayerController implements SystemMediaHost {
       if (this.pipComponentController === xController && this.pipNavigationId === navigationId) {
         return this.pipCtrl;
       }
-      await this.stopPiP();
+      await this.stopPiP('rebind_controller');
     }
     if (this.pipInitPromise !== null) {
       const existing: PiPWindow.PiPController | null = await this.pipInitPromise;
@@ -6012,11 +6071,18 @@ export class AvPlayerController implements SystemMediaHost {
         }
         ctrl.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
           const rText: string = reason !== undefined ? String(reason) : '';
+          this.pipLifecycleState = state;
           if (state === PiPWindow.PiPState.ABOUT_TO_START || state === PiPWindow.PiPState.STARTED) {
             this.clearPipFallbackPauseTimer();
             this.pipRestoring = false;
             this.pipActive = true;
             DiagLog.record('PLAYER', 'PiP state=' + String(state) + ' reason=' + rText);
+            if (state === PiPWindow.PiPState.STARTED) {
+              this.flushPipStopWaiters();
+            }
+            if (this.pipStopping) {
+              return;
+            }
             this.syncPipPlaybackStatus(this.getState() === 'playing');
             if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
               void this.syncAvSessionBackgroundMode();
@@ -6027,11 +6093,16 @@ export class AvPlayerController implements SystemMediaHost {
               } catch (_le) {
               }
             }
+          } else if (state === PiPWindow.PiPState.ABOUT_TO_STOP) {
+            this.clearPipFallbackPauseTimer();
+            this.pipLifecycleState = SYSTEM_PIP_STATE_ABOUT_TO_STOP;
+            DiagLog.record('PLAYER', 'PiP stopping state=' + String(state) + ' reason=' + rText);
           } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
             this.clearPipFallbackPauseTimer();
             this.pipRestoring = true;
+            this.pipLifecycleState = SYSTEM_PIP_STATE_ABOUT_TO_RESTORE;
             DiagLog.record('PLAYER', 'PiP restoring reason=' + rText);
-            if (this.pipStateListener !== null) {
+            if (!this.pipStopping && this.pipStateListener !== null) {
               try {
                 this.pipStateListener(false, rText);
               } catch (_le) {
@@ -6040,23 +6111,32 @@ export class AvPlayerController implements SystemMediaHost {
           } else if (state === PiPWindow.PiPState.STOPPED || state === PiPWindow.PiPState.ERROR) {
             this.clearPipFallbackPauseTimer();
             const wasRestoring: boolean = this.pipRestoring || rText === 'panelActionRestore';
+            const wasStoppingByApp: boolean = this.pipStopping || rText === 'requestDelete';
             this.pipRestoring = false;
             this.pipActive = false;
+            this.pipLifecycleState = state === PiPWindow.PiPState.STOPPED ? SYSTEM_PIP_STATE_STOPPED : state;
             DiagLog.record('PLAYER', 'PiP ended state=' + String(state) + ' reason=' + rText);
+            this.flushPipStopWaiters();
             if (this.userPausedIntent || this.getState() !== 'playing') {
               this.disarmAutoPiPNow(true);
             }
-            if (AvPlayerController.appInBackground && !wasRestoring && state === PiPWindow.PiPState.STOPPED) {
+            if (shouldPausePlaybackOnSystemPipStopped({
+              appInBackground: AvPlayerController.appInBackground,
+              wasRestoring: wasRestoring,
+              stoppedByApp: wasStoppingByApp,
+              state: state,
+              reason: rText,
+              bgPlayEnabled: PrefsStore.settings().bgPlay,
+              audioOnlyActive: this.audioOnlyActive,
+              remoteCastActive: this.remoteCastActive
+            })) {
               // 用户在后台主动关闭/拖删画中画浮窗时暂停播放（含显式关闭与 pre-6.1 非还原停止）
-              const explicitClose: boolean = rText === 'panelActionDelete' || rText === 'dragDelete';
-              if (explicitClose || (!PrefsStore.settings().bgPlay && !this.audioOnlyActive && !this.remoteCastActive)) {
-                this.pauseForBackgroundDisabled();
-              }
+              this.pauseForBackgroundDisabled();
             }
             if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
               void this.syncAvSessionBackgroundMode();
             }
-            if (this.pipStateListener !== null) {
+            if (!wasStoppingByApp && this.pipStateListener !== null) {
               try {
                 this.pipStateListener(false, rText);
               } catch (_le) {
@@ -6245,7 +6325,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.pipAutoStartDesired = false;
     this.pipAutoStartArmed = false;
     this.clearPipFallbackPauseTimer();
-    if (this.pipCtrl !== null && !this.pipActive) {
+    if (this.pipCtrl !== null && !this.hasLiveOrTransitioningPiP()) {
       const ctrl: PiPWindow.PiPController = this.pipCtrl;
       this.pipCtrl = null;
       this.pipComponentController = null;
@@ -6274,6 +6354,28 @@ export class AvPlayerController implements SystemMediaHost {
     }
   }
 
+  /** 离页、移交应用内小窗或切换渲染表面前统一收拢系统画中画：活跃/过渡态等 stopPiP 彻底销毁，预备态零耗时摘除 */
+  async teardownPiPForExit(reasonTag: string = 'exit'): Promise<void> {
+    const mode: SystemPipTeardownMode = resolveSystemPipTeardownMode({
+      pipActive: this.pipActive,
+      pipRestoring: this.pipRestoring,
+      pipStopping: this.isPipStopping(),
+      lifecycleState: this.pipLifecycleState,
+      hasStandbyController: this.pipCtrl !== null ||
+        this.pipAutoStartArmed ||
+        this.pipAutoStartDesired ||
+        this.pipInitPromise !== null ||
+        AvPlayerController.activeAutoPipOwner === this
+    });
+    if (mode === 'stop_active') {
+      await this.stopPiP(reasonTag);
+      return;
+    }
+    if (mode === 'teardown_standby') {
+      await this.teardownStandbyPiP();
+    }
+  }
+
   /** 启动鸿蒙原生画中画小窗（PiPWindow） */
   async startPiP(xController: XComponentController, navigationId: string): Promise<boolean> {
     try {
@@ -6283,6 +6385,7 @@ export class AvPlayerController implements SystemMediaHost {
       }
       await ctrl.startPiP();
       this.pipActive = true;
+      this.pipLifecycleState = SYSTEM_PIP_STATE_STARTED;
       this.syncPipPlaybackStatus(this.getState() === 'playing');
       return true;
     } catch (e) {
@@ -6290,6 +6393,7 @@ export class AvPlayerController implements SystemMediaHost {
       DiagLog.record('PLAYER', 'startPiP failed code=' + String(be.code ?? '') + ' msg=' + String(be.message ?? e));
       this.pipActive = false;
       this.pipAutoStartArmed = false;
+      this.pipLifecycleState = SYSTEM_PIP_STATE_IDLE;
       if (this.pipCtrl !== null) {
         const failedCtrl: PiPWindow.PiPController = this.pipCtrl;
         this.pipCtrl = null;
@@ -6301,25 +6405,120 @@ export class AvPlayerController implements SystemMediaHost {
     }
   }
 
-  async stopPiP(): Promise<void> {
+  async stopPiP(reasonTag: string = 'app'): Promise<void> {
     this.pipEpoch += 1;
     this.clearPipFallbackPauseTimer();
     this.pipAutoStartDesired = false;
     this.pipAutoStartArmed = false;
-    this.pipRestoring = false;
-    const wasActive: boolean = this.pipActive;
-    this.pipActive = false;
-    if (this.pipCtrl !== null) {
-      const ctrl: PiPWindow.PiPController = this.pipCtrl;
-      this.pipCtrl = null;
-      this.pipComponentController = null;
-      this.pipNavigationId = '';
-      this.detachPipControllerListeners(ctrl);
-      if (wasActive) {
-        try {
-          await ctrl.stopPiP();
-        } catch (_e) {
+    if (this.pipStopPromise !== null) {
+      await this.pipStopPromise;
+      return;
+    }
+    const ctrl: PiPWindow.PiPController | null = this.pipCtrl;
+    if (ctrl === null) {
+      this.pipRestoring = false;
+      this.pipActive = false;
+      this.pipStopping = false;
+      this.pipLifecycleState = SYSTEM_PIP_STATE_IDLE;
+      if (AvPlayerController.activeAutoPipOwner === this) {
+        const staleCtrl: PiPWindow.PiPController | null = AvPlayerController.activeAutoPipCtrl;
+        AvPlayerController.activeAutoPipCtrl = null;
+        AvPlayerController.activeAutoPipOwner = null;
+        this.pipAutoStartWrittenTrue = false;
+        if (staleCtrl !== null) {
+          try {
+            staleCtrl.setAutoStartEnabled(false);
+          } catch (_se) {
+          }
         }
+      }
+      return;
+    }
+    const needDisableAutoStart: boolean = this.pipAutoStartWrittenTrue || AvPlayerController.activeAutoPipCtrl === ctrl;
+    AvPlayerController.clearActiveAutoPipRef(ctrl, this);
+    this.pipAutoStartWrittenTrue = false;
+    if (needDisableAutoStart) {
+      try {
+        ctrl.setAutoStartEnabled(false);
+      } catch (_ae) {
+      }
+    }
+    const liveOrTransitioning: boolean = this.hasLiveOrTransitioningPiP();
+    const curState: number = this.pipLifecycleState;
+    const alreadyStopping: boolean = curState === SYSTEM_PIP_STATE_ABOUT_TO_STOP;
+    this.pipCtrl = null;
+    this.pipComponentController = null;
+    this.pipNavigationId = '';
+    if (!liveOrTransitioning) {
+      this.pipRestoring = false;
+      this.pipActive = false;
+      this.pipStopping = false;
+      this.pipLifecycleState = SYSTEM_PIP_STATE_IDLE;
+      this.detachPipControllerListeners(ctrl);
+      return;
+    }
+    this.pipStopping = true;
+    const waitPipSignal = (timeoutMs: number): Promise<void> => {
+      return new Promise<void>((resolve) => {
+        let settled: boolean = false;
+        const finish = (): void => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        this.pipStopWaiters.push(finish);
+        setTimeout(finish, timeoutMs);
+      });
+    };
+    const stopTask: Promise<void> = (async () => {
+      let stoppedOk: boolean = false;
+      DiagLog.record('PLAYER', 'stopPiP start st=' + String(curState) + ' reason=' + reasonTag);
+      try {
+        if (alreadyStopping) {
+          await waitPipSignal(SYSTEM_PIP_STOP_SETTLE_WAIT_MS);
+          stoppedOk = true;
+        } else {
+          try {
+            await ctrl.stopPiP();
+            stoppedOk = true;
+          } catch (e) {
+            const be: BusinessError = e as BusinessError;
+            DiagLog.record('PLAYER', 'stopPiP err code=' + String(be.code ?? '') + ' st=' + String(this.pipLifecycleState) + ' reason=' + reasonTag);
+            if (shouldRetryStopPipAfterStartError(this.pipLifecycleState)) {
+              await waitPipSignal(SYSTEM_PIP_STOP_RETRY_WAIT_MS);
+              if (this.pipLifecycleState !== SYSTEM_PIP_STATE_STOPPED &&
+                this.pipLifecycleState !== SYSTEM_PIP_STATE_ABOUT_TO_STOP) {
+                try {
+                  await ctrl.stopPiP();
+                  stoppedOk = true;
+                } catch (_retryErr) {
+                }
+              } else {
+                stoppedOk = true;
+              }
+            }
+          }
+          if (shouldWaitForPipStoppedSignal(stoppedOk, this.pipLifecycleState)) {
+            await waitPipSignal(SYSTEM_PIP_STOP_SETTLE_WAIT_MS);
+          }
+        }
+      } finally {
+        this.detachPipControllerListeners(ctrl);
+        this.pipActive = false;
+        this.pipRestoring = false;
+        this.pipStopping = false;
+        this.pipLifecycleState = SYSTEM_PIP_STATE_IDLE;
+        this.flushPipStopWaiters();
+        DiagLog.record('PLAYER', 'stopPiP done ok=' + (stoppedOk ? '1' : '0') + ' reason=' + reasonTag);
+      }
+    })();
+    this.pipStopPromise = stopTask;
+    try {
+      await stopTask;
+    } finally {
+      if (this.pipStopPromise === stopTask) {
+        this.pipStopPromise = null;
       }
     }
   }
