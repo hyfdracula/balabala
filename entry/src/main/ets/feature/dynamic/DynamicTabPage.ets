@@ -2920,6 +2920,7 @@ export struct DynamicTabPage {
                         stack: this.stack,
                         rawUrl: link.url !== '' ? link.url : link.key,
                         titleHint: link.title,
+                        linkKind: link.kind,
                         onBeforeNavigate: () => {
                           this.commentSheetOpen = false;
                         }
@@ -3193,7 +3194,8 @@ export struct DynamicTabPage {
                 void BiliLinkNavigator.open({
                   stack: this.stack,
                   rawUrl: link.url !== '' ? link.url : link.key,
-                  titleHint: link.title
+                  titleHint: link.title,
+                  linkKind: link.kind
                 });
               },
               onToggleLike: (d: DynamicFeedItem, idx: number) => {
@@ -3328,8 +3330,8 @@ export struct DynamicTabPage {
               return;
             }
             Haptics.tap();
-            AppStorage.setOrCreate('homeActiveTab', 'live');
             AppStorage.setOrCreate('homeLiveAreaId', -1);
+            AppStorage.setOrCreate('homeActiveTab', 'live');
             this.shellTab = 0;
           })
       }

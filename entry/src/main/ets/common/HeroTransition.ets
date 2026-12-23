@@ -1,6 +1,7 @@
 import { componentUtils, curves, UIContext } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
 import { BigImageSizeCache, BigImageSizeEntry } from './BigImageSizeRules';
+import { nextMonotonicBigImageTick } from './BigImageViewerRules';
 import { DiagLog } from './DiagLog';
 import { ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion } from './Motion';
 import { StorageKeys } from './StorageKeys';
@@ -70,6 +71,7 @@ export interface BigImageOpenSnapshot {
   initialIndex: number;
   nodeIds: string[];
   clipNodeId?: string;
+  openTick?: number;
 }
 
 interface PendingPlayerRegistration {
@@ -89,6 +91,7 @@ interface PendingPlayerRegistration {
  */
 export class HeroTransition {
   private static idSeq: number = 0;
+  private static bigImgOpenSeq: number = 0;
   private static pendingPlayer: HeroSourceSnapshot | null = null;
   private static pendingSearch: HeroSearchSnapshot | null = null;
   private static pendingStory: HeroSearchSnapshot | null = null;
@@ -823,6 +826,9 @@ export class HeroTransition {
     if (HeroTransition.isEnabled() && nodeId !== '') {
       rect = HeroTransition.measureRectById(uiCtx, nodeId);
     }
+    HeroTransition.bigImgOpenSeq += 1;
+    const prevTick: number = AppStorage.get<number>('bigImgOpenTick') ?? 0;
+    const nextTick: number = nextMonotonicBigImageTick(Date.now(), prevTick, HeroTransition.bigImgOpenSeq);
     HeroTransition.pendingBigImg = {
       url: url,
       nodeId: rect !== null ? nodeId : '',
@@ -833,11 +839,12 @@ export class HeroTransition {
       urls: cleanUrls,
       initialIndex: safeIdx,
       nodeIds: cleanNodeIds,
-      clipNodeId: clipNodeId
+      clipNodeId: clipNodeId,
+      openTick: nextTick
     };
     AppStorage.setOrCreate('bigImgGeoId', rect !== null ? nodeId : '');
     AppStorage.setOrCreate('bigImg', url);
-    AppStorage.setOrCreate('bigImgOpenTick', Date.now());
+    AppStorage.setOrCreate('bigImgOpenTick', nextTick);
   }
 
   static consumePendingBigImage(expectedUrl: string): BigImageOpenSnapshot | null {

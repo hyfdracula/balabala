@@ -463,8 +463,8 @@ export struct HomeTabPage {
           HomeChannelPane({
             tabId: tab.id,
             isActive: this.activeTab === tab.id,
-            initialSubStr: tab.id === 'hot' ? this.syncedHotSub : 'popular',
-            initialSubNum: tab.id === 'bangumi'
+            selectedSubStr: tab.id === 'hot' ? this.syncedHotSub : 'popular',
+            selectedSubNum: tab.id === 'bangumi'
               ? this.syncedBangumiType
               : (tab.id === 'rank' ? this.syncedRankRid : (tab.id === 'live' ? this.syncedLiveAreaId : 0)),
             bridge: this.ensurePaneBridge(tab.id),

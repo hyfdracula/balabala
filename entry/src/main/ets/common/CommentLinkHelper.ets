@@ -8,6 +8,12 @@ export interface CommentJumpExtractResult {
   jumpLinks: CommentJumpLink[];
 }
 
+export interface LinkOpenPlan {
+  mode: string; // 'bili' | 'system_browser' | 'unsupported'
+  url: string;
+  parsed: ParsedBiliLink | null;
+}
+
 export interface RichTextSegment {
   segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text' | 'time_text'
   text: string;
@@ -191,8 +197,120 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
   return false;
 }
 
+function normalizeHttpScheme(raw: string): string {
+  const s: string = raw.trim();
+  if (s.startsWith('//')) {
+    return 'https:' + s;
+  }
+  if (/^https:\/\//i.test(s)) {
+    return 'https://' + s.substring(8);
+  }
+  if (/^http:\/\//i.test(s)) {
+    return 'http://' + s.substring(7);
+  }
+  return s;
+}
+
+/** 判定字符串是否为可交由系统默认浏览器打开的明文 http/https 网页链接（排除非 http(s) 协议、凭据欺骗与无效主机名） */
+export function isPlainHttpWebUrl(raw: string): boolean {
+  const s: string = raw.trim();
+  if (!/^https?:\/\//i.test(s)) {
+    return false;
+  }
+  const rest: string = s.replace(/^https?:\/\//i, '');
+  if (rest === '' || /\s/.test(rest)) {
+    return false;
+  }
+  const hostEnd: number = rest.search(/[/?#]/);
+  const authority: string = hostEnd >= 0 ? rest.substring(0, hostEnd) : rest;
+  if (authority === '' || authority.indexOf('@') >= 0) {
+    return false;
+  }
+  let host: string = authority;
+  const colonIdx: number = authority.lastIndexOf(':');
+  if (colonIdx > 0) {
+    const portPart: string = authority.substring(colonIdx + 1);
+    if (!/^\d{1,5}$/.test(portPart)) {
+      return false;
+    }
+    const portNum: number = Number(portPart);
+    if (!Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) {
+      return false;
+    }
+    host = authority.substring(0, colonIdx);
+  }
+  if (host === '' || host.startsWith('.') || host.endsWith('.') || host.indexOf('..') >= 0) {
+    return false;
+  }
+  if (/^(?:[0-9A-Za-z](?:[0-9A-Za-z-]{0,61}[0-9A-Za-z])?\.)+(?:[A-Za-z]{2,24}|xn--[0-9A-Za-z-]{2,59})$/.test(host)) {
+    return true;
+  }
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+    const parts: string[] = host.split('.');
+    for (let i = 0; i < parts.length; i++) {
+      const oct: number = Number(parts[i]);
+      if (!Number.isFinite(oct) || oct < 0 || oct > 255) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/** 判定 http/https URL 的主机是否属于 B 站域名或 B 站短链域 */
+export function isBiliHostOrShortlinkUrl(raw: string): boolean {
+  const s: string = normalizeHttpScheme(raw);
+  if (!/^https?:\/\//i.test(s)) {
+    return false;
+  }
+  const rest: string = s.replace(/^https?:\/\//i, '');
+  const hostEnd: number = rest.search(/[/?#]/);
+  const authority: string = hostEnd >= 0 ? rest.substring(0, hostEnd) : rest;
+  const colonIdx: number = authority.lastIndexOf(':');
+  const host: string = (colonIdx > 0 ? authority.substring(0, colonIdx) : authority).toLowerCase();
+  if (host === '') {
+    return false;
+  }
+  return host === 'bilibili.com' ||
+    host.endsWith('.bilibili.com') ||
+    host === 'b23.tv' ||
+    host === 'b22.top' ||
+    host === 'acg.tv';
+}
+
+/**
+ * 统一链接打开目标路由决策：
+ * - B 站原生支持链接（视频/番剧/直播/UP空间/专栏/图文/动态/充电问答/音乐详情/短链）走站内调度；
+ * - 其余合法 http/https 明文链接（含 bilibili.com/toy 等非原生网页与第三方外链）统一交由系统默认浏览器打开；
+ * - 非 B 站域名的 http/https 链接绝不进入 parseBiliLink，避免路径中的 /ep123 /cv123 /BV... 被误判为站内资源。
+ */
+export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
+  const normalized: string = normalizeHttpScheme(rawUrl);
+  if (normalized === '') {
+    return { mode: 'unsupported', url: '', parsed: null };
+  }
+  if (linkKind === 'web') {
+    if (isPlainHttpWebUrl(normalized)) {
+      return { mode: 'system_browser', url: normalized, parsed: null };
+    }
+    return { mode: 'unsupported', url: '', parsed: null };
+  }
+  if (isPlainHttpWebUrl(normalized) && !isBiliHostOrShortlinkUrl(normalized)) {
+    return { mode: 'system_browser', url: normalized, parsed: null };
+  }
+  const parsed: ParsedBiliLink | null = parseBiliLink(normalized);
+  if (parsed !== null) {
+    return { mode: 'bili', url: normalized, parsed: parsed };
+  }
+  if (isPlainHttpWebUrl(normalized)) {
+    return { mode: 'system_browser', url: normalized, parsed: null };
+  }
+  return { mode: 'unsupported', url: '', parsed: null };
+}
+
 function registerGlobalLink(link: CommentJumpLink): void {
-  if (!isBiliSiteUrlOrId(link.key)) {
+  if (link.kind === 'web' || !isBiliSiteUrlOrId(link.key)) {
     return;
   }
   const normKey: string = normalizeLinkLookupKey(link.key);
@@ -313,6 +431,33 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
       }
     }
     if (chosenParsed === null || chosenUrl === '') {
+      let fallbackWebUrl: string = '';
+      for (let j = 0; j < candidates.length; j++) {
+        const candNorm: string = normalizeHttpScheme(candidates[j]);
+        if (candNorm === '' || isCommercialUrl(candNorm)) {
+          continue;
+        }
+        if (candNorm.toLowerCase().indexOf('search.bilibili.com') >= 0) {
+          continue;
+        }
+        if (isPlainHttpWebUrl(candNorm)) {
+          fallbackWebUrl = candNorm;
+          break;
+        }
+      }
+      if (fallbackWebUrl === '') {
+        continue;
+      }
+      const webApiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
+      const webDisplayTitle: string = isPlainHttpWebUrl(normalizeHttpScheme(cleanKey))
+        ? cleanKey
+        : ((webApiTitle !== '' && webApiTitle !== '网页链接') ? webApiTitle : cleanKey);
+      links.push({
+        key: cleanKey,
+        title: webDisplayTitle,
+        url: fallbackWebUrl,
+        kind: 'web'
+      });
       continue;
     }
 
@@ -330,18 +475,43 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
   return { isGoods: isGoods, jumpLinks: links };
 }
 
+function countCharOccurrences(text: string, target: string): number {
+  let count: number = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charAt(i) === target) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function stripTrailingPunctuation(raw: string): string {
   let end: number = raw.length;
   while (end > 0) {
     const ch: string = raw.charAt(end - 1);
     if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';' ||
-      ch === ':' || ch === ')' || ch === ']' || ch === '}' || ch === '\'' || ch === '"') {
+      ch === ':' || ch === ']' || ch === '}' || ch === '\'' || ch === '"') {
       end -= 1;
+    } else if (ch === ')') {
+      const sub: string = raw.substring(0, end);
+      if (countCharOccurrences(sub, ')') > countCharOccurrences(sub, '(')) {
+        end -= 1;
+      } else {
+        break;
+      }
     } else {
       break;
     }
   }
   return raw.substring(0, end);
+}
+
+function isHttpUrlBoundaryBefore(text: string, idx: number): boolean {
+  if (idx <= 0) {
+    return true;
+  }
+  const prev: string = text.charAt(idx - 1);
+  return !/[A-Za-z0-9_]/.test(prev);
 }
 
 function isWordBoundaryBefore(text: string, idx: number): boolean {
@@ -408,19 +578,44 @@ function resolveLinkMeta(rawMatch: string, localMap: Map<string, CommentJumpLink
   if (globalHit !== null) {
     return globalHit;
   }
-  if (!isBiliSiteUrlOrId(rawMatch)) {
+  if (isCommercialUrl(rawMatch)) {
     return null;
   }
-  const parsed: ParsedBiliLink | null = parseBiliLink(rawMatch);
-  if (parsed === null) {
+  if (isBiliSiteUrlOrId(rawMatch)) {
+    const parsed: ParsedBiliLink | null = parseBiliLink(rawMatch);
+    if (parsed !== null) {
+      return {
+        key: rawMatch,
+        title: friendlyLinkTitle('', rawMatch, parsed),
+        url: parsed.webUrl !== undefined && parsed.webUrl !== '' ? parsed.webUrl : rawMatch,
+        kind: parsed.kind
+      };
+    }
+    const normBiliWeb: string = /^https?:\/\//i.test(rawMatch)
+      ? normalizeHttpScheme(rawMatch)
+      : (/^(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/\S+/i.test(rawMatch)
+        ? ('https://' + rawMatch)
+        : '');
+    if (normBiliWeb !== '' && isPlainHttpWebUrl(normBiliWeb)) {
+      return {
+        key: rawMatch,
+        title: rawMatch,
+        url: normBiliWeb,
+        kind: 'web'
+      };
+    }
     return null;
   }
-  return {
-    key: rawMatch,
-    title: friendlyLinkTitle('', rawMatch, parsed),
-    url: parsed.webUrl !== undefined && parsed.webUrl !== '' ? parsed.webUrl : rawMatch,
-    kind: parsed.kind
-  };
+  const normPlainWeb: string = normalizeHttpScheme(rawMatch);
+  if (isPlainHttpWebUrl(normPlainWeb)) {
+    return {
+      key: rawMatch,
+      title: rawMatch,
+      url: normPlainWeb,
+      kind: 'web'
+    };
+  }
+  return null;
 }
 
 function pushPlainOrTimeText(
@@ -538,8 +733,27 @@ function scanPlainTextLinks(
     }
   }
 
-  // 2. B 站显式 URL / 协议 / 裸域名链接扫描
-  const urlRe: RegExp = /(?:https?:\/\/(?:(?:[0-9A-Za-z-]+\.)*bilibili\.com|b23\.tv|b22\.top|acg\.tv)\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|bilibili:\/\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
+  // 2a. 全量明文 http/https 链接扫描（含 B 站非原生网页如 /toy/ 与第三方外部网页，统一走系统默认浏览器或原生站内跳转）
+  const httpUrlRe: RegExp = /https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`[\]{}]+/gi;
+  let hm: RegExpExecArray | null = httpUrlRe.exec(plainText);
+  while (hm !== null) {
+    const cleaned: string = stripTrailingPunctuation(hm[0]);
+    if (cleaned.length > 0 && isHttpUrlBoundaryBefore(plainText, hm.index)) {
+      const meta: CommentJumpLink | null = resolveLinkMeta(cleaned, localMap);
+      if (meta !== null) {
+        matches.push({
+          start: hm.index,
+          end: hm.index + cleaned.length,
+          rawText: cleaned,
+          link: meta
+        });
+      }
+    }
+    hm = httpUrlRe.exec(plainText);
+  }
+
+  // 2b. B 站自定义协议与无协议头裸域名链接扫描（bilibili:// / bilibili.com/... / b23.tv/...）
+  const urlRe: RegExp = /(?:bilibili:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
   let m: RegExpExecArray | null = urlRe.exec(plainText);
   while (m !== null) {
     const cleaned: string = stripTrailingPunctuation(m[0]);

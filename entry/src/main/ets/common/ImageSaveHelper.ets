@@ -5,16 +5,63 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { BiliHttp, HttpBytesResult } from '../core/net/BiliHttp';
 import { DiagLog } from './DiagLog';
 import { Format } from './Format';
+import {
+  buildBatchImageSaveSummary,
+  chunkImageBatch,
+  IMAGE_BATCH_DOWNLOAD_CONCURRENCY,
+  IMAGE_BATCH_MAX_PER_DIALOG,
+  isImageSavePermissionDeniedCode,
+  isValidPhotoAssetUri,
+  normalizeBatchImageUrls
+} from './ImageSaveRules';
+import { StorageKeys } from './StorageKeys';
 
 export interface ImageSaveResult {
   ok: boolean;
   canceled?: boolean;
+  authFailed?: boolean;
+  message: string;
+}
+
+export interface ImageBatchSaveProgress {
+  phase: 'download' | 'save';
+  completed: number;
+  total: number;
+}
+
+export interface ImageBatchSaveResult {
+  ok: boolean;
+  canceled: boolean;
+  savedCount: number;
+  failedCount: number;
+  totalCount: number;
   message: string;
 }
 
 interface DownloadedImage {
   data: ArrayBuffer;
   ext: string;
+}
+
+interface StagedTempImage {
+  index: number;
+  tempPath: string;
+  ext: string;
+}
+
+interface BatchStageOutcome {
+  staged: StagedTempImage[];
+  tempPaths: string[];
+  failedCount: number;
+}
+
+function extractImageSaveErrCode(err: Object): number {
+  const rec: Record<string, Object> = err as Record<string, Object>;
+  const raw: Object | undefined = rec['code'];
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+  return 0;
 }
 
 /**
@@ -169,14 +216,288 @@ export class ImageSaveHelper {
     }
   }
 
-  private static async preparePayload(dl: DownloadedImage): Promise<DownloadedImage> {
-    if (dl.ext === 'avif') {
+  private static async preparePayload(
+    dl: DownloadedImage,
+    ensureStandardExt: boolean = false
+  ): Promise<DownloadedImage> {
+    const needTranscode: boolean = dl.ext === 'avif' ||
+      (ensureStandardExt &&
+        dl.ext !== 'jpg' && dl.ext !== 'png' && dl.ext !== 'gif' && dl.ext !== 'webp');
+    if (needTranscode) {
       const jpgBuf: ArrayBuffer | null = await ImageSaveHelper.transcodeToJpeg(dl.data);
       if (jpgBuf !== null) {
         return { data: jpgBuf, ext: 'jpg' };
       }
     }
     return dl;
+  }
+
+  private static async writeBufferToTempPath(tempPath: string, data: ArrayBuffer): Promise<boolean> {
+    let tmpFile: fileIo.File | null = null;
+    try {
+      tmpFile = await fileIo.open(
+        tempPath,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      await fileIo.write(tmpFile.fd, data);
+      return true;
+    } catch (writeErr) {
+      DiagLog.record('APP', 'IMG_SAVE temp write err=' + String(writeErr));
+      return false;
+    } finally {
+      if (tmpFile !== null) {
+        try {
+          await fileIo.close(tmpFile.fd);
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
+  private static async copyLocalFileToUri(localPath: string, targetUri: string): Promise<boolean> {
+    let srcFile: fileIo.File | null = null;
+    let destFile: fileIo.File | null = null;
+    try {
+      srcFile = await fileIo.open(localPath, fileIo.OpenMode.READ_ONLY);
+      destFile = await fileIo.open(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
+      await fileIo.copyFile(srcFile.fd, destFile.fd);
+      return true;
+    } catch (copyErr) {
+      DiagLog.record('APP', 'IMG_SAVE copy err=' + String(copyErr));
+      return false;
+    } finally {
+      if (srcFile !== null) {
+        try {
+          await fileIo.close(srcFile.fd);
+        } catch (_ce) {
+        }
+      }
+      if (destFile !== null) {
+        try {
+          await fileIo.close(destFile.fd);
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
+  private static cleanupTempPaths(paths: string[]): void {
+    for (let i = 0; i < paths.length; i++) {
+      const p: string = paths[i];
+      if (p === '') {
+        continue;
+      }
+      try {
+        fileIo.unlinkSync(p);
+      } catch (_e) {
+      }
+    }
+  }
+
+  private static async transcodeTempFileToJpeg(
+    context: common.UIAbilityContext,
+    srcPath: string,
+    batchId: string,
+    idx: number
+  ): Promise<string> {
+    let imgSrc: image.ImageSource | null = null;
+    let packer: image.ImagePacker | null = null;
+    try {
+      imgSrc = image.createImageSource(srcPath);
+      packer = image.createImagePacker();
+      const packed: ArrayBuffer = await packer.packToData(imgSrc, {
+        format: 'image/jpeg',
+        quality: 96
+      });
+      if (packed.byteLength <= 0) {
+        return '';
+      }
+      const jpgPath: string = context.cacheDir + '/bili_batch_' + batchId + '_' + String(idx) + '_fb.jpg';
+      const ok: boolean = await ImageSaveHelper.writeBufferToTempPath(jpgPath, packed);
+      return ok ? jpgPath : '';
+    } catch (_e) {
+      return '';
+    } finally {
+      if (packer !== null) {
+        try {
+          await packer.release();
+        } catch (_re) {
+        }
+      }
+      if (imgSrc !== null) {
+        try {
+          await imgSrc.release();
+        } catch (_re) {
+        }
+      }
+    }
+  }
+
+  /**
+   * 限流并发拉取全部原图并立即落盘至沙箱临时文件（峰值仅保留少量缓冲，按原动态顺序排列）。
+   */
+  private static async stageBatchImagesToTemp(
+    context: common.UIAbilityContext,
+    urls: string[],
+    batchId: string,
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<BatchStageOutcome> {
+    const total: number = urls.length;
+    const slots: Array<StagedTempImage | null> = [];
+    for (let i = 0; i < total; i++) {
+      slots.push(null);
+    }
+    const tempPaths: string[] = [];
+    let nextIdx: number = 0;
+    let doneCount: number = 0;
+    let failedCount: number = 0;
+
+    if (onProgress !== undefined) {
+      onProgress({ phase: 'download', completed: 0, total: total });
+    }
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const curIdx: number = nextIdx;
+        if (curIdx >= total) {
+          return;
+        }
+        nextIdx += 1;
+        let ok: boolean = false;
+        try {
+          const dl: DownloadedImage | null = await ImageSaveHelper.downloadImage(urls[curIdx]);
+          if (dl !== null) {
+            const payload: DownloadedImage = await ImageSaveHelper.preparePayload(dl, true);
+            const tempPath: string =
+              context.cacheDir + '/bili_batch_' + batchId + '_' + String(curIdx) + '.' + payload.ext;
+            const wrote: boolean = await ImageSaveHelper.writeBufferToTempPath(tempPath, payload.data);
+            if (wrote) {
+              tempPaths.push(tempPath);
+              slots[curIdx] = { index: curIdx, tempPath: tempPath, ext: payload.ext };
+              ok = true;
+            }
+          }
+        } catch (err) {
+          DiagLog.record('APP', 'IMG_SAVE batch dl err idx=' + String(curIdx) + ' err=' + String(err));
+        }
+        if (!ok) {
+          failedCount += 1;
+        }
+        doneCount += 1;
+        if (onProgress !== undefined) {
+          onProgress({ phase: 'download', completed: doneCount, total: total });
+        }
+      }
+    };
+
+    const workerCount: number = Math.min(IMAGE_BATCH_DOWNLOAD_CONCURRENCY, total);
+    const workers: Array<Promise<void>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+
+    const staged: StagedTempImage[] = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot: StagedTempImage | null = slots[i];
+      if (slot !== null) {
+        staged.push(slot);
+      }
+    }
+    return {
+      staged: staged,
+      tempPaths: tempPaths,
+      failedCount: failedCount
+    };
+  }
+
+  private static async commitStagedWithCreationDialog(
+    context: common.UIAbilityContext,
+    staged: StagedTempImage[],
+    totalCount: number,
+    initialSavedCount: number,
+    initialFailedCount: number,
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<ImageBatchSaveResult> {
+    let savedCount: number = initialSavedCount;
+    let failedCount: number = initialFailedCount;
+    let canceled: boolean = false;
+
+    if (AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true) {
+      return {
+        ok: savedCount > 0,
+        canceled: false,
+        savedCount: savedCount,
+        failedCount: failedCount + staged.length,
+        totalCount: totalCount,
+        message: savedCount > 0
+          ? buildBatchImageSaveSummary(savedCount, failedCount + staged.length, totalCount, false)
+          : '应用已切至后台，请返回前台重试'
+      };
+    }
+
+    if (onProgress !== undefined) {
+      onProgress({ phase: 'save', completed: savedCount, total: totalCount });
+    }
+
+    const helper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(context);
+    const chunks: StagedTempImage[][] = chunkImageBatch(staged, IMAGE_BATCH_MAX_PER_DIALOG);
+
+    for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+      const chunk: StagedTempImage[] = chunks[cIdx];
+      const srcUris: Array<string> = [];
+      const configs: Array<photoAccessHelper.PhotoCreationConfig> = [];
+      for (let i = 0; i < chunk.length; i++) {
+        srcUris.push(fileUri.getUriFromPath(chunk[i].tempPath));
+        configs.push({
+          fileNameExtension: chunk[i].ext,
+          photoType: photoAccessHelper.PhotoType.IMAGE,
+          subtype: photoAccessHelper.PhotoSubtype.DEFAULT
+        });
+      }
+
+      let desUris: Array<string> = [];
+      try {
+        desUris = await helper.showAssetsCreationDialog(srcUris, configs);
+      } catch (dialogErr) {
+        DiagLog.record('APP', 'IMG_SAVE batch dialog err=' + String(dialogErr));
+        failedCount += chunk.length;
+        continue;
+      }
+
+      if (!Array.isArray(desUris) || desUris.length === 0) {
+        canceled = true;
+        break;
+      }
+
+      for (let i = 0; i < chunk.length; i++) {
+        const destUri: string = i < desUris.length ? desUris[i] : '';
+        if (!isValidPhotoAssetUri(destUri)) {
+          failedCount += 1;
+          DiagLog.record('APP', 'IMG_SAVE batch invalid destUri=' + destUri);
+          continue;
+        }
+        const copied: boolean = await ImageSaveHelper.copyLocalFileToUri(chunk[i].tempPath, destUri);
+        if (copied) {
+          savedCount += 1;
+        } else {
+          failedCount += 1;
+        }
+        if (onProgress !== undefined) {
+          onProgress({ phase: 'save', completed: savedCount, total: totalCount });
+        }
+      }
+    }
+
+    const ok: boolean = savedCount > 0;
+    return {
+      ok: ok,
+      canceled: !ok && canceled,
+      savedCount: savedCount,
+      failedCount: failedCount,
+      totalCount: totalCount,
+      message: buildBatchImageSaveSummary(savedCount, failedCount, totalCount, !ok && canceled)
+    };
   }
 
   private static async writeBufferToUri(targetUri: string, data: ArrayBuffer): Promise<boolean> {
@@ -218,6 +539,11 @@ export class ImageSaveHelper {
     try {
       assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, payload.ext);
     } catch (firstErr) {
+      const firstCode: number = extractImageSaveErrCode(firstErr as Object);
+      if (isImageSavePermissionDeniedCode(firstCode)) {
+        DiagLog.record('APP', 'IMG_SAVE createAsset perm denied code=' + String(firstCode));
+        return { ok: false, authFailed: true, message: '相册临时授权已过期' };
+      }
       if (payload.ext !== 'jpg') {
         const jpgBuf: ArrayBuffer | null = await ImageSaveHelper.transcodeToJpeg(payload.data);
         if (jpgBuf !== null) {
@@ -225,8 +551,13 @@ export class ImageSaveHelper {
           try {
             assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
           } catch (secondErr) {
+            const secondCode: number = extractImageSaveErrCode(secondErr as Object);
             DiagLog.record('APP', 'IMG_SAVE createAsset jpg err=' + String(secondErr));
-            return { ok: false, message: '写入相册失败，请稍后重试' };
+            return {
+              ok: false,
+              authFailed: isImageSavePermissionDeniedCode(secondCode),
+              message: '写入相册失败，请稍后重试'
+            };
           }
         } else {
           DiagLog.record('APP', 'IMG_SAVE createAsset err=' + String(firstErr));
@@ -324,6 +655,206 @@ export class ImageSaveHelper {
         fileIo.unlinkSync(tempPath);
       } catch (_e) {
       }
+    }
+  }
+
+  /**
+   * 批量保存多张原图至系统相册（通过一次 showAssetsCreationDialog 系统弹窗授权，无需受限权限）：
+   * - 适用于长按「保存图片」按钮等无安全控件点击授权的直达场景，单次弹窗最多授权 100 张并按原序落盘。
+   */
+  static async saveBatchWithCreationDialog(
+    context: common.UIAbilityContext,
+    rawUrls: string[],
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<ImageBatchSaveResult> {
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: 0,
+        totalCount: 0,
+        message: '图片地址无效'
+      };
+    }
+    const batchId: string = String(Date.now());
+    let tempPaths: string[] = [];
+    try {
+      const outcome: BatchStageOutcome = await ImageSaveHelper.stageBatchImagesToTemp(
+        context,
+        urls,
+        batchId,
+        onProgress
+      );
+      tempPaths = outcome.tempPaths;
+      if (outcome.staged.length === 0) {
+        return {
+          ok: false,
+          canceled: false,
+          savedCount: 0,
+          failedCount: urls.length,
+          totalCount: urls.length,
+          message: '图片下载失败，请检查网络后重试'
+        };
+      }
+      return await ImageSaveHelper.commitStagedWithCreationDialog(
+        context,
+        outcome.staged,
+        urls.length,
+        0,
+        outcome.failedCount,
+        onProgress
+      );
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE batch dialog unexpected err=' + String(e));
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        message: '保存原图失败，请稍后重试'
+      };
+    } finally {
+      ImageSaveHelper.cleanupTempPaths(tempPaths);
+    }
+  }
+
+  /**
+   * 配合 SaveButton（SAVE_ALL）1 分钟临时授权批量保存全部原图（首次授权后免弹窗）：
+   * - 先限流并发拉取全部原图至沙箱临时文件，再按原顺序逐张 createAsset 写入相册；
+   * - 若因弱网下载耗时超出 60s 导致后续 createAsset 返回 201/13900012，无缝将剩余图片交给一次 showAssetsCreationDialog 兜底完成。
+   */
+  static async saveBatchAfterSecurityClick(
+    context: common.UIAbilityContext,
+    rawUrls: string[],
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<ImageBatchSaveResult> {
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: 0,
+        totalCount: 0,
+        message: '图片地址无效'
+      };
+    }
+    const batchId: string = String(Date.now());
+    let tempPaths: string[] = [];
+    try {
+      const outcome: BatchStageOutcome = await ImageSaveHelper.stageBatchImagesToTemp(
+        context,
+        urls,
+        batchId,
+        onProgress
+      );
+      tempPaths = outcome.tempPaths;
+      if (outcome.staged.length === 0) {
+        return {
+          ok: false,
+          canceled: false,
+          savedCount: 0,
+          failedCount: urls.length,
+          totalCount: urls.length,
+          message: '图片下载失败，请检查网络后重试'
+        };
+      }
+
+      const helper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(context);
+      let savedCount: number = 0;
+      let failedCount: number = outcome.failedCount;
+      if (onProgress !== undefined) {
+        onProgress({ phase: 'save', completed: 0, total: urls.length });
+      }
+
+      for (let i = 0; i < outcome.staged.length; i++) {
+        const item: StagedTempImage = outcome.staged[i];
+        let srcPath: string = item.tempPath;
+        let assetUri: string = '';
+        let authExpired: boolean = false;
+        try {
+          assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, item.ext);
+        } catch (firstErr) {
+          const firstCode: number = extractImageSaveErrCode(firstErr as Object);
+          if (isImageSavePermissionDeniedCode(firstCode)) {
+            authExpired = true;
+          } else if (item.ext !== 'jpg') {
+            const jpgPath: string = await ImageSaveHelper.transcodeTempFileToJpeg(
+              context,
+              item.tempPath,
+              batchId,
+              item.index
+            );
+            if (jpgPath !== '') {
+              tempPaths.push(jpgPath);
+              srcPath = jpgPath;
+              try {
+                assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
+              } catch (secondErr) {
+                const secondCode: number = extractImageSaveErrCode(secondErr as Object);
+                if (isImageSavePermissionDeniedCode(secondCode)) {
+                  authExpired = true;
+                } else {
+                  DiagLog.record('APP', 'IMG_SAVE batch createAsset jpg err=' + String(secondErr));
+                }
+              }
+            }
+          } else {
+            DiagLog.record('APP', 'IMG_SAVE batch createAsset err=' + String(firstErr));
+          }
+        }
+
+        if (authExpired) {
+          DiagLog.record('APP', 'IMG_SAVE batch createAsset auth fallback at idx=' + String(i));
+          return await ImageSaveHelper.commitStagedWithCreationDialog(
+            context,
+            outcome.staged.slice(i),
+            urls.length,
+            savedCount,
+            failedCount,
+            onProgress
+          );
+        }
+
+        if (!isValidPhotoAssetUri(assetUri)) {
+          failedCount += 1;
+          continue;
+        }
+        const copied: boolean = await ImageSaveHelper.copyLocalFileToUri(srcPath, assetUri);
+        if (copied) {
+          savedCount += 1;
+        } else {
+          failedCount += 1;
+        }
+        if (onProgress !== undefined) {
+          onProgress({ phase: 'save', completed: savedCount, total: urls.length });
+        }
+      }
+
+      const ok: boolean = savedCount > 0;
+      return {
+        ok: ok,
+        canceled: false,
+        savedCount: savedCount,
+        failedCount: failedCount,
+        totalCount: urls.length,
+        message: buildBatchImageSaveSummary(savedCount, failedCount, urls.length, false)
+      };
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE batch sec unexpected err=' + String(e));
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        message: '保存原图失败，请稍后重试'
+      };
+    } finally {
+      ImageSaveHelper.cleanupTempPaths(tempPaths);
     }
   }
 }

@@ -2059,6 +2059,7 @@ export struct StoryCommentSheetView {
                       stack: this.getStack(),
                       rawUrl: link.url !== '' ? link.url : link.key,
                       titleHint: link.title,
+                      linkKind: link.kind,
                       isPlayerOrStoryTop: true,
                       onBeforeNavigate: () => {
                         this.onRequestClose();
@@ -2234,6 +2235,7 @@ export struct StoryCommentSheetView {
                             stack: this.getStack(),
                             rawUrl: link.url !== '' ? link.url : link.key,
                             titleHint: link.title,
+                            linkKind: link.kind,
                             isPlayerOrStoryTop: true,
                             onBeforeNavigate: () => {
                               this.onRequestClose();
@@ -2485,6 +2487,7 @@ export struct StoryCommentSheetView {
                   stack: this.getStack(),
                   rawUrl: link.url !== '' ? link.url : link.key,
                   titleHint: link.title,
+                  linkKind: link.kind,
                   isPlayerOrStoryTop: true,
                   onBeforeNavigate: () => {
                     this.onRequestClose();
@@ -3514,6 +3517,7 @@ struct StoryCommentSortPane {
                           stack: this.getStack(),
                           rawUrl: link.url !== '' ? link.url : link.key,
                           titleHint: link.title,
+                          linkKind: link.kind,
                           isPlayerOrStoryTop: true,
                           onBeforeNavigate: () => {
                             this.onRequestClose();

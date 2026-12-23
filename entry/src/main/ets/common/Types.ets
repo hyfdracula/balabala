@@ -306,7 +306,7 @@ export interface CommentJumpLink {
   key: string;
   title: string;
   url: string;
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink' | 'web'
 }
 
 export interface CommentItem {

@@ -5,10 +5,19 @@ import {
   resolveBigImageThumbCompleteSize,
   shouldApplyBigImageThumbSize
 } from './BigImageSizeRules';
+import {
+  isNonEmptyBigImageUrl,
+  normalizeBigImageUrl,
+  resolveBigImagePaneTargetUrl
+} from './BigImageViewerRules';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroRectVp, HeroTransition } from './HeroTransition';
 import { ImageExifOrientation } from './ImageExifOrientation';
+import {
+  canTriggerBigImageCanvasLongPress,
+  IMAGE_CANVAS_LONG_PRESS_DURATION_MS
+} from './ImageSaveRules';
 import { Motion } from './Motion';
 
 const ZOOM_MIN: number = 1.0;
@@ -52,6 +61,7 @@ export struct BigImageZoomPane {
   onPanStateChange: (idx: number, panning: boolean, panY: number, vertPanned: boolean) => void = () => {};
   onLoadingStateChange: (idx: number, loading: boolean, degraded: boolean) => void = () => {};
   onSingleTap: () => void = () => {};
+  onLongPress: () => void = () => {};
 
   @State private zoomScale: number = 1;
   @State private panX: number = 0;
@@ -83,6 +93,8 @@ export struct BigImageZoomPane {
   private touchDownY: number = 0;
   private touchMovedTooFar: boolean = false;
   private panOrPinchInTouch: boolean = false;
+  private longPressInTouch: boolean = false;
+  private lastLongPressAt: number = 0;
   private loadedUrls: Set<string> = new Set<string>();
   private loadSeq: number = 0;
   private loadingHintActive: boolean = false;
@@ -145,25 +157,25 @@ export struct BigImageZoomPane {
     return Number.isFinite(this.viewH) && this.viewH > 100 ? this.viewH : HeroTransition.currentWinH();
   }
 
+  private safeThumbUrl(): string {
+    return normalizeBigImageUrl(this.thumbUrl);
+  }
+
   private resolveTargetUrl(): string {
-    if (this.thumbUrl === '') {
-      return '';
-    }
-    if (this.fallbackLevel >= 2) {
-      return this.thumbUrl;
-    }
-    if (this.fallbackLevel === 1) {
-      const hd: string = Format.bigImgUrl(this.thumbUrl, 'hd');
-      return hd !== '' ? hd : this.thumbUrl;
-    }
-    const target: string = Format.bigImgUrl(this.thumbUrl, this.quality);
-    return target !== '' ? target : this.thumbUrl;
+    return resolveBigImagePaneTargetUrl(
+      this.thumbUrl,
+      this.quality,
+      this.fallbackLevel,
+      (raw: string, q: string): string => Format.bigImgUrl(raw, q)
+    );
   }
 
   private shouldShowThumbUnderlay(): boolean {
-    return this.thumbUrl !== '' &&
-      this.resolvedUrl !== '' &&
-      this.resolvedUrl !== this.thumbUrl &&
+    const thumb: string = this.safeThumbUrl();
+    const resolved: string = normalizeBigImageUrl(this.resolvedUrl);
+    return thumb !== '' &&
+      resolved !== '' &&
+      resolved !== thumb &&
       !this.hdLoaded;
   }
 
@@ -173,13 +185,17 @@ export struct BigImageZoomPane {
   }
 
   private syncTargetUrl(): void {
+    if (this.disposed) {
+      return;
+    }
     this.loadSeq += 1;
     const seq: number = this.loadSeq;
     this.clearLoadingHintTimer();
+    const thumb: string = this.safeThumbUrl();
     const nextUrl: string = this.resolveTargetUrl();
     this.resolvedUrl = nextUrl;
 
-    if (nextUrl === '') {
+    if (!isNonEmptyBigImageUrl(nextUrl)) {
       this.resolvedOrient = ImageRotateOrientation.UP;
       this.orientReady = true;
       this.hdLoaded = true;
@@ -207,7 +223,7 @@ export struct BigImageZoomPane {
       });
     }
 
-    if (nextUrl === this.thumbUrl) {
+    if (nextUrl === thumb) {
       this.hdLoaded = true;
       this.notifyLoadingState(false);
       return;
@@ -227,11 +243,17 @@ export struct BigImageZoomPane {
   }
 
   private onSourceOrQualityChange(): void {
+    if (this.disposed) {
+      return;
+    }
     this.fallbackLevel = 0;
     this.syncTargetUrl();
   }
 
   private onActiveChange(): void {
+    if (this.disposed) {
+      return;
+    }
     if (this.activeIndex === this.slideIndex) {
       this.onLoadingStateChange(this.slideIndex, this.loadingHintActive, this.fallbackLevel > 0);
       this.reportPanState(true);
@@ -255,6 +277,9 @@ export struct BigImageZoomPane {
   }
 
   private onViewportResize(): void {
+    if (this.disposed) {
+      return;
+    }
     const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
     this.panX = bounds.maxX <= 0.5 ? 0 : this.clampRange(this.panX, -bounds.maxX, bounds.maxX);
     this.panY = (bounds.maxY - bounds.minY) <= 0.5 ? 0 : this.clampRange(this.panY, bounds.minY, bounds.maxY);
@@ -262,7 +287,7 @@ export struct BigImageZoomPane {
   }
 
   private onResetSeqChange(): void {
-    if (this.activeIndex !== this.slideIndex) {
+    if (this.disposed || this.activeIndex !== this.slideIndex) {
       return;
     }
     if (this.zoomScale > ZOOM_ACTIVE_EPS || this.panX !== 0 || this.panY !== 0) {
@@ -447,15 +472,16 @@ export struct BigImageZoomPane {
       if (failedUrl !== this.resolvedUrl) {
         return;
       }
-      if (this.fallbackLevel === 0 && this.quality === 'orig') {
-        const hdUrl: string = Format.bigImgUrl(this.thumbUrl, 'hd');
-        if (hdUrl !== '' && hdUrl !== failedUrl && hdUrl !== this.thumbUrl) {
+      const thumb: string = this.safeThumbUrl();
+      if (this.fallbackLevel === 0 && this.quality === 'orig' && thumb !== '') {
+        const hdUrl: string = Format.bigImgUrl(thumb, 'hd');
+        if (hdUrl !== '' && hdUrl !== failedUrl && hdUrl !== thumb) {
           this.fallbackLevel = 1;
           this.syncTargetUrl();
           return;
         }
       }
-      if (this.fallbackLevel < 2 && failedUrl !== this.thumbUrl && this.thumbUrl !== '') {
+      if (this.fallbackLevel < 2 && failedUrl !== thumb && thumb !== '') {
         this.fallbackLevel = 2;
         this.syncTargetUrl();
         return;
@@ -688,14 +714,34 @@ export struct BigImageZoomPane {
   }
 
   private handleSingleTap(): void {
-    if (this.disabled || this.isPinching || this.isPanning || this.touchMovedTooFar || this.panOrPinchInTouch) {
+    if (this.disabled || this.isPinching || this.isPanning || this.touchMovedTooFar ||
+      this.panOrPinchInTouch || this.longPressInTouch) {
       return;
     }
     const now: number = Date.now();
-    if ((now - this.lastPinchEndAt) < 520 || (now - this.lastPanEndAt) < 520) {
+    if ((now - this.lastPinchEndAt) < 520 || (now - this.lastPanEndAt) < 520 || (now - this.lastLongPressAt) < 600) {
       return;
     }
     this.onSingleTap();
+  }
+
+  private handleLongPress(): void {
+    const now: number = Date.now();
+    if (!canTriggerBigImageCanvasLongPress(
+      this.disabled,
+      this.isPinching,
+      this.isPanning,
+      this.touchMovedTooFar,
+      this.panOrPinchInTouch,
+      now,
+      this.lastPinchEndAt,
+      this.lastPanEndAt
+    )) {
+      return;
+    }
+    this.longPressInTouch = true;
+    this.lastLongPressAt = now;
+    this.onLongPress();
   }
 
   build() {
@@ -703,11 +749,11 @@ export struct BigImageZoomPane {
       Stack({ alignContent: Alignment.Center }) {
         Stack({ alignContent: Alignment.Center }) {
           if (this.shouldShowThumbUnderlay()) {
-            Image(this.thumbUrl)
+            Image(this.safeThumbUrl())
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Contain)
-              .orientation(Format.imageOrientation(this.thumbUrl))
+              .orientation(Format.imageOrientation(this.safeThumbUrl()))
               .interpolation(ImageInterpolation.High)
               .draggable(false)
               .onComplete((ev) => {
@@ -765,6 +811,7 @@ export struct BigImageZoomPane {
           this.touchDownY = ev.touches[0].windowY;
           this.touchMovedTooFar = false;
           this.panOrPinchInTouch = false;
+          this.longPressInTouch = false;
         } else if (ev.touches.length >= 2) {
           this.touchMovedTooFar = true;
           this.panOrPinchInTouch = true;
@@ -784,7 +831,22 @@ export struct BigImageZoomPane {
     })
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
       if (current.getType() === GestureControl.GestureType.TAP_GESTURE && !current.isBuiltIn()) {
-        if (this.isPinching || this.isPanning || this.touchMovedTooFar || this.panOrPinchInTouch) {
+        if (this.isPinching || this.isPanning || this.touchMovedTooFar ||
+          this.panOrPinchInTouch || this.longPressInTouch) {
+          return GestureJudgeResult.REJECT;
+        }
+      }
+      if (current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE && !current.isBuiltIn()) {
+        if (event.fingerList.length >= 2 || !canTriggerBigImageCanvasLongPress(
+          this.disabled,
+          this.isPinching,
+          this.isPanning,
+          this.touchMovedTooFar,
+          this.panOrPinchInTouch,
+          Date.now(),
+          this.lastPinchEndAt,
+          this.lastPanEndAt
+        )) {
           return GestureJudgeResult.REJECT;
         }
       }
@@ -844,6 +906,10 @@ export struct BigImageZoomPane {
           })
           .onActionCancel(() => {
             this.handlePanEnd(null);
+          }),
+        LongPressGesture({ fingers: 1, repeat: false, duration: IMAGE_CANVAS_LONG_PRESS_DURATION_MS })
+          .onAction(() => {
+            this.handleLongPress();
           }),
         GestureGroup(
           GestureMode.Exclusive,

@@ -192,7 +192,7 @@ export class Format {
    * GIF 与 SVG 不支持 orientation 旋转属性，保持默认 UP。
    */
   static imageOrientation(raw: string): ImageRotateOrientation {
-    if (raw === '' || Format.isGifImg(raw)) {
+    if (raw === undefined || raw === null || raw === '' || Format.isGifImg(raw)) {
       return ImageRotateOrientation.UP;
     }
     const orig: string = Format.origImgUrl(raw);

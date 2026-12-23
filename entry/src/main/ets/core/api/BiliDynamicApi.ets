@@ -3,7 +3,12 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
-import { hasCommercialUrlInText, isCommercialUrl } from '../../common/CommentLinkHelper';
+import {
+  hasCommercialUrlInText,
+  isBiliHostOrShortlinkUrl,
+  isCommercialUrl,
+  isPlainHttpWebUrl
+} from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import {
   DynamicUpdateParseResult,
@@ -482,16 +487,14 @@ function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJump
     if (rawJump === '' || isCommercialUrl(rawJump)) {
       continue;
     }
-    const parsed: ParsedBiliLink | null = parseBiliLink(rawJump);
-    if (parsed === null) {
-      continue;
-    }
     const origText: string = asStr(node['orig_text']).trim();
     const nodeText: string = asStr(node['text']).trim();
     const key: string = origText !== '' ? origText : nodeText;
     if (key === '') {
       continue;
     }
+    const allowBiliParse: boolean = !isPlainHttpWebUrl(rawJump) || isBiliHostOrShortlinkUrl(rawJump);
+    const parsed: ParsedBiliLink | null = allowBiliParse ? parseBiliLink(rawJump) : null;
     let dup: boolean = false;
     for (let j = 0; j < out.length; j++) {
       if (out[j].key === key) {
@@ -500,6 +503,22 @@ function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJump
       }
     }
     if (dup) {
+      continue;
+    }
+    if (parsed === null) {
+      if ((nodeType === 'RICH_TEXT_NODE_TYPE_WEB' || isPlainHttpWebUrl(key)) &&
+        rawJump.toLowerCase().indexOf('search.bilibili.com') < 0 &&
+        isPlainHttpWebUrl(rawJump)) {
+        const webTitle: string = isPlainHttpWebUrl(key)
+          ? key
+          : ((nodeText !== '' && nodeText !== '网页链接') ? nodeText : key);
+        out.push({
+          key: key,
+          title: webTitle,
+          url: rawJump,
+          kind: 'web'
+        });
+      }
       continue;
     }
     const isGenericLabel: boolean = nodeText === '' || nodeText === '网页链接' || /^https?:\/\//i.test(nodeText);

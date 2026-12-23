@@ -1,6 +1,9 @@
 import { BiliHttp } from '../core/net/BiliHttp';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
-import { IncomingLinkPayload, ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import { AppCtx } from './AppCtx';
+import { IncomingLinkPayload, ParsedBiliLink } from './BiliLinkParser';
+import { isPlainHttpWebUrl, LinkOpenPlan, planLinkOpen } from './CommentLinkHelper';
+import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
 import { pushFreshPlayerRoute } from './NavRouteHelper';
@@ -18,6 +21,7 @@ export interface InAppLinkOpenOptions {
   stack: NavPathStack;
   rawUrl: string;
   titleHint?: string;
+  linkKind?: string;
   isPlayerOrStoryTop?: boolean;
   onBeforeNavigate?: () => void;
   onInPlaceVideo?: (link: ParsedBiliLink, titleHint: string) => boolean;
@@ -27,11 +31,25 @@ export interface InAppLinkOpenOptions {
 /**
  * 评论区 / 站内链接统一跳转调度器：
  * - 支持视频（BV/av + 分P/空降时间）、番剧（ep/ss）、直播间、UP 空间、专栏（cv）、图文（opus）、动态（t.bilibili.com/dynamic）；
- * - 支持 b23.tv / b22.top / acg.tv 短链自动追踪重定向后再路由；
+ * - 支持 b23.tv / b22.top / acg.tv 短链自动追踪重定向后再路由，若落到普通网页则交由系统默认浏览器打开；
+ * - 其余明文 http/https 链接（含 B 站非原生网页如 /toy/ 与第三方外链）统一用系统默认浏览器打开，不拉起内置浏览器；
  * - 在播放页/短视频页内跨模式跳转播放器时自动经由 Index 根路由接管，避免双播放器冲突。
  */
 export class BiliLinkNavigator {
   private static navSeq: number = 0;
+
+  private static async openInSystemBrowser(targetUrl: string): Promise<void> {
+    const clean: string = targetUrl.trim();
+    if (!isPlainHttpWebUrl(clean)) {
+      Toast.info('暂不支持跳转该链接');
+      return;
+    }
+    const opened: boolean = await AppCtx.openSystemUrl(clean);
+    if (!opened) {
+      Format.copyText(clean);
+      Toast.info('未能拉起系统浏览器，已复制链接');
+    }
+  }
 
   private static dispatchViaRootIncoming(link: ParsedBiliLink): void {
     const payload: IncomingLinkPayload = {
@@ -81,8 +99,14 @@ export class BiliLinkNavigator {
     const seq: number = ++BiliLinkNavigator.navSeq;
     const titleHint: string = (opts.titleHint ?? '').trim();
 
-    let parsed: ParsedBiliLink | null = parseBiliLink(cleanUrl);
-    if (parsed === null) {
+    const initialPlan: LinkOpenPlan = planLinkOpen(cleanUrl, opts.linkKind);
+    if (initialPlan.mode === 'system_browser') {
+      Haptics.tap();
+      await BiliLinkNavigator.openInSystemBrowser(initialPlan.url);
+      return;
+    }
+    let parsed: ParsedBiliLink | null = initialPlan.parsed;
+    if (initialPlan.mode !== 'bili' || parsed === null) {
       Toast.info('暂不支持跳转该链接');
       return;
     }
@@ -99,18 +123,25 @@ export class BiliLinkNavigator {
         Toast.err('短链解析失败，请稍后重试');
         return;
       }
-      parsed = parseBiliLink(resolved);
-      if (parsed !== null && parsed.kind === 'shortlink' && parsed.shortUrl !== '' && parsed.shortUrl !== firstShort) {
-        const chainedResolved: string = await BiliHttp.resolveRedirectUrl(parsed.shortUrl);
+      let resolvedPlan: LinkOpenPlan = planLinkOpen(resolved);
+      if (resolvedPlan.mode === 'bili' && resolvedPlan.parsed !== null &&
+        resolvedPlan.parsed.kind === 'shortlink' &&
+        resolvedPlan.parsed.shortUrl !== '' && resolvedPlan.parsed.shortUrl !== firstShort) {
+        const chainedResolved: string = await BiliHttp.resolveRedirectUrl(resolvedPlan.parsed.shortUrl);
         if (seq !== BiliLinkNavigator.navSeq) {
           return;
         }
         if (chainedResolved !== '') {
           resolved = chainedResolved;
-          parsed = parseBiliLink(resolved);
+          resolvedPlan = planLinkOpen(resolved);
         }
       }
-      if (parsed === null || parsed.kind === 'shortlink') {
+      if (resolvedPlan.mode === 'system_browser') {
+        await BiliLinkNavigator.openInSystemBrowser(resolvedPlan.url);
+        return;
+      }
+      parsed = resolvedPlan.parsed;
+      if (resolvedPlan.mode !== 'bili' || parsed === null || parsed.kind === 'shortlink') {
         Toast.info('暂不支持跳转该外部链接');
         return;
       }

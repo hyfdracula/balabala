@@ -1486,6 +1486,7 @@ export struct DynamicDetailPage {
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
+      linkKind: link.kind,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
           this.subSheetOpen = false;

@@ -1480,12 +1480,37 @@ export struct ArticleDetailPage {
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
+      linkKind: link.kind,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
           this.subSheetOpen = false;
         }
       }
     });
+  }
+
+  private openArticleImageGallery(targetBlockIdx: number): void {
+    const urls: string[] = [];
+    const nodeIds: string[] = [];
+    let mappedIdx: number = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b: ArticleBlock = this.blocks[i];
+      if (b.kind === 'image' && b.imageUrl !== '') {
+        if (i === targetBlockIdx) {
+          mappedIdx = urls.length;
+        }
+        urls.push(b.imageUrl);
+        nodeIds.push('hl_art_img_' + this.param.id + '_' + i);
+      }
+    }
+    if (urls.length === 0) {
+      return;
+    }
+    if (urls.length === 1) {
+      HeroTransition.openBigImage(this.getUIContext(), urls[0], nodeIds[0], Tokens.rMd);
+      return;
+    }
+    HeroTransition.openBigImageGallery(this.getUIContext(), urls, mappedIdx, nodeIds, Tokens.rMd);
   }
 
   private openCommentAuthorSpace(c: CommentItem, closeSubSheet: boolean = false): void {
@@ -2197,12 +2222,7 @@ export struct ArticleDetailPage {
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
                       Haptics.tap();
-                      HeroTransition.openBigImage(
-                        this.getUIContext(),
-                        blk.imageUrl,
-                        'hl_art_img_' + this.param.id + '_' + idx,
-                        Tokens.rMd
-                      );
+                      this.openArticleImageGallery(idx);
                     })
                 } else if (blk.kind === 'heading') {
                   Text(blk.text)
@@ -2217,7 +2237,11 @@ export struct ArticleDetailPage {
                     content: blk.text,
                     fontSizeVal: 15,
                     fontColorVal: Tokens.fg,
-                    lineHeightVal: 25
+                    lineHeightVal: 25,
+                    enableLinks: true,
+                    onLinkClick: (link: CommentJumpLink) => {
+                      this.openCommentLink(link, false);
+                    }
                   })
                 }
               }, (_b: ArticleBlock, idx: number) => 'ab_' + idx)

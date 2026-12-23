@@ -199,18 +199,26 @@ export class AppCtx {
   }
 
   static async openSystemUrl(url: string): Promise<boolean> {
-    if (AppCtx.abilityCtx === null || url.trim() === '') {
+    const clean: string = url.trim();
+    if (AppCtx.abilityCtx === null || clean === '') {
       return false;
     }
     const want: Want = {
       action: 'ohos.want.action.viewData',
       entities: ['entity.system.browsable'],
-      uri: url.trim()
+      uri: clean
     };
     try {
       await AppCtx.abilityCtx.startAbility(want);
       return true;
     } catch (_e) {
+      if (/^https?:\/\//i.test(clean)) {
+        try {
+          await AppCtx.abilityCtx.openLink(clean, { appLinkingOnly: false });
+          return true;
+        } catch (_e2) {
+        }
+      }
       return false;
     }
   }

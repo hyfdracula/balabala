@@ -230,7 +230,8 @@ export struct WhisperChatPage {
     void BiliLinkNavigator.open({
       stack: this.stack,
       rawUrl: target,
-      titleHint: link.title
+      titleHint: link.title,
+      linkKind: link.kind
     });
   }
 
@@ -1103,5 +1104,13 @@ export struct WhisperChatPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      return false;
+    })
   }
 }

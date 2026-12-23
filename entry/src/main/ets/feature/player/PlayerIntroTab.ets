@@ -14,11 +14,13 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
+import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
+  CommentJumpLink,
   VideoBgmTrack,
   VideoCardItem,
   VideoPagePart,
@@ -304,6 +306,7 @@ export struct PlayerIntroTabView {
   onOpenAllStaff: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
   onOpenNoticeLink: (url: string) => void = () => {};
+  onOpenDescLink: (link: CommentJumpLink) => void = () => {};
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
@@ -371,6 +374,7 @@ export struct PlayerIntroTabView {
   private partsVerifyTimer: number = -1;
   private seasonVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
+  private lastDescLinkTapAt: number = 0;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -1059,18 +1063,26 @@ export struct PlayerIntroTabView {
           }
 
           if (this.hasDetail && this.desc !== '') {
-            Text(this.desc)
-              .fontSize(Tokens.fsCaption)
-              .fontColor(this.pal.dim)
-              .lineHeight(19)
-              .maxLines(this.descExpanded ? 30 : 2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
+            RichEmoteText({
+              content: this.desc,
+              fontSizeVal: Tokens.fsCaption,
+              fontColorVal: this.pal.dim,
+              lineHeightVal: 19,
+              maxLinesVal: this.descExpanded ? 30 : 2,
+              enableLinks: true,
+              onLinkClick: (link: CommentJumpLink) => {
+                this.lastDescLinkTapAt = Date.now();
+                this.onOpenDescLink(link);
+              }
+            })
           }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .onClick(() => {
+          if ((Date.now() - this.lastDescLinkTapAt) < 280) {
+            return;
+          }
           this.onToggleDescExpanded();
         })
 

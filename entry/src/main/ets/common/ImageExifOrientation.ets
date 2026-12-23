@@ -1,5 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { BiliHttp, HttpBytesResult } from '../core/net/BiliHttp';
+import { isNonEmptyBigImageUrl } from './BigImageViewerRules';
 import { Format } from './Format';
 
 const MAX_CACHE_ENTRIES: number = 256;
@@ -25,7 +26,7 @@ export class ImageExifOrientation {
     new Map<string, Promise<ImageRotateOrientation>>();
 
   static needsProbe(rawUrl: string): boolean {
-    if (rawUrl === '') {
+    if (!isNonEmptyBigImageUrl(rawUrl)) {
       return false;
     }
     const lower: string = rawUrl.toLowerCase();
@@ -58,6 +59,9 @@ export class ImageExifOrientation {
   }
 
   static getCached(url: string): ImageRotateOrientation | undefined {
+    if (!isNonEmptyBigImageUrl(url)) {
+      return undefined;
+    }
     return ImageExifOrientation.cache.get(url);
   }
 
@@ -79,7 +83,7 @@ export class ImageExifOrientation {
   }
 
   static async resolve(url: string): Promise<ImageRotateOrientation> {
-    if (!ImageExifOrientation.needsProbe(url)) {
+    if (!isNonEmptyBigImageUrl(url) || !ImageExifOrientation.needsProbe(url)) {
       return ImageRotateOrientation.UP;
     }
     const cached: ImageRotateOrientation | undefined = ImageExifOrientation.cache.get(url);

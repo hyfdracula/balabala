@@ -13335,6 +13335,7 @@ export struct PlayerPage {
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
+      linkKind: link.kind,
       isPlayerOrStoryTop: true,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
@@ -20666,6 +20667,9 @@ export struct PlayerPage {
           rawUrl: url,
           titleHint: '内容说明'
         });
+      },
+      onOpenDescLink: (link: CommentJumpLink) => {
+        this.openCommentLink(link, false);
       },
       onOpenChargeQa: () => {
         const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;

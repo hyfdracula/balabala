@@ -1612,6 +1612,7 @@ export struct MessagesPage {
                   stack: this.stack,
                   rawUrl: link.url !== '' ? link.url : link.key,
                   titleHint: link.title,
+                  linkKind: link.kind,
                   onBeforeNavigate: () => {
                     this.threadSheetOpen = false;
                   }
@@ -1720,6 +1721,7 @@ export struct MessagesPage {
                         stack: this.stack,
                         rawUrl: link.url !== '' ? link.url : link.key,
                         titleHint: link.title,
+                        linkKind: link.kind,
                         onBeforeNavigate: () => {
                           this.threadSheetOpen = false;
                         }

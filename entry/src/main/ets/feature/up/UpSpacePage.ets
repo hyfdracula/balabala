@@ -1486,7 +1486,8 @@ export struct UpSpacePage {
     void BiliLinkNavigator.open({
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
-      titleHint: link.title
+      titleHint: link.title,
+      linkKind: link.kind
     });
   }
 

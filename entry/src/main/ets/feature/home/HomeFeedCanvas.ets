@@ -83,6 +83,14 @@ import {
   shouldTriggerFrameBeginLoadMore
 } from './HomeFeedLoadMoreRules';
 import {
+  HomeSubSpec,
+  HomeSubSyncPlan,
+  InitialHomeSubResolution,
+  resolveHomeSubChannelSyncPlan,
+  resolveInitialHomeSubSelection,
+  subSpecsForTab
+} from './HomeSubChannelRules';
+import {
   applyVideoNotInterested,
   CardRect,
   filterListAfterNotInterested,
@@ -94,80 +102,49 @@ import {
 } from './VideoCardView';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
 
-export interface HomeSubSpec {
-  key: string;
-  strId: string;
-  numId: number;
-}
+export { HomeSubSpec, subSpecsForTab } from './HomeSubChannelRules';
 
 interface MergedRcmdResult {
   items: VideoCardItem[];
   freshCount: number;
 }
 
-const HOT_SUB_SPECS: HomeSubSpec[] = [
-  { key: 'popular', strId: 'popular', numId: 0 },
-  { key: 'weekly', strId: 'weekly', numId: 0 },
-  { key: 'precious', strId: 'precious', numId: 0 }
-];
-
-const BANGUMI_SUB_SPECS: HomeSubSpec[] = [
-  { key: '1', strId: '', numId: 1 },
-  { key: '4', strId: '', numId: 4 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '2', strId: '', numId: 2 },
-  { key: '5', strId: '', numId: 5 }
-];
-
-const RANK_SUB_SPECS: HomeSubSpec[] = [
-  { key: '0', strId: '', numId: 0 },
-  { key: '1', strId: '', numId: 1 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '4', strId: '', numId: 4 },
-  { key: '36', strId: '', numId: 36 },
-  { key: '188', strId: '', numId: 188 },
-  { key: '234', strId: '', numId: 234 },
-  { key: '223', strId: '', numId: 223 },
-  { key: '160', strId: '', numId: 160 },
-  { key: '211', strId: '', numId: 211 },
-  { key: '119', strId: '', numId: 119 },
-  { key: '181', strId: '', numId: 181 }
-];
-
-const LIVE_SUB_SPECS: HomeSubSpec[] = [
-  { key: '0', strId: '', numId: 0 },
-  { key: '-1', strId: '', numId: -1 },
-  { key: '2', strId: '', numId: 2 },
-  { key: '3', strId: '', numId: 3 },
-  { key: '6', strId: '', numId: 6 },
-  { key: '1', strId: '', numId: 1 },
-  { key: '9', strId: '', numId: 9 },
-  { key: '5', strId: '', numId: 5 }
-];
-
-export function subSpecsForTab(tabId: string): HomeSubSpec[] {
-  if (tabId === 'hot') {
-    return HOT_SUB_SPECS;
-  }
-  if (tabId === 'bangumi') {
-    return BANGUMI_SUB_SPECS;
-  }
-  if (tabId === 'rank') {
-    return RANK_SUB_SPECS;
-  }
-  if (tabId === 'live') {
-    return LIVE_SUB_SPECS;
-  }
-  return [];
-}
-
 export class HomePaneBridge {
+  pendingSubStr: string | undefined = undefined;
+  pendingSubNum: number | undefined = undefined;
+  private subStrHandler: ((next: string) => void) | null = null;
+  private subNumHandler: ((next: number) => void) | null = null;
   ensureLoaded: (triggerBloom: boolean) => void = () => {};
   scrollToTop: (andRefresh: boolean) => void = () => {};
   refresh: (triggerBloom: boolean) => void = () => {};
   onAuthRefresh: () => void = () => {};
-  switchSubStr: (next: string) => void = () => {};
-  switchSubNum: (next: number) => void = () => {};
+  switchSubStr: (next: string) => void = (next: string) => {
+    if (this.subStrHandler !== null) {
+      this.pendingSubStr = undefined;
+      this.subStrHandler(next);
+    } else {
+      this.pendingSubStr = next;
+    }
+  };
+  switchSubNum: (next: number) => void = (next: number) => {
+    if (this.subNumHandler !== null) {
+      this.pendingSubNum = undefined;
+      this.subNumHandler(next);
+    } else {
+      this.pendingSubNum = next;
+    }
+  };
+  bindSubSwitchHandlers(
+    onSubStr: (next: string) => void,
+    onSubNum: (next: number) => void
+  ): void {
+    this.subStrHandler = onSubStr;
+    this.subNumHandler = onSubNum;
+  }
+  unbindSubSwitchHandlers(): void {
+    this.subStrHandler = null;
+    this.subNumHandler = null;
+  }
   isMorphArmed: () => boolean = () => true;
   armMorphPreFrame: () => void = () => {};
   disarmMorph: () => void = () => {};
@@ -2981,8 +2958,6 @@ export struct HomeFeedCanvas {
 @Component
 export struct HomeChannelPane {
   tabId: string = 'rcmd';
-  initialSubStr: string = 'popular';
-  initialSubNum: number = 0;
   bridge: HomePaneBridge = new HomePaneBridge();
   sharedItemsCache: Map<string, VideoCardItem[]> = new Map<string, VideoCardItem[]>();
   sharedBangumiCache: Map<number, BangumiCardItem[]> = new Map<number, BangumiCardItem[]>();
@@ -2990,7 +2965,10 @@ export struct HomeChannelPane {
   onHeroTouchChange: (active: boolean, at: number) => void = () => {};
   onFeedWidthMeasure: (w: number) => void = () => {};
 
-  @Prop isActive: boolean = false;
+  @Prop @Watch('onPaneActiveChange') isActive: boolean = false;
+  @Prop @Watch('onSelectedSubStrChange') selectedSubStr: string = 'popular';
+  @Prop @Watch('onSelectedSubNumChange') selectedSubNum: number = 0;
+  @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private activeSubIdx: number = 0;
@@ -2999,19 +2977,48 @@ export struct HomeChannelPane {
   private subBridges: Map<string, HomePaneBridge> = new Map<string, HomePaneBridge>();
   private subSwiperCtrl: SwiperController = new SwiperController();
   private subSwiperInitIdx: number = 0;
+  private subSwiperBuiltIdx: number = 0;
+  private subSwiperActualIdx: number = -1;
+  private subSwiperDispatchedIdx: number = -1;
+  private subSwiperReady: boolean = false;
+  private desiredSubStr: string = 'popular';
+  private desiredSubNum: number = 0;
 
   aboutToAppear(): void {
     this.subSpecs = subSpecsForTab(this.tabId);
+    this.desiredSubStr = this.selectedSubStr;
+    this.desiredSubNum = this.selectedSubNum;
     if (this.subSpecs.length > 0) {
-      const initIdx: number = this.tabId === 'hot'
-        ? this.findSubIdxByStr(this.initialSubStr)
-        : this.findSubIdxByNum(this.initialSubNum);
-      this.activeSubIdx = initIdx;
-      this.subSwiperInitIdx = initIdx;
+      const resolved: InitialHomeSubResolution = resolveInitialHomeSubSelection(
+        this.tabId,
+        this.selectedSubStr,
+        this.selectedSubNum,
+        this.bridge.pendingSubStr,
+        this.bridge.pendingSubNum
+      );
+      this.bridge.pendingSubStr = undefined;
+      this.bridge.pendingSubNum = undefined;
+      this.desiredSubStr = resolved.subStr;
+      this.desiredSubNum = resolved.subNum;
+      this.activeSubIdx = resolved.index;
+      this.subSwiperInitIdx = resolved.index;
+      this.subSwiperBuiltIdx = resolved.index;
+      this.subSwiperActualIdx = -1;
+      this.subSwiperDispatchedIdx = -1;
+      this.subSwiperReady = false;
       for (let i = 0; i < this.subSpecs.length; i++) {
         this.ensureSubBridge(this.subSpecs[i].key);
       }
       this.bindCompositeBridge();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.subSwiperReady = false;
+    this.subSwiperActualIdx = -1;
+    this.subSwiperDispatchedIdx = -1;
+    if (this.subSpecs.length > 0) {
+      this.bridge.unbindSubSwitchHandlers();
     }
   }
 
@@ -3025,24 +3032,6 @@ export struct HomeChannelPane {
     return created;
   }
 
-  private findSubIdxByStr(sub: string): number {
-    for (let i = 0; i < this.subSpecs.length; i++) {
-      if (this.subSpecs[i].strId === sub) {
-        return i;
-      }
-    }
-    return 0;
-  }
-
-  private findSubIdxByNum(sub: number): number {
-    for (let i = 0; i < this.subSpecs.length; i++) {
-      if (this.subSpecs[i].numId === sub) {
-        return i;
-      }
-    }
-    return 0;
-  }
-
   private activeSubBridge(): HomePaneBridge | undefined {
     if (this.activeSubIdx < 0 || this.activeSubIdx >= this.subSpecs.length) {
       return undefined;
@@ -3050,27 +3039,82 @@ export struct HomeChannelPane {
     return this.subBridges.get(this.subSpecs[this.activeSubIdx].key);
   }
 
-  private switchToSubIndex(targetIdx: number): void {
-    if (targetIdx < 0 || targetIdx >= this.subSpecs.length || targetIdx === this.activeSubIdx) {
+  private onSelectedSubStrChange(): void {
+    this.desiredSubStr = this.selectedSubStr;
+    if (this.subSpecs.length > 0 && this.tabId === 'hot') {
+      this.applySubChannelSync(this.desiredSubStr, this.desiredSubNum, true);
+    }
+  }
+
+  private onSelectedSubNumChange(): void {
+    this.desiredSubNum = this.selectedSubNum;
+    if (this.subSpecs.length > 0 && this.tabId !== 'hot') {
+      this.applySubChannelSync(this.desiredSubStr, this.desiredSubNum, true);
+    }
+  }
+
+  private onPaneActiveChange(): void {
+    if (this.subSpecs.length > 0 && this.isActive) {
+      this.reconcileActiveSub(false);
+    }
+  }
+
+  private onShellTabChange(): void {
+    if (this.subSpecs.length > 0 && this.shellTab === 0 && this.isActive) {
+      this.reconcileActiveSub(false);
+    }
+  }
+
+  private reconcileActiveSub(allowAnimate: boolean): void {
+    this.applySubChannelSync(this.desiredSubStr, this.desiredSubNum, allowAnimate);
+  }
+
+  private applySubChannelSync(targetSubStr: string, targetSubNum: number, allowAnimate: boolean): void {
+    const plan: HomeSubSyncPlan = resolveHomeSubChannelSyncPlan({
+      tabId: this.tabId,
+      selectedSubStr: targetSubStr,
+      selectedSubNum: targetSubNum,
+      currentActiveSubIdx: this.activeSubIdx,
+      dispatchedSwiperIdx: this.subSwiperDispatchedIdx,
+      actualSwiperIdx: this.subSwiperActualIdx,
+      swiperReady: this.subSwiperReady,
+      paneActive: this.isActive,
+      shellVisible: this.shellTab === 0,
+      allowAnimate: allowAnimate
+    });
+    if (plan.targetIdx < 0) {
       return;
     }
-    const prevIdx: number = this.activeSubIdx;
-    this.activeSubIdx = targetIdx;
-    setTopBarHidden(false);
-    setDockHidden(false);
-    const targetBridge: HomePaneBridge | undefined = this.subBridges.get(this.subSpecs[targetIdx].key);
-    if (targetBridge !== undefined && this.isActive) {
-      targetBridge.ensureLoaded(false);
+    if (plan.subChanged) {
+      this.activeSubIdx = plan.targetIdx;
     }
-    const animate: boolean = this.isActive;
-    const animMode: SwiperAnimationMode = !animate
-      ? SwiperAnimationMode.NO_ANIMATION
-      : (Math.abs(targetIdx - prevIdx) > 1
-        ? SwiperAnimationMode.FAST_ANIMATION
-        : SwiperAnimationMode.DEFAULT_ANIMATION);
-    try {
-      this.subSwiperCtrl.changeIndex(targetIdx, animMode);
-    } catch (_e) {
+    if (this.subSwiperInitIdx !== plan.targetIdx) {
+      this.subSwiperInitIdx = plan.targetIdx;
+    }
+    if (plan.shouldResetBars) {
+      setTopBarHidden(false);
+      setDockHidden(false);
+    }
+    if (plan.shouldEnsureLoaded) {
+      const targetBridge: HomePaneBridge | undefined = this.subBridges.get(plan.targetKey);
+      if (targetBridge !== undefined) {
+        targetBridge.ensureLoaded(false);
+      }
+    }
+    if (plan.needsSwiperSync) {
+      const animMode: SwiperAnimationMode = plan.animMode === 'none'
+        ? SwiperAnimationMode.NO_ANIMATION
+        : (plan.animMode === 'fast'
+          ? SwiperAnimationMode.FAST_ANIMATION
+          : SwiperAnimationMode.DEFAULT_ANIMATION);
+      try {
+        this.subSwiperCtrl.changeIndex(plan.targetIdx, animMode);
+        this.subSwiperDispatchedIdx = plan.markDispatched ? plan.targetIdx : -1;
+      } catch (_e) {
+        this.subSwiperDispatchedIdx = -1;
+      }
+    } else if (!this.subSwiperReady) {
+      this.subSwiperDispatchedIdx = -1;
     }
   }
 
@@ -3098,14 +3142,20 @@ export struct HomeChannelPane {
         b.onAuthRefresh();
       });
     };
-    this.bridge.switchSubStr = (next: string) => {
-      if (next !== '') {
-        this.switchToSubIndex(this.findSubIdxByStr(next));
+    this.bridge.bindSubSwitchHandlers(
+      (next: string) => {
+        if (next !== '') {
+          this.desiredSubStr = next;
+          this.applySubChannelSync(next, this.desiredSubNum, true);
+        }
+      },
+      (next: number) => {
+        if (Number.isFinite(next)) {
+          this.desiredSubNum = next;
+          this.applySubChannelSync(this.desiredSubStr, next, true);
+        }
       }
-    };
-    this.bridge.switchSubNum = (next: number) => {
-      this.switchToSubIndex(this.findSubIdxByNum(next));
-    };
+    );
     this.bridge.isMorphArmed = () => {
       const b: HomePaneBridge | undefined = this.activeSubBridge();
       return b !== undefined ? b.isMorphArmed() : true;
@@ -3159,8 +3209,8 @@ export struct HomeChannelPane {
     if (this.subSpecs.length === 0) {
       HomeFeedCanvas({
         tabId: this.tabId,
-        initialSubStr: this.initialSubStr,
-        initialSubNum: this.initialSubNum,
+        initialSubStr: this.selectedSubStr,
+        initialSubNum: this.selectedSubNum,
         isActive: this.isActive,
         bridge: this.bridge,
         sharedItemsCache: this.sharedItemsCache,
@@ -3194,7 +3244,17 @@ export struct HomeChannelPane {
       .duration(Motion.swiperDuration(280, this.animationSpeed))
       .curve(Motion.smoothDecelFor(this.animationSpeed))
       .disableSwipe(true)
+      .onAppear(() => {
+        this.subSwiperReady = true;
+        if (this.subSwiperActualIdx < 0) {
+          this.subSwiperActualIdx = this.subSwiperBuiltIdx;
+          this.subSwiperDispatchedIdx = this.subSwiperBuiltIdx;
+        }
+        this.reconcileActiveSub(false);
+      })
       .onChange((idx: number) => {
+        this.subSwiperActualIdx = idx;
+        this.subSwiperDispatchedIdx = idx;
         this.subSwiperInitIdx = idx;
       })
       .width('100%')

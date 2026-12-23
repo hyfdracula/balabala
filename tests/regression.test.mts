@@ -20,6 +20,36 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  buildBatchImageSaveSummary,
+  canBatchSaveImages,
+  canonicalImageOrigKey,
+  canTriggerBigImageCanvasLongPress,
+  chunkImageBatch,
+  formatBatchImageProgressText,
+  IMAGE_BATCH_DOWNLOAD_CONCURRENCY,
+  IMAGE_BATCH_MAX_PER_DIALOG,
+  IMAGE_CANVAS_LONG_PRESS_DURATION_MS,
+  IMAGE_SAVE_AUTH_WINDOW_MS,
+  IMAGE_SAVE_LONG_PRESS_DURATION_MS,
+  IMAGE_SAVE_LONG_PRESS_SUPPRESS_CLICK_MS,
+  isImageSaveAuthWindowValid,
+  isImageSavePermissionDeniedCode,
+  isValidPhotoAssetUri,
+  normalizeBatchImageUrls,
+  shouldSuppressSaveButtonClick
+} from '../entry/src/main/ets/common/ImageSaveRules.ets';
+import {
+  BANGUMI_SUB_SPECS,
+  HOT_SUB_SPECS,
+  LIVE_SUB_SPECS,
+  RANK_SUB_SPECS,
+  resolveHomeSubChannelSyncPlan,
+  resolveHomeSubIndex,
+  resolveInitialHomeSubSelection,
+  subSpecsForTab
+} from '../entry/src/main/ets/feature/home/HomeSubChannelRules.ets';
+
+import {
   DEFAULT_SEARCH_LANDING_ORDER,
   DEFAULT_SEARCH_LANDING_ORDER_KEY,
   isDefaultSearchLandingOrder,
@@ -327,6 +357,17 @@ import {
   shouldApplyBigImageThumbSize,
   shouldRetargetHeroImageBox
 } from '../entry/src/main/ets/common/BigImageSizeRules.ets';
+import {
+  decideBigImageWillDismiss,
+  isNonEmptyBigImageUrl,
+  nextMonotonicBigImageTick,
+  normalizeBigImageUrl,
+  resolveBigImageOpenMountAction,
+  resolveBigImagePaneTargetUrl,
+  resolveBigImageSingleThumbUrl,
+  shouldHandleBigImageOpenTick,
+  shouldScheduleBigImageDisappearCleanup
+} from '../entry/src/main/ets/common/BigImageViewerRules.ets';
 import {
   extractBiliUriFromShareRecords,
   extractIncomingUriFromWant,
@@ -869,9 +910,12 @@ import {
 import {
   extractCommentJumpMeta,
   hasCommercialUrlInText,
+  isBiliHostOrShortlinkUrl,
   isBiliSiteUrlOrId,
   isCommercialShortPath,
-  isCommercialUrl
+  isCommercialUrl,
+  isPlainHttpWebUrl,
+  planLinkOpen
 } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
 import {
@@ -33843,6 +33887,689 @@ describe('Suite 183: Player Intro Collections & Tags Multi-Line Wrap Layout (#55
       ['SettingsRegistry.ets', registrySrc]
     ];
     for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 184: Batch Original Image Save Rules & BigImageViewer Long-Press UX (#525)
+// ============================================================================
+describe('Suite 184: Batch Original Image Save Rules & BigImageViewer Long-Press UX (#525)', () => {
+  it('normalizes and deduplicates multi-image URLs while preserving order and original quality keys', () => {
+    assert.equal(
+      canonicalImageOrigKey('http://i0.hdslb.com/bfs/new_dyn/abc123.jpg@720w.webp'),
+      'https://i0.hdslb.com/bfs/new_dyn/abc123.jpg'
+    );
+    assert.equal(
+      canonicalImageOrigKey('//i1.hdslb.com/bfs/new_dyn/def456.png@1920w_1c.webp'),
+      'https://i1.hdslb.com/bfs/new_dyn/def456.png'
+    );
+    assert.equal(
+      canonicalImageOrigKey('https://example.com/photo@2x.png?id=42'),
+      'https://example.com/photo@2x.png?id=42'
+    );
+    assert.equal(canonicalImageOrigKey('   '), '');
+
+    const raw = [
+      '  ',
+      'https://i0.hdslb.com/bfs/new_dyn/1.jpg@720w.webp',
+      'http://i0.hdslb.com/bfs/new_dyn/1.jpg@1920w.webp',
+      '//i0.hdslb.com/bfs/new_dyn/2.gif',
+      'https://i0.hdslb.com/bfs/new_dyn/3.png',
+      'https://i0.hdslb.com/bfs/new_dyn/2.gif'
+    ];
+    const norm = normalizeBatchImageUrls(raw);
+    assert.deepEqual(norm, [
+      'https://i0.hdslb.com/bfs/new_dyn/1.jpg@720w.webp',
+      '//i0.hdslb.com/bfs/new_dyn/2.gif',
+      'https://i0.hdslb.com/bfs/new_dyn/3.png'
+    ]);
+    assert.equal(canBatchSaveImages(raw), true);
+    assert.equal(canBatchSaveImages(['https://i0.hdslb.com/bfs/new_dyn/only.jpg']), false);
+    assert.equal(
+      canBatchSaveImages([
+        'https://i0.hdslb.com/bfs/new_dyn/dup.jpg@640w.webp',
+        'https://i0.hdslb.com/bfs/new_dyn/dup.jpg'
+      ]),
+      false
+    );
+  });
+
+  it('enforces SaveButton auth window, long-press click suppression, URI validation, and chunking', () => {
+    assert.equal(IMAGE_BATCH_MAX_PER_DIALOG, 100);
+    assert.equal(IMAGE_BATCH_DOWNLOAD_CONCURRENCY, 3);
+    assert.equal(IMAGE_SAVE_AUTH_WINDOW_MS, 50000);
+    assert.equal(IMAGE_SAVE_LONG_PRESS_DURATION_MS >= 350, true);
+    assert.equal(IMAGE_CANVAS_LONG_PRESS_DURATION_MS >= 350, true);
+
+    assert.equal(isImageSaveAuthWindowValid(0, 1000), false);
+    assert.equal(isImageSaveAuthWindowValid(1000, 1000), true);
+    assert.equal(isImageSaveAuthWindowValid(1000, 1000 + IMAGE_SAVE_AUTH_WINDOW_MS), true);
+    assert.equal(isImageSaveAuthWindowValid(1000, 1000 + IMAGE_SAVE_AUTH_WINDOW_MS + 1), false);
+    assert.equal(isImageSaveAuthWindowValid(5000, 4000), false);
+
+    assert.equal(shouldSuppressSaveButtonClick(0, 5000, true), true);
+    assert.equal(shouldSuppressSaveButtonClick(0, 5000, false), false);
+    assert.equal(shouldSuppressSaveButtonClick(5000, 5000, false), true);
+    assert.equal(
+      shouldSuppressSaveButtonClick(5000, 5000 + IMAGE_SAVE_LONG_PRESS_SUPPRESS_CLICK_MS - 1, false),
+      true
+    );
+    assert.equal(
+      shouldSuppressSaveButtonClick(5000, 5000 + IMAGE_SAVE_LONG_PRESS_SUPPRESS_CLICK_MS, false),
+      false
+    );
+
+    assert.equal(isImageSavePermissionDeniedCode(201), true);
+    assert.equal(isImageSavePermissionDeniedCode(13900012), true);
+    assert.equal(isImageSavePermissionDeniedCode(401), false);
+
+    assert.equal(isValidPhotoAssetUri('file://media/Photo/1/IMG_001.jpg'), true);
+    assert.equal(isValidPhotoAssetUri('datashare:///media/photo/1'), true);
+    assert.equal(isValidPhotoAssetUri('-3006'), false);
+    assert.equal(isValidPhotoAssetUri(''), false);
+
+    const nums = Array.from({ length: 205 }, (_v, idx) => idx);
+    const chunks = chunkImageBatch(nums, IMAGE_BATCH_MAX_PER_DIALOG);
+    assert.equal(chunks.length, 3);
+    assert.equal(chunks[0].length, 100);
+    assert.equal(chunks[1].length, 100);
+    assert.equal(chunks[2].length, 5);
+  });
+
+  it('formats batch progress, completion summaries, and canvas long-press conflict guards accurately', () => {
+    assert.equal(formatBatchImageProgressText('download', 3, 9), '正在下载原图 3/9...');
+    assert.equal(formatBatchImageProgressText('save', 0, 9), '正在保存全部 9 张原图...');
+    assert.equal(formatBatchImageProgressText('save', 5, 9), '正在保存原图 5/9...');
+
+    assert.equal(buildBatchImageSaveSummary(9, 0, 9, false), '已保存全部 9 张原图至系统相册');
+    assert.equal(buildBatchImageSaveSummary(1, 0, 1, false), '已保存至系统相册');
+    assert.equal(buildBatchImageSaveSummary(7, 2, 9, false), '已保存 7 张原图，2 张保存失败');
+    assert.equal(buildBatchImageSaveSummary(0, 0, 9, true), '已取消保存');
+    assert.equal(buildBatchImageSaveSummary(0, 9, 9, false), '保存原图失败，请检查网络后重试');
+
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, false, false, 2000, 0, 0), true);
+    assert.equal(canTriggerBigImageCanvasLongPress(true, false, false, false, false, 2000, 0, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, true, false, false, false, 2000, 0, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, true, false, false, 2000, 0, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, true, false, 2000, 0, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, false, true, 2000, 0, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, false, false, 2000, 1800, 0), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, false, false, 2000, 0, 1700), false);
+    assert.equal(canTriggerBigImageCanvasLongPress(false, false, false, false, false, 2000, 1400, 1400), true);
+  });
+
+  it('wires ImageSaveHelper batch paths, BigImageZoomPane long-press, Index anchors & ArticleDetailPage gallery with zero Emoji (#525)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageSaveRules.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageSaveHelper.ets'), 'utf8');
+    const paneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageZoomPane.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+
+    assert.equal(helperSrc.includes('saveBatchWithCreationDialog('), true);
+    assert.equal(helperSrc.includes('saveBatchAfterSecurityClick('), true);
+    assert.equal(helperSrc.includes('showAssetsCreationDialog(srcUris, configs)'), true);
+    assert.equal(helperSrc.includes('cleanupTempPaths(tempPaths)'), true);
+    assert.equal(paneSrc.includes('onLongPress: () => void = () => {}'), true);
+    assert.equal(paneSrc.includes('LongPressGesture({ fingers: 1, repeat: false, duration: IMAGE_CANVAS_LONG_PRESS_DURATION_MS })'), true);
+    assert.equal(indexSrc.includes("id('big_img_save_btn')"), true);
+    assert.equal(indexSrc.includes("id('big_img_save_menu')"), true);
+    assert.equal(indexSrc.includes("id('big_img_menu_save_one_btn')"), true);
+    assert.equal(indexSrc.includes("id('big_img_menu_save_all_btn')"), true);
+    assert.equal(indexSrc.includes("id('big_img_batch_hint')"), true);
+    assert.equal(indexSrc.includes('SaveDescription.SAVE_ALL'), true);
+    assert.equal(indexSrc.includes('onLongPressSaveAllBigImgs()'), true);
+    assert.equal(indexSrc.includes('onSaveAllBigImgsFromSaveButton('), true);
+    // Sibling elevation: multi-image columns/opus open gallery so batch long-press save works seamlessly
+    assert.equal(artSrc.includes('this.openArticleImageGallery(idx);'), true);
+    assert.equal(artSrc.includes('HeroTransition.openBigImageGallery(this.getUIContext(), urls, mappedIdx, nodeIds, Tokens.rMd);'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['ImageSaveRules.ets', rulesSrc],
+      ['ImageSaveHelper.ets', helperSrc],
+      ['BigImageZoomPane.ets', paneSrc],
+      ['Index.ets', indexSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 185: BigImage Viewer Teardown Undefined Guard, Render-Safe onDisappear & Open/Dismiss Recovery (#526 x #525)
+// ============================================================================
+describe('Suite 185: BigImage Viewer Teardown Undefined Guard, Render-Safe onDisappear & Open/Dismiss Recovery (#526 x #525)', () => {
+  it('never leaks undefined from empty bigImgUrls or BigImageZoomPane target resolution during teardown', () => {
+    assert.equal(normalizeBigImageUrl(undefined), '');
+    assert.equal(normalizeBigImageUrl(null), '');
+    assert.equal(normalizeBigImageUrl(''), '');
+    assert.equal(normalizeBigImageUrl('https://i0.hdslb.com/bfs/new_dyn/a.jpg'), 'https://i0.hdslb.com/bfs/new_dyn/a.jpg');
+
+    assert.equal(isNonEmptyBigImageUrl(undefined), false);
+    assert.equal(isNonEmptyBigImageUrl(null), false);
+    assert.equal(isNonEmptyBigImageUrl(''), false);
+    assert.equal(isNonEmptyBigImageUrl('https://i0.hdslb.com/bfs/new_dyn/a.jpg'), true);
+
+    // Reproduces #526 exact crash vector: single-image bigImgUrls cleared to [] before BigImageZoomPane is purged
+    assert.equal(resolveBigImageSingleThumbUrl([]), '');
+    assert.equal(resolveBigImageSingleThumbUrl(undefined), '');
+    assert.equal(resolveBigImageSingleThumbUrl(null), '');
+    assert.equal(resolveBigImageSingleThumbUrl([undefined as unknown as string]), '');
+    assert.equal(resolveBigImageSingleThumbUrl(['https://i0.hdslb.com/a.jpg@720w.webp']), 'https://i0.hdslb.com/a.jpg@720w.webp');
+
+    const mockFormatter = (raw: string, q: string): string => {
+      if (raw === '') {
+        return '';
+      }
+      const base = raw.replace(/@\d+w\.webp$/, '');
+      if (q === 'hd') {
+        return base + '@1920w.webp';
+      }
+      if (q === 'std') {
+        return raw;
+      }
+      return base;
+    };
+    assert.equal(resolveBigImagePaneTargetUrl(undefined, 'orig', 0, mockFormatter), '');
+    assert.equal(resolveBigImagePaneTargetUrl(null, 'hd', 1, mockFormatter), '');
+    assert.equal(resolveBigImagePaneTargetUrl('', 'std', 2, mockFormatter), '');
+
+    const thumb = 'https://i0.hdslb.com/bfs/a.jpg@720w.webp';
+    assert.equal(resolveBigImagePaneTargetUrl(thumb, 'orig', 0, mockFormatter), 'https://i0.hdslb.com/bfs/a.jpg');
+    assert.equal(resolveBigImagePaneTargetUrl(thumb, undefined, 0, mockFormatter), 'https://i0.hdslb.com/bfs/a.jpg');
+    assert.equal(resolveBigImagePaneTargetUrl(thumb, 'orig', 1, mockFormatter), 'https://i0.hdslb.com/bfs/a.jpg@1920w.webp');
+    assert.equal(resolveBigImagePaneTargetUrl(thumb, 'orig', 2, mockFormatter), thumb);
+    assert.equal(resolveBigImagePaneTargetUrl(thumb, 'orig', 0, () => ''), thumb);
+  });
+
+  it('keeps normal bindContentCover onDisappear zero-write while self-healing unexpected dismissal including saveMenuOpen (#526 x #525)', () => {
+    const cleanState = {
+      bigImgOpen: false,
+      bigImg: '',
+      bigImgClosing: false,
+      bigImgUrlsLength: 0,
+      viewerImgUrl: '',
+      bigImgHeroStage: false,
+      bigImgContentVisible: false,
+      bigImgDarkSurfaceActive: false
+    };
+    assert.equal(shouldScheduleBigImageDisappearCleanup(cleanState, 3, 3), false);
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgSaveMenuOpen: false }), 3, 3), false);
+
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImg: 'https://i0.hdslb.com/a.jpg' }), 3, 3), true);
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgOpen: true }), 3, 3), true);
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgClosing: true }), 3, 3), true);
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgDarkSurfaceActive: true }), 3, 3), true);
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgSaveMenuOpen: true }), 3, 3), true);
+
+    assert.equal(shouldScheduleBigImageDisappearCleanup(Object.assign({}, cleanState, { bigImgOpen: true, bigImg: 'https://i0.hdslb.com/b.jpg' }), 3, 4), false);
+
+    assert.equal(decideBigImageWillDismiss(true, false, 'https://i0.hdslb.com/a.jpg'), 'animate_close');
+    assert.equal(decideBigImageWillDismiss(true, true, 'https://i0.hdslb.com/a.jpg'), 'force_dismiss');
+    assert.equal(decideBigImageWillDismiss(false, false, 'https://i0.hdslb.com/a.jpg'), 'force_dismiss');
+    assert.equal(decideBigImageWillDismiss(true, false, ''), 'force_dismiss');
+  });
+
+  it('deduplicates open ticks, self-heals desynced bigImgOpen=true covers, and enforces strictly monotonic ticks', () => {
+    const url = 'https://i0.hdslb.com/bfs/a.jpg';
+    assert.equal(shouldHandleBigImageOpenTick('', 100, 0, false, false, false, false), false);
+    assert.equal(shouldHandleBigImageOpenTick(url, 100, 100, true, false, false, true), false);
+    assert.equal(shouldHandleBigImageOpenTick(url, 101, 100, true, true, true, false), true);
+    assert.equal(shouldHandleBigImageOpenTick(url, 102, 100, true, false, false, false), true);
+    assert.equal(shouldHandleBigImageOpenTick(url, 102, 100, true, false, true, false), false);
+
+    assert.equal(resolveBigImageOpenMountAction(false, false, false), 'mount_fresh');
+    assert.equal(resolveBigImageOpenMountAction(true, true, false), 'reuse_visible');
+    assert.equal(resolveBigImageOpenMountAction(true, false, true), 'mount_fresh');
+    assert.equal(resolveBigImageOpenMountAction(true, false, false), 'cycle_desynced');
+
+    const t1 = nextMonotonicBigImageTick(1700000000000, 0, 1);
+    const t2 = nextMonotonicBigImageTick(1700000000000, t1, 2);
+    const t3 = nextMonotonicBigImageTick(1700000000000, t2, 3);
+    assert.equal(t1, 1700000000000);
+    assert.equal(t2, 1700000000001);
+    assert.equal(t3, 1700000000002);
+  });
+
+  it('locks down #526 wiring across Index, BigImageZoomPane, ImageExifOrientation, Format, HeroTransition & WhisperChatPage with zero Emoji', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageViewerRules.ets'), 'utf8');
+    const paneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageZoomPane.ets'), 'utf8');
+    const exifSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageExifOrientation.ets'), 'utf8');
+    const fmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Format.ets'), 'utf8');
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const whisperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WhisperChatPage.ets'), 'utf8');
+
+    assert.equal(indexSrc.includes('thumbUrl: resolveBigImageSingleThumbUrl(this.bigImgUrls),'), true,
+      'Index single-image BigImageZoomPane must guard bigImgUrls[0] via resolveBigImageSingleThumbUrl');
+    assert.equal(indexSrc.includes('thumbUrl: this.bigImgUrls[0],'), false,
+      'Index must not pass unguarded this.bigImgUrls[0] to BigImageZoomPane');
+    assert.equal(indexSrc.includes('shouldScheduleBigImageDisappearCleanup('), true,
+      'Index bindContentCover.onDisappear must use deferred cleanup guard');
+    assert.equal(indexSrc.includes('bigImgSaveMenuOpen: this.bigImgSaveMenuOpen'), true,
+      'Index bindContentCover.onDisappear must route bigImgSaveMenuOpen through deferred cleanup (#525 x #526)');
+    assert.equal(indexSrc.includes('decideBigImageWillDismiss('), true,
+      'Index bindContentCover.onWillDismiss must guard trapped modals');
+    assert.equal(indexSrc.includes('shouldHandleBigImageOpenTick('), true,
+      'Index onBigImgOpenTick must deduplicate and recover desynced open ticks');
+    assert.equal(indexSrc.includes('resolveBigImageOpenMountAction('), true,
+      'Index openBigImgViewer must self-heal cycle_desynced cover mounts');
+    assert.equal(indexSrc.includes('armBigImgPresentWatchdog('), true,
+      'Index must guard against silent bindContentCover mount drops');
+    assert.equal(paneSrc.includes('resolveBigImagePaneTargetUrl('), true,
+      'BigImageZoomPane must delegate resolveTargetUrl to resolveBigImagePaneTargetUrl');
+    assert.equal(paneSrc.includes('if (this.disposed)'), true,
+      'BigImageZoomPane @Watch handlers must short-circuit after disposal');
+    assert.equal(exifSrc.includes('if (!isNonEmptyBigImageUrl(rawUrl))'), true,
+      'ImageExifOrientation.needsProbe must guard undefined/null/empty urls');
+    assert.equal(fmtSrc.includes("raw === undefined || raw === null || raw === ''"), true,
+      'Format.imageOrientation must guard undefined/null urls');
+    assert.equal(heroSrc.includes('nextMonotonicBigImageTick('), true,
+      'HeroTransition.openBigImageGallery must emit strictly monotonic bigImgOpenTick');
+    assert.equal(whisperSrc.includes("AppStorage.setOrCreate('bigImgCloseReq'"), true,
+      'WhisperChatPage must align with sibling pages by closing bigImg on back press');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['BigImageViewerRules.ets', rulesSrc],
+      ['BigImageZoomPane.ets', paneSrc],
+      ['ImageExifOrientation.ets', exifSrc],
+      ['HeroTransition.ets', heroSrc],
+      ['Index.ets', indexSrc],
+      ['WhisperChatPage.ets', whisperSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 186: Home Live Following & Sub-Channel Swiper Desync Fix (#555)
+// ============================================================================
+describe('Suite 186: Home Live Following & Sub-Channel Swiper Desync Fix (#555)', () => {
+  it('resolves sub-channel specs and target indices across live, hot, bangumi, rank, and rcmd', () => {
+    assert.equal(subSpecsForTab('rcmd').length, 0);
+    assert.equal(subSpecsForTab('hot').length, HOT_SUB_SPECS.length);
+    assert.equal(subSpecsForTab('bangumi').length, BANGUMI_SUB_SPECS.length);
+    assert.equal(subSpecsForTab('rank').length, RANK_SUB_SPECS.length);
+    assert.equal(subSpecsForTab('live').length, LIVE_SUB_SPECS.length);
+
+    assert.equal(resolveHomeSubIndex('live', '', 0), 0);
+    assert.equal(resolveHomeSubIndex('live', '', -1), 1);
+    assert.equal(resolveHomeSubIndex('live', '', 2), 2);
+    assert.equal(resolveHomeSubIndex('live', '', 5), 7);
+    assert.equal(resolveHomeSubIndex('live', '', 9999), 0);
+    assert.equal(resolveHomeSubIndex('live', '', Number.NaN), 0);
+
+    assert.equal(resolveHomeSubIndex('hot', 'weekly', 0), 1);
+    assert.equal(resolveHomeSubIndex('hot', 'precious', 0), 2);
+    assert.equal(resolveHomeSubIndex('hot', 'unknown', 0), 0);
+    assert.equal(resolveHomeSubIndex('bangumi', '', 4), 1);
+    assert.equal(resolveHomeSubIndex('rank', '', 181), 11);
+    assert.equal(resolveHomeSubIndex('rcmd', 'popular', 0), 0);
+  });
+
+  it('prioritizes buffered pending sub-channel on lazy mount (Dynamic -> All Following Live & rapid tap)', () => {
+    const fromPending = resolveInitialHomeSubSelection('live', '', 0, undefined, -1);
+    assert.equal(fromPending.subNum, -1);
+    assert.equal(fromPending.index, 1);
+
+    const fromPropLive = resolveInitialHomeSubSelection('live', '', -1, undefined, undefined);
+    assert.equal(fromPropLive.subNum, -1);
+    assert.equal(fromPropLive.index, 1);
+
+    const fromPendingHot = resolveInitialHomeSubSelection('hot', 'popular', 0, 'precious', undefined);
+    assert.equal(fromPendingHot.subStr, 'precious');
+    assert.equal(fromPendingHot.index, 2);
+
+    const fromNaNPending = resolveInitialHomeSubSelection('live', '', -1, undefined, Number.NaN);
+    assert.equal(fromNaNPending.subNum, -1);
+    assert.equal(fromNaNPending.index, 1);
+  });
+
+  it('preserves smooth foreground slide without duplicate cut and self-heals hidden/offscreen drops', () => {
+    const fgSwitch = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 0,
+      dispatchedSwiperIdx: 0,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: true
+    });
+    assert.equal(fgSwitch.targetIdx, 1);
+    assert.equal(fgSwitch.targetKey, '-1');
+    assert.equal(fgSwitch.subChanged, true);
+    assert.equal(fgSwitch.needsSwiperSync, true);
+    assert.equal(fgSwitch.animMode, 'default');
+    assert.equal(fgSwitch.markDispatched, true);
+    assert.equal(fgSwitch.shouldEnsureLoaded, true);
+    assert.equal(fgSwitch.shouldResetBars, true);
+
+    const duplicatePropCallback = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 1,
+      dispatchedSwiperIdx: 1,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: true
+    });
+    assert.equal(duplicatePropCallback.subChanged, false);
+    assert.equal(duplicatePropCallback.needsSwiperSync, false);
+    assert.equal(duplicatePropCallback.shouldEnsureLoaded, false);
+
+    const fastJump = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: 6,
+      currentActiveSubIdx: 0,
+      dispatchedSwiperIdx: 0,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: true
+    });
+    assert.equal(fastJump.targetIdx, 4);
+    assert.equal(fastJump.animMode, 'fast');
+
+    const hiddenSwitch = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 0,
+      dispatchedSwiperIdx: 0,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: false,
+      allowAnimate: true
+    });
+    assert.equal(hiddenSwitch.targetIdx, 1);
+    assert.equal(hiddenSwitch.animMode, 'none');
+    assert.equal(hiddenSwitch.markDispatched, false);
+    assert.equal(hiddenSwitch.shouldEnsureLoaded, true);
+    assert.equal(hiddenSwitch.shouldResetBars, false);
+
+    const healOnVisible = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 1,
+      dispatchedSwiperIdx: -1,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: false
+    });
+    assert.equal(healOnVisible.subChanged, false);
+    assert.equal(healOnVisible.needsSwiperSync, true);
+    assert.equal(healOnVisible.animMode, 'none');
+    assert.equal(healOnVisible.markDispatched, true);
+    assert.equal(healOnVisible.shouldEnsureLoaded, true);
+
+    const preAppear = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 0,
+      dispatchedSwiperIdx: -1,
+      actualSwiperIdx: -1,
+      swiperReady: false,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: true
+    });
+    assert.equal(preAppear.subChanged, true);
+    assert.equal(preAppear.needsSwiperSync, false);
+    assert.equal(preAppear.markDispatched, false);
+
+    const onAppearHeal = resolveHomeSubChannelSyncPlan({
+      tabId: 'live',
+      selectedSubStr: '',
+      selectedSubNum: -1,
+      currentActiveSubIdx: 1,
+      dispatchedSwiperIdx: 0,
+      actualSwiperIdx: 0,
+      swiperReady: true,
+      paneActive: true,
+      shellVisible: true,
+      allowAnimate: false
+    });
+    assert.equal(onAppearHeal.needsSwiperSync, true);
+    assert.equal(onAppearHeal.animMode, 'none');
+    assert.equal(onAppearHeal.markDispatched, true);
+  });
+
+  it('locks reactive @Prop, bridge buffering, Swiper onAppear reconcile & DynamicTabPage ordering (#555)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeSubChannelRules.ets'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const homeTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeTabPage.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+
+    assert.equal(canvasSrc.includes("@Prop @Watch('onPaneActiveChange') isActive: boolean = false;"), true);
+    assert.equal(canvasSrc.includes("@Prop @Watch('onSelectedSubStrChange') selectedSubStr: string = 'popular';"), true);
+    assert.equal(canvasSrc.includes("@Prop @Watch('onSelectedSubNumChange') selectedSubNum: number = 0;"), true);
+    assert.equal(canvasSrc.includes("@StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;"), true);
+    assert.equal(canvasSrc.includes('bindSubSwitchHandlers('), true);
+    assert.equal(canvasSrc.includes('unbindSubSwitchHandlers()'), true);
+    assert.equal(canvasSrc.includes('resolveInitialHomeSubSelection('), true);
+    assert.equal(canvasSrc.includes('resolveHomeSubChannelSyncPlan('), true);
+    assert.equal(canvasSrc.includes('this.reconcileActiveSub(false);'), true);
+
+    assert.equal(homeTabSrc.includes('selectedSubStr:'), true);
+    assert.equal(homeTabSrc.includes('selectedSubNum:'), true);
+
+    const idxArea = dynSrc.indexOf("AppStorage.setOrCreate('homeLiveAreaId', -1);");
+    const idxTab = dynSrc.indexOf("AppStorage.setOrCreate('homeActiveTab', 'live');");
+    assert.ok(idxArea > 0 && idxTab > 0 && idxArea < idxTab, 'DynamicTabPage must set homeLiveAreaId=-1 before homeActiveTab=live');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['HomeSubChannelRules.ets', rulesSrc],
+      ['HomeFeedCanvas.ets', canvasSrc],
+      ['HomeTabPage.ets', homeTabSrc],
+      ['DynamicTabPage.ets', dynSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Routing (#556)
+// ============================================================================
+describe('Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Routing (#556)', () => {
+  it('validates plaintext http/https web URLs strictly and rejects unsafe schemes or phishing authorities', () => {
+    assert.equal(isPlainHttpWebUrl('https://www.bilibili.com/toy/aowu-laowu/index.html'), true);
+    assert.equal(isPlainHttpWebUrl('http://example.com'), true);
+    assert.equal(isPlainHttpWebUrl('HTTPS://Sub-1.Example.CO.UK:8443/path?a=1&b=2#top'), true);
+    assert.equal(isPlainHttpWebUrl('http://192.168.1.1:8080/test'), true);
+    assert.equal(isPlainHttpWebUrl('https://x.com/test'), true);
+    assert.equal(isPlainHttpWebUrl('https://xn--bcher-kva.xn--fiqs8s/page'), true);
+
+    assert.equal(isPlainHttpWebUrl('javascript:alert(1)'), false);
+    assert.equal(isPlainHttpWebUrl('file:///etc/passwd'), false);
+    assert.equal(isPlainHttpWebUrl('data:text/html,hi'), false);
+    assert.equal(isPlainHttpWebUrl('https://bilibili.com@evil.com/phish'), false);
+    assert.equal(isPlainHttpWebUrl('http://'), false);
+    assert.equal(isPlainHttpWebUrl('http://localhost'), false);
+    assert.equal(isPlainHttpWebUrl('https://999.1.1.1/bad'), false);
+    assert.equal(isPlainHttpWebUrl('https://bad..example.com/x'), false);
+    assert.equal(isPlainHttpWebUrl('https://example.com:99999/x'), false);
+
+    assert.equal(isBiliHostOrShortlinkUrl('https://www.bilibili.com/toy/aowu-laowu/index.html'), true);
+    assert.equal(isBiliHostOrShortlinkUrl('https://b23.tv/abc1234'), true);
+    assert.equal(isBiliHostOrShortlinkUrl('https://github.com/owner/repo'), false);
+    assert.equal(isBiliHostOrShortlinkUrl('https://notbilibili.com/video/BV14hCPzSEm1'), false);
+  });
+
+  it('highlights screenshot toy link and arbitrary plaintext http/https URLs with boundary and punctuation safety', () => {
+    const screenshotText = '快来点击链接一起老吴老吴老吴老吴老吴~https://www.bilibili.com/toy/aowu-laowu/index.html';
+    const toySegs = tokenizeRichText(screenshotText, [], true, true, 113);
+    const toyLinks = toySegs.filter((s) => s.segKind === 'link_text');
+    const toyIcons = toySegs.filter((s) => s.segKind === 'link_icon');
+    assert.equal(toyLinks.length, 1);
+    assert.equal(toyIcons.length, 1);
+    assert.equal(toyLinks[0].linkKind, 'web');
+    assert.equal(toyLinks[0].url, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(toyLinks[0].text.trim(), 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(toySegs[0].segKind, 'text');
+    assert.equal(toySegs[0].text, '快来点击链接一起老吴老吴老吴老吴老吴~');
+
+    const multiText = '链接:http://example.com/a，(https://docs.qq.com/doc/DQ123) 百科 https://en.wikipedia.org/wiki/C_(lang). 以及 https://github.com/a/b哈哈';
+    const multiSegs = tokenizeRichText(multiText, [], true, false, 0);
+    const multiLinks = multiSegs.filter((s) => s.segKind === 'link_text');
+    assert.deepEqual(
+      multiLinks.map((s) => ({ kind: s.linkKind, url: s.url })),
+      [
+        { kind: 'web', url: 'http://example.com/a' },
+        { kind: 'web', url: 'https://docs.qq.com/doc/DQ123' },
+        { kind: 'web', url: 'https://en.wikipedia.org/wiki/C_(lang)' },
+        { kind: 'web', url: 'https://github.com/a/b' }
+      ]
+    );
+    assert.equal(multiSegs[multiSegs.length - 1].text, '哈哈');
+
+    const ignoredSegs = tokenizeRichText(
+      'foohttps://example.com 广告 https://b23.tv/cm-yaoyue-0-3kINE 商城 https://mall.bilibili.com/detail 淘宝 https://uland.taobao.com/ccoupon/edetail?e=1',
+      [],
+      true,
+      false,
+      0
+    );
+    assert.equal(ignoredSegs.filter((s) => s.segKind === 'link_text').length, 0);
+
+    const mixedTs = tokenizeRichText('01:23 看工具 http://192.168.1.1:8080/12:34 重点', [], true, true, 600);
+    const tsHits = mixedTs.filter((s) => s.segKind === 'time_text');
+    const urlHits = mixedTs.filter((s) => s.segKind === 'link_text');
+    assert.equal(tsHits.length, 1);
+    assert.equal(tsHits[0].timeSec, 83);
+    assert.equal(urlHits.length, 1);
+    assert.equal(urlHits[0].url, 'http://192.168.1.1:8080/12:34');
+  });
+
+  it('routes non-native http/https URLs to system_browser while preserving native Bili targets and preventing external path hijacking', () => {
+    const toyPlan = planLinkOpen('https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(toyPlan.mode, 'system_browser');
+    assert.equal(toyPlan.url, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+
+    const upperPlan = planLinkOpen('HTTP://Example.COM/page');
+    assert.equal(upperPlan.mode, 'system_browser');
+    assert.equal(upperPlan.url, 'http://Example.COM/page');
+
+    for (const extUrl of [
+      'https://example.com/ep12345',
+      'https://github.com/owner/cv98765',
+      'https://blog.example.org/av123456',
+      'https://example.net/archive/BV14hCPzSEm1/index.html'
+    ]) {
+      const plan = planLinkOpen(extUrl);
+      assert.equal(plan.mode, 'system_browser', extUrl + ' must open in system browser');
+      assert.equal(plan.url, extUrl);
+      assert.equal(plan.parsed, null);
+
+      const segs = tokenizeRichText('参考 ' + extUrl, [], true, false, 0);
+      const links = segs.filter((s) => s.segKind === 'link_text');
+      assert.equal(links.length, 1);
+      assert.equal(links[0].linkKind, 'web');
+      assert.equal(links[0].url, extUrl);
+    }
+
+    const bvPlan = planLinkOpen('https://www.bilibili.com/video/BV14hCPzSEm1?p=2');
+    assert.equal(bvPlan.mode, 'bili');
+    assert.equal(bvPlan.parsed?.kind, 'video');
+    assert.equal(bvPlan.parsed?.bvid, 'BV14hCPzSEm1');
+
+    const shortPlan = planLinkOpen('https://b23.tv/abc1234');
+    assert.equal(shortPlan.mode, 'bili');
+    assert.equal(shortPlan.parsed?.kind, 'shortlink');
+
+    const qaPlan = planLinkOpen('https://www.bilibili.com/h5/upower/qa-list?mid=12345');
+    assert.equal(qaPlan.mode, 'bili');
+    assert.equal(qaPlan.parsed?.kind, 'upower_qa');
+
+    const badPlan = planLinkOpen('javascript:alert(1)', 'web');
+    assert.equal(badPlan.mode, 'unsupported');
+  });
+
+  it('extracts non-goods non-search web links from jump_url while preserving plaintext URL titles and blocking word_search', () => {
+    const toyMeta = extractCommentJumpMeta({
+      message: '快来点击~https://www.bilibili.com/toy/aowu-laowu/index.html',
+      jump_url: {
+        'https://www.bilibili.com/toy/aowu-laowu/index.html': {
+          title: '网页链接',
+          pc_url: 'https://www.bilibili.com/toy/aowu-laowu/index.html',
+          app_url_schema: '',
+          extra: { is_word_search: false }
+        },
+        '老吴': {
+          title: '老吴',
+          pc_url: 'https://search.bilibili.com/all?keyword=laowu',
+          extra: { is_word_search: true }
+        }
+      }
+    });
+    assert.equal(toyMeta.isGoods, false);
+    assert.equal(toyMeta.jumpLinks.length, 1);
+    assert.equal(toyMeta.jumpLinks[0].kind, 'web');
+    assert.equal(toyMeta.jumpLinks[0].title, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+    assert.equal(toyMeta.jumpLinks[0].url, 'https://www.bilibili.com/toy/aowu-laowu/index.html');
+  });
+
+  it('verifies #556 wiring across BiliLinkNavigator, AppCtx, PlayerIntroTab, ArticleDetailPage, BiliDynamicApi & all sibling CommentJumpLink hosts with zero Emoji', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CommentLinkHelper.ets'), 'utf8');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BiliLinkNavigator.ets'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppCtx.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+
+    assert.equal(navSrc.includes('planLinkOpen(cleanUrl, opts.linkKind)'), true);
+    assert.equal(navSrc.includes("initialPlan.mode === 'system_browser'"), true);
+    assert.equal(navSrc.includes("resolvedPlan.mode === 'system_browser'"), true);
+    assert.equal(navSrc.includes('AppCtx.openSystemUrl('), true);
+    assert.equal(ctxSrc.includes("action: 'ohos.want.action.viewData'"), true);
+    assert.equal(ctxSrc.includes("entities: ['entity.system.browsable']"), true);
+    assert.equal(introSrc.includes('RichEmoteText({'), true);
+    assert.equal(introSrc.includes('onOpenDescLink: (link: CommentJumpLink) => void'), true);
+    assert.equal(artSrc.includes('content: blk.text,'), true);
+    assert.equal(dynApiSrc.includes("nodeType === 'RICH_TEXT_NODE_TYPE_WEB'"), true);
+
+    // Whole-repo sibling verification: every CommentJumpLink host forwards linkKind: link.kind
+    const siblingHosts = [
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets'
+    ];
+    for (const rel of siblingHosts) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(src.includes('linkKind: link.kind'), true, rel + ' must forward linkKind: link.kind to BiliLinkNavigator.open');
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['CommentLinkHelper.ets', helperSrc],
+      ['BiliLinkNavigator.ets', navSrc],
+      ['AppCtx.ets', ctxSrc],
+      ['PlayerIntroTab.ets', introSrc]
+    ]) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
