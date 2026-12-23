@@ -5,7 +5,8 @@ import {
   CoverPubTimeBadge,
   CoverPubTimePlan,
   resolveCoverPubTimePlan,
-  SHOW_COVER_PUB_TIME_DEFAULT
+  SHOW_COVER_PUB_TIME_DEFAULT,
+  VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
 import {
   CoverViewCountBadge,
@@ -97,6 +98,7 @@ export struct MorphVideoCard {
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.VIDEO_PUBDATE_REV) videoPubdateRev: number = 0;
   @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('storyAutoAllVideos') storyAutoAllVideos: boolean = false;
@@ -406,10 +408,21 @@ export struct MorphVideoCard {
     return this.topLeftBadgePlan().secondaryBadgeText;
   }
 
+  private effectivePubdate(): number {
+    if (this.item.isLive) {
+      return this.item.pubdate;
+    }
+    const _pRev: number = this.videoPubdateRev;
+    if (_pRev < -1) {
+      return this.item.pubdate;
+    }
+    return VideoPubdateCache.resolve(this.item.pubdate, this.item.aid);
+  }
+
   private coverPubTimePlan(): CoverPubTimePlan {
     return resolveCoverPubTimePlan({
       enabled: this.showCoverPubTime,
-      pubdate: this.item.pubdate,
+      pubdate: this.effectivePubdate(),
       isLive: this.item.isLive,
       allowCoverPubTime: true,
       coverWidthVp: this.coverWidthVp(),
@@ -430,7 +443,7 @@ export struct MorphVideoCard {
   }
 
   private showBottomPubdateText(): boolean {
-    return !this.item.isLive && this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate;
+    return !this.item.isLive && this.effectivePubdate() > 0 && !this.coverPubTimePlan().hideBottomDuplicate;
   }
 
   private isPortraitCard(): boolean {
@@ -1238,9 +1251,9 @@ export struct MorphVideoCard {
                   ? (this.ownerDisplayName()
                     + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
                     + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
-                    + (this.showBottomPubdateText() ? (' · ' + Format.relativeTime(this.item.pubdate)) : ''))
+                    + (this.showBottomPubdateText() ? (' · ' + Format.relativeTime(this.effectivePubdate())) : ''))
                   : (this.layoutMode === 'grid2' && this.showBottomPubdateText()
-                    ? (this.ownerDisplayName() + ' · ' + Format.relativeTime(this.item.pubdate))
+                    ? (this.ownerDisplayName() + ' · ' + Format.relativeTime(this.effectivePubdate()))
                     : this.ownerDisplayName())
               )
                 .fontSize(this.layoutMode === 'grid3' ? 10.5 : Tokens.fsCaption)
@@ -1250,7 +1263,7 @@ export struct MorphVideoCard {
                 .layoutWeight(1)
 
               if (this.layoutMode === 'list' && this.item.viewCount <= 0 && this.item.danmakuCount <= 0 && this.showBottomPubdateText()) {
-                Text(Format.relativeTime(this.item.pubdate))
+                Text(Format.relativeTime(this.effectivePubdate()))
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
               }
@@ -1295,7 +1308,7 @@ export struct MorphVideoCard {
                   .flexShrink(0)
                 }
                 if (this.showBottomPubdateText()) {
-                  Text(Format.relativeTime(this.item.pubdate))
+                  Text(Format.relativeTime(this.effectivePubdate()))
                     .fontSize(11)
                     .maxFontScale(1.18)
                     .fontColor(Tokens.dim2)

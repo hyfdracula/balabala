@@ -1,5 +1,6 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
@@ -310,15 +311,21 @@ export class BiliVideoApi {
       }
     }
 
+    const detailAid: number = asNum(d['aid']);
+    const detailPubdate: number = asNum(d['pubdate']);
+    if (detailAid > 0 && detailPubdate > 0) {
+      VideoPubdateCache.remember(detailAid, detailPubdate);
+    }
+
     return {
       bvid: detailBvid,
-      aid: asNum(d['aid']),
+      aid: detailAid,
       cid: asNum(d['cid']),
       title: asStr(d['title']),
       desc: asStr(d['desc']),
       cover: Format.imgUrl(asStr(d['pic']), 960),
       duration: asNum(d['duration']),
-      pubdate: asNum(d['pubdate']),
+      pubdate: detailPubdate,
       tname: asStr(d['tname']) !== '' ? asStr(d['tname']) : asStr(d['tname_v2']),
       tid: asNum(d['tid']) > 0 ? asNum(d['tid']) : (asNum(d['tid_v2']) > 0 ? asNum(d['tid_v2']) : undefined),
       ownerMid: ownerMidNum,

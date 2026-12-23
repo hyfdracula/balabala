@@ -687,6 +687,22 @@ export interface SearchUpItem {
   isUpuser?: boolean;
 }
 
+export interface SearchArticleItem {
+  id: string;
+  isOpus?: boolean;
+  title: string;
+  summary: string;
+  cover: string;
+  categoryId: number;
+  categoryName: string;
+  authorMid: number;
+  authorName: string;
+  viewCount: number;
+  likeCount: number;
+  replyCount: number;
+  pubTime: number;
+}
+
 export interface SponsorServerStatus {
   ok: boolean;
   hostname: string;

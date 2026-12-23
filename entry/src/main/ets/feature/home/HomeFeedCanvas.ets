@@ -9,7 +9,8 @@ import {
   CoverPubTimeBadge,
   CoverPubTimePlan,
   resolveCoverPubTimePlan,
-  SHOW_COVER_PUB_TIME_DEFAULT
+  SHOW_COVER_PUB_TIME_DEFAULT,
+  VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
@@ -216,6 +217,7 @@ export struct HomeFeedCanvas {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('dislikedVideosTick') @Watch('onDislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
+  @StorageLink(StorageKeys.VIDEO_PUBDATE_REV) videoPubdateRev: number = 0;
   @StorageLink(StorageKeys.GUEST_RCMD_MODE) guestRcmdMode: boolean = false;
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
@@ -1082,6 +1084,36 @@ export struct HomeFeedCanvas {
     }
   }
 
+  /**
+   * 异步自愈历史快照 / 预缓存池 / 慢网超时留存的 pubdate=0 App 推荐卡片：
+   * - 命中内存缓存时同步回填，零网络请求；
+   * - 存在缺失项时发起一次批量补全，并在返回后将补齐后的发布时间回写至会话与冷启动快照。
+   */
+  private syncRcmdPubdatesAsync(items: VideoCardItem[]): void {
+    if (this.tabId !== 'rcmd' || items.length === 0) {
+      return;
+    }
+    VideoPubdateCache.applyCachedPubdates(items);
+    const missingAids: number[] = VideoPubdateCache.collectMissingAids(items, 60);
+    if (missingAids.length === 0) {
+      return;
+    }
+    const seqAtStart: number = this.loadSeq;
+    const ctxAtStart: string = HomeRcmdCache.snapshotContextKey();
+    void BiliFeedApi.syncBatchVideoPubdates(items).then((updated: boolean) => {
+      if (!updated || this.tabId !== 'rcmd' || seqAtStart !== this.loadSeq ||
+        this.items.length === 0 || HomeRcmdCache.snapshotContextKey() !== ctxAtStart) {
+        return;
+      }
+      VideoPubdateCache.applyCachedPubdates(this.items);
+      const session: VideoCardItem[] = HomeRcmdCache.getSessionItems();
+      if (session.length > 0 && session[0].id === this.items[0].id) {
+        PrefsStore.saveHomeSnapshot(this.items, ctxAtStart);
+        HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
+      }
+    }).catch(() => {});
+  }
+
   private heroTopLeftPlan(hero: VideoCardItem): TopLeftBadgePlan {
     const _fRev: number = this.followUpRev;
     const _cRev: number = this.chargeVideoRev;
@@ -1108,9 +1140,11 @@ export struct HomeFeedCanvas {
   }
 
   private heroCoverPubTimePlan(hero: VideoCardItem): CoverPubTimePlan {
+    const _pRev: number = this.videoPubdateRev;
+    const resolvedPubdate: number = _pRev >= -1 ? VideoPubdateCache.resolve(hero.pubdate, hero.aid) : hero.pubdate;
     return resolveCoverPubTimePlan({
       enabled: this.showCoverPubTime,
-      pubdate: hero.pubdate,
+      pubdate: resolvedPubdate,
       isLive: hero.isLive,
       allowCoverPubTime: true,
       coverWidthVp: this.feedWidthVp,
@@ -1142,6 +1176,7 @@ export struct HomeFeedCanvas {
     this.syncViewportWindow((animateReorder && !forceTopWindow) ? this.lastScrollY : 0, true);
     if (this.tabId === 'rcmd') {
       this.syncRcmdFollowStatesAsync(stabilized);
+      this.syncRcmdPubdatesAsync(stabilized);
     }
   }
 
@@ -1179,6 +1214,7 @@ export struct HomeFeedCanvas {
     this.syncViewportWindow(this.lastScrollY, false);
     if (this.tabId === 'rcmd') {
       this.syncRcmdFollowStatesAsync(normalizedAdded);
+      this.syncRcmdPubdatesAsync(normalizedAdded);
     }
   }
 

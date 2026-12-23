@@ -60,6 +60,7 @@ export class StorageKeys {
   static readonly UP_REMARK_REV: string = 'upRemarkRev';
   static readonly CHARGE_VIDEO_REV: string = 'chargeVideoRev';
   static readonly FOLLOW_UP_REV: string = 'followUpRev';
+  static readonly VIDEO_PUBDATE_REV: string = 'videoPubdateRev';
   static readonly GUEST_RCMD_MODE: string = 'guestRcmdMode';
   static readonly DISLIKED_VIDEOS_TICK: string = 'dislikedVideosTick';
   static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';

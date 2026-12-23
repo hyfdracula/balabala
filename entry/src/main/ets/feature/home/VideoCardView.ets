@@ -4,7 +4,8 @@ import {
   CoverPubTimeBadge,
   CoverPubTimePlan,
   resolveCoverPubTimePlan,
-  SHOW_COVER_PUB_TIME_DEFAULT
+  SHOW_COVER_PUB_TIME_DEFAULT,
+  VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
 import {
   CoverViewCountBadge,
@@ -88,6 +89,7 @@ export struct VideoCardView {
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.SHOW_COVER_PUB_TIME) showCoverPubTime: boolean = SHOW_COVER_PUB_TIME_DEFAULT;
+  @StorageLink(StorageKeys.VIDEO_PUBDATE_REV) videoPubdateRev: number = 0;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
@@ -320,13 +322,24 @@ export struct VideoCardView {
     return this.columns === 1 && (this.compactList || this.narrowList || this.winWidthVp < 350);
   }
 
+  private effectivePubdate(): number {
+    if (this.item.isLive || !this.allowCoverPubTime) {
+      return this.item.pubdate;
+    }
+    const _pRev: number = this.videoPubdateRev;
+    if (_pRev < -1) {
+      return this.item.pubdate;
+    }
+    return VideoPubdateCache.resolve(this.item.pubdate, this.item.aid);
+  }
+
   private coverPubTimePlan(): CoverPubTimePlan {
     const coverW: number = this.columns === 1
       ? this.listCoverW()
       : (this.largeCover ? this.winWidthVp : Math.floor(this.winWidthVp / Math.max(1, this.columns)));
     return resolveCoverPubTimePlan({
       enabled: this.showCoverPubTime,
-      pubdate: this.item.pubdate,
+      pubdate: this.effectivePubdate(),
       isLive: this.item.isLive,
       allowCoverPubTime: this.allowCoverPubTime,
       coverWidthVp: coverW,
@@ -389,8 +402,9 @@ export struct VideoCardView {
           parts.push(prog.label);
         }
       }
-      if (this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate) {
-        parts.push(Format.relativeTime(this.item.pubdate));
+      const effPub: number = this.effectivePubdate();
+      if (effPub > 0 && !this.coverPubTimePlan().hideBottomDuplicate) {
+        parts.push(Format.relativeTime(effPub));
       }
       if (this.item.danmakuCount > 0) {
         parts.push(Format.count(this.item.danmakuCount) + '弹幕');
@@ -1058,8 +1072,8 @@ export struct VideoCardView {
                 this.ownerDisplayName()
                   + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
                   + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
-                  + (!this.item.isLive && this.item.pubdate > 0 && !this.coverPubTimePlan().hideBottomDuplicate
-                    ? (' · ' + Format.relativeTime(this.item.pubdate))
+                  + (!this.item.isLive && this.effectivePubdate() > 0 && !this.coverPubTimePlan().hideBottomDuplicate
+                    ? (' · ' + Format.relativeTime(this.effectivePubdate()))
                     : '')
               )
                 .fontSize(Tokens.fsCaption)

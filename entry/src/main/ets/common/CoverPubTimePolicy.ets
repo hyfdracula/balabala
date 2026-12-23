@@ -1,10 +1,13 @@
+import { StorageKeys } from './StorageKeys';
+import { VideoCardItem } from './Types';
+
 /**
  * 视频封面发布时间角标纯逻辑决策引擎与共享 UI 徽章（零 HarmonyOS SDK 运行期依赖）：
  * - 默认关闭（`SHOW_COVER_PUB_TIME_DEFAULT = false`），严格保持既有卡片样式与行为；
  * - 开启后在视频封面右上角以深色半透胶囊清晰呈现发布时间（如「2天前」「11-24」「2025-11-24」），
  *   彻底解决多列模式不展示发布时间以及双列/大封面模式下长 UP 主昵称挤掉尾部时间的问题；
  * - 统一处理直播过滤、非发布时间语境屏蔽（如观看历史 `view_at` / 稍后再看 `add_at` / 收藏时间 `fav_time`）、
- *   紧凑封面尺寸适配、卡片底部重复时间去重以及 App 推荐流时间戳兜底解析。
+ *   紧凑封面尺寸适配、卡片底部重复时间去重以及 App 推荐流批量发布时间补全与响应式缓存。
  */
 
 export const SHOW_COVER_PUB_TIME_DEFAULT: boolean = false;
@@ -154,6 +157,247 @@ export function extractAppFeedPubdate(
     }
   }
   return 0;
+}
+
+const MAX_PUBDATE_CACHE_SIZE: number = 1500;
+
+function parsePositiveAid(raw: Object | undefined | null): number {
+  if (raw === undefined || raw === null) {
+    return 0;
+  }
+  let num: number = 0;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed: string = raw.trim();
+    if (trimmed === '') {
+      return 0;
+    }
+    const clean: string = (trimmed.startsWith('av') || trimmed.startsWith('AV'))
+      ? trimmed.substring(2)
+      : trimmed;
+    num = Number(clean);
+  } else {
+    return 0;
+  }
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    return 0;
+  }
+  return Math.floor(num);
+}
+
+/**
+ * 构造 B 站批量稿件元信息查询参数（`resources=aid1:2,aid2:2,...`，`2` 代表视频稿件）：
+ * 供 `/x/v3/fav/resource/infos` 与 `/medialist/gateway/base/resource/infos` 共享使用。
+ */
+export function buildBatchResourceInfosQuery(aids: number[], maxCount: number = 30): string {
+  const cap: number = Math.max(1, Math.min(50, Math.floor(maxCount)));
+  const seen: Set<number> = new Set<number>();
+  const parts: string[] = [];
+  for (let i = 0; i < aids.length && parts.length < cap; i++) {
+    const aid: number = parsePositiveAid(aids[i]);
+    if (aid > 0 && !seen.has(aid)) {
+      seen.add(aid);
+      parts.push(String(aid) + ':2');
+    }
+  }
+  return parts.join(',');
+}
+
+/**
+ * 解析 B 站批量稿件元信息响应中的真实发布时间（`aid -> unixSec`）：
+ * - 兼容数组形态（`/x/v3/fav/resource/infos` & `/medialist/gateway/base/resource/infos`）
+ *   以及对象字典形态（如 `{ "av123": { aid, pubdate, ctime } }`）；
+ * - 严格按 `pubtime` > `pubdate` > `ctime` 优先级取值，确保与 Web 推荐流 `pubdate` 逐秒对齐
+ *   （预约/定时发布稿件的 `ctime` 为投稿时间，可能早于公开 `pubtime` 数天，仅作末位兜底）。
+ */
+export function parseBatchResourcePubdates(rawData: Object | undefined | null): Map<number, number> {
+  const out: Map<number, number> = new Map<number, number>();
+  if (rawData === undefined || rawData === null || typeof rawData !== 'object') {
+    return out;
+  }
+  const ingestEntry = (entryRaw: Object | undefined | null, fallbackKey?: string): void => {
+    if (entryRaw === undefined || entryRaw === null || typeof entryRaw !== 'object' || Array.isArray(entryRaw)) {
+      return;
+    }
+    const entry: Record<string, Object> = entryRaw as Record<string, Object>;
+    let aid: number = parsePositiveAid(entry['id']);
+    if (aid <= 0) {
+      aid = parsePositiveAid(entry['aid']);
+    }
+    if (aid <= 0 && fallbackKey !== undefined) {
+      aid = parsePositiveAid(fallbackKey);
+    }
+    if (aid <= 0) {
+      return;
+    }
+    let pubSec: number = parsePositiveUnixSec(entry['pubtime']);
+    if (pubSec <= 0) {
+      pubSec = parsePositiveUnixSec(entry['pubdate']);
+    }
+    if (pubSec <= 0) {
+      pubSec = parsePositiveUnixSec(entry['ctime']);
+    }
+    if (pubSec > 0) {
+      out.set(aid, pubSec);
+    }
+  };
+  if (Array.isArray(rawData)) {
+    const arr: Object[] = rawData as Object[];
+    for (let i = 0; i < arr.length; i++) {
+      ingestEntry(arr[i]);
+    }
+    return out;
+  }
+  const dict: Record<string, Object> = rawData as Record<string, Object>;
+  const keys: string[] = Object.keys(dict);
+  for (let i = 0; i < keys.length; i++) {
+    const k: string = keys[i];
+    ingestEntry(dict[k], k);
+  }
+  return out;
+}
+
+/**
+ * 全站视频发布时间戳有界内存缓存与响应式通知器（零 HarmonyOS SDK 运行期依赖）：
+ * - 解决 B 站 App 端推荐流（`/x/v2/feed/index`）服务端完全不返回 `pubdate`/`ctime` 的协议缺失；
+ * - 统一承接批量补全、Web 端/搜索/详情页顺路预热与旧快照/预缓存池自动自愈；
+ * - 通过 `StorageKeys.VIDEO_PUBDATE_REV` 驱动在屏卡片原位响应式刷新，不重建 ForEach 行、零封面闪烁。
+ */
+export class VideoPubdateCache {
+  private static cache: Map<number, number> = new Map<number, number>();
+  private static revSeq: number = 1;
+
+  private static bumpRev(): void {
+    VideoPubdateCache.revSeq += 1;
+    AppStorage.setOrCreate(StorageKeys.VIDEO_PUBDATE_REV, VideoPubdateCache.revSeq);
+  }
+
+  private static putEntry(aid: number, pubdate: number): boolean {
+    const cleanAid: number = parsePositiveAid(aid);
+    const cleanPub: number = parsePositiveUnixSec(pubdate);
+    if (cleanAid <= 0 || cleanPub <= 0) {
+      return false;
+    }
+    const prev: number | undefined = VideoPubdateCache.cache.get(cleanAid);
+    if (prev === cleanPub) {
+      return false;
+    }
+    if (prev !== undefined) {
+      VideoPubdateCache.cache.delete(cleanAid);
+    } else if (VideoPubdateCache.cache.size >= MAX_PUBDATE_CACHE_SIZE) {
+      const oldest = VideoPubdateCache.cache.keys().next();
+      if (!oldest.done && oldest.value !== undefined) {
+        VideoPubdateCache.cache.delete(oldest.value);
+      }
+    }
+    VideoPubdateCache.cache.set(cleanAid, cleanPub);
+    return true;
+  }
+
+  static get(aid: number): number {
+    const cleanAid: number = parsePositiveAid(aid);
+    if (cleanAid <= 0) {
+      return 0;
+    }
+    const hit: number | undefined = VideoPubdateCache.cache.get(cleanAid);
+    return hit !== undefined ? hit : 0;
+  }
+
+  static resolve(rawPubdate: number, aid: number): number {
+    const direct: number = parsePositiveUnixSec(rawPubdate);
+    if (direct > 0) {
+      return direct;
+    }
+    return VideoPubdateCache.get(aid);
+  }
+
+  /** 静默写入缓存（用于 Web/搜索流解析顺路预热，不触发无谓的全局 UI 刷新通知） */
+  static rememberSilent(aid: number, pubdate: number): boolean {
+    return VideoPubdateCache.putEntry(aid, pubdate);
+  }
+
+  /** 写入单条视频发布时间，若有新增/变更则通知在屏卡片原位刷新 */
+  static remember(aid: number, pubdate: number): boolean {
+    const changed: boolean = VideoPubdateCache.putEntry(aid, pubdate);
+    if (changed) {
+      VideoPubdateCache.bumpRev();
+    }
+    return changed;
+  }
+
+  /** 批量写入视频发布时间，整批合并仅触发一次响应式刷新 */
+  static rememberBatch(entries: Map<number, number>): number {
+    if (entries.size === 0) {
+      return 0;
+    }
+    let changedCount: number = 0;
+    entries.forEach((pubSec: number, aid: number) => {
+      if (VideoPubdateCache.putEntry(aid, pubSec)) {
+        changedCount += 1;
+      }
+    });
+    if (changedCount > 0) {
+      VideoPubdateCache.bumpRev();
+    }
+    return changedCount;
+  }
+
+  /** 将已命中缓存的发布时间原位回填到卡片列表中，返回回填条数 */
+  static applyCachedPubdates(items: VideoCardItem[]): number {
+    let applied: number = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it: VideoCardItem = items[i];
+      if (it.isLive || it.isBangumi === true || it.aid <= 0) {
+        continue;
+      }
+      if (parsePositiveUnixSec(it.pubdate) > 0) {
+        continue;
+      }
+      const cached: number = VideoPubdateCache.get(it.aid);
+      if (cached > 0) {
+        it.pubdate = cached;
+        applied += 1;
+      }
+    }
+    return applied;
+  }
+
+  /** 收集列表中尚未具备有效发布时间且未命中缓存的非直播视频 aid（去重保序） */
+  static collectMissingAids(items: VideoCardItem[], maxCount: number = 60): number[] {
+    const cap: number = Math.max(1, Math.floor(maxCount));
+    const seen: Set<number> = new Set<number>();
+    const out: number[] = [];
+    for (let i = 0; i < items.length && out.length < cap; i++) {
+      const it: VideoCardItem = items[i];
+      if (it.isLive || it.isBangumi === true) {
+        continue;
+      }
+      if (parsePositiveUnixSec(it.pubdate) > 0) {
+        continue;
+      }
+      const cleanAid: number = parsePositiveAid(it.aid);
+      if (cleanAid <= 0 || seen.has(cleanAid)) {
+        continue;
+      }
+      if (VideoPubdateCache.get(cleanAid) > 0) {
+        continue;
+      }
+      seen.add(cleanAid);
+      out.push(cleanAid);
+    }
+    return out;
+  }
+
+  static size(): number {
+    return VideoPubdateCache.cache.size;
+  }
+
+  static resetForTests(): void {
+    VideoPubdateCache.cache.clear();
+    VideoPubdateCache.revSeq = 1;
+    AppStorage.setOrCreate(StorageKeys.VIDEO_PUBDATE_REV, VideoPubdateCache.revSeq);
+  }
 }
 
 /**

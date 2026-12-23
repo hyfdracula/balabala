@@ -1,6 +1,7 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -160,7 +161,9 @@ export struct VideoDetailPreviewModal {
       this.hideWatchLater = req.hideWatchLater === true;
       this.showFollowBadge = req.showFollowBadge === true;
       this.detailLike = req.item.likeCount;
-      this.detailPubdate = req.item.pubdate;
+      this.detailPubdate = req.item.isLive
+        ? req.item.pubdate
+        : VideoPubdateCache.resolve(req.item.pubdate, req.item.aid);
       this.detailTname = req.item.tname;
       this.detailOwnerFace = req.item.ownerFace;
       this.detailStaff = [];

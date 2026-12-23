@@ -1,5 +1,5 @@
 import { hasCommercialUrlInText } from '../../common/CommentLinkHelper';
-import { CommentItem, DynamicFeedItem, VideoCardItem } from '../../common/Types';
+import { CommentItem, DynamicFeedItem, SearchArticleItem, VideoCardItem } from '../../common/Types';
 import {
   AppSettings,
   BlockedUpEntry,
@@ -430,6 +430,61 @@ export class HomeFilterEngine {
       }
     }
     return false;
+  }
+
+  /**
+   * 过滤搜索结果中的专栏条目：
+   * - 本地屏蔽 UP 黑名单（UID / 昵称）始终全局生效；
+   * - 当开启「应用过滤规则至搜索结果」时，同步按屏蔽标题关键词/正则过滤，并豁免白名单与已关注 UP。
+   */
+  static filterSearchArticles(items: SearchArticleItem[]): SearchArticleItem[] {
+    if (items.length === 0) {
+      return items;
+    }
+    const cfg: HomeFilterConfig = PrefsStore.settings().homeFilter;
+    const legacyMids: number[] = PrefsStore.loadBlockedMids();
+    const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(cfg, legacyMids);
+    const blockedUpNames: string[] = HomeFilterEngine.buildBlockedUpNames(cfg);
+    const applyKwRules: boolean = cfg.applyToSearch;
+    const blockedKws: string[] = [];
+    if (applyKwRules) {
+      const legacyKws: string[] = PrefsStore.loadBlockedKeywords();
+      for (let i = 0; i < legacyKws.length; i++) {
+        const k: string = legacyKws[i].trim();
+        if (k !== '') {
+          blockedKws.push(k);
+        }
+      }
+      for (let i = 0; i < cfg.blockedKeywords.length; i++) {
+        const k: string = cfg.blockedKeywords[i].trim();
+        if (k !== '' && blockedKws.indexOf(k) < 0) {
+          blockedKws.push(k);
+        }
+      }
+    }
+    if (blockedMidSet.size === 0 && blockedUpNames.length === 0 && blockedKws.length === 0) {
+      return items;
+    }
+    const wlMidSet: Set<number> = applyKwRules ? HomeFilterEngine.buildWhitelistMidSet(cfg) : new Set<number>();
+    const followedSet: Set<number> = (applyKwRules && cfg.exemptFollowedUps)
+      ? new Set<number>(PrefsStore.loadFollowedMids())
+      : new Set<number>();
+    const out: SearchArticleItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const art: SearchArticleItem = items[i];
+      if (HomeFilterEngine.isUserBlockedLocal(art.authorMid, art.authorName, blockedMidSet, blockedUpNames)) {
+        continue;
+      }
+      if (blockedKws.length > 0 && !HomeFilterEngine.isUpWhitelisted(
+        art.authorMid, art.authorName, wlMidSet, cfg.whitelistUps, followedSet, cfg.exemptFollowedUps
+      )) {
+        if (matchAnyPattern(art.title, blockedKws)) {
+          continue;
+        }
+      }
+      out.push(art);
+    }
+    return out;
   }
 
   /**

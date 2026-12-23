@@ -1,6 +1,11 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
-import { extractAppFeedPubdate } from '../../common/CoverPubTimePolicy';
+import {
+  buildBatchResourceInfosQuery,
+  extractAppFeedPubdate,
+  parseBatchResourcePubdates,
+  VideoPubdateCache
+} from '../../common/CoverPubTimePolicy';
 import {
   extractAppFeedViewCount,
   extractStandardFeedViewCount,
@@ -15,7 +20,7 @@ import {
 } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
-import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
+import { BangumiCardItem, SearchArticleItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
@@ -89,6 +94,16 @@ import {
   SEARCH_HOT_PREVIEW_LIMIT,
   SearchHotItem
 } from '../../feature/search/SearchHotRules';
+import {
+  SEARCH_ARTICLE_CATEGORY_DEFAULT,
+  SEARCH_ARTICLE_ORDER_DEFAULT,
+  SEARCH_ARTICLE_PAGE_SIZE,
+  detectSearchArticleHasMore,
+  isSearchArticleRateLimitedPayload,
+  normalizeSearchArticleCategoryId,
+  normalizeSearchArticleOrder,
+  parseSearchArticleItem
+} from '../../feature/search/SearchArticleRules';
 import { BiliAuthApi } from './BiliAuthApi';
 import { BiliUpSpaceApi } from './BiliUpSpaceApi';
 
@@ -160,11 +175,25 @@ export interface SearchResultBundle {
   ups: SearchUpItem[];
   bangumis: BangumiCardItem[];
   lives: VideoCardItem[];
+  articles: SearchArticleItem[];
+  articlesOk: boolean;
+  articleHasMore: boolean;
+  articleTotalCount: number;
   error: string;
   nextCursor?: string;
   hasMore?: boolean;
   correctedKeyword?: string;
   source?: string;
+}
+
+export interface SearchArticlesResult {
+  items: SearchArticleItem[];
+  ok: boolean;
+  hasMore: boolean;
+  totalCount: number;
+  rawCount: number;
+  rateLimited: boolean;
+  error: string;
 }
 
 interface AppRestSearchOutcome {
@@ -366,6 +395,10 @@ function parseStandardVideo(
   const videoKey: string = bvid !== '' ? bvid : String(aid);
   const rawReply: Object | undefined = pickRawOptionalStat(stat, raw, null, 'reply');
   const rawFav: Object | undefined = pickRawOptionalStat(stat, raw, null, 'favorite', 'favorites');
+  const stdPubdate: number = asNum(raw['pubdate']) || asNum(raw['senddate']);
+  if (aid > 0 && stdPubdate > 0) {
+    VideoPubdateCache.rememberSilent(aid, stdPubdate);
+  }
   const item: VideoCardItem = {
     id: stableByVideoKey ? (idxPrefix + '_' + videoKey) : (idxPrefix + '_' + videoKey + '_' + idx),
     bvid: bvid,
@@ -388,7 +421,7 @@ function parseStandardVideo(
     duration: typeof raw['duration'] === 'string'
       ? parseDurationText(raw['duration'] as string)
       : asNum(raw['duration']),
-    pubdate: asNum(raw['pubdate']) || asNum(raw['senddate']),
+    pubdate: stdPubdate,
     tname: asStr(raw['tname']) !== '' ? asStr(raw['tname']) : asStr(raw['tname_v2']),
     badgeText: badge,
     isLive: false,
@@ -425,6 +458,9 @@ export class BiliFeedApi {
   private static storyLastFetchAtMs: number = 0;
   private static storyLastTrackId: string = '';
   private static storyLastSeedAid: number = 0;
+  private static inflightPubdateAids: Set<number> = new Set<number>();
+  private static missPubdateAt: Map<number, number> = new Map<number, number>();
+  private static batchPubdateBackoffUntil: number = 0;
 
   /** 账号身份指纹（用于隔离近期推荐去重记录，与 HomeRcmdCache 保持一致） */
   static currentAuthIdentity(): string {
@@ -508,7 +544,156 @@ export class BiliFeedApi {
     BiliFeedApi.storyLastSeedAid = 0;
     BiliFeedApi.storyFreshIdx = 0;
     BiliFeedApi.storyWebFreshIdx = 0;
+    BiliFeedApi.missPubdateAt.clear();
     StoryContinuationStore.shared.clear();
+  }
+
+  /**
+   * 批量补全缺失的稿件发布时间（主要针对 B 站 App 推荐流 `/x/v2/feed/index` 不下发 `pubdate` 的协议缺失）：
+   * - 单批最多 30 个 `aid`，优先走轻量公开接口 `/x/v3/fav/resource/infos`（约 55ms），异常或 0 命中时自动回退
+   *   `/medialist/gateway/base/resource/infos`；
+   * - 固定携带 `__guest__: '1'`（仅附带 `buvid3`/`buvid4` 防 412，不带 `SESSDATA`），登录态与游客模式均安全可用；
+   * - 具备在途 aid 去重、3 分钟未命中冷却与 60 秒风控退避，结果写入 `VideoPubdateCache` 触发在屏卡片原位刷新。
+   */
+  static async syncBatchVideoPubdates(items: VideoCardItem[]): Promise<boolean> {
+    if (items.length === 0) {
+      return false;
+    }
+    const cachedApplied: number = VideoPubdateCache.applyCachedPubdates(items);
+    const now: number = Date.now();
+    if (now < BiliFeedApi.batchPubdateBackoffUntil) {
+      return cachedApplied > 0;
+    }
+    const missing: number[] = VideoPubdateCache.collectMissingAids(items, 60);
+    if (missing.length === 0) {
+      return cachedApplied > 0;
+    }
+    const missCooldownMs: number = 3 * 60 * 1000;
+    const pending: number[] = [];
+    for (let i = 0; i < missing.length; i++) {
+      const aid: number = missing[i];
+      if (BiliFeedApi.inflightPubdateAids.has(aid)) {
+        continue;
+      }
+      const lastMiss: number | undefined = BiliFeedApi.missPubdateAt.get(aid);
+      if (lastMiss !== undefined && (now - lastMiss) < missCooldownMs) {
+        continue;
+      }
+      pending.push(aid);
+    }
+    if (pending.length === 0) {
+      return cachedApplied > 0;
+    }
+    for (let i = 0; i < pending.length; i++) {
+      BiliFeedApi.inflightPubdateAids.add(pending[i]);
+    }
+    let anyUpdated: boolean = cachedApplied > 0;
+    try {
+      await BiliHttp.ensureBuvid();
+      const hdrs: Record<string, string> = {
+        '__guest__': '1',
+        'referer': 'https://www.bilibili.com/'
+      };
+      const chunkSize: number = 30;
+      for (let off = 0; off < pending.length; off += chunkSize) {
+        if (Date.now() < BiliFeedApi.batchPubdateBackoffUntil) {
+          break;
+        }
+        const chunk: number[] = pending.slice(off, off + chunkSize);
+        const query: string = buildBatchResourceInfosQuery(chunk, chunkSize);
+        if (query === '') {
+          continue;
+        }
+        let res: HttpJsonResult = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/v3/fav/resource/infos',
+          { 'resources': query },
+          hdrs
+        );
+        let parsed: Map<number, number> = (res.ok && res.raw !== null)
+          ? parseBatchResourcePubdates(res.raw['data'])
+          : new Map<number, number>();
+        if (parsed.size === 0) {
+          const fallbackRes: HttpJsonResult = await BiliHttp.getJson(
+            BILI_API_BASE + '/medialist/gateway/base/resource/infos',
+            { 'resources': query },
+            hdrs
+          );
+          if (fallbackRes.ok && fallbackRes.raw !== null) {
+            res = fallbackRes;
+            parsed = parseBatchResourcePubdates(fallbackRes.raw['data']);
+          } else if (!res.ok) {
+            res = fallbackRes;
+          }
+        }
+        if (!res.ok || res.raw === null) {
+          if (res.statusCode === 412 || res.code === -352 || res.code === -412) {
+            BiliFeedApi.batchPubdateBackoffUntil = Date.now() + 60000;
+          }
+          DiagLog.record(
+            'RCMD',
+            'pubdate_batch_fail queried=' + String(chunk.length) +
+              ' code=' + String(res.code) +
+              ' status=' + String(res.statusCode)
+          );
+          break;
+        }
+        if (parsed.size > 0) {
+          const remembered: number = VideoPubdateCache.rememberBatch(parsed);
+          if (remembered > 0) {
+            anyUpdated = true;
+          }
+        }
+        const missNow: number = Date.now();
+        if (BiliFeedApi.missPubdateAt.size > 500) {
+          BiliFeedApi.missPubdateAt.clear();
+        }
+        for (let j = 0; j < chunk.length; j++) {
+          const aid: number = chunk[j];
+          if (parsed.has(aid)) {
+            BiliFeedApi.missPubdateAt.delete(aid);
+          } else {
+            BiliFeedApi.missPubdateAt.set(aid, missNow);
+          }
+        }
+        DiagLog.record(
+          'RCMD',
+          'pubdate_batch_ok queried=' + String(chunk.length) + ' resolved=' + String(parsed.size)
+        );
+      }
+      if (VideoPubdateCache.applyCachedPubdates(items) > 0) {
+        anyUpdated = true;
+      }
+    } finally {
+      for (let i = 0; i < pending.length; i++) {
+        BiliFeedApi.inflightPubdateAids.delete(pending[i]);
+      }
+    }
+    return anyUpdated;
+  }
+
+  private static async hydrateMissingPubdatesBounded(items: VideoCardItem[], maxWaitMs: number): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+    VideoPubdateCache.applyCachedPubdates(items);
+    if (VideoPubdateCache.collectMissingAids(items, 60).length === 0) {
+      return;
+    }
+    const syncTask: Promise<void> = BiliFeedApi.syncBatchVideoPubdates(items)
+      .then(() => {})
+      .catch(() => {});
+    let timerId: number = -1;
+    const timeoutTask: Promise<void> = new Promise<void>((resolve: () => void) => {
+      timerId = setTimeout(() => {
+        timerId = -1;
+        resolve();
+      }, Math.max(150, maxWaitMs));
+    });
+    await Promise.race([syncTask, timeoutTask]);
+    if (timerId >= 0) {
+      clearTimeout(timerId);
+    }
+    VideoPubdateCache.applyCachedPubdates(items);
   }
 
   private static rememberShownItems(items: VideoCardItem[]): void {
@@ -735,7 +920,7 @@ export class BiliFeedApi {
         replyCount: appReply,
         favoriteCount: appFavorite,
         duration: parseDurationText(durTxt),
-        pubdate: extractAppFeedPubdate(obj, args, playerArgs),
+        pubdate: VideoPubdateCache.resolve(extractAppFeedPubdate(obj, args, playerArgs), aid),
         tname: args !== null ? asStr(args['tname']) : '',
         badgeText: appFollowExt.cleanBadgeText,
         isLive: false,
@@ -762,6 +947,10 @@ export class BiliFeedApi {
       }
     }
     if (out.length > 0) {
+      const hf = PrefsStore.settings().homeFilter;
+      if (hf.enabled && hf.maxPubAgeDays > 0) {
+        await BiliFeedApi.hydrateMissingPubdatesBounded(out, 600);
+      }
       BiliFeedApi.rememberShownItems(out);
       if (wantsAuth) {
         const authTag: string = BiliFeedApi.currentAuthIdentity();
@@ -1192,44 +1381,65 @@ export class BiliFeedApi {
       }
     }
 
-    if (!guestOnly && !allDegraded && BiliHttp.hasLoginCookie() && filtered.length > 0) {
-      if (!FollowedUpLabel.isHydratedFor(authId)) {
-        FollowedUpLabel.hydrateFromStoredMids(authId, PrefsStore.loadFollowedMids(authId));
-      }
-      // App / 混合推荐流中未携带服务端关注字段的卡片：在渲染与写入预缓存池前做一次有界批量校验，消除首帧漏标
-      const unknownFollowItems: VideoCardItem[] = [];
-      for (let i = 0; i < filtered.length; i++) {
-        if (!filtered[i].isLive && filtered[i].ownerMid > 0 && filtered[i].isFollowed === undefined) {
-          unknownFollowItems.push(filtered[i]);
+    if (filtered.length > 0) {
+      const hydrationTasks: Array<Promise<void>> = [];
+      const needFollowSync: boolean = !guestOnly && !allDegraded && BiliHttp.hasLoginCookie();
+      if (needFollowSync) {
+        if (!FollowedUpLabel.isHydratedFor(authId)) {
+          FollowedUpLabel.hydrateFromStoredMids(authId, PrefsStore.loadFollowedMids(authId));
         }
-      }
-      if (unknownFollowItems.length > 0) {
-        const needMids: number[] = FollowedUpLabel.collectUnverifiedMids(authId, unknownFollowItems);
-        if (needMids.length > 0) {
-          let timerId: number = -1;
-          const timeoutTask: Promise<void> = new Promise<void>((resolve: () => void) => {
-            timerId = setTimeout(() => {
-              timerId = -1;
-              resolve();
-            }, 450);
-          });
-          await Promise.race([
-            BiliUpSpaceApi.syncBatchFollowStates(needMids).then(() => {}).catch(() => {}),
-            timeoutTask
-          ]);
-          if (timerId >= 0) {
-            clearTimeout(timerId);
+        // App / 混合推荐流中未携带服务端关注字段的卡片：在渲染与写入预缓存池前做一次有界批量校验，消除首帧漏标
+        const unknownFollowItems: VideoCardItem[] = [];
+        for (let i = 0; i < filtered.length; i++) {
+          if (!filtered[i].isLive && filtered[i].ownerMid > 0 && filtered[i].isFollowed === undefined) {
+            unknownFollowItems.push(filtered[i]);
+          }
+        }
+        if (unknownFollowItems.length > 0) {
+          const needMids: number[] = FollowedUpLabel.collectUnverifiedMids(authId, unknownFollowItems);
+          if (needMids.length > 0) {
+            hydrationTasks.push((async (): Promise<void> => {
+              let timerId: number = -1;
+              const timeoutTask: Promise<void> = new Promise<void>((resolve: () => void) => {
+                timerId = setTimeout(() => {
+                  timerId = -1;
+                  resolve();
+                }, 450);
+              });
+              await Promise.race([
+                BiliUpSpaceApi.syncBatchFollowStates(needMids).then(() => {}).catch(() => {}),
+                timeoutTask
+              ]);
+              if (timerId >= 0) {
+                clearTimeout(timerId);
+              }
+            })());
           }
         }
       }
-      for (let i = 0; i < filtered.length; i++) {
-        if (!filtered[i].isLive && filtered[i].ownerMid > 0) {
-          const cachedRel: boolean | undefined = FollowedUpLabel.getCachedState(authId, filtered[i].ownerMid);
-          if (cachedRel !== undefined) {
-            filtered[i].isFollowed = cachedRel;
+
+      // App / 混合 / Web 降级推荐流服务端不下发 pubdate：与关注校验并行做一次有界批量补全（单请求约 55ms），
+      // 确保卡片在首帧上屏及写入预缓存池/冷启动快照前即具备真实发布时间，登录态与游客模式均生效
+      VideoPubdateCache.applyCachedPubdates(filtered);
+      if (VideoPubdateCache.collectMissingAids(filtered, 60).length > 0) {
+        hydrationTasks.push(BiliFeedApi.hydrateMissingPubdatesBounded(filtered, 750));
+      }
+
+      if (hydrationTasks.length > 0) {
+        await Promise.all(hydrationTasks);
+      }
+
+      if (needFollowSync) {
+        for (let i = 0; i < filtered.length; i++) {
+          if (!filtered[i].isLive && filtered[i].ownerMid > 0) {
+            const cachedRel: boolean | undefined = FollowedUpLabel.getCachedState(authId, filtered[i].ownerMid);
+            if (cachedRel !== undefined) {
+              filtered[i].isFollowed = cachedRel;
+            }
           }
         }
       }
+      VideoPubdateCache.applyCachedPubdates(filtered);
     }
 
     return { items: filtered, error: '', degradedToGuest: allDegraded };
@@ -3016,6 +3226,9 @@ export class BiliFeedApi {
     const effMsg: string = cachedNotice !== null ? cachedNotice.msg : '';
     const effLink: string = cachedNotice !== null ? cachedNotice.link : '';
     const viewCount: number = raw.play > 0 ? raw.play : parseCountText(raw.viewContent);
+    if (raw.aid > 0 && raw.ptime > 0) {
+      VideoPubdateCache.rememberSilent(raw.aid, raw.ptime);
+    }
     return {
       id: idxPrefix + '_' + videoKey + '_' + idx,
       bvid: bvid,
@@ -3253,6 +3466,10 @@ export class BiliFeedApi {
       const viewCount: number = asNum(obj['play']) > 0
         ? Math.floor(asNum(obj['play']))
         : parseCountText(obj['view_content']);
+      const appSearchPubdate: number = Math.max(0, Math.floor(asNum(obj['ptime'])));
+      if (aid > 0 && appSearchPubdate > 0) {
+        VideoPubdateCache.rememberSilent(aid, appSearchPubdate);
+      }
       videos.push({
         id: 'sa_' + page + '_' + order + '_' + videoKey + '_' + i,
         bvid: bvid,
@@ -3267,7 +3484,7 @@ export class BiliFeedApi {
         danmakuCount: Math.max(0, Math.floor(asNum(obj['danmaku']))),
         likeCount: 0,
         duration: parseSearchDurationText(asStr(obj['duration'])),
-        pubdate: Math.max(0, Math.floor(asNum(obj['ptime']))),
+        pubdate: appSearchPubdate,
         tname: '',
         badgeText: '',
         isLive: false,
@@ -3287,17 +3504,127 @@ export class BiliFeedApi {
     };
   }
 
+  private static parseArticleSearchResponse(
+    res: HttpJsonResult,
+    page: number,
+    pageSize: number
+  ): SearchArticlesResult {
+    if (!res.ok || res.raw === null) {
+      return {
+        items: [],
+        ok: false,
+        hasMore: false,
+        totalCount: 0,
+        rawCount: 0,
+        rateLimited: false,
+        error: res.message !== '' ? res.message : '搜索专栏失败'
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (isSearchArticleRateLimitedPayload(res.code, data)) {
+      return {
+        items: [],
+        ok: false,
+        hasMore: false,
+        totalCount: 0,
+        rawCount: 0,
+        rateLimited: true,
+        error: '请求过于频繁，请稍后重试'
+      };
+    }
+    const rawList = data !== null ? data['result'] : undefined;
+    const parsed: SearchArticleItem[] = [];
+    let rawCount: number = 0;
+    if (Array.isArray(rawList)) {
+      rawCount = rawList.length;
+      for (let i = 0; i < rawList.length; i++) {
+        const ao: Record<string, Object> | null = asObj(rawList[i] as Object);
+        if (ao === null) {
+          continue;
+        }
+        const item: SearchArticleItem | null = parseSearchArticleItem(ao);
+        if (item !== null) {
+          parsed.push(item);
+        }
+      }
+    }
+    const filtered: SearchArticleItem[] = HomeFilterEngine.filterSearchArticles(parsed);
+    const numResults: number = data !== null ? Math.max(0, Math.floor(asNum(data['numResults'], 0))) : 0;
+    const numPages: number = data !== null ? Math.max(0, Math.floor(asNum(data['numPages'], 0))) : 0;
+    const hasMore: boolean = detectSearchArticleHasMore(page, pageSize, rawCount, numPages, numResults);
+    return {
+      items: filtered,
+      ok: true,
+      hasMore: hasMore,
+      totalCount: Math.max(filtered.length, numResults),
+      rawCount: rawCount,
+      rateLimited: false,
+      error: ''
+    };
+  }
+
+  /** 专栏（文章）独立搜索与分页/排序/分区筛选接口（对齐 B 站 Web 搜索 `search_type=article`） */
+  static async searchArticles(
+    keyword: string,
+    page: number = 1,
+    order: string = SEARCH_ARTICLE_ORDER_DEFAULT,
+    categoryId: number = SEARCH_ARTICLE_CATEGORY_DEFAULT
+  ): Promise<SearchArticlesResult> {
+    const kw: string = keyword.trim();
+    if (kw === '') {
+      return {
+        items: [],
+        ok: true,
+        hasMore: false,
+        totalCount: 0,
+        rawCount: 0,
+        rateLimited: false,
+        error: ''
+      };
+    }
+    const safePage: number = Math.max(1, Math.floor(page));
+    const safeOrder: string = normalizeSearchArticleOrder(order);
+    const safeCat: number = normalizeSearchArticleCategoryId(categoryId);
+    const params: Record<string, string> = {
+      'search_type': 'article',
+      'keyword': kw,
+      'page': String(safePage),
+      'page_size': String(SEARCH_ARTICLE_PAGE_SIZE),
+      'order': safeOrder,
+      'category_id': String(safeCat)
+    };
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/web-interface/wbi/search/type',
+      params,
+      BiliFeedApi.buildWebSearchHeaders(kw)
+    );
+    return BiliFeedApi.parseArticleSearchResponse(res, safePage, SEARCH_ARTICLE_PAGE_SIZE);
+  }
+
   static async searchAll(
     keyword: string,
     page: number = 1,
     order: string = 'totalrank',
     duration: number = 0,
     nextCursor: string = '',
-    forceOriginal: boolean = false
+    forceOriginal: boolean = false,
+    articleOrder: string = SEARCH_ARTICLE_ORDER_DEFAULT,
+    articleCategoryId: number = SEARCH_ARTICLE_CATEGORY_DEFAULT
   ): Promise<SearchResultBundle> {
     const kw: string = keyword.trim();
     if (kw === '') {
-      return { videos: [], ups: [], bangumis: [], lives: [], error: '', hasMore: false };
+      return {
+        videos: [],
+        ups: [],
+        bangumis: [],
+        lives: [],
+        articles: [],
+        articlesOk: false,
+        articleHasMore: false,
+        articleTotalCount: 0,
+        error: '',
+        hasMore: false
+      };
     }
 
     const videos: VideoCardItem[] = [];
@@ -3403,12 +3730,18 @@ export class BiliFeedApi {
     let ups: SearchUpItem[] = [];
     let bangumis: BangumiCardItem[] = [];
     const lives: VideoCardItem[] = [];
+    let articles: SearchArticleItem[] = [];
+    let articlesOk: boolean = false;
+    let articleHasMore: boolean = false;
+    let articleTotalCount: number = 0;
     if (page === 1) {
       const effectiveKw: string = (!forceOriginal && correctedKeyword !== '') ? correctedKeyword : kw;
       {
         const kw: string = effectiveKw;
         const auxHeaders: Record<string, string> = BiliFeedApi.buildWebSearchHeaders(kw);
         const userKw: string = resolveBiliUserSearchKeyword(kw);
+        const safeArtOrder: string = normalizeSearchArticleOrder(articleOrder);
+        const safeArtCat: number = normalizeSearchArticleCategoryId(articleCategoryId);
         const extraRes = await Promise.all([
           BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
             'search_type': 'bili_user', 'keyword': userKw, 'page': '1', 'page_size': '10'
@@ -3421,6 +3754,14 @@ export class BiliFeedApi {
           }, auxHeaders),
           BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
             'search_type': 'live_room', 'keyword': kw, 'page': '1', 'page_size': '12'
+          }, auxHeaders),
+          BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+            'search_type': 'article',
+            'keyword': kw,
+            'page': '1',
+            'page_size': String(SEARCH_ARTICLE_PAGE_SIZE),
+            'order': safeArtOrder,
+            'category_id': String(safeArtCat)
           }, auxHeaders)
         ]);
 
@@ -3574,6 +3915,16 @@ export class BiliFeedApi {
             }
           }
         }
+
+        const artParsed: SearchArticlesResult = BiliFeedApi.parseArticleSearchResponse(
+          extraRes[4],
+          1,
+          SEARCH_ARTICLE_PAGE_SIZE
+        );
+        articles = artParsed.items;
+        articlesOk = artParsed.ok;
+        articleHasMore = artParsed.hasMore;
+        articleTotalCount = artParsed.totalCount;
       }
     }
 
@@ -3583,6 +3934,10 @@ export class BiliFeedApi {
       ups: ups,
       bangumis: bangumis,
       lives: lives,
+      articles: articles,
+      articlesOk: articlesOk,
+      articleHasMore: articleHasMore,
+      articleTotalCount: articleTotalCount,
       error: !primaryOk && videos.length === 0 ? webErrMsg : '',
       nextCursor: outNextCursor,
       hasMore: outHasMore,

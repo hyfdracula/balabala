@@ -30,11 +30,12 @@ import {
   ArticleDetailRouteParam,
   BangumiCardItem,
   PlayerRouteParam,
+  SearchArticleItem,
   SearchUpItem,
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
+import { BiliFeedApi, SearchArticlesResult, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { mergeUniqueSearchVideos } from '../../core/api/BiliSearchGrpcCodec';
 import { BiliUserApi, RelationActionResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -98,12 +99,28 @@ import {
   resolveFeaturedSearchUp,
   shouldPlaceFeaturedUpBeforeBangumi
 } from './SearchFeaturedUpRules';
+import { SearchArticleCard } from './SearchArticleCard';
+import {
+  SEARCH_ARTICLE_CATEGORIES,
+  SEARCH_ARTICLE_CATEGORY_DEFAULT,
+  SEARCH_ARTICLE_ORDER_DEFAULT,
+  SEARCH_ARTICLE_ORDERS,
+  SearchArticleCategoryOption,
+  SearchArticleOrderOption,
+  buildSearchArticleDetailParam,
+  mergeUniqueSearchArticles,
+  normalizeSearchArticleCategoryId,
+  normalizeSearchArticleOrder,
+  resolveSearchArticleTabDesc,
+  shouldAutoLoadSearchArticlesOnTabSelect
+} from './SearchArticleRules';
 
 const SEARCH_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
   { id: 'bangumi', label: '番剧' },
   { id: 'live', label: '直播' },
-  { id: 'up', label: 'UP 主' }
+  { id: 'up', label: 'UP 主' },
+  { id: 'article', label: '专栏' }
 ];
 
 const VIDEO_ORDERS: SegmentOption[] = [
@@ -126,7 +143,7 @@ const VIDEO_DURATIONS: SegmentOption[] = [
  * 聚合搜索页（全面对齐 PiliPlus）：
  * - 支持直接输入 BV 号 / AV 号 / ss 番剧号 / ep 剧集号 / bilibili.com 链接直达播放；
  * - 实时搜索联想建议、热搜词、搜索发现、本地历史；
- * - 四大结果页签（视频 / 番剧 / 直播 / UP 主），视频支持 5 档排序 + 5 档时长筛选。
+ * - 五大结果页签（视频 / 番剧 / 直播 / UP 主 / 专栏），视频支持 5 档排序 + 5 档时长筛选，专栏支持 5 档排序 + 分区筛选与触底分页。
  */
 @Component
 export struct SearchPage {
@@ -166,6 +183,8 @@ export struct SearchPage {
   @State private activeTab: string = 'video';
   @State private videoOrder: string = 'totalrank';
   @State private videoDuration: number = 0;
+  @State private articleOrder: string = SEARCH_ARTICLE_ORDER_DEFAULT;
+  @State private articleCategoryId: number = SEARCH_ARTICLE_CATEGORY_DEFAULT;
   @State private suggestions: string[] = [];
   @State private discoverWords: string[] = [];
   @State private discoverRefreshing: boolean = false;
@@ -185,6 +204,13 @@ export struct SearchPage {
   @State @Watch('syncBangumiDataSource') private bangumis: BangumiCardItem[] = [];
   @State @Watch('syncLiveDataSource') private lives: VideoCardItem[] = [];
   @State @Watch('syncUpDataSource') private ups: SearchUpItem[] = [];
+  @State @Watch('syncArticleDataSource') private articles: SearchArticleItem[] = [];
+  @State private articlesLoaded: boolean = false;
+  @State private articleLoading: boolean = false;
+  @State private articleLoadingMore: boolean = false;
+  @State private articleHasMore: boolean = false;
+  @State private articleTotalCount: number = 0;
+  @State private articleErrorMsg: string = '';
   @State private featuredUpDecision: FeaturedUpDecision = EMPTY_FEATURED_UP_DECISION;
   @State private followBusyMid: number = 0;
   @State private searched: boolean = false;
@@ -242,7 +268,13 @@ export struct SearchPage {
   private rootBoxH: number = 0;
   private pageNum: number = 1;
   private searchNextCursor: string = '';
+  private articlePageNum: number = 1;
+  private articleReqSeq: number = 0;
+  private articleLoadedKeyword: string = '';
+  private articleLoadedOrder: string = SEARCH_ARTICLE_ORDER_DEFAULT;
+  private articleLoadedCategoryId: number = SEARCH_ARTICLE_CATEGORY_DEFAULT;
   private filterBarScroller: Scroller = new Scroller();
+  private articleFilterBarScroller: Scroller = new Scroller();
   private suggestTimer: number = -1;
   private focusTimer: number = -1;
   private focusFallbackTimer: number = -1;
@@ -255,6 +287,7 @@ export struct SearchPage {
   private readonly bangumiDataSource: ArrayDataSource<BangumiCardItem> = new ArrayDataSource<BangumiCardItem>();
   private readonly liveDataSource: ArrayDataSource<VideoCardItem> = new ArrayDataSource<VideoCardItem>();
   private readonly upDataSource: ArrayDataSource<SearchUpItem> = new ArrayDataSource<SearchUpItem>();
+  private readonly articleDataSource: ArrayDataSource<SearchArticleItem> = new ArrayDataSource<SearchArticleItem>();
 
   private syncVideoDataSource(): void {
     this.videoDataSource.sync(this.filteredResultVideos(), (v: VideoCardItem) => v.id);
@@ -270,6 +303,10 @@ export struct SearchPage {
 
   private syncUpDataSource(): void {
     this.upDataSource.sync(this.ups, (u: SearchUpItem) => String(u.mid));
+  }
+
+  private syncArticleDataSource(): void {
+    this.articleDataSource.sync(this.articles, (a: SearchArticleItem) => (a.isOpus === true ? 'op_' : 'cv_') + a.id);
   }
 
   aboutToAppear(): void {
@@ -360,10 +397,13 @@ export struct SearchPage {
     this.clearSuggestTimer();
     const hasActiveSearchOrResults: boolean = this.searched ||
       this.loading ||
+      this.articleLoading ||
+      this.articleLoadingMore ||
       this.videos.length > 0 ||
       this.bangumis.length > 0 ||
       this.lives.length > 0 ||
-      this.ups.length > 0;
+      this.ups.length > 0 ||
+      this.articles.length > 0;
     const plan: SearchLandingResetPlan = buildSearchLandingResetPlan(
       hasActiveSearchOrResults,
       clearQuery,
@@ -372,10 +412,14 @@ export struct SearchPage {
     this.enteredFromLanding = plan.nextEnteredFromLanding;
     if (plan.shouldBumpSearchSeq) {
       this.searchReqSeq += 1;
+      this.articleReqSeq += 1;
     }
     this.searched = plan.nextSearched;
     this.loading = plan.nextLoading;
+    this.articleLoading = false;
+    this.articleLoadingMore = false;
     this.errorMsg = plan.nextErrorMsg;
+    this.articleErrorMsg = '';
     this.tabPopupOpen = plan.nextTabPopupOpen;
     this.filterBarOpen = plan.nextFilterBarOpen;
     if (this.includeKw !== plan.nextIncludeKw) {
@@ -388,6 +432,9 @@ export struct SearchPage {
     this.videoOrder = plan.nextVideoOrder;
     this.videoDuration = plan.nextVideoDuration;
     this.pageNum = plan.nextPageNum;
+    this.articleOrder = plan.nextArticleOrder;
+    this.articleCategoryId = plan.nextArticleCategoryId;
+    this.articlePageNum = plan.nextArticlePageNum;
     if (plan.clearResults) {
       this.searchedKeyword = '';
       this.correctedKeyword = '';
@@ -400,6 +447,13 @@ export struct SearchPage {
       this.bangumis = [];
       this.lives = [];
       this.ups = [];
+      this.articles = [];
+      this.articlesLoaded = false;
+      this.articleHasMore = false;
+      this.articleTotalCount = 0;
+      this.articleLoadedKeyword = '';
+      this.articleLoadedOrder = SEARCH_ARTICLE_ORDER_DEFAULT;
+      this.articleLoadedCategoryId = SEARCH_ARTICLE_CATEGORY_DEFAULT;
     }
     if (this.suggestions.length > 0) {
       this.suggestions = [];
@@ -1275,17 +1329,25 @@ export struct SearchPage {
       this.searchHasMore = true;
       this.correctedKeyword = '';
       this.forceOriginalQuery = forceOriginal;
+      this.articleReqSeq += 1;
+      this.articleLoading = false;
+      this.articleLoadingMore = false;
+      this.articleErrorMsg = '';
       if (PrefsStore.settings().recordSearchHistory) {
         this.history = PrefsStore.addSearchHistory(clean);
       }
     }
+    const reqArticleOrder: string = normalizeSearchArticleOrder(this.articleOrder);
+    const reqArticleCat: number = normalizeSearchArticleCategoryId(this.articleCategoryId);
     const res: SearchResultBundle = await BiliFeedApi.searchAll(
       clean,
       this.pageNum,
       this.videoOrder,
       this.videoDuration,
       reset ? '' : this.searchNextCursor,
-      effectiveForceOriginal
+      effectiveForceOriginal,
+      reqArticleOrder,
+      reqArticleCat
     );
     if (isStaleSearchResponse(this.pageDisposed, reqSeq, this.searchReqSeq, this.searched)) {
       // 已被更新的搜索（换词 / 换排序 / 换时长 / 退回搜索主页）取代，丢弃过期响应，防止旧词结果回写
@@ -1300,9 +1362,22 @@ export struct SearchPage {
       this.ups = res.ups;
       this.bangumis = res.bangumis;
       this.lives = res.lives;
+      const effectiveArtKw: string = this.effectiveArticleQuery();
+      this.articles = res.articles;
+      this.articlesLoaded = res.articlesOk;
+      this.articleHasMore = res.articleHasMore;
+      this.articleTotalCount = res.articleTotalCount;
+      this.articlePageNum = res.articles.length > 0 ? 2 : 1;
+      this.articleLoadedKeyword = res.articlesOk ? effectiveArtKw : '';
+      this.articleLoadedOrder = res.articlesOk ? reqArticleOrder : SEARCH_ARTICLE_ORDER_DEFAULT;
+      this.articleLoadedCategoryId = res.articlesOk ? reqArticleCat : SEARCH_ARTICLE_CATEGORY_DEFAULT;
+      this.articleErrorMsg = '';
       this.recomputeFeaturedUpDecision();
       this.syncFeaturedUpFollowStateIfNeeded();
       this.searchHasMore = res.hasMore !== undefined ? res.hasMore : (res.videos.length > 0);
+      if (this.activeTab === 'article' && !res.articlesOk) {
+        void this.loadArticles(true);
+      }
     } else {
       const merged: VideoCardItem[] = mergeUniqueSearchVideos(this.videos, res.videos);
       const addedCount: number = merged.length - this.videos.length;
@@ -1317,6 +1392,96 @@ export struct SearchPage {
       this.pageNum += 1;
     }
     this.errorMsg = res.error;
+  }
+
+  private effectiveArticleQuery(): string {
+    const eff: string = this.effectiveSearchKeyword().trim();
+    if (eff !== '') {
+      return eff;
+    }
+    return (this.searchedKeyword !== '' ? this.searchedKeyword : this.query).trim();
+  }
+
+  private selectSearchTab(tabId: string): void {
+    this.activeTab = tabId;
+    if (tabId !== 'video') {
+      this.filterBarOpen = false;
+    }
+    this.tabPopupOpen = false;
+    if (
+      tabId === 'article' &&
+      shouldAutoLoadSearchArticlesOnTabSelect(
+        this.searched,
+        this.effectiveArticleQuery(),
+        this.articlesLoaded,
+        this.articleLoading,
+        this.articleLoadedKeyword,
+        this.articleLoadedOrder,
+        this.articleLoadedCategoryId,
+        this.articleOrder,
+        this.articleCategoryId
+      )
+    ) {
+      void this.loadArticles(true);
+    }
+  }
+
+  private async loadArticles(reset: boolean): Promise<void> {
+    const clean: string = this.effectiveArticleQuery();
+    if (clean === '') {
+      return;
+    }
+    if (!reset && (this.articleLoading || this.articleLoadingMore || !this.articleHasMore)) {
+      return;
+    }
+    const searchSeqSnap: number = this.searchReqSeq;
+    const artSeq: number = ++this.articleReqSeq;
+    const targetPage: number = reset ? 1 : this.articlePageNum;
+    const reqOrder: string = normalizeSearchArticleOrder(this.articleOrder);
+    const reqCat: number = normalizeSearchArticleCategoryId(this.articleCategoryId);
+    if (reset) {
+      this.articleLoading = true;
+      this.articleLoadingMore = false;
+      this.articleErrorMsg = '';
+      this.articlePageNum = 1;
+      this.articles = [];
+      this.articlesLoaded = false;
+      this.articleHasMore = false;
+      this.articleTotalCount = 0;
+    } else {
+      this.articleLoadingMore = true;
+      this.articleErrorMsg = '';
+    }
+    const res: SearchArticlesResult = await BiliFeedApi.searchArticles(clean, targetPage, reqOrder, reqCat);
+    if (isStaleSearchResponse(this.pageDisposed, searchSeqSnap, this.searchReqSeq, this.searched) ||
+      artSeq !== this.articleReqSeq) {
+      return;
+    }
+    this.articleLoading = false;
+    this.articleLoadingMore = false;
+    if (!res.ok) {
+      this.articleErrorMsg = res.error !== '' ? res.error : '加载专栏失败';
+      if (!reset) {
+        Toast.info(this.articleErrorMsg);
+      }
+      return;
+    }
+    this.articleErrorMsg = '';
+    this.articlesLoaded = true;
+    this.articleLoadedKeyword = clean;
+    this.articleLoadedOrder = reqOrder;
+    this.articleLoadedCategoryId = reqCat;
+    this.articleTotalCount = res.totalCount;
+    this.articleHasMore = res.hasMore;
+    if (reset) {
+      this.articles = res.items;
+      this.articlePageNum = res.items.length > 0 ? 2 : 1;
+    } else {
+      this.articles = mergeUniqueSearchArticles(this.articles, res.items);
+      if (res.rawCount > 0) {
+        this.articlePageNum = targetPage + 1;
+      }
+    }
   }
 
   private enterHistoryEditMode(): void {
@@ -1962,6 +2127,7 @@ export struct SearchPage {
         HomeRcmdCache.removeByOwnerMid(item.ownerMid);
         this.videos = this.videos.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
         this.lives = this.lives.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+        this.articles = this.articles.filter((a: SearchArticleItem) => a.authorMid !== item.ownerMid);
       }
     });
   }
@@ -2020,6 +2186,12 @@ export struct SearchPage {
   private openUp(mid: number, name: string, face: string): void {
     const p: UpSpaceRouteParam = { mid: mid, name: name, face: face };
     this.stack.pushPathByName('up_space', p);
+  }
+
+  private openArticle(art: SearchArticleItem): void {
+    Haptics.tap();
+    const ap: ArticleDetailRouteParam = buildSearchArticleDetailParam(art);
+    this.stack.pushPathByName('article_detail', ap);
   }
 
   private openLiveFromUp(up: SearchUpItem): void {
@@ -2193,7 +2365,7 @@ export struct SearchPage {
           selected: this.activeTab,
           compact: true,
           onSelect: (id: string) => {
-            this.activeTab = id;
+            this.selectSearchTab(id);
           }
         })
       }
@@ -2581,7 +2753,7 @@ export struct SearchPage {
 
   @Builder
   searchResultBody(immersive: boolean) {
-    if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
+    if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0 && this.articles.length === 0) {
       Column() {
         LoadingProgress().width(32).height(32).color(Tokens.accent)
       }
@@ -2721,6 +2893,65 @@ export struct SearchPage {
         .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.bottomInset + 20 })
         .scrollBar(BarState.Off)
       }
+    } else if (this.activeTab === 'article') {
+      if ((this.loading || this.articleLoading) && this.articles.length === 0) {
+        Column() {
+          LoadingProgress().width(32).height(32).color(this.pal.accent)
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.articles.length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.doc_plaintext'),
+            title: this.articleErrorMsg !== '' ? '专栏加载失败' : '没有找到相关专栏',
+            desc: this.articleErrorMsg !== '' ? this.articleErrorMsg : '换个关键词或切换分区筛选试试',
+            actionLabel: this.articleErrorMsg !== '' ? '重新加载' : '',
+            onAction: () => {
+              void this.loadArticles(true);
+            }
+          })
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({
+            space: 10,
+            footer: () => { this.articleLoadMoreFooter(); }
+          }) {
+            LazyForEach(this.articleDataSource, (art: SearchArticleItem) => {
+              ListItem() {
+                SearchArticleCard({
+                  item: art,
+                  onOpen: (target: SearchArticleItem) => {
+                    this.openArticle(target);
+                  }
+                })
+              }
+            }, (art: SearchArticleItem) => (art.isOpus === true ? 'op_' : 'cv_') + art.id)
+          }
+        }
+        .cachedCount(6)
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .onReachEnd(() => {
+          if (!this.articleLoading && !this.articleLoadingMore && this.articleHasMore && this.articles.length > 0) {
+            void this.loadArticles(false);
+          }
+        })
+      }
     } else {
       if (this.ups.length === 0) {
         Column() {
@@ -2827,6 +3058,52 @@ export struct SearchPage {
     .padding({ top: 10, bottom: this.searchListBottomPad() })
   }
 
+  @Builder
+  articleLoadMoreFooter() {
+    Row({ space: 6 }) {
+      if (this.articleLoadingMore) {
+        LoadingProgress().width(16).height(16).color(this.pal.accent)
+        Text('正在加载更多专栏...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(this.pal.dim2)
+      } else if (this.articleErrorMsg !== '' && this.articles.length > 0) {
+        Text('加载失败 · 点击重试')
+          .id('search_article_retry_btn')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(this.pal.accent)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.accentSoft)
+          .onClick(() => {
+            if (!this.articleLoading && !this.articleLoadingMore) {
+              void this.loadArticles(false);
+            }
+          })
+      } else if (this.articleHasMore && this.articles.length > 0) {
+        Text('上拉自动加载 · 点击立即加载')
+          .id('search_article_load_more_btn')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(this.pal.dim2)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.surface2)
+          .onClick(() => {
+            if (!this.articleLoading && !this.articleLoadingMore) {
+              void this.loadArticles(false);
+            }
+          })
+      } else if (this.articles.length > 0) {
+        Text('已显示全部专栏结果')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(this.pal.dim2)
+      }
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: this.searchListBottomPad() })
+  }
+
   private isWordFilterActive(): boolean {
     return this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '';
   }
@@ -2850,11 +3127,15 @@ export struct SearchPage {
     if (id === 'up') {
       return $r('sys.symbol.person');
     }
+    if (id === 'article') {
+      return $r('sys.symbol.doc_plaintext');
+    }
     return $r('sys.symbol.play_video');
   }
 
   private tabCountDesc(id: string): string {
-    if (this.loading && this.videos.length === 0 && this.bangumis.length === 0 && this.lives.length === 0 && this.ups.length === 0) {
+    if (this.loading && this.videos.length === 0 && this.bangumis.length === 0 &&
+      this.lives.length === 0 && this.ups.length === 0 && this.articles.length === 0) {
       return '';
     }
     if (id === 'bangumi') {
@@ -2866,6 +3147,15 @@ export struct SearchPage {
     if (id === 'up') {
       return this.ups.length > 0 ? ('共 ' + String(this.ups.length) + ' 位相关 UP 主') : '暂无相关 UP 主';
     }
+    if (id === 'article') {
+      return resolveSearchArticleTabDesc(
+        this.loading || this.articleLoading,
+        this.articlesLoaded,
+        this.articles.length,
+        this.articleTotalCount,
+        this.articleErrorMsg
+      );
+    }
     return this.videos.length > 0 ? ('已加载 ' + String(this.videos.length) + ' 条视频') : '暂无相关视频';
   }
 
@@ -2876,21 +3166,17 @@ export struct SearchPage {
         Row({ space: 10 }) {
           SymbolGlyph(this.tabSymbol(opt.id))
             .fontSize(16)
-            .fontColor([this.activeTab === opt.id
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : (this.themeDark ? Tokens.dim : Tokens.dim)])
+            .fontColor([this.activeTab === opt.id ? this.pal.accent : this.pal.dim])
 
           Column({ space: 2 }) {
             Text(opt.label)
               .fontSize(Tokens.fsBody)
               .fontWeight(this.activeTab === opt.id ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.activeTab === opt.id
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : (this.themeDark ? Tokens.fg : Tokens.fg))
+              .fontColor(this.activeTab === opt.id ? this.pal.accent : this.pal.fg)
             if (this.tabCountDesc(opt.id) !== '') {
               Text(this.tabCountDesc(opt.id))
                 .fontSize(11)
-                .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
+                .fontColor(this.pal.dim2)
                 .maxLines(1)
             }
           }
@@ -2900,22 +3186,19 @@ export struct SearchPage {
           if (this.activeTab === opt.id) {
             SymbolGlyph($r('sys.symbol.checkmark'))
               .fontSize(15)
-              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+              .fontColor([this.pal.accent])
               .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
           }
         }
+        .id('search_tab_opt_' + opt.id)
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .borderRadius(Tokens.rMd)
-        .backgroundColor(this.activeTab === opt.id ? Tokens.accentSoft : Color.Transparent)
+        .backgroundColor(this.activeTab === opt.id ? this.pal.accentSoft : Color.Transparent)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
         .onClick(() => {
           Haptics.tick();
-          this.activeTab = opt.id;
-          if (opt.id !== 'video') {
-            this.filterBarOpen = false;
-          }
-          this.tabPopupOpen = false;
+          this.selectSearchTab(opt.id);
         })
       }, (opt: SegmentOption) => opt.id)
     }
@@ -2925,8 +3208,8 @@ export struct SearchPage {
 
   /**
    * 按当前实际展示行数动态匹配 NavDestination.title 高度：
-   * - 未搜索态与非视频结果态仅保留单行搜索栏（结果分类已收拢至搜索框左侧下拉切换），避免多出一行冗余胶囊；
-   * - 视频结果态按「排序时长筛选条 / 词过滤展开态」精确扩展，确保悬浮液态玻璃胶囊完整落在原生材质与交互热区内。
+   * - 未搜索态与非筛选结果态仅保留单行搜索栏（结果分类已收拢至搜索框左侧下拉切换），避免多出一行冗余胶囊；
+   * - 视频与专栏结果态按实际筛选条行数精确扩展，确保悬浮液态玻璃胶囊完整落在原生材质与交互热区内。
    */
   private searchTitleH(): number {
     if (!this.searched) {
@@ -2935,6 +3218,9 @@ export struct SearchPage {
     if (this.activeTab === 'video') {
       return this.topInset + (this.filterBarOpen ? 148 : 104);
     }
+    if (this.activeTab === 'article') {
+      return this.topInset + 104;
+    }
     return FloatingBarSpec.titleH(this.topInset, false);
   }
 
@@ -2942,6 +3228,9 @@ export struct SearchPage {
   private resultTopPad(): number {
     if (this.activeTab === 'video') {
       return this.topInset + (this.filterBarOpen ? 144 : 100);
+    }
+    if (this.activeTab === 'article') {
+      return this.topInset + 100;
     }
     return this.topInset + 58;
   }
@@ -2953,7 +3242,7 @@ export struct SearchPage {
         TopGradientBlurBackdrop({
           maskHeightVp: this.searchTitleH(),
           topInset: this.topInset,
-          doubleRow: this.searched && this.activeTab === 'video',
+          doubleRow: this.searched && (this.activeTab === 'video' || this.activeTab === 'article'),
           immersive: this.isResultImmersiveActive()
         })
           .zIndex(0)
@@ -3213,6 +3502,80 @@ export struct SearchPage {
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
         .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
+      } else if (this.searched && this.activeTab === 'article') {
+        // 专栏排序 + 分区筛选悬浮液态玻璃条（与视频筛选胶囊条视觉与交互统一）
+        Row() {
+          Scroll(this.articleFilterBarScroller) {
+            Row({ space: 2 }) {
+              ForEach(SEARCH_ARTICLE_ORDERS, (o: SearchArticleOrderOption) => {
+                Text(o.label)
+                  .id('search_article_order_' + o.id)
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
+                  .fontWeight(this.articleOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.articleOrder === o.id
+                    ? this.pal.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.articleOrder === o.id ? this.pal.accent : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.articleOrder !== o.id) {
+                      Haptics.tick();
+                      this.articleOrder = o.id;
+                      void this.loadArticles(true);
+                    }
+                  })
+              }, (o: SearchArticleOrderOption) => 'aord_' + o.id + '_' + (this.articleOrder === o.id ? '1' : '0'))
+
+              Row()
+                .width(1)
+                .height(14)
+                .margin({ left: 4, right: 4 })
+                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .opacity(0.28)
+
+              ForEach(SEARCH_ARTICLE_CATEGORIES, (c: SearchArticleCategoryOption) => {
+                Text(c.label)
+                  .id('search_article_cat_' + String(c.id))
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
+                  .fontWeight(this.articleCategoryId === c.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.articleCategoryId === c.id
+                    ? this.pal.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.articleCategoryId === c.id ? this.pal.accent : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.articleCategoryId !== c.id) {
+                      Haptics.tick();
+                      this.articleCategoryId = c.id;
+                      void this.loadArticles(true);
+                    }
+                  })
+              }, (c: SearchArticleCategoryOption) => 'acat_' + String(c.id) + '_' + (this.articleCategoryId === c.id ? '1' : '0'))
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .constraintSize({ maxWidth: '100%' })
+          .padding(3)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
       }
 
       // 词过滤展开态悬浮液态玻璃输入胶囊
@@ -3411,7 +3774,8 @@ export struct SearchPage {
             .scrollBar(BarState.Off)
           }
         } else {
-          if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
+          if (this.loading && this.videos.length === 0 && this.ups.length === 0 &&
+            this.bangumis.length === 0 && this.articles.length === 0) {
             Column() {
               LoadingProgress().width(32).height(32).color(this.pal.accent)
             }
@@ -3555,6 +3919,62 @@ export struct SearchPage {
               .width('100%')
               .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
+            }
+          } else if (this.activeTab === 'article') {
+            if ((this.loading || this.articleLoading) && this.articles.length === 0) {
+              Column() {
+                LoadingProgress().width(32).height(32).color(this.pal.accent)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ top: this.resultTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else if (this.articles.length === 0) {
+              Column() {
+                Blank().height(this.resultTopPad())
+                EmptyStateView({
+                  symbol: $r('sys.symbol.doc_plaintext'),
+                  title: this.articleErrorMsg !== '' ? '专栏加载失败' : '没有找到相关专栏',
+                  desc: this.articleErrorMsg !== '' ? this.articleErrorMsg : '换个关键词或切换分区筛选试试',
+                  actionLabel: this.articleErrorMsg !== '' ? '重新加载' : '',
+                  onAction: () => {
+                    void this.loadArticles(true);
+                  }
+                })
+              }
+              .width('100%')
+              .layoutWeight(1)
+            } else {
+              List({ space: 10 }) {
+                ListItemGroup({
+                  space: 10,
+                  footer: () => { this.articleLoadMoreFooter(); }
+                }) {
+                  LazyForEach(this.articleDataSource, (art: SearchArticleItem) => {
+                    ListItem() {
+                      SearchArticleCard({
+                        item: art,
+                        onOpen: (target: SearchArticleItem) => {
+                          this.openArticle(target);
+                        }
+                      })
+                    }
+                  }, (art: SearchArticleItem) => (art.isOpus === true ? 'op_' : 'cv_') + art.id)
+                }
+              }
+              .id('search_article_list')
+              .cachedCount(6)
+              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .contentStartOffset(this.resultTopPad())
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .scrollBar(BarState.Off)
+              .onReachEnd(() => {
+                if (!this.articleLoading && !this.articleLoadingMore && this.articleHasMore && this.articles.length > 0) {
+                  void this.loadArticles(false);
+                }
+              })
             }
           } else {
             if (this.ups.length === 0) {

@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { AppCtx } from '../../common/AppCtx';
+import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Motion } from '../../common/Motion';
@@ -64,7 +65,7 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     replyCount: src.replyCount,
     favoriteCount: src.favoriteCount,
     duration: src.duration,
-    pubdate: src.pubdate,
+    pubdate: VideoPubdateCache.resolve(src.pubdate, src.aid),
     tname: src.tname,
     badgeText: src.badgeText,
     isLive: src.isLive,

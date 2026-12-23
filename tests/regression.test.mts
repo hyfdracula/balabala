@@ -454,6 +454,24 @@ import {
   sortSearchUpsByKeyword
 } from '../entry/src/main/ets/feature/search/SearchFeaturedUpRules.ets';
 import {
+  SEARCH_ARTICLE_CATEGORIES,
+  SEARCH_ARTICLE_CATEGORY_DEFAULT,
+  SEARCH_ARTICLE_ORDER_DEFAULT,
+  SEARCH_ARTICLE_ORDERS,
+  buildSearchArticleDetailParam,
+  detectSearchArticleHasMore,
+  formatSearchArticleStatsLine,
+  isSearchArticleRateLimitedPayload,
+  mergeUniqueSearchArticles,
+  normalizeSearchArticleCategoryId,
+  normalizeSearchArticleImageUrl,
+  normalizeSearchArticleOrder,
+  parseSearchArticleItem,
+  resolveSearchArticleTabDesc,
+  shouldAutoLoadSearchArticlesOnTabSelect,
+  stripSearchArticleHtml
+} from '../entry/src/main/ets/feature/search/SearchArticleRules.ets';
+import {
   buildLiveSendDanmakuForm,
   computeLiveOverlayStickerSize,
   computeLiveStickerDisplaySize,
@@ -1734,10 +1752,13 @@ import {
   storyShouldRenderDanmakuOverlay
 } from '../entry/src/main/ets/feature/story/StoryDanmakuRules.ets';
 import {
+  buildBatchResourceInfosQuery,
   extractAppFeedPubdate,
   formatCoverPubTimeText,
+  parseBatchResourcePubdates,
   resolveCoverPubTimePlan,
-  SHOW_COVER_PUB_TIME_DEFAULT
+  SHOW_COVER_PUB_TIME_DEFAULT,
+  VideoPubdateCache
 } from '../entry/src/main/ets/common/CoverPubTimePolicy.ets';
 import {
   extractAppFeedViewCount,
@@ -39006,6 +39027,381 @@ describe('Suite 208: VPE BT.2020 Two-Tier Capability Probe & Display BT.2020 Col
       ['VideoColorController.ets', ctrlSrc],
       ['SettingsPlayerPages.ets', setSrc]
     ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 209: App & Mixed Recommend Batch Publish-Time Hydration (#587)
+// ============================================================================
+describe('Suite 209: App & Mixed Recommend Batch Publish-Time Hydration (#587)', () => {
+  it('builds deduplicated, capped aid:2 query strings and parses pubtime > pubdate > ctime strictly', () => {
+    assert.equal(
+      buildBatchResourceInfosQuery([117800131625154, 0, -5, 117800131625154, 170001, Number.NaN, 12.5, 42]),
+      '117800131625154:2,170001:2,42:2'
+    );
+    assert.equal(buildBatchResourceInfosQuery([1, 2, 3, 4], 2), '1:2,2:2');
+    assert.equal(buildBatchResourceInfosQuery([]), '');
+
+    // Array response (x/v3/fav/resource/infos & medialist/gateway/base/resource/infos)
+    const parsedArr = parseBatchResourcePubdates([
+      { id: 117710121996567, pubtime: 1796270400, ctime: 1796114145 },
+      { id: 117800131625154, pubdate: 1797487569, ctime: 1797400000 },
+      { aid: 170001, pubtime: 0, ctime: 1497345400000 },
+      { id: 999999, pubtime: 100, ctime: 200 },
+      { id: 0, pubtime: 1797487569 },
+      null
+    ]);
+    assert.equal(parsedArr.size, 3);
+    assert.equal(parsedArr.get(117710121996567), 1796270400, 'pubtime must beat earlier upload ctime');
+    assert.equal(parsedArr.get(117800131625154), 1797487569, 'pubdate must beat ctime when pubtime absent');
+    assert.equal(parsedArr.get(170001), 1497345400, 'ms ctime fallback must normalize to unix seconds');
+    assert.equal(parsedArr.has(999999), false, 'pre-2000 timestamps must be rejected');
+
+    // Dict response fallback
+    const parsedDict = parseBatchResourcePubdates({
+      av117800131625154: { aid: 117800131625154, pubdate: 1797487569, ctime: 1797000000 },
+      av170001: { ctime: 1497345400 }
+    });
+    assert.equal(parsedDict.get(117800131625154), 1797487569);
+    assert.equal(parsedDict.get(170001), 1497345400);
+    assert.equal(parseBatchResourcePubdates(null).size, 0);
+  });
+
+  it('caches pubdates with bounded eviction, single-bump batch notify, silent warm & safe missing-aid filtering', () => {
+    VideoPubdateCache.resetForTests();
+    const rev0 = AppStorage.get(StorageKeys.VIDEO_PUBDATE_REV) as number;
+
+    // Silent warm does not bump VIDEO_PUBDATE_REV
+    assert.equal(VideoPubdateCache.rememberSilent(1001, 1797000001), true);
+    assert.equal(AppStorage.get(StorageKeys.VIDEO_PUBDATE_REV), rev0);
+    assert.equal(VideoPubdateCache.get(1001), 1797000001);
+    assert.equal(VideoPubdateCache.resolve(0, 1001), 1797000001);
+    assert.equal(VideoPubdateCache.resolve(1797111111, 1001), 1797111111, 'explicit valid pubdate takes precedence');
+
+    // Batch remember bumps rev exactly once even for multiple items, and idempotent repeat bumps zero times
+    const batch = new Map<number, number>([
+      [2001, 1797002001],
+      [2002, 1797002002],
+      [1001, 1797000001]
+    ]);
+    assert.equal(VideoPubdateCache.rememberBatch(batch), 2);
+    const rev1 = AppStorage.get(StorageKeys.VIDEO_PUBDATE_REV) as number;
+    assert.equal(rev1, rev0 + 1);
+    assert.equal(VideoPubdateCache.rememberBatch(batch), 0);
+    assert.equal(AppStorage.get(StorageKeys.VIDEO_PUBDATE_REV), rev1);
+
+    const makeCard = (aid: number, pubdate: number, isLive: boolean = false, isBangumi: boolean = false) => ({
+      id: 'c_' + aid,
+      bvid: '',
+      aid,
+      cid: 0,
+      title: 't',
+      cover: '',
+      ownerName: 'u',
+      ownerMid: 1,
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 60,
+      pubdate,
+      tname: '',
+      badgeText: '',
+      isLive,
+      roomId: 0,
+      progressSec: 0,
+      isBangumi: isBangumi ? true : undefined
+    });
+
+    const cards = [
+      makeCard(2001, 0),
+      makeCard(3001, 0),
+      makeCard(3001, 0),
+      makeCard(3002, 1797500000),
+      makeCard(3003, 0, true),
+      makeCard(3004, 0, false, true),
+      makeCard(3005, 0)
+    ];
+    assert.deepEqual(VideoPubdateCache.collectMissingAids(cards), [3001, 3005]);
+    assert.equal(VideoPubdateCache.applyCachedPubdates(cards), 1);
+    assert.equal(cards[0].pubdate, 1797002001);
+    assert.equal(cards[1].pubdate, 0);
+    assert.equal(cards[4].pubdate, 0, 'live card pubdate must never be mutated');
+
+    // Bounded capacity eviction (1500 max)
+    for (let i = 0; i < 1600; i++) {
+      VideoPubdateCache.rememberSilent(10000 + i, 1797000000 + i);
+    }
+    assert.equal(VideoPubdateCache.size(), 1500);
+    assert.equal(VideoPubdateCache.get(10000), 0, 'oldest entries must be evicted');
+    assert.equal(VideoPubdateCache.get(11599), 1797001599, 'newest entries must remain cached');
+
+    VideoPubdateCache.resetForTests();
+  });
+
+  it('wires batch pubdate hydration, unified search/detail warming, reactive VIDEO_PUBDATE_REV & allowCoverPubTime guard across all hosts (#587)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CoverPubTimePolicy.ets'), 'utf8');
+    const feedApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const videoApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const rcmdCacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/HomeRcmdCache.ets'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("VIDEO_PUBDATE_REV: string = 'videoPubdateRev'"), true);
+    assert.equal(feedApiSrc.includes('/x/v3/fav/resource/infos'), true);
+    assert.equal(feedApiSrc.includes('/medialist/gateway/base/resource/infos'), true);
+    assert.equal(feedApiSrc.includes('static async syncBatchVideoPubdates('), true);
+    assert.equal(feedApiSrc.includes('hydrateMissingPubdatesBounded(filtered, 750)'), true);
+    assert.equal(feedApiSrc.includes('VideoPubdateCache.resolve(extractAppFeedPubdate(obj, args, playerArgs), aid)'), true);
+    assert.equal(feedApiSrc.includes('VideoPubdateCache.rememberSilent(raw.aid, raw.ptime)'), true, 'gRPC search videos must warm VideoPubdateCache');
+    assert.equal(feedApiSrc.includes('VideoPubdateCache.rememberSilent(aid, appSearchPubdate)'), true, 'App REST search videos must warm VideoPubdateCache');
+    assert.equal(videoApiSrc.includes('VideoPubdateCache.remember(detailAid, detailPubdate)'), true);
+    assert.equal(rcmdCacheSrc.includes('VideoPubdateCache.resolve(src.pubdate, src.aid)'), true);
+
+    assert.equal(canvasSrc.includes('StorageKeys.VIDEO_PUBDATE_REV'), true);
+    assert.equal(canvasSrc.includes('this.syncRcmdPubdatesAsync(stabilized)'), true);
+    assert.equal(canvasSrc.includes('this.syncRcmdPubdatesAsync(normalizedAdded)'), true);
+    assert.equal(morphSrc.includes('StorageKeys.VIDEO_PUBDATE_REV'), true);
+    assert.equal(morphSrc.includes('this.effectivePubdate()'), true);
+    assert.equal(cardSrc.includes('StorageKeys.VIDEO_PUBDATE_REV'), true);
+    assert.equal(cardSrc.includes('if (this.item.isLive || !this.allowCoverPubTime)'), true,
+      'VideoCardView must guard cache fallback with allowCoverPubTime to protect History/WatchLater/Fav timestamps');
+    assert.equal(previewSrc.includes('VideoPubdateCache.resolve(req.item.pubdate, req.item.aid)'), true,
+      'VideoDetailPreviewHost must resolve cached pubdate immediately on frame 0');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['StorageKeys.ets', keysSrc],
+      ['CoverPubTimePolicy.ets', policySrc],
+      ['BiliFeedApi.ets', feedApiSrc],
+      ['BiliVideoApi.ets', videoApiSrc],
+      ['HomeRcmdCache.ets', rcmdCacheSrc],
+      ['HomeFeedCanvas.ets', canvasSrc],
+      ['MorphVideoCard.ets', morphSrc],
+      ['VideoCardView.ets', cardSrc],
+      ['VideoDetailPreviewHost.ets', previewSrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 210: Search Article Category, Parser, Rate-Limit Guard & #564 Spell-Correction Sync (#588)
+// ============================================================================
+describe('Suite 210: Search Article Category, Parser, Rate-Limit Guard & #564 Spell-Correction Sync (#588)', () => {
+  it('validates sort orders, category whitelist, HTML/image normalization, and article parsing', () => {
+    assert.equal(SEARCH_ARTICLE_ORDERS.length, 5);
+    assert.equal(SEARCH_ARTICLE_CATEGORIES.length, 9);
+    assert.equal(normalizeSearchArticleOrder('pubdate'), 'pubdate');
+    assert.equal(normalizeSearchArticleOrder('attention'), 'attention');
+    assert.equal(normalizeSearchArticleOrder('unknown_order'), SEARCH_ARTICLE_ORDER_DEFAULT);
+    assert.equal(normalizeSearchArticleCategoryId(17), 17);
+    assert.equal(normalizeSearchArticleCategoryId(41), 41);
+    assert.equal(normalizeSearchArticleCategoryId(999), SEARCH_ARTICLE_CATEGORY_DEFAULT);
+    assert.equal(normalizeSearchArticleCategoryId(Number.NaN), SEARCH_ARTICLE_CATEGORY_DEFAULT);
+
+    assert.equal(
+      stripSearchArticleHtml('还在说<em class="keyword">鸿蒙</em>&amp;系统 &nbsp; 测评'),
+      '还在说鸿蒙&系统 测评'
+    );
+    assert.equal(
+      normalizeSearchArticleImageUrl('//i0.hdslb.com/bfs/article/abc.jpg', 480),
+      'https://i0.hdslb.com/bfs/article/abc.jpg@480w.webp'
+    );
+    assert.equal(
+      normalizeSearchArticleImageUrl('http://i0.hdslb.com/bfs/article/anim.gif', 480),
+      'https://i0.hdslb.com/bfs/article/anim.gif'
+    );
+    assert.equal(
+      normalizeSearchArticleImageUrl('https://i0.hdslb.com/bfs/article/abc.jpg@320w.webp', 480),
+      'https://i0.hdslb.com/bfs/article/abc.jpg@320w.webp'
+    );
+
+    const parsed = parseSearchArticleItem({
+      id: 17483361,
+      title: '还在说<em class="keyword">鸿蒙</em>系统？',
+      desc: '正文摘要[图片]  第二句',
+      image_urls: ['//i0.hdslb.com/bfs/article/67e954.jpg'],
+      category_id: 26,
+      category_name: '数码',
+      mid: 2040819334,
+      author: '启立测评',
+      view: 17294,
+      like: 43,
+      reply: 262,
+      pub_time: 1657402200
+    });
+    assert.ok(parsed !== null);
+    assert.equal(parsed!.id, '17483361');
+    assert.equal(parsed!.isOpus, false);
+    assert.equal(parsed!.title, '还在说鸿蒙系统？');
+    assert.equal(parsed!.summary, '正文摘要 第二句');
+    assert.equal(parsed!.cover, 'https://i0.hdslb.com/bfs/article/67e954.jpg@480w.webp');
+    assert.equal(parsed!.categoryId, 26);
+    assert.equal(parsed!.categoryName, '数码');
+    assert.equal(parsed!.authorMid, 2040819334);
+    assert.equal(parsed!.authorName, '启立测评');
+    assert.equal(parsed!.viewCount, 17294);
+    assert.equal(parsed!.likeCount, 43);
+    assert.equal(parsed!.replyCount, 262);
+    assert.equal(parsed!.pubTime, 1657402200);
+
+    const opusParsed = parseSearchArticleItem({
+      id: '912345678901234567',
+      title: '',
+      summary: '备用摘要',
+      banner_url: 'http://i1.hdslb.com/bfs/new_dyn/foo.png',
+      up_name: '作者甲',
+      stats: { view: 99, like: 5, reply: 2 },
+      pubdate: 1700000000
+    });
+    assert.ok(opusParsed !== null);
+    assert.equal(opusParsed!.isOpus, true);
+    assert.equal(opusParsed!.title, '专栏 cv912345678901234567');
+    assert.equal(opusParsed!.summary, '备用摘要');
+    assert.equal(opusParsed!.authorName, '作者甲');
+    assert.equal(opusParsed!.viewCount, 99);
+
+    assert.equal(parseSearchArticleItem({ id: 0, title: 'bad' }), null);
+    assert.equal(parseSearchArticleItem({ id: 'invalid', title: 'bad' }), null);
+  });
+
+  it('detects silent rate limits, deduplicates pagination, builds route params, and resets landing state', () => {
+    assert.equal(isSearchArticleRateLimitedPayload(0, null), true);
+    assert.equal(isSearchArticleRateLimitedPayload(0, { v_voucher: 'voucher_xxx' }), true);
+    assert.equal(isSearchArticleRateLimitedPayload(0, { seid: '123' }), true);
+    assert.equal(isSearchArticleRateLimitedPayload(0, { numResults: 0, result: [] }), false);
+    assert.equal(isSearchArticleRateLimitedPayload(-412, null), false);
+
+    assert.equal(detectSearchArticleHasMore(1, 20, 20, 50, 1000), true);
+    assert.equal(detectSearchArticleHasMore(50, 20, 20, 50, 1000), false);
+    assert.equal(detectSearchArticleHasMore(1, 20, 0, 50, 1000), false);
+    assert.equal(detectSearchArticleHasMore(1, 20, 12, 0, 35), true);
+    assert.equal(detectSearchArticleHasMore(2, 20, 15, 0, 35), false);
+
+    const a1 = parseSearchArticleItem({ id: 101, title: 'A1', author: 'U1' })!;
+    const a2 = parseSearchArticleItem({ id: 102, title: 'A2', author: 'U2' })!;
+    const a2Dup = parseSearchArticleItem({ id: 102, title: 'A2-dup', author: 'U2' })!;
+    const a3 = parseSearchArticleItem({ id: 103, title: 'A3', author: 'U3' })!;
+    const merged = mergeUniqueSearchArticles([a1, a2], [a2Dup, a3]);
+    assert.deepEqual(merged.map((x) => x.id), ['101', '102', '103']);
+
+    const routeParam = buildSearchArticleDetailParam(a1);
+    assert.equal(routeParam.id, '101');
+    assert.equal(routeParam.isOpus, false);
+    assert.equal(routeParam.title, 'A1');
+    assert.equal(routeParam.authorName, 'U1');
+
+    assert.equal(resolveSearchArticleTabDesc(true, false, 0, 0, ''), '');
+    assert.equal(resolveSearchArticleTabDesc(false, true, 20, 1000, ''), '已加载 20 篇专栏');
+    assert.equal(resolveSearchArticleTabDesc(false, true, 12, 35, ''), '已加载 12 / 35 篇专栏');
+    assert.equal(resolveSearchArticleTabDesc(false, false, 0, 0, ''), '切换查看相关专栏');
+    assert.equal(resolveSearchArticleTabDesc(false, true, 0, 0, ''), '暂无相关专栏');
+    assert.equal(resolveSearchArticleTabDesc(false, false, 0, 0, '限频'), '点击重试加载专栏');
+
+    assert.equal(
+      shouldAutoLoadSearchArticlesOnTabSelect(true, '鸿蒙', false, false, '', 'totalrank', 0, 'totalrank', 0),
+      true
+    );
+    assert.equal(
+      shouldAutoLoadSearchArticlesOnTabSelect(true, '鸿蒙', true, false, '鸿蒙', 'totalrank', 0, 'totalrank', 0),
+      false
+    );
+    assert.equal(
+      shouldAutoLoadSearchArticlesOnTabSelect(true, '鸿蒙', true, false, '鸿蒙', 'totalrank', 0, 'pubdate', 0),
+      true
+    );
+    assert.equal(
+      shouldAutoLoadSearchArticlesOnTabSelect(true, '鸿蒙', false, true, '', 'totalrank', 0, 'totalrank', 0),
+      false
+    );
+
+    assert.equal(
+      formatSearchArticleStatsLine(12000, 43, 0, (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n))),
+      '阅读 1.2万 · 赞 43'
+    );
+    assert.equal(formatSearchArticleStatsLine(0, 0, 0, (n) => String(n)), '');
+
+    const resetPlan = buildSearchLandingResetPlan(true, true, true);
+    assert.equal(resetPlan.nextArticleOrder, 'totalrank');
+    assert.equal(resetPlan.nextArticleCategoryId, 0);
+    assert.equal(resetPlan.nextArticlePageNum, 1);
+  });
+
+  it('filters search articles against local UP blacklist and search-scoped keyword rules', () => {
+    const prevSettings = PrefsStore.settings();
+    const prevBlockedMids = PrefsStore.loadBlockedMids();
+    try {
+      const cfg = defaultAppSettings();
+      cfg.homeFilter.blockedUps = [{ mid: 9001, name: '' }, { mid: 0, name: '营销号' }];
+      cfg.homeFilter.applyToSearch = true;
+      cfg.homeFilter.blockedKeywords = ['标题党'];
+      cfg.homeFilter.whitelistUps = [{ mid: 9002, name: '白名单作者' }];
+      PrefsStore.saveSettings(cfg);
+
+      const items = [
+        parseSearchArticleItem({ id: 1, title: '正常鸿蒙文章', mid: 100, author: '普通作者' })!,
+        parseSearchArticleItem({ id: 2, title: '被拉黑UID作者文章', mid: 9001, author: '某UP' })!,
+        parseSearchArticleItem({ id: 3, title: '被拉黑昵称文章', mid: 102, author: '某某营销号官方' })!,
+        parseSearchArticleItem({ id: 4, title: '震惊标题党测试', mid: 103, author: '普通作者2' })!,
+        parseSearchArticleItem({ id: 5, title: '白名单标题党豁免', mid: 9002, author: '白名单作者' })!
+      ];
+      const filtered = HomeFilterEngine.filterSearchArticles(items);
+      assert.deepEqual(filtered.map((x) => x.id), ['1', '5']);
+    } finally {
+      PrefsStore.saveSettings(prevSettings);
+      PrefsStore.saveBlockedMids(prevBlockedMids);
+    }
+  });
+
+  it('wires SearchPage article tab, #564 spell-correction alignment, SearchArticleCard ThemePalette, BiliFeedApi & zero Emoji (#588)', () => {
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchArticleCard.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchArticleRules.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliFeedApi.ets'), 'utf8');
+    const filterSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/filter/HomeFilterEngine.ets'), 'utf8');
+    const typesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Types.ets'), 'utf8');
+
+    assert.equal(typesSrc.includes('export interface SearchArticleItem {'), true);
+    assert.equal(apiSrc.includes("'search_type': 'article'"), true);
+    assert.equal(apiSrc.includes('static async searchArticles('), true);
+    assert.equal(apiSrc.includes('HomeFilterEngine.filterSearchArticles('), true);
+    assert.equal(apiSrc.includes('BiliFeedApi.buildWebSearchHeaders(kw)'), true);
+    assert.equal(filterSrc.includes('static filterSearchArticles('), true);
+
+    assert.equal(searchSrc.includes("{ id: 'article', label: '专栏' }"), true);
+    assert.equal(searchSrc.includes("id('search_tab_opt_' + opt.id)"), true);
+    assert.equal(searchSrc.includes("id('search_article_order_' + o.id)"), true);
+    assert.equal(searchSrc.includes("id('search_article_cat_' + String(c.id))"), true);
+    assert.equal(searchSrc.includes("id('search_article_list')"), true);
+    assert.equal(searchSrc.includes("id('search_article_load_more_btn')"), true);
+    assert.equal(searchSrc.includes("id('search_article_retry_btn')"), true);
+    assert.equal(searchSrc.includes("this.stack.pushPathByName('article_detail', ap);"), true);
+    assert.equal(searchSrc.includes("this.activeTab === 'article'"), true);
+    assert.equal(searchSrc.includes('private effectiveArticleQuery(): string'), true, 'SearchPage must align article query with #564 spell correction');
+
+    assert.equal(cardSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+    assert.equal(cardSrc.includes("id('search_article_card_' + this.item.id)"), true);
+    const staticTokensColorRe = /\bTokens\.(accent|accentSoft|accentFg|fg|fg2|dim|dim2|dim3|surface|surface2|surface3|line|lineSoft|cardBg|panelBg|chipBg|bg|bg2)\b/;
+    assert.equal(staticTokensColorRe.test(cardSrc), false, 'SearchArticleCard must use reactive ThemePalette (#537)');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['SearchPage.ets', searchSrc],
+      ['SearchArticleCard.ets', cardSrc],
+      ['SearchArticleRules.ets', rulesSrc],
+      ['BiliFeedApi.ets', apiSrc],
+      ['HomeFilterEngine.ets', filterSrc],
+      ['Types.ets', typesSrc]
+    ];
+    for (const [name, src] of checkedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

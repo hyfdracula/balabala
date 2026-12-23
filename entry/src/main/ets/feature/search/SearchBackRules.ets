@@ -37,6 +37,9 @@ export interface SearchLandingResetPlan {
   nextVideoOrder: string;
   nextVideoDuration: number;
   nextPageNum: number;
+  nextArticleOrder: string;
+  nextArticleCategoryId: number;
+  nextArticlePageNum: number;
   clearResults: boolean;
   nextEnteredFromLanding: boolean;
   shouldBlurInput: boolean;
@@ -106,6 +109,9 @@ export function buildSearchLandingResetPlan(
     nextVideoOrder: 'totalrank',
     nextVideoDuration: 0,
     nextPageNum: 1,
+    nextArticleOrder: 'totalrank',
+    nextArticleCategoryId: 0,
+    nextArticlePageNum: 1,
     clearResults: hasActiveSearchOrResults,
     nextEnteredFromLanding: true,
     shouldBlurInput: blurInput,
