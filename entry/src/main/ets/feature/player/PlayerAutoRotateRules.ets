@@ -9,6 +9,15 @@ export type PlayerPendingManualOrient = '' | 'landscape' | 'portrait';
 export type PlayerGravityOrientLike = 'portrait' | 'landscape' | 'landscape_inverted';
 export type PlayerWindowAutoFsAction = 'noop' | 'enter' | 'exit';
 export type PlayerGravityAutoFsAction = 'noop' | 'stop_watch' | 'enter' | 'exit' | 'set_landscape_side';
+export type PlayerCompleteExitFsAction = 'noop' | 'exit_now' | 'defer_until_foreground';
+export type PlayerPendingExitTimeoutAction = 'commit_exit' | 'abort_keep_fullscreen';
+export type PlayerPendingOrientDeferMode = 'none' | 'wait_landscape' | 'wait_portrait';
+export type PlayerForegroundPipReconcileAction =
+  | 'noop'
+  | 'enter_fullscreen_preserve'
+  | 'restore_portrait_policy'
+  | 'run_deferred_exit'
+  | 'sync_fullscreen_chrome';
 
 export const AUTO_ROTATE_MANUAL_SUPPRESS_MS: number = 900;
 export const AUTO_ROTATE_FOLD_SUPPRESS_MS: number = 1000;
@@ -423,4 +432,152 @@ export function resolvePlayerAutoFullscreenAfterModalClose(
     nextLastWinLandscape: isNowLandscape,
     clearModalBlockedFlip: true
   };
+}
+
+export interface PlayerCompleteExitFsInput {
+  isFullscreen: boolean;
+  exitFullscreenOnComplete: boolean;
+  inBackgroundOrPip: boolean;
+  willAutoAdvance: boolean;
+}
+
+export interface PlayerPendingExitTimeoutInput {
+  winW: number;
+  winH: number;
+  inBackgroundOrPip: boolean;
+  isLargeScreen: boolean;
+  isMultiWindow: boolean;
+  pendingPopToStory: boolean;
+}
+
+export interface PlayerPendingOrientDeferInput {
+  targetFullscreen: boolean;
+  preserveOrientation: boolean;
+  isPortraitFullscreen: boolean;
+  isCurrentlyLandscape: boolean;
+  willEnterLandscape: boolean;
+  willRestorePortrait: boolean;
+}
+
+export interface PlayerForegroundPipReconcileInput {
+  pageActive: boolean;
+  pageDisposed: boolean;
+  appBackgrounded: boolean;
+  pipInFlight: boolean;
+  popCommitted: boolean;
+  hasBlockingModal: boolean;
+  winW: number;
+  winH: number;
+  isFullscreen: boolean;
+  isLargeScreen: boolean;
+  isMultiWindow: boolean;
+  isPortraitVideo: boolean;
+  autoRotatePlayer: boolean;
+  pendingExitFullscreenOnFgReturn: boolean;
+  isPlaying: boolean;
+}
+
+/**
+ * 判定视频播完（onCompleted）时「全屏播完自动退出全屏」的执行时机：
+ * - 前台且无活跃系统画中画时立即退全屏（exit_now）；
+ * - 后台或系统画中画（PiP）激活/还原过渡期间严禁向隐藏主窗派发竖屏旋转与 700ms 兜底切态，
+ *   避免鸿蒙 WMS 忽略隐藏窗旋转后在横屏窗口中挂载并展示视频详情面板：
+ *   - 若后续会继续自动连播下一集/下一视频（willAutoAdvance=true），保持全屏态（noop）；
+ *   - 若播完即停（willAutoAdvance=false），延后至返回前台且 PiP 落定后再执行退全屏（defer_until_foreground）。
+ */
+export function resolvePlayerCompleteExitFullscreenAction(
+  input: PlayerCompleteExitFsInput
+): PlayerCompleteExitFsAction {
+  if (!input.isFullscreen || !input.exitFullscreenOnComplete) {
+    return 'noop';
+  }
+  if (!input.inBackgroundOrPip) {
+    return 'exit_now';
+  }
+  return input.willAutoAdvance ? 'noop' : 'defer_until_foreground';
+}
+
+/**
+ * 判定横屏退全屏 pendingExitFsToPortrait 700ms 兜底超时或被后台/PiP 中断时的收尾策略：
+ * - 若返回 Story 流程在途，放行原有退栈提交；
+ * - 若当前处于后台或系统画中画、且直板机/折叠外屏非多窗态下窗口仍为横屏（winW > winH），
+ *   严禁将 isFullscreen 置为 false 并展开详情区，改为中止本次退全屏并维持全屏视频态。
+ */
+export function resolvePlayerPendingExitTimeoutAction(
+  input: PlayerPendingExitTimeoutInput
+): PlayerPendingExitTimeoutAction {
+  if (input.pendingPopToStory) {
+    return 'commit_exit';
+  }
+  const stillLandscape: boolean = Number.isFinite(input.winW) && Number.isFinite(input.winH) &&
+    input.winW > 0 && input.winH > 0 && input.winW > input.winH;
+  if (input.inBackgroundOrPip && stillLandscape && !input.isLargeScreen && !input.isMultiWindow) {
+    return 'abort_keep_fullscreen';
+  }
+  return 'commit_exit';
+}
+
+/**
+ * 判定全屏切换是否应先下发窗口旋转、待 windowSizeChange 送达目标朝向后再提交 UI：
+ * - 同时覆盖「手动点按」与「重力感应触发（viaGravity=true, preserveOrientation=false）」两条尚待系统旋转的通道；
+ * - 避免重力感应在系统尚未完成竖屏旋转（或 PiP/前台切换期 WMS 忽略旋转请求）时抢先在横屏窗口中挂载详情面板。
+ */
+export function resolvePlayerPendingOrientDeferMode(
+  input: PlayerPendingOrientDeferInput
+): PlayerPendingOrientDeferMode {
+  if (input.preserveOrientation) {
+    return 'none';
+  }
+  if (input.targetFullscreen && !input.isPortraitFullscreen && !input.isCurrentlyLandscape && input.willEnterLandscape) {
+    return 'wait_landscape';
+  }
+  if (!input.targetFullscreen && input.isCurrentlyLandscape && input.willRestorePortrait) {
+    return 'wait_portrait';
+  }
+  return 'none';
+}
+
+/**
+ * 前台恢复（onForeground / onShown）与系统画中画落定（PiP STOPPED / 前台自动停窗）后的横竖屏与全屏态统一收口仲裁：
+ * 1. 直板机/折叠外屏非多窗态下，横屏窗口（winW > winH）绝不允许停留在非全屏详情态：
+ *    - 若为竖屏视频且 PiP 已落定，刷新竖屏锁定策略让系统旋回竖屏（restore_portrait_policy）；
+ *    - 其余横屏窗口（含 PiP 仍悬浮于应用之上、或自动旋转已关闭的横屏视频）立即无旋转 IPC 收口至全屏视频态（enter_fullscreen_preserve）；
+ * 2. 平板/折叠屏展开态（isLargeScreen）与自由多窗/分屏（isMultiWindow）严格保留横屏分栏与多窗详情布局；
+ * 3. 若此前存在后台播完延后退全屏标记且当前仍在全屏且未恢复播放，于前台且 PiP 落定后执行干净退全屏（run_deferred_exit）；
+ * 4. 维持全屏回到前台且 PiP 落定后，补同步沉浸黑底、状态栏隐藏、横向多窗状态与物理挖孔（sync_fullscreen_chrome）。
+ */
+export function resolvePlayerForegroundPipReconcile(
+  input: PlayerForegroundPipReconcileInput
+): PlayerForegroundPipReconcileAction {
+  if (!input.pageActive || input.pageDisposed || input.popCommitted || input.appBackgrounded) {
+    return 'noop';
+  }
+  const validSize: boolean = Number.isFinite(input.winW) && Number.isFinite(input.winH) &&
+    input.winW > 0 && input.winH > 0;
+  const isNowLandscape: boolean = validSize && input.winW > input.winH;
+  const isStraightPhoneFullWindow: boolean = !input.isLargeScreen && !input.isMultiWindow;
+
+  if (isStraightPhoneFullWindow && isNowLandscape && !input.isFullscreen) {
+    if (input.hasBlockingModal) {
+      return 'noop';
+    }
+    if (input.isPortraitVideo && !input.pipInFlight) {
+      return 'restore_portrait_policy';
+    }
+    return 'enter_fullscreen_preserve';
+  }
+
+  if (input.pipInFlight) {
+    return 'noop';
+  }
+
+  if (input.pendingExitFullscreenOnFgReturn && input.isFullscreen && !input.isPlaying) {
+    return 'run_deferred_exit';
+  }
+
+  if (input.isFullscreen) {
+    return 'sync_fullscreen_chrome';
+  }
+
+  return 'noop';
 }

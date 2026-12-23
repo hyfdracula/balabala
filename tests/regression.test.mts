@@ -1462,7 +1462,11 @@ import {
   playerShouldWatchGravityRotation,
   resolveAutoRotateModePatch,
   resolvePlayerAutoFullscreenAfterModalClose,
+  resolvePlayerCompleteExitFullscreenAction,
+  resolvePlayerForegroundPipReconcile,
   resolvePlayerGravityAutoFullscreen,
+  resolvePlayerPendingExitTimeoutAction,
+  resolvePlayerPendingOrientDeferMode,
   resolvePlayerWindowAutoFullscreen
 } from '../entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
@@ -40385,6 +40389,254 @@ describe('Suite 214: System PiP Lifecycle, Foreground Auto-Stop & Dual-Window Pr
       ['AvPlayerController.ets', avSrc],
       ['PlayerPage.ets', playerSrc],
       ['InAppPip.ets', pipSrc],
+      ['LivePlayerPage.ets', liveSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 215: Background PiP Return Landscape Fullscreen Recovery & Gravity/Complete Guards (#594)
+// ============================================================================
+describe('Suite 215: Background PiP Return Landscape Fullscreen Recovery & Gravity/Complete Guards (#594)', () => {
+  it('resolvePlayerCompleteExitFullscreenAction blocks hidden/PiP orientation exit while preserving foreground & deferred pause exit', () => {
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: true,
+      exitFullscreenOnComplete: true,
+      inBackgroundOrPip: false,
+      willAutoAdvance: false
+    }), 'exit_now');
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: true,
+      exitFullscreenOnComplete: true,
+      inBackgroundOrPip: false,
+      willAutoAdvance: true
+    }), 'exit_now');
+    // Diag log 14:30:53 trace: video completes in background PiP and auto-advances -> must NOT exit fullscreen on hidden landscape window
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: true,
+      exitFullscreenOnComplete: true,
+      inBackgroundOrPip: true,
+      willAutoAdvance: true
+    }), 'noop');
+    // Background PiP complete with pause-at-end -> defer until foreground + PiP settled
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: true,
+      exitFullscreenOnComplete: true,
+      inBackgroundOrPip: true,
+      willAutoAdvance: false
+    }), 'defer_until_foreground');
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: false,
+      exitFullscreenOnComplete: true,
+      inBackgroundOrPip: true,
+      willAutoAdvance: false
+    }), 'noop');
+    assert.equal(resolvePlayerCompleteExitFullscreenAction({
+      isFullscreen: true,
+      exitFullscreenOnComplete: false,
+      inBackgroundOrPip: false,
+      willAutoAdvance: false
+    }), 'noop');
+  });
+
+  it('resolvePlayerPendingExitTimeoutAction aborts exit-fs timeout in background/PiP when straight phone remains landscape', () => {
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 809,
+      winH: 366,
+      inBackgroundOrPip: true,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      pendingPopToStory: false
+    }), 'abort_keep_fullscreen');
+    // Story pop return always proceeds
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 809,
+      winH: 366,
+      inBackgroundOrPip: true,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      pendingPopToStory: true
+    }), 'commit_exit');
+    // Foreground timeout or already portrait window commits normally
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 809,
+      winH: 366,
+      inBackgroundOrPip: false,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      pendingPopToStory: false
+    }), 'commit_exit');
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 366,
+      winH: 809,
+      inBackgroundOrPip: true,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      pendingPopToStory: false
+    }), 'commit_exit');
+    // Large screen / multi-window never blocked
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 1280,
+      winH: 800,
+      inBackgroundOrPip: true,
+      isLargeScreen: true,
+      isMultiWindow: false,
+      pendingPopToStory: false
+    }), 'commit_exit');
+    assert.equal(resolvePlayerPendingExitTimeoutAction({
+      winW: 640,
+      winH: 360,
+      inBackgroundOrPip: true,
+      isLargeScreen: false,
+      isMultiWindow: true,
+      pendingPopToStory: false
+    }), 'commit_exit');
+  });
+
+  it('resolvePlayerPendingOrientDeferMode defers both manual AND gravity transitions until windowSizeChange arrives', () => {
+    // System rotation already rotated the window -> preserveOrientation=true -> immediate commit
+    assert.equal(resolvePlayerPendingOrientDeferMode({
+      targetFullscreen: false,
+      preserveOrientation: true,
+      isPortraitFullscreen: false,
+      isCurrentlyLandscape: true,
+      willEnterLandscape: false,
+      willRestorePortrait: true
+    }), 'none');
+    // Gravity or manual landscape->portrait exit must wait for portrait windowSizeChange before mounting detail panel
+    assert.equal(resolvePlayerPendingOrientDeferMode({
+      targetFullscreen: false,
+      preserveOrientation: false,
+      isPortraitFullscreen: false,
+      isCurrentlyLandscape: true,
+      willEnterLandscape: false,
+      willRestorePortrait: true
+    }), 'wait_portrait');
+    // Gravity or manual portrait->landscape enter waits for landscape windowSizeChange
+    assert.equal(resolvePlayerPendingOrientDeferMode({
+      targetFullscreen: true,
+      preserveOrientation: false,
+      isPortraitFullscreen: false,
+      isCurrentlyLandscape: false,
+      willEnterLandscape: true,
+      willRestorePortrait: false
+    }), 'wait_landscape');
+    // Portrait video fullscreen never waits for landscape
+    assert.equal(resolvePlayerPendingOrientDeferMode({
+      targetFullscreen: true,
+      preserveOrientation: false,
+      isPortraitFullscreen: true,
+      isCurrentlyLandscape: false,
+      willEnterLandscape: false,
+      willRestorePortrait: false
+    }), 'none');
+  });
+
+  it('resolvePlayerForegroundPipReconcile self-heals straight-phone landscape desync while protecting tablets, multi-window & portrait', () => {
+    const base = {
+      pageActive: true,
+      pageDisposed: false,
+      appBackgrounded: false,
+      pipInFlight: false,
+      popCommitted: false,
+      hasBlockingModal: false,
+      winW: 809,
+      winH: 366,
+      isFullscreen: false,
+      isLargeScreen: false,
+      isMultiWindow: false,
+      isPortraitVideo: false,
+      autoRotatePlayer: true,
+      pendingExitFullscreenOnFgReturn: false,
+      isPlaying: true
+    };
+    // Straight phone returning to landscape window with isFullscreen=false -> immediately self-heal fullscreen
+    assert.equal(resolvePlayerForegroundPipReconcile(base), 'enter_fullscreen_preserve');
+    // Even if autoRotatePlayer is off, landscape video in landscape straight-phone window heals to fullscreen
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, autoRotatePlayer: false }), 'enter_fullscreen_preserve');
+    // Even while system PiP is still floating over foreground app (launcher icon return), hide broken landscape detail panel
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, pipInFlight: true }), 'enter_fullscreen_preserve');
+    // Portrait video stuck in landscape window after PiP settles -> restore portrait lock policy
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, isPortraitVideo: true }), 'restore_portrait_policy');
+    // Portrait video while PiP still floating -> avoid rotation IPC mid-PiP, hide broken detail panel first
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, isPortraitVideo: true, pipInFlight: true }), 'enter_fullscreen_preserve');
+    // Blocking modal defers self-heal until modal closes
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, hasBlockingModal: true }), 'noop');
+    // Still backgrounded (onShown before onForeground) -> noop
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, appBackgrounded: true }), 'noop');
+    // Already fullscreen and PiP settled -> sync fullscreen chrome (immersive bars, black bg, landscape multi-window)
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, isFullscreen: true }), 'sync_fullscreen_chrome');
+    // Already fullscreen while PiP still in flight -> wait for PiP STOPPED
+    assert.equal(resolvePlayerForegroundPipReconcile({ ...base, isFullscreen: true, pipInFlight: true }), 'noop');
+    // Deferred exit from background completion runs once foregrounded, PiP settled, and still stopped/completed
+    assert.equal(resolvePlayerForegroundPipReconcile({
+      ...base,
+      isFullscreen: true,
+      pendingExitFullscreenOnFgReturn: true,
+      isPlaying: false
+    }), 'run_deferred_exit');
+    // If playback resumed (or auto-next started), deferred exit is suppressed in favor of fullscreen video
+    assert.equal(resolvePlayerForegroundPipReconcile({
+      ...base,
+      isFullscreen: true,
+      pendingExitFullscreenOnFgReturn: true,
+      isPlaying: true
+    }), 'sync_fullscreen_chrome');
+    // Tablet / unfolded foldable landscape wide-split layout -> strictly preserved
+    assert.equal(resolvePlayerForegroundPipReconcile({
+      ...base,
+      winW: 1280,
+      winH: 800,
+      isLargeScreen: true
+    }), 'noop');
+    // Multi-window (#546 floating/split) -> strictly preserved
+    assert.equal(resolvePlayerForegroundPipReconcile({
+      ...base,
+      winW: 640,
+      winH: 360,
+      isMultiWindow: true
+    }), 'noop');
+    // Straight phone portrait non-fullscreen -> untouched
+    assert.equal(resolvePlayerForegroundPipReconcile({
+      ...base,
+      winW: 366,
+      winH: 809
+    }), 'noop');
+  });
+
+  it('guards PlayerPage & LivePlayerPage foreground/PiP/gravity/complete wiring, #593 fusion, zero raw timers & zero Emoji (#594)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('resolvePlayerCompleteExitFullscreenAction({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerPendingExitTimeoutAction({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerPendingOrientDeferMode({'), true);
+    assert.equal(playerSrc.includes('resolvePlayerForegroundPipReconcile({'), true);
+    assert.equal(playerSrc.includes('private isSystemPipInFlight(): boolean'), true);
+    assert.equal(playerSrc.includes('return this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP();'), true);
+    assert.equal(playerSrc.includes("this.reconcileForegroundOrPipSettledLayout('foreground');"), true);
+    assert.equal(playerSrc.includes("this.reconcileForegroundOrPipSettledLayout('fg_pip_auto_stop');"), true);
+    assert.equal(playerSrc.includes("this.reconcileForegroundOrPipSettledLayout('pip_settled');"), true);
+    assert.equal(playerSrc.includes("this.reconcileForegroundOrPipSettledLayout('shown');"), true);
+    assert.equal(playerSrc.includes('resolvePlayerEnteringPipOnShown('), true);
+    assert.equal(playerSrc.includes('exitingOrPip: this.enteringPip || this.openingInAppPip || this.isSystemPipInFlight(),'), true);
+
+    assert.equal(liveSrc.includes('resolvePlayerPendingExitTimeoutAction({'), true);
+    assert.equal(liveSrc.includes('resolvePlayerPendingOrientDeferMode({'), true);
+    assert.equal(liveSrc.includes('resolvePlayerForegroundPipReconcile({'), true);
+    assert.equal(liveSrc.includes('private isSystemPipInFlight(): boolean'), true);
+    assert.equal(liveSrc.includes('this.reconcileForegroundLayout(false);'), true);
+    assert.equal(liveSrc.includes('this.reconcileForegroundLayout(true);'), true);
+    assert.equal(liveSrc.includes('this.tryAbortPendingExitFsInBg()'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not use raw setTimeout/setInterval');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAutoRotateRules.ets', rulesSrc],
+      ['PlayerPage.ets', playerSrc],
       ['LivePlayerPage.ets', liveSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');

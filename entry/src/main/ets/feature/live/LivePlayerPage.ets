@@ -136,9 +136,12 @@ import {
   AUTO_ROTATE_FOLD_SUPPRESS_MS,
   AUTO_ROTATE_MANUAL_SUPPRESS_MS,
   PlayerAutoRotateModePatch,
+  PlayerForegroundPipReconcileAction,
   PlayerGravityAutoFsDecision,
   PlayerModalCloseAutoFsDecision,
+  PlayerPendingExitTimeoutAction,
   PlayerPendingManualOrient,
+  PlayerPendingOrientDeferMode,
   PlayerWindowAutoFsDecision,
   playerCanAutoRotateFullscreen,
   playerResolveManualFsGravitySuppressTarget,
@@ -146,7 +149,10 @@ import {
   playerShouldWatchGravityRotation,
   resolveAutoRotateModePatch,
   resolvePlayerAutoFullscreenAfterModalClose,
+  resolvePlayerForegroundPipReconcile,
   resolvePlayerGravityAutoFullscreen,
+  resolvePlayerPendingExitTimeoutAction,
+  resolvePlayerPendingOrientDeferMode,
   resolvePlayerWindowAutoFullscreen
 } from '../player/PlayerAutoRotateRules';
 import { playerResolveDefaultAspectMode, playerScalePresetLabel } from '../player/PlayerPureHelpers';
@@ -859,8 +865,8 @@ export struct LivePlayerPage {
   }
 
   private onWinSizeChange(): void {
-    if (this.pageDisposed || !this.pageActive || this.exitingToMiniWindow || this.popCommitted ||
-      this.appInBackground || AvPlayerController.isAppInBackground()) {
+    if (this.pageDisposed || !this.pageActive || this.exitingToMiniWindow || this.isSystemPipInFlight() ||
+      this.popCommitted || this.appInBackground || AvPlayerController.isAppInBackground()) {
       return;
     }
     if (this.splitDragStageW > 0) {
@@ -890,7 +896,7 @@ export struct LivePlayerPage {
   }
 
   private onFoldChange(): void {
-    if (this.pageDisposed || !this.pageActive || this.exitingToMiniWindow || this.popCommitted) {
+    if (this.pageDisposed || !this.pageActive || this.exitingToMiniWindow || this.isSystemPipInFlight() || this.popCommitted) {
       return;
     }
     if (this.splitDragStageW > 0) {
@@ -947,6 +953,55 @@ export struct LivePlayerPage {
     }
   }
 
+  private isSystemPipInFlight(): boolean {
+    return this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP();
+  }
+
+  private reconcileForegroundLayout(refreshWindowForce: boolean): void {
+    const bgNow: boolean = this.appInBackground || AvPlayerController.isAppInBackground();
+    if (!this.pageActive || this.pageDisposed || this.popCommitted || bgNow) {
+      return;
+    }
+    Adaptive.refreshFromWindow(refreshWindowForce);
+    const pipNow: boolean = this.exitingToMiniWindow || this.isSystemPipInFlight();
+    if (!pipNow) {
+      this.reconcileFoldOrientation(true);
+    }
+    const fgCfg: AppSettings = PrefsStore.settings();
+    const isPortLive: boolean = geoIsPortraitVideo(this.videoW, this.videoH);
+    const wNow: number = Adaptive.currentWidthVp() > 0 ? Adaptive.currentWidthVp() : this.winWidthVp;
+    const hNow: number = Adaptive.currentHeightVp() > 0 ? Adaptive.currentHeightVp() : this.winHeightVp;
+    const fgAct: PlayerForegroundPipReconcileAction = resolvePlayerForegroundPipReconcile({
+      pageActive: this.pageActive, pageDisposed: this.pageDisposed,
+      appBackgrounded: bgNow, pipInFlight: pipNow, popCommitted: this.popCommitted,
+      hasBlockingModal: this.hasBlockingModalForAutoRotate(),
+      winW: wNow, winH: hNow, isFullscreen: this.isFullscreen,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(), isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      isPortraitVideo: isPortLive, autoRotatePlayer: fgCfg.autoRotatePlayer,
+      pendingExitFullscreenOnFgReturn: false, isPlaying: this.isPlaying
+    });
+    if (fgAct === 'enter_fullscreen_preserve') {
+      this.pendingManualOrient = '';
+      this.autoRotateSuppressUntil = 0;
+      this.lastWinLandscape = true;
+      this.applyFullscreenState(true, true, false, false);
+    } else if (fgAct === 'restore_portrait_policy') {
+      void SafeArea.syncPlayerAutoRotatePolicy(fgCfg.autoRotatePlayer, false, isPortLive);
+    } else if (fgAct === 'sync_fullscreen_chrome') {
+      if (wNow > 0 && hNow > 0) {
+        this.lastWinLandscape = wNow > hNow;
+      }
+      SafeArea.syncWindowBackground('#000000', false);
+      SafeArea.syncImmersiveBarsNow();
+      SafeArea.refreshCutout();
+      void SafeArea.syncLandscapeMultiWindowForPlayer(true, this.resolveEffectivePortraitFs(false, true));
+    } else if (!pipNow) {
+      void SafeArea.syncPlayerAutoRotatePolicy(fgCfg.autoRotatePlayer, this.isFullscreen, isPortLive);
+      void SafeArea.syncLandscapeMultiWindowForPlayer(this.isFullscreen, this.resolveEffectivePortraitFs(false, this.isFullscreen));
+      this.syncAutoFullscreenFromWindow(true);
+    }
+  }
+
   private onAppForegroundResume(): void {
     if (!this.pageActive || this.pageDisposed) {
       return;
@@ -963,14 +1018,7 @@ export struct LivePlayerPage {
       void this.avCtrl.handleForegroundReturn(this.surfaceId);
     }
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg(), false);
-    Adaptive.refreshFromWindow(false);
-    this.reconcileFoldOrientation(true);
-    void SafeArea.syncPlayerAutoRotatePolicy(
-      PrefsStore.settings().autoRotatePlayer,
-      this.isFullscreen,
-      geoIsPortraitVideo(this.videoW, this.videoH)
-    );
-    this.syncAutoFullscreenFromWindow(true);
+    this.reconcileForegroundLayout(false);
     this.syncGravitySensorWatch();
     this.syncStageDimensions();
     if (!this.isFullscreen && !this.isFullscreenTransitionBusy()) {
@@ -1391,7 +1439,7 @@ export struct LivePlayerPage {
       pageActive: this.pageActive,
       pageDisposed: this.pageDisposed,
       appBackgrounded: this.appInBackground || AvPlayerController.isAppInBackground(),
-      exitingOrPip: this.exitingToMiniWindow,
+      exitingOrPip: this.exitingToMiniWindow || this.isSystemPipInFlight(),
       popCommitted: this.popCommitted,
       autoRotateIgnoreSysLock: cfg.autoRotateIgnoreSysLock,
       canAutoRotate: this.canAutoRotateFullscreen()
@@ -1407,7 +1455,8 @@ export struct LivePlayerPage {
 
   private handleGravityOrientation(orient: DeviceGravityOrient): void {
     if (!this.pageActive || this.pageDisposed || this.appInBackground ||
-      AvPlayerController.isAppInBackground() || this.exitingToMiniWindow || this.popCommitted) {
+      AvPlayerController.isAppInBackground() || this.exitingToMiniWindow ||
+      this.isSystemPipInFlight() || this.popCommitted) {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -1569,8 +1618,38 @@ export struct LivePlayerPage {
     this.scheduleFsControlsReveal(220);
   }
 
-  private finishPendingExitFullscreen(): void {
+  private tryAbortPendingExitFsInBg(): boolean {
     if (!this.pendingExitFsToPortrait) {
+      return false;
+    }
+    Adaptive.refreshFromWindow(false);
+    const wNow: number = Adaptive.currentWidthVp() > 0 ? Adaptive.currentWidthVp() : this.winWidthVp;
+    const hNow: number = Adaptive.currentHeightVp() > 0 ? Adaptive.currentHeightVp() : this.winHeightVp;
+    const act: PlayerPendingExitTimeoutAction = resolvePlayerPendingExitTimeoutAction({
+      winW: wNow, winH: hNow,
+      inBackgroundOrPip: this.appInBackground || AvPlayerController.isAppInBackground() ||
+        this.exitingToMiniWindow || this.isSystemPipInFlight(),
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(), isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      pendingPopToStory: false
+    });
+    if (act !== 'abort_keep_fullscreen') {
+      return false;
+    }
+    this.clearPendingExitFullscreen();
+    this.pendingManualOrient = '';
+    this.autoRotateSuppressUntil = 0;
+    this.lastWinLandscape = wNow > hNow;
+    if (!this.pageDisposed && this.isFullscreen) {
+      void SafeArea.setFullscreenPlayer(true, this.resolveEffectivePortraitFs(false, true), true, PrefsStore.settings().autoRotatePlayer);
+    }
+    return true;
+  }
+
+  private finishPendingExitFullscreen(fromTimeout: boolean = false): void {
+    if (!this.pendingExitFsToPortrait) {
+      return;
+    }
+    if (fromTimeout && this.tryAbortPendingExitFsInBg()) {
       return;
     }
     this.clearPendingExitFullscreen();
@@ -1600,8 +1679,8 @@ export struct LivePlayerPage {
   }
 
   private syncAutoFullscreenFromWindow(isInitial: boolean): void {
-    if (!this.pageActive || this.pageDisposed || this.exitingToMiniWindow || this.popCommitted ||
-      this.appInBackground || AvPlayerController.isAppInBackground()) {
+    if (!this.pageActive || this.pageDisposed || this.exitingToMiniWindow || this.isSystemPipInFlight() ||
+      this.popCommitted || this.appInBackground || AvPlayerController.isAppInBackground()) {
       return;
     }
     const decision: PlayerWindowAutoFsDecision = resolvePlayerWindowAutoFullscreen({
@@ -1661,43 +1740,57 @@ export struct LivePlayerPage {
     const preserveOrient: boolean = fromRotation && !viaGravity;
     const isLargeNow: boolean = SafeArea.isLargeScreenFormFactor();
     const isMultiWin: boolean = SafeArea.isCurrentMultiWindow();
+    const deferMode: PlayerPendingOrientDeferMode = resolvePlayerPendingOrientDeferMode({
+      targetFullscreen: targetFullscreen,
+      preserveOrientation: preserveOrient,
+      isPortraitFullscreen: isPortFs,
+      isCurrentlyLandscape: this.winWidthVp > this.winHeightVp,
+      willEnterLandscape: SafeArea.willEnterLandscapeOnFullscreen(isPortFs),
+      willRestorePortrait: SafeArea.willRestorePortraitOnExitFullscreen()
+    });
 
-    // 手动从竖屏切横屏全屏：待 windowSizeChange 送达横屏尺寸同帧提交全屏态，避免旋转前竖屏闪黑
-    if (targetFullscreen && !fromRotation && !isPortFs && !(this.winWidthVp > this.winHeightVp) &&
-      SafeArea.willEnterLandscapeOnFullscreen(isPortFs)) {
-      Haptics.tap();
+    // 从竖屏切横屏全屏（含手动点按与重力感应）：待 windowSizeChange 送达横屏尺寸同帧提交全屏态，避免旋转前竖屏闪黑
+    if (deferMode === 'wait_landscape') {
+      if (!fromRotation) {
+        Haptics.tap();
+        this.gravitySuppressedTarget = playerResolveManualFsGravitySuppressTarget({
+          targetFullscreen: true,
+          isLargeScreen: isLargeNow,
+          autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen,
+          isMultiWindow: isMultiWin,
+          isPortraitFs: isPortFs
+        });
+      } else if (viaGravity) {
+        this.gravitySuppressedTarget = '';
+      }
       this.beginOrientationTransition(420);
-      this.gravitySuppressedTarget = playerResolveManualFsGravitySuppressTarget({
-        targetFullscreen: true,
-        isLargeScreen: isLargeNow,
-        autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen,
-        isMultiWindow: isMultiWin,
-        isPortraitFs: isPortFs
-      });
       this.pendingEnterFsToLandscape = true;
       this.pendingManualOrient = 'landscape';
       this.autoRotateSuppressUntil = Date.now() + AUTO_ROTATE_MANUAL_SUPPRESS_MS;
       this.sessionScope.cancelPage('live_hide_ctrl');
       this.controlsVisible = false;
-      void SafeArea.setFullscreenPlayer(true, isPortFs, false, cfg.autoRotatePlayer, false);
+      void SafeArea.setFullscreenPlayer(true, isPortFs, false, cfg.autoRotatePlayer, landscapeInverted);
       this.sessionScope.schedulePage('live_fs_pending_enter', 700, () => {
         this.finishPendingEnterFullscreen();
       });
       return;
     }
 
-    // 手动从横屏全屏退出回竖屏：待窗口真正完成旋回竖屏后再展开聊天室，避免横屏先闪出聊天室再旋转
-    if (!targetFullscreen && !fromRotation && this.winWidthVp > this.winHeightVp &&
-      SafeArea.willRestorePortraitOnExitFullscreen()) {
-      Haptics.tap();
+    // 从横屏全屏退出回竖屏（含手动点按与重力感应）：待窗口真正完成旋回竖屏后再展开聊天室，避免横屏先闪出聊天室或 WMS 吞旋转导致横屏残留聊天室
+    if (deferMode === 'wait_portrait') {
+      if (!fromRotation) {
+        Haptics.tap();
+        this.gravitySuppressedTarget = playerResolveManualFsGravitySuppressTarget({
+          targetFullscreen: false,
+          isLargeScreen: isLargeNow,
+          autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen,
+          isMultiWindow: isMultiWin,
+          isPortraitFs: isPortFs
+        });
+      } else if (viaGravity) {
+        this.gravitySuppressedTarget = '';
+      }
       this.beginOrientationTransition(420);
-      this.gravitySuppressedTarget = playerResolveManualFsGravitySuppressTarget({
-        targetFullscreen: false,
-        isLargeScreen: isLargeNow,
-        autoRotateLargeScreenFullscreen: cfg.autoRotateLargeScreenFullscreen,
-        isMultiWindow: isMultiWin,
-        isPortraitFs: isPortFs
-      });
       this.pendingExitFsToPortrait = true;
       this.pendingManualOrient = 'portrait';
       this.autoRotateSuppressUntil = Date.now() + AUTO_ROTATE_MANUAL_SUPPRESS_MS;
@@ -1706,7 +1799,7 @@ export struct LivePlayerPage {
       this.controlsVisible = false;
       void SafeArea.setFullscreenPlayer(false, isPortFs, false, cfg.autoRotatePlayer, false);
       this.sessionScope.schedulePage('live_fs_pending_exit', 700, () => {
-        this.finishPendingExitFullscreen();
+        this.finishPendingExitFullscreen(true);
       });
       return;
     }
@@ -4709,18 +4802,11 @@ export struct LivePlayerPage {
       this.syncAutoRotatePrefsState(shownCfg);
       SafeArea.enterDarkSurface(this.darkBarToken);
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
-      Adaptive.refreshFromWindow(true);
-      this.reconcileFoldOrientation(true);
-      void SafeArea.syncPlayerAutoRotatePolicy(
-        shownCfg.autoRotatePlayer,
-        this.isFullscreen,
-        geoIsPortraitVideo(this.videoW, this.videoH)
-      );
-      void SafeArea.syncLandscapeMultiWindowForPlayer(
-        this.isFullscreen,
-        this.resolveEffectivePortraitFs(false, this.isFullscreen)
-      );
-      this.syncAutoFullscreenFromWindow(true);
+      if (AvPlayerController.isAppInBackground()) {
+        Adaptive.refreshFromWindow(true);
+      } else {
+        this.reconcileForegroundLayout(true);
+      }
       this.syncGravitySensorWatch();
       this.syncStageDimensions();
       if (!this.isFullscreen) {
@@ -4746,6 +4832,7 @@ export struct LivePlayerPage {
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       const isAppBg: boolean = reason === VisibilityChangeReason.APP_STATE || AvPlayerController.isAppInBackground();
       if (isAppBg) {
+        this.tryAbortPendingExitFsInBg();
         this.colorHost.setPausedIfActive(true);
         SafeArea.leaveWideGamut(this.wideGamutToken);
         this.syncKeepScreenOn(false);
