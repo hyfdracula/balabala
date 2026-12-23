@@ -256,3 +256,38 @@ export function parseDashTrack(raw: Record<string, Object>): VideoStreamTrack | 
     indexRange: segBase !== null ? asStr(segBase['indexRange'] ?? segBase['index_range']) : ''
   };
 }
+
+/** 解析 B 站 playurl `support_formats` 中的每档清晰度编码声明列表（如 126 -> ['hvc1.2.4.L153.90'] / ['dvh1.05.07']） */
+export function parseSupportFormatCodecs(rawSupportFormats: Object | undefined | null): Record<number, string[]> | undefined {
+  if (!Array.isArray(rawSupportFormats) || rawSupportFormats.length === 0) {
+    return undefined;
+  }
+  const map: Record<number, string[]> = {};
+  let hasAny: boolean = false;
+  for (let i = 0; i < rawSupportFormats.length; i++) {
+    const item: Record<string, Object> | null = asObj(rawSupportFormats[i] as Object);
+    if (item === null) {
+      continue;
+    }
+    const qn: number = asNum(item['quality']);
+    if (qn <= 0) {
+      continue;
+    }
+    const rawCodecs = item['codecs'];
+    if (!Array.isArray(rawCodecs) || rawCodecs.length === 0) {
+      continue;
+    }
+    const list: string[] = [];
+    for (let j = 0; j < rawCodecs.length; j++) {
+      const c: string = asStr(rawCodecs[j] as Object).trim();
+      if (c !== '' && list.indexOf(c) < 0) {
+        list.push(c);
+      }
+    }
+    if (list.length > 0) {
+      map[qn] = list;
+      hasAny = true;
+    }
+  }
+  return hasAny ? map : undefined;
+}

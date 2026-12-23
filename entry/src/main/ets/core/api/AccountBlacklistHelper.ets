@@ -7,6 +7,8 @@
  * - 提供远端黑名单导入本地去重合并、失败回退结算与跨页 AppStorage 事件编解码。
  */
 
+import { AccountBlacklistMtimeLike } from '../filter/LocalBlacklistHelper';
+
 export type AccountBlockSyncMode = 'local_only' | 'ask';
 
 export interface LocalBlockedUpLike {
@@ -14,7 +16,7 @@ export interface LocalBlockedUpLike {
   name: string;
 }
 
-export interface AccountBlacklistUserItem {
+export interface AccountBlacklistUserItem extends AccountBlacklistMtimeLike {
   mid: number;
   uname: string;
   face: string;

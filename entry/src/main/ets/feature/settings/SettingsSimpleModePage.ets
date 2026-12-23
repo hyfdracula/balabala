@@ -126,6 +126,7 @@ export struct SettingsSimpleModePage {
     if (id === 'mine_modules') { return $r('sys.symbol.slider_horizontal_2'); }
     if (id === 'incognito') { return $r('sys.symbol.eye_slash'); }
     if (id === 'open_bili_links') { return $r('sys.symbol.link'); }
+    if (id === 'qq_share_ark') { return $r('sys.symbol.paperplane_fill'); }
     if (id === 'wifi_download') { return $r('sys.symbol.arrow_down_circle'); }
     if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
     if (id === 'cache_save_gallery') { return $r('sys.symbol.picture_on_square'); }

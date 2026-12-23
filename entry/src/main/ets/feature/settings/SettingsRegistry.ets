@@ -117,6 +117,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'mine_modules', title: '我的页显示设置', subtitle: '顶部快捷入口自定义、底部模块排序、稍后再看预览、消息中心与大会员徽标' },
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
+      { id: 'qq_share_ark', title: 'QQ Ark 图片分享卡片', subtitle: 'QQ 互联 AppID / AppKey 配置与 Ark 图文卡片 / 高清大图分享形态' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
@@ -629,9 +630,20 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_quality',
-    title: '画质、音质、HDR Vivid、SDR 全彩视频增强、编码格式与预缓冲',
+    title: '画质、音质、HDR Vivid、杜比视界解锁、SDR 全彩视频增强、编码格式与预缓冲',
     subtitle: '播放与手势 → 播放设置 → 画质',
-    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 广色域 全彩 全彩视频 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 GL 鲜艳 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 杜比 Dolby Vision PiliPlus Profile 8 Profile 5 126 解锁 降级 偏色 广色域 全彩 全彩视频 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 GL 鲜艳 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'quality',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_dolby_vision_mode',
+    title: '杜比视界播放策略（智能解锁 Profile 8 / 全部解锁对齐 PiliPlus / 始终降级）',
+    subtitle: '播放与手势 → 播放设置 → 画质',
+    keywords: '杜比视界 杜比 Dolby Vision DV 126 PiliPlus Profile 8 Profile 5 8.4 8.1 解锁 强制解锁 降级 4K 偏色 HLG HDR10',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'quality',
@@ -1134,9 +1146,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_blacklist',
-    title: '黑白名单与 UP 备注（本地无限黑名单 / B 站账号黑名单 / 共享白名单 / UP 备注 / 标题屏蔽词）',
+    title: '黑白名单与 UP 备注（本地无限黑名单 / 拉黑时间与备注 / 排序 / B 站账号黑名单 / 白名单 / 标题屏蔽词）',
     subtitle: '过滤与屏蔽 → 黑白名单与 UP 备注',
-    keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称 替换昵称 拉黑 账号黑名单 同步',
+    keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称 替换昵称 拉黑 账号黑名单 同步 拉黑时间 加入时间 拉黑备注 黑名单排序 最近拉黑 最早拉黑 按名称',
     group: '过滤与屏蔽',
     route: 'settings_blacklist',
     anchorId: 'bl_ups',
@@ -1251,6 +1263,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: '__link_guide__',
     basic: true,
     simpleId: 'open_bili_links'
+  },
+  {
+    id: 'sr_qq_share_ark',
+    title: 'QQ Ark 图片分享卡片（QQ 互联 AppID / AppKey / Ark 图文卡片 / 大图海报）',
+    subtitle: '同步与通用 → QQ Ark 图片分享卡片',
+    keywords: 'QQ qq 分享 卡片 ark Ark ARK 图片卡片 图文卡片 大图海报 QQ互联 AppID appid AppKey appkey 转发 封面卡片 签名',
+    group: '同步与通用',
+    route: 'settings_qq_share',
+    anchorId: 'qq_creds',
+    basic: false,
+    simpleId: 'qq_share_ark'
   },
   {
     id: 'sr_quick_fav',

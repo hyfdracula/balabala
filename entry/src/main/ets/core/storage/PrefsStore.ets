@@ -72,6 +72,14 @@ import {
 } from '../comment/SubReplyRootPolicy';
 import { normalizeAccountBlockSyncMode } from '../api/AccountBlacklistHelper';
 import {
+  DEFAULT_LOCAL_BLACKLIST_SORT,
+  LocalBlacklistRecordLike,
+  LocalBlacklistSortMode,
+  normalizeBlockedAtMs,
+  normalizeLocalBlacklistSort,
+  sanitizeBlockedUpNote
+} from '../filter/LocalBlacklistHelper';
+import {
   ALL_MINE_SHORTCUTS,
   DEFAULT_MINE_SHORTCUTS,
   normalizeMineShortcuts
@@ -179,6 +187,10 @@ import {
   normalizePlayerToastHintsOn
 } from '../../common/PlaybackToastPolicy';
 import {
+  QQ_SHARE_STYLE_DEFAULT,
+  normalizeQqShareStyle
+} from '../../common/QqShareProtocol';
+import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
@@ -188,6 +200,10 @@ import {
   storyNormalizeVideoKey
 } from '../../feature/story/StoryFeedRules';
 import { StoryContinuationStore } from '../../feature/story/StoryProtocolHelpers';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  normalizeDolbyVisionMode
+} from '../player/DolbyVisionPolicy';
 import { normalizeSdrFullColorMode } from '../player/VideoColorRules';
 import {
   THEME_AUTO,
@@ -271,7 +287,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'home_feed', 'dyn_comment', 'search_prefs',
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
-  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download',
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download',
   'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
@@ -353,9 +369,13 @@ export interface CloudBackupImportResult {
   strategy?: BackupImportStrategy;
 }
 
-export interface BlockedUpEntry {
+export interface BlockedUpEntry extends LocalBlacklistRecordLike {
   mid: number;
   name: string;
+  /** 拉黑时间戳（毫秒，缺省或 0 表示历史早期条目未记录时间） */
+  blockedAt?: number;
+  /** 本地拉黑备注（仅黑名单管理展示，不影响全站 UP 昵称） */
+  note?: string;
 }
 
 export type RecentFeedScope = 'story' | 'rcmd';
@@ -578,6 +598,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32
   fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
   hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
+  dolbyVisionMode: string; // 'compat' 智能解锁兼容层(默认) | 'unlock_all' 强制解锁全部(含Profile 5) | 'downgrade' 始终降级
   sdrFullColorMode: string; // 'off' | 'ai_hdr' | 'vpe_bt2020'（SDR 全彩视频增强，默认关闭）
   sdrFullColorStory: boolean; // Story 竖屏连刷是否同步启用 SDR 全彩视频增强
   sdrFullColorPip: boolean; // 应用内悬浮小窗是否同步启用 SDR 全彩视频增强
@@ -727,6 +748,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dafeiyuNames: string[]; // 自定义大肥鱼屏蔽用户名（仅看昵称，全档位生效）
   dafeiyuShowCount: boolean; // 评论区顶部显示大肥鱼净化统计与快捷切换条
   accountBlockSyncMode: string; // 'local_only' | 'ask'（快捷拉黑时是否询问同步到 B 站账号黑名单，默认 'local_only'）
+  localBlacklistSort: LocalBlacklistSortMode; // 'added_desc' | 'added_asc' | 'name_asc'（本地黑名单展示排序方式）
 
   // UP 本地备注（对齐 PiliNara UpRemarks）
   upRemarks: Record<string, string>;
@@ -776,6 +798,9 @@ export interface AppSettings extends DockCustomSnapshot {
   // 通用（不含云空间）
   openBiliLinks: boolean;
   clipboardLinkPrompt: boolean; // 切回首页时零权限探测剪贴板链接并展示安全「粘贴直达」悬浮条
+  qqShareAppId: string; // QQ 互联开放平台移动应用 AppID（纯数字，留空则走内置或回退封面图卡）
+  qqShareAppKey: string; // QQ 互联 AppKey（用于本地 HMAC-SHA1 计算 Ark 分享签名；加密备份时走 AES-256-GCM 保护）
+  qqShareStyle: string; // 'ark_card' (msg_style=0 Ark 图文卡片，默认) | 'big_image' (msg_style=6 QQ 大图海报)
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
@@ -974,6 +999,7 @@ export function defaultAppSettings(): AppSettings {
     wifiQuality: 120,
     fullscreenQuality: 0,
     hdrPlayEnabled: true,
+    dolbyVisionMode: DOLBY_VISION_MODE_COMPAT,
     sdrFullColorMode: 'off',
     sdrFullColorStory: true,
     sdrFullColorPip: true,
@@ -1119,6 +1145,7 @@ export function defaultAppSettings(): AppSettings {
     dafeiyuNames: [],
     dafeiyuShowCount: false,
     accountBlockSyncMode: 'local_only',
+    localBlacklistSort: DEFAULT_LOCAL_BLACKLIST_SORT,
 
     upRemarks: {},
     remarkReplaceName: false,
@@ -1162,6 +1189,9 @@ export function defaultAppSettings(): AppSettings {
 
     openBiliLinks: true,
     clipboardLinkPrompt: CLIPBOARD_LINK_PROMPT_DEFAULT,
+    qqShareAppId: '',
+    qqShareAppKey: '',
+    qqShareStyle: QQ_SHARE_STYLE_DEFAULT,
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
@@ -1709,6 +1739,7 @@ export class PrefsStore {
         out.wifiQuality = mergeNum('wifiQuality', def.wifiQuality);
         out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
         out.hdrPlayEnabled = mergeBool('hdrPlayEnabled', def.hdrPlayEnabled);
+        out.dolbyVisionMode = normalizeDolbyVisionMode(mergeStr('dolbyVisionMode', def.dolbyVisionMode));
         const rawSdrColor: string = mergeStr('sdrFullColorMode', def.sdrFullColorMode);
         out.sdrFullColorMode = normalizeSdrFullColorMode(rawSdrColor);
         out.sdrFullColorStory = mergeBool('sdrFullColorStory', def.sdrFullColorStory);
@@ -1983,7 +2014,16 @@ export class PrefsStore {
               const cleanMid: number = Number.isFinite(parsedMid) && parsedMid > 0 ? Math.floor(parsedMid) : 0;
               const cleanName: string = typeof rawEntry.name === 'string' ? rawEntry.name.trim() : '';
               if (cleanMid > 0 || cleanName !== '') {
-                cleanBlockedUps.push({ mid: cleanMid, name: cleanName });
+                const cleanBlockedAt: number = normalizeBlockedAtMs(rawEntry.blockedAt);
+                const cleanNote: string = sanitizeBlockedUpNote(rawEntry.note);
+                const normalizedEntry: BlockedUpEntry = { mid: cleanMid, name: cleanName };
+                if (cleanBlockedAt > 0) {
+                  normalizedEntry.blockedAt = cleanBlockedAt;
+                }
+                if (cleanNote !== '') {
+                  normalizedEntry.note = cleanNote;
+                }
+                cleanBlockedUps.push(normalizedEntry);
               }
             }
           }
@@ -2136,6 +2176,9 @@ export class PrefsStore {
         out.accountBlockSyncMode = normalizeAccountBlockSyncMode(
           mergeStr('accountBlockSyncMode', def.accountBlockSyncMode)
         );
+        out.localBlacklistSort = normalizeLocalBlacklistSort(
+          mergeStr('localBlacklistSort', def.localBlacklistSort)
+        );
         let needPersistDafeiyuBannerOff: boolean = false;
         if (!isOverride && !PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
           out.dafeiyuShowCount = false;
@@ -2218,6 +2261,9 @@ export class PrefsStore {
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
         out.clipboardLinkPrompt = mergeBool('clipboardLinkPrompt', def.clipboardLinkPrompt);
+        out.qqShareAppId = mergeStr('qqShareAppId', def.qqShareAppId).trim();
+        out.qqShareAppKey = mergeStr('qqShareAppKey', def.qqShareAppKey).trim();
+        out.qqShareStyle = normalizeQqShareStyle(mergeStr('qqShareStyle', def.qqShareStyle));
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
         const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';
@@ -2483,6 +2529,7 @@ export class PrefsStore {
     next.uiScale = normalizeUiScale(next.uiScale);
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
+    next.dolbyVisionMode = normalizeDolbyVisionMode(next.dolbyVisionMode);
     next.sdrFullColorMode = normalizeSdrFullColorMode(next.sdrFullColorMode);
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
     next.animationSpeed = Motion.normalizeAnimSpeed(next.animationSpeed);
@@ -2521,6 +2568,7 @@ export class PrefsStore {
     next.playerLayout = normalizePlayerControlLayout(next.playerLayout);
     next.playerActionBar = normalizePlayerActionBarConfig(next.playerActionBar);
     next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
+    next.localBlacklistSort = normalizeLocalBlacklistSort(next.localBlacklistSort);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
     next.playerDualSplitRatio = normalizeDualSplitRatio(next.playerDualSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
@@ -2894,6 +2942,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('accountBlockSyncMode', normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode));
+    AppStorage.setOrCreate(StorageKeys.LOCAL_BLACKLIST_SORT, normalizeLocalBlacklistSort(cfg.localBlacklistSort));
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
@@ -4642,6 +4691,7 @@ export class PrefsStore {
     cloned.webDavPass = '';
     cloned.aiApiKey = '';
     cloned.asrApiKey = '';
+    cloned.qqShareAppKey = '';
     cloned.danmakuCustomFontPath = sanitizeBackupFontPath(cloned.danmakuCustomFontPath);
     return JSON.stringify(cloned, null, 2);
   }
@@ -4715,7 +4765,11 @@ export class PrefsStore {
     let enc: EncryptedBackupSecrets | null = null;
     if (hasAnyConfiguredApiKey(cfg)) {
       enc = await encryptBackupSecrets(
-        { aiApiKey: cfg.aiApiKey.trim(), asrApiKey: cfg.asrApiKey.trim() },
+        {
+          aiApiKey: cfg.aiApiKey.trim(),
+          asrApiKey: cfg.asrApiKey.trim(),
+          qqShareAppKey: cfg.qqShareAppKey.trim()
+        },
         passphrase
       );
     }
@@ -4788,6 +4842,7 @@ export class PrefsStore {
     const encSecrets: EncryptedBackupSecrets | null = extractEncryptedSecretsFromObject(parsed);
     let decryptedAiKey: string = '';
     let decryptedAsrKey: string = '';
+    let decryptedQqKey: string = '';
     let restoredApiKeys: boolean = false;
 
     if (encSecrets !== null && !skipEncryptedSecrets) {
@@ -4810,7 +4865,8 @@ export class PrefsStore {
       }
       decryptedAiKey = dec.secrets.aiApiKey;
       decryptedAsrKey = dec.secrets.asrApiKey;
-      restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '';
+      decryptedQqKey = dec.secrets.qqShareAppKey !== undefined ? dec.secrets.qqShareAppKey : '';
+      restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '' || decryptedQqKey !== '';
     }
 
     const prev: AppSettings = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
@@ -4821,6 +4877,7 @@ export class PrefsStore {
     const savedFile: string = prev.webDavFileName;
     const savedAiKey: string = prev.aiApiKey;
     const savedAsrKey: string = prev.asrApiKey;
+    const savedQqKey: string = prev.qqShareAppKey;
     const savedSponsorUserId: string = prev.sponsorUserId;
 
     const ok: boolean = PrefsStore.importSettingsJson(clean, strategy);
@@ -4829,7 +4886,9 @@ export class PrefsStore {
     }
 
     const restored: AppSettings = PrefsStore.settings();
-    const hadPlainKeys: boolean = restored.aiApiKey.trim() !== '' || restored.asrApiKey.trim() !== '';
+    const hadPlainKeys: boolean = restored.aiApiKey.trim() !== '' ||
+      restored.asrApiKey.trim() !== '' ||
+      restored.qqShareAppKey.trim() !== '';
     const mergedDav: WebDavRestoredConfig = mergeRestoredWebDavConfig(
       restored.webDavUrl,
       restored.webDavRemoteDir,
@@ -4857,6 +4916,11 @@ export class PrefsStore {
       restored.asrApiKey = decryptedAsrKey;
     } else if (restored.asrApiKey === '' && savedAsrKey !== '') {
       restored.asrApiKey = savedAsrKey;
+    }
+    if (decryptedQqKey !== '') {
+      restored.qqShareAppKey = decryptedQqKey;
+    } else if (restored.qqShareAppKey === '' && savedQqKey !== '') {
+      restored.qqShareAppKey = savedQqKey;
     }
     if (restored.sponsorUserId.trim() === '' && savedSponsorUserId.trim() !== '') {
       restored.sponsorUserId = savedSponsorUserId;
@@ -5015,12 +5079,14 @@ export class PrefsStore {
     return false;
   }
 
-  static addLocalBlockedUp(mid: number, name: string): void {
+  static addLocalBlockedUp(mid: number, name: string, note?: string, blockedAt?: number): void {
     const cleanMid: number = Number.isFinite(mid) && mid > 0 ? Math.floor(mid) : 0;
     const cleanName: string = name.trim();
     if (cleanMid <= 0 && cleanName === '') {
       return;
     }
+    const cleanNote: string = sanitizeBlockedUpNote(note);
+    const explicitTime: number = normalizeBlockedAtMs(blockedAt);
     if (cleanMid > 0) {
       PrefsStore.addBlockedMid(cleanMid);
     }
@@ -5038,12 +5104,113 @@ export class PrefsStore {
       }
     }
     if (existingIdx < 0) {
-      cfg.homeFilter.blockedUps.push({ mid: cleanMid, name: cleanName });
+      const nextEntry: BlockedUpEntry = {
+        mid: cleanMid,
+        name: cleanName,
+        blockedAt: explicitTime > 0 ? explicitTime : Date.now()
+      };
+      if (cleanNote !== '') {
+        nextEntry.note = cleanNote;
+      }
+      cfg.homeFilter.blockedUps.push(nextEntry);
       PrefsStore.saveSettings(cfg);
-    } else if (cleanMid > 0 && (cfg.homeFilter.blockedUps[existingIdx].name ?? '').trim() === '' && cleanName !== '') {
-      cfg.homeFilter.blockedUps[existingIdx] = { mid: cleanMid, name: cleanName };
-      PrefsStore.saveSettings(cfg);
+    } else {
+      const prev: BlockedUpEntry = cfg.homeFilter.blockedUps[existingIdx];
+      const prevName: string = (prev.name ?? '').trim();
+      const prevTime: number = normalizeBlockedAtMs(prev.blockedAt);
+      const prevNote: string = sanitizeBlockedUpNote(prev.note);
+      const nextName: string = (cleanMid > 0 && prevName === '' && cleanName !== '') ? cleanName : prevName;
+      const nextTime: number = prevTime > 0 ? prevTime : explicitTime;
+      const nextNote: string = cleanNote !== '' ? cleanNote : prevNote;
+      const changed: boolean = nextName !== prevName || nextTime !== prevTime || nextNote !== prevNote;
+      if (changed) {
+        const updated: BlockedUpEntry = { mid: cleanMid, name: nextName };
+        if (nextTime > 0) {
+          updated.blockedAt = nextTime;
+        }
+        if (nextNote !== '') {
+          updated.note = nextNote;
+        }
+        cfg.homeFilter.blockedUps[existingIdx] = updated;
+        PrefsStore.saveSettings(cfg);
+      }
     }
+  }
+
+  /** 更新本地黑名单条目的拉黑备注（支持 UID 条目、仅昵称条目与遗留 blocked_mids 孤儿条目） */
+  static updateLocalBlockedUpNote(mid: number, name: string, note: string): boolean {
+    const cleanMid: number = Number.isFinite(mid) && mid > 0 ? Math.floor(mid) : 0;
+    const cleanName: string = name.trim();
+    if (cleanMid <= 0 && cleanName === '') {
+      return false;
+    }
+    const cleanNote: string = sanitizeBlockedUpNote(note);
+    const cfg: AppSettings = PrefsStore.settings();
+    const lowerName: string = cleanName.toLowerCase();
+    let targetIdx: number = -1;
+    for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
+      const entry: BlockedUpEntry = cfg.homeFilter.blockedUps[i];
+      const em: number = Number(entry.mid);
+      const entryMid: number = Number.isFinite(em) && em > 0 ? Math.floor(em) : 0;
+      if ((cleanMid > 0 && entryMid === cleanMid) ||
+        (cleanMid <= 0 && entryMid <= 0 && (entry.name ?? '').trim().toLowerCase() === lowerName)) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx >= 0) {
+      const prev: BlockedUpEntry = cfg.homeFilter.blockedUps[targetIdx];
+      const prevTime: number = normalizeBlockedAtMs(prev.blockedAt);
+      const updated: BlockedUpEntry = {
+        mid: cleanMid > 0 ? cleanMid : 0,
+        name: (prev.name ?? '').trim() !== '' ? (prev.name ?? '').trim() : cleanName
+      };
+      if (prevTime > 0) {
+        updated.blockedAt = prevTime;
+      }
+      if (cleanNote !== '') {
+        updated.note = cleanNote;
+      }
+      cfg.homeFilter.blockedUps[targetIdx] = updated;
+      PrefsStore.saveSettings(cfg);
+      return true;
+    }
+    // 兼容仅存在于遗留 blocked_mids 的孤儿 UID：补录进 blockedUps 以便持久化备注（不伪造时间戳）
+    if (cleanMid > 0 && PrefsStore.loadBlockedMids().indexOf(cleanMid) >= 0) {
+      const promoted: BlockedUpEntry = { mid: cleanMid, name: cleanName };
+      if (cleanNote !== '') {
+        promoted.note = cleanNote;
+      }
+      cfg.homeFilter.blockedUps.push(promoted);
+      PrefsStore.saveSettings(cfg);
+      return true;
+    }
+    return false;
+  }
+
+  /** 统一按条目解除本地屏蔽（同时兼容 UID 条目与仅昵称条目） */
+  static removeLocalBlockedUpEntry(mid: number, name: string): void {
+    const cleanMid: number = Number.isFinite(mid) && mid > 0 ? Math.floor(mid) : 0;
+    if (cleanMid > 0) {
+      PrefsStore.removeLocalBlockedUp(cleanMid);
+      return;
+    }
+    const lowerName: string = name.trim().toLowerCase();
+    if (lowerName === '') {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const next: BlockedUpEntry[] = [];
+    for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
+      const entry: BlockedUpEntry = cfg.homeFilter.blockedUps[i];
+      const em: number = Number(entry.mid);
+      const entryMid: number = Number.isFinite(em) && em > 0 ? Math.floor(em) : 0;
+      if (!(entryMid <= 0 && (entry.name ?? '').trim().toLowerCase() === lowerName)) {
+        next.push(entry);
+      }
+    }
+    cfg.homeFilter.blockedUps = next;
+    PrefsStore.saveSettings(cfg);
   }
 
   static removeLocalBlockedUp(mid: number): void {

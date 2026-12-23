@@ -660,6 +660,29 @@ export class ShareHelper {
     }
   }
 
+  /** 为 QQ 大图卡片等外部通道复用离屏 760x740 高清封面二维码海报渲染并返回临时可读 fileUri */
+  static async preparePosterCardUri(
+    ctx: common.UIAbilityContext,
+    payload: ShareVideoPayload
+  ): Promise<string> {
+    const copy: ShareCardCopyModel = buildShareCardCopy(payload);
+    if (copy.cleanUrl === '') {
+      return '';
+    }
+    try {
+      const assets: PreparedShareAssets = await ShareHelper.prepareShareAssets(
+        ctx,
+        copy,
+        payload.coverUrl,
+        false,
+        true
+      );
+      return assets.posterUri;
+    } catch (_e) {
+      return '';
+    }
+  }
+
   /**
    * 直接以系统分享大图模式分享「视频封面图卡」（16:9 封面 + 标题 + UP主 + BV号 + 扫码二维码）：
    * - 针对微信系统分享不显示超链接封面、QQ 系统分享超链接仅保留网址的第三方限制，

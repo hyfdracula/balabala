@@ -17,6 +17,11 @@ import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { reconcileResumeWithActualDuration } from '../storage/WatchProgressHelper';
 import { LocalMpdServer } from './DashMpdBuilder';
 import {
+  DOLBY_VISION_MODE_COMPAT,
+  isDolbyVisionTrackPlayable,
+  needsDolbyVisionBaseLayerNormalize
+} from './DolbyVisionPolicy';
+import {
   DashBufferStrategy,
   resolveDashPlaybackBufferStrategy,
   shouldExtendMidStallGraceForProxy,
@@ -4235,8 +4240,14 @@ export class AvPlayerController implements SystemMediaHost {
       this.fallbackProxyAudio = null;
       this.fallbackProxyQuickTrack = null;
       let safeTrack: VideoStreamTrack = this.pickStage1SafeTrack(b, ladder, qt, PrefsStore.settings());
+      // 若直连目标轨仍需本机代理完成 Profile 8 dvh1->hvc1 init 归一化，继续保留代理模式防绕过归一化
+      let effectiveStage1Mode: string = nextMode;
+      if (effectiveStage1Mode === 'direct' && !SafeArea.isDisplayDolbyVisionSupported() &&
+        needsDolbyVisionBaseLayerNormalize(safeTrack.codecs)) {
+        effectiveStage1Mode = 'proxy';
+      }
       // 直连模式优先使用接口原始签名 URL（不经 Tier4 跨节点主机名改写，防止 403 Forbidden）
-      if (nextMode === 'direct') {
+      if (effectiveStage1Mode === 'direct') {
         for (let i = 0; i < b.dashVideos.length; i++) {
           if (b.dashVideos[i].id === safeTrack.id && b.dashVideos[i].codecs === safeTrack.codecs) {
             safeTrack = b.dashVideos[i];
@@ -4258,10 +4269,14 @@ export class AvPlayerController implements SystemMediaHost {
       this.activeTargetTrackWidth = safeTrack.width;
       this.activeTargetTrackHeight = safeTrack.height;
       this.pendingUpgradeTarget = null;
+      const stage1DvMode: string = PrefsStore.settings().dolbyVisionMode;
+      const stage1IsHdr: boolean = isHdrTrack(safeTrack) &&
+        isDolbyVisionTrackPlayable(safeTrack, SafeArea.isDisplayDolbyVisionSupported(), stage1DvMode);
+      this.notifyHdrState(stage1IsHdr);
       if (this.callbacks.onQualityChanged !== undefined) {
         this.callbacks.onQualityChanged(safeTrack.id, safeTrack.label);
       }
-      void this.loadDashSession(gen, nextAttempt, b, stage1Ladder, a, null, nextMode, true);
+      void this.loadDashSession(gen, nextAttempt, b, stage1Ladder, a, null, effectiveStage1Mode, true);
       return;
     }
     // Stage 2 兜底：若 HDR / 杜比视界 / 10-bit 轨解码失败，重建干净 AVPlayer 并通过预热代理降级至兼容 HDR10/SDR DASH 轨
@@ -4551,6 +4566,7 @@ export class AvPlayerController implements SystemMediaHost {
 
     if (bundle.dashVideos.length > 0) {
       const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+      const dvMode: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
       const rawBest: VideoStreamTrack = this.pickBestVideoTrack(
         bundle.dashVideos,
         effectiveTarget,
@@ -4559,8 +4575,8 @@ export class AvPlayerController implements SystemMediaHost {
         cfg.hdrPlayEnabled,
         exactQuality
       );
-      if (!dvSupported && isDolbyVisionTrack(rawBest)) {
-        // 极端兜底：若片源所有 DASH 轨均为杜比视界且本机不支持其色彩映射，优先回退至标准 SDR MP4 避免偏紫偏绿
+      if (!isDolbyVisionTrackPlayable(rawBest, dvSupported, dvMode)) {
+        // 极端兜底：若片源所有 DASH 轨均为不可直播的杜比视界（如仅 Profile 5），优先回退至标准 SDR MP4 避免偏紫偏绿
         let sdrMp4Url: string = this.fallbackDirectUrl;
         if (sdrMp4Url === '' && this.fallbackDirectResolver !== null) {
           try {
@@ -4588,7 +4604,7 @@ export class AvPlayerController implements SystemMediaHost {
           return null;
         }
       }
-      if (!dvSupported && isDolbyVisionQuality(effectiveTarget) && !isDolbyVisionTrack(rawBest)) {
+      if (isDolbyVisionQuality(effectiveTarget) && !isDolbyVisionTrack(rawBest)) {
         let has125Track: boolean = false;
         for (let i = 0; i < bundle.dashVideos.length; i++) {
           if (bundle.dashVideos[i].id === 125 && !isDolbyVisionTrack(bundle.dashVideos[i])) {
@@ -4600,6 +4616,7 @@ export class AvPlayerController implements SystemMediaHost {
           'PLAYER',
           'dv-downgrade qn=126 -> qn=' + String(rawBest.id) +
             ' codecs=' + rawBest.codecs +
+            ' dvMode=' + dvMode +
             ' hdrOn=' + (cfg.hdrPlayEnabled ? '1' : '0') +
             ' hdrDisp=' + (SafeArea.isDisplayHdrSupported() ? '1' : '0') +
             ' has125=' + (has125Track ? '1' : '0')
@@ -4610,7 +4627,7 @@ export class AvPlayerController implements SystemMediaHost {
       // 彻底消除 480P->1080P SwitchMode.SMOOTH 缓冲滞留导致“显示 1080P 却一直模糊”及跨档切轨解码卡顿
       videoLadder = [targetCloned];
       targetTrack = targetCloned;
-      const targetIsHdr: boolean = isHdrTrack(targetTrack) && (!isDolbyVisionTrack(targetTrack) || dvSupported);
+      const targetIsHdr: boolean = isHdrTrack(targetTrack) && isDolbyVisionTrackPlayable(targetTrack, dvSupported, dvMode);
       this.activeVideoLadder = videoLadder;
       this.activeQualityId = targetTrack.id;
       this.activeTargetTrackWidth = targetTrack.width;
@@ -4632,7 +4649,7 @@ export class AvPlayerController implements SystemMediaHost {
         audioTrack = this.cloneTrackWithCdn(pickedAudio, cfg, true);
         this.activeSourceAudio = audioTrack;
       }
-      if (targetIsHdr) {
+      if (targetIsHdr || isDolbyVisionTrack(targetTrack)) {
         const altTrack: VideoStreamTrack | null = this.pickHdrFallbackTrack(
           bundle.dashVideos,
           rawBest,
@@ -4669,8 +4686,9 @@ export class AvPlayerController implements SystemMediaHost {
     }
 
     if (videoLadder.length > 0 && targetTrack !== null) {
+      const dvModeNow: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
       const allowTargetHdr: boolean = isHdrTrack(targetTrack) &&
-        (!isDolbyVisionTrack(targetTrack) || SafeArea.isDisplayDolbyVisionSupported());
+        isDolbyVisionTrackPlayable(targetTrack, SafeArea.isDisplayDolbyVisionSupported(), dvModeNow);
       this.notifyHdrState(allowTargetHdr);
       // 单轨目标 MPD 直出目标清晰度，配合流式 RAM 预热 + 多 CDN 故障转移加速代理，保证首帧清晰无切轨滞留
       const compactLadder: VideoStreamTrack[] = [targetTrack];
@@ -4729,7 +4747,8 @@ export class AvPlayerController implements SystemMediaHost {
       hdrEnabled,
       exactQuality,
       SafeArea.isDisplayDolbyVisionSupported(),
-      SafeArea.isDisplayHdrSupported()
+      SafeArea.isDisplayHdrSupported(),
+      PrefsStore.settings().dolbyVisionMode
     );
   }
 

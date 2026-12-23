@@ -68,6 +68,7 @@ export class StorageKeys {
   static readonly DYN_LOTTERY_FILTER_MODE: string = 'dynLotteryFilterMode';
   static readonly BLOCK_SOFT_AD_DYN: string = 'blockSoftAdDyn';
   static readonly BLOCK_SOFT_AD_COMMENT: string = 'blockSoftAdComment';
+  static readonly LOCAL_BLACKLIST_SORT: string = 'localBlacklistSort';
 
   // ===================== 播放路由、大图预览与智感握持 =====================
   static readonly PLAYER_ROUTE_ACTIVE: string = 'playerRouteActive';

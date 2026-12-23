@@ -12,6 +12,12 @@ import {
   HomeFilterConfig,
   HomeFilterProfile
 } from './PrefsStore';
+import {
+  mergeBlockedEntryMetadata,
+  normalizeBlockedAtMs,
+  normalizeLocalBlacklistSort,
+  sanitizeBlockedUpNote
+} from '../filter/LocalBlacklistHelper';
 
 const BACKUP_SECRETS_AAD: string = 'balabala_api_keys_v1';
 const BACKUP_SECRETS_PBKDF2_ITER: number = 60000;
@@ -37,6 +43,7 @@ export interface EncryptedBackupSecrets {
 export interface BackupSecretsPayload {
   aiApiKey: string;
   asrApiKey: string;
+  qqShareAppKey?: string;
 }
 
 export interface BackupInspectResult {
@@ -96,7 +103,9 @@ export function maskApiKeyPreview(raw: string): string {
 }
 
 export function hasAnyConfiguredApiKey(cfg: AppSettings): boolean {
-  return cfg.aiApiKey.trim() !== '' || cfg.asrApiKey.trim() !== '';
+  return cfg.aiApiKey.trim() !== '' ||
+    cfg.asrApiKey.trim() !== '' ||
+    cfg.qqShareAppKey.trim() !== '';
 }
 
 export async function encryptBackupSecrets(
@@ -132,7 +141,8 @@ export async function encryptBackupSecrets(
   await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, gcmParams);
   const plainJson: string = JSON.stringify({
     aiApiKey: secrets.aiApiKey.trim(),
-    asrApiKey: secrets.asrApiKey.trim()
+    asrApiKey: secrets.asrApiKey.trim(),
+    qqShareAppKey: secrets.qqShareAppKey !== undefined ? secrets.qqShareAppKey.trim() : ''
   });
   const plainBlob: cryptoFramework.DataBlob = { data: encodeUtf8Bytes(plainJson) };
   const encOut: cryptoFramework.DataBlob = await cipher.update(plainBlob);
@@ -195,10 +205,11 @@ export async function decryptBackupSecrets(
     }
     const aiKey: string = typeof obj['aiApiKey'] === 'string' ? (obj['aiApiKey'] as string).trim() : '';
     const asrKey: string = typeof obj['asrApiKey'] === 'string' ? (obj['asrApiKey'] as string).trim() : '';
+    const qqKey: string = typeof obj['qqShareAppKey'] === 'string' ? (obj['qqShareAppKey'] as string).trim() : '';
     return {
       ok: true,
       errorMsg: '',
-      secrets: { aiApiKey: aiKey, asrApiKey: asrKey }
+      secrets: { aiApiKey: aiKey, asrApiKey: asrKey, qqShareAppKey: qqKey }
     };
   } catch (_e) {
     return { ok: false, errorMsg: '口令错误或密文已损坏，请检查口令后重试', secrets: null };
@@ -235,21 +246,22 @@ const FILTER_RULE_KEYS: string[] = [
   'blockGoodsComment', 'blockSoftAdComment',
   'aiCommentFilterMode', 'aiCommentEngine', 'aiCommentThreshold', 'aiCommentAvatarScan',
   'dafeiyuTier', 'dafeiyuSubMode', 'dafeiyuWords', 'dafeiyuNames', 'dafeiyuShowCount',
-  'accountBlockSyncMode', 'danmakuBlockedWords', 'blockedMids', 'upRemarks'
+  'accountBlockSyncMode', 'localBlacklistSort', 'danmakuBlockedWords', 'blockedMids', 'upRemarks'
 ];
 
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'hdsOn', 'materialQuality',
   'dockGlassStrength', 'playerGlassTier', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
-  'hdrPlayEnabled', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
+  'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics',
   'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive', 'dynLotteryFilterMode',
-  'blockSoftAdDyn', 'blockSoftAdComment', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
+  'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'portraitVideoPullExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt'
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'portraitVideoPullExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
+  'qqShareAppId', 'qqShareAppKey', 'qqShareStyle'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {
@@ -449,6 +461,7 @@ export function inspectCloudBackupJson(raw: string, knownSettingKeys?: string[])
     const enc: EncryptedBackupSecrets | null = extractEncryptedSecretsFromObject(obj);
     const aiPlain: string = typeof settingsObj['aiApiKey'] === 'string' ? (settingsObj['aiApiKey'] as string).trim() : '';
     const asrPlain: string = typeof settingsObj['asrApiKey'] === 'string' ? (settingsObj['asrApiKey'] as string).trim() : '';
+    const qqPlain: string = typeof settingsObj['qqShareAppKey'] === 'string' ? (settingsObj['qqShareAppKey'] as string).trim() : '';
     const blockedMidCount: number = Array.isArray(obj['blockedMids']) ? (obj['blockedMids'] as Object[]).length : 0;
     const blockedKeywordCount: number = Array.isArray(obj['blockedKeywords']) ? (obj['blockedKeywords'] as Object[]).length : 0;
     const upRemarkCount: number = countUpRemarksInObj(settingsObj['upRemarks']);
@@ -473,7 +486,7 @@ export function inspectCloudBackupJson(raw: string, knownSettingKeys?: string[])
       blockedKeywordCount: blockedKeywordCount,
       upRemarkCount: upRemarkCount,
       hasEncryptedSecrets: enc !== null,
-      hasPlainSecrets: aiPlain !== '' || asrPlain !== '',
+      hasPlainSecrets: aiPlain !== '' || asrPlain !== '' || qqPlain !== '',
       hasSettings: true,
       errorMsg: '',
       warningMsg: warningMsg
@@ -563,6 +576,7 @@ export function buildCloudBackupBundleJson(
   if (!includeSecrets || encryptedSecrets !== null) {
     cloned.aiApiKey = '';
     cloned.asrApiKey = '';
+    cloned.qqShareAppKey = '';
   }
   const bundle: Record<string, Object> = {};
   bundle['schema'] = BACKUP_SCHEMA_V1;
@@ -606,6 +620,7 @@ export function buildFilterRulesBundleJson(cfg: AppSettings, blockedMids: number
   bundle['dafeiyuNames'] = cfg.dafeiyuNames as Object;
   bundle['dafeiyuShowCount'] = cfg.dafeiyuShowCount as Object;
   bundle['accountBlockSyncMode'] = cfg.accountBlockSyncMode as Object;
+  bundle['localBlacklistSort'] = cfg.localBlacklistSort as Object;
   bundle['danmakuBlockedWords'] = cfg.danmakuBlockedWords as Object;
   bundle['blockedMids'] = blockedMids as Object;
   bundle['upRemarks'] = cfg.upRemarks as Object;
@@ -683,10 +698,10 @@ export function mergeBackupUpEntries(
   strategy: BackupImportStrategy
 ): BlockedUpEntry[] {
   const out: BlockedUpEntry[] = [];
-  const seen: Set<string> = new Set<string>();
-  const pushOne = (rawVal: Object): void => {
+  const indexByKey: Map<string, number> = new Map<string, number>();
+  const parseOne = (rawVal: Object): BlockedUpEntry | null => {
     if (!isPlainRecord(rawVal)) {
-      return;
+      return null;
     }
     const rec = rawVal as Record<string, Object>;
     const midNum: number = typeof rec['mid'] === 'number' && Number.isFinite(rec['mid'] as number)
@@ -694,12 +709,40 @@ export function mergeBackupUpEntries(
       : 0;
     const nameStr: string = typeof rec['name'] === 'string' ? (rec['name'] as string).trim() : '';
     if (midNum <= 0 && nameStr === '') {
+      return null;
+    }
+    const rawTimeObj: Object | undefined = rec['blockedAt'] !== undefined ? rec['blockedAt'] : rec['addedAt'];
+    const blockedAtMs: number = typeof rawTimeObj === 'number' ? normalizeBlockedAtMs(rawTimeObj as number) : 0;
+    const noteStr: string = typeof rec['note'] === 'string' ? sanitizeBlockedUpNote(rec['note'] as string) : '';
+    const entry: BlockedUpEntry = { mid: midNum > 0 ? midNum : 0, name: nameStr };
+    if (blockedAtMs > 0) {
+      entry.blockedAt = blockedAtMs;
+    }
+    if (noteStr !== '') {
+      entry.note = noteStr;
+    }
+    return entry;
+  };
+  const pushOne = (rawVal: Object): void => {
+    const parsed: BlockedUpEntry | null = parseOne(rawVal);
+    if (parsed === null) {
       return;
     }
-    const key: string = midNum > 0 ? ('m:' + String(midNum)) : ('n:' + nameStr.toLowerCase());
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push({ mid: midNum > 0 ? midNum : 0, name: nameStr });
+    const key: string = parsed.mid > 0 ? ('m:' + String(parsed.mid)) : ('n:' + parsed.name.toLowerCase());
+    const existingIdx: number | undefined = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, out.length);
+      out.push(parsed);
+    } else {
+      const merged = mergeBlockedEntryMetadata(out[existingIdx], parsed);
+      const nextEntry: BlockedUpEntry = { mid: merged.mid, name: merged.name };
+      if (merged.blockedAt !== undefined && merged.blockedAt > 0) {
+        nextEntry.blockedAt = merged.blockedAt;
+      }
+      if (merged.note !== undefined && merged.note !== '') {
+        nextEntry.note = merged.note;
+      }
+      out[existingIdx] = nextEntry;
     }
   };
   if (strategy === 'merge') {
@@ -1050,6 +1093,10 @@ export function applyImportedFilterRulesToSettings(
     }
     if (typeof obj['accountBlockSyncMode'] === 'string') {
       cfg.accountBlockSyncMode = (obj['accountBlockSyncMode'] as string) === 'ask' ? 'ask' : 'local_only';
+      touchedAny = true;
+    }
+    if (typeof obj['localBlacklistSort'] === 'string') {
+      cfg.localBlacklistSort = normalizeLocalBlacklistSort(obj['localBlacklistSort'] as string);
       touchedAny = true;
     }
     if (Array.isArray(obj['danmakuBlockedWords'])) {

@@ -140,6 +140,95 @@ import {
   stripBiliCoverSuffix,
   wrapCardTitleLines
 } from '../entry/src/main/ets/common/ShareCardRules.ets';
+import {
+  BUILTIN_QQ_CONNECT_APP_ID,
+  BUILTIN_QQ_CONNECT_APP_KEY,
+  QQ_MSG_STYLE_ARK_CARD,
+  QQ_MSG_STYLE_BIG_IMAGE,
+  QQ_OPEN_SDK_VER,
+  QQ_OPEN_SHARE_TYPE_CHAT,
+  QQ_RESULT_CANCEL,
+  QQ_RESULT_ERROR,
+  QQ_RESULT_SUCCESS,
+  QQ_SHARE_STYLE_ARK_CARD,
+  QQ_SHARE_STYLE_BIG_IMAGE,
+  buildQqArkCardShareJson,
+  buildQqBigImageShareJson,
+  buildQqShareReqParams,
+  buildQqShareSignCanonical,
+  formatQqConfigMissingHint,
+  formatQqSettingsStatusText,
+  formatQqShareErrorHint,
+  isQqShareCallbackUri,
+  maskQqSecret,
+  normalizeQqShareStyle,
+  parseQqShareCallback,
+  resolveEffectiveQqShareConfig,
+  resolveQqArkPictureUrl,
+  signQqSharePayload,
+  validateQqConnectAppId
+} from '../entry/src/main/ets/common/QqShareProtocol.ets';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  DOLBY_VISION_MODE_DOWNGRADE,
+  DOLBY_VISION_MODE_UNLOCK_ALL,
+  canBundlePlayDolbyVision,
+  classifyDolbyVisionCodec,
+  dolbyVisionModeShortLabel,
+  dolbyVisionQualityBadgeText,
+  evaluateBundleDolbyVisionStatus,
+  formatDolbyVisionDowngradeToast,
+  formatDolbyVisionSwitchSuccessToast,
+  inspectAndPatchMp4InitDolbyVision,
+  isDolbyVisionTrackPlayable,
+  isTrackBaseLayerCompatibleDolbyVision,
+  needsDolbyVisionBaseLayerNormalize,
+  normalizeDolbyVisionMode,
+  normalizeMpdCodecForDolbyVision,
+  parseDolbyVisionProfileFromCodec
+} from '../entry/src/main/ets/core/player/DolbyVisionPolicy.ets';
+import { buildBiliDashMpdMulti } from '../entry/src/main/ets/core/player/DashMpdBuilder.ets';
+import {
+  countHealthyDownloadAlternatives,
+  DownloadSpeedEstimator,
+  evaluateDownloadChunkSpeed,
+  extractUrlHost,
+  formatTransferSpeed,
+  isRejectedDownloadErrorHeaders,
+  MEDIA_DL_CELL_CHUNK_BYTES,
+  MEDIA_DL_CELL_WORKERS,
+  MEDIA_DL_PROBE_CHUNK_BYTES,
+  MEDIA_DL_WIFI_CHUNK_BYTES,
+  MEDIA_DL_WIFI_WORKERS,
+  mergeCastPlayCdnOrder,
+  parseDownloadContentRange,
+  resolveMediaDownloadPlan,
+  resolveProbeChunkBytes,
+  selectDownloadChunkCandidates,
+  shouldAbortSlowDownloadAttempt,
+  shouldUseMultiCdnDownload
+} from '../entry/src/main/ets/core/net/MediaDownloadRules.ets';
+import {
+  appendQuickNoteTag,
+  buildLocalBlacklistDisplayItems,
+  buildLocalBlacklistItemKey,
+  countUniqueLocalBlockedUps,
+  DEFAULT_LOCAL_BLACKLIST_SORT,
+  formatAccountBlacklistMtime,
+  formatLocalBlacklistTime,
+  formatLocalBlacklistTimeCompact,
+  LOCAL_BLACKLIST_NOTE_MAX_LEN,
+  localBlacklistSortLabel,
+  localBlacklistSortSummary,
+  mergeBlockedEntryMetadata,
+  normalizeBlockedAtMs,
+  normalizeLocalBlacklistSort,
+  resolveAccountImportBlockedAtMs,
+  resolveBlockedUpDisplayTitle,
+  resolveBlockedUpMetaLine,
+  resolveBlockedUpPrimaryMeta,
+  sanitizeBlockedUpNote
+} from '../entry/src/main/ets/core/filter/LocalBlacklistHelper.ets';
 
 import {
   API_PATH_FAV_FOLDER_DEL,
@@ -945,6 +1034,7 @@ import {
   asStr,
   normalizeOnlineWatchingText,
   parseDashTrack,
+  parseSupportFormatCodecs,
   resolveOnlineTotalFromData,
   signBiliAppParams
 } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
@@ -1013,6 +1103,7 @@ import {
   mergeBackupNumberLists,
   mergeBackupSettingsJsonPayload,
   mergeBackupStringLists,
+  mergeBackupUpEntries,
   sanitizeBackupFontPath
 } from '../entry/src/main/ets/core/storage/PrefsBackupHelper.ets';
 import {
@@ -23053,8 +23144,10 @@ describe('Suite 122: Local Blocklist Comment Filtering, Cross-Page Live Sync & S
       'DynamicTabPage must invalidate #465 follow-neighbor swipe cache when local blocklist/filter changes');
     assert.equal(msgSrc.includes("@StorageLink('filterRev') @Watch('onFilterSettingsRev')"), true, 'MessagesPage quickCommentDrawer must react to filterRev');
     assert.equal(msgSrc.includes('HomeFilterEngine.filterLocalBlockedComments(this.threadReplies)'), true, 'MessagesPage quickCommentDrawer must strip locally blocked replies');
-    assert.equal(filterSettingsSrc.includes('parseBlockedUpInput('), true, 'SettingsFilterAiPages must parse UID/nickname cleanly');
-    assert.equal(filterSettingsSrc.includes('PrefsStore.removeBlockedMid(removed.mid)'), true, 'SettingsFilterAiPages must keep blocked_mids synced on removal');
+    const localSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/LocalBlacklistSheet.ets'), 'utf8');
+    assert.equal(filterSettingsSrc.includes('BlockedUpsManageSheet({'), true, 'SettingsFilterAiPages must delegate blockedUps to BlockedUpsManageSheet');
+    assert.equal(localSheetSrc.includes('parseBlockedUpInput('), true, 'LocalBlacklistSheet must parse UID/nickname cleanly');
+    assert.equal(localSheetSrc.includes('PrefsStore.removeLocalBlockedUpEntry('), true, 'LocalBlacklistSheet must keep blocked_mids synced on removal');
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     for (const [label, src] of [
@@ -36501,9 +36594,10 @@ describe('Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#
     assert.equal(shareStructSrc.includes('resolveShareActionCardStyle(false, false)'), true);
     assert.equal(extSectionSrc.includes("id('player_share_system_btn')"), true);
     assert.equal(extSectionSrc.includes("id('player_share_poster_btn')"), true);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 2);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 2);
-    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 2);
+    assert.equal(extSectionSrc.includes("id('player_share_qq_ark_btn')"), true);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 3);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 3);
+    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 3);
 
     // Cross-ticket guard (#568 x #572): neither system share nor poster card may hardcode selected-state tokens
     assert.equal(extSectionSrc.includes('accentTintCard'), false, 'external share cards must not use accentTintCard');
@@ -36993,6 +37087,1003 @@ describe('Suite 199: Clamped Long-Press Horizontal Speed Slide Boundary Re-Ancho
       ['PlayerPage.ets', playerSrc],
       ['StoryPage.ets', storySrc]
     ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 200: QQ Connect Ark Image Share Card Protocol, Signing & Wiring (#573 x #560 x #568 x #572)
+// ============================================================================
+describe('Suite 200: QQ Connect Ark Image Share Card Protocol, Signing & Wiring (#573)', () => {
+  it('matches official QQ Connect Wiki (?p=6240) HMAC-SHA1 + Base64 vectors and >64-byte RFC 2104 keys', () => {
+    const wikiJson = '{"msg_style": 0, "title":"标题", "summary":"内容", "brief":"互联分享", "url":"https://www.qq.com", "picture_url":"https://www.qq.com/picture.png"}';
+    assert.equal(
+      buildQqShareSignCanonical(222222, 1234, 1618924373, wikiJson),
+      'POSTconnect.qq.com/share?appid=222222&nonce=1234&ts=1618924373&' + wikiJson
+    );
+    assert.equal(
+      signQqSharePayload(222222, 'fakeAppKey', 1234, 1618924373, wikiJson),
+      'Ngyk0JS5pQR8ffygeeMHFUNFQQA='
+    );
+
+    const goJson = '{"msg_style": 11, "brief":"互联ARK 大图分享", "picture_height":100, "picture_width":100, "picture_url":"https://tangram-1251316161.file.myqcloud.com/files/20200722/796170665c821b9a1982918094aa6ba7.png"}';
+    assert.equal(
+      signQqSharePayload(101579667, 'fakeAppKey', 123213231321, 1730948899, goJson),
+      'J3wC334uA18CAVScGlWVvilwYKU='
+    );
+
+    assert.equal(
+      signQqSharePayload(1, 'K'.repeat(80), 2, 3, '{"msg_style":0}'),
+      'y7Py85+9oHODgf5axVTRbcxdJuc='
+    );
+  });
+
+  it('validates QQ Connect AppID/AppKey resolution, keeps open-source repo secret-free, and masks AppKey safely', () => {
+    assert.equal(BUILTIN_QQ_CONNECT_APP_ID, '', 'open-source repo must not embed hardcoded QQ AppID');
+    assert.equal(BUILTIN_QQ_CONNECT_APP_KEY, '', 'open-source repo must not embed hardcoded QQ AppKey');
+
+    assert.equal(validateQqConnectAppId('102061317'), 102061317);
+    assert.equal(validateQqConnectAppId('  222222 '), 222222);
+    assert.equal(validateQqConnectAppId('0'), 0);
+    assert.equal(validateQqConnectAppId('abc123'), 0);
+    assert.equal(validateQqConnectAppId('9999999999'), 0);
+
+    const noneCfg = resolveEffectiveQqShareConfig('', '', '');
+    assert.equal(noneCfg.configured, false);
+    assert.equal(noneCfg.source, 'none');
+    assert.equal(noneCfg.missingReason, 'missing_both');
+    assert.equal(formatQqSettingsStatusText(noneCfg), '待配置 AppKey');
+    assert.ok(formatQqConfigMissingHint(noneCfg.missingReason).includes('AppID'));
+
+    const invalidId = resolveEffectiveQqShareConfig('bad_id', 'secretKey123', 'ark_card');
+    assert.equal(invalidId.configured, false);
+    assert.equal(invalidId.missingReason, 'invalid_app_id');
+
+    const missingKey = resolveEffectiveQqShareConfig('102061317', '   ', 'ark_card');
+    assert.equal(missingKey.configured, false);
+    assert.equal(missingKey.missingReason, 'missing_app_key');
+
+    const userCfg = resolveEffectiveQqShareConfig('102061317', 'myTestAppKey999', QQ_SHARE_STYLE_BIG_IMAGE);
+    assert.equal(userCfg.configured, true);
+    assert.equal(userCfg.source, 'user');
+    assert.equal(userCfg.appId, 102061317);
+    assert.equal(userCfg.style, QQ_SHARE_STYLE_BIG_IMAGE);
+    assert.equal(formatQqSettingsStatusText(userCfg), '已配置 · QQ 大图海报');
+
+    const builtinCfg = resolveEffectiveQqShareConfig('', '', undefined, '222222', 'officialKey');
+    assert.equal(builtinCfg.configured, true);
+    assert.equal(builtinCfg.source, 'builtin');
+    assert.equal(builtinCfg.style, QQ_SHARE_STYLE_ARK_CARD);
+
+    assert.equal(normalizeQqShareStyle('unknown'), QQ_SHARE_STYLE_ARK_CARD);
+    assert.equal(maskQqSecret(''), '未配置');
+    assert.equal(maskQqSecret('abcdef123456'), 'abc****456');
+  });
+
+  it('builds msg_style=0 Ark card JSON (stripping webp suffix), msg_style=6 big-image JSON, ShareReqParams & callback diagnostics', () => {
+    const copy = buildShareCardCopy({
+      title: '鸿蒙 NEXT 原生 B 站客户端体验',
+      ownerName: 'BalaUP',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      coverUrl: 'http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp',
+      durationSec: 185,
+      bvid: 'BV1xx411c7mD'
+    });
+
+    assert.equal(
+      resolveQqArkPictureUrl('http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp'),
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg@640w_400h_1c.jpg'
+    );
+    assert.equal(resolveQqArkPictureUrl('file://com.balabala.app/cache/cover.jpg'), '');
+
+    const ark = buildQqArkCardShareJson(copy, 'http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp');
+    assert.equal(ark.hasNetworkCover, true);
+    const parsedArk = JSON.parse(ark.shareJson) as Record<string, any>;
+    assert.equal(parsedArk.msg_style, QQ_MSG_STYLE_ARK_CARD);
+    assert.equal(parsedArk.url, 'https://www.bilibili.com/video/BV1xx411c7mD');
+    assert.equal(parsedArk.picture_url, 'https://i0.hdslb.com/bfs/archive/abc123.jpg@640w_400h_1c.jpg');
+    assert.ok(String(parsedArk.brief).startsWith('[BalaBala]'));
+
+    const localArk = buildQqArkCardShareJson(copy, 'file://com.balabala.app/cache/offline.jpg');
+    assert.equal(localArk.hasNetworkCover, false);
+    assert.equal(localArk.pictureUrl, '');
+
+    const bigJson = buildQqBigImageShareJson('file://com.balabala.app/data/storage/el2/base/cache/share_cards/card_1.jpg');
+    const parsedBig = JSON.parse(bigJson) as Record<string, any>;
+    assert.equal(parsedBig.msg_style, QQ_MSG_STYLE_BIG_IMAGE);
+    assert.deepEqual(parsedBig.share_uris, ['file://com.balabala.app/data/storage/el2/base/cache/share_cards/card_1.jpg']);
+
+    const req = buildQqShareReqParams(102061317, 'secret_key', ark.shareJson, 1730948899, 88888);
+    assert.equal(req.sdkVer, QQ_OPEN_SDK_VER);
+    assert.equal(req.appId, 102061317);
+    assert.equal(req.shareType, QQ_OPEN_SHARE_TYPE_CHAT);
+    assert.equal(req.shareData.shareJson, ark.shareJson);
+    assert.equal(req.shareData.timestamp, 1730948899);
+    assert.equal(req.shareData.nonce, 88888);
+    assert.equal(
+      req.shareData.shareJsonSign,
+      signQqSharePayload(102061317, 'secret_key', 88888, 1730948899, ark.shareJson)
+    );
+
+    assert.equal(isQqShareCallbackUri('qqopenapi://102061317/share', 102061317), true);
+    assert.equal(isQqShareCallbackUri('https://102061317/share?foo=1', 102061317), true);
+    assert.equal(isQqShareCallbackUri('https://www.bilibili.com/video/BV1xx411c7mD', 102061317), false);
+
+    const okCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_SUCCESS, code: 0 }, 102061317);
+    assert.ok(okCb !== null && okCb.resultType === QQ_RESULT_SUCCESS);
+    const cancelCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_CANCEL, message: '用户取消' }, 102061317);
+    assert.ok(cancelCb !== null && cancelCb.resultType === QQ_RESULT_CANCEL);
+    const errCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_ERROR, code: 901310, message: 'sign error' }, 102061317);
+    assert.ok(errCb !== null && errCb.userHint.includes('901310'));
+    assert.ok(formatQqShareErrorHint(901310, '').includes('AppKey'));
+  });
+
+  it('routes qqShare* settings to narrow general domain, protects qqShareAppKey in backup, fuses #560/#568/#572 in PlayerShareSheetView, and keeps zero Emoji (#573)', () => {
+    assert.equal(classifyPrefsFieldDomain('qqShareAppId'), 'general');
+    assert.equal(classifyPrefsFieldDomain('qqShareAppKey'), 'general');
+    assert.equal(classifyPrefsFieldDomain('qqShareStyle'), 'general');
+
+    const base = { qqShareAppId: '', qqShareAppKey: '', qqShareStyle: 'ark_card' };
+    const next = { qqShareAppId: '102061317', qqShareAppKey: 'demoKey', qqShareStyle: 'big_image' };
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.equal(diff.general, true);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    const moduleJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    assert.ok(Array.isArray(moduleJson.module.querySchemes), 'module.json5 must declare querySchemes');
+    assert.ok(moduleJson.module.querySchemes.includes('https'), 'querySchemes must include https');
+    assert.ok(moduleJson.module.querySchemes.includes('qqopenapi'), 'querySchemes must include qqopenapi');
+    for (const sk of moduleJson.module.abilities[0].skills ?? []) {
+      for (const u of sk.uris ?? []) {
+        if (u.scheme === 'qqopenapi') {
+          assert.ok(typeof u.host === 'string' && u.host.trim() !== '', 'qqopenapi skill must specify a concrete AppID host');
+        }
+      }
+    }
+
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/QqShareProtocol.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/QqShareHelper.ets'), 'utf8');
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const shareSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsQqSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsQqSharePage.ets'), 'utf8');
+    const settingsPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(entryAbilitySrc.includes('QqShareHelper.handleCallbackWant(want)'), true);
+    assert.equal(prefsSrc.includes('qqShareAppId: string;'), true);
+    assert.equal(prefsSrc.includes('qqShareAppKey: string;'), true);
+    assert.equal(prefsSrc.includes('qqShareStyle: string;'), true);
+    assert.equal(prefsSrc.includes("cloned.qqShareAppKey = '';"), true);
+    assert.equal(backupSrc.includes("cloned.qqShareAppKey = '';"), true);
+    assert.equal(backupSrc.includes("'qqShareAppId', 'qqShareAppKey', 'qqShareStyle'"), true);
+
+    assert.equal(shareSheetSrc.includes("id('player_share_qq_ark_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_qq_open_settings_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_qq_fallback_poster_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_sheet_body')"), true, 'must keep #560 SheetScroll single-layer Column root');
+    assert.equal(shareSheetSrc.includes('Scroll(this.sheetScroller)'), false, 'must not re-introduce outer Scroll regression against #560');
+    assert.equal(shareSheetSrc.includes('@StorageLink(StorageKeys.GENERAL_REV) generalRev: number = 0;'), true);
+    assert.equal(playerSrc.includes('private triggerShareQqArkCard(): void'), true);
+    assert.equal(playerSrc.includes("this.stack.pushPathByName('settings_qq_share', null);"), true);
+
+    assert.equal(indexSrc.includes("name === 'settings_qq_share'"), true);
+    assert.equal(settingsPageSrc.includes("id('settings_qq_share_row')"), true);
+    assert.equal(settingsQqSrc.includes('this.wave.armEnter('), true);
+    assert.equal(settingsQqSrc.includes('VividSpinIcon'), true);
+    assert.equal(settingsQqSrc.includes("id('settings_qq_share_appid_input')"), true);
+    assert.equal(settingsQqSrc.includes("id('settings_qq_share_appkey_input')"), true);
+    assert.equal(settingsQqSrc.includes("id('settings_qq_share_save_btn')"), true);
+    assert.equal(settingsQqSrc.includes("id('settings_qq_share_test_btn')"), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_qq_share_ark');
+    assert.ok(regItem !== undefined, 'sr_qq_share_ark must be registered in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_qq_share');
+    assert.ok(matchSettingsSearchRank(regItem!, 'QQ ark 卡片', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, 'QQ互联 AppKey', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['QqShareProtocol.ets', protoSrc],
+      ['QqShareHelper.ets', helperSrc],
+      ['SettingsQqSharePage.ets', settingsQqSrc],
+      ['PlayerEpisodeShareSheets.ets', shareSheetSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 201: Dolby Vision Profile 8 Compatible Unlock, Profile 5 Guard & ISO BMFF Patch (#576)
+// ============================================================================
+describe('Suite 201: Dolby Vision Profile 8 Compatible Unlock, Profile 5 Guard & ISO BMFF Base-Layer Normalization (#576)', () => {
+  const mkDvTrack = (id: number, codecs: string, w: number = 3840, h: number = 2160): any => ({
+    id,
+    label: String(id),
+    baseUrl: `https://cdn.example/${id}_${codecs}.m4s`,
+    backupUrls: [],
+    bandwidth: id * 12000,
+    mimeType: 'video/mp4',
+    codecs,
+    width: w,
+    height: h,
+    frameRate: '60',
+    initRange: '0-976',
+    indexRange: '977-1800'
+  });
+
+  const makeBox = (fourCc: string, payload: Uint8Array): Uint8Array => {
+    const out = new Uint8Array(8 + payload.byteLength);
+    const size = out.byteLength;
+    out[0] = (size >>> 24) & 0xFF;
+    out[1] = (size >>> 16) & 0xFF;
+    out[2] = (size >>> 8) & 0xFF;
+    out[3] = size & 0xFF;
+    for (let i = 0; i < 4; i++) {
+      out[4 + i] = fourCc.charCodeAt(i);
+    }
+    out.set(payload, 8);
+    return out;
+  };
+
+  const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
+    let total = 0;
+    for (const p of parts) {
+      total += p.byteLength;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.byteLength;
+    }
+    return out;
+  };
+
+  const makeSyntheticMp4Init = (
+    sampleFourCc: string,
+    cfgFourCc: string,
+    dvBoxFourCc: string,
+    dvProfile: number,
+    dvLevel: number,
+    blCompatId: number
+  ): Uint8Array => {
+    const cfgBox = makeBox(cfgFourCc, new Uint8Array([0x01, 0x02, 0x20, 0x00, 0x00, 0x00, 0xB0, 0x00]));
+    const b2 = ((dvProfile & 0x7F) << 1) | ((dvLevel >> 5) & 0x01);
+    const b3 = ((dvLevel & 0x1F) << 3) | 0x05;
+    const b4 = (blCompatId & 0x0F) << 4;
+    const dvPayload = new Uint8Array(24);
+    dvPayload[0] = 1;
+    dvPayload[1] = 0;
+    dvPayload[2] = b2;
+    dvPayload[3] = b3;
+    dvPayload[4] = b4;
+    const dvBox = makeBox(dvBoxFourCc, dvPayload);
+    const sampleHdr78 = new Uint8Array(78);
+    const sampleEntry = makeBox(sampleFourCc, concatBytes(sampleHdr78, cfgBox, dvBox));
+    const stsdHdr = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]);
+    const stsd = makeBox('stsd', concatBytes(stsdHdr, sampleEntry));
+    const stbl = makeBox('stbl', stsd);
+    const minf = makeBox('minf', stbl);
+    const mdia = makeBox('mdia', minf);
+    const trak = makeBox('trak', mdia);
+    const moov = makeBox('moov', trak);
+    const ftyp = makeBox('ftyp', new Uint8Array([0x69, 0x73, 0x6F, 0x35, 0, 0, 0, 1]));
+    return concatBytes(ftyp, moov);
+  };
+
+  it('classifies real Bilibili qn=126 codecs across Profile 8 HEVC, dvh1.08, Profile 5 dvh1.05, and all 3 modes', () => {
+    assert.equal(normalizeDolbyVisionMode(''), DOLBY_VISION_MODE_COMPAT);
+    assert.equal(normalizeDolbyVisionMode('unknown'), DOLBY_VISION_MODE_COMPAT);
+    assert.equal(normalizeDolbyVisionMode('unlock_all'), DOLBY_VISION_MODE_UNLOCK_ALL);
+    assert.equal(normalizeDolbyVisionMode('downgrade'), DOLBY_VISION_MODE_DOWNGRADE);
+    assert.equal(dolbyVisionModeShortLabel('compat'), '智能解锁（推荐）');
+    assert.equal(dolbyVisionModeShortLabel('unlock_all'), '全部解锁');
+    assert.equal(dolbyVisionModeShortLabel('downgrade'), '始终降级');
+
+    assert.equal(parseDolbyVisionProfileFromCodec('dvh1.08.09'), 8);
+    assert.equal(parseDolbyVisionProfileFromCodec('dvh1.05.07'), 5);
+    assert.equal(parseDolbyVisionProfileFromCodec('hvc1.2.4.L153.90'), -1);
+
+    assert.equal(classifyDolbyVisionCodec('hvc1.2.4.L153.90'), 'not_dv');
+    assert.equal(classifyDolbyVisionCodec('dvh1.08.09'), 'dv_compat_hevc');
+    assert.equal(classifyDolbyVisionCodec('dvhe.08.06'), 'dv_compat_hevc');
+    assert.equal(classifyDolbyVisionCodec('dva1.09.06'), 'dv_compat_avc');
+    assert.equal(classifyDolbyVisionCodec('dvh1.05.06'), 'dv_profile5');
+    assert.equal(classifyDolbyVisionCodec('dvhe.05.09'), 'dv_profile5');
+    assert.equal(classifyDolbyVisionCodec('dav1.10.08'), 'dv_unknown');
+
+    const tP8Hevc = mkDvTrack(126, 'hvc1.2.4.L153.90');
+    const tP8Dvh1 = mkDvTrack(126, 'dvh1.08.09');
+    const tP5Dvh1 = mkDvTrack(126, 'dvh1.05.07');
+
+    assert.equal(isTrackBaseLayerCompatibleDolbyVision(tP8Hevc), true);
+    assert.equal(isTrackBaseLayerCompatibleDolbyVision(tP8Dvh1), true);
+    assert.equal(isTrackBaseLayerCompatibleDolbyVision(tP5Dvh1), false);
+    assert.equal(needsDolbyVisionBaseLayerNormalize(tP8Hevc.codecs), false);
+    assert.equal(needsDolbyVisionBaseLayerNormalize(tP8Dvh1.codecs), true);
+    assert.equal(needsDolbyVisionBaseLayerNormalize(tP5Dvh1.codecs), false);
+
+    assert.equal(isDolbyVisionTrackPlayable(tP8Hevc, false, DOLBY_VISION_MODE_COMPAT), true);
+    assert.equal(isDolbyVisionTrackPlayable(tP8Dvh1, false, DOLBY_VISION_MODE_COMPAT), true);
+    assert.equal(isDolbyVisionTrackPlayable(tP5Dvh1, false, DOLBY_VISION_MODE_COMPAT), false);
+
+    assert.equal(isDolbyVisionTrackPlayable(tP5Dvh1, false, DOLBY_VISION_MODE_UNLOCK_ALL), true);
+    assert.equal(isDolbyVisionTrackPlayable(tP8Dvh1, false, DOLBY_VISION_MODE_UNLOCK_ALL), true);
+
+    assert.equal(isDolbyVisionTrackPlayable(tP8Hevc, false, DOLBY_VISION_MODE_DOWNGRADE), false);
+    assert.equal(isDolbyVisionTrackPlayable(tP8Dvh1, false, DOLBY_VISION_MODE_DOWNGRADE), false);
+    assert.equal(isDolbyVisionTrackPlayable(tP5Dvh1, false, DOLBY_VISION_MODE_DOWNGRADE), false);
+
+    assert.equal(normalizeMpdCodecForDolbyVision('dvh1.08.09', false, DOLBY_VISION_MODE_COMPAT), 'hvc1.2.4.L153.90');
+    assert.equal(normalizeMpdCodecForDolbyVision('dvhe.08.06', false, DOLBY_VISION_MODE_COMPAT), 'hev1.2.4.L153.90');
+    assert.equal(normalizeMpdCodecForDolbyVision('dva1.09.06', false, DOLBY_VISION_MODE_COMPAT), 'avc1.640032');
+    assert.equal(normalizeMpdCodecForDolbyVision('dvh1.08.09', true, DOLBY_VISION_MODE_COMPAT), 'dvh1.08.09');
+    assert.equal(normalizeMpdCodecForDolbyVision('dvh1.05.07', false, DOLBY_VISION_MODE_UNLOCK_ALL), 'dvh1.05.07');
+  });
+
+  it('unlocks Profile 8 qn=126 without downgrading to 4K, normalizes MPD, and preserves 126->125->120 fallback for Profile 5 & runtime errors', () => {
+    const cfg = defaultAppSettings();
+    cfg.hdrPlayEnabled = true;
+
+    const t126P8Hevc = mkDvTrack(126, 'hvc1.2.4.L153.90');
+    const t120Sdr = mkDvTrack(120, 'hev1.1.6.L150.90');
+    const t80Avc = mkDvTrack(80, 'avc1.640032', 1920, 1080);
+    const poolP8Hevc = [t126P8Hevc, t120Sdr, t80Avc];
+    const bundleP8Hevc: any = {
+      quality: 126, acceptQuality: [126, 120, 80], acceptDescription: ['杜比视界', '4K 超清', '1080P 高清'],
+      durationMs: 120000, dashVideos: poolP8Hevc, dashAudios: [], durlFallbackUrl: ''
+    };
+
+    const pickedP8 = PlaybackTransport.pickBestVideoTrack(poolP8Hevc, 126, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(pickedP8.id, 126, 'Profile 8.4 hvc1.2.* must play directly at 126 without downgrading to 4K');
+
+    const autoHdrP8 = PlaybackTransport.pickBestVideoTrack(poolP8Hevc, 125, 'auto', true, true, false, false, true, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(autoHdrP8.id, 126);
+    const manual120 = PlaybackTransport.pickBestVideoTrack(poolP8Hevc, 120, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(manual120.id, 120);
+
+    const fsEnterKeep126 = planFullscreenQualitySwitch({
+      enteringFullscreen: true, isLive: false, audioOnlyMode: false, hasActiveMedia: true,
+      currentQuality: 126, portraitQualityBeforeFs: 0, fullscreenQualitySetting: 120,
+      bundle: bundleP8Hevc, preferVideoCodec: 'auto', hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, isCellular: false, smoothPriority: 'auto',
+      dolbyVisionMode: DOLBY_VISION_MODE_COMPAT
+    });
+    assert.equal(fsEnterKeep126.shouldSwitch, false);
+    assert.equal(fsEnterKeep126.skippedBecauseMatched, true);
+
+    const fsEnterTo126 = planFullscreenQualitySwitch({
+      enteringFullscreen: true, isLive: false, audioOnlyMode: false, hasActiveMedia: true,
+      currentQuality: 80, portraitQualityBeforeFs: 0, fullscreenQualitySetting: 126,
+      bundle: bundleP8Hevc, preferVideoCodec: 'auto', hdrPlayEnabled: true,
+      dvSupported: false, hdrSupported: true, isCellular: false, smoothPriority: 'auto',
+      dolbyVisionMode: DOLBY_VISION_MODE_COMPAT
+    });
+    assert.equal(fsEnterTo126.shouldSwitch, true);
+    assert.equal(fsEnterTo126.targetQn, 126);
+
+    const t126P8Dvh1 = mkDvTrack(126, 'dvh1.08.09');
+    const poolP8Dvh1 = [t126P8Dvh1, t120Sdr, t80Avc];
+    const bundleP8Dvh1: any = {
+      quality: 126, acceptQuality: [126, 120, 80], acceptDescription: ['杜比视界', '4K 超清', '1080P 高清'],
+      durationMs: 120000, dashVideos: poolP8Dvh1, dashAudios: [], durlFallbackUrl: ''
+    };
+    const pickedDvh1 = PlaybackTransport.pickBestVideoTrack(poolP8Dvh1, 126, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(pickedDvh1.id, 126);
+    const mpdXml = buildBiliDashMpdMulti(bundleP8Dvh1, [t126P8Dvh1], null, [], '', false, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(mpdXml.includes('codecs="hvc1.2.4.L153.90"'), true, 'MPD must normalize dvh1.08.09 to hvc1.2.4.L153.90');
+    const s1Dvh1 = PlaybackTransport.pickStage1SafeTrack(bundleP8Dvh1, [t126P8Dvh1], null, cfg, true, 126, false, true);
+    assert.equal(s1Dvh1.id, 120);
+    const s1Hevc126 = PlaybackTransport.pickStage1SafeTrack(bundleP8Hevc, [t126P8Hevc], null, cfg, true, 126, false, true);
+    assert.equal(s1Hevc126.id, 126);
+
+    const t126P5 = mkDvTrack(126, 'dvh1.05.07');
+    const t125Hdr = mkDvTrack(125, 'hev1.2.4.L153.90');
+    const poolP5 = [t126P5, t125Hdr, t120Sdr, t80Avc];
+    assert.equal(PlaybackTransport.pickBestVideoTrack(poolP5, 126, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_COMPAT).id, 125);
+    assert.equal(PlaybackTransport.pickBestVideoTrack(poolP5, 126, 'auto', false, true, true, false, false, DOLBY_VISION_MODE_COMPAT).id, 120);
+    assert.equal(PlaybackTransport.pickBestVideoTrack(poolP5, 126, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_UNLOCK_ALL).id, 126);
+    assert.equal(PlaybackTransport.pickBestVideoTrack(poolP8Hevc, 126, 'auto', false, true, true, false, true, DOLBY_VISION_MODE_DOWNGRADE).id, 120);
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack(poolP5, t126P5, 'auto', cfg, true)?.id, 125);
+    assert.equal(PlaybackTransport.pickHdrFallbackTrack(poolP5, t126P5, 'auto', cfg, false)?.id, 120);
+  });
+
+  it('parses ISO BMFF dvvC/dvcC boxes and safely patches only verified Profile 8 base layers without touching Profile 5', () => {
+    const p84Init = makeSyntheticMp4Init('dvh1', 'hvcC', 'dvvC', 8, 9, 4);
+    const origLen = p84Init.byteLength;
+    const res84 = inspectAndPatchMp4InitDolbyVision(p84Init, true);
+    assert.equal(res84.foundVideoEntry, true);
+    assert.equal(res84.sampleEntryFourCc, 'dvh1');
+    assert.equal(res84.dvProfile, 8);
+    assert.equal(res84.dvLevel, 9);
+    assert.equal(res84.blCompatId, 4);
+    assert.equal(res84.isProfile5, false);
+    assert.equal(res84.hasCompatBaseLayer, true);
+    assert.equal(res84.patched, true);
+    assert.equal(res84.patchedToFourCc, 'hvc1');
+    assert.equal(p84Init.byteLength, origLen, 'In-place 4-byte FourCC patch must never shift byte offsets');
+    assert.equal(inspectAndPatchMp4InitDolbyVision(p84Init, true).sampleEntryFourCc, 'hvc1');
+
+    const p81Init = makeSyntheticMp4Init('dvhe', 'hvcC', 'dvvC', 8, 6, 1);
+    const res81 = inspectAndPatchMp4InitDolbyVision(p81Init, true);
+    assert.equal(res81.hasCompatBaseLayer, true);
+    assert.equal(res81.patched, true);
+    assert.equal(res81.patchedToFourCc, 'hev1');
+
+    const p5Init = makeSyntheticMp4Init('dvh1', 'hvcC', 'dvcC', 5, 5, 0);
+    const res5 = inspectAndPatchMp4InitDolbyVision(p5Init, true);
+    assert.equal(res5.dvProfile, 5);
+    assert.equal(res5.blCompatId, 0);
+    assert.equal(res5.isProfile5, true);
+    assert.equal(res5.hasCompatBaseLayer, false);
+    assert.equal(res5.patched, false);
+    assert.equal(inspectAndPatchMp4InitDolbyVision(p5Init, true).sampleEntryFourCc, 'dvh1');
+
+    const tinyRes = inspectAndPatchMp4InitDolbyVision(new Uint8Array([0, 0, 0, 4, 0x66, 0x74, 0x79, 0x70]), true);
+    assert.equal(tinyRes.foundVideoEntry, false);
+    assert.equal(tinyRes.patched, false);
+  });
+
+  it('wires support_formats parsing, UI badges/toasts, narrow playback prefs domain, backup, search & zero Emoji (#576)', () => {
+    const parsedFormats = parseSupportFormatCodecs([
+      { quality: 126, new_description: '杜比视界', codecs: ['hvc1.2.4.L153.90'] },
+      { quality: 120, new_description: '4K 超高清', codecs: ['avc1.640033', 'hev1.1.6.L153.90'] }
+    ]);
+    assert.deepEqual(parsedFormats?.[126], ['hvc1.2.4.L153.90']);
+    assert.deepEqual(parsedFormats?.[120], ['avc1.640033', 'hev1.1.6.L153.90']);
+
+    const p8Bundle: any = {
+      quality: 126, acceptQuality: [126, 120], acceptDescription: [], durationMs: 60000,
+      dashVideos: [mkDvTrack(126, 'hvc1.2.4.L153.90'), mkDvTrack(120, 'hev1.1.6.L150.90')],
+      dashAudios: [], durlFallbackUrl: '', formatCodecs: parsedFormats
+    };
+    const p5Bundle: any = {
+      quality: 120, acceptQuality: [126, 120], acceptDescription: [], durationMs: 60000,
+      dashVideos: [mkDvTrack(126, 'dvh1.05.07'), mkDvTrack(120, 'hev1.1.6.L150.90')],
+      dashAudios: [], durlFallbackUrl: ''
+    };
+    assert.equal(evaluateBundleDolbyVisionStatus(p8Bundle, false, DOLBY_VISION_MODE_COMPAT), 'playable_compat');
+    assert.equal(canBundlePlayDolbyVision(p8Bundle, false, DOLBY_VISION_MODE_COMPAT), true);
+    assert.equal(dolbyVisionQualityBadgeText('playable_compat', true, false), '');
+    assert.equal(dolbyVisionQualityBadgeText('playable_compat', false, false), 'SDR映射');
+
+    assert.equal(evaluateBundleDolbyVisionStatus(p5Bundle, false, DOLBY_VISION_MODE_COMPAT), 'downgrade_p5');
+    assert.equal(dolbyVisionQualityBadgeText('downgrade_p5', true, false), 'P5降级');
+    assert.equal(evaluateBundleDolbyVisionStatus(p5Bundle, false, DOLBY_VISION_MODE_UNLOCK_ALL), 'playable_forced');
+    assert.equal(dolbyVisionQualityBadgeText('playable_forced', true, false), '强制解锁');
+    assert.ok(formatDolbyVisionDowngradeToast('downgrade_p5', 120, true, false, true, true, false).includes('Profile 5'));
+    assert.ok(formatDolbyVisionSwitchSuccessToast('playable_compat', true).includes('杜比视界'));
+
+    const def = defaultAppSettings();
+    assert.equal(def.dolbyVisionMode, DOLBY_VISION_MODE_COMPAT);
+    assert.equal(classifyPrefsFieldDomain('dolbyVisionMode'), 'playback');
+    const next = defaultAppSettings();
+    next.dolbyVisionMode = DOLBY_VISION_MODE_UNLOCK_ALL;
+    const diff = computeChangedPrefsDomains(def, next);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_dolby_vision_mode');
+    assert.ok(regItem !== undefined, 'sr_dolby_vision_mode must be registered in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'quality');
+    assert.ok(matchSettingsSearchRank(regItem!, '杜比视界 解锁', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, 'PiliPlus Profile 8', false, false) > 0);
+
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DolbyVisionPolicy.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const sheetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMediaSheets.ets'), 'utf8');
+    const fsPanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsFloatingPanel.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const mpdSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('dolbyVisionMode: string;'), true);
+    assert.equal(backupSrc.includes("'dolbyVisionMode'"), true);
+    assert.equal(settingsSrc.includes("id('settings_dolby_vision_mode_row')"), true);
+    assert.equal(sheetsSrc.includes("id('player_quality_row_' + String(qn))"), true);
+    assert.equal(fsPanelSrc.includes("id('player_fs_quality_row_' + String(qn))"), true);
+    assert.equal(storySrc.includes('activeStoryDolbyBadgeText()'), true);
+    assert.equal(mpdSrc.includes('inspectAndPatchMp4InitDolbyVision('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const files: Array<[string, string]> = [
+      ['DolbyVisionPolicy.ets', policySrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['PlayerMediaSheets.ets', sheetsSrc],
+      ['PlayerFsFloatingPanel.ets', fsPanelSrc],
+      ['StoryPage.ets', storySrc]
+    ];
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 202: High-Speed Multi-CDN Offline Cache Download Engine (#577)
+// ============================================================================
+describe('Suite 202: High-Speed Multi-CDN Offline Cache Download Engine (#577)', () => {
+  it('plans 256KB fast probe and UPOS burst-window parallel chunks on Wi-Fi/Cellular with bounded RAM window', () => {
+    assert.equal(resolveProbeChunkBytes(0), MEDIA_DL_PROBE_CHUNK_BYTES);
+    assert.equal(resolveProbeChunkBytes(120 * 1024), 120 * 1024);
+    assert.equal(resolveProbeChunkBytes(50 * 1024 * 1024), MEDIA_DL_PROBE_CHUNK_BYTES);
+
+    assert.equal(shouldUseMultiCdnDownload('auto', false, false), true);
+    assert.equal(shouldUseMultiCdnDownload('ali', false, false), false);
+    assert.equal(shouldUseMultiCdnDownload('ali', true, true), true);
+    assert.equal(shouldUseMultiCdnDownload('custom', false, false), false);
+
+    const wifiPlan = resolveMediaDownloadPlan({
+      remainingBytes: 40 * 1024 * 1024,
+      isCellular: false,
+      directTraffic: false,
+      cdnNode: 'auto',
+      candidateCount: 4
+    });
+    assert.equal(wifiPlan.parallel, true);
+    assert.equal(wifiPlan.workers, MEDIA_DL_WIFI_WORKERS);
+    assert.equal(wifiPlan.chunkBytes, MEDIA_DL_WIFI_CHUNK_BYTES);
+    assert.ok(wifiPlan.chunkBytes < 750 * 1024, 'Wi-Fi chunk size must stay inside Bilibili UPOS ~750KB burst window');
+    assert.ok(wifiPlan.maxWindowSlots >= wifiPlan.workers);
+    assert.ok(wifiPlan.maxWindowSlots * wifiPlan.chunkBytes <= 10 * 1024 * 1024);
+    assert.equal(wifiPlan.multiCdn, true);
+
+    const cellPlan = resolveMediaDownloadPlan({
+      remainingBytes: 25 * 1024 * 1024,
+      isCellular: true,
+      directTraffic: true,
+      cdnNode: 'auto',
+      candidateCount: 3
+    });
+    assert.equal(cellPlan.parallel, true);
+    assert.equal(cellPlan.workers, MEDIA_DL_CELL_WORKERS);
+    assert.equal(cellPlan.chunkBytes, MEDIA_DL_CELL_CHUNK_BYTES);
+    assert.equal(cellPlan.multiCdn, true);
+
+    const smallTailPlan = resolveMediaDownloadPlan({
+      remainingBytes: 400 * 1024,
+      isCellular: false,
+      directTraffic: false,
+      cdnNode: 'auto',
+      candidateCount: 4
+    });
+    assert.equal(smallTailPlan.parallel, false);
+    assert.equal(smallTailPlan.workers, 1);
+
+    const unknownSizePlan = resolveMediaDownloadPlan({
+      remainingBytes: 0,
+      isCellular: false,
+      directTraffic: false,
+      cdnNode: 'auto',
+      candidateCount: 4
+    });
+    assert.equal(unknownSizePlan.parallel, false);
+  });
+
+  it('preserves healthy UPOS mirror order in mergeCastPlayCdnOrder without letting PCDN primary cut in front', () => {
+    const pcdnPrimary = 'https://xy123x45.mcdn.bilivideo.cn/upgcxcode/a.mp4';
+    const pcdnBackup = 'https://xy678x90.mcdn.bilivideo.cn/upgcxcode/a.mp4';
+    const cos = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.mp4';
+    const hw = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.mp4';
+    const bd = 'https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/a.mp4';
+    const ali = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/a.mp4';
+
+    const merged = mergeCastPlayCdnOrder([cos, hw, bd, ali, pcdnPrimary, pcdnBackup], pcdnPrimary, [pcdnBackup], false, 8);
+    assert.deepEqual(merged.slice(0, 4), [cos, hw, bd, ali], 'All 4 healthy UPOS mirrors must stay ahead of PCDN primary/backups');
+    assert.equal(merged.indexOf(pcdnPrimary) >= 4, true, 'Original primary remains preserved at tail for failover');
+    assert.equal(merged.indexOf(pcdnBackup) >= 4, true);
+
+    const many = [
+      cos, hw, bd, ali,
+      'https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/a.mp4',
+      'https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/a.mp4',
+      'https://upos-sz-mirrorbdo1.bilivideo.com/upgcxcode/a.mp4',
+      'https://upos-sz-mirroralio1.bilivideo.com/upgcxcode/a.mp4'
+    ];
+    const mergedCapped = mergeCastPlayCdnOrder(many, pcdnPrimary, [pcdnBackup], false, 6);
+    assert.equal(mergedCapped.length, 6);
+    assert.deepEqual(mergedCapped.slice(0, 4), [cos, hw, bd, ali]);
+    assert.equal(mergedCapped[5], pcdnPrimary);
+
+    const directMerged = mergeCastPlayCdnOrder([cos, hw], pcdnPrimary, [pcdnBackup], true, 6);
+    assert.deepEqual(directMerged, [cos, hw]);
+  });
+
+  it('rotates healthy CDN candidates across workers, demotes slow/blacklisted hosts, and guards slow-network aborts', () => {
+    const cos = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/v.mp4';
+    const hw = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/v.mp4';
+    const ali = 'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/v.mp4';
+    const bad = 'https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/v.mp4';
+    const pool = [cos, hw, ali, bad];
+
+    const isBad = (u: string): boolean => u === bad;
+    const isSlow = (u: string): boolean => u === ali;
+
+    const c0 = selectDownloadChunkCandidates(pool, 0, true, isBad, isSlow);
+    const c1 = selectDownloadChunkCandidates(pool, 1, true, isBad, isSlow);
+    assert.deepEqual(c0, [cos, hw, ali, bad]);
+    assert.deepEqual(c1, [hw, cos, ali, bad]);
+
+    const fixed = selectDownloadChunkCandidates(pool, 1, false, isBad, isSlow);
+    assert.deepEqual(fixed, [cos, hw, ali, bad]);
+
+    assert.equal(extractUrlHost(cos), 'upos-sz-mirrorcos.bilivideo.com');
+    assert.equal(countHealthyDownloadAlternatives(pool, cos, isBad, isSlow), 1);
+    assert.equal(countHealthyDownloadAlternatives([cos, ali, bad], cos, isBad, isSlow), 0);
+
+    assert.equal(evaluateDownloadChunkSpeed(640 * 1024, 300, false), 'fast');
+    assert.equal(evaluateDownloadChunkSpeed(640 * 1024, 3000, false), 'slow');
+    assert.equal(evaluateDownloadChunkSpeed(512 * 1024, 5000, true), 'slow');
+    assert.equal(evaluateDownloadChunkSpeed(512 * 1024, 800, true), 'fast');
+
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 6000,
+      receivedBytes: 100 * 1024,
+      isCellular: false,
+      alternativeHealthyCount: 0,
+      isHeadOfLine: true
+    }), false);
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 5200,
+      receivedBytes: 0,
+      isCellular: false,
+      alternativeHealthyCount: 2,
+      isHeadOfLine: false
+    }), true);
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 3200,
+      receivedBytes: 300 * 1024,
+      isCellular: false,
+      alternativeHealthyCount: 2,
+      isHeadOfLine: true
+    }), true);
+    assert.equal(shouldAbortSlowDownloadAttempt({
+      elapsedMs: 4600,
+      receivedBytes: 4 * 1024 * 1024,
+      isCellular: false,
+      alternativeHealthyCount: 2,
+      isHeadOfLine: true
+    }), false);
+  });
+
+  it('parses Content-Range, rejects HTML/JSON error responses, and estimates smooth transfer speed', () => {
+    assert.deepEqual(parseDownloadContentRange('bytes 0-262143/54321000'), {
+      start: 0,
+      end: 262143,
+      totalBytes: 54321000
+    });
+    assert.deepEqual(parseDownloadContentRange('bytes 262144-917503/*'), {
+      start: 262144,
+      end: 917503,
+      totalBytes: 0
+    });
+    assert.equal(parseDownloadContentRange('invalid'), null);
+
+    assert.equal(isRejectedDownloadErrorHeaders({ 'content-type': 'text/html; charset=utf-8' }, 'bytes=0-100'), true);
+    assert.equal(isRejectedDownloadErrorHeaders({ 'content-type': 'application/json' }, ''), true);
+    assert.equal(isRejectedDownloadErrorHeaders({ 'content-type': 'video/mp4', 'content-range': 'bytes 0-262143/1000000' }, 'bytes=0-262143'), false);
+
+    const est = new DownloadSpeedEstimator(2000);
+    assert.equal(est.sample(1000, 0), 0);
+    const s1 = est.sample(1500, 2 * 1024 * 1024);
+    assert.ok(s1 >= 3.5 * 1024 * 1024 && s1 <= 4.5 * 1024 * 1024);
+    const s2 = est.sample(2000, 5 * 1024 * 1024);
+    assert.ok(s2 >= 4.0 * 1024 * 1024);
+    assert.equal(formatTransferSpeed(0), '');
+    assert.equal(formatTransferSpeed(512 * 1024), '512 KB/s');
+    assert.equal(formatTransferSpeed(12.5 * 1024 * 1024), '12.5 MB/s');
+  });
+
+  it('wires multi-CDN parallel download engine, instant cancel, and split queue ticks across all consumers with zero Emoji (#577)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/MediaDownloadRules.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/MediaDownloadEngine.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const mgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheManager.ets'), 'utf8');
+    const hubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/PersonalHubPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDownloadSheet.ets'), 'utf8');
+
+    assert.equal(engineSrc.includes('await fileIo.write(this.fd, sliceBuf, { offset: offset + pos })'), true);
+    assert.equal(engineSrc.includes('fileIo.writeSync'), false, 'MediaDownloadEngine must use async fileIo.write off main thread');
+    assert.equal(engineSrc.includes('NetUtil.expandBtrCdnUrls'), true);
+    assert.equal(engineSrc.includes('NetUtil.reportHostSlow'), true);
+    assert.equal(engineSrc.includes('maxConnectionsPerHost: 8'), true);
+    assert.equal(engineSrc.includes('maxTotalConnections: 24'), true);
+    assert.equal(httpSrc.includes('MediaDownloadEngine.downloadMediaToFd'), true);
+    assert.equal(apiSrc.includes('mergeCastPlayCdnOrder(ordered, primary, backups, directCell, 8)'), true);
+    assert.equal(mgrSrc.includes('DownloadSpeedEstimator'), true);
+    assert.equal(mgrSrc.includes('speedBytesPerSec: number;'), true);
+    assert.equal(mgrSrc.includes('triggerActiveCancel()'), true);
+
+    assert.equal(hubSrc.includes("@StorageLink('offlineQueueTick') @Watch('onOfflineQueueTick')"), true);
+    assert.equal(hubSrc.includes('struct OfflineQueueTaskRow'), true);
+    assert.equal(hubSrc.includes('OfflineCacheManager.taskOf(this.taskBvid, this.taskCid)'), true);
+    assert.equal(hubSrc.includes("(t: OfflineQueueTaskSnapshot) => 'q_' + t.key"), true);
+    assert.equal(hubSrc.includes('formatTransferSpeed(task.speedBytesPerSec)'), true);
+    assert.equal(sheetSrc.includes("@StorageLink('offlineQueueTick') @Watch('onSyncQueueTasks')"), true);
+    assert.equal(sheetSrc.includes('formatTransferSpeed(t.speedBytesPerSec)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['MediaDownloadRules.ets', rulesSrc],
+      ['MediaDownloadEngine.ets', engineSrc],
+      ['BiliHttp.ets', httpSrc],
+      ['BiliVideoApi.ets', apiSrc],
+      ['OfflineCacheManager.ets', mgrSrc],
+      ['PersonalHubPage.ets', hubSrc],
+      ['PlayerDownloadSheet.ets', sheetSrc]
+    ];
+    for (const [name, src] of checkedFiles) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 203: Local Blacklist Blocked Time, Note & Explicit Sort Rules (#578)
+// ============================================================================
+describe('Suite 203: Local Blacklist Blocked Time, Note & Explicit Sort Rules (#578)', () => {
+  it('normalizes timestamps/notes, formats metadata, and builds deterministic sorted/filtered views across legacy and new entries', () => {
+    assert.equal(DEFAULT_LOCAL_BLACKLIST_SORT, 'added_desc');
+    assert.equal(normalizeLocalBlacklistSort('added_desc'), 'added_desc');
+    assert.equal(normalizeLocalBlacklistSort('added_asc'), 'added_asc');
+    assert.equal(normalizeLocalBlacklistSort('name_asc'), 'name_asc');
+    assert.equal(normalizeLocalBlacklistSort('invalid'), 'added_desc');
+    assert.equal(localBlacklistSortLabel('added_desc'), '最近拉黑');
+    assert.equal(localBlacklistSortLabel('added_asc'), '最早拉黑');
+    assert.equal(localBlacklistSortLabel('name_asc'), '按名称');
+    assert.ok(localBlacklistSortSummary('added_desc').includes('从新到旧'));
+    assert.ok(localBlacklistSortSummary('added_asc').includes('先后顺序'));
+
+    assert.equal(normalizeBlockedAtMs(0), 0);
+    assert.equal(normalizeBlockedAtMs(-100), 0);
+    assert.equal(normalizeBlockedAtMs(Number.NaN), 0);
+    assert.equal(normalizeBlockedAtMs(1700000000), 1700000000000);
+    assert.equal(normalizeBlockedAtMs(1700000000123), 1700000000123);
+
+    assert.equal(sanitizeBlockedUpNote('  营销号\n\t搬运   视频  '), '营销号 搬运 视频');
+    assert.equal(sanitizeBlockedUpNote('a'.repeat(200)).length, LOCAL_BLACKLIST_NOTE_MAX_LEN);
+    assert.equal(appendQuickNoteTag('', '营销号'), '营销号');
+    assert.equal(appendQuickNoteTag('营销号', '营销号'), '营销号');
+    assert.equal(appendQuickNoteTag('营销号', '搬运/洗稿'), '营销号、搬运/洗稿');
+
+    const sampleTs = new Date(2026, 11, 23, 9, 5).getTime();
+    assert.equal(formatLocalBlacklistTime(0), '早期加入（未记录时间）');
+    assert.equal(formatLocalBlacklistTime(sampleTs), '2026-12-23 09:05');
+    assert.equal(formatLocalBlacklistTimeCompact(0), '早期加入');
+    assert.equal(formatLocalBlacklistTimeCompact(sampleTs), '拉黑于 2026-12-23 09:05');
+    assert.equal(formatAccountBlacklistMtime(0), '');
+    assert.equal(formatAccountBlacklistMtime(Math.floor(sampleTs / 1000)), '拉黑于 2026-12-23 09:05');
+
+    assert.equal(resolveBlockedUpDisplayTitle(10086, '测试UP'), '测试UP');
+    assert.equal(resolveBlockedUpDisplayTitle(10086, ''), 'UID 10086');
+    assert.equal(resolveBlockedUpPrimaryMeta(3546903356639766, '长UID测试'), 'UID 3546903356639766');
+    assert.equal(resolveBlockedUpPrimaryMeta(10086, ''), '');
+    assert.equal(resolveBlockedUpPrimaryMeta(0, '纯昵称屏蔽'), '按昵称屏蔽');
+    assert.equal(resolveBlockedUpMetaLine(10086, '测试UP', sampleTs), 'UID 10086 · 拉黑于 2026-12-23 09:05');
+    assert.equal(resolveBlockedUpMetaLine(0, '纯昵称屏蔽', 0), '按昵称屏蔽 · 早期加入');
+    assert.equal(buildLocalBlacklistItemKey(10086, '任意'), 'm_10086');
+    assert.equal(buildLocalBlacklistItemKey(0, 'TestName'), 'n_testname');
+
+    const blockedUps = [
+      { mid: 101, name: 'LegacyFirst' },
+      { mid: 102, name: 'LegacySecond' },
+      { mid: 201, name: 'OlderTimed', blockedAt: 1700000100000, note: '标题党' },
+      { mid: 0, name: 'AlphaNameOnly', blockedAt: 1700000300000, note: '引战营销号' },
+      { mid: 202, name: 'MidTimed', blockedAt: 1700000200000 }
+    ];
+    const legacyMids = [101, 301];
+    assert.equal(countUniqueLocalBlockedUps(blockedUps, legacyMids), 6);
+
+    const descList = buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'added_desc', '');
+    assert.deepEqual(
+      descList.map((x) => x.key),
+      ['n_alphanameonly', 'm_202', 'm_201', 'm_301', 'm_102', 'm_101']
+    );
+    assert.equal(descList.find((x) => x.key === 'm_301')?.isLegacyMidOnly, true);
+
+    const ascList = buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'added_asc', '');
+    assert.deepEqual(
+      ascList.map((x) => x.key),
+      ['m_101', 'm_102', 'm_301', 'm_201', 'm_202', 'n_alphanameonly']
+    );
+
+    const nameList = buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'name_asc', '');
+    assert.equal(nameList[0].key, 'n_alphanameonly');
+    assert.equal(nameList.length, 6);
+
+    assert.deepEqual(
+      buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'added_desc', '营销号').map((x) => x.key),
+      ['n_alphanameonly']
+    );
+    assert.deepEqual(
+      buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'added_desc', '301').map((x) => x.key),
+      ['m_301']
+    );
+    assert.deepEqual(
+      buildLocalBlacklistDisplayItems(blockedUps, legacyMids, 'added_desc', '标题党').map((x) => x.key),
+      ['m_201']
+    );
+
+    const importTs = resolveAccountImportBlockedAtMs(
+      777,
+      [{ mid: 777, mtime: 1700000555 }, { mid: 888, mtime: 0 }],
+      1750000000000
+    );
+    assert.equal(importTs, 1700000555000);
+    assert.equal(
+      resolveAccountImportBlockedAtMs(888, [{ mid: 888, mtime: 0 }], 1750000000000),
+      1750000000000
+    );
+  });
+
+  it('preserves blockedAt/note/localBlacklistSort across backup merge, filter rules bundle, and filtering invariants (#578)', () => {
+    const mergedEntry = mergeBlockedEntryMetadata(
+      { mid: 500, name: '', blockedAt: 1700000900000, note: '旧备注' },
+      { mid: 500, name: '补全昵称', blockedAt: 1700000500000, note: '更新备注' }
+    );
+    assert.deepEqual(mergedEntry, {
+      mid: 500,
+      name: '补全昵称',
+      blockedAt: 1700000500000,
+      note: '更新备注'
+    });
+
+    const keepNote = mergeBlockedEntryMetadata(
+      { mid: 501, name: '甲', blockedAt: 1700000100000, note: '本地备注' },
+      { mid: 501, name: '甲' }
+    );
+    assert.equal(keepNote.note, '本地备注');
+    assert.equal(keepNote.blockedAt, 1700000100000);
+
+    const mergedBackup = mergeBackupUpEntries(
+      [
+        { mid: 1001, name: 'UP1', blockedAt: 1700000100000, note: '本机原因' },
+        { mid: 1002, name: 'PlainWhitelist' }
+      ],
+      [
+        { mid: 1001, name: 'UP1', blockedAt: 1700000200000 },
+        { mid: 1003, name: 'ImportedUP', blockedAt: 1700000300000, note: '云端原因' }
+      ] as unknown as Object[],
+      'merge'
+    );
+    assert.equal(mergedBackup.length, 3);
+    assert.equal(mergedBackup[0].blockedAt, 1700000100000);
+    assert.equal(mergedBackup[0].note, '本机原因');
+    assert.deepEqual(mergedBackup[1], { mid: 1002, name: 'PlainWhitelist' });
+    assert.equal(mergedBackup[2].blockedAt, 1700000300000);
+    assert.equal(mergedBackup[2].note, '云端原因');
+
+    const srcCfg = defaultAppSettings();
+    srcCfg.localBlacklistSort = 'added_asc';
+    srcCfg.homeFilter.blockedUps = [
+      { mid: 9001, name: 'SpamUP', blockedAt: 1700000888000, note: '引战刷屏' }
+    ];
+    const rulesJson = buildFilterRulesBundleJson(srcCfg, [9001]);
+    const dstCfg = defaultAppSettings();
+    const res = applyImportedFilterRulesToSettings(rulesJson, dstCfg, 'merge');
+    assert.equal(res.ok, true);
+    assert.equal(dstCfg.localBlacklistSort, 'added_asc');
+    assert.equal(dstCfg.homeFilter.blockedUps.length, 1);
+    assert.equal(dstCfg.homeFilter.blockedUps[0].blockedAt, 1700000888000);
+    assert.equal(dstCfg.homeFilter.blockedUps[0].note, '引战刷屏');
+
+    PrefsStore.dislikedVideoCount = () => 0;
+    PrefsStore.loadFollowedMids = () => [];
+    const hf = defaultHomeFilterConfig();
+    hf.enabled = false;
+    hf.blockedUps = [{ mid: 9001, name: 'SpamUP', blockedAt: 1700000888000, note: '引战' }];
+    const filtered = HomeFilterEngine.filterVideos(
+      [
+        makeVideoCard({ bvid: 'BV1block', ownerMid: 9001, ownerName: 'SpamUP' }),
+        makeVideoCard({ bvid: 'BV1keep', ownerMid: 9002, ownerName: 'GoodUP' })
+      ],
+      hf,
+      [],
+      [],
+      'rcmd'
+    );
+    assert.deepEqual(filtered.map((v: any) => v.bvid), ['BV1keep']);
+
+    const cfgA = defaultAppSettings();
+    cfgA.homeFilter.blockedUps = [{ mid: 9001, name: 'SpamUP', blockedAt: 1000, note: '原因A' }];
+    cfgA.localBlacklistSort = 'added_desc';
+    const cfgB = defaultAppSettings();
+    cfgB.homeFilter.blockedUps = [{ mid: 9001, name: 'SpamUP', blockedAt: 1000, note: '原因B' }];
+    cfgB.localBlacklistSort = 'name_asc';
+    assert.equal(computeDynamicFilterSignature(cfgA), computeDynamicFilterSignature(cfgB));
+    assert.equal(
+      buildLocalBlocklistSnapshot(cfgA.homeFilter.blockedUps, []).sig,
+      buildLocalBlocklistSnapshot(cfgB.homeFilter.blockedUps, []).sig
+    );
+  });
+
+  it('persists localBlacklistSort in narrow filter domain, registers search, and wires both blacklist views with zero Emoji (#578)', () => {
+    assert.equal(StorageKeys.LOCAL_BLACKLIST_SORT, 'localBlacklistSort');
+    const def = defaultAppSettings();
+    assert.equal(def.localBlacklistSort, 'added_desc');
+    assert.equal(classifyPrefsFieldDomain('localBlacklistSort'), 'filter');
+
+    const ascCfg = Object.assign({}, def, { localBlacklistSort: 'added_asc' as const });
+    const diff = computeChangedPrefsDomains(def, ascCfg);
+    assert.equal(diff.filter, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.general, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(ascCfg);
+    assert.equal(AppStorage.get(StorageKeys.LOCAL_BLACKLIST_SORT), 'added_asc');
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.LOCAL_BLACKLIST_SORT), 'added_desc');
+
+    const regHits = SETTINGS_SEARCH_INDEX.filter(
+      (it) => matchSettingsSearchRank(it, '拉黑时间 拉黑备注 排序', false, false) > 0
+    );
+    assert.ok(regHits.some((it) => it.id === 'sr_blacklist' && it.route === 'settings_blacklist'));
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/filter/LocalBlacklistHelper.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/LocalBlacklistSheet.ets'), 'utf8');
+    const blPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBlacklistPage.ets'), 'utf8');
+    const filterPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('static updateLocalBlockedUpNote('), true);
+    assert.equal(prefsSrc.includes('static removeLocalBlockedUpEntry('), true);
+
+    for (const anchor of [
+      'blacklist_local_add_btn',
+      'blacklist_local_sort_',
+      'blacklist_local_search_input',
+      'blacklist_local_note_',
+      'blacklist_local_remove_',
+      'blacklist_local_expand_btn'
+    ]) {
+      assert.equal(blPageSrc.includes(anchor), true, 'SettingsBlacklistPage missing anchor: ' + anchor);
+    }
+    assert.equal(blPageSrc.includes("'bu_' + u.mid + '_' + u.name + '_' + idx"), false);
+    assert.equal(blPageSrc.includes('(item: LocalBlacklistDisplayItem) => item.key'), true);
+
+    for (const anchor of [
+      'blacklist_sheet_target_input',
+      'blacklist_sheet_note_input',
+      'blacklist_sheet_save_btn',
+      'filter_blocked_ups_manage_btn',
+      'filter_blocked_ups_note_input',
+      'filter_blocked_ups_sort_',
+      'filter_blocked_ups_edit_note_input',
+      'filter_blocked_ups_edit_save_btn'
+    ]) {
+      assert.equal(sheetSrc.includes(anchor), true, 'LocalBlacklistSheet missing anchor: ' + anchor);
+    }
+    assert.equal(filterPageSrc.includes('BlockedUpsManageSheet({'), true);
+    assert.equal(filterPageSrc.includes("id('home_filter_blocked_ups_row')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const checkedFiles: Array<[string, string]> = [
+      ['LocalBlacklistHelper.ets', helperSrc],
+      ['LocalBlacklistSheet.ets', sheetSrc],
+      ['SettingsBlacklistPage.ets', blPageSrc],
+      ['SettingsFilterAiPages.ets', filterPageSrc]
+    ];
+    for (const [name, src] of checkedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });

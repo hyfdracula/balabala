@@ -73,6 +73,13 @@ import {
   computeVideoRenderBox,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
+import {
+  BundleDolbyVisionStatus,
+  DOLBY_VISION_MODE_DOWNGRADE,
+  dolbyVisionQualityBadgeText,
+  evaluateBundleDolbyVisionStatus,
+  normalizeDolbyVisionMode
+} from '../../core/player/DolbyVisionPolicy';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
   resolveAuthoritativeVideoCid,
@@ -1629,6 +1636,25 @@ export struct StoryPage {
     return opts;
   }
 
+  private activeStoryDolbyStatus(): BundleDolbyVisionStatus {
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const bundle: PlayStreamBundle | null = active !== null ? active.ctrl.getActiveStreamBundle() : null;
+    return evaluateBundleDolbyVisionStatus(
+      bundle,
+      SafeArea.isDisplayDolbyVisionSupported(),
+      PrefsStore.settings().dolbyVisionMode
+    );
+  }
+
+  private activeStoryDolbyBadgeText(): string {
+    const status: BundleDolbyVisionStatus = this.activeStoryDolbyStatus();
+    if (status === 'none') {
+      const mode: string = normalizeDolbyVisionMode(PrefsStore.settings().dolbyVisionMode);
+      return (!SafeArea.isDisplayDolbyVisionSupported() && mode === DOLBY_VISION_MODE_DOWNGRADE) ? '自动降级' : '';
+    }
+    return dolbyVisionQualityBadgeText(status, SafeArea.isDisplayHdrSupported(), false);
+  }
+
   private applyStoryQualityChoice(qn: number): void {
     this.qualitySheetOpen = false;
     this.sessionQualityOverride = qn;
@@ -1636,8 +1662,12 @@ export struct StoryPage {
     cfg.storyQuality = qn;
     cfg.storyQualityMigratedV2 = true;
     PrefsStore.saveSettings(cfg);
-    if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
-      Toast.playerInfo('当前设备暂不支持杜比视界色彩映射，将自动降级播放');
+    const dvStatus: BundleDolbyVisionStatus = this.activeStoryDolbyStatus();
+    if (qn === 126 && (dvStatus === 'downgrade_p5' || dvStatus === 'downgrade_user' ||
+      (!SafeArea.isDisplayDolbyVisionSupported() && normalizeDolbyVisionMode(cfg.dolbyVisionMode) === DOLBY_VISION_MODE_DOWNGRADE))) {
+      Toast.playerInfo(dvStatus === 'downgrade_p5'
+        ? '该视频为杜比视界 Profile 5（无 HDR 兼容层），将自动降级播放'
+        : '当前杜比视界策略为始终降级，将自动降级播放');
     } else {
       Toast.playerInfo(qn > 0 ? ('竖屏画质已切换为 ' + storyQualityLabel(qn)) : '竖屏画质已设为跟随默认');
     }
@@ -6960,8 +6990,8 @@ export struct StoryPage {
               Text('当前 ' + storyQualityLabel(this.activeQuality))
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim2)
-            } else if (opt.qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
-              Text('自动降级')
+            } else if (opt.qn === 126 && this.activeStoryDolbyBadgeText() !== '') {
+              Text(this.activeStoryDolbyBadgeText())
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim2)
             }

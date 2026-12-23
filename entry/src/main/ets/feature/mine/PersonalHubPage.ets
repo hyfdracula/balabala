@@ -38,6 +38,7 @@ import {
   VideoGalleryTarget
 } from '../../common/VideoGalleryHelper';
 import { formatGallerySavedBadge } from '../../common/VideoGalleryRules';
+import { formatTransferSpeed } from '../../core/net/MediaDownloadRules';
 import {
   buildPlayerRouteFromOfflineCache,
   buildVideoCardFromOfflineCache
@@ -63,6 +64,116 @@ interface OfflineCacheGroup {
   isSeason: boolean;
 }
 
+@Component
+struct OfflineQueueTaskRow {
+  @Prop taskBvid: string = '';
+  @Prop taskCid: number = 0;
+  @Prop fallbackTask: OfflineQueueTaskSnapshot = {
+    key: '',
+    bvid: '',
+    cid: 0,
+    title: '',
+    partTitle: '',
+    partIndex: 0,
+    groupKey: '',
+    groupTitle: '',
+    cover: '',
+    qualityLabel: '',
+    folderName: '',
+    status: 'queued',
+    progress: 0,
+    writtenBytes: 0,
+    totalBytes: 0,
+    speedBytesPerSec: 0
+  };
+  onCancel: () => void = () => {};
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('offlineQueueTick') offlineQueueTick: number = 0;
+
+  private liveTask(): OfflineQueueTaskSnapshot {
+    if (this.offlineQueueTick >= 0) {
+      const live: OfflineQueueTaskSnapshot | null = OfflineCacheManager.taskOf(this.taskBvid, this.taskCid);
+      if (live !== null) {
+        return live;
+      }
+    }
+    return this.fallbackTask;
+  }
+
+  private subtitleText(task: OfflineQueueTaskSnapshot): string {
+    if (task.status !== 'downloading') {
+      return '排队等待 · ' + task.qualityLabel + ' · ' + task.folderName;
+    }
+    const speedTxt: string = formatTransferSpeed(task.speedBytesPerSec);
+    const bytesTxt: string = task.totalBytes > 0
+      ? (' · ' + Format.bytes(task.writtenBytes) + '/' + Format.bytes(task.totalBytes))
+      : (task.writtenBytes > 0 ? (' · ' + Format.bytes(task.writtenBytes)) : '');
+    const prefix: string = speedTxt !== ''
+      ? (String(task.progress) + '% · ' + speedTxt)
+      : ('缓存中 ' + String(task.progress) + '%');
+    return prefix + bytesTxt + ' · ' + task.qualityLabel;
+  }
+
+  build() {
+    Column({ space: 6 }) {
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text(this.liveTask().partTitle !== '' ? this.liveTask().partTitle : this.liveTask().title)
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.themeDark ? Tokens.fg : Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.subtitleText(this.liveTask()))
+            .fontSize(11)
+            .fontColor(this.liveTask().status === 'downloading'
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(13)
+            .fontColor([Tokens.err])
+        }
+        .width(28)
+        .height(28)
+        .borderRadius(14)
+        .backgroundColor(Tokens.surface2)
+        .accessibilityText('取消缓存')
+        .onClick(() => {
+          this.onCancel();
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.liveTask().status === 'downloading') {
+        Row() {
+          Row()
+            .width(String(Math.max(4, this.liveTask().progress)) + '%')
+            .height(3)
+            .borderRadius(1.5)
+            .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+        }
+        .width('100%')
+        .height(3)
+        .borderRadius(1.5)
+        .backgroundColor(Tokens.surface3)
+      }
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .borderRadius(Tokens.rMd)
+    .backgroundColor(Tokens.surface2)
+  }
+}
+
 /** 个人资产页（AI 总结库 / 视频笔记库 / 离线缓存管理 + 合集分P分组与批量清理无用P，对齐 PiliPro） */
 @Component
 export struct PersonalHubPage {
@@ -81,7 +192,7 @@ export struct PersonalHubPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
-  @StorageLink('offlineQueueTick') @Watch('onOfflineSyncTick') offlineQueueTick: number = 0;
+  @StorageLink('offlineQueueTick') @Watch('onOfflineQueueTick') offlineQueueTick: number = 0;
   @StorageLink(StorageKeys.OFFLINE_PENDING_GALLERY_COUNT) pendingGalleryCount: number = 0;
 
   @State private summaries: AiSummaryItem[] = [];
@@ -155,6 +266,12 @@ export struct PersonalHubPage {
       this.caches = PrefsStore.loadOfflineCaches();
       this.queueTasks = OfflineCacheManager.tasksSnapshot();
       this.reconcileActiveGroupAndSelection();
+    }
+  }
+
+  private onOfflineQueueTick(): void {
+    if (this.mode === 'offline') {
+      this.queueTasks = OfflineCacheManager.tasksSnapshot();
     }
   }
 
@@ -970,66 +1087,15 @@ export struct PersonalHubPage {
       .alignItems(VerticalAlign.Center)
 
       ForEach(this.visibleQueueTasks(), (t: OfflineQueueTaskSnapshot) => {
-        Column({ space: 6 }) {
-          Row({ space: 10 }) {
-            Column({ space: 3 }) {
-              Text(t.partTitle !== '' ? t.partTitle : t.title)
-                .fontSize(Tokens.fsFoot)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(t.status === 'downloading'
-                ? ('缓存中 ' + String(t.progress) + '%' +
-                  (t.totalBytes > 0
-                    ? (' · ' + Format.bytes(t.writtenBytes) + ' / ' + Format.bytes(t.totalBytes))
-                    : (t.writtenBytes > 0 ? (' · ' + Format.bytes(t.writtenBytes)) : '')) +
-                  ' · ' + t.qualityLabel)
-                : ('排队等待 · ' + t.qualityLabel + ' · ' + t.folderName))
-                .fontSize(11)
-                .fontColor(t.status === 'downloading' ? Tokens.accent : Tokens.dim2)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(13)
-                .fontColor([Tokens.err])
-            }
-            .width(28)
-            .height(28)
-            .borderRadius(14)
-            .backgroundColor(Tokens.surface2)
-            .accessibilityText('取消缓存')
-            .onClick(() => {
-              OfflineCacheManager.cancelTask(t.bvid, t.cid);
-            })
+        OfflineQueueTaskRow({
+          taskBvid: t.bvid,
+          taskCid: t.cid,
+          fallbackTask: t,
+          onCancel: () => {
+            OfflineCacheManager.cancelTask(t.bvid, t.cid);
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          if (t.status === 'downloading') {
-            Row() {
-              Row()
-                .width(String(Math.max(4, t.progress)) + '%')
-                .height(3)
-                .borderRadius(1.5)
-                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            }
-            .width('100%')
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor(Tokens.surface3)
-          }
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
-      }, (t: OfflineQueueTaskSnapshot) => 'q_' + t.key + '_' + t.status + '_' + t.progress)
+        })
+      }, (t: OfflineQueueTaskSnapshot) => 'q_' + t.key)
     }
     .width('100%')
     .padding(12)

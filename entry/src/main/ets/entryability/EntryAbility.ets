@@ -17,6 +17,7 @@ import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
+import { QqShareHelper } from '../common/QqShareHelper';
 import { SafeArea } from '../common/SafeArea';
 import { StorageKeys } from '../common/StorageKeys';
 import {
@@ -354,8 +355,13 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收与跨设备应用接续恢复 */
+  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、QQ 互联 Ark 分享回调与跨设备应用接续恢复 */
   private handleIncomingLink(want: Want): void {
+    // 0. 优先承接 QQ 互联 Ark 分享回调（qqopenapi://<appId>/share + qqShareRsp），避免误走 B 站链接解析
+    if (QqShareHelper.handleCallbackWant(want)) {
+      return;
+    }
+
     // 1. 优先恢复跨设备接续播放
     if (want.parameters !== undefined) {
       const cBvid: Object | undefined = want.parameters['balabala_continue_bvid'];

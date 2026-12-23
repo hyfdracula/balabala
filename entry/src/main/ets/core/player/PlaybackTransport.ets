@@ -3,6 +3,12 @@ import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } fr
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings } from '../storage/PrefsStore';
 import { isFpsCompatibleForSmoothSwitch } from './DashMpdBuilder';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  isDolbyVisionTrackPlayable,
+  isTrackBaseLayerCompatibleDolbyVision,
+  needsDolbyVisionBaseLayerNormalize
+} from './DolbyVisionPolicy';
 
 export const AVPLAYER_MAX_INPLACE_RESETS: number = 4;
 export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
@@ -669,21 +675,33 @@ export class PlaybackTransport {
     hdrEnabled: boolean = true,
     _exactQuality: boolean = false,
     dvSupported: boolean = false,
-    hdrSupported: boolean = false
+    hdrSupported: boolean = false,
+    dvMode: string = DOLBY_VISION_MODE_COMPAT
   ): VideoStreamTrack {
     let pool: VideoStreamTrack[] = tracks;
     let dvDowngraded: boolean = false;
-    // 设备不支持杜比视界色彩映射时，自动过滤杜比视界轨（qn=126 或 dvh1/dvhe/dav1），彻底杜绝偏紫偏绿花屏
-    if (!dvSupported) {
-      const nonDv: VideoStreamTrack[] = [];
-      for (let i = 0; i < tracks.length; i++) {
-        if (!isDolbyVisionTrack(tracks[i])) {
-          nonDv.push(tracks[i]);
-        }
+    // 按设备能力与用户杜比策略过滤不可直播的杜比视界轨（如 compat 模式下的 Profile 5 dvh1.05.* 或 downgrade 下的全部 126），
+    // 同时放行具备标准 HLG/HDR10/SDR 兼容基础层的 Profile 8 杜比轨（hvc1.2.* / dvh1.08.*）与 unlock_all 模式
+    const playablePool: VideoStreamTrack[] = [];
+    let filteredAnyDv: boolean = false;
+    for (let i = 0; i < tracks.length; i++) {
+      if (isDolbyVisionTrackPlayable(tracks[i], dvSupported, dvMode)) {
+        playablePool.push(tracks[i]);
+      } else {
+        filteredAnyDv = true;
       }
-      if (nonDv.length > 0) {
-        pool = nonDv;
-        if (isDolbyVisionQuality(targetQn)) {
+    }
+    if (filteredAnyDv && playablePool.length > 0) {
+      pool = playablePool;
+      if (isDolbyVisionQuality(targetQn)) {
+        let stillHas126: boolean = false;
+        for (let i = 0; i < playablePool.length; i++) {
+          if (playablePool[i].id === 126) {
+            stillHas126 = true;
+            break;
+          }
+        }
+        if (!stillHas126) {
           dvDowngraded = true;
         }
       }
@@ -693,13 +711,25 @@ export class PlaybackTransport {
     if (dvDowngraded) {
       // 杜比视界自动降级策略：屏幕支持 HDR 且开启 HDR 开关时优先降级至 HDR 真彩 (125)，片源无 125 轨或不支持 HDR 时再降级至 4K SDR (120)
       effectiveQn = (hdrEnabled && hdrSupported) ? 125 : 120;
-    } else if (allowAutoHdr && hdrEnabled && effectiveQn >= 120 && effectiveQn < 125) {
-      // Wi-Fi 4K 默认画质在 HDR 屏幕 + 开启 HDR 播放时自动优先选用 HDR 真彩 (125)（含杜比片源附带的 125 轨）
+    } else if (allowAutoHdr && hdrEnabled && effectiveQn >= 120 && effectiveQn <= 125) {
+      // Wi-Fi 4K 默认画质在 HDR 屏幕 + 开启 HDR 播放时：优先 HDR 真彩 (125)；
+      // 若片源无 125 轨但具备可安全直出的兼容层杜比视界 (126，如 Profile 8.4 HLG / 8.1 HDR10)，自动优先选用 126 避免退回 4K SDR
+      let has125: boolean = false;
+      let hasCompat126: boolean = false;
       for (let i = 0; i < pool.length; i++) {
         if (pool[i].id === 125) {
-          effectiveQn = 125;
+          has125 = true;
           break;
         }
+        if (pool[i].id === 126 && isTrackBaseLayerCompatibleDolbyVision(pool[i]) &&
+          isDolbyVisionTrackPlayable(pool[i], dvSupported, dvMode)) {
+          hasCompat126 = true;
+        }
+      }
+      if (has125) {
+        effectiveQn = 125;
+      } else if (hasCompat126) {
+        effectiveQn = 126;
       }
     }
 
@@ -790,6 +820,22 @@ export class PlaybackTransport {
     const baseCandidate: VideoStreamTrack = quickTrack !== null
       ? quickTrack
       : currentLadder[currentLadder.length - 1];
+    const dvMode: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
+    // 若当前为可直播的杜比视界 (126) 轨在代理链路偶发异常：
+    // - 需本机代理做 dvh1->hvc1 init 归一化的轨道切直连会绕开归一化，直接沿 126 -> 125 -> 120 降级；
+    // - 其余标准 hvc1/hev1 兼容杜比轨先保留 126 走直连重试，若直连仍解码失败再由 Stage 2 顺延 126 -> 125 -> 120
+    if (baseCandidate.id === 126 && isDolbyVisionTrackPlayable(baseCandidate, dvSupported, dvMode)) {
+      if (!dvSupported && needsDolbyVisionBaseLayerNormalize(baseCandidate.codecs)) {
+        const dvFb: VideoStreamTrack | null = PlaybackTransport.pickHdrFallbackTrack(
+          bundle.dashVideos, baseCandidate, cfg.preferVideoCodec, cfg, hdrSupported
+        );
+        if (dvFb !== null) {
+          return dvFb;
+        }
+      } else {
+        return baseCandidate;
+      }
+    }
     // 若当前为 HDR 真彩 (125) 在代理链路偶发异常，Stage 1 切换直连时先保留 125（优先 HEVC 10-bit），避免未验证解码即骤降 1080P AVC；
     // 若直连 125 仍解码失败，再由 Stage 2 (pickHdrFallbackTrack) 依次平滑降级至 4K SDR (120)
     if (baseCandidate.id === 125 && !isDolbyVisionTrack(baseCandidate)) {
@@ -816,7 +862,7 @@ export class PlaybackTransport {
       }
       if (avcTracks.length > 0) {
         const safeAvc: VideoStreamTrack = PlaybackTransport.pickBestVideoTrack(
-          avcTracks, capQn, 'avc', false, true, false, dvSupported, hdrSupported
+          avcTracks, capQn, 'avc', false, true, false, dvSupported, hdrSupported, dvMode
         );
         return PlaybackTransport.cloneTrackWithCdn(safeAvc, cfg, false);
       }

@@ -592,10 +592,11 @@ export class SafeArea {
   }
 
   /**
-   * 检测当前设备与系统播放管线是否支持杜比视界（Dolby Vision）原生色彩映射：
+   * 检测当前设备与系统播放管线是否原生支持杜比视界 Profile 5 (IPTPQc2) 动态色彩重塑：
    * 鸿蒙 hdrCapability.HDRFormat 与 AVPlayer 仅支持 HLG / HDR10 / HDR Vivid / AIHDR，
-   * 不含杜比视界 Profile 5 (IPTPQc2) 动态重塑管线；强行用 HEVC 硬解会无报错但画面偏紫偏绿，
-   * 因此返回 false 以触发前置自动降级（屏幕支持且开启 HDR 开关时优先降级至 HDR 真彩 125，无 125 轨或不支持 HDR 时再降级至 4K/高画质 SDR）。
+   * 不含杜比视界 Profile 5 (IPTPQc2) 动态重塑管线；强行直出 Profile 5 会无报错但画面偏紫偏绿，
+   * 因此原生 Profile 5 能力返回 false；具备标准 HLG/HDR10/SDR 基础层的 Profile 8 杜比视界与用户全部解锁策略
+   * 由 `core/player/DolbyVisionPolicy.ets` 统一精细放行，仅无兼容层片源触发 126 -> 125 -> 120 安全降级。
    */
   static isDisplayDolbyVisionSupported(): boolean {
     return false;

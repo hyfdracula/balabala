@@ -3,6 +3,11 @@ import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContent
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import {
+  ResolvedQqShareConfig,
+  qqShareStyleLabel,
+  resolveEffectiveQqShareConfig
+} from '../../common/QqShareProtocol';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import {
   ShareActionCardStyleTokens,
@@ -21,7 +26,7 @@ import {
 } from '../../common/Types';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { formatSeasonSubscribeLabel } from '../../core/api/SeasonSubscribeHelper';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSummary, formatSeasonWatchedHeader } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -1288,6 +1293,8 @@ export struct PlayerShareSheetView {
   onReloadContacts: () => void = () => {};
   onSystemShare: () => void = () => {};
   onSharePosterCard: () => void = () => {};
+  onShareQqArkCard: () => void = () => {};
+  onOpenQqShareSettings: () => void = () => {};
   onCopyLink: () => void = () => {};
   onCopyTitleAndLink: () => void = () => {};
   onCopyBvid: () => void = () => {};
@@ -1296,9 +1303,19 @@ export struct PlayerShareSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.GENERAL_REV) generalRev: number = 0;
 
   @State private shareEmoteOpen: boolean = false;
+  @State private qqGuideExpanded: boolean = false;
   private readonly shareInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+
+  private resolvedQqConfig(): ResolvedQqShareConfig {
+    if (this.generalRev < 0) {
+      return resolveEffectiveQqShareConfig('', '', '');
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return resolveEffectiveQqShareConfig(cfg.qqShareAppId, cfg.qqShareAppKey, cfg.qqShareStyle);
+  }
 
   private externalShareCardStyle(): ShareActionCardStyleTokens {
     return resolveShareActionCardStyle(false, false);
@@ -1788,6 +1805,141 @@ export struct PlayerShareSheetView {
         }
         .width('100%')
 
+        // QQ 互联 Ark 图片分享卡片入口（统一沿用 resolveShareActionCardStyle 中性无状态样式，对齐 #568 x #573）
+        Column({ space: 8 }) {
+          Row({ space: 9 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.message_on_message'))
+                .fontSize(17)
+                .fontColor([this.resolvedQqConfig().configured ? this.pal.accent : this.pal.fg])
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(this.externalShareIconBg())
+            .flexShrink(0)
+
+            Column({ space: 2 }) {
+              Text('QQ Ark 图片卡片')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.resolvedQqConfig().configured
+                ? ('QQ 互联直发 · ' + qqShareStyleLabel(this.resolvedQqConfig().style))
+                : '需配置 QQ 互联 AppID / AppKey')
+                .fontSize(10.5)
+                .fontColor(this.pal.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text(this.resolvedQqConfig().configured
+              ? '直发 QQ'
+              : (this.qqGuideExpanded ? '收起' : '待配置'))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.resolvedQqConfig().configured ? this.pal.accent : this.pal.dim)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface3)
+              .flexShrink(0)
+
+            if (this.resolvedQqConfig().configured) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.gearshape'))
+                  .fontSize(15)
+                  .fontColor([this.pal.dim])
+              }
+              .id('player_share_qq_settings_icon_btn')
+              .accessibilityText('QQ 分享设置')
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor(this.pal.surface3)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenQqShareSettings();
+              })
+            }
+          }
+          .id('player_share_qq_ark_btn')
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.externalShareCardBg())
+          .border({ width: this.externalShareCardBorderWidth(), color: this.externalShareCardBorderColor() })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .onClick(() => {
+            if (this.resolvedQqConfig().configured) {
+              this.onShareQqArkCard();
+            } else {
+              Haptics.tap();
+              this.qqGuideExpanded = !this.qqGuideExpanded;
+            }
+          })
+
+          if (!this.resolvedQqConfig().configured && this.qqGuideExpanded) {
+            Column({ space: 8 }) {
+              Text('QQ 原生 Ark 图片分享卡片需配置 QQ 互联开放平台 AppID 与 AppKey 计算签名；未配置前也可一键改发高清封面图卡到 QQ。')
+                .fontSize(11)
+                .fontColor(this.pal.dim)
+                .lineHeight(16)
+                .width('100%')
+
+              Row({ space: 8 }) {
+                Text('前往配置 QQ 互联')
+                  .id('player_share_qq_open_settings_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.accentInk)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 8, right: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.accentRev >= 0 ? this.pal.accent : this.pal.accent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.qqGuideExpanded = false;
+                    this.onOpenQqShareSettings();
+                  })
+
+                Text('先用封面图卡分享')
+                  .id('player_share_qq_fallback_poster_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.fg)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 8, right: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.surface3)
+                  .border({ width: 0.5, color: this.pal.line })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    this.qqGuideExpanded = false;
+                    this.onSharePosterCard();
+                  })
+              }
+              .width('100%')
+            }
+            .id('player_share_qq_guide_box')
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.pal.surface2)
+            .border({ width: 0.5, color: this.pal.line })
+          }
+        }
+        .width('100%')
+
         Row({ space: 8 }) {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.link'))
@@ -1859,7 +2011,7 @@ export struct PlayerShareSheetView {
         }
         .width('100%')
 
-        Text('系统分享已附 1:1 封面缩略图；微信暂未适配系统链接缩略图，发微信请用「封面图卡」或在系统面板切换「封面图卡」。')
+        Text('系统分享已附 1:1 封面缩略图；微信请用「封面图卡」，QQ 支持上方 Ark 卡片或「封面图卡」。')
           .id('player_share_wechat_tip')
           .fontSize(10.5)
           .lineHeight(15)

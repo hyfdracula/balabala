@@ -39,6 +39,7 @@ export struct PlayerFsFloatingPanel {
   @Prop hasDashVideos: boolean = false;
   @Prop isPlayingOffline: boolean = false;
   @Prop offlineQualityLabel: string = '';
+  @Prop dvBadgeText: string = '';
   @Prop playbackSpeed: number = 1.0;
 
   @Prop subtitleTracks: SubtitleTrackMeta[] = [];
@@ -362,8 +363,8 @@ export struct PlayerFsFloatingPanel {
                     .backgroundColor('#29F59E0B')
                     .flexShrink(0)
                 }
-                if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
-                  Text('降级')
+                if (qn === 126 && this.dvBadgeText !== '') {
+                  Text(this.dvBadgeText)
                     .fontSize(9.5)
                     .fontColor(this.itemSubFg())
                     .padding({ left: 4, right: 4, top: 1.5, bottom: 1.5 })
@@ -390,6 +391,7 @@ export struct PlayerFsFloatingPanel {
                 }
                 Blank()
               }
+              .id('player_fs_quality_row_' + String(qn))
               .width('100%')
               .height(46)
               .padding({ left: 18, right: 14 })
@@ -406,7 +408,7 @@ export struct PlayerFsFloatingPanel {
             }
             .width('100%')
           },
-          (qn: number) => 'fsp_qn_' + qn + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0')
+          (qn: number) => 'fsp_qn_' + qn + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0') + '_' + (qn === 126 ? this.dvBadgeText : '')
         )
       }
     }

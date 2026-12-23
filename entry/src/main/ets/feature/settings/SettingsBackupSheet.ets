@@ -80,6 +80,9 @@ export struct SettingsJsonBackupSheet {
     if (this.cfg.asrApiKey.trim() !== '') {
       parts.push('语音转写（' + maskApiKeyPreview(this.cfg.asrApiKey) + '）');
     }
+    if (this.cfg.qqShareAppKey.trim() !== '') {
+      parts.push('QQ 互联 AppKey（' + maskApiKeyPreview(this.cfg.qqShareAppKey) + '）');
+    }
     return parts.join('、');
   }
 

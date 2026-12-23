@@ -20,6 +20,7 @@ export struct PlayerQualitySheetView {
   @Prop hasDashVideos: boolean = false;
   @Prop isPlayingOffline: boolean = false;
   @Prop offlineQualityLabel: string = '';
+  @Prop dvBadgeText: string = '';
 
   hasTrackForQnFn: (qn: number) => boolean = () => true;
   onSelectLiveQn: (qn: number) => void = () => {};
@@ -105,8 +106,8 @@ export struct PlayerQualitySheetView {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(!this.isPlayingOffline && this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
               }
-              if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
-                Text('自动降级')
+              if (qn === 126 && this.dvBadgeText !== '') {
+                Text(this.dvBadgeText)
                   .fontSize(10)
                   .fontColor(Tokens.dim)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 })
@@ -135,6 +136,7 @@ export struct PlayerQualitySheetView {
                   .fontColor([Tokens.accent])
               }
             }
+            .id('player_quality_row_' + String(qn))
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
             .borderRadius(Tokens.rMd)
@@ -143,7 +145,7 @@ export struct PlayerQualitySheetView {
               this.onSelectVodQn(qn);
             })
           },
-          (qn: number) => String(qn) + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0')
+          (qn: number) => String(qn) + '_' + (!this.isPlayingOffline && this.currentQuality === qn ? '1' : '0') + '_' + (qn === 126 ? this.dvBadgeText : '')
         )
       }
     }

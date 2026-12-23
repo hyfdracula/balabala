@@ -10,6 +10,11 @@ import {
   computeVideoPrewarmEnd,
   LocalMpdServer
 } from './DashMpdBuilder';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  isDolbyVisionTrackPlayable,
+  isTrackBaseLayerCompatibleDolbyVision
+} from './DolbyVisionPolicy';
 import { StaleCidRedirectCache } from './VideoCidRules';
 
 export interface WarmVideoEntry {
@@ -144,18 +149,29 @@ function pickInitialAndTargetTracksForWarm(
   const isCell: boolean = NetUtil.isCellular();
   const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
   const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+  const dvMode: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
   let pool: VideoStreamTrack[] = tracks;
   let dvDowngraded: boolean = false;
-  if (!dvSupported) {
-    const nonDv: VideoStreamTrack[] = [];
-    for (let i = 0; i < tracks.length; i++) {
-      if (!isDolbyVisionTrack(tracks[i])) {
-        nonDv.push(tracks[i]);
-      }
+  const playablePool: VideoStreamTrack[] = [];
+  let filteredAnyDv: boolean = false;
+  for (let i = 0; i < tracks.length; i++) {
+    if (isDolbyVisionTrackPlayable(tracks[i], dvSupported, dvMode)) {
+      playablePool.push(tracks[i]);
+    } else {
+      filteredAnyDv = true;
     }
-    if (nonDv.length > 0) {
-      pool = nonDv;
-      if (isDolbyVisionQuality(targetQn)) {
+  }
+  if (filteredAnyDv && playablePool.length > 0) {
+    pool = playablePool;
+    if (isDolbyVisionQuality(targetQn)) {
+      let stillHas126: boolean = false;
+      for (let i = 0; i < playablePool.length; i++) {
+        if (playablePool[i].id === 126) {
+          stillHas126 = true;
+          break;
+        }
+      }
+      if (!stillHas126) {
         dvDowngraded = true;
       }
     }
@@ -166,12 +182,23 @@ function pickInitialAndTargetTracksForWarm(
   if (dvDowngraded) {
     // 杜比视界自动降级策略：屏幕支持 HDR 且开启 HDR 开关时优先预热 HDR 真彩 (125)，无 125 轨或不支持 HDR 时再降级 4K SDR (120)
     effectiveQn = (cfg.hdrPlayEnabled && hdrSupported) ? 125 : 120;
-  } else if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125) {
+  } else if (allowAutoHdr && effectiveQn >= 120 && effectiveQn <= 125) {
+    let has125: boolean = false;
+    let hasCompat126: boolean = false;
     for (let i = 0; i < pool.length; i++) {
       if (pool[i].id === 125) {
-        effectiveQn = 125;
+        has125 = true;
         break;
       }
+      if (pool[i].id === 126 && isTrackBaseLayerCompatibleDolbyVision(pool[i]) &&
+        isDolbyVisionTrackPlayable(pool[i], dvSupported, dvMode)) {
+        hasCompat126 = true;
+      }
+    }
+    if (has125) {
+      effectiveQn = 125;
+    } else if (hasCompat126) {
+      effectiveQn = 126;
     }
   }
 

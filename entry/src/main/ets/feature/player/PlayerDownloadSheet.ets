@@ -16,6 +16,7 @@ import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   formatGallerySavedBadge
 } from '../../common/VideoGalleryRules';
+import { formatTransferSpeed } from '../../core/net/MediaDownloadRules';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -81,8 +82,8 @@ export struct PlayerDownloadSheetView {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('mineAssetsTick') @Watch('onSyncStorage') mineAssetsTick: number = 0;
-  @StorageLink('offlineQueueTick') @Watch('onSyncStorage') offlineQueueTick: number = 0;
+  @StorageLink('mineAssetsTick') @Watch('onSyncCachedItems') mineAssetsTick: number = 0;
+  @StorageLink('offlineQueueTick') @Watch('onSyncQueueTasks') offlineQueueTick: number = 0;
   @StorageLink(StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY) autoSaveCacheToGallery: boolean = AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT;
 
   @State private activeKind: string = ''; // '' | 'parts' | 'season'
@@ -239,8 +240,12 @@ export struct PlayerDownloadSheetView {
     );
   }
 
-  private onSyncStorage(): void {
+  private onSyncCachedItems(): void {
     this.syncCacheState();
+  }
+
+  private onSyncQueueTasks(): void {
+    this.queueTasks = OfflineCacheManager.tasksSnapshot();
   }
 
   private syncCacheState(): void {
@@ -315,7 +320,11 @@ export struct PlayerDownloadSheetView {
     if (t === null) {
       return '';
     }
-    return t.status === 'downloading' ? ('缓存中 ' + String(t.progress) + '%') : '排队中';
+    if (t.status !== 'downloading') {
+      return '排队中';
+    }
+    const speedTxt: string = formatTransferSpeed(t.speedBytesPerSec);
+    return '缓存中 ' + String(t.progress) + '%' + (speedTxt !== '' ? (' · ' + speedTxt) : '');
   }
 
   private cachedSizeLabel(bvid: string, cid: number): string {

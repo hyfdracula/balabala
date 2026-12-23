@@ -1,10 +1,13 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import { UpSpaceRouteParam } from '../../common/Types';
 import {
   AccountBlacklistActionResult,
@@ -15,8 +18,28 @@ import {
 } from '../../core/api/AccountBlacklistHelper';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { parseBlockedUpInput } from '../../core/filter/HomeFilterEngine';
+import {
+  buildLocalBlacklistDisplayItems,
+  countUniqueLocalBlockedUps,
+  DEFAULT_LOCAL_BLACKLIST_SORT,
+  formatAccountBlacklistMtime,
+  formatLocalBlacklistTimeCompact,
+  LOCAL_BLACKLIST_COLLAPSE_LIMIT,
+  LOCAL_BLACKLIST_SORT_OPTIONS,
+  LocalBlacklistDisplayItem,
+  LocalBlacklistSortMode,
+  LocalBlacklistSortOption,
+  localBlacklistSortSummary,
+  normalizeLocalBlacklistSort,
+  resolveAccountImportBlockedAtMs,
+  resolveBlockedUpDisplayTitle,
+  resolveBlockedUpPrimaryMeta,
+  sanitizeBlockedUpNote
+} from '../../core/filter/LocalBlacklistHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, BlockedUpEntry, PrefsStore } from '../../core/storage/PrefsStore';
+import { LocalBlacklistEditorSheet } from './LocalBlacklistSheet';
 import {
   SettingsDivider,
   SettingsGroupTitle,
@@ -46,6 +69,7 @@ export struct SettingsBlacklistPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -63,6 +87,17 @@ export struct SettingsBlacklistPage {
 
   @State private blockedMids: number[] = [];
   @State private blockedUps: BlockedUpEntry[] = [];
+  @State private localSortMode: LocalBlacklistSortMode = DEFAULT_LOCAL_BLACKLIST_SORT;
+  @State private localSearchQuery: string = '';
+  @State private localDisplayItems: LocalBlacklistDisplayItem[] = [];
+  @State private localListExpanded: boolean = false;
+  @State private editorSheetOpen: boolean = false;
+  @State private editorSheetMode: string = 'edit';
+  @State private editorMid: number = 0;
+  @State private editorName: string = '';
+  @State private editorBlockedAt: number = 0;
+  @State private editorNote: string = '';
+  @State private editorOpenSeq: number = 0;
   @State private whitelistUps: BlockedUpEntry[] = [];
   @State private remarkItems: RemarkItemView[] = [];
   @State private remarkReplaceName: boolean = false;
@@ -81,6 +116,8 @@ export struct SettingsBlacklistPage {
   private accountPage: number = 1;
   private accountReqSeq: number = 0;
   private pageDisposed: boolean = false;
+  private cachedEditorSheetOpts: SheetOptions | null = null;
+  private readonly searchFocusToken: string = KeyboardShortcuts.allocId('bl_local_search');
 
   aboutToAppear(): void {
     this.pageDisposed = false;
@@ -106,6 +143,7 @@ export struct SettingsBlacklistPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.accountReqSeq += 1;
+    KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false);
     this.wave.cancelEnter();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -130,14 +168,179 @@ export struct SettingsBlacklistPage {
   }
 
   private blockedUpTotalCount(): number {
-    let n: number = this.blockedUps.length;
-    for (let i = 0; i < this.blockedMids.length; i++) {
-      const mid: number = this.blockedMids[i];
-      if (!this.blockedUps.some((b: BlockedUpEntry) => b.mid === mid)) {
-        n += 1;
+    return countUniqueLocalBlockedUps(this.blockedUps, this.blockedMids);
+  }
+
+  private rebuildLocalDisplayItems(): void {
+    this.localDisplayItems = buildLocalBlacklistDisplayItems(
+      this.blockedUps,
+      this.blockedMids,
+      this.localSortMode,
+      this.localSearchQuery
+    );
+  }
+
+  private visibleLocalItems(): LocalBlacklistDisplayItem[] {
+    if (this.localSearchQuery.trim() !== '' || this.localListExpanded) {
+      return this.localDisplayItems;
+    }
+    if (this.localDisplayItems.length <= LOCAL_BLACKLIST_COLLAPSE_LIMIT) {
+      return this.localDisplayItems;
+    }
+    return this.localDisplayItems.slice(0, LOCAL_BLACKLIST_COLLAPSE_LIMIT);
+  }
+
+  private setLocalSortMode(mode: LocalBlacklistSortMode): void {
+    const norm: LocalBlacklistSortMode = normalizeLocalBlacklistSort(mode);
+    if (norm === this.localSortMode) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.localBlacklistSort = norm;
+    PrefsStore.saveSettings(cfg);
+    this.localSortMode = norm;
+    this.rebuildLocalDisplayItems();
+    Haptics.tick();
+  }
+
+  private openAddLocalSheet(): void {
+    this.editorSheetMode = 'add';
+    this.editorMid = 0;
+    this.editorName = '';
+    this.editorBlockedAt = 0;
+    this.editorNote = '';
+    this.editorOpenSeq += 1;
+    this.editorSheetOpen = true;
+    Haptics.tap();
+  }
+
+  private findLocalItemByKey(key: string): LocalBlacklistDisplayItem | null {
+    const list: LocalBlacklistDisplayItem[] = this.localDisplayItems;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key === key) {
+        return list[i];
       }
     }
-    return n;
+    return null;
+  }
+
+  private isFirstVisibleLocalKey(key: string): boolean {
+    const vis: LocalBlacklistDisplayItem[] = this.visibleLocalItems();
+    return vis.length > 0 && vis[0].key === key;
+  }
+
+  private localItemTitleOf(key: string, fallback: LocalBlacklistDisplayItem): string {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    return resolveBlockedUpDisplayTitle(cur.mid, cur.name);
+  }
+
+  private localItemPrimaryMetaOf(key: string, fallback: LocalBlacklistDisplayItem): string {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    return resolveBlockedUpPrimaryMeta(cur.mid, cur.name);
+  }
+
+  private localItemTimeMetaOf(key: string, fallback: LocalBlacklistDisplayItem): string {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    return formatLocalBlacklistTimeCompact(cur.blockedAt);
+  }
+
+  private localItemNoteOf(key: string, fallback: LocalBlacklistDisplayItem): string {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    return cur.note;
+  }
+
+  private openEditLocalNoteByKey(key: string, fallback: LocalBlacklistDisplayItem): void {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    this.openEditLocalNoteSheet(cur);
+  }
+
+  private openLocalItemPrimaryByKey(key: string, fallback: LocalBlacklistDisplayItem): void {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    if (cur.mid > 0) {
+      this.openUpSpace(cur.mid, cur.name);
+    } else {
+      this.openEditLocalNoteSheet(cur);
+    }
+  }
+
+  private syncLocalItemByKey(key: string, fallback: LocalBlacklistDisplayItem): void {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    this.syncLocalUserToAccount(cur.mid, cur.name);
+  }
+
+  private removeLocalItemByKey(key: string, fallback: LocalBlacklistDisplayItem): void {
+    const cur: LocalBlacklistDisplayItem = this.findLocalItemByKey(key) ?? fallback;
+    this.removeLocalItem(cur);
+  }
+
+  private openEditLocalNoteSheet(item: LocalBlacklistDisplayItem): void {
+    this.editorSheetMode = 'edit';
+    this.editorMid = item.mid;
+    this.editorName = item.name;
+    this.editorBlockedAt = item.blockedAt;
+    this.editorNote = item.note;
+    this.editorOpenSeq += 1;
+    this.editorSheetOpen = true;
+    Haptics.tap();
+  }
+
+  private handleSubmitAddLocal(rawTarget: string, note: string): void {
+    const parsed: BlockedUpEntry | null = parseBlockedUpInput(rawTarget);
+    if (parsed === null) {
+      Toast.info('请输入有效的 UP 主 UID 或昵称');
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(parsed.mid, parsed.name, sanitizeBlockedUpNote(note), Date.now());
+    this.editorSheetOpen = false;
+    this.reload();
+    Haptics.success();
+    Toast.ok('已加入本地无限黑名单');
+  }
+
+  private handleSubmitEditNote(mid: number, name: string, note: string): void {
+    const cleanNote: string = sanitizeBlockedUpNote(note);
+    PrefsStore.updateLocalBlockedUpNote(mid, name, cleanNote);
+    this.editorSheetOpen = false;
+    this.reload();
+    Haptics.success();
+    Toast.ok(cleanNote !== '' ? '已保存拉黑备注' : '已清空拉黑备注');
+  }
+
+  private editorSheetOpts(): SheetOptions {
+    if (!this.editorSheetOpen && this.cachedEditorSheetOpts !== null) {
+      return this.cachedEditorSheetOpts;
+    }
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      this.editorSheetOpen = false;
+    }, false, true);
+    opts.preferType = SheetType.BOTTOM;
+    this.cachedEditorSheetOpts = opts;
+    return opts;
+  }
+
+  @Builder
+  localEditorSheet() {
+    LocalBlacklistEditorSheet({
+      mode: this.editorSheetMode,
+      targetMid: this.editorMid,
+      targetName: this.editorName,
+      targetBlockedAt: this.editorBlockedAt,
+      targetNote: this.editorNote,
+      openSeq: this.editorOpenSeq,
+      onSubmitAdd: (rawTarget: string, note: string) => {
+        this.handleSubmitAddLocal(rawTarget, note);
+      },
+      onSubmitNote: (mid: number, name: string, note: string) => {
+        this.handleSubmitEditNote(mid, name, note);
+      },
+      onOpenUpSpace: (mid: number, name: string) => {
+        this.editorSheetOpen = false;
+        this.openUpSpace(mid, name);
+      },
+      onClose: () => {
+        this.editorSheetOpen = false;
+      }
+    })
   }
 
   private onSettingsRev(): void {
@@ -184,6 +387,8 @@ export struct SettingsBlacklistPage {
     this.accountBlockSyncMode = normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode);
     this.blockedMids = PrefsStore.loadBlockedMids();
     this.blockedUps = cfg.homeFilter.blockedUps.slice();
+    this.localSortMode = normalizeLocalBlacklistSort(cfg.localBlacklistSort);
+    this.rebuildLocalDisplayItems();
     this.whitelistUps = cfg.homeFilter.whitelistUps.slice();
     this.remarkReplaceName = cfg.remarkReplaceName;
     const rmList: RemarkItemView[] = [];
@@ -323,10 +528,12 @@ export struct SettingsBlacklistPage {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
+    const nowMs: number = Date.now();
     for (let i = 0; i < outcome.added.length; i++) {
       const entry = outcome.added[i];
       PrefsStore.addBlockedMid(entry.mid);
-      cfg.homeFilter.blockedUps.push({ mid: entry.mid, name: entry.name });
+      const blockedAtMs: number = resolveAccountImportBlockedAtMs(entry.mid, this.accountBlackList, nowMs);
+      cfg.homeFilter.blockedUps.push({ mid: entry.mid, name: entry.name, blockedAt: blockedAtMs });
     }
     PrefsStore.saveSettings(cfg);
     Haptics.success();
@@ -411,12 +618,12 @@ export struct SettingsBlacklistPage {
     Toast.ok('已移出共享白名单');
   }
 
-  private removeLocalNameOnly(name: string): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    cfg.homeFilter.blockedUps = cfg.homeFilter.blockedUps.filter(
-      (b: BlockedUpEntry) => !(b.mid <= 0 && b.name === name)
-    );
-    PrefsStore.saveSettings(cfg);
+  private removeLocalItem(item: LocalBlacklistDisplayItem): void {
+    if (item.mid > 0) {
+      this.removeMid(item.mid);
+      return;
+    }
+    PrefsStore.removeLocalBlockedUpEntry(0, item.name);
     this.reload();
     Toast.ok('已解除对该 UP 主的屏蔽');
   }
@@ -728,10 +935,18 @@ export struct SettingsBlacklistPage {
                           .width('100%')
                           .alignItems(VerticalAlign.Center)
 
-                          Text('UID ' + u.mid)
-                            .fontSize(11)
-                            .fontColor(Tokens.dim2)
-                            .maxLines(1)
+                          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                            Text('UID ' + u.mid)
+                              .fontSize(11)
+                              .fontColor(this.pal.dim2)
+                              .margin({ right: 8 })
+                            if (u.mtime > 0) {
+                              Text(formatAccountBlacklistMtime(u.mtime))
+                                .fontSize(11)
+                                .fontColor(this.pal.dim2)
+                            }
+                          }
+                          .width('100%')
                         }
                         .layoutWeight(1)
                         .constraintSize({ minWidth: 0 })
@@ -829,11 +1044,30 @@ export struct SettingsBlacklistPage {
                   Text('已屏蔽 UP 主')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .layoutWeight(1)
                   Text(this.blockedUpTotalCount() + ' 人')
                     .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
+                  Row({ space: 3 }) {
+                    SymbolGlyph($r('sys.symbol.plus'))
+                      .fontSize(11.5)
+                      .fontColor([this.pal.accent])
+                    Text('添加')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                  }
+                  .id('blacklist_local_add_btn')
+                  .padding({ left: 9, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.openAddLocalSheet();
+                  })
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 12, bottom: 10 })
@@ -841,130 +1075,237 @@ export struct SettingsBlacklistPage {
 
                 SettingsDivider()
 
-                if (this.blockedMids.length === 0 && this.blockedUps.length === 0) {
-                  Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单、评论或 UP 空间一键屏蔽')
+                // 排序切换栏、排序规则说明与搜索框
+                Column({ space: 8 }) {
+                  Row({ space: 6 }) {
+                    Text('排序')
+                      .fontSize(11.5)
+                      .fontColor(this.pal.dim2)
+                      .flexShrink(0)
+                    ForEach(LOCAL_BLACKLIST_SORT_OPTIONS, (opt: LocalBlacklistSortOption) => {
+                      Text(opt.label)
+                        .id('blacklist_local_sort_' + opt.id)
+                        .fontSize(11.5)
+                        .fontWeight(this.localSortMode === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.localSortMode === opt.id ? this.pal.accent : this.pal.dim)
+                        .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.localSortMode === opt.id ? this.pal.accentSoft : this.pal.surface2)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          this.setLocalSortMode(opt.id);
+                        })
+                    }, (opt: LocalBlacklistSortOption) => opt.id)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text(localBlacklistSortSummary(this.localSortMode))
+                    .fontSize(11)
+                    .fontColor(this.pal.dim2)
+                    .lineHeight(16)
+                    .width('100%')
+
+                  if (this.blockedUpTotalCount() > 0) {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                        .fontSize(13.5)
+                        .fontColor([this.pal.dim2])
+                      TextInput({ text: this.localSearchQuery, placeholder: '搜索 UP 昵称、UID 或拉黑备注...' })
+                        .id('blacklist_local_search_input')
+                        .layoutWeight(1)
+                        .height(34)
+                        .fontSize(Tokens.fsCaption)
+                        .placeholderFont({ size: Tokens.fsCaption })
+                        .fontColor(this.pal.fg)
+                        .placeholderColor(this.pal.dim2)
+                        .backgroundColor(Color.Transparent)
+                        .padding({ left: 2, right: 2 })
+                        .onFocus(() => {
+                          KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, true);
+                        })
+                        .onBlur(() => {
+                          KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false);
+                        })
+                        .onChange((v: string) => {
+                          this.localSearchQuery = v;
+                          this.rebuildLocalDisplayItems();
+                        })
+                      if (this.localSearchQuery !== '') {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.xmark'))
+                            .fontSize(12)
+                            .fontColor([this.pal.dim2])
+                        }
+                        .id('blacklist_local_search_clear_btn')
+                        .accessibilityText('清空筛选')
+                        .width(24)
+                        .height(24)
+                        .borderRadius(12)
+                        .onClick(() => {
+                          Haptics.soft();
+                          this.localSearchQuery = '';
+                          this.rebuildLocalDisplayItems();
+                        })
+                      }
+                    }
+                    .width('100%')
+                    .height(36)
+                    .padding({ left: 11, right: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.pal.surface2)
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+
+                SettingsDivider()
+
+                if (this.blockedUpTotalCount() === 0) {
+                  Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单、评论、UP 空间或点击右上角「添加」一键屏蔽')
                     .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
+                    .lineHeight(18)
+                    .padding(14)
+                    .width('100%')
+                } else if (this.localDisplayItems.length === 0) {
+                  Text('未找到匹配「' + this.localSearchQuery.trim() + '」的本地黑名单条目')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(this.pal.dim2)
                     .padding(14)
                     .width('100%')
                 } else {
-                  ForEach(this.blockedUps, (u: BlockedUpEntry, idx: number) => {
-                    if (idx > 0) {
-                      SettingsDivider()
-                    }
-                    Row({ space: 8 }) {
-                      Text(u.name !== '' ? (u.mid > 0 ? (u.name + ' (UID ' + u.mid + ')') : u.name) : ('UID：' + u.mid))
-                        .fontSize(Tokens.fsBody)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ minWidth: 0 })
-                        .layoutWeight(1)
-                        .onClick(() => {
-                          if (u.mid > 0) {
-                            this.openUpSpace(u.mid, u.name);
-                          }
-                        })
-
-                      if (u.mid > 0 && this.loggedIn) {
-                        if (this.isKnownAccountBlacklisted(u.mid)) {
-                          Text('B站已拉黑')
-                            .fontSize(10.5)
-                            .fontColor(Tokens.err)
-                            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.surface2)
-                            .flexShrink(0)
-                        } else {
-                          Text('同步B站')
-                            .id('blacklist_local_sync_' + u.mid)
-                            .fontSize(11)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.err)
-                            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.surface2)
-                            .flexShrink(0)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                            .onClick(() => {
-                              this.syncLocalUserToAccount(u.mid, u.name);
-                            })
-                        }
-                      }
-
-                      Text('解除')
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
-                        .flexShrink(0)
-                        .onClick(() => {
-                          if (u.mid > 0) {
-                            this.removeMid(u.mid);
-                          } else {
-                            this.removeLocalNameOnly(u.name);
-                          }
-                        })
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-                    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                  }, (u: BlockedUpEntry, idx: number) => 'bu_' + u.mid + '_' + u.name + '_' + idx)
-
-                  ForEach(this.blockedMids, (mid: number) => {
-                    if (!this.blockedUps.some((b: BlockedUpEntry) => b.mid === mid)) {
-                      if (this.blockedUps.length > 0) {
+                  ForEach(this.visibleLocalItems(), (item: LocalBlacklistDisplayItem) => {
+                    Column() {
+                      if (!this.isFirstVisibleLocalKey(item.key)) {
                         SettingsDivider()
                       }
                       Row({ space: 8 }) {
-                        Text('UP 主 UID：' + mid)
-                          .fontSize(Tokens.fsBody)
-                          .fontColor(Tokens.fg)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .layoutWeight(1)
-                          .onClick(() => {
-                            this.openUpSpace(mid, '');
-                          })
-                        if (this.loggedIn) {
-                          if (this.isKnownAccountBlacklisted(mid)) {
-                            Text('B站已拉黑')
-                              .fontSize(10.5)
-                              .fontColor(Tokens.err)
-                              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                              .borderRadius(Tokens.rPill)
-                              .backgroundColor(Tokens.surface2)
-                              .flexShrink(0)
-                          } else {
-                            Text('同步B站')
-                              .id('blacklist_local_sync_' + mid)
+                        Column({ space: 3 }) {
+                          Text(this.localItemTitleOf(item.key, item))
+                            .fontSize(Tokens.fsBody)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.pal.fg)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .width('100%')
+
+                          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                            if (this.localItemPrimaryMetaOf(item.key, item) !== '') {
+                              Text(this.localItemPrimaryMetaOf(item.key, item))
+                                .fontSize(11)
+                                .fontColor(this.pal.dim2)
+                                .margin({ right: 8 })
+                            }
+                            Text(this.localItemTimeMetaOf(item.key, item))
                               .fontSize(11)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.err)
-                              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                              .borderRadius(Tokens.rPill)
-                              .backgroundColor(Tokens.surface2)
-                              .flexShrink(0)
+                              .fontColor(this.pal.dim2)
+                          }
+                          .width('100%')
+
+                          if (this.localItemNoteOf(item.key, item) !== '') {
+                            Text('备注：' + this.localItemNoteOf(item.key, item))
+                              .fontSize(11.5)
+                              .fontColor(this.pal.accent)
+                              .lineHeight(16)
+                              .maxLines(2)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .width('100%')
                               .onClick(() => {
-                                this.syncLocalUserToAccount(mid, '');
+                                this.openEditLocalNoteByKey(item.key, item);
                               })
                           }
                         }
+                        .layoutWeight(1)
+                        .constraintSize({ minWidth: 0 })
+                        .alignItems(HorizontalAlign.Start)
+                        .onClick(() => {
+                          this.openLocalItemPrimaryByKey(item.key, item);
+                        })
+
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                            .fontSize(13.5)
+                            .fontColor([this.localItemNoteOf(item.key, item) !== '' ? this.pal.accent : this.pal.dim])
+                        }
+                        .id('blacklist_local_note_' + item.key)
+                        .accessibilityText(this.localItemNoteOf(item.key, item) !== '' ? '编辑拉黑备注' : '添加拉黑备注')
+                        .width(30)
+                        .height(30)
+                        .borderRadius(15)
+                        .backgroundColor(this.localItemNoteOf(item.key, item) !== '' ? this.pal.accentSoft : this.pal.surface2)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                        .onClick(() => {
+                          this.openEditLocalNoteByKey(item.key, item);
+                        })
+
+                        if (item.mid > 0 && this.loggedIn) {
+                          if (this.isKnownAccountBlacklisted(item.mid)) {
+                            Text('B站已拉黑')
+                              .fontSize(10.5)
+                              .fontColor(this.pal.err)
+                              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                              .borderRadius(Tokens.rPill)
+                              .backgroundColor(this.pal.surface2)
+                              .flexShrink(0)
+                          } else {
+                            Text('同步B站')
+                              .id('blacklist_local_sync_' + item.mid)
+                              .fontSize(11)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(this.pal.err)
+                              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                              .borderRadius(Tokens.rPill)
+                              .backgroundColor(this.pal.surface2)
+                              .flexShrink(0)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                              .onClick(() => {
+                                this.syncLocalItemByKey(item.key, item);
+                              })
+                          }
+                        }
+
                         Text('解除')
+                          .id('blacklist_local_remove_' + item.key)
                           .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .flexShrink(0)
-                          .onClick(() => { this.removeMid(mid); })
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            this.removeLocalItemByKey(item.key, item);
+                          })
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                     }
-                  }, (mid: number) => 'mid_' + mid)
+                    .width('100%')
+                  }, (item: LocalBlacklistDisplayItem) => item.key)
+
+                  if (this.localSearchQuery.trim() === '' && this.localDisplayItems.length > LOCAL_BLACKLIST_COLLAPSE_LIMIT) {
+                    SettingsDivider()
+                    Row() {
+                      Text(this.localListExpanded
+                        ? '收起列表（保留前 ' + String(LOCAL_BLACKLIST_COLLAPSE_LIMIT) + ' 人）'
+                        : ('展开全部 ' + String(this.localDisplayItems.length) + ' 人'))
+                        .id('blacklist_local_expand_btn')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.pal.accent)
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.Center)
+                    .padding({ top: 11, bottom: 12 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.localListExpanded = !this.localListExpanded;
+                    })
+                  }
                 }
               }
               .width('100%')
@@ -1252,10 +1593,16 @@ export struct SettingsBlacklistPage {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+
+        // 独立 0x0 锚点承载编辑/添加拉黑备注半模态，避免多弹窗互相覆盖
+        Column()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.editorSheetOpen, this.localEditorSheet(), this.editorSheetOpts())
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pal.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

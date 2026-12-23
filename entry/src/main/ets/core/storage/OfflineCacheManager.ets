@@ -16,6 +16,7 @@ import {
 } from '../../common/VideoGalleryRules';
 import { BiliVideoApi, CastStreamMeta, qualityLabelOf } from '../api/BiliVideoApi';
 import { BiliHttp, StreamDownloadResult } from '../net/BiliHttp';
+import { DownloadSpeedEstimator } from '../net/MediaDownloadRules';
 import { NetUtil } from '../net/NetUtil';
 import { PlayPreloadCache } from '../player/PlayPreloadCache';
 import {
@@ -62,6 +63,7 @@ export interface OfflineQueueTaskSnapshot {
   progress: number; // 0..100
   writtenBytes: number;
   totalBytes: number;
+  speedBytesPerSec: number;
 }
 
 class QueuedDownloadEntry {
@@ -71,11 +73,24 @@ class QueuedDownloadEntry {
   progress: number = 0;
   writtenBytes: number = 0;
   totalBytes: number = 0;
+  speedBytesPerSec: number = 0;
   cancelled: boolean = false;
+  cancelActiveDownload: (() => void) | null = null;
 
   constructor(req: OfflineDownloadRequest) {
     this.req = req;
     this.key = OfflineCacheManager.keyOf(req.bvid, req.cid);
+  }
+
+  triggerActiveCancel(): void {
+    const fn: (() => void) | null = this.cancelActiveDownload;
+    this.cancelActiveDownload = null;
+    if (fn !== null) {
+      try {
+        fn();
+      } catch (_ce) {
+      }
+    }
   }
 
   toSnapshot(): OfflineQueueTaskSnapshot {
@@ -94,7 +109,8 @@ class QueuedDownloadEntry {
       status: this.status,
       progress: this.progress,
       writtenBytes: this.writtenBytes,
-      totalBytes: this.totalBytes
+      totalBytes: this.totalBytes,
+      speedBytesPerSec: this.speedBytesPerSec
     };
   }
 }
@@ -279,7 +295,7 @@ export class OfflineCacheManager {
 
   private static notifyQueueChanged(force: boolean = true): void {
     const now: number = Date.now();
-    if (!force && (now - OfflineCacheManager.lastTickAt) < 250) {
+    if (!force && (now - OfflineCacheManager.lastTickAt) < 300) {
       return;
     }
     OfflineCacheManager.lastTickAt = now;
@@ -374,6 +390,7 @@ export class OfflineCacheManager {
       (OfflineCacheManager.activeTask.key === k ||
         (OfflineCacheManager.activeTask.req.bvid === bvid && OfflineCacheManager.activeTask.req.cid === cid))) {
       OfflineCacheManager.activeTask.cancelled = true;
+      OfflineCacheManager.activeTask.triggerActiveCancel();
       Haptics.soft();
       OfflineCacheManager.notifyQueueChanged(true);
       Toast.info('已取消当前缓存任务');
@@ -403,6 +420,7 @@ export class OfflineCacheManager {
     const hadAny: boolean = OfflineCacheManager.isBusy();
     if (OfflineCacheManager.activeTask !== null) {
       OfflineCacheManager.activeTask.cancelled = true;
+      OfflineCacheManager.activeTask.triggerActiveCancel();
     }
     for (let i = 0; i < OfflineCacheManager.pendingQueue.length; i++) {
       OfflineCacheManager.pendingQueue[i].cancelled = true;
@@ -426,7 +444,8 @@ export class OfflineCacheManager {
     fd: number,
     fallbackDurlUrl: string = '',
     onProgress?: (written: number, total: number) => void,
-    shouldCancel?: () => boolean
+    shouldCancel?: () => boolean,
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void
   ): Promise<StreamDownloadResult> {
     if (shouldCancel !== undefined && shouldCancel()) {
       return {
@@ -459,7 +478,8 @@ export class OfflineCacheManager {
         fd,
         primaryMeta.sizeBytes,
         onProgress,
-        shouldCancel
+        shouldCancel,
+        onRegisterCancel
       );
       if (firstRes.ok || firstRes.statusCode === -2) {
         return firstRes;
@@ -482,7 +502,8 @@ export class OfflineCacheManager {
             fd,
             stdMeta.sizeBytes,
             onProgress,
-            shouldCancel
+            shouldCancel,
+            onRegisterCancel
           );
         }
       }
@@ -497,7 +518,8 @@ export class OfflineCacheManager {
           fd,
           stdMeta.sizeBytes,
           onProgress,
-          shouldCancel
+          shouldCancel,
+          onRegisterCancel
         );
       }
     }
@@ -647,14 +669,25 @@ export class OfflineCacheManager {
       }
       openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       let lastPct: number = -1;
+      let lastEmitAt: number = 0;
+      const speedEst: DownloadSpeedEstimator = new DownloadSpeedEstimator(2200);
+      const registerCancel = (fn: (() => void) | null): void => {
+        entry.cancelActiveDownload = fn;
+        if (fn !== null && entry.cancelled) {
+          entry.triggerActiveCancel();
+        }
+      };
       const reportProgress = (written: number, total: number): void => {
+        const now: number = Date.now();
         entry.writtenBytes = written;
         entry.totalBytes = total;
+        entry.speedBytesPerSec = speedEst.sample(now, written);
         const pct: number = total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0;
-        const changedEnough: boolean = Math.abs(pct - lastPct) >= 2 || lastPct < 0;
+        const changedEnough: boolean = Math.abs(pct - lastPct) >= 1 || lastPct < 0 || (now - lastEmitAt) >= 400;
         entry.progress = pct;
         if (changedEnough) {
           lastPct = pct;
+          lastEmitAt = now;
           OfflineCacheManager.notifyQueueChanged(false);
         }
       };
@@ -666,7 +699,8 @@ export class OfflineCacheManager {
         openedFd.fd,
         req.fallbackDurlUrl ?? '',
         reportProgress,
-        (): boolean => entry.cancelled
+        (): boolean => entry.cancelled,
+        registerCancel
       );
       fileIo.closeSync(openedFd.fd);
       openedFd = null;
@@ -688,6 +722,9 @@ export class OfflineCacheManager {
             outPath = targetDir + '/' + safeBvid + '_' + String(cid) + '.mp4';
             partPath = outPath + '.part';
             lastPct = -1;
+            lastEmitAt = 0;
+            speedEst.reset();
+            entry.speedBytesPerSec = 0;
             openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
             dlRes = await OfflineCacheManager.downloadStreamToFd(
               bvid,
@@ -697,7 +734,8 @@ export class OfflineCacheManager {
               openedFd.fd,
               '',
               reportProgress,
-              (): boolean => entry.cancelled
+              (): boolean => entry.cancelled,
+              registerCancel
             );
             fileIo.closeSync(openedFd.fd);
             openedFd = null;

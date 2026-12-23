@@ -23,6 +23,7 @@ import {
 } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
+import { mergeCastPlayCdnOrder } from '../net/MediaDownloadRules';
 import { NetUtil } from '../net/NetUtil';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
@@ -31,6 +32,7 @@ import {
   asObj,
   asStr,
   parseDashTrack,
+  parseSupportFormatCodecs,
   qualityLabelOf,
   resolveOnlineTotalFromData
 } from './BiliApiJson';
@@ -498,6 +500,8 @@ export class BiliVideoApi {
     const dashDurSec: number = dash !== null ? asNum(dash['duration']) : 0;
     const resolvedDurationMs: number = rawTimelength > 0 ? rawTimelength : (dashDurSec > 0 ? dashDurSec * 1000 : 0);
 
+    const formatCodecs: Record<number, string[]> | undefined = parseSupportFormatCodecs(d['support_formats']);
+
     return {
       quality: asNum(d['quality'], qn),
       acceptQuality: acceptQ,
@@ -505,7 +509,8 @@ export class BiliVideoApi {
       durationMs: resolvedDurationMs,
       dashVideos: dashVideos,
       dashAudios: dashAudios,
-      durlFallbackUrl: durlUrl
+      durlFallbackUrl: durlUrl,
+      formatCodecs: formatCodecs
     };
   }
 
@@ -572,33 +577,8 @@ export class BiliVideoApi {
         cfgCdn.biliDirectTraffic,
         cfgCdn.customCdnHost
       );
-      const out: string[] = [];
       const directCell: boolean = cfgCdn.biliDirectTraffic && NetUtil.isCellular();
-      if (directCell) {
-        // 蜂窝定向流量模式严格保留白名单免流节点优先级，不将可能为 PCDN 的 primary 插到官方节点前面
-        for (let i = 0; i < ordered.length && out.length < 6; i++) {
-          if (out.indexOf(ordered[i]) < 0) {
-            out.push(ordered[i]);
-          }
-        }
-      } else {
-        if (ordered.length > 0) {
-          out.push(ordered[0]);
-        }
-        if (out.indexOf(primary) < 0) {
-          out.push(primary);
-        }
-        for (let i = 0; i < backups.length && out.length < 4; i++) {
-          if (out.indexOf(backups[i]) < 0) {
-            out.push(backups[i]);
-          }
-        }
-        for (let i = 0; i < ordered.length && out.length < 6; i++) {
-          if (out.indexOf(ordered[i]) < 0) {
-            out.push(ordered[i]);
-          }
-        }
-      }
+      const out: string[] = mergeCastPlayCdnOrder(ordered, primary, backups, directCell, 8);
       return { urls: out, sizeBytes: sizeBytes };
     };
 
@@ -721,33 +701,8 @@ export class BiliVideoApi {
       cfgCdn.biliDirectTraffic,
       cfgCdn.customCdnHost
     );
-    const out: string[] = [];
     const directCell: boolean = cfgCdn.biliDirectTraffic && NetUtil.isCellular();
-    if (directCell) {
-      // 蜂窝定向流量模式严格保留白名单免流节点优先级，不将可能为 PCDN 的 primary 插到官方节点前面
-      for (let i = 0; i < ordered.length && out.length < 6; i++) {
-        if (out.indexOf(ordered[i]) < 0) {
-          out.push(ordered[i]);
-        }
-      }
-    } else {
-      if (ordered.length > 0) {
-        out.push(ordered[0]);
-      }
-      if (out.indexOf(primary) < 0) {
-        out.push(primary);
-      }
-      for (let i = 0; i < backups.length && out.length < 4; i++) {
-        if (out.indexOf(backups[i]) < 0) {
-          out.push(backups[i]);
-        }
-      }
-      for (let i = 0; i < ordered.length && out.length < 6; i++) {
-        if (out.indexOf(ordered[i]) < 0) {
-          out.push(ordered[i]);
-        }
-      }
-    }
+    const out: string[] = mergeCastPlayCdnOrder(ordered, primary, backups, directCell, 8);
     return { urls: out, sizeBytes: sizeBytes };
   }
 

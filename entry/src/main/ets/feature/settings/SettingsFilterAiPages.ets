@@ -5,7 +5,8 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { COMMON_BILI_ZONES, HomeFilterEngine, parseBlockedUpInput } from '../../core/filter/HomeFilterEngine';
+import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import { countUniqueLocalBlockedUps } from '../../core/filter/LocalBlacklistHelper';
 import {
   AppSettings,
   BlockedUpEntry,
@@ -14,9 +15,11 @@ import {
   PrefsStore,
   defaultHomeFilterConfig
 } from '../../core/storage/PrefsStore';
+import { BlockedUpsManageSheet } from './LocalBlacklistSheet';
 import { SettingsAiSummaryPage, SettingsAsrPage } from './SettingsAiSummaryPage';
 import { SettingsBlacklistPage } from './SettingsBlacklistPage';
 import { SettingsDynCommentPage } from './SettingsDynCommentPage';
+import { SettingsRouteParam } from './SettingsRegistry';
 import {
   OptionSheetContent,
   PickOption,
@@ -113,6 +116,7 @@ export struct SettingsHomeFilterPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private filter: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
+  @State private blockedMids: number[] = PrefsStore.loadBlockedMids();
   @State private dislikedCount: number = PrefsStore.dislikedVideoCount();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
@@ -127,6 +131,7 @@ export struct SettingsHomeFilterPage {
   private anchorScrolled: boolean = false;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
+  private cachedSheetOpts: SheetOptions | null = null;
 
   aboutToAppear(): void {
     this.syncFromStore();
@@ -173,8 +178,25 @@ export struct SettingsHomeFilterPage {
 
   private syncFromStore(): void {
     this.filter = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
+    this.blockedMids = PrefsStore.loadBlockedMids();
     this.dislikedCount = PrefsStore.dislikedVideoCount();
     this.lastRev = this.settingsRev;
+  }
+
+  private blockedUpTotalCount(): number {
+    return countUniqueLocalBlockedUps(this.filter.blockedUps, this.blockedMids);
+  }
+
+  private filterSheetOpts(): SheetOptions {
+    if (!this.sheetOpen && this.cachedSheetOpts !== null) {
+      return this.cachedSheetOpts;
+    }
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      this.sheetOpen = false;
+    });
+    opts.preferType = SheetType.BOTTOM;
+    this.cachedSheetOpts = opts;
+    return opts;
   }
 
   private onSettingsRev(): void {
@@ -261,27 +283,7 @@ export struct SettingsHomeFilterPage {
       return;
     }
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
-    if (this.sheetKind === 'blockedUps') {
-      const parsed: BlockedUpEntry | null = parseBlockedUpInput(val);
-      if (parsed !== null) {
-        const lowerName: string = parsed.name.toLowerCase();
-        let dup: boolean = false;
-        for (let i = 0; i < next.blockedUps.length; i++) {
-          const cur: BlockedUpEntry = next.blockedUps[i];
-          if ((parsed.mid > 0 && cur.mid === parsed.mid) ||
-            (parsed.mid <= 0 && cur.mid <= 0 && cur.name.trim().toLowerCase() === lowerName)) {
-            dup = true;
-            break;
-          }
-        }
-        if (parsed.mid > 0) {
-          PrefsStore.addBlockedMid(parsed.mid);
-        }
-        if (!dup) {
-          next.blockedUps.push(parsed);
-        }
-      }
-    } else if (this.sheetKind === 'whitelistUps') {
+    if (this.sheetKind === 'whitelistUps') {
       const asNum: number = Number(val);
       next.whitelistUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
     } else if (this.sheetKind === 'onlyUps' && next.onlyUps.indexOf(val) < 0) {
@@ -302,15 +304,7 @@ export struct SettingsHomeFilterPage {
 
   private removeTagAt(idx: number): void {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
-    if (this.sheetKind === 'blockedUps') {
-      const removed: BlockedUpEntry | undefined = idx >= 0 && idx < next.blockedUps.length
-        ? next.blockedUps[idx]
-        : undefined;
-      next.blockedUps.splice(idx, 1);
-      if (removed !== undefined && removed.mid > 0) {
-        PrefsStore.removeBlockedMid(removed.mid);
-      }
-    } else if (this.sheetKind === 'whitelistUps') {
+    if (this.sheetKind === 'whitelistUps') {
       next.whitelistUps.splice(idx, 1);
     } else if (this.sheetKind === 'onlyUps') {
       next.onlyUps.splice(idx, 1);
@@ -554,8 +548,19 @@ export struct SettingsHomeFilterPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'blockedUps') {
+      BlockedUpsManageSheet({
+        onChanged: () => {
+          this.syncFromStore();
+        },
+        onOpenFullPage: () => {
+          this.sheetOpen = false;
+          const p: SettingsRouteParam = { anchorId: 'bl_ups' };
+          this.stack.pushPathByName('settings_blacklist', p);
+        }
+      })
     } else {
-      // 通用标签列表编辑（UP / 关键词 / 分区）
+      // 通用标签列表编辑（白名单 / 仅看 UP / 关键词 / 分区）
       Column({ space: 12 }) {
         Text(this.listSheetTitle())
           .fontSize(Tokens.fsSection)
@@ -933,11 +938,13 @@ export struct SettingsHomeFilterPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.person_badge_nosign'),
                 title: '屏蔽 UP',
-                valueText: this.filter.blockedUps.length > 0 ? (this.filter.blockedUps.length + ' 项') : '',
+                subtitle: '支持查看拉黑时间、填写拉黑备注与切换排序',
+                valueText: this.blockedUpTotalCount() > 0 ? (this.blockedUpTotalCount() + ' 项') : '',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_ups', 600),
                 onTap: () => { this.openSheet('blockedUps'); }
               })
+              .id('home_filter_blocked_ups_row')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.person_badge_checkmark'),
@@ -1125,9 +1132,7 @@ export struct SettingsHomeFilterPage {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
-      .bindSheet($$this.sheetOpen, this.filterSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.sheetOpen = false;
-      }))
+      .bindSheet($$this.sheetOpen, this.filterSheet(), this.filterSheetOpts())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

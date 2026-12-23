@@ -14,6 +14,7 @@ import {
   asObj,
   asStr,
   parseDashTrack,
+  parseSupportFormatCodecs,
   qualityLabelOf
 } from './BiliApiJson';
 
@@ -493,6 +494,7 @@ export class BiliBangumiApi {
         durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
       }
     }
+    const formatCodecs: Record<number, string[]> | undefined = parseSupportFormatCodecs(d['support_formats']);
     return {
       quality: asNum(d['quality'], qn),
       acceptQuality: acceptQ,
@@ -500,7 +502,8 @@ export class BiliBangumiApi {
       durationMs: asNum(d['timelength'], 0),
       dashVideos: dashVideos,
       dashAudios: dashAudios,
-      durlFallbackUrl: durlUrl
+      durlFallbackUrl: durlUrl,
+      formatCodecs: formatCodecs
     };
   }
 

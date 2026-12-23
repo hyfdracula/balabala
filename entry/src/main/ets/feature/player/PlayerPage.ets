@@ -68,6 +68,8 @@ import {
   replaceFreshStoryRoute
 } from '../../common/NavRouteHelper';
 import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
+import { QqShareHelper, QqShareLaunchOutcome } from '../../common/QqShareHelper';
+import { ShareVideoPayload } from '../../common/ShareCardRules';
 import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -233,6 +235,14 @@ import {
   PlayerCallbacks,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
+import {
+  BundleDolbyVisionStatus,
+  canBundlePlayDolbyVision,
+  dolbyVisionQualityBadgeText,
+  evaluateBundleDolbyVisionStatus,
+  formatDolbyVisionDowngradeToast,
+  formatDolbyVisionSwitchSuccessToast
+} from '../../core/player/DolbyVisionPolicy';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import {
   OFFLINE_CACHED_SUBTITLE_TRACK_ID,
@@ -4244,9 +4254,29 @@ export struct PlayerPage {
     HeroTransition.registerPlayer(destId, this.ensureHeroHandler());
   }
 
+  private currentBundleDolbyStatus(): BundleDolbyVisionStatus {
+    return evaluateBundleDolbyVisionStatus(
+      this.streamBundle,
+      SafeArea.isDisplayDolbyVisionSupported(),
+      PrefsStore.settings().dolbyVisionMode
+    );
+  }
+
+  private currentDolbyBadgeText(compact: boolean): string {
+    return dolbyVisionQualityBadgeText(
+      this.currentBundleDolbyStatus(),
+      SafeArea.isDisplayHdrSupported(),
+      compact
+    );
+  }
+
   private syncHdrDisplayState(active: boolean): void {
     const curIsUnsupportedDv: boolean = isDolbyVisionQuality(this.currentQuality) &&
-      !SafeArea.isDisplayDolbyVisionSupported();
+      !canBundlePlayDolbyVision(
+        this.streamBundle,
+        SafeArea.isDisplayDolbyVisionSupported(),
+        PrefsStore.settings().dolbyVisionMode
+      );
     const allowBoost: boolean = active && !curIsUnsupportedDv &&
       (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
     this.isHdrActive = allowBoost;
@@ -4337,7 +4367,12 @@ export struct PlayerPage {
       }
       return;
     }
-    const ladder: number[] = SafeArea.isDisplayDolbyVisionSupported()
+    const allowDvInLadder: boolean = canBundlePlayDolbyVision(
+      this.streamBundle,
+      SafeArea.isDisplayDolbyVisionSupported(),
+      PrefsStore.settings().dolbyVisionMode
+    );
+    const ladder: number[] = allowDvInLadder
       ? [127, 126, 125, 120, 116, 112, 80, 64, 32, 16]
       : [127, 125, 120, 116, 112, 80, 64, 32, 16];
     let nextQn: number = 0;
@@ -10348,7 +10383,8 @@ export struct PlayerPage {
       hdrPlayEnabled: cfg.hdrPlayEnabled,
       dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
       hdrSupported: SafeArea.isDisplayHdrSupported(),
-      smoothPriority: cfg.smoothPriority
+      smoothPriority: cfg.smoothPriority,
+      dolbyVisionMode: cfg.dolbyVisionMode
     });
   }
 
@@ -10593,12 +10629,17 @@ export struct PlayerPage {
           if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
             this.currentQuality = picked.id;
             if (isDolbyVisionQuality(bgmReqQn) && !isDolbyVisionQuality(picked.id) &&
-              !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
-              const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
-                SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-              Toast.playerInfo(no125
-                ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
-                : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
+              this.hasTrackForQuality(126)) {
+              const cfgNow: AppSettings = PrefsStore.settings();
+              Toast.playerInfo(formatDolbyVisionDowngradeToast(
+                this.currentBundleDolbyStatus(),
+                picked.id,
+                true,
+                this.hasTrackForQuality(125),
+                cfgNow.hdrPlayEnabled,
+                SafeArea.isDisplayHdrSupported(),
+                false
+              ));
             }
           }
         } else {
@@ -12181,12 +12222,17 @@ export struct PlayerPage {
         if (picked !== null && sessionSeq === this.videoSessionSeq && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
           this.currentQuality = picked.id;
           if (isDolbyVisionQuality(reqQn) && !isDolbyVisionQuality(picked.id) &&
-            !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
-            const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
-              SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-            Toast.playerInfo(no125
-              ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
-              : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
+            this.hasTrackForQuality(126)) {
+            const cfgNow: AppSettings = PrefsStore.settings();
+            Toast.playerInfo(formatDolbyVisionDowngradeToast(
+              this.currentBundleDolbyStatus(),
+              picked.id,
+              true,
+              this.hasTrackForQuality(125),
+              cfgNow.hdrPlayEnabled,
+              SafeArea.isDisplayHdrSupported(),
+              false
+            ));
           }
         }
       } else if (directMp4 !== '') {
@@ -13851,7 +13897,8 @@ export struct PlayerPage {
       hdrPlayEnabled: cfg.hdrPlayEnabled,
       dvSupported: dvSupported,
       hdrSupported: hdrSupported,
-      exactQuality: !autoFromFullscreen
+      exactQuality: !autoFromFullscreen,
+      dolbyVisionMode: cfg.dolbyVisionMode
     });
     if (noOpDecision.skipRebuild) {
       if (autoFromFullscreen) {
@@ -13861,14 +13908,16 @@ export struct PlayerPage {
         return;
       }
       Haptics.tick();
-      if (isDolbyVisionQuality(qn) && !dvSupported) {
-        const no125: boolean = noOpDecision.resolvedQn !== 125 && cfg.hdrPlayEnabled &&
-          hdrSupported && !this.hasTrackForQuality(125);
-        Toast.playerInfo(this.hasTrackForQuality(126)
-          ? (no125
-            ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn))
-            : ('当前设备暂不支持杜比视界色彩映射，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn)))
-          : ('当前设备暂不支持杜比视界，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn)));
+      if (isDolbyVisionQuality(qn) && !isDolbyVisionQuality(noOpDecision.resolvedQn)) {
+        Toast.playerInfo(formatDolbyVisionDowngradeToast(
+          this.currentBundleDolbyStatus(),
+          noOpDecision.resolvedQn,
+          this.hasTrackForQuality(126),
+          this.hasTrackForQuality(125),
+          cfg.hdrPlayEnabled,
+          hdrSupported,
+          true
+        ));
       } else if (noOpDecision.resolvedQn !== qn) {
         Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(noOpDecision.resolvedQn));
       }
@@ -13920,26 +13969,35 @@ export struct PlayerPage {
     if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
       this.currentQuality = picked.id;
       if (picked.id === effectivePlayQn) {
-        if (isHdrQuality(effectivePlayQn) && !SafeArea.isDisplayHdrSupported()) {
+        if (isDolbyVisionQuality(effectivePlayQn)) {
+          Toast.playerOk(formatDolbyVisionSwitchSuccessToast(
+            this.currentBundleDolbyStatus(),
+            SafeArea.isDisplayHdrSupported()
+          ));
+        } else if (isHdrQuality(effectivePlayQn) && !SafeArea.isDisplayHdrSupported()) {
           Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn) + '（当前屏幕以 SDR 映射显示）');
         } else {
           Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn));
         }
-      } else if (isDolbyVisionQuality(effectivePlayQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-        const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
-          SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
-        Toast.playerInfo(this.hasTrackForQuality(126)
-          ? (no125
-            ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
-            : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)))
-          : ('当前设备暂不支持杜比视界，已自动播放 ' + qualityLabelOf(picked.id)));
+      } else if (isDolbyVisionQuality(effectivePlayQn) && !isDolbyVisionQuality(picked.id)) {
+        Toast.playerInfo(formatDolbyVisionDowngradeToast(
+          this.currentBundleDolbyStatus(),
+          picked.id,
+          this.hasTrackForQuality(126),
+          this.hasTrackForQuality(125),
+          PrefsStore.settings().hdrPlayEnabled,
+          SafeArea.isDisplayHdrSupported(),
+          false
+        ));
       } else if (!autoFromFullscreen) {
         Toast.playerInfo('当前账号或片源暂不支持 ' + qualityLabelOf(effectivePlayQn) + '，当前为 ' + qualityLabelOf(picked.id));
       } else if (picked.id !== prevQuality) {
         Toast.playerOk('已切换至 ' + qualityLabelOf(picked.id));
       }
-    } else if (isDolbyVisionQuality(effectivePlayQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-      Toast.playerInfo('当前设备暂不支持杜比视界色彩映射，已自动降级播放');
+    } else if (isDolbyVisionQuality(effectivePlayQn) && !canBundlePlayDolbyVision(
+      this.streamBundle, SafeArea.isDisplayDolbyVisionSupported(), PrefsStore.settings().dolbyVisionMode
+    )) {
+      Toast.playerInfo('当前杜比视界策略触发自动降级播放');
     } else {
       Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn));
     }
@@ -14366,7 +14424,8 @@ export struct PlayerPage {
       dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
       hdrSupported: SafeArea.isDisplayHdrSupported(),
       isCellular: NetUtil.isCellular(),
-      smoothPriority: cfg.smoothPriority
+      smoothPriority: cfg.smoothPriority,
+      dolbyVisionMode: cfg.dolbyVisionMode
     });
   }
 
@@ -14441,7 +14500,8 @@ export struct PlayerPage {
           hdrPlayEnabled: cfg.hdrPlayEnabled,
           dvSupported: SafeArea.isDisplayDolbyVisionSupported(),
           hdrSupported: SafeArea.isDisplayHdrSupported(),
-          exactQuality: true
+          exactQuality: true,
+          dolbyVisionMode: cfg.dolbyVisionMode
         });
         if (effRestore > 0) {
           finalTargetQn = effRestore;
@@ -16550,6 +16610,58 @@ export struct PlayerPage {
     });
   }
 
+  private triggerShareQqArkCard(): void {
+    const url: string = this.currentShareUrl();
+    if (url === '') {
+      Toast.info('分享链接尚未就绪');
+      return;
+    }
+    Haptics.tap();
+    this.shareSheetOpen = false;
+    const payload: ShareVideoPayload = {
+      title: this.currentShareTitle(),
+      ownerName: this.currentShareOwnerName(),
+      url: url,
+      coverUrl: this.currentShareCover(),
+      durationSec: this.currentShareDurationSec(),
+      bvid: this.currentBvid,
+      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      isLive: this.param.isLive === true
+    };
+    void QqShareHelper.shareVideoArkCard(payload).then((res: QqShareLaunchOutcome) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        this.bumpLocalShareStat();
+        Toast.ok(res.message);
+      } else if (res.status === 'not_configured') {
+        Toast.info(res.message);
+        this.openQqShareSettingsPage();
+      } else if (res.status === 'qq_not_installed') {
+        Toast.info('未检测到手机 QQ 客户端，已改用封面图卡系统分享');
+        void ShareHelper.shareVideoPosterCard(payload).then((fallbackOk: boolean) => {
+          if (fallbackOk && !this.pageDisposed) {
+            this.bumpLocalShareStat();
+          }
+        });
+      } else if (res.status !== 'busy') {
+        Toast.err(res.message);
+      }
+    });
+  }
+
+  private openQqShareSettingsPage(): void {
+    this.shareSheetOpen = false;
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    this.stack.pushPathByName('settings_qq_share', null);
+  }
+
   @Builder
   shareSheet() {
     PlayerShareSheetView({
@@ -16594,6 +16706,12 @@ export struct PlayerPage {
       },
       onSharePosterCard: () => {
         this.triggerSharePosterCard();
+      },
+      onShareQqArkCard: () => {
+        this.triggerShareQqArkCard();
+      },
+      onOpenQqShareSettings: () => {
+        this.openQqShareSettingsPage();
       },
       onCopyLink: () => {
         const link: string = this.currentShareUrl();
@@ -17777,6 +17895,7 @@ export struct PlayerPage {
       hasDashVideos: this.streamBundle !== null && this.streamBundle.dashVideos.length > 0,
       isPlayingOffline: this.activeLocalFilePath !== '',
       offlineQualityLabel: this.activeOfflineQualityLabel,
+      dvBadgeText: this.playbackRev >= 0 ? this.currentDolbyBadgeText(false) : '',
       hasTrackForQnFn: (qn: number): boolean => this.hasTrackForQuality(qn),
       onSelectLiveQn: () => {},
       onSelectVodQn: (qn: number) => {
@@ -23505,6 +23624,7 @@ export struct PlayerPage {
               hasDashVideos: this.streamBundle !== null && this.streamBundle.dashVideos.length > 0,
               isPlayingOffline: this.activeLocalFilePath !== '',
               offlineQualityLabel: this.activeOfflineQualityLabel,
+              dvBadgeText: this.playbackRev >= 0 ? this.currentDolbyBadgeText(true) : '',
               playbackSpeed: this.playbackSpeed,
               subtitleTracks: this.subtitleTracks,
               subtitleOn: this.subtitleOn,

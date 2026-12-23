@@ -223,6 +223,22 @@ export class HomeFilterEngine {
     return '不限';
   }
 
+  private static cloneUpEntries(list: BlockedUpEntry[]): BlockedUpEntry[] {
+    const out: BlockedUpEntry[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const it: BlockedUpEntry = list[i];
+      const copy: BlockedUpEntry = { mid: it.mid, name: it.name };
+      if (it.blockedAt !== undefined && it.blockedAt > 0) {
+        copy.blockedAt = it.blockedAt;
+      }
+      if (it.note !== undefined && it.note !== '') {
+        copy.note = it.note;
+      }
+      out.push(copy);
+    }
+    return out;
+  }
+
   static cloneConfig(src: HomeFilterConfig): HomeFilterConfig {
     return {
       enabled: src.enabled,
@@ -233,8 +249,8 @@ export class HomeFilterEngine {
       minDurationSec: src.minDurationSec,
       maxDurationSec: src.maxDurationSec,
       maxPubAgeDays: src.maxPubAgeDays,
-      blockedUps: src.blockedUps.slice(),
-      whitelistUps: src.whitelistUps.slice(),
+      blockedUps: HomeFilterEngine.cloneUpEntries(src.blockedUps),
+      whitelistUps: HomeFilterEngine.cloneUpEntries(src.whitelistUps),
       onlyUps: src.onlyUps.slice(),
       blockedKeywords: src.blockedKeywords.slice(),
       onlyKeywords: src.onlyKeywords.slice(),

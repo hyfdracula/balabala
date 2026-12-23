@@ -17,13 +17,13 @@ import {
   VideoViewPoint
 } from '../../common/Types';
 import { AsrAudioSourceCandidate, isSpecialAsrAudioTrack } from '../../core/api/AsrAudioPolicy';
-import { isDolbyVisionQuality } from '../../core/api/BiliVideoApi';
 import { cloneCommentWithReplyDelta } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { ASPECT_MODES, formatSubStamp, formatVideoScale } from './PlayerModels';
 import { playerResolveSlideSeekSpanMs } from './PlayerGestureEngine';
+import { DOLBY_VISION_MODE_UNLOCK_ALL } from '../../core/player/DolbyVisionPolicy';
 import { resolveFullscreenDesiredQuality } from './PlayerQualitySwitchRules';
 
 export const IDLE_SHEET_OPTS: SheetOptions = {
@@ -224,7 +224,8 @@ export function playerResolveFullscreenTargetQuality(rawQn: number, cfg: AppSett
     SafeArea.isDisplayDolbyVisionSupported(),
     SafeArea.isDisplayHdrSupported(),
     NetUtil.isCellular(),
-    cfg.smoothPriority
+    cfg.smoothPriority,
+    cfg.dolbyVisionMode === DOLBY_VISION_MODE_UNLOCK_ALL
   );
 }
 

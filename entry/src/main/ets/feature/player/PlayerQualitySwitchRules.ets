@@ -7,7 +7,12 @@
  */
 
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
-import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality } from '../../core/api/BiliApiJson';
+import { isDolbyVisionQuality, isHdrQuality } from '../../core/api/BiliApiJson';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  canBundlePlayDolbyVision,
+  isDolbyVisionTrackPlayable
+} from '../../core/player/DolbyVisionPolicy';
 import { PlaybackTransport } from '../../core/player/PlaybackTransport';
 
 export interface SessionQualityPolicyInput {
@@ -20,6 +25,7 @@ export interface SessionQualityPolicyInput {
   dvSupported: boolean;
   hdrSupported: boolean;
   smoothPriority: string;
+  dolbyVisionMode?: string;
 }
 
 export interface EffectiveQualityResolveOptions {
@@ -29,6 +35,7 @@ export interface EffectiveQualityResolveOptions {
   dvSupported: boolean;
   hdrSupported: boolean;
   exactQuality: boolean;
+  dolbyVisionMode?: string;
 }
 
 export interface FullscreenQualityPlanInput {
@@ -46,6 +53,7 @@ export interface FullscreenQualityPlanInput {
   hdrSupported: boolean;
   isCellular: boolean;
   smoothPriority: string;
+  dolbyVisionMode?: string;
 }
 
 export interface FullscreenQualitySwitchPlan {
@@ -69,6 +77,7 @@ export interface SwitchQualityNoOpInput {
   dvSupported: boolean;
   hdrSupported: boolean;
   exactQuality: boolean;
+  dolbyVisionMode?: string;
 }
 
 export interface SwitchQualityNoOpDecision {
@@ -88,12 +97,13 @@ export function resolveFullscreenDesiredQuality(
   dvSupported: boolean,
   hdrSupported: boolean,
   isCellular: boolean = false,
-  smoothPriority: string = 'auto'
+  smoothPriority: string = 'auto',
+  allowDv126: boolean = false
 ): number {
   if (rawQn <= 0) {
     return 0;
   }
-  if (isDolbyVisionQuality(rawQn) && !dvSupported) {
+  if (isDolbyVisionQuality(rawQn) && !dvSupported && !allowDv126) {
     return (hdrPlayEnabled && hdrSupported) ? 125 : 120;
   }
   if (!isCellular && hdrPlayEnabled && hdrSupported && smoothPriority !== 'on' && rawQn === 120) {
@@ -122,6 +132,7 @@ export function resolveEffectiveTrackQualityFromBundle(
   if (bundle === null || targetQn <= 0) {
     return 0;
   }
+  const dvMode: string = options.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
   if (bundle.dashVideos.length > 0) {
     const picked: VideoStreamTrack = PlaybackTransport.pickBestVideoTrack(
       bundle.dashVideos,
@@ -131,15 +142,17 @@ export function resolveEffectiveTrackQualityFromBundle(
       options.hdrPlayEnabled,
       options.exactQuality,
       options.dvSupported,
-      options.hdrSupported
+      options.hdrSupported,
+      dvMode
     );
-    if (!options.dvSupported && isDolbyVisionTrack(picked)) {
+    if (!isDolbyVisionTrackPlayable(picked, options.dvSupported, dvMode)) {
       return Math.min(targetQn, 64);
     }
     return picked.id;
   }
   if (bundle.acceptQuality.length > 0) {
-    const effectiveTarget: number = (isDolbyVisionQuality(targetQn) && !options.dvSupported)
+    const allowDv126: boolean = canBundlePlayDolbyVision(bundle, options.dvSupported, dvMode);
+    const effectiveTarget: number = (isDolbyVisionQuality(targetQn) && !options.dvSupported && !allowDv126)
       ? ((options.hdrPlayEnabled && options.hdrSupported) ? 125 : 120)
       : targetQn;
     const avoidHdr: boolean = !options.hdrPlayEnabled && !isHdrQuality(effectiveTarget);
@@ -150,7 +163,7 @@ export function resolveEffectiveTrackQualityFromBundle(
       if (q <= 0) {
         continue;
       }
-      if (!options.dvSupported && isDolbyVisionQuality(q)) {
+      if (!options.dvSupported && !allowDv126 && isDolbyVisionQuality(q)) {
         continue;
       }
       if (avoidHdr && isHdrQuality(q)) {
@@ -182,6 +195,8 @@ export function planFullscreenQualitySwitch(input: FullscreenQualityPlanInput): 
     if (input.fullscreenQualitySetting <= 0) {
       return { shouldSwitch: false, targetQn: 0, rememberPortraitQn: 0, skippedBecauseMatched: false };
     }
+    const dvMode: string = input.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
+    const allowDv126: boolean = canBundlePlayDolbyVision(input.bundle, input.dvSupported, dvMode);
     const allowAutoHdr: boolean = !input.isCellular && input.hdrPlayEnabled &&
       input.hdrSupported && input.smoothPriority !== 'on';
     const desiredQn: number = resolveFullscreenDesiredQuality(
@@ -190,7 +205,8 @@ export function planFullscreenQualitySwitch(input: FullscreenQualityPlanInput): 
       input.dvSupported,
       input.hdrSupported,
       input.isCellular,
-      input.smoothPriority
+      input.smoothPriority,
+      allowDv126
     );
     if (desiredQn <= 0) {
       return { shouldSwitch: false, targetQn: 0, rememberPortraitQn: 0, skippedBecauseMatched: false };
@@ -201,7 +217,8 @@ export function planFullscreenQualitySwitch(input: FullscreenQualityPlanInput): 
       hdrPlayEnabled: input.hdrPlayEnabled,
       dvSupported: input.dvSupported,
       hdrSupported: input.hdrSupported,
-      exactQuality: false
+      exactQuality: false,
+      dolbyVisionMode: dvMode
     });
     const resolvedTarget: number = effectiveQn > 0 ? effectiveQn : desiredQn;
     if (resolvedTarget === input.currentQuality) {
@@ -228,7 +245,8 @@ export function planFullscreenQualitySwitch(input: FullscreenQualityPlanInput): 
       hdrPlayEnabled: input.hdrPlayEnabled,
       dvSupported: input.dvSupported,
       hdrSupported: input.hdrSupported,
-      exactQuality: true
+      exactQuality: true,
+      dolbyVisionMode: input.dolbyVisionMode
     }
   );
   const resolvedRestore: number = effectiveRestoreQn > 0 ? effectiveRestoreQn : input.portraitQualityBeforeFs;
@@ -251,7 +269,8 @@ export function evaluateSwitchQualityNoOp(input: SwitchQualityNoOpInput): Switch
     hdrPlayEnabled: input.hdrPlayEnabled,
     dvSupported: input.dvSupported,
     hdrSupported: input.hdrSupported,
-    exactQuality: input.exactQuality
+    exactQuality: input.exactQuality,
+    dolbyVisionMode: input.dolbyVisionMode
   });
   const resolvedQn: number = effectiveQn > 0 ? effectiveQn : input.requestedQn;
   if (!input.forceResync && !input.audioOnlyMode && !input.hasPlayError &&

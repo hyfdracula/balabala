@@ -520,6 +520,7 @@ export interface PlayStreamBundle {
   dashVideos: VideoStreamTrack[];
   dashAudios: VideoStreamTrack[];
   durlFallbackUrl: string;
+  formatCodecs?: Record<number, string[]>;
 }
 
 export interface DanmakuItem {

@@ -133,7 +133,8 @@ const FILTER_FIELDS: Set<string> = new Set<string>([
   'dafeiyuWords',
   'dafeiyuNames',
   'dafeiyuShowCount',
-  'accountBlockSyncMode'
+  'accountBlockSyncMode',
+  'localBlacklistSort'
 ]);
 
 const PLAYBACK_FIELDS: Set<string> = new Set<string>([
@@ -199,6 +200,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'wifiQuality',
   'fullscreenQuality',
   'hdrPlayEnabled',
+  'dolbyVisionMode',
   'sdrFullColorMode',
   'sdrFullColorStory',
   'sdrFullColorPip',

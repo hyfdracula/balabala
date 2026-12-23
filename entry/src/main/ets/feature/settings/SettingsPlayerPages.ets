@@ -32,6 +32,14 @@ import {
 } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import {
+  DOLBY_VISION_MODE_COMPAT,
+  DOLBY_VISION_MODE_DOWNGRADE,
+  DOLBY_VISION_MODE_UNLOCK_ALL,
+  dolbyVisionModeShortLabel,
+  dolbyVisionModeSummarySubtitle,
+  normalizeDolbyVisionMode
+} from '../../core/player/DolbyVisionPolicy';
+import {
   hasAnySdrColorHardwareSupport,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
@@ -122,7 +130,7 @@ const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
 
 const WIFI_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时优先降级 HDR 真彩 / 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（自动解锁兼容 Profile 8，无兼容层 Profile 5 安全降级 HDR 真彩 / 4K）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -134,7 +142,7 @@ const WIFI_QN_OPTS: PickOption[] = [
 
 const CELL_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解，耗流量较高）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时优先降级 HDR 真彩 / 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（自动解锁兼容 Profile 8，无兼容层 Profile 5 安全降级 HDR 真彩 / 4K）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -191,7 +199,7 @@ const ASPECT_MODE_OPTS: PickOption[] = [
 const FULLSCREEN_QN_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
   { id: '127', label: '8K 超高清', desc: '进入全屏自动切至 8K 超高清' },
-  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时优先降级 HDR 真彩 / 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（兼容 Profile 8 直出，Profile 5 降级 HDR 真彩 / 4K）' },
   { id: '125', label: 'HDR 真彩', desc: '进入全屏自动切至 HDR 真彩' },
   { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
   { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },
@@ -219,6 +227,24 @@ const SMOOTH_OPTS: PickOption[] = [
   { id: 'auto', label: '自动', desc: '按设备与网络自动平衡' },
   { id: 'on', label: '开启', desc: '收紧缓冲、起播最高 720P，极致省流流畅' },
   { id: 'off', label: '关闭', desc: '始终优先高画质与长预缓冲' }
+];
+
+const DOLBY_VISION_MODE_OPTS: PickOption[] = [
+  {
+    id: DOLBY_VISION_MODE_COMPAT,
+    label: '智能解锁（推荐）',
+    desc: '自动解锁带 HLG / HDR10 兼容基础层的杜比视界（Profile 8）直接硬解不降级 4K；仅对无兼容层的 Profile 5 安全降级 HDR 真彩 / 4K SDR 防紫绿偏色'
+  },
+  {
+    id: DOLBY_VISION_MODE_UNLOCK_ALL,
+    label: '全部解锁（含 Profile 5）',
+    desc: '对齐 PiliPlus：所有杜比视界画质均直接解锁播放，不前置降级 4K（未获杜比授权设备播放少数 Profile 5 片源可能偏色，若解码报错仍自动兜底）'
+  },
+  {
+    id: DOLBY_VISION_MODE_DOWNGRADE,
+    label: '始终降级（旧版兼容）',
+    desc: '保持原有保守行为，所有杜比视界片源均自动降级至 HDR 真彩或 4K SDR'
+  }
 ];
 
 const ENGINE_OPTS: PickOption[] = [
@@ -2510,6 +2536,18 @@ export struct SettingsPlayerPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'dolbyVisionMode') {
+      OptionSheetContent({
+        title: '杜比视界播放策略',
+        options: DOLBY_VISION_MODE_OPTS,
+        selectedId: normalizeDolbyVisionMode(this.cfg.dolbyVisionMode),
+        onPick: (id: string) => {
+          const nextMode: string = normalizeDolbyVisionMode(id);
+          this.save((c: AppSettings) => { c.dolbyVisionMode = nextMode; });
+          this.sheetOpen = false;
+          Toast.ok('杜比视界策略已切换为：' + dolbyVisionModeShortLabel(nextMode));
+        }
+      })
     } else if (this.sheetKind === 'wifiAudio') {
       OptionSheetContent({
         title: 'Wi-Fi 默认音质',
@@ -4192,8 +4230,8 @@ export struct SettingsPlayerPage {
                   icon: $r('sys.symbol.hdr'),
                   title: 'HDR 高动态范围播放（含 HDR Vivid）',
                   subtitle: SafeArea.getSupportedHdrFormatLabels().length > 0
-                    ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩并开启广色域与峰值提亮（杜比视界优先降级 HDR 真彩，无轨时降级 4K SDR）')
-                    : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界优先降级 HDR 真彩，无轨时降级 4K SDR）',
+                    ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩与兼容层杜比视界（Profile 8）并开启广色域与峰值提亮')
+                    : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩 / 兼容层杜比视界并由系统映射为 SDR',
                   isOn: this.cfg.hdrPlayEnabled,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_quality', 720),
@@ -4201,6 +4239,21 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
               }
+              SettingsLinkRow({
+                icon: $r('sys.symbol.hd_square_fill'),
+                title: '杜比视界播放策略',
+                subtitle: dolbyVisionModeSummarySubtitle(
+                  this.cfg.dolbyVisionMode,
+                  SafeArea.isDisplayDolbyVisionSupported()
+                ),
+                valueText: dolbyVisionModeShortLabel(this.cfg.dolbyVisionMode),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
+                onTap: () => { this.openSheet('dolbyVisionMode'); }
+              })
+                .id('settings_dolby_vision_mode_row')
+              SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.paintpalette'),
                 title: 'SDR 全彩视频增强（类全彩视频）',

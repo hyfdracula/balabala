@@ -3,10 +3,20 @@ import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { DiagLog } from '../../common/DiagLog';
+import { SafeArea } from '../../common/SafeArea';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { CDN_PRESET_NODES, NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import {
+  DOLBY_VISION_MODE_COMPAT,
+  DOLBY_VISION_MODE_DOWNGRADE,
+  inspectAndPatchMp4InitDolbyVision,
+  Mp4DvInitInspectResult,
+  needsDolbyVisionBaseLayerNormalize,
+  normalizeDolbyVisionMode,
+  normalizeMpdCodecForDolbyVision
+} from './DolbyVisionPolicy';
 import {
   ByteSpan,
   ChunkSpeedVerdict,
@@ -210,7 +220,9 @@ export function buildBiliDashMpdMulti(
   videoTracks: VideoStreamTrack[],
   selectedAudio: VideoStreamTrack | null,
   videoUrlOverrides: string[] = [],
-  audioBaseUrlOverride: string = ''
+  audioBaseUrlOverride: string = '',
+  dvSupported: boolean = false,
+  dvMode: string = DOLBY_VISION_MODE_COMPAT
 ): string {
   const durSec: number = Math.max(1, bundle.durationMs / 1000);
   const firstV: VideoStreamTrack = videoTracks[0];
@@ -225,7 +237,8 @@ export function buildBiliDashMpdMulti(
 
   for (let i = 0; i < videoTracks.length; i++) {
     const vt: VideoStreamTrack = videoTracks[i];
-    const vCodecs: string = vt.codecs !== '' ? vt.codecs : 'avc1.640028';
+    const rawCodecs: string = vt.codecs !== '' ? vt.codecs : 'avc1.640028';
+    const vCodecs: string = normalizeMpdCodecForDolbyVision(rawCodecs, dvSupported, dvMode);
     const vFps: string = vt.frameRate !== '' ? vt.frameRate : '30';
     const vW: number = vt.width > 0 ? vt.width : 1920;
     const vH: number = vt.height > 0 ? vt.height : 1080;
@@ -340,6 +353,7 @@ interface ProxyTrackTarget {
   head: TrackHeadSlot | null;
   redirectSegments: boolean;
   isAudio: boolean;
+  patchCompatDvInit: boolean;
   bandwidth: number;
   qualityId: number;
   width: number;
@@ -1885,7 +1899,9 @@ export class LocalMpdServer {
     }
     const sid: number = ++this.seq;
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
-    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio);
+    const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+    const dvMode: string = normalizeDolbyVisionMode(PrefsStore.settings().dolbyVisionMode);
+    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, [], '', dvSupported, dvMode);
     let aTarget: ProxyTrackTarget | null = null;
     if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
       const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
@@ -1896,6 +1912,7 @@ export class LocalMpdServer {
         head: null,
         redirectSegments: false,
         isAudio: true,
+        patchCompatDvInit: false,
         bandwidth: selectedAudio.bandwidth,
         qualityId: selectedAudio.id,
         width: 0,
@@ -1963,6 +1980,7 @@ export class LocalMpdServer {
       head: null,
       redirectSegments: false,
       isAudio: true,
+      patchCompatDvInit: false,
       bandwidth: 0,
       qualityId: 0,
       width: 0,
@@ -2066,12 +2084,16 @@ export class LocalMpdServer {
       this.removeSlotFromCache(staleKeys[i]);
     }
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
+    const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+    const dvMode: string = normalizeDolbyVisionMode(PrefsStore.settings().dolbyVisionMode);
     const vOverrides: string[] = [];
     const vTargets: ProxyTrackTarget[] = [];
     for (let i = 0; i < videoTracks.length; i++) {
       const vt: VideoStreamTrack = videoTracks[i];
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
+      const patchDvInit: boolean = !dvSupported && dvMode !== DOLBY_VISION_MODE_DOWNGRADE &&
+        needsDolbyVisionBaseLayerNormalize(vt.codecs);
       // 播中切换清晰度 / 断点续播（seekStart=true）仅预热 init+sidx，严禁拉取无用的 0:00 2.5MB 首段挤占跳转分片带宽
       const head: TrackHeadSlot | null = (i === 0 && !seekStart)
         ? this.createVideoPrewarmSlot(vt, mime)
@@ -2083,6 +2105,7 @@ export class LocalMpdServer {
         head: head,
         redirectSegments: redirectSegments,
         isAudio: false,
+        patchCompatDvInit: patchDvInit,
         bandwidth: vt.bandwidth,
         qualityId: vt.id,
         width: vt.width,
@@ -2110,6 +2133,7 @@ export class LocalMpdServer {
         head: aHead,
         redirectSegments: redirectSegments,
         isAudio: true,
+        patchCompatDvInit: false,
         bandwidth: selectedAudio.bandwidth,
         qualityId: selectedAudio.id,
         width: 0,
@@ -2122,7 +2146,7 @@ export class LocalMpdServer {
         readAheadAnchor: 0
       };
     }
-    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
+    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy, dvSupported, dvMode);
     const cleanInitSpeed: number = Number.isFinite(initialSpeed) && initialSpeed > 0 ? initialSpeed : 1.0;
     this.registerSession(sid, {
       boundPort: this.port,
@@ -2442,6 +2466,13 @@ export class LocalMpdServer {
           'Connection: close\r\n\r\n';
         const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
         const bodySlice: Uint8Array = this.copySlotRange(slot, parsed.start, serveEnd);
+        if (parsed.start === 0 && target.patchCompatDvInit && bodySlice.byteLength >= 64) {
+          const dvRes: Mp4DvInitInspectResult = inspectAndPatchMp4InitDolbyVision(bodySlice, true);
+          if (dvRes.patched) {
+            DiagLog.record('PROXY', 'dv-init-patch ' + dvRes.sampleEntryFourCc + '->' + dvRes.patchedToFourCc +
+              ' p=' + String(dvRes.dvProfile) + ' ccid=' + String(dvRes.blCompatId));
+          }
+        }
         const merged: Uint8Array = new Uint8Array(hdrBytes.byteLength + bodySlice.byteLength);
         merged.set(hdrBytes, 0);
         merged.set(bodySlice, hdrBytes.byteLength);
@@ -2525,8 +2556,24 @@ export class LocalMpdServer {
             if (slot.chunks.length === 0) {
               break;
             }
+            // 若该轨需对 fMP4 init 盒做 Profile 8 兼容层 FourCC 归一化，首块从 0 起读时确保完整覆盖 moov/stsd（<=8KB）再写出
+            if (cursor === 0 && target.patchCompatDvInit && !slot.done &&
+              slot.receivedBytes < Math.min(slotCapEnd + 1, 8192)) {
+              await this.waitForSlotProgress(slot, Math.min(slotCapEnd + 1, 8192), false, 1200, isConnDead);
+              if (slot.chunks.length === 0 || isConnDead() || writerDead || writer.hasError()) {
+                break;
+              }
+            }
             const chunkEnd: number = Math.min(slotCapEnd, slot.receivedBytes - 1);
-            writer.enqueue(this.copySlotRange(slot, cursor, chunkEnd));
+            const sliceBytes: Uint8Array = this.copySlotRange(slot, cursor, chunkEnd);
+            if (cursor === 0 && target.patchCompatDvInit && sliceBytes.byteLength >= 64) {
+              const dvRes: Mp4DvInitInspectResult = inspectAndPatchMp4InitDolbyVision(sliceBytes, true);
+              if (dvRes.patched) {
+                DiagLog.record('PROXY', 'dv-init-stream-patch ' + dvRes.sampleEntryFourCc + '->' + dvRes.patchedToFourCc +
+                  ' p=' + String(dvRes.dvProfile) + ' ccid=' + String(dvRes.blCompatId));
+              }
+            }
+            writer.enqueue(sliceBytes);
             if (sess !== undefined) {
               sess.lastDeliveryMs = Date.now();
             }
@@ -4787,7 +4834,8 @@ export class LocalMpdServer {
               target.mimeType,
               target.isAudio,
               isConnDead,
-              setActiveCancel
+              setActiveCancel,
+              target.patchCompatDvInit
             );
           } finally {
             sess.activeUpstreamFetches = Math.max(0, sess.activeUpstreamFetches - 1);
@@ -4932,7 +4980,8 @@ export class LocalMpdServer {
     defaultMime: string,
     isAudio: boolean,
     isConnDead: () => boolean,
-    setActiveCancel: (fn: (() => void) | null) => void
+    setActiveCancel: (fn: (() => void) | null) => void,
+    patchCompatDvInit: boolean = false
   ): Promise<BoundedChunkResult> {
     const holder: RefCountedRcpSession = this.acquireMediaSession();
     const sess: rcp.Session = holder.session;
@@ -4957,6 +5006,33 @@ export class LocalMpdServer {
     let cachedContentType: string = '';
     const fetchStartMs: number = Date.now();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+    const bufferTinyDvInit: boolean = patchCompatDvInit && isRangeReq && reqStart === 0 && reqEnd >= 64 && reqEnd <= 65535;
+    const tinyDvInitChunks: Uint8Array[] = [];
+    let tinyDvInitFlushed: boolean = false;
+    const flushTinyDvInitIfNeeded = (): void => {
+      if (!bufferTinyDvInit || tinyDvInitFlushed || tinyDvInitChunks.length === 0) {
+        return;
+      }
+      tinyDvInitFlushed = true;
+      let totalLen: number = 0;
+      for (let i = 0; i < tinyDvInitChunks.length; i++) {
+        totalLen += tinyDvInitChunks[i].byteLength;
+      }
+      const combined: Uint8Array = new Uint8Array(totalLen);
+      let off: number = 0;
+      for (let i = 0; i < tinyDvInitChunks.length; i++) {
+        combined.set(tinyDvInitChunks[i], off);
+        off += tinyDvInitChunks[i].byteLength;
+      }
+      if (combined.byteLength >= 64) {
+        const dvRes: Mp4DvInitInspectResult = inspectAndPatchMp4InitDolbyVision(combined, true);
+        if (dvRes.patched) {
+          DiagLog.record('PROXY', 'dv-init-tail-patch ' + dvRes.sampleEntryFourCc + '->' + dvRes.patchedToFourCc +
+            ' p=' + String(dvRes.dvProfile) + ' ccid=' + String(dvRes.blCompatId));
+        }
+      }
+      writer.enqueue(combined);
+    };
 
     const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(upstreamRangeHdr));
     const cancelReqOnly = (): void => {
@@ -5130,8 +5206,16 @@ export class LocalMpdServer {
           }
           take = Math.min(len, remain);
         }
-        writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
+        const copySlice: Uint8Array = new Uint8Array(incomingData.slice(0, take));
+        if (bufferTinyDvInit) {
+          tinyDvInitChunks.push(copySlice);
+        } else {
+          writer.enqueue(copySlice);
+        }
         sentBytes += take;
+        if (bufferTinyDvInit && chunkExpectedBytes > 0 && sentBytes >= chunkExpectedBytes) {
+          flushTinyDvInitIfNeeded();
+        }
         if (isWhole200Passthrough && chunkExpectedBytes > 0 && sentBytes >= chunkExpectedBytes) {
           cancelReqOnly();
         }
@@ -5157,6 +5241,9 @@ export class LocalMpdServer {
       const resp: rcp.Response = await sess.fetch(req);
       if (upstreamStatus === 0 && resp.statusCode > 0) {
         upstreamStatus = resp.statusCode;
+      }
+      if (!isConnDead() && !writer.hasError()) {
+        flushTinyDvInitIfNeeded();
       }
     } catch (_re) {
       fetchFailed = true;
