@@ -1,3 +1,4 @@
+import { ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
@@ -34,17 +35,84 @@ export struct RichEmoteText {
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
   @Prop copyable: boolean = false;
+  @Prop copyAllMenuLabel: string = '';
+  @Prop copyAllMenuId: string = 'balabala_rich_copy_all';
+  @Prop @Watch('onCloseSelectionRevChange') closeSelectionRev: number = 0;
   onLinkClick?: (link: CommentJumpLink) => void;
   onTimestampClick?: (sec: number, label: string) => void;
   onSelectionActiveChange?: (active: boolean) => void;
   onCopyText?: (copied: string) => void;
+  onCopyAllText?: () => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
+  private readonly textController: TextController = new TextController();
+  private readonly copyEditMenuOptions: EditMenuOptions = {
+    onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
+      if (!this.copyable || this.copyAllMenuLabel === '' || this.onCopyAllText === undefined) {
+        return menuItems;
+      }
+      const copyAllId: TextMenuItemId = TextMenuItemId.of(
+        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
+      );
+      const out: Array<TextMenuItem> = [];
+      let inserted: boolean = false;
+      for (let i = 0; i < menuItems.length; i++) {
+        const item: TextMenuItem = menuItems[i];
+        out.push(item);
+        if (!inserted && item.id.equals(TextMenuItemId.COPY)) {
+          out.push({
+            content: this.copyAllMenuLabel,
+            id: copyAllId
+          });
+          inserted = true;
+        }
+      }
+      if (!inserted) {
+        out.push({
+          content: this.copyAllMenuLabel,
+          id: copyAllId
+        });
+      }
+      return out;
+    },
+    onMenuItemClick: (menuItem: TextMenuItem, _range: TextRange): boolean => {
+      if (!this.copyable || this.onCopyAllText === undefined) {
+        return false;
+      }
+      const copyAllId: TextMenuItemId = TextMenuItemId.of(
+        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
+      );
+      if (menuItem.id.equals(copyAllId)) {
+        this.clearSelectionAndMenu();
+        this.onCopyAllText();
+        return true;
+      }
+      return false;
+    }
+  };
 
   aboutToAppear(): void {
     void BiliEmoteApi.ensureRemoteLoaded();
+  }
+
+  private clearSelectionAndMenu(): void {
+    try {
+      this.textController.setTextSelection(-1, -1);
+    } catch (_e) {
+    }
+    try {
+      this.textController.closeSelectionMenu();
+    } catch (_e) {
+    }
+  }
+
+  private onCloseSelectionRevChange(): void {
+    if (this.closeSelectionRev <= 0) {
+      return;
+    }
+    this.clearSelectionAndMenu();
   }
 
   private segments(): RichTextSegment[] {
@@ -98,7 +166,7 @@ export struct RichEmoteText {
   }
 
   build() {
-    Text() {
+    Text('', { controller: this.textController }) {
       if (this.prefixText !== '') {
         Span(this.prefixText)
           .fontSize(this.fontSizeVal)
@@ -169,6 +237,9 @@ export struct RichEmoteText {
     .constraintSize(this.maxWidthVal > 0 ? { maxWidth: this.maxWidthVal } : {})
     .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
     .textSelectable(this.copyable ? TextSelectableMode.SELECTABLE_UNFOCUSABLE : TextSelectableMode.UNSELECTABLE)
+    .caretColor(this.pal.accent)
+    .selectedBackgroundColor(this.pal.accentGlow)
+    .editMenuOptions(this.copyEditMenuOptions)
     .draggable(false)
     .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
       if (!this.copyable) {
@@ -183,7 +254,9 @@ export struct RichEmoteText {
       if (!this.copyable) {
         return;
       }
+      ClipboardLinkDetector.markSelfCopied();
       Haptics.soft();
+      this.clearSelectionAndMenu();
       if (this.onCopyText !== undefined) {
         this.onCopyText(copied);
       }

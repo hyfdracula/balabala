@@ -306,6 +306,7 @@ import {
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   getSdrColorCapabilities,
+  isAiHdrHardwareSupported,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
@@ -673,6 +674,18 @@ import {
   resolvePortraitExpandProgress
 } from './PlayerPortraitExpandRules';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
+import { PlayerFsCommentDrawer } from './PlayerFsCommentDrawer';
+import {
+  geoFsCommentDrawerWidth,
+  geoFsCommentStageWidth,
+  playerCanOpenFsCommentDrawer,
+  playerDetectEnteredFromLandscape,
+  PlayerLandscapeFsBackAction,
+  playerResolveLandscapeFsBackAction,
+  playerShouldEnterLandscapeFsOnAppear,
+  playerShouldPreserveLandscapeOnPageExit,
+  resolvePlayerUiProgressSyncGapMs
+} from './PlayerLandscapeDeskRules';
 import { PlayerPickedDanmakuOverlay } from './PlayerPickedDanmakuOverlay';
 import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerSetSubtitleBtnMode, playerSetSubtitleBtnTapMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
 import {
@@ -948,6 +961,7 @@ export struct PlayerPage {
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
   private lastWinLandscape: boolean = false;
+  private enteredFromLandscape: boolean = false;
   private autoRotateSuppressUntil: number = 0;
   private pendingManualOrient: PlayerPendingManualOrient = '';
   private modalBlockedOrientFlip: boolean = false;
@@ -1216,6 +1230,7 @@ export struct PlayerPage {
   @State private staffFollowPendingRev: number = 0;
   private staffFollowPendingMids: Set<number> = new Set<number>();
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
+  @State private fsCommentDrawerOpen: boolean = false;
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
   @State private dmListSheetOpen: boolean = false;
@@ -1307,11 +1322,13 @@ export struct PlayerPage {
   private lastCommentLinkTapAt: number = 0;
   private lastCommentLongPressAt: number = 0;
   private commentTextSelecting: boolean = false;
+  private introTextSelecting: boolean = false;
   private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
   private readonly keyAnchorId: string = KeyboardShortcuts.allocId('player_key_anchor');
   private readonly keyDedupState: KeyDedupState = createKeyDedupState();
   private readonly kbdRightCtrl: KeyboardRightHoldController = new KeyboardRightHoldController();
   private commentListScroller: Scroller = new Scroller();
+  private fsCommentScroller: Scroller = new Scroller();
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
   private commentExpandPullAccum: number = 0;
@@ -1791,6 +1808,12 @@ export struct PlayerPage {
     if (prevTab === nextId) {
       return;
     }
+    if (nextId !== 'intro') {
+      this.introTextSelecting = false;
+    }
+    if (nextId !== 'comments') {
+      this.commentTextSelecting = false;
+    }
     this.resetCommentPanelHeaderState();
     const willExpandCollapsed: boolean = nextId !== 'comments' && this.videoCollapsed;
     const applyTab = (): void => {
@@ -2113,15 +2136,15 @@ export struct PlayerPage {
         }
         if (!this.isDraggingSlider) {
           const nowTs: number = Date.now();
-          let minGapMs: number = 0;
-          if (this.audioOnlyMode) {
-            minGapMs = this.controlsVisible ? 250 : 500;
-          } else if (!this.controlsVisible) {
-            minGapMs = this.shouldShowHiddenBottomProgress() ? 250 : 500;
-          } else if (this.longPressBoosting) {
-            minGapMs = 250;
-          }
-          if (shouldDispatchUiProgressUpdate(false, nowTs, this.lastUiTimeSyncTs, minGapMs)) {
+          const minGapMs: number = resolvePlayerUiProgressSyncGapMs({
+            isDraggingSlider: false,
+            controlsVisible: this.controlsVisible,
+            hiddenBottomProgressVisible: this.shouldShowHiddenBottomProgress(),
+            audioOnlyMode: this.audioOnlyMode,
+            longPressBoosting: this.longPressBoosting,
+            hasProgressDependentSheetOpen: this.dmListSheetOpen || this.sponsorSheetOpen
+          });
+          if (minGapMs >= 0 && shouldDispatchUiProgressUpdate(false, nowTs, this.lastUiTimeSyncTs, minGapMs)) {
             this.lastUiTimeSyncTs = nowTs;
             this.currentMs = ms;
           }
@@ -2352,14 +2375,33 @@ export struct PlayerPage {
     this.pendingFoldModeReconcile = false;
     this.foldTransitionSuppressUntil = 0;
     this.lastWinLandscape = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
+    this.enteredFromLandscape = playerDetectEnteredFromLandscape(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.lastLargeScreen,
+      SafeArea.isCurrentMultiWindow()
+    );
     this.progressPersistedOnExit = false;
     this.latestTimeUpdateMs = 0;
     this.latestTimeUpdateSessionSeq = 0;
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     this.fromStoryLandscapeFs = this.param.fromStoryLandscapeFs === true;
     this.pendingPopToStoryOnPortrait = false;
-    this.sessionFsOrientOverride = this.param.startLandscapeFullscreen === true ? 'landscape' : 'none';
-    if ((this.param.startLandscapeFullscreen === true ||
+    this.sessionFsOrientOverride = (this.param.startLandscapeFullscreen === true || this.enteredFromLandscape) ? 'landscape' : 'none';
+    if (playerShouldEnterLandscapeFsOnAppear({
+      enteredFromLandscape: this.enteredFromLandscape,
+      canAutoRotate: this.canAutoRotateFullscreen(),
+      isFullscreen: this.isFullscreen,
+      isLargeScreen: this.lastLargeScreen,
+      isMultiWindow: SafeArea.isCurrentMultiWindow()
+    })) {
+      this.isFullscreen = true;
+      this.infoPanelMounted = false;
+      if (hasCommentJump && this.canOpenFsCommentDrawerNow()) {
+        this.fsCommentDrawerOpen = true;
+      }
+      void SafeArea.setFullscreenPlayer(true, false, true, cfg.autoRotatePlayer);
+    } else if ((this.param.startLandscapeFullscreen === true ||
       (cfg.autoFullscreenOnEnter && !hasCommentJump && playerShouldAllowAutoFullscreenWithAudioOnly(this.audioOnlyMode))) &&
       !this.isFullscreen) {
       this.isFullscreen = true;
@@ -2808,6 +2850,7 @@ export struct PlayerPage {
     this.pendingExitFsReturnComments = false;
     this.subSheetDismissing = false;
     this.commentTextSelecting = false;
+    this.introTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
@@ -2867,7 +2910,7 @@ export struct PlayerPage {
       HomeRcmdCache.onPlayerRouteExited();
     }
     if (this.isFullscreen) {
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      this.exitFullscreenForPageLeave();
     } else {
       void SafeArea.releasePlayerPortraitLock();
     }
@@ -4152,7 +4195,7 @@ export struct PlayerPage {
       HomeRcmdCache.onPlayerRouteExited();
     }
     if (this.isFullscreen) {
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      this.exitFullscreenForPageLeave();
     } else {
       void SafeArea.releasePlayerPortraitLock();
     }
@@ -4859,8 +4902,120 @@ export struct PlayerPage {
     }
   }
 
+  private canOpenFsCommentDrawerNow(): boolean {
+    return playerCanOpenFsCommentDrawer({
+      isFullscreen: this.isFullscreen,
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      isLive: this.param.isLive === true,
+      hideVideoComments: PrefsStore.settings().hideVideoComments,
+      videoCollapsed: this.isVideoCollapsedActive(),
+      audioOnlyMode: this.audioOnlyMode
+    });
+  }
+
+  private isFsCommentSplitActive(): boolean {
+    return this.fsCommentDrawerOpen && this.canOpenFsCommentDrawerNow();
+  }
+
+  private fsCommentDrawerWidth(): number {
+    return this.isFsCommentSplitActive() ? geoFsCommentDrawerWidth(this.winWidthVp) : 0;
+  }
+
+  private fsCommentRightSafePad(): number {
+    const cutout = parseCutoutSnapshot(this.cutoutBoundsVp);
+    return cutout !== null && cutout.right.width > 0 ? Math.ceil(cutout.right.width) + 8 : 14;
+  }
+
+  private fsCommentCountBadgeText(): string {
+    const total: number = this.commentServerTotal > 0
+      ? this.commentServerTotal
+      : (this.detail !== null && this.detail.replyCount > 0 ? this.detail.replyCount : this.comments.length);
+    return total > 0 ? Format.count(total) : '';
+  }
+
+  private shouldPreserveLandscapeOnExit(): boolean {
+    return playerShouldPreserveLandscapeOnPageExit({
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      enteredFromLandscape: this.enteredFromLandscape,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      isSystemRotationLocked: SafeArea.isSystemRotationLocked(),
+      autoRotatePlayer: PrefsStore.settings().autoRotatePlayer
+    });
+  }
+
+  private exitFullscreenForPageLeave(): void {
+    if (this.shouldPreserveLandscapeOnExit()) {
+      void SafeArea.exitFullscreenPreserveOrientation();
+    } else {
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+  }
+
+  private leaveFullscreenForSubPage(): void {
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.fsCommentDrawerOpen = false;
+      this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
+      this.exitFullscreenForPageLeave();
+    }
+  }
+
+  private handleFullscreenBackStep(allowDrawerClose: boolean): boolean {
+    if (!this.isFullscreen) {
+      return false;
+    }
+    const fsBack: PlayerLandscapeFsBackAction = playerResolveLandscapeFsBackAction({
+      isFullscreen: this.isFullscreen,
+      fsCommentDrawerOpen: allowDrawerClose && this.fsCommentDrawerOpen,
+      enteredFromLandscape: this.enteredFromLandscape,
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      fromStoryLandscapeFs: this.fromStoryLandscapeFs
+    });
+    if (fsBack === 'close_comment_drawer') {
+      this.fsCommentDrawerOpen = false;
+      this.stageW = this.effectiveStageW();
+      this.scheduleAutoHideControls();
+      return true;
+    }
+    if (fsBack === 'pop_preserve_landscape') {
+      this.fsCommentDrawerOpen = false;
+      return false;
+    }
+    this.toggleFullscreen();
+    return true;
+  }
+
+  private toggleFsCommentDrawer(): void {
+    Haptics.tap();
+    this.dismissPickedDanmaku();
+    this.fsFloatingPanel = '';
+    this.layoutAdjustOpen = false;
+    this.playlistSheetOpen = false;
+    if (!this.canOpenFsCommentDrawerNow()) {
+      this.fsCommentDrawerOpen = false;
+      return;
+    }
+    const nextOpen: boolean = !this.fsCommentDrawerOpen;
+    if (nextOpen && this.comments.length === 0 && !this.commentsLoading && !this.commentClosed && this.currentAid > 0) {
+      void this.reloadComments(this.commentSortMode);
+    }
+    this.fsCommentDrawerOpen = nextOpen;
+    this.stageW = this.effectiveStageW();
+    this.scheduleAutoHideControls();
+  }
+
   /** 同步计算当前舞台逻辑宽度（直接锚定实时窗口尺寸，避免横竖屏旋转首帧沿用滞后的 onAreaChange 旧值） */
   private effectiveStageW(): number {
+    if (this.isFsCommentSplitActive()) {
+      return geoFsCommentStageWidth(this.winWidthVp, this.fsCommentDrawerWidth());
+    }
     return geoEffectiveStageW(this.layoutVp());
   }
 
@@ -5035,6 +5190,7 @@ export struct PlayerPage {
       this.cancelPortraitExpandDrag();
     }
     this.commentTextSelecting = false;
+    this.introTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
   }
 
@@ -5466,7 +5622,8 @@ export struct PlayerPage {
       if (primaryTouch === undefined || !bounds.eligible) { return; }
       const res: PanelTouchMoveOutcome = this.portraitExpandTracker.onTouchMove(
         primaryTouch.windowX, primaryTouch.windowY, now, bounds, this.portraitStageExpanded,
-        this.isVideoCollapsedActive(), this.hasAnySheetOpen(), this.heroActive, this.commentTextSelecting,
+        this.isVideoCollapsedActive(), this.hasAnySheetOpen(), this.heroActive,
+        this.commentTextSelecting || this.introTextSelecting,
         this.windowRotating, this.isOrientationTransitioning, (now - this.videoCollapseChangedAt) < 380
       );
       if (res.captured) {
@@ -5714,6 +5871,7 @@ export struct PlayerPage {
       subSheetDismissing: this.subSheetDismissing,
       anySheetOpen: this.hasAnySheetOpen(),
       commentTextSelecting: this.commentTextSelecting,
+      introTextSelecting: this.introTextSelecting,
       portraitExpandDragging: this.portraitExpandDragging
     });
   }
@@ -5764,6 +5922,12 @@ export struct PlayerPage {
     }
     if (this.fsFloatingPanel !== '') {
       this.fsFloatingPanel = '';
+      this.scheduleAutoHideControls();
+      return true;
+    }
+    if (this.fsCommentDrawerOpen) {
+      this.fsCommentDrawerOpen = false;
+      this.stageW = this.effectiveStageW();
       this.scheduleAutoHideControls();
       return true;
     }
@@ -7805,6 +7969,8 @@ export struct PlayerPage {
   private onFullscreenStateChange(): void {
     if (this.isFullscreen) {
       SafeArea.refreshCutout();
+    } else if (this.fsCommentDrawerOpen) {
+      this.fsCommentDrawerOpen = false;
     }
     this.syncKeepScreenOnState(false);
     this.syncPlayerBottomFabState(false);
@@ -8539,12 +8705,7 @@ export struct PlayerPage {
     this.subtitleSheetOpen = false;
     this.moreSheetOpen = false;
     this.fsFloatingPanel = '';
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      this.infoPanelMounted = true;
-      this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
-    }
+    this.leaveFullscreenForSubPage();
     this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
   }
 
@@ -9018,6 +9179,7 @@ export struct PlayerPage {
     if (!this.hasExternalPlaylist()) { return; }
     Haptics.tap();
     this.fsFloatingPanel = '';
+    this.fsCommentDrawerOpen = false;
     this.flushLiveWatchProgressForPicker(false);
     this.playlistSheetOpen = true;
     this.scheduleAutoHideControls();
@@ -9522,6 +9684,7 @@ export struct PlayerPage {
     this.clearSubSheetDismissFallbackTimer();
     this.subSheetDismissing = false;
     this.commentTextSelecting = false;
+    this.introTextSelecting = false;
     resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
     this.subSheetSessionGen++;
     this.subSheetOpen = false;
@@ -10113,9 +10276,10 @@ export struct PlayerPage {
     Haptics.tap();
     if (this.isFullscreen) {
       this.isFullscreen = false;
+      this.fsCommentDrawerOpen = false;
       this.infoPanelMounted = true;
       this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      this.exitFullscreenForPageLeave();
     }
     const p: UpSpaceRouteParam = {
       mid: cleanMid,
@@ -10623,6 +10787,11 @@ export struct PlayerPage {
 
   private onControlsVisibleChange(): void {
     if (this.controlsVisible) {
+      if (!this.isDraggingSlider && this.latestTimeUpdateSessionSeq === this.videoSessionSeq &&
+        this.latestTimeUpdateMs > 0 && Math.abs(this.latestTimeUpdateMs - this.currentMs) >= 120) {
+        this.currentMs = this.latestTimeUpdateMs;
+        this.lastUiTimeSyncTs = Date.now();
+      }
       if (!this.pageDisposed && !this.isVideoCollapsedActive() && !this.sessionScope.hasPageTimer('ui.hideCtrl')) {
         this.scheduleAutoHideControls();
       }
@@ -14672,6 +14841,7 @@ export struct PlayerPage {
       return true;
     }
     return this.commentComposeOpen ||
+      this.fsCommentDrawerOpen ||
       this.subSheetOpen ||
       this.noteSheetOpen ||
       this.moreSheetOpen ||
@@ -15241,6 +15411,7 @@ export struct PlayerPage {
 
   private resetOverlaysForFsOrientChange(): void {
     this.fsFloatingPanel = '';
+    this.fsCommentDrawerOpen = false;
     this.moreSheetOpen = false;
     this.layoutAdjustOpen = false;
     this.resetTransientGestureState();
@@ -15609,6 +15780,7 @@ export struct PlayerPage {
     }
     if (!targetFullscreen) {
       this.sessionFsOrientOverride = 'none';
+      this.fsCommentDrawerOpen = false;
     }
     if (targetFullscreen && this.videoCollapsed) {
       this.videoCollapsed = false;
@@ -15814,11 +15986,10 @@ export struct PlayerPage {
       this.scheduleAutoHideControls();
       return;
     }
-    if (this.isFullscreen) {
-      this.toggleFullscreen();
+    if (this.subSheetOpen && this.closeTopOpenSheet()) {
       return;
     }
-    if (this.subSheetOpen && this.closeTopOpenSheet()) {
+    if (this.handleFullscreenBackStep(true)) {
       return;
     }
     if (this.popVideoHistory()) {
@@ -15864,8 +16035,7 @@ export struct PlayerPage {
       this.scheduleAutoHideControls();
       return;
     }
-    if (this.isFullscreen) {
-      this.toggleFullscreen();
+    if (this.handleFullscreenBackStep(false)) {
       return;
     }
     const stackCount: number = this.stack.size();
@@ -16782,12 +16952,7 @@ export struct PlayerPage {
 
   private openOfflineCacheManager(): void {
     this.downloadSheetOpen = false;
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      this.infoPanelMounted = true;
-      this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
-    }
+    this.leaveFullscreenForSubPage();
     const routeParam: OfflineHubRouteParam = {
       focusGroupKey: this.currentDownloadGroupKey(),
       focusBvid: this.currentBvid
@@ -17325,12 +17490,7 @@ export struct PlayerPage {
 
   private openWechatShareSettingsPage(): void {
     this.shareSheetOpen = false;
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      this.infoPanelMounted = true;
-      this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
-    }
+    this.leaveFullscreenForSubPage();
     this.stack.pushPathByName('settings_wechat_share', null);
   }
 
@@ -17368,12 +17528,7 @@ export struct PlayerPage {
 
   private openQqShareSettingsPage(): void {
     this.shareSheetOpen = false;
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      this.infoPanelMounted = true;
-      this.panelFsOpacity = 1;
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
-    }
+    this.leaveFullscreenForSubPage();
     this.stack.pushPathByName('settings_qq_share', null);
   }
 
@@ -18987,8 +19142,9 @@ export struct PlayerPage {
           this.closeSubReplySheet(false);
           if (this.isFullscreen) {
             this.isFullscreen = false;
+            this.fsCommentDrawerOpen = false;
             this.infoPanelMounted = true;
-            void SafeArea.setFullscreenPlayer(false, false, false, true);
+            this.exitFullscreenForPageLeave();
           }
           this.stack.pushPathByName('up_space', up);
         }
@@ -19278,6 +19434,13 @@ export struct PlayerPage {
       } else {
         opts = this.listSheetOpts(onDisappear, 0.62);
       }
+    } else if (this.isFsCommentSplitActive()) {
+      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false);
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = this.fsCommentDrawerWidth();
+      opts.maskColor = Color.Transparent;
+      opts.enableOutsideInteractive = true;
     } else {
       opts = this.listSheetOpts(onDisappear, 0.74);
     }
@@ -19510,7 +19673,7 @@ export struct PlayerPage {
       isHdrActive: this.isHdrActive,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
-      aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+      aiHdrSupported: isAiHdrHardwareSupported(),
       vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),
       playbackSpeed: this.playbackSpeed,
       videoW: this.videoW,
@@ -20298,6 +20461,38 @@ export struct PlayerPage {
             .onClick(() => {
               this.openDanmakuListSheet();
             })
+        }
+
+        if (this.canOpenFsCommentDrawerNow()) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.ellipsis_message'))
+              .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
+              .fontColor([this.fsCommentDrawerOpen ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
+            Text('评论')
+              .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
+              .fontWeight(this.fsCommentDrawerOpen ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.fsCommentDrawerOpen ? Tokens.accent : this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.ctrlMinTextShadow())
+              .maxLines(1)
+          }
+          .id('player_fs_comment_btn')
+          .accessibilityText(this.fsCommentDrawerOpen ? '收起横屏评论栏' : '展开横屏评论栏')
+          .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.fsCommentDrawerOpen ? '#8C000000' : this.ctrlBg(inScope, '#55000000'))
+          .backgroundEffect(this.ctrlEffect(inScope))
+          .border(this.ctrlBorder(inScope))
+          .shadow(this.ctrlShadow(inScope))
+          .systemMaterial(this.ctrlMaterial(true, inScope))
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .onClick(() => {
+            this.toggleFsCommentDrawer();
+          })
         }
 
         if (this.shouldShowTopStoryPill()) {
@@ -21820,6 +22015,9 @@ export struct PlayerPage {
           this.descExpanded = !this.descExpanded;
         });
       },
+      onTextSelectionActiveChange: (active: boolean) => {
+        this.introTextSelecting = active;
+      },
       onStartTripleCharge: (holdMs: number) => {
         this.startTripleCharge(holdMs);
       },
@@ -21928,18 +22126,18 @@ export struct PlayerPage {
   }
 
   @Builder
-  playerCommentTabContent(isDual: boolean) {
+  playerCommentTabContent(isDual: boolean, fsDrawer: boolean = false) {
     PlayerCommentTabView({
       isLive: this.param.isLive === true,
-      isCompactSplit: isDual ? this.isCompactDualRight() : this.panelMetrics.compactSplit,
-      isCompactHeight: this.panelMetrics.compactHeight,
-      isShortPanel: this.panelMetrics.shortPanel,
-      scrollableSortBar: this.panelMetrics.scrollableSortBar,
-      isPanelImmersive: this.isPlayerPanelImmersiveActive(),
-      videoCollapsed: this.isPanelVideoCollapsedActive(),
-      canToggleVideoCollapse: this.canShowVideoCollapseToggle(),
-      contentTopPad: this.playerPanelContentTopPadFor('comments'),
-      bottomInset: this.panelMetrics.bottomInset,
+      isCompactSplit: fsDrawer ? true : (isDual ? this.isCompactDualRight() : this.panelMetrics.compactSplit),
+      isCompactHeight: fsDrawer ? true : this.panelMetrics.compactHeight,
+      isShortPanel: fsDrawer ? false : this.panelMetrics.shortPanel,
+      scrollableSortBar: fsDrawer ? false : this.panelMetrics.scrollableSortBar,
+      isPanelImmersive: fsDrawer ? false : this.isPlayerPanelImmersiveActive(),
+      videoCollapsed: fsDrawer ? false : this.isPanelVideoCollapsedActive(),
+      canToggleVideoCollapse: fsDrawer ? false : this.canShowVideoCollapseToggle(),
+      contentTopPad: fsDrawer ? 0 : this.playerPanelContentTopPadFor('comments'),
+      bottomInset: fsDrawer ? 12 : this.panelMetrics.bottomInset,
       commentSortMode: this.commentSortMode,
       commentsLoading: this.commentsLoading,
       commentsDataRev: this.panelData.syncComments(this.comments, this.expandedCommentIds, this.unfoldedAiCommentIds),
@@ -21956,7 +22154,7 @@ export struct PlayerPage {
       ownerMid: this.resolveCurrentOwnerMid(),
       videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
       panelData: this.panelData,
-      scroller: this.commentListScroller,
+      scroller: fsDrawer ? this.fsCommentScroller : this.commentListScroller,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
       onSelectSort: (mode: number) => {
         void this.reloadComments(mode);
@@ -21993,8 +22191,9 @@ export struct PlayerPage {
         if (up !== null) {
           if (this.isFullscreen) {
             this.isFullscreen = false;
+            this.fsCommentDrawerOpen = false;
             this.infoPanelMounted = true;
-            void SafeArea.setFullscreenPlayer(false, false, false, true);
+            this.exitFullscreenForPageLeave();
           }
           this.stack.pushPathByName('up_space', up);
         }
@@ -22495,7 +22694,7 @@ export struct PlayerPage {
           .height((this.isFullscreen || this.isWideSplitLayout()) ? 0 : this.topInset)
           .backgroundColor('#000000')
 
-        Flex({ direction: this.isWideSplitLayout() ? FlexDirection.Row : FlexDirection.Column }) {
+        Flex({ direction: (this.isWideSplitLayout() || this.isFsCommentSplitActive()) ? FlexDirection.Row : FlexDirection.Column }) {
         // 1. 原生视频舞台（直板机/方形内屏置顶，宽横屏展开态左侧分栏；单树保活避免开合重建表面）
         Stack({ alignContent: Alignment.Center }) {
           if (!this.shouldHideVideoSurfaceForHero()) {
@@ -24473,10 +24672,7 @@ export struct PlayerPage {
               isLive: false,
               onOpenFullEditor: () => {
                 this.layoutAdjustOpen = false;
-                if (this.isFullscreen) {
-                  this.isFullscreen = false; this.infoPanelMounted = true; this.panelFsOpacity = 1;
-                  void SafeArea.setFullscreenPlayer(false, false, false, true);
-                }
+                this.leaveFullscreenForSubPage();
                 this.stack.pushPathByName('settings_player_layout', null);
               },
               onDismiss: () => { this.layoutAdjustOpen = false; this.scheduleAutoHideControls(); }
@@ -24629,7 +24825,7 @@ export struct PlayerPage {
             .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
           }
         }
-        .width(this.isWideSplitLayout() ? this.splitStageWidth() : '100%')
+        .width(this.isWideSplitLayout() ? this.splitStageWidth() : (this.isFsCommentSplitActive() ? this.effectiveStageW() : '100%'))
         .height((this.isFullscreen || this.isWideSplitLayout()) ? '100%' : this.activePortraitStageHeight())
         .backgroundColor('#000000')
         .clip(true)
@@ -24647,6 +24843,23 @@ export struct PlayerPage {
           }
           this.clampVideoPan();
         })
+
+        if (this.isFsCommentSplitActive()) {
+          PlayerFsCommentDrawer({
+            drawerWidth: this.fsCommentDrawerWidth(),
+            commentCountText: this.fsCommentCountBadgeText(),
+            rightSafePad: this.fsCommentRightSafePad(),
+            topSafePad: 12,
+            pal: this.pal,
+            onClose: () => {
+              this.fsCommentDrawerOpen = false;
+              this.stageW = this.effectiveStageW();
+              this.scheduleAutoHideControls();
+            }
+          }) {
+            this.playerCommentTabContent(false, true)
+          }
+        }
 
         // 2. 下半区（全屏切换时以 Visibility.None 保活整棵子树，彻底消除旋转首帧销毁/重建 100+ 节点引起的掉帧，并保留评论滚动进度）
         if (!this.isFullscreen || this.infoPanelMounted) {
@@ -25239,12 +25452,7 @@ export struct PlayerPage {
             }, undefined, 620, 0.78)),
             onOpenMoreSettings: () => {
               this.actionBarSheetOpen = false;
-              if (this.isFullscreen) {
-                this.isFullscreen = false;
-                this.infoPanelMounted = true;
-                this.panelFsOpacity = 1;
-                void SafeArea.setFullscreenPlayer(false, false, false, true);
-              }
+              this.leaveFullscreenForSubPage();
               this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('action_bar'));
             }
           }).onAppear(() => {
@@ -25773,8 +25981,7 @@ export struct PlayerPage {
         Toast.playerInfo('屏幕已锁定，请先点击锁屏图标解锁');
         return true;
       }
-      if (this.isFullscreen) {
-        this.toggleFullscreen();
+      if (this.handleFullscreenBackStep(true)) {
         return true;
       }
       if (this.popVideoHistory()) {

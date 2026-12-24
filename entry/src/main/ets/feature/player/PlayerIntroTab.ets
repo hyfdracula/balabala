@@ -17,6 +17,7 @@ import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
+import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -67,6 +68,25 @@ import {
   resolveIntroTagChipMaxWidth,
   resolveIntroVisibleCollections
 } from './PlayerIntroChipLayoutHelpers';
+import {
+  createIntroDescCopyGuardState,
+  INTRO_DESC_COPY_ALL_MENU_ID,
+  INTRO_DESC_COPY_ALL_MENU_LABEL,
+  IntroDescCopyGuardState,
+  markIntroDescCopied,
+  markIntroDescLinkTap,
+  markIntroDescSelectionChange,
+  markIntroDescTouchDown,
+  resetIntroDescCopyGuard,
+  resolveIntroDescCopyAllText,
+  resolveIntroDescCopyAllToast,
+  resolveIntroDescMaxLines,
+  resolveIntroDescPartialCopyToast,
+  shouldAllowIntroDescBodyTapExpand,
+  shouldAllowIntroHeaderTapToggle,
+  shouldEnableIntroDescCopy,
+  shouldShowIntroDescCopyBar
+} from './PlayerIntroDescCopyRules';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   PlayerIntroRelatedLayout,
@@ -254,7 +274,7 @@ export struct PlayerIntroTabView {
   @Prop isChargeOnly: boolean = false;
   @Prop isChargePreview: boolean = false;
   @Prop isChargeQa: boolean = false;
-  @Prop descExpanded: boolean = false;
+  @Prop @Watch('onDescExpandedChange') descExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
   @Prop pubdate: number = 0;
@@ -316,6 +336,7 @@ export struct PlayerIntroTabView {
   onOpenDescLink: (link: CommentJumpLink) => void = () => {};
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
+  onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
   onLike: () => void = () => {};
@@ -404,7 +425,8 @@ export struct PlayerIntroTabView {
   private segmentsVerifyTimer: number = -1;
   private chaptersVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
-  private lastDescLinkTapAt: number = 0;
+  @State private descCloseSelectionRev: number = 0;
+  private readonly descCopyGuard: IntroDescCopyGuardState = createIntroDescCopyGuardState();
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -416,6 +438,7 @@ export struct PlayerIntroTabView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.resetIntroDescSelection();
     this.clearPartsLocateTimer();
     this.clearSeasonLocateTimer();
     this.clearSegmentsLocateTimer();
@@ -515,7 +538,61 @@ export struct PlayerIntroTabView {
     }
   }
 
+  private onDescExpandedChange(): void {
+    if (!this.descExpanded) {
+      this.closeIntroDescSelection();
+    }
+  }
+
+  private closeIntroDescSelection(): void {
+    const wasSelecting: boolean = this.descCopyGuard.textSelecting;
+    this.descCopyGuard.textSelecting = false;
+    this.descCopyGuard.selectingOnTouchDown = false;
+    if (!this.disposed) {
+      this.descCloseSelectionRev += 1;
+    }
+    if (wasSelecting) {
+      this.onTextSelectionActiveChange(false);
+    }
+  }
+
+  private resetIntroDescSelection(): void {
+    resetIntroDescCopyGuard(this.descCopyGuard);
+    if (!this.disposed) {
+      this.descCloseSelectionRev += 1;
+    }
+    this.onTextSelectionActiveChange(false);
+  }
+
+  private handleIntroDescSelectionChange(active: boolean): void {
+    markIntroDescSelectionChange(this.descCopyGuard, active, Date.now());
+    this.onTextSelectionActiveChange(active);
+  }
+
+  private handleIntroDescPartialCopied(copied: string): void {
+    markIntroDescCopied(this.descCopyGuard, Date.now());
+    this.onTextSelectionActiveChange(false);
+    const tip: string = resolveIntroDescPartialCopyToast(copied, this.desc);
+    if (tip !== '') {
+      Toast.ok(tip);
+    }
+  }
+
+  private copyFullIntroDesc(): void {
+    const fullText: string = resolveIntroDescCopyAllText(this.desc);
+    if (fullText === '') {
+      return;
+    }
+    if (Format.copyText(fullText)) {
+      Haptics.success();
+      Toast.ok(resolveIntroDescCopyAllToast());
+    }
+    markIntroDescCopied(this.descCopyGuard, Date.now());
+    this.closeIntroDescSelection();
+  }
+
   private onCurrentCidChange(): void {
+    this.resetIntroDescSelection();
     this.syncSeasonSource();
     this.syncPagesSource();
     this.syncChaptersSource();
@@ -545,6 +622,7 @@ export struct PlayerIntroTabView {
   }
 
   private onSeasonTrackChange(): void {
+    this.resetIntroDescSelection();
     this.syncSeasonSource();
     this.pendingSeasonSortReset = false;
     this.clearSeasonSortResetTimer();
@@ -560,6 +638,7 @@ export struct PlayerIntroTabView {
 
   private onPanelVisibleChange(): void {
     if (!this.isPanelVisible) {
+      this.resetIntroDescSelection();
       this.clearPartsLocateTimer();
       this.clearSeasonLocateTimer();
       this.clearSegmentsLocateTimer();
@@ -1238,164 +1317,272 @@ export struct PlayerIntroTabView {
 
         // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
         Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            Text(this.title)
-              .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.fg)
-              .lineHeight(this.isCompactSplit ? 21 : 23)
-              .maxLines(this.descExpanded ? 6 : 2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-              .fontSize(13)
-              .fontColor([this.pal.dim2])
-              .margin({ top: 4 })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Top)
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              Text(this.title)
+                .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.fg)
+                .lineHeight(this.isCompactSplit ? 21 : 23)
+                .maxLines(this.descExpanded ? 6 : 2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                .fontSize(13)
+                .fontColor([this.pal.dim2])
+                .margin({ top: 4 })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
 
-          if (this.hasDetail || this.viewCount > 0) {
-            Column({ space: 3 }) {
-              if (this.viewCount > 0 || (this.hasDetail && this.danmakuCount > 0)) {
-                Row({ space: 12 }) {
-                  if (this.viewCount > 0) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.play_circle'))
-                        .fontSize(12.5)
-                        .fontColor([this.pal.dim2])
-                      Text(Format.count(this.viewCount) + '播放')
-                        .fontSize(12)
-                        .fontColor(this.pal.dim2)
-                        .maxLines(1)
+            if (this.hasDetail || this.viewCount > 0) {
+              Column({ space: 3 }) {
+                if (this.viewCount > 0 || (this.hasDetail && this.danmakuCount > 0)) {
+                  Row({ space: 12 }) {
+                    if (this.viewCount > 0) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.play_circle'))
+                          .fontSize(12.5)
+                          .fontColor([this.pal.dim2])
+                        Text(Format.count(this.viewCount) + '播放')
+                          .fontSize(12)
+                          .fontColor(this.pal.dim2)
+                          .maxLines(1)
+                      }
+                      .id('player_intro_view_count')
+                      .alignItems(VerticalAlign.Center)
                     }
-                    .id('player_intro_view_count')
-                    .alignItems(VerticalAlign.Center)
-                  }
 
-                  if (this.hasDetail) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.message'))
-                        .fontSize(12)
-                        .fontColor([this.pal.accent])
-                      Text(Format.count(this.danmakuCount) + '弹幕')
-                        .fontSize(12)
-                        .fontColor(this.pal.accent)
-                        .maxLines(1)
-                      SymbolGlyph($r('sys.symbol.chevron_right'))
-                        .fontSize(10)
-                        .fontColor([this.pal.accent])
+                    if (this.hasDetail) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(12)
+                          .fontColor([this.pal.accent])
+                        Text(Format.count(this.danmakuCount) + '弹幕')
+                          .fontSize(12)
+                          .fontColor(this.pal.accent)
+                          .maxLines(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(10)
+                          .fontColor([this.pal.accent])
+                      }
+                      .padding({ left: 7, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.accentSoft)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.onOpenDanmakuList();
+                      })
                     }
-                    .padding({ left: 7, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.pal.accentSoft)
-                    .alignItems(VerticalAlign.Center)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      this.onOpenDanmakuList();
-                    })
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
+
+                if (this.hasDetail && (this.pubdate > 0 || this.isChargeOnly)) {
+                  Row({ space: 8 }) {
+                    if (this.isChargeOnly) {
+                      ChargeInlineBadge({
+                        compact: this.isCompactSplit,
+                        label: (this.isChargePreview && !this.isCompactSplit) ? '充电专属 · 试看' : '充电专属',
+                        toastHint: this.isChargePreview
+                          ? '充电专属视频 · 未充电账号当前仅支持试看片段'
+                          : '该视频为 UP 主充电专属内容'
+                      })
+                    }
+                    if (this.isChargeQa && this.ownerMid > 0) {
+                      Row({ space: 2 }) {
+                        Text('专属问答')
+                          .fontSize(this.isCompactSplit ? 9 : 10)
+                          .maxFontScale(1.15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(ChargeContentLabel.inlineInk(this.themeDark))
+                          .maxLines(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(this.isCompactSplit ? 8.5 : 9.5)
+                          .fontColor([ChargeContentLabel.inlineInk(this.themeDark)])
+                      }
+                      .padding({
+                        left: this.isCompactSplit ? 5 : 7,
+                        right: this.isCompactSplit ? 4 : 5.5,
+                        top: 2,
+                        bottom: 2
+                      })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(ChargeContentLabel.inlineBg(this.themeDark))
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onOpenChargeQa();
+                      })
+                    }
+                    if (this.pubdate > 0) {
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.clock'))
+                          .fontSize(11.5)
+                          .fontColor([this.pal.dim2])
+                        Text(Format.pubDateTime(this.pubdate))
+                          .fontSize(11.5)
+                          .fontColor(this.pal.dim2)
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
               }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
 
-              if (this.hasDetail && (this.pubdate > 0 || this.isChargeOnly)) {
-                Row({ space: 8 }) {
-                  if (this.isChargeOnly) {
-                    ChargeInlineBadge({
-                      compact: this.isCompactSplit,
-                      label: (this.isChargePreview && !this.isCompactSplit) ? '充电专属 · 试看' : '充电专属',
-                      toastHint: this.isChargePreview
-                        ? '充电专属视频 · 未充电账号当前仅支持试看片段'
-                        : '该视频为 UP 主充电专属内容'
-                    })
-                  }
-                  if (this.isChargeQa && this.ownerMid > 0) {
-                    Row({ space: 2 }) {
-                      Text('专属问答')
-                        .fontSize(this.isCompactSplit ? 9 : 10)
-                        .maxFontScale(1.15)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(ChargeContentLabel.inlineInk(this.themeDark))
-                        .maxLines(1)
-                      SymbolGlyph($r('sys.symbol.chevron_right'))
-                        .fontSize(this.isCompactSplit ? 8.5 : 9.5)
-                        .fontColor([ChargeContentLabel.inlineInk(this.themeDark)])
-                    }
-                    .padding({
-                      left: this.isCompactSplit ? 5 : 7,
-                      right: this.isCompactSplit ? 4 : 5.5,
-                      top: 2,
-                      bottom: 2
-                    })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(ChargeContentLabel.inlineBg(this.themeDark))
-                    .alignItems(VerticalAlign.Center)
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.onOpenChargeQa();
-                    })
-                  }
-                  if (this.pubdate > 0) {
-                    Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.clock'))
-                        .fontSize(11.5)
-                        .fontColor([this.pal.dim2])
-                      Text(Format.pubDateTime(this.pubdate))
-                        .fontSize(11.5)
-                        .fontColor(this.pal.dim2)
-                        .maxLines(1)
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
+            if (this.shouldShowNoticeBanner()) {
+              AiContentNoticeBanner({
+                message: this.argueMsg,
+                link: this.argueLink,
+                isAigc: this.isAigc,
+                compact: this.isCompactSplit,
+                onOpenLink: (url: string) => {
+                  this.onOpenNoticeLink(url);
                 }
+              })
+                .margin({ top: 2 })
+            }
+          }
+          .id('player_intro_title_toggle')
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .onClick(() => {
+            if (!shouldAllowIntroHeaderTapToggle(this.descCopyGuard, Date.now())) {
+              this.closeIntroDescSelection();
+              return;
+            }
+            this.closeIntroDescSelection();
+            this.onToggleDescExpanded();
+          })
+
+          if (this.hasDetail && this.desc !== '') {
+            Column({ space: 6 }) {
+              Column() {
+                RichEmoteText({
+                  content: this.desc,
+                  fontSizeVal: Tokens.fsCaption,
+                  fontColorVal: this.pal.dim,
+                  lineHeightVal: 19,
+                  maxLinesVal: resolveIntroDescMaxLines(this.descExpanded),
+                  enableLinks: true,
+                  copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc),
+                  copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL,
+                  copyAllMenuId: INTRO_DESC_COPY_ALL_MENU_ID,
+                  closeSelectionRev: this.descCloseSelectionRev,
+                  onSelectionActiveChange: (active: boolean) => {
+                    this.handleIntroDescSelectionChange(active);
+                  },
+                  onCopyText: (copied: string) => {
+                    this.handleIntroDescPartialCopied(copied);
+                  },
+                  onCopyAllText: () => {
+                    this.copyFullIntroDesc();
+                  },
+                  onLinkClick: (link: CommentJumpLink) => {
+                    markIntroDescLinkTap(this.descCopyGuard, Date.now());
+                    this.onOpenDescLink(link);
+                  }
+                })
+                  .id('player_intro_desc_text')
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  markIntroDescTouchDown(this.descCopyGuard);
+                }
+              })
+              .parallelGesture(
+                TapGesture({ count: 1, distanceThreshold: 12 })
+                  .onAction(() => {
+                    if (!shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
+                      return;
+                    }
+                    this.onToggleDescExpanded();
+                  })
+              )
+
+              if (shouldShowIntroDescCopyBar(this.hasDetail, this.desc, this.descExpanded)) {
+                Row({ space: 8 }) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.doc_text'))
+                      .fontSize(12)
+                      .fontColor([this.pal.accent])
+                    Text('复制简介')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .maxLines(1)
+                  }
+                  .id('player_intro_copy_desc_btn')
+                  .accessibilityText('复制完整视频简介')
+                  .padding({ left: 9, right: 10, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.copyFullIntroDesc();
+                  })
+
+                  if (!this.isCompactSplit) {
+                    Text('长按正文可自由选字')
+                      .fontSize(11)
+                      .fontColor(this.pal.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
+                  } else {
+                    Blank()
+                  }
+
+                  Row({ space: 2 }) {
+                    Text('收起')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.dim)
+                      .maxLines(1)
+                    SymbolGlyph($r('sys.symbol.chevron_up'))
+                      .fontSize(11)
+                      .fontColor([this.pal.dim2])
+                  }
+                  .id('player_intro_collapse_desc_btn')
+                  .accessibilityText('收起视频简介')
+                  .padding({ left: 8, right: 7, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.closeIntroDescSelection();
+                    this.onToggleDescExpanded();
+                  })
+                }
+                .id('player_intro_desc_action_bar')
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
+                .padding({ top: 2 })
               }
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
           }
-
-          if (this.shouldShowNoticeBanner()) {
-            AiContentNoticeBanner({
-              message: this.argueMsg,
-              link: this.argueLink,
-              isAigc: this.isAigc,
-              compact: this.isCompactSplit,
-              onOpenLink: (url: string) => {
-                this.onOpenNoticeLink(url);
-              }
-            })
-              .margin({ top: 2 })
-          }
-
-          if (this.hasDetail && this.desc !== '') {
-            RichEmoteText({
-              content: this.desc,
-              fontSizeVal: Tokens.fsCaption,
-              fontColorVal: this.pal.dim,
-              lineHeightVal: 19,
-              maxLinesVal: this.descExpanded ? 30 : 2,
-              enableLinks: true,
-              onLinkClick: (link: CommentJumpLink) => {
-                this.lastDescLinkTapAt = Date.now();
-                this.onOpenDescLink(link);
-              }
-            })
-          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
-        .onClick(() => {
-          if ((Date.now() - this.lastDescLinkTapAt) < 280) {
-            return;
-          }
-          this.onToggleDescExpanded();
-        })
 
         // 可自定义一键互动横栏（显示项 / 排序 / 间距 / 双行大热区 / 三连长按防误触，自适应小窗、折叠双栏与平板分栏）
         if (!this.isLive) {

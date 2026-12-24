@@ -655,6 +655,40 @@ export struct SettingsAppearancePage {
           .backgroundColor(this.pal.surface2)
           .alignItems(VerticalAlign.Center)
 
+          // 底栏完全跟随系统界面缩放开关（同步直达，简洁模式也可调节）
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('底栏完全跟随系统界面缩放')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxFontScale(1.15)
+              Text(this.cfg.dockFollowSystemScale
+                ? '已开启：底栏大小、高度与距底间距严格按系统界面缩放等比变化，与其他应用保持统一'
+                : '开启后调整系统界面缩放时底栏不再误触紧凑收缩，完整随缩放比例同步变化')
+                .fontSize(11.5)
+                .lineHeight(16.5)
+                .fontColor(this.pal.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            SettingsSwitch({
+              isOn: this.cfg.dockFollowSystemScale,
+              onChanged: (val: boolean) => {
+                this.save((c: AppSettings) => { c.dockFollowSystemScale = val; });
+                Toast.ok(val ? '已开启底栏完全跟随系统界面缩放' : '已恢复底栏默认紧凑适配策略');
+              }
+            })
+          }
+          .id('ui_scale_sheet_dock_follow_toggle')
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.pal.surface2)
+          .alignItems(VerticalAlign.Center)
+
           // 精细滑动调节条 + 步进按钮
           Column({ space: 6 }) {
             Row({ space: 8 }) {
@@ -2221,6 +2255,22 @@ export struct SettingsAppearancePage {
                     onTap: () => { this.openSheet('dockHeight'); }
                   })
                     .id('settings_appearance_dock_bottom_offset_row')
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.aspectratio'),
+                    title: '底栏完全跟随系统界面缩放',
+                    subtitle: this.cfg.dockFollowSystemScale
+                      ? '已开启：底栏高度、胶囊宽度、距底间距与图标严格按当前界面缩放（' + Math.round(this.effectiveUiScale * 100) + '%）等比联动，与其他应用保持统一'
+                      : '关闭时调大系统界面缩放易触发底栏紧凑收缩；开启后底栏大小与高度完整跟随系统界面缩放变化',
+                    isOn: this.cfg.dockFollowSystemScale,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.dockFollowSystemScale = v; });
+                      Toast.ok(v ? '已开启底栏完全跟随系统界面缩放' : '已恢复底栏默认紧凑适配策略');
+                    }
+                  })
+                    .id('settings_appearance_dock_follow_sys_scale_toggle')
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.uiwindow_split_1x2'),

@@ -42,20 +42,29 @@ import {
   normalizeDolbyVisionMode
 } from '../../core/player/DolbyVisionPolicy';
 import {
+  AI_HDR_PROBE_TIER_COMPAT_FALLBACK,
+  AI_HDR_PROBE_TIER_EXACT,
+  getAiHdrProbeTier,
+  getCachedSystemAiHdrEnabled,
   getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  probeSystemAiHdrEnabled,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
+  sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorSysAiHdrStatusText,
   sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
-  sdrFullColorShortLabel
+  sdrFullColorShortLabel,
+  shouldProbeSystemAiHdr,
+  syncCachedSystemAiHdrEnabled
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -404,7 +413,7 @@ const SDR_FULL_COLOR_OPTS: PickOption[] = [
   {
     id: SDR_FULL_COLOR_AI_HDR,
     label: '系统 AI-HDR（原生轻量）',
-    desc: '启用鸿蒙 HdrType.AIHDR 与广色域提亮，支持 4K 且零额外解码开销；需屏幕支持 VIDEO_AIHDR（如 Mate 90 Pro Max），不支持设备自动回退原 SDR'
+    desc: '启用鸿蒙 HdrType.AIHDR 与广色域提亮，支持 4K 且零额外解码开销；适配支持 VIDEO_AIHDR 或全彩 BT.2020 + VPE 的设备（如 Mate 90 Pro Max），不支持设备自动回退原 SDR'
   },
   {
     id: SDR_FULL_COLOR_VPE_BT2020,
@@ -508,6 +517,8 @@ export struct SettingsPlayerPage {
   @State private displayHdrLabels: string[] = SafeArea.getSupportedHdrFormatLabels();
   @State private displayColorSpaceLabels: string[] = SafeArea.getSupportedColorSpaceLabels();
   @State private aiHdrDisplaySupported: boolean = SafeArea.isDisplayAiHdrSupported();
+  @State private aiHdrProbeTier: number = 0;
+  @State private aiHdrSupported: boolean = false;
   @State private vpeHardwareSupported: boolean = false;
   @State private vpeProbeTier: number = 0;
   @State private sysAiHdrEnabled: boolean | null = null;
@@ -580,9 +591,14 @@ export struct SettingsPlayerPage {
 
   private currentSdrColorCaps(): SdrColorCapabilities {
     return {
-      aiHdrSupported: this.aiHdrDisplaySupported,
+      aiHdrSupported: this.aiHdrSupported,
       vpeHardwareSupported: this.vpeHardwareSupported
     };
+  }
+
+  private syncResolvedAiHdrTier(): void {
+    this.aiHdrProbeTier = getAiHdrProbeTier(false);
+    this.aiHdrSupported = this.aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
   }
 
   private refreshSdrColorCapabilities(forceRefreshVpe: boolean = false): void {
@@ -591,21 +607,32 @@ export struct SettingsPlayerPage {
     this.aiHdrDisplaySupported = SafeArea.isDisplayAiHdrSupported();
     this.vpeProbeTier = getVpeSdr2HdrProbeTier(forceRefreshVpe);
     this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(false);
-    if (!this.aiHdrDisplaySupported) {
+    this.sysAiHdrEnabled = getCachedSystemAiHdrEnabled();
+    this.syncResolvedAiHdrTier();
+    const canProbeSysAiHdr: boolean = shouldProbeSystemAiHdr(
+      this.aiHdrDisplaySupported,
+      this.displayHdrLabels.length > 0,
+      this.displayColorSpaceLabels.indexOf('BT.2020') >= 0,
+      this.vpeProbeTier
+    );
+    if (!canProbeSysAiHdr) {
       this.sysAiHdrEnabled = null;
       return;
     }
     if (!this.aiHdrSubscribed) {
       this.aiHdrSubscribed = true;
       this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
+        syncCachedSystemAiHdrEnabled(enabled);
         if (!this.pageDisposed) {
           this.sysAiHdrEnabled = enabled;
+          this.syncResolvedAiHdrTier();
         }
-      });
+      }, true);
     }
-    void SafeArea.querySystemAiHdrEnabled().then((enabled: boolean | null) => {
+    void probeSystemAiHdrEnabled(forceRefreshVpe).then((enabled: boolean | null) => {
       if (!this.pageDisposed) {
         this.sysAiHdrEnabled = enabled;
+        this.syncResolvedAiHdrTier();
       }
     });
   }
@@ -615,8 +642,11 @@ export struct SettingsPlayerPage {
     if (this.displayColorSpaceLabels.indexOf('BT.2020') >= 0) {
       parts.push('屏幕色域：BT.2020');
     }
-    parts.push('屏幕 AI-HDR：' + (this.aiHdrDisplaySupported ? '支持' : '不支持'));
-    if (this.aiHdrDisplaySupported && this.sysAiHdrEnabled !== null) {
+    const aiHdrSummary: string = this.aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT
+      ? '支持'
+      : (this.aiHdrSupported ? '兼容放行' : '不支持');
+    parts.push('系统 AI-HDR：' + aiHdrSummary);
+    if (this.aiHdrSupported && this.sysAiHdrEnabled !== null) {
       parts.push('系统全彩：' + (this.sysAiHdrEnabled ? '已开启' : '未开启'));
     }
     parts.push('VPE BT.2020：' + (this.vpeHardwareSupported ? '支持' : '不支持'));
@@ -2391,17 +2421,15 @@ export struct SettingsPlayerPage {
                 .fontColor(this.displayColorSpaceLabels.indexOf('BT.2020') >= 0 ||
                   this.displayColorSpaceLabels.indexOf('Display P3') >= 0 ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' + (this.aiHdrDisplaySupported ? '支持，可触发原生 HdrType.AIHDR 提亮' : '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）'))
+              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' +
+                sdrColorAiHdrProbeStatusText(this.aiHdrDisplaySupported, this.sysAiHdrEnabled, this.aiHdrProbeTier))
                 .fontSize(11.5)
-                .fontColor(this.aiHdrDisplaySupported ? Tokens.ok : Tokens.dim2)
+                .fontColor(this.aiHdrSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 系统级 AI-HDR 开关：' + (!this.aiHdrDisplaySupported
-                ? '当前设备不支持 AI-HDR 硬件管线'
-                : (this.sysAiHdrEnabled === null
-                  ? '当前系统未开放该只读状态'
-                  : (this.sysAiHdrEnabled ? '系统侧已开启' : '系统侧未开启（需在系统显示设置中开启）'))))
+              Text('- 系统级 AI-HDR 开关：' +
+                sdrColorSysAiHdrStatusText(this.aiHdrSupported, this.aiHdrDisplaySupported, this.sysAiHdrEnabled))
                 .fontSize(11.5)
-                .fontColor(this.aiHdrDisplaySupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
+                .fontColor(this.aiHdrSupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')
               Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' +
                 sdrColorVpeProbeStatusText(this.vpeHardwareSupported, this.vpeProbeTier))

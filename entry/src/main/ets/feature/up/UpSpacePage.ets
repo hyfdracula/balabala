@@ -2,6 +2,7 @@ import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../.
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
+import { ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -393,6 +394,9 @@ export struct UpSpacePage {
   private searchInputCtrl: TextInputController = new TextInputController();
   private focusTimer: number = -1;
   private lastOuterY: number = 0;
+  private collectionDescSelecting: boolean = false;
+  private readonly signTextCtrl: TextController = new TextController();
+  private readonly collectionDescTextCtrl: TextController = new TextController();
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('up_space');
 
   aboutToAppear(): void {
@@ -445,6 +449,7 @@ export struct UpSpacePage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.collectionDescSelecting = false;
     this.pageTrans.unbind();
     Motion.endTransitionPriority('up_swiper');
     if (this.focusTimer >= 0) {
@@ -4048,6 +4053,7 @@ export struct UpSpacePage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 Haptics.soft();
+                this.collectionDescSelecting = false;
                 this.activeCollection = null;
               })
 
@@ -4088,13 +4094,33 @@ export struct UpSpacePage {
             .alignItems(VerticalAlign.Center)
 
             if (this.activeCollection.description !== '') {
-              Text(this.activeCollection.description)
+              Text(this.activeCollection.description, { controller: this.collectionDescTextCtrl })
+                .id('up_space_collection_desc_text')
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim)
                 .lineHeight(18)
-                .maxLines(2)
+                .maxLines(4)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
+                .copyOption(CopyOptions.LocalDevice)
+                .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+                .caretColor(Tokens.accent)
+                .selectedBackgroundColor(Tokens.accentGlow)
+                .draggable(false)
+                .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                  this.collectionDescSelecting = selectionStart >= 0 && selectionEnd > selectionStart;
+                })
+                .onCopy((_copied: string) => {
+                  this.collectionDescSelecting = false;
+                  ClipboardLinkDetector.markSelfCopied();
+                  Haptics.soft();
+                  try {
+                    this.collectionDescTextCtrl.setTextSelection(-1, -1);
+                    this.collectionDescTextCtrl.closeSelectionMenu();
+                  } catch (_e) {
+                  }
+                  Toast.ok('已复制合集简介');
+                })
             }
 
             Row({ space: 8 }) {
@@ -4699,11 +4725,27 @@ export struct UpSpacePage {
         }
 
         if (this.info !== null && this.info.sign !== '') {
-          Text(this.info.sign)
+          Text(this.info.sign, { controller: this.signTextCtrl })
+            .id('up_space_sign_text')
             .fontSize(Tokens.fsFoot)
             .fontColor(Tokens.dim)
             .lineHeight(19)
             .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+            .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+            .caretColor(Tokens.accent)
+            .selectedBackgroundColor(Tokens.accentGlow)
+            .draggable(false)
+            .onCopy((_copied: string) => {
+              ClipboardLinkDetector.markSelfCopied();
+              Haptics.soft();
+              try {
+                this.signTextCtrl.setTextSelection(-1, -1);
+                this.signTextCtrl.closeSelectionMenu();
+              } catch (_e) {
+              }
+              Toast.ok('已复制 UP 简介');
+            })
         }
       }
       .width('100%')
@@ -4750,6 +4792,9 @@ export struct UpSpacePage {
     .curve(Motion.swiperSpringFor(this.animationSpeed))
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
       if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+        if (this.collectionDescSelecting) {
+          return GestureJudgeResult.REJECT;
+        }
         if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
           const startX: number = event.fingerList[0].globalX;
           if (startX < 24 || startX > (this.winWidthVp - 24)) {

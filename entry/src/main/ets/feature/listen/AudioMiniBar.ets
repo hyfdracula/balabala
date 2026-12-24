@@ -1,6 +1,11 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
-import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockBottomMarginVp } from '../../common/DockConfig';
+import {
+  DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  resolveDockBottomMarginVp,
+  resolveDockCompactViewport
+} from '../../common/DockConfig';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -58,6 +63,8 @@ export struct AudioMiniBar {
   @StorageLink('dockAutoHide') @Watch('onDockLayoutChanged') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) @Watch('onDockLayoutChanged') dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) @Watch('onViewportMetricsChanged') effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) @Watch('onDockLayoutChanged') tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
 
   @StorageLink('topInset') @Watch('onViewportMetricsChanged') topInset: number = 40;
@@ -207,7 +214,12 @@ export struct AudioMiniBar {
   }
 
   private resolvedBottomOffset(): number {
-    const compact: boolean = isCompactWidth(this.winWidthVp) || (this.winHeightVp > 100 && this.winHeightVp < 460);
+    const compact: boolean = resolveDockCompactViewport(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.effectiveUiScale,
+      this.dockFollowSystemScale
+    );
     if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden) ||
       isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
       return Math.max(10, this.bottomInset + 10);

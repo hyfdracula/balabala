@@ -252,7 +252,7 @@ const FILTER_RULE_KEYS: string[] = [
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'hdsOn', 'materialQuality',
   'dockGlassStrength', 'playerGlassTier', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
-  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
+  'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics',
   'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'blockDynLive', 'dynLotteryFilterMode',

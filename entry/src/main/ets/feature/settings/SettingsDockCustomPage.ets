@@ -11,6 +11,7 @@ import {
   DOCK_BOTTOM_OFFSET_MIN,
   DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_CUSTOM_VERSION_CURRENT,
+  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_BOTTOM_ORBS,
@@ -191,6 +192,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('effectiveUiScale') effectiveUiScale: number = 1.0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
@@ -660,7 +662,8 @@ export struct SettingsDockCustomPage {
       this.cfg.dockCustomSmartGrip,
       this.cfg.dockActiveBg,
       this.cfg.dockBottomOffsetVp,
-      this.cfg.dockDynamicBadgeMode
+      this.cfg.dockDynamicBadgeMode,
+      this.cfg.dockFollowSystemScale
     ) && normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_DEFAULT;
   }
 
@@ -682,6 +685,7 @@ export struct SettingsDockCustomPage {
       c.dockCustomSmartGrip = false;
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
+      c.dockFollowSystemScale = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
       c.dockDynamicBadgeMode = DOCK_DYNAMIC_BADGE_DEFAULT;
       c.tabletNavMode = TABLET_NAV_MODE_DEFAULT;
     });
@@ -3100,6 +3104,23 @@ export struct SettingsDockCustomPage {
                   .id('dock_custom_bottom_offset_row')
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 11, bottom: 6 })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.aspectratio'),
+                    title: '底栏完全跟随系统界面缩放',
+                    subtitle: this.cfg.dockFollowSystemScale
+                      ? '已开启：底栏高度、宽度、距底间距与图标严格按当前界面缩放（' + Math.round(this.effectiveUiScale * 100) + '%）等比联动'
+                      : '开启后调大/调小系统界面缩放时底栏不再误触紧凑收缩，与其他应用保持统一',
+                    isOn: this.cfg.dockFollowSystemScale,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => {
+                        c.dockFollowSystemScale = v;
+                      });
+                    }
+                  })
+                    .id('dock_custom_follow_sys_scale_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.paintpalette'),

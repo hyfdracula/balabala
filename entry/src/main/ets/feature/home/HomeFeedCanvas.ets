@@ -89,6 +89,10 @@ import {
   shouldTriggerFrameBeginLoadMore
 } from './HomeFeedLoadMoreRules';
 import {
+  filterOutWatchedFromRcmdList,
+  shouldSurfaceRcmdDegradedBanner
+} from './HomeRcmdQualityRules';
+import {
   HomeSubSpec,
   HomeSubSyncPlan,
   InitialHomeSubResolution,
@@ -239,10 +243,13 @@ export struct HomeFeedCanvas {
   @State private followLiveHasMore: boolean = false;
   @State private channelHasMore: boolean = true;
   @State private loadMoreError: string = '';
+  @State private rcmdDegradedHint: boolean = false;
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
   @State private windowStart: number = 0;
   @State private windowEnd: number = 28;
+
+  private degradedSessionKeys: Set<string> = new Set<string>();
 
   private scroller: Scroller = new Scroller();
   private indexMap: Map<string, number> = new Map<string, number>();
@@ -469,7 +476,14 @@ export struct HomeFeedCanvas {
     if (raw.length === 0) {
       return [];
     }
-    return HomeFilterEngine.filterVideosForScope(raw, 'rcmd');
+    const filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(raw, 'rcmd');
+    const watched: Set<string> = PrefsStore.getWatchedKeys(BiliHttp.authIdentityTag());
+    return filterOutWatchedFromRcmdList<VideoCardItem>(
+      filtered,
+      watched,
+      (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
+      Math.min(4, filtered.length)
+    );
   }
 
   private ensureLoaded(triggerBloom: boolean): void {
@@ -592,6 +606,8 @@ export struct HomeFeedCanvas {
   }
 
   private handleAuthRefresh(): void {
+    this.rcmdDegradedHint = false;
+    this.degradedSessionKeys.clear();
     this.channelHasMore = true;
     this.loadMoreError = '';
     this.loadMoreAutoCooldownUntil = 0;
@@ -1426,11 +1442,18 @@ export struct HomeFeedCanvas {
       }
     }
     const freshCount: number = merged.length;
-    for (let i = 0; i < oldItems.length && merged.length < 60; i++) {
-      const key: string = BiliFeedApi.canonicalVideoKey(oldItems[i]);
+    const watchedKeys: Set<string> = PrefsStore.getWatchedKeys(BiliHttp.authIdentityTag());
+    const unwatchedOld: VideoCardItem[] = filterOutWatchedFromRcmdList<VideoCardItem>(
+      oldItems,
+      watchedKeys,
+      (it: VideoCardItem) => BiliFeedApi.canonicalVideoKey(it),
+      0
+    );
+    for (let i = 0; i < unwatchedOld.length && merged.length < 60; i++) {
+      const key: string = BiliFeedApi.canonicalVideoKey(unwatchedOld[i]);
       if (!seen.has(key)) {
         seen.add(key);
-        merged.push(oldItems[i]);
+        merged.push(unwatchedOld[i]);
       }
     }
     return { items: merged, freshCount: freshCount };
@@ -1885,7 +1908,14 @@ export struct HomeFeedCanvas {
         }
         const idx: number = HomeRcmdCache.nextFreshIndex();
         this.freshIdx = idx;
-        const rcmdExclude: Set<string> | undefined = this.items.length > 0 ? this.buildDedupKeySet(this.items) : undefined;
+        const rcmdExclude: Set<string> | undefined = (this.items.length > 0 || this.degradedSessionKeys.size > 0)
+          ? this.buildDedupKeySet(this.items)
+          : undefined;
+        if (rcmdExclude !== undefined && this.degradedSessionKeys.size > 0) {
+          this.degradedSessionKeys.forEach((dk: string) => {
+            rcmdExclude.add(dk);
+          });
+        }
         res = await BiliFeedApi.fetchRecommend(idx, refreshBatchTarget, isRefresh, rcmdExclude, customRows);
       } else if (this.tabId === 'hot') {
         if (subAtStart === 'weekly') {
@@ -1944,13 +1974,31 @@ export struct HomeFeedCanvas {
             this.finishRefreshSmoothly();
           }
           if (this.tabId === 'rcmd') {
-            if (res.degradedToGuest !== true) {
+            const isDegradedNow: boolean = res.degradedToGuest === true;
+            this.rcmdDegradedHint = shouldSurfaceRcmdDegradedBanner(
+              this.tabId,
+              BiliHttp.hasLoginCookie(),
+              PrefsStore.settings().guestRcmdMode,
+              isDegradedNow
+            );
+            if (!isDegradedNow) {
+              this.degradedSessionKeys.clear();
               PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
               HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
               this.markRcmdDisplayed(res.items);
+            } else {
+              for (let di = 0; di < res.items.length; di++) {
+                const dk: string = BiliFeedApi.canonicalVideoKey(res.items[di]);
+                if (dk !== '') {
+                  this.degradedSessionKeys.add(dk);
+                }
+              }
+              if (this.degradedSessionKeys.size > 120) {
+                this.degradedSessionKeys.clear();
+              }
             }
             HomeRcmdCache.cacheItemsCoversInBackground(res.items);
-            if (res.degradedToGuest !== true) {
+            if (!isDegradedNow) {
               HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items);
             }
           } else {
@@ -1977,15 +2025,33 @@ export struct HomeFeedCanvas {
           if (added.length > 0) {
             this.appendFeedItems(added, !silentPrefetch);
             if (this.tabId === 'rcmd') {
-              if (res.degradedToGuest !== true) {
+              const isDegradedMore: boolean = res.degradedToGuest === true;
+              this.rcmdDegradedHint = shouldSurfaceRcmdDegradedBanner(
+                this.tabId,
+                BiliHttp.hasLoginCookie(),
+                PrefsStore.settings().guestRcmdMode,
+                isDegradedMore
+              );
+              if (!isDegradedMore) {
+                this.degradedSessionKeys.clear();
                 if (prevLen < 24) {
                   PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
                 }
                 HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
                 this.markRcmdDisplayed(added);
+              } else {
+                for (let di = 0; di < added.length; di++) {
+                  const dk: string = BiliFeedApi.canonicalVideoKey(added[di]);
+                  if (dk !== '') {
+                    this.degradedSessionKeys.add(dk);
+                  }
+                }
+                if (this.degradedSessionKeys.size > 120) {
+                  this.degradedSessionKeys.clear();
+                }
               }
               HomeRcmdCache.cacheItemsCoversInBackground(added);
-              if (res.degradedToGuest !== true) {
+              if (!isDegradedMore) {
                 HomeRcmdCache.scheduleRefill(this.recommendRefillPageSize(), this.items, false);
               }
             } else {
@@ -2521,6 +2587,49 @@ export struct HomeFeedCanvas {
             .width('100%')
             .padding({ left: this.pagePadVp() - 4, right: this.pagePadVp() - 4 })
           } else {
+            if (this.tabId === 'rcmd' && this.rcmdDegradedHint) {
+              Row() {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+                    .fontSize(16)
+                    .fontColor([Tokens.accent])
+                    .flexShrink(0)
+                  Text('登录态可能已失效，当前展示访客推荐，点击重新登录恢复个性推荐')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.fg)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.xmark'))
+                      .fontSize(13)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .id('home_rcmd_degraded_close_btn')
+                  .width(24)
+                  .height(24)
+                  .borderRadius(12)
+                  .flexShrink(0)
+                  .onClick(() => {
+                    this.rcmdDegradedHint = false;
+                  })
+                }
+                .id('home_rcmd_degraded_banner')
+                .width('100%')
+                .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Tokens.surface)
+                .border({ width: 0.5, color: Tokens.lineSoft })
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                .onClick(() => {
+                  this.stack.pushPathByName('login', null);
+                })
+              }
+              .width('100%')
+              .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
+            }
+
             // 可选：首页沉浸封面推荐大横幅轮播（独立嵌套滑动 SELF_ONLY + 触控防外层横滑冲突）
             if (this.heroCount() > 0) {
               Column() {

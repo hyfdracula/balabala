@@ -109,6 +109,7 @@ export class DisplayScale {
   private static hasCustomDensity: boolean = false;
   private static lastAppliedDensity: number = -1;
   private static lastBaseDefaultDensity: number = 0;
+  private static lastPublishedSystemDensity: number = -1;
   private static uiScaleSupported: boolean = true;
 
   private static sysCfgListening: boolean = false;
@@ -134,8 +135,14 @@ export class DisplayScale {
     if (!Number.isFinite(newDensity) || newDensity <= 0) {
       return;
     }
+    if (DisplayScale.mainWinRef !== null) {
+      const pair: [number, number] = DisplayScale.readBaseDensities(DisplayScale.mainWinRef);
+      DisplayScale.lastBaseDefaultDensity = pair[0];
+    }
     if (DisplayScale.desiredUiScale === UI_SCALE_SYSTEM) {
+      DisplayScale.lastPublishedSystemDensity = newDensity;
       DisplayScale.publishUiScaleMeta(UI_SCALE_SYSTEM, newDensity);
+      DisplayScale.bumpRev();
       DisplayScale.scheduleLayoutRefresh();
     } else {
       DisplayScale.applyUiScaleInternal(DisplayScale.desiredUiScale, true);
@@ -307,18 +314,44 @@ export class DisplayScale {
     DisplayScale.applyUiScaleInternal(DisplayScale.desiredUiScale, false);
   }
 
-  static onForeground(): void {
-    if (DisplayScale.abilityCtx === null) {
+  /** 从主窗口实时同步最新系统显示密度与默认密度，覆盖后台修改系统界面缩放后回到前台的场景 */
+  static syncSystemDensityFromWindow(scheduleRefresh: boolean = false): void {
+    const win: window.Window | null = DisplayScale.mainWinRef;
+    if (win === null) {
       return;
     }
-    const latestSys: number = DisplayScale.readSystemFontScaleFromDevice(DisplayScale.abilityCtx);
-    if (Math.abs(latestSys - DisplayScale.sysFontScale) > 0.005) {
-      DisplayScale.sysFontScale = latestSys;
-      AppStorage.setOrCreate('sysFontScale', latestSys);
-      if (DisplayScale.desiredFontScale === FONT_SCALE_SYSTEM) {
-        DisplayScale.applyFontScaleInternal(FONT_SCALE_SYSTEM, true);
+    const pair: [number, number] = DisplayScale.readBaseDensities(win);
+    const defaultD: number = pair[0];
+    const systemD: number = pair[1];
+    const defaultChanged: boolean = DisplayScale.lastBaseDefaultDensity > 0 &&
+      Math.abs(defaultD - DisplayScale.lastBaseDefaultDensity) > 0.02;
+    const sysChanged: boolean = DisplayScale.lastPublishedSystemDensity > 0 &&
+      Math.abs(systemD - DisplayScale.lastPublishedSystemDensity) > 0.01;
+    DisplayScale.lastBaseDefaultDensity = defaultD;
+    DisplayScale.lastPublishedSystemDensity = systemD;
+    if (DisplayScale.desiredUiScale === UI_SCALE_SYSTEM) {
+      DisplayScale.publishUiScaleMeta(UI_SCALE_SYSTEM, systemD);
+      if (scheduleRefresh && (sysChanged || defaultChanged)) {
+        DisplayScale.bumpRev();
+        DisplayScale.scheduleLayoutRefresh();
+      }
+    } else if (defaultChanged) {
+      DisplayScale.applyUiScaleInternal(DisplayScale.desiredUiScale, true);
+    }
+  }
+
+  static onForeground(): void {
+    if (DisplayScale.abilityCtx !== null) {
+      const latestSys: number = DisplayScale.readSystemFontScaleFromDevice(DisplayScale.abilityCtx);
+      if (Math.abs(latestSys - DisplayScale.sysFontScale) > 0.005) {
+        DisplayScale.sysFontScale = latestSys;
+        AppStorage.setOrCreate('sysFontScale', latestSys);
+        if (DisplayScale.desiredFontScale === FONT_SCALE_SYSTEM) {
+          DisplayScale.applyFontScaleInternal(FONT_SCALE_SYSTEM, true);
+        }
       }
     }
+    DisplayScale.syncSystemDensityFromWindow(true);
   }
 
   static onConfigurationUpdate(newConfig: Configuration): void {
@@ -332,6 +365,7 @@ export class DisplayScale {
         }
       }
     }
+    DisplayScale.syncSystemDensityFromWindow(true);
   }
 
   /** 折叠屏内外屏切换或外接屏变更时，按新屏幕的基准密度自动重算相对界面缩放 */
@@ -343,6 +377,8 @@ export class DisplayScale {
     const defaultD: number = pair[0];
     const systemD: number = pair[1];
     if (DisplayScale.desiredUiScale === UI_SCALE_SYSTEM) {
+      DisplayScale.lastBaseDefaultDensity = defaultD;
+      DisplayScale.lastPublishedSystemDensity = systemD;
       DisplayScale.publishUiScaleMeta(UI_SCALE_SYSTEM, systemD);
       return;
     }
@@ -442,6 +478,7 @@ export class DisplayScale {
     const defaultD: number = pair[0];
     const systemD: number = pair[1];
     DisplayScale.lastBaseDefaultDensity = defaultD;
+    DisplayScale.lastPublishedSystemDensity = systemD;
 
     if (normalized === UI_SCALE_SYSTEM) {
       if (DisplayScale.hasCustomDensity || force) {

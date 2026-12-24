@@ -35,6 +35,12 @@ import {
 } from '../../common/VideoNotInterestedPolicy';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
+import {
+  playerDetectEnteredFromLandscape,
+  playerResolveLandscapeFsBackAction,
+  playerShouldEnterLandscapeFsOnAppear,
+  playerShouldPreserveLandscapeOnPageExit
+} from '../player/PlayerLandscapeDeskRules';
 import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
 import {
@@ -82,6 +88,7 @@ import {
   formatSdrColorApplyToast,
   formatSdrColorFallbackToast,
   getSdrColorCapabilities,
+  isAiHdrHardwareSupported,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
@@ -391,6 +398,7 @@ export struct LivePlayerPage {
   private exitingToMiniWindow: boolean = false;
   private userOverrodeAspectInVideo: boolean = false;
   private lastWinLandscape: boolean = false;
+  private enteredFromLandscape: boolean = false;
   private lastLargeScreen: boolean = false;
   private lastFoldDisplayMode: number = 0;
   private lastFoldState: string = 'folded';
@@ -2965,7 +2973,7 @@ export struct LivePlayerPage {
       this.refreshLivePanelMetrics(true);
       this.syncKeepScreenOn(false);
       this.syncFsStatusTimer();
-      void SafeArea.setFullscreenPlayer(false, false, false, PrefsStore.settings().autoRotatePlayer);
+      this.exitFullscreenForPageLeave(PrefsStore.settings().autoRotatePlayer);
     }
     const upParam: UpSpaceRouteParam = {
       mid: mid,
@@ -3155,6 +3163,21 @@ export struct LivePlayerPage {
       return true;
     }
     if (this.isFullscreen) {
+      const fsBackAction: string = playerResolveLandscapeFsBackAction({
+        isFullscreen: this.isFullscreen,
+        fsCommentDrawerOpen: false,
+        enteredFromLandscape: this.enteredFromLandscape,
+        winW: this.winWidthVp,
+        winH: this.winHeightVp,
+        isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+        isMultiWindow: SafeArea.isCurrentMultiWindow(),
+        fromStoryLandscapeFs: false
+      });
+      if (fsBackAction === 'pop_preserve_landscape') {
+        this.popCommitted = true;
+        this.stack.pop();
+        return true;
+      }
       this.toggleFullscreen(false);
       return true;
     }
@@ -3206,12 +3229,29 @@ export struct LivePlayerPage {
       HomeRcmdCache.onPlayerRouteExited();
     }
     if (this.isFullscreen) {
-      void SafeArea.setFullscreenPlayer(false, false, false, true);
+      this.exitFullscreenForPageLeave(true);
     } else {
       void SafeArea.releasePlayerPortraitLock();
     }
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+  }
+
+  private exitFullscreenForPageLeave(restoreAutoRotate: boolean): void {
+    const keepLand: boolean = playerShouldPreserveLandscapeOnPageExit({
+      winW: this.winWidthVp,
+      winH: this.winHeightVp,
+      enteredFromLandscape: this.enteredFromLandscape,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+      isMultiWindow: SafeArea.isCurrentMultiWindow(),
+      isSystemRotationLocked: SafeArea.isSystemRotationLocked(),
+      autoRotatePlayer: PrefsStore.settings().autoRotatePlayer
+    });
+    if (keepLand) {
+      void SafeArea.exitFullscreenPreserveOrientation();
+    } else {
+      void SafeArea.setFullscreenPlayer(false, false, false, restoreAutoRotate);
+    }
   }
 
   private updateLiveVideoDimensions(w: number, h: number): void {
@@ -3273,7 +3313,19 @@ export struct LivePlayerPage {
     const initWinW: number = Adaptive.currentWidthVp();
     const initWinH: number = Adaptive.currentHeightVp();
     this.lastWinLandscape = initWinW > initWinH && initWinH > 0;
-    if (playerShouldEnterAutoFullscreenOnAppear({
+    this.enteredFromLandscape = playerDetectEnteredFromLandscape(
+      initWinW,
+      initWinH,
+      this.lastLargeScreen,
+      SafeArea.isCurrentMultiWindow()
+    );
+    if (playerShouldEnterLandscapeFsOnAppear({
+      enteredFromLandscape: this.enteredFromLandscape,
+      canAutoRotate: this.canAutoRotateFullscreen(),
+      isFullscreen: this.isFullscreen,
+      isLargeScreen: this.lastLargeScreen,
+      isMultiWindow: SafeArea.isCurrentMultiWindow()
+    }) || playerShouldEnterAutoFullscreenOnAppear({
       canAutoRotate: this.canAutoRotateFullscreen(),
       isNowLandscape: this.lastWinLandscape,
       isFullscreen: this.isFullscreen,
@@ -3503,7 +3555,7 @@ export struct LivePlayerPage {
       isHdrActive: false,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
-      aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+      aiHdrSupported: isAiHdrHardwareSupported(),
       vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(),
       playbackSpeed: 1.0,
       videoW: this.videoW,

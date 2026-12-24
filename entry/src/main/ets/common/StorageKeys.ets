@@ -19,6 +19,7 @@ export class StorageKeys {
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
+  static readonly EFFECTIVE_UI_SCALE: string = 'effectiveUiScale';
   static readonly APPEARANCE_SNAP: string = 'appearanceSnap';
   static readonly APPEARANCE_REV: string = 'appearanceRev';
   static readonly THEME_PALETTE: string = 'themePalette';
@@ -38,6 +39,7 @@ export class StorageKeys {
   static readonly DOCK_AUTO_HIDE: string = 'dockAutoHide';
   static readonly DOCK_ACTIVE_BG: string = 'dockActiveBg';
   static readonly DOCK_BOTTOM_OFFSET_VP: string = 'dockBottomOffsetVp';
+  static readonly DOCK_FOLLOW_SYSTEM_SCALE: string = 'dockFollowSystemScale';
   static readonly DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode';
   static readonly TABLET_NAV_MODE: string = 'tabletNavMode';
   static readonly TABLET_NAV_COLLAPSED: string = 'tabletNavCollapsed';
