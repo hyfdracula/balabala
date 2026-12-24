@@ -18,6 +18,18 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import {
+  extractFeedbackDraftBody,
+  extractFeedbackDraftKind,
+  extractXiaoXingInitialQuestion,
+  formatXiaoXingQuotaBadge,
+  isValidXiaoXingSettingRoute,
+  normalizeFeedbackDraftKind,
+  normalizeXiaoXingQuestion,
+  parseXiaoXingActions,
+  parseXiaoXingSseFrame,
+  trimXiaoXingHistoryForRequest
+} from '../entry/src/main/ets/core/api/XiaoXingHelpers.ets';
 
 import {
   buildBatchImageSaveSummary,
@@ -43829,5 +43841,93 @@ describe('Suite 231: Native AVPlayer Speed Reset Across Episode/Part/Playlist Sw
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+describe('In-app XiaoXing AI Assistant Integration', () => {
+  it('validates whitelisted setting routes, feedback actions, SSE frames, history trimming, and quota badge', () => {
+    assert.equal(isValidXiaoXingSettingRoute('settings_player'), true);
+    assert.equal(isValidXiaoXingSettingRoute('settings_webdav'), true);
+    assert.equal(isValidXiaoXingSettingRoute('evil_route'), false);
+    assert.equal(normalizeFeedbackDraftKind('FEATURE'), 'feature');
+    assert.equal(normalizeFeedbackDraftKind('unknown'), 'bug');
+
+    const parsedActs = parseXiaoXingActions([
+      { type: 'open_setting', route: 'settings_player', label: '前往播放设置' },
+      { type: 'open_setting', route: 'settings_player', label: '重复去重' },
+      { type: 'open_setting', route: 'invalid_route', label: '恶意路由' },
+      { type: 'create_feedback', kind: 'ux', label: '转为体验反馈', draft: '建议优化某细节' }
+    ]);
+    assert.equal(parsedActs.length, 2);
+    assert.equal(parsedActs[0].route, 'settings_player');
+    assert.equal(parsedActs[1].type, 'create_feedback');
+    assert.equal(parsedActs[1].kind, 'ux');
+
+    const meta = parseXiaoXingSseFrame('meta', '{"daily_limit":50,"remaining_today":49,"latest_version":"v1.8.6","model_label":"DeepSeek（OpenCode）"}');
+    assert.ok(meta !== null);
+    assert.equal(meta.dailyLimit, 50);
+    assert.equal(meta.remainingToday, 49);
+    assert.equal(meta.latestVersion, 'v1.8.6');
+
+    const delta = parseXiaoXingSseFrame('delta', '{"text":"请前往播放设置"}');
+    assert.equal(delta?.text, '请前往播放设置');
+
+    const actsFrame = parseXiaoXingSseFrame('actions', '{"actions":[{"type":"open_setting","route":"settings_danmaku","label":"前往弹幕与字幕"}]}');
+    assert.equal(actsFrame?.actions.length, 1);
+    assert.equal(actsFrame?.actions[0].route, 'settings_danmaku');
+
+    const errFrame = parseXiaoXingSseFrame('error', '{"error":"上游超时"}');
+    assert.equal(errFrame?.error, '上游超时');
+
+    const hist = trimXiaoXingHistoryForRequest([
+      { id: '1', role: 'user', content: 'q1', createdAt: 1, actions: [], errorText: '' },
+      { id: '2', role: 'assistant', content: '失败占位', createdAt: 2, actions: [], errorText: 'err' },
+      { id: '3', role: 'assistant', content: 'a1', createdAt: 3, actions: [], errorText: '' }
+    ]);
+    assert.equal(hist.length, 2);
+    assert.equal(hist[0].role, 'user');
+    assert.equal(hist[1].role, 'assistant');
+
+    assert.equal(normalizeXiaoXingQuestion('  ' + 'x'.repeat(700) + '  ').length, 600);
+    assert.equal(formatXiaoXingQuotaBadge(180, 200, true), '免费答疑 · 实时同步工单');
+    assert.equal(formatXiaoXingQuotaBadge(0, 200, true), '今日请求已达上限');
+    assert.equal(formatXiaoXingQuotaBadge(0, 200, false), '云端维护中');
+    assert.equal(extractXiaoXingInitialQuestion({ initialQuestion: '  画中画在哪  ' }), '画中画在哪');
+    assert.equal(extractFeedbackDraftKind({ draftKind: 'bug' }), 'bug');
+    assert.equal(extractFeedbackDraftBody({ draftBody: '测试草稿' }), '测试草稿');
+  });
+
+  it('guards top-level Mine pill, Settings pinned card, search fallback, route wiring, and zero literal Emoji', () => {
+    const files: Array<[string, string]> = [
+      ['XiaoXingHelpers.ets', 'entry/src/main/ets/core/api/XiaoXingHelpers.ets'],
+      ['XiaoXingClient.ets', 'entry/src/main/ets/core/api/XiaoXingClient.ets'],
+      ['XiaoXingAssistantPage.ets', 'entry/src/main/ets/feature/settings/XiaoXingAssistantPage.ets'],
+      ['ShellTopBar.ets', 'entry/src/main/ets/feature/shell/ShellTopBar.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['SettingsFeedbackPage.ets', 'entry/src/main/ets/feature/settings/SettingsFeedbackPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['LegalDocs.ets', 'entry/src/main/ets/common/LegalDocs.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('ShellTopBar.ets')!.includes("id('shell_mine_xiaoxing_btn')"), true);
+    assert.equal(srcMap.get('ShellTopBar.ets')!.includes("pushPathByName('xiaoxing_assistant', null)"), true);
+    assert.equal(srcMap.get('SettingsPage.ets')!.includes("id('settings_top_xiaoxing_card')"), true);
+    assert.equal(srcMap.get('SettingsPage.ets')!.includes("id('settings_search_ask_xiaoxing_btn')"), true);
+    assert.equal(srcMap.get('Index.ets')!.includes("else if (name === 'xiaoxing_assistant')"), true);
+    assert.equal(srcMap.get('SettingsFeedbackPage.ets')!.includes('@Prop draftBody: string = '), true);
+    assert.equal(srcMap.get('LegalDocs.ets')!.includes('问小行 AI 问答'), true);
+
+    const searchItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_xiaoxing_assistant');
+    assert.ok(searchItem !== undefined, 'sr_xiaoxing_assistant must exist in SettingsRegistry');
+    assert.equal(searchItem.route, 'xiaoxing_assistant');
+    assert.ok(matchSettingsSearchRank(searchItem, '小行 助手', false, false) > 0);
   });
 });

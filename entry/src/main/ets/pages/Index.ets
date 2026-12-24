@@ -123,6 +123,12 @@ import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
 import { SettingsWechatSharePage } from '../feature/settings/SettingsWechatSharePage';
 import { SettingsQqSharePage } from '../feature/settings/SettingsQqSharePage';
 import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
+import { XiaoXingAssistantPage } from '../feature/settings/XiaoXingAssistantPage';
+import {
+  extractFeedbackDraftBody,
+  extractFeedbackDraftKind,
+  extractXiaoXingInitialQuestion
+} from '../core/api/XiaoXingHelpers';
 import { SettingsSimpleModePage } from '../feature/settings/SettingsSimpleModePage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
@@ -3226,7 +3232,12 @@ struct Index {
     } else if (name === 'settings_qq_share') {
       SettingsQqSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_feedback') {
-      SettingsFeedbackPage()
+      SettingsFeedbackPage({
+        draftKind: extractFeedbackDraftKind(param),
+        draftBody: extractFeedbackDraftBody(param)
+      })
+    } else if (name === 'xiaoxing_assistant') {
+      XiaoXingAssistantPage({ initialQuestion: extractXiaoXingInitialQuestion(param) })
     } else if (name === 'settings_simple_mode') {
       SettingsSimpleModePage({ initialTab: extractSettingsInitialTab(param) })
     } else if (name === 'story') {

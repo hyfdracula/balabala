@@ -36,6 +36,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
+import { XiaoXingRouteParam } from '../../core/api/XiaoXingHelpers';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
@@ -1019,12 +1020,37 @@ export struct SettingsPage {
                 .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
                 .alignItems(HorizontalAlign.Center)
               } else {
-                Text('未找到匹配的设置项')
-                  .fontSize(Tokens.fsFoot)
-                  .fontColor(this.pal.dim2)
-                  .textAlign(TextAlign.Center)
-                  .width('100%')
-                  .padding({ top: 28, bottom: 28 })
+                Column({ space: 12 }) {
+                  Text('未找到匹配的设置项')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(this.pal.dim2)
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.AI_message'))
+                      .fontSize(15)
+                      .fontColor([this.pal.accentInk])
+                    Text('问问小行「' + this.searchQuery.trim().slice(0, 14) + '」')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accentInk)
+                      .maxLines(1)
+                  }
+                  .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .id('settings_search_ask_xiaoxing_btn')
+                  .onClick(() => {
+                    Haptics.tap();
+                    const q: string = this.searchQuery.trim();
+                    const param: XiaoXingRouteParam = { initialQuestion: q };
+                    this.stack.pushPathByName('xiaoxing_assistant', param);
+                  })
+                }
+                .width('100%')
+                .padding({ top: 24, bottom: 24 })
+                .alignItems(HorizontalAlign.Center)
               }
 
               Blank().height(this.bottomInset + 24)
@@ -1038,6 +1064,81 @@ export struct SettingsPage {
           } else {
             Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              // 0. 置顶醒目入口：问小行 AI 助手（实时查设置入口 / 故障排查 / 修单进度）
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.AI_message'))
+                    .fontSize(21)
+                    .fontColor([this.pal.accentInk])
+                }
+                .width(40)
+                .height(40)
+                .borderRadius(12)
+                .backgroundColor(this.pal.accent)
+
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    Text('问小行 · AI 助手')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.pal.fg)
+                      .maxLines(1)
+                    Text('免费')
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.accentSoft)
+                  }
+                  Text('查设置入口、排查播放卡顿、查已知问题修复进度')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(this.pal.dim)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Row({ space: 3 }) {
+                  Text('提问')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(13)
+                    .fontColor([this.pal.accent])
+                }
+                .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.pal.accentSoft)
+              }
+              .width('100%')
+              .padding({ left: 14, right: 12, top: 13, bottom: 13 })
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, true, this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+              .id('settings_top_xiaoxing_card')
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('sg_xiaoxing')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_xiaoxing', n); })
+              .onClick(() => {
+                Haptics.tap();
+                this.stack.pushPathByName('xiaoxing_assistant', null);
+              })
 
               // 1. 外观与显示
               if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {

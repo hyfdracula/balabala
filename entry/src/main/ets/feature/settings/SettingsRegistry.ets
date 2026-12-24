@@ -1366,6 +1366,16 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'feedback'
   },
   {
+    id: 'sr_xiaoxing_assistant',
+    title: '问小行 · AI 助手（设置位置 / 故障排查 / 修单进度）',
+    simpleTitle: '问小行 · AI 助手',
+    subtitle: '顶部入口 → 问小行（与 QQ 群小行共享实时知识库）',
+    keywords: '小行 问小行 ai 助手 客服 帮助 问答 咨询 排查 故障 工单 进度 怎么设置 在哪',
+    group: '关于',
+    route: 'xiaoxing_assistant',
+    basic: true
+  },
+  {
     id: 'sr_about',
     title: '关于项目与 QQ 交流群',
     subtitle: '关于',

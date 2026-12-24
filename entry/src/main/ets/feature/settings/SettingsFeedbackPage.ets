@@ -57,6 +57,8 @@ const MAX_FEEDBACK_BODY: number = 10000;
 @Component
 export struct SettingsFeedbackPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop draftKind: string = '';
+  @Prop draftBody: string = '';
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_feedback');
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -100,6 +102,13 @@ export struct SettingsFeedbackPage {
   private enterTimer: number = -1;
 
   aboutToAppear(): void {
+    if (this.draftKind === 'bug' || this.draftKind === 'feature' || this.draftKind === 'ux' || this.draftKind === 'other') {
+      this.kind = this.draftKind;
+    }
+    if (this.draftBody.trim() !== '' && this.bodyText === '') {
+      this.bodyText = this.draftBody.trim().slice(0, MAX_FEEDBACK_BODY);
+      this.tab = 'submit';
+    }
     this.contact = FeedbackClient.contactPref();
     this.autoAttachLog = FeedbackClient.autoLogPref();
     this.envPreview = FeedbackClient.envLine();
