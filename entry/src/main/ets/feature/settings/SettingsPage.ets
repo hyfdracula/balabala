@@ -27,6 +27,10 @@ import {
   formatQqSettingsStatusText,
   resolveEffectiveQqShareConfig
 } from '../../common/QqShareProtocol';
+import {
+  formatWechatSettingsStatusText,
+  resolveEffectiveWechatShareConfig
+} from '../../common/WechatShareProtocol';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -1421,7 +1425,7 @@ export struct SettingsPage {
 
               // 6. 同步与通用
               if (this.anyRowVis([
-                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark',
+                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark',
                 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
                 SettingsGroupTitle({
@@ -1506,8 +1510,31 @@ export struct SettingsPage {
                     })
                       .id('settings_open_bili_links_row')
                   }
-                  if (this.isRowVis('qq_share_ark')) {
+                  if (this.isRowVis('wechat_share_card')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.message_on_message'),
+                      title: '微信链接分享卡片',
+                      subtitle: '配置微信开放平台 AppID、缩略图链接卡片与系统分享限制说明',
+                      valueText: formatWechatSettingsStatusText(
+                        resolveEffectiveWechatShareConfig(
+                          this.cfg.wechatShareAppId,
+                          this.cfg.wechatShareStyle,
+                          this.cfg.wechatShareScene
+                        )
+                      ),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_wechat_share', null);
+                      }
+                    })
+                      .id('settings_wechat_share_row')
+                  }
+                  if (this.isRowVis('qq_share_ark')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1526,7 +1553,7 @@ export struct SettingsPage {
                       .id('settings_qq_share_row')
                   }
                   if (this.isRowVis('wifi_download')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1541,7 +1568,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_quality')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1557,7 +1584,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_save_gallery')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1577,7 +1604,7 @@ export struct SettingsPage {
                       .id('settings_cache_save_gallery_row')
                   }
                   if (this.isRowVis('quick_fav')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1593,7 +1620,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1611,7 +1638,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({

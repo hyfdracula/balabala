@@ -120,6 +120,7 @@ import {
   SettingsHomeFilterPage
 } from '../feature/settings/SettingsFilterAiPages';
 import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
+import { SettingsWechatSharePage } from '../feature/settings/SettingsWechatSharePage';
 import { SettingsQqSharePage } from '../feature/settings/SettingsQqSharePage';
 import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
 import { SettingsSimpleModePage } from '../feature/settings/SettingsSimpleModePage';
@@ -3208,6 +3209,8 @@ struct Index {
       SettingsBlacklistPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_webdav') {
       SettingsWebDavPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_wechat_share') {
+      SettingsWechatSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_qq_share') {
       SettingsQqSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_feedback') {

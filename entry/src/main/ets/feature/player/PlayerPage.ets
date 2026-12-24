@@ -70,11 +70,13 @@ import {
 } from '../../common/NavRouteHelper';
 import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
 import { QqShareHelper, QqShareLaunchOutcome } from '../../common/QqShareHelper';
+import { WechatShareHelper, WechatShareLaunchOutcome } from '../../common/WechatShareHelper';
 import { ShareVideoPayload } from '../../common/ShareCardRules';
 import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
+import { formatSubtitleTrackPlainLabel } from '../../common/SubtitleTrackRules';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -154,6 +156,7 @@ import {
   resolveBangumiUnitByTypeLabel,
   resolveCommentDialogId,
   SeasonSubscribeResult,
+  SubtitleCueRefreshFetchResult,
   VideoActionResult,
   VideoRelationState,
   WatchLaterActionResult
@@ -664,10 +667,13 @@ import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComput
 import {
   SubtitleBtnActionResult,
   SubtitleExternalSyncResult,
+  SubtitleLoadFeedback,
   SubtitleSelectionPersistenceResult,
+  mergeRefreshedOfficialSubtitleTracks,
   playerResolveSubtitleBtnAction,
   playerResolveSubtitleExternalSync,
   playerResolveSubtitleGlobalPersistence,
+  playerResolveSubtitleLoadFeedback,
   playerShouldOverflowPortraitTopSubtitle
 } from './PlayerSubtitleRules';
 import {
@@ -1036,6 +1042,7 @@ export struct PlayerPage {
   private userPickedSubtitleManually: boolean = false;
   private lastManualSubIdx: number = -1;
   private lastSubtitlePref: string = PrefsStore.settings().subtitlePref;
+  private subtitleLoadSeq: number = 0;
   @State private ownerCollections: UpCollectionItem[] = [];
   @State private ownerHasLiveReplay: boolean = false;
   @State private matchedSeriesTitle: string = '';
@@ -8404,6 +8411,7 @@ export struct PlayerPage {
   }
 
   private resetSubtitleAndAiContext(): void {
+    this.subtitleLoadSeq += 1;
     this.subtitleTracks = [];
     this.activeSubIdx = -1;
     this.secondarySubIdx = -1;
@@ -8458,7 +8466,8 @@ export struct PlayerPage {
       id: ASR_LOCAL_TRACK_ID,
       lan: 'asr_local',
       lanDoc: label,
-      url: ''
+      url: '',
+      isAi: true
     };
     const next: SubtitleTrackMeta[] = this.subtitleTracks.slice();
     for (let i = 0; i < next.length; i++) {
@@ -8486,24 +8495,45 @@ export struct PlayerPage {
     this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
   }
 
+  private effectiveSubtitleSyncMs(): number {
+    return (this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs > 0)
+      ? this.latestTimeUpdateMs
+      : this.currentMs;
+  }
+
   private applyAutoSubtitlePreference(tracks: SubtitleTrackMeta[], cid: number): void {
     const subPref: string = PrefsStore.settings().subtitlePref;
     const pickIdx: number = (this.subtitleOn && subPref !== 'manual')
       ? BiliVideoApi.pickAutoSubtitleIndex(tracks, subPref)
       : -1;
     if (pickIdx >= 0 && pickIdx < tracks.length) {
+      const reqSeq: number = ++this.subtitleLoadSeq;
+      const reqBvid: string = this.currentBvid;
       this.activeSubIdx = pickIdx;
-      void BiliVideoApi.fetchSubtitleCuesByUrl(tracks[pickIdx].url).then((cues: SubtitleCue[]) => {
-        if (cid === this.currentCid && this.activeSubIdx === pickIdx) {
-          this.subtitleCues = cues;
-          this.syncSubtitleAtMs(this.currentMs);
-          if (this.aiContextCues.length === 0 && cues.length > 0) {
-            this.aiContextCues = cues;
-            this.aiContextSource = 'official';
-          }
+      this.subtitleCues = [];
+      this.activeSubtitleText = '';
+      void BiliVideoApi.fetchSubtitleCuesWithRefresh(reqBvid, cid, tracks[pickIdx]).then((fetched: SubtitleCueRefreshFetchResult) => {
+        if (this.pageDisposed || cid !== this.currentCid || reqSeq !== this.subtitleLoadSeq || this.activeSubIdx !== pickIdx) {
+          return;
+        }
+        if (fetched.refreshedOfficialTracks !== null) {
+          this.subtitleTracks = mergeRefreshedOfficialSubtitleTracks(this.subtitleTracks, fetched.refreshedOfficialTracks);
+        }
+        if (!fetched.res.ok || fetched.res.cues.length === 0) {
+          this.activeSubIdx = -1;
+          this.subtitleCues = [];
+          this.activeSubtitleText = '';
+          return;
+        }
+        this.subtitleCues = fetched.res.cues;
+        this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
+        if (this.aiContextCues.length === 0) {
+          this.aiContextCues = fetched.res.cues;
+          this.aiContextSource = 'official';
         }
       });
     } else {
+      this.subtitleLoadSeq += 1;
       this.activeSubIdx = -1;
       this.secondarySubIdx = -1;
       this.subtitleCues = [];
@@ -8540,6 +8570,7 @@ export struct PlayerPage {
     const hintSuffix: string = hintLongPressMenu ? ' · 长按选轨与样式' : '';
     const curGlobalSubOn: boolean = PrefsStore.settings().subtitleOn;
     if (idx < 0 || idx >= this.subtitleTracks.length) {
+      this.subtitleLoadSeq += 1;
       if (this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length) {
         this.lastManualSubIdx = this.activeSubIdx;
       }
@@ -8581,6 +8612,7 @@ export struct PlayerPage {
         Toast.info('本地转写缓存不可用，请重新发起语音转写');
         return;
       }
+      this.subtitleLoadSeq += 1;
       this.subtitleOn = true;
       this.activeSubIdx = idx;
       this.lastManualSubIdx = idx;
@@ -8600,13 +8632,13 @@ export struct PlayerPage {
         this.persistGlobalSubtitleOn(asrPersist.nextGlobalSubtitleOn);
       }
       this.subtitleCues = cues;
-      this.syncSubtitleAtMs(this.currentMs);
+      this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
       this.aiContextCues = cues;
       this.aiContextSource = 'asr';
       if (this.asrSubtitleEstimatedTs) {
-        Toast.playerOk('主字幕：' + track.lanDoc + '（时间轴按语速估算，建议换用 Whisper 模型）');
+        Toast.playerOk('主字幕：' + formatSubtitleTrackPlainLabel(track) + '（时间轴按语速估算，建议换用 Whisper 模型）');
       } else {
-        Toast.playerOk('主字幕：' + track.lanDoc + hintSuffix);
+        Toast.playerOk('主字幕：' + formatSubtitleTrackPlainLabel(track) + hintSuffix);
       }
       return;
     }
@@ -8615,6 +8647,7 @@ export struct PlayerPage {
         Toast.info('本地缓存字幕不可用');
         return;
       }
+      this.subtitleLoadSeq += 1;
       this.subtitleOn = true;
       this.activeSubIdx = idx;
       this.lastManualSubIdx = idx;
@@ -8634,39 +8667,67 @@ export struct PlayerPage {
         this.persistGlobalSubtitleOn(offPersist.nextGlobalSubtitleOn);
       }
       this.subtitleCues = this.activeOfflineSubtitleCues;
-      this.syncSubtitleAtMs(this.currentMs);
-      Toast.playerOk('主字幕：' + track.lanDoc + hintSuffix);
+      this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
+      Toast.playerOk('主字幕：' + formatSubtitleTrackPlainLabel(track) + hintSuffix);
       return;
     }
+    const prevSubtitleOn: boolean = this.subtitleOn;
+    const reqSeq: number = ++this.subtitleLoadSeq;
     this.subtitleOn = true;
     this.activeSubIdx = idx;
     this.lastManualSubIdx = idx;
+    this.subtitleCues = [];
+    this.activeSubtitleText = '';
     if (this.secondarySubIdx === idx) {
       this.secondarySubIdx = -1;
       this.secondarySubtitleCues = [];
       this.activeSecondarySubText = '';
+    }
+    const fetched: SubtitleCueRefreshFetchResult = await BiliVideoApi.fetchSubtitleCuesWithRefresh(this.currentBvid, reqCid, track);
+    if (this.pageDisposed || reqCid !== this.currentCid || reqSeq !== this.subtitleLoadSeq || this.activeSubIdx !== idx) {
+      return;
+    }
+    if (fetched.refreshedOfficialTracks !== null) {
+      this.subtitleTracks = mergeRefreshedOfficialSubtitleTracks(this.subtitleTracks, fetched.refreshedOfficialTracks);
+    }
+    const cues: SubtitleCue[] = fetched.res.cues;
+    this.subtitleCues = cues;
+    this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
+    const fb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+      '主字幕',
+      formatSubtitleTrackPlainLabel(track),
+      fetched.res.ok,
+      cues.length,
+      this.activeSubtitleText !== '',
+      hintSuffix
+    );
+    if (fb.shouldRevertSelection) {
+      this.activeSubIdx = -1;
+      this.subtitleCues = [];
+      this.activeSubtitleText = '';
+      this.subtitleOn = prevSubtitleOn;
+      if (fb.toastKind === 'err') {
+        Toast.err(fb.message);
+      } else {
+        Toast.playerInfo(fb.message);
+      }
+      return;
     }
     const openPersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
       idx,
       this.subtitleTracks.length,
       false,
       false,
-      curGlobalSubOn
+      PrefsStore.settings().subtitleOn
     );
     if (openPersist.shouldPersist) {
       this.persistGlobalSubtitleOn(openPersist.nextGlobalSubtitleOn);
     }
-    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
-    if (this.pageDisposed || reqCid !== this.currentCid || this.activeSubIdx !== idx) {
-      return;
-    }
-    this.subtitleCues = cues;
-    this.syncSubtitleAtMs(this.currentMs);
     if (this.aiContextCues.length === 0 && cues.length > 0) {
       this.aiContextCues = cues;
       this.aiContextSource = 'official';
     }
-    Toast.playerOk('主字幕：' + track.lanDoc + hintSuffix);
+    Toast.playerOk(fb.message);
   }
 
   private async selectSecondarySubtitleTrack(idx: number): Promise<void> {
@@ -8698,20 +8759,44 @@ export struct PlayerPage {
       this.secondarySubIdx = idx;
       this.persistGlobalSubtitleOn(true);
       this.secondarySubtitleCues = cues;
-      this.syncSubtitleAtMs(this.currentMs);
-      Toast.playerOk('双语副字幕：' + track.lanDoc);
+      this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
+      Toast.playerOk('双语副字幕：' + formatSubtitleTrackPlainLabel(track));
       return;
     }
     this.subtitleOn = true;
     this.secondarySubIdx = idx;
-    this.persistGlobalSubtitleOn(true);
-    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
+    this.secondarySubtitleCues = [];
+    this.activeSecondarySubText = '';
+    const fetched: SubtitleCueRefreshFetchResult = await BiliVideoApi.fetchSubtitleCuesWithRefresh(this.currentBvid, reqCid, track);
     if (this.pageDisposed || reqCid !== this.currentCid || this.secondarySubIdx !== idx) {
       return;
     }
+    if (fetched.refreshedOfficialTracks !== null) {
+      this.subtitleTracks = mergeRefreshedOfficialSubtitleTracks(this.subtitleTracks, fetched.refreshedOfficialTracks);
+    }
+    const cues: SubtitleCue[] = fetched.res.cues;
     this.secondarySubtitleCues = cues;
-    this.syncSubtitleAtMs(this.currentMs);
-    Toast.playerOk('双语副字幕：' + track.lanDoc);
+    this.syncSubtitleAtMs(this.effectiveSubtitleSyncMs());
+    const fb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+      '双语副字幕',
+      formatSubtitleTrackPlainLabel(track),
+      fetched.res.ok,
+      cues.length,
+      this.activeSecondarySubText !== ''
+    );
+    if (fb.shouldRevertSelection) {
+      this.secondarySubIdx = -1;
+      this.secondarySubtitleCues = [];
+      this.activeSecondarySubText = '';
+      if (fb.toastKind === 'err') {
+        Toast.err(fb.message);
+      } else {
+        Toast.playerInfo(fb.message);
+      }
+      return;
+    }
+    this.persistGlobalSubtitleOn(true);
+    Toast.playerOk(fb.message);
   }
 
   private syncSubtitleAtMs(ms: number): void {
@@ -11230,7 +11315,8 @@ export struct PlayerPage {
           id: ASR_LOCAL_TRACK_ID,
           lan: 'asr_local',
           lanDoc: '语音转写（已缓存）',
-          url: ''
+          url: '',
+          isAi: true
         });
       }
       this.subtitleTracks = mergedTracks;
@@ -11431,9 +11517,13 @@ export struct PlayerPage {
     try {
       let handoffCtrl: AvPlayerController | null = null;
       if (!this.audioOnlyMode && !this.vrModeActive && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
-        // 零中断移交活跃播放器给应用内小窗：不静音、不暂停、不重拉流，直接热切换渲染 Surface 保持连续播放
+        // 零中断移交活跃播放器给应用内小窗：不静音、不暂停、不重拉流，直接热切换渲染 Surface 保持连续播放；
+        // 移交前复原无极流内增益为 1.0，避免此前手势压低流增益后小窗按物理音量键无声
         handoffCtrl = this.avCtrl;
         this.avCtrl = null;
+        if (this.volState.sysVolReady && this.volState.hasSteplessVol) {
+          handoffCtrl.setVolume(1.0);
+        }
         handoffCtrl.detachCallbacks();
       } else if (this.avCtrl !== null) {
         const old: AvPlayerController = this.avCtrl;
@@ -17044,15 +17134,8 @@ export struct PlayerPage {
     });
   }
 
-  private triggerSharePosterCard(): void {
-    const url: string = this.currentShareUrl();
-    if (url === '') {
-      Toast.info('分享链接尚未就绪');
-      return;
-    }
-    Haptics.tap();
-    this.shareSheetOpen = false;
-    void ShareHelper.shareVideoPosterCard({
+  private buildCurrentSharePayload(url: string): ShareVideoPayload {
+    return {
       title: this.currentShareTitle(),
       ownerName: this.currentShareOwnerName(),
       url: url,
@@ -17061,11 +17144,65 @@ export struct PlayerPage {
       bvid: this.currentBvid,
       isBangumi: this.detail !== null && this.detail.isBangumi === true,
       isLive: this.param.isLive === true
-    }).then((ok: boolean) => {
+    };
+  }
+
+  private triggerSharePosterCard(): void {
+    const url: string = this.currentShareUrl();
+    if (url === '') {
+      Toast.info('分享链接尚未就绪');
+      return;
+    }
+    Haptics.tap();
+    this.shareSheetOpen = false;
+    void ShareHelper.shareVideoPosterCard(this.buildCurrentSharePayload(url)).then((ok: boolean) => {
       if (ok && !this.pageDisposed) {
         this.bumpLocalShareStat();
       }
     });
+  }
+
+  private triggerShareWechatCard(): void {
+    const url: string = this.currentShareUrl();
+    if (url === '') {
+      Toast.info('分享链接尚未就绪');
+      return;
+    }
+    Haptics.tap();
+    this.shareSheetOpen = false;
+    const payload: ShareVideoPayload = this.buildCurrentSharePayload(url);
+    void WechatShareHelper.shareVideoCard(payload).then((res: WechatShareLaunchOutcome) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (res.ok) {
+        this.bumpLocalShareStat();
+        Toast.ok(res.message);
+      } else if (res.status === 'not_configured') {
+        Toast.info(res.message);
+        this.openWechatShareSettingsPage();
+      } else if (res.status === 'wechat_not_installed') {
+        Toast.info('未检测到鸿蒙微信客户端，已改用封面图卡系统分享');
+        void ShareHelper.shareVideoPosterCard(payload).then((fallbackOk: boolean) => {
+          if (fallbackOk && !this.pageDisposed) {
+            this.bumpLocalShareStat();
+          }
+        });
+      } else if (res.status !== 'busy') {
+        Toast.err(res.message);
+      }
+    });
+  }
+
+  private openWechatShareSettingsPage(): void {
+    this.shareSheetOpen = false;
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      this.panelFsOpacity = 1;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    this.stack.pushPathByName('settings_wechat_share', null);
   }
 
   private triggerShareQqArkCard(): void {
@@ -17076,16 +17213,7 @@ export struct PlayerPage {
     }
     Haptics.tap();
     this.shareSheetOpen = false;
-    const payload: ShareVideoPayload = {
-      title: this.currentShareTitle(),
-      ownerName: this.currentShareOwnerName(),
-      url: url,
-      coverUrl: this.currentShareCover(),
-      durationSec: this.currentShareDurationSec(),
-      bvid: this.currentBvid,
-      isBangumi: this.detail !== null && this.detail.isBangumi === true,
-      isLive: this.param.isLive === true
-    };
+    const payload: ShareVideoPayload = this.buildCurrentSharePayload(url);
     void QqShareHelper.shareVideoArkCard(payload).then((res: QqShareLaunchOutcome) => {
       if (this.pageDisposed) {
         return;
@@ -17164,6 +17292,12 @@ export struct PlayerPage {
       },
       onSharePosterCard: () => {
         this.triggerSharePosterCard();
+      },
+      onShareWechatCard: () => {
+        this.triggerShareWechatCard();
+      },
+      onOpenWechatShareSettings: () => {
+        this.openWechatShareSettingsPage();
       },
       onShareQqArkCard: () => {
         this.triggerShareQqArkCard();

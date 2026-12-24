@@ -6,6 +6,7 @@
  * - 提供有界 LRU 轨道与时间轴缓存，回滑上一条或重复开关 0ms 瞬时恢复。
  */
 
+import { formatSubtitleTrackPlainLabel } from '../../common/SubtitleTrackRules';
 import { SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import {
   normalizeSubtitleBtnMode,
@@ -260,7 +261,7 @@ export function storySubtitleStatusText(
     return asrHint !== '' ? asrHint : '正在语音转写生成字幕...';
   }
   if (subtitleOn && activeSubIdx >= 0 && activeSubIdx < tracks.length) {
-    return '已开启 · ' + tracks[activeSubIdx].lanDoc;
+    return '已开启 · ' + formatSubtitleTrackPlainLabel(tracks[activeSubIdx]);
   }
   if (tracks.length > 0) {
     return '已关闭 · 发现 ' + String(tracks.length) + ' 条字幕轨';

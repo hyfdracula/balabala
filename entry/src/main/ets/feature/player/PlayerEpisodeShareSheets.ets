@@ -8,6 +8,12 @@ import {
   qqShareStyleLabel,
   resolveEffectiveQqShareConfig
 } from '../../common/QqShareProtocol';
+import {
+  ResolvedWechatShareConfig,
+  resolveEffectiveWechatShareConfig,
+  wechatShareSceneLabel,
+  wechatShareStyleLabel
+} from '../../common/WechatShareProtocol';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import {
   ShareActionCardStyleTokens,
@@ -1293,6 +1299,8 @@ export struct PlayerShareSheetView {
   onReloadContacts: () => void = () => {};
   onSystemShare: () => void = () => {};
   onSharePosterCard: () => void = () => {};
+  onShareWechatCard: () => void = () => {};
+  onOpenWechatShareSettings: () => void = () => {};
   onShareQqArkCard: () => void = () => {};
   onOpenQqShareSettings: () => void = () => {};
   onCopyLink: () => void = () => {};
@@ -1306,8 +1314,17 @@ export struct PlayerShareSheetView {
   @StorageLink(StorageKeys.GENERAL_REV) generalRev: number = 0;
 
   @State private shareEmoteOpen: boolean = false;
+  @State private wechatGuideExpanded: boolean = false;
   @State private qqGuideExpanded: boolean = false;
   private readonly shareInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+
+  private resolvedWechatConfig(): ResolvedWechatShareConfig {
+    if (this.generalRev < 0) {
+      return resolveEffectiveWechatShareConfig('', '', '');
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return resolveEffectiveWechatShareConfig(cfg.wechatShareAppId, cfg.wechatShareStyle, cfg.wechatShareScene);
+  }
 
   private resolvedQqConfig(): ResolvedQqShareConfig {
     if (this.generalRev < 0) {
@@ -1805,6 +1822,145 @@ export struct PlayerShareSheetView {
         }
         .width('100%')
 
+        // 微信 OpenSDK 带封面缩略图链接卡片入口（统一沿用 resolveShareActionCardStyle 中性无状态样式，对齐 #568 x #572 x #598）
+        Column({ space: 8 }) {
+          Row({ space: 9 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.message_fill'))
+                .fontSize(17)
+                .fontColor([this.resolvedWechatConfig().configured ? this.pal.accent : this.pal.fg])
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(this.externalShareIconBg())
+            .flexShrink(0)
+
+            Column({ space: 2 }) {
+              Text('微信链接卡片')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.resolvedWechatConfig().configured
+                ? ('微信 OpenSDK · ' + wechatShareStyleLabel(this.resolvedWechatConfig().style) + ' · ' +
+                  wechatShareSceneLabel(this.resolvedWechatConfig().scene))
+                : '带封面缩略图需微信开放平台 AppID')
+                .fontSize(10.5)
+                .fontColor(this.pal.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text(this.resolvedWechatConfig().configured
+              ? '直发微信'
+              : (this.wechatGuideExpanded ? '收起' : '待配置'))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.resolvedWechatConfig().configured ? this.pal.accent : this.pal.dim)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.pal.surface3)
+              .flexShrink(0)
+
+            if (this.resolvedWechatConfig().configured) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.gearshape'))
+                  .fontSize(15)
+                  .fontColor([this.pal.dim])
+              }
+              .id('player_share_wechat_settings_icon_btn')
+              .accessibilityText('微信分享设置')
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor(this.pal.surface3)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenWechatShareSettings();
+              })
+            }
+          }
+          .id('player_share_wechat_card_btn')
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(this.externalShareCardBg())
+          .border({ width: this.externalShareCardBorderWidth(), color: this.externalShareCardBorderColor() })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .onClick(() => {
+            if (this.resolvedWechatConfig().configured) {
+              this.onShareWechatCard();
+            } else {
+              Haptics.tap();
+              this.wechatGuideExpanded = !this.wechatGuideExpanded;
+              if (this.wechatGuideExpanded) {
+                this.qqGuideExpanded = false;
+              }
+            }
+          })
+
+          if (!this.resolvedWechatConfig().configured && this.wechatGuideExpanded) {
+            Column({ space: 8 }) {
+              Text('鸿蒙系统分享传给微信的链接会被微信客户端丢弃封面缩略图与副标题；原生带封面链接卡片需企业主体微信开放平台 AppID，未配置前推荐直接用下方「封面图卡」（完整封面 + 扫码直达）。')
+                .fontSize(11)
+                .fontColor(this.pal.dim)
+                .lineHeight(16)
+                .width('100%')
+
+              Row({ space: 8 }) {
+                Text('配置微信开放平台')
+                  .id('player_share_wechat_open_settings_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.accentInk)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 8, right: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.accentRev >= 0 ? this.pal.accent : this.pal.accent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.wechatGuideExpanded = false;
+                    this.onOpenWechatShareSettings();
+                  })
+
+                Text('先用封面图卡分享')
+                  .id('player_share_wechat_fallback_poster_btn')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pal.fg)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 8, left: 8, right: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.surface3)
+                  .border({ width: 0.5, color: this.pal.line })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    this.wechatGuideExpanded = false;
+                    this.onSharePosterCard();
+                  })
+              }
+              .width('100%')
+            }
+            .id('player_share_wechat_guide_box')
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.pal.surface2)
+            .border({ width: 0.5, color: this.pal.line })
+          }
+        }
+        .width('100%')
+
         // QQ 互联 Ark 图片分享卡片入口（统一沿用 resolveShareActionCardStyle 中性无状态样式，对齐 #568 x #573）
         Column({ space: 8 }) {
           Row({ space: 9 }) {
@@ -1882,6 +2038,9 @@ export struct PlayerShareSheetView {
             } else {
               Haptics.tap();
               this.qqGuideExpanded = !this.qqGuideExpanded;
+              if (this.qqGuideExpanded) {
+                this.wechatGuideExpanded = false;
+              }
             }
           })
 
@@ -2011,7 +2170,7 @@ export struct PlayerShareSheetView {
         }
         .width('100%')
 
-        Text('系统分享已附 1:1 封面缩略图；微信请用「封面图卡」，QQ 支持上方 Ark 卡片或「封面图卡」。')
+        Text('微信暂未适配鸿蒙系统分享链接缩略图；发微信请用上方「微信链接卡片」或「封面图卡」，QQ 支持 Ark 卡片或「封面图卡」。')
           .id('player_share_wechat_tip')
           .fontSize(10.5)
           .lineHeight(15)

@@ -9,6 +9,7 @@ import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { DeviceGravityOrient, parseCutoutSnapshot, SafeArea } from '../../common/SafeArea';
+import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -189,6 +190,7 @@ import {
   ClampedVerticalDragStep,
   playerCanPinchZoom,
   playerClampVideoPan,
+  playerClassifyPanIntent,
   playerComputeClampedVerticalStep,
   playerComputePinchZoomStep,
   playerComputeZoomHudMetrics,
@@ -204,7 +206,9 @@ import {
   VideoScalePresetResult,
   ZoomHudMetrics
 } from '../player/PlayerGestureEngine';
-import { VolumeHapticTracker } from '../player/PlayerVolumeRules';
+import { PlayerSystemVolumeController } from '../player/PlayerSystemVolumeController';
+import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
+import { VolPanelWarmPolicyInput } from '../player/PlayerVolumeRules';
 import {
   computeLiveAnchorSubtitle,
   isLiveDanmakuBlocked,
@@ -261,6 +265,8 @@ export struct LivePlayerPage {
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
+  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStateChange') appInBackground: boolean = false;
@@ -352,6 +358,7 @@ export struct LivePlayerPage {
 
   // 全屏状态胶囊与手势提示
   @State private fsStatusModel: PlayerFsStatusModel = new PlayerFsStatusModel();
+  @State private volPanel: PlayerVolumePanelModel = new PlayerVolumePanelModel();
   @State private hudLabel: string = '';
   @State private hudVisible: boolean = false;
 
@@ -434,8 +441,36 @@ export struct LivePlayerPage {
   private panPendingStartY: number = 0;
   private brightnessVal: number = 0.5;
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
-  private readonly volHaptics: VolumeHapticTracker = new VolumeHapticTracker();
-  private volumeVal: number = 0.7;
+  private readonly volCtrl: PlayerSystemVolumeController = new PlayerSystemVolumeController({
+    getSessionScope: (): PlayerSessionScope => this.sessionScope,
+    getPanelModel: (): PlayerVolumePanelModel => this.volPanel,
+    getAvCtrl: (): AvPlayerController | null => this.avCtrl,
+    buildWarmPolicyInput: (sysVolReady: boolean): VolPanelWarmPolicyInput => {
+      const cfg: AppSettings = PrefsStore.settings();
+      return {
+        pageDisposed: this.pageDisposed,
+        pageActive: this.pageActive,
+        appBackgrounded: this.appInBackground || AvPlayerController.isAppInBackground(),
+        popCommitted: this.popCommitted,
+        enteringPip: this.isSystemPipInFlight(),
+        openingInAppPip: this.exitingToMiniWindow,
+        exitingToMiniWindow: this.exitingToMiniWindow,
+        sysVolReady: sysVolReady,
+        verticalGestureMode: cfg.verticalGestureMode,
+        rightSlideVolume: cfg.rightSlideVolume
+      };
+    },
+    isPageDisposed: (): boolean => this.pageDisposed,
+    isPageActive: (): boolean => this.pageActive,
+    isAppBackgrounded: (): boolean => this.appInBackground || AvPlayerController.isAppInBackground(),
+    isTransitionBusy: (): boolean => this.isFullscreenTransitionBusy(),
+    isDraggingVolume: (): boolean => this.gestureKind === 'vol',
+    getStageH: (): number => this.effectiveStageH(),
+    isFullscreen: (): boolean => this.isFullscreen,
+    onVolumeHudRatio: (ratio: number): void => {
+      this.showHudTip('音量 ' + Math.round(ratio * 100) + '%');
+    }
+  });
   private castUnsub: (() => void) | null = null;
 
   private currentRoomId(): number {
@@ -714,7 +749,7 @@ export struct LivePlayerPage {
   private cancelDragForPinch(): void {
     this.gestureKind = '';
     this.brightHaptics.reset();
-    this.volHaptics.reset();
+    this.volCtrl.cancelActiveDrag();
     this.sessionScope.cancelPage('live_hud');
     this.hudVisible = false;
   }
@@ -774,22 +809,47 @@ export struct LivePlayerPage {
     return [curStageW * 0.5, curStageH * 0.5];
   }
 
-  private beginLiveVerticalGesture(startX: number, offsetY: number, curStageW: number): void {
+  private beginLiveVerticalGesture(startX: number, startY: number, offsetY: number, curStageW: number, curStageH: number): void {
     this.gestureStartX = startX;
     this.gestureStartY = offsetY;
-    this.gestureKind = startX < curStageW * 0.5 ? 'bright' : 'vol';
-    if (this.gestureKind === 'bright') {
+    const cfg: AppSettings = PrefsStore.settings();
+    const intent: string = playerClassifyPanIntent({
+      startX: startX,
+      startY: startY,
+      offsetX: 0,
+      offsetY: 10,
+      stageW: curStageW,
+      stageH: curStageH,
+      allowPending: false,
+      isLive: true,
+      durationMs: 0,
+      slideSeekOn: false,
+      centerSwipeFullscreen: 'off',
+      allowCenterSwipeDownToPortrait: false,
+      allowCenterSwipeDownPortraitExpand: false,
+      verticalGestureMode: cfg.verticalGestureMode,
+      smartGripInvertActive: cfg.smartGripOn && cfg.smartGripInvertVert,
+      smartGripThumbLeft: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+      leftSlideBrightness: cfg.leftSlideBrightness,
+      rightSlideVolume: cfg.rightSlideVolume
+    });
+    if (intent === 'brightness') {
+      this.gestureKind = 'bright';
       this.brightnessVal = Math.max(
         BRIGHTNESS_HAPTIC_MIN,
         Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(this.brightnessVal))
       );
       this.gestureBaseVal = this.brightnessVal;
       this.brightHaptics.begin(this.brightnessVal);
-    } else {
-      this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal));
-      this.gestureBaseVal = this.volumeVal;
-      this.volHaptics.begin(this.volumeVal);
+      this.showHudTip('亮度 ' + Math.round(this.brightnessVal * 100) + '%');
+      return;
     }
+    if (intent === 'volume') {
+      this.gestureKind = 'vol';
+      this.volCtrl.beginSlideGesture(offsetY);
+      return;
+    }
+    this.gestureKind = '';
   }
 
   private shouldShowZoomResetPill(): boolean {
@@ -854,7 +914,7 @@ export struct LivePlayerPage {
     if (this.windowRotating) {
       this.resetTransientGestureState();
       this.brightHaptics.reset();
-      this.volHaptics.reset();
+      this.volCtrl.resetGestureHaptics();
       this.beginOrientationTransition(480);
       return;
     }
@@ -938,11 +998,17 @@ export struct LivePlayerPage {
     this.syncKeepScreenOn(true);
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncColorDisplayState();
+    this.volCtrl.ensureWarmIfEligible();
   }
 
   private onAppBgStateChange(): void {
     this.syncKeepScreenOn(!this.appInBackground);
     this.syncGravitySensorWatch();
+    if (this.appInBackground) {
+      this.volCtrl.unmountPanel();
+    } else if (this.pageActive && !this.pageDisposed && !this.popCommitted) {
+      this.volCtrl.scheduleWarmup(220);
+    }
   }
 
   private ensureLiveWsAliveOnResume(): void {
@@ -1030,6 +1096,7 @@ export struct LivePlayerPage {
     }
     this.syncKeepScreenOn(true);
     this.syncFsStatusTimer();
+    this.volCtrl.scheduleWarmup(220);
   }
 
   private handleLiveUserPlayPause(): void {
@@ -1297,7 +1364,7 @@ export struct LivePlayerPage {
   private toggleScreenLock(): void {
     this.resetTransientGestureState();
     this.brightHaptics.reset();
-    this.volHaptics.reset();
+    this.volCtrl.resetGestureHaptics();
     Haptics.toggle(!this.screenLocked);
     this.screenLocked = !this.screenLocked;
     this.controlsVisible = true;
@@ -1731,7 +1798,7 @@ export struct LivePlayerPage {
     }
     this.resetTransientGestureState();
     this.brightHaptics.reset();
-    this.volHaptics.reset();
+    this.volCtrl.resetGestureHaptics();
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
     }
@@ -2006,6 +2073,7 @@ export struct LivePlayerPage {
     }
     const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
     this.avCtrl = fresh;
+    this.volCtrl.syncNewAvCtrl(fresh);
     const sid: string = this.queryLiveSurfaceId();
     if (sid !== '') {
       void fresh.init(sid);
@@ -2965,6 +3033,7 @@ export struct LivePlayerPage {
     this.popCommitted = true;
     this.pageActive = false;
     this.resetTransientGestureState();
+    this.volCtrl.unmountPanel();
     this.clearPendingFullscreenTimers();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     Haptics.tap();
@@ -2998,6 +3067,7 @@ export struct LivePlayerPage {
     if (!this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
       handoffCtrl = this.avCtrl;
       this.avCtrl = null;
+      this.volCtrl.prepareAvCtrlForPipHandoff(handoffCtrl);
       handoffCtrl.detachCallbacks();
     } else if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
@@ -3081,6 +3151,7 @@ export struct LivePlayerPage {
       return true;
     }
     this.popCommitted = true;
+    this.volCtrl.unmountPanel();
     this.stack.pop();
     return true;
   }
@@ -3089,6 +3160,7 @@ export struct LivePlayerPage {
     this.clearPendingFullscreenTimers();
     this.clearOrientationTransitionTimer();
     this.modalBlockedOrientFlip = false;
+    this.volCtrl.release();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     this.sessionScope.dispose();
     this.fsStatusModel.release();
@@ -3247,14 +3319,21 @@ export struct LivePlayerPage {
         this.toggleDanmakuQuick();
         return true;
       }
-      if (action === 'mute' && this.avCtrl !== null) {
-        const nextVol: number = this.volumeVal > 0 ? 0 : 0.7;
-        this.volumeVal = nextVol;
-        this.avCtrl.setVolume(nextVol);
+      if (action === 'mute') {
+        this.volCtrl.toggleKeyboardMute();
+        return true;
+      }
+      if (action === 'vol_up') {
+        this.volCtrl.adjustKeyboardVolume(0.1);
+        return true;
+      }
+      if (action === 'vol_down') {
+        this.volCtrl.adjustKeyboardVolume(-0.1);
         return true;
       }
       return false;
     });
+    this.volCtrl.scheduleWarmup(260);
     const rid: number = this.currentRoomId();
     if (rid > 0) {
       void this.startLivePlayback(rid, false, false);
@@ -3269,7 +3348,7 @@ export struct LivePlayerPage {
     this.splitDragStageW = -1;
     this.resetTransientGestureState();
     this.brightHaptics.reset();
-    this.volHaptics.reset();
+    this.volCtrl.resetGestureHaptics();
     this.teardownLiveResources();
   }
 
@@ -4194,7 +4273,7 @@ export struct LivePlayerPage {
                         this.panPendingStartY = startY;
                         return;
                       }
-                      this.beginLiveVerticalGesture(startX, ev.offsetY, curStageW);
+                      this.beginLiveVerticalGesture(startX, startY, ev.offsetY, curStageW, curStageH);
                     })
                     .onActionUpdate((ev: GestureEvent) => {
                       if (this.screenLocked || this.isPinching || this.gestureKind === '') {
@@ -4218,26 +4297,31 @@ export struct LivePlayerPage {
                       if (this.gestureKind === 'pending') {
                         if (Math.abs(ev.offsetX) >= 14 || Math.abs(ev.offsetY) >= 14) {
                           if (Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 0.85) {
-                            this.beginLiveVerticalGesture(this.panPendingStartX, ev.offsetY, this.effectiveStageW());
+                            this.beginLiveVerticalGesture(
+                              this.panPendingStartX,
+                              this.panPendingStartY,
+                              ev.offsetY,
+                              this.effectiveStageW(),
+                              this.effectiveStageH()
+                            );
                           } else {
                             this.gestureKind = '';
                           }
                         }
                         return;
                       }
-                      const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;
-                      const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
-                        this.gestureBaseVal,
-                        ev.offsetY,
-                        this.gestureStartY,
-                        Math.max(180, this.effectiveStageH() * 0.75),
-                        minVal,
-                        1.0
-                      );
-                      this.gestureBaseVal = step.nextAnchorVal;
-                      this.gestureStartY = step.nextAnchorOffsetY;
-                      const nextVal: number = step.value;
                       if (this.gestureKind === 'bright') {
+                        const step: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
+                          this.gestureBaseVal,
+                          ev.offsetY,
+                          this.gestureStartY,
+                          Math.max(180, this.effectiveStageH() * 0.75),
+                          BRIGHTNESS_HAPTIC_MIN,
+                          1.0
+                        );
+                        this.gestureBaseVal = step.nextAnchorVal;
+                        this.gestureStartY = step.nextAnchorOffsetY;
+                        const nextVal: number = step.value;
                         this.brightnessVal = nextVal;
                         void SafeArea.setScreenBrightness(nextVal);
                         const brightCfg: AppSettings = PrefsStore.settings();
@@ -4245,30 +4329,29 @@ export struct LivePlayerPage {
                           Haptics.tick();
                         }
                         this.showHudTip('亮度 ' + Math.round(nextVal * 100) + '%');
-                      } else {
-                        this.volumeVal = nextVal;
-                        this.avCtrl?.setVolume(nextVal);
-                        if (this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)) {
-                          Haptics.tick();
-                        }
-                        this.showHudTip('音量 ' + Math.round(nextVal * 100) + '%');
+                      } else if (this.gestureKind === 'vol') {
+                        this.volCtrl.updateSlideGesture(ev.offsetY);
                       }
                     })
                     .onActionEnd(() => {
+                      if (this.gestureKind === 'vol') {
+                        this.volCtrl.finishPanelSession(true);
+                      }
                       if (this.gestureKind === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
                       }
                       this.gestureKind = '';
                       this.brightHaptics.reset();
-                      this.volHaptics.reset();
+                      this.volCtrl.resetGestureHaptics();
                     })
                     .onActionCancel(() => {
+                      this.volCtrl.finishPanelSession(this.gestureKind === 'vol');
                       if (this.gestureKind === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
                       }
                       this.gestureKind = '';
                       this.brightHaptics.reset();
-                      this.volHaptics.reset();
+                      this.volCtrl.resetGestureHaptics();
                     })
                 ),
                 PinchGesture({ fingers: 2, distance: 12 })
@@ -4770,6 +4853,9 @@ export struct LivePlayerPage {
           }
         })
       }
+
+      // 独立隔离的鸿蒙系统媒体音量面板宿主（前台可见期预热常驻消除冷挂载延迟，离页/退后台立即卸载）
+      PlayerVolumePanelHost({ model: this.volPanel })
       }
       .width('100%')
       .height('100%')
@@ -4818,20 +4904,24 @@ export struct LivePlayerPage {
       }
       this.syncKeepScreenOn(true);
       this.syncFsStatusTimer();
+      if (!this.appInBackground && !AvPlayerController.isAppInBackground()) {
+        this.volCtrl.scheduleWarmup(220);
+      }
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
         this.resetTransientGestureState();
         this.brightHaptics.reset();
-        this.volHaptics.reset();
+        this.volCtrl.resetGestureHaptics();
         return;
       }
       this.resetTransientGestureState();
       this.brightHaptics.reset();
-      this.volHaptics.reset();
+      this.volCtrl.resetGestureHaptics();
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       const isAppBg: boolean = reason === VisibilityChangeReason.APP_STATE || AvPlayerController.isAppInBackground();
       if (isAppBg) {
+        this.volCtrl.unmountPanel();
         this.tryAbortPendingExitFsInBg();
         this.colorHost.setPausedIfActive(true);
         SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -4840,6 +4930,7 @@ export struct LivePlayerPage {
         return;
       }
       this.pageActive = false;
+      this.volCtrl.unmountPanel();
       this.screenLocked = false;
       this.modalBlockedOrientFlip = false;
       this.clearPendingFullscreenTimers();

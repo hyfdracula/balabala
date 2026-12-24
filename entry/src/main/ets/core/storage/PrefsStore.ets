@@ -200,6 +200,12 @@ import {
   normalizeQqShareStyle
 } from '../../common/QqShareProtocol';
 import {
+  WECHAT_SHARE_SCENE_DEFAULT,
+  WECHAT_SHARE_STYLE_DEFAULT,
+  normalizeWechatShareScene,
+  normalizeWechatShareStyle
+} from '../../common/WechatShareProtocol';
+import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
@@ -297,7 +303,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'home_feed', 'dyn_comment', 'search_prefs',
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
-  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download',
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download',
   'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
@@ -813,6 +819,9 @@ export interface AppSettings extends DockCustomSnapshot {
   qqShareAppId: string; // QQ 互联开放平台移动应用 AppID（纯数字，留空则走内置或回退封面图卡）
   qqShareAppKey: string; // QQ 互联 AppKey（用于本地 HMAC-SHA1 计算 Ark 分享签名；加密备份时走 AES-256-GCM 保护）
   qqShareStyle: string; // 'ark_card' (msg_style=0 Ark 图文卡片，默认) | 'big_image' (msg_style=6 QQ 大图海报)
+  wechatShareAppId: string; // 微信开放平台移动应用 AppID（wx 开头 18 位十六进制，留空则走内置或引导使用封面图卡）
+  wechatShareStyle: string; // 'webpage_card' (WXWebpageObject 原生带封面链接卡片，默认) | 'poster_image' (WXImageObject 封面海报直发)
+  wechatShareScene: string; // 'session' (微信好友会话，默认) | 'timeline' (朋友圈)
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
@@ -1206,6 +1215,9 @@ export function defaultAppSettings(): AppSettings {
     qqShareAppId: '',
     qqShareAppKey: '',
     qqShareStyle: QQ_SHARE_STYLE_DEFAULT,
+    wechatShareAppId: '',
+    wechatShareStyle: WECHAT_SHARE_STYLE_DEFAULT,
+    wechatShareScene: WECHAT_SHARE_SCENE_DEFAULT,
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
@@ -2287,6 +2299,9 @@ export class PrefsStore {
         out.qqShareAppId = mergeStr('qqShareAppId', def.qqShareAppId).trim();
         out.qqShareAppKey = mergeStr('qqShareAppKey', def.qqShareAppKey).trim();
         out.qqShareStyle = normalizeQqShareStyle(mergeStr('qqShareStyle', def.qqShareStyle));
+        out.wechatShareAppId = mergeStr('wechatShareAppId', def.wechatShareAppId).trim();
+        out.wechatShareStyle = normalizeWechatShareStyle(mergeStr('wechatShareStyle', def.wechatShareStyle));
+        out.wechatShareScene = normalizeWechatShareScene(mergeStr('wechatShareScene', def.wechatShareScene));
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
         const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';

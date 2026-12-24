@@ -6,6 +6,12 @@ import {
   PLAYER_TOAST_HINTS_DEFAULT
 } from '../../common/PlaybackToastPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
+import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
+import {
+  isAiGeneratedSubtitleTrack,
+  subtitleTrackA11yLabel,
+  subtitleTrackDisplayBaseLabel
+} from '../../common/SubtitleTrackRules';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SubtitleTrackMeta } from '../../common/Types';
@@ -972,17 +978,35 @@ export struct PlayerMoreOptionsSheetView {
                   this.onSelectSubtitleTrack(-1);
                 })
               ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-                Text('主 · ' + tr.lanDoc)
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ right: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => {
-                    this.onSelectSubtitleTrack(tIdx);
-                  })
-              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub1_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
+                Row({ space: 5 }) {
+                  Text('主 · ' + subtitleTrackDisplayBaseLabel(tr))
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(this.subtitleOn && this.activeSubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 210 })
+                  if (isAiGeneratedSubtitleTrack(tr)) {
+                    SubtitleAiBadge({
+                      onAccentBg: this.subtitleOn && this.activeSubIdx === tIdx,
+                      compact: false,
+                      badgeId: 'player_more_sub1_ai_badge_' + tIdx
+                    })
+                  }
+                }
+                .accessibilityText(subtitleTrackA11yLabel(tr, '主字幕 ', this.subtitleOn && this.activeSubIdx === tIdx))
+                .padding({ left: 12, right: isAiGeneratedSubtitleTrack(tr) ? 9 : 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.onSelectSubtitleTrack(tIdx);
+                })
+              }, (tr: SubtitleTrackMeta, tIdx: number) =>
+                'sub1_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
+                (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0')
+              )
             }
 
             if (!this.asrLoading) {
@@ -1052,18 +1076,36 @@ export struct PlayerMoreOptionsSheetView {
                 })
               ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
                 if (tIdx !== this.activeSubIdx) {
-                  Text('副 · ' + tr.lanDoc)
-                    .fontSize(11.5)
-                    .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .margin({ right: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => {
-                      this.onSelectSecondarySubtitleTrack(tIdx);
-                    })
+                  Row({ space: 4 }) {
+                    Text('副 · ' + subtitleTrackDisplayBaseLabel(tr))
+                      .fontSize(11.5)
+                      .fontWeight(this.secondarySubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: 200 })
+                    if (isAiGeneratedSubtitleTrack(tr)) {
+                      SubtitleAiBadge({
+                        onAccentBg: this.secondarySubIdx === tIdx,
+                        compact: true,
+                        badgeId: 'player_more_sub2_ai_badge_' + tIdx
+                      })
+                    }
+                  }
+                  .accessibilityText(subtitleTrackA11yLabel(tr, '副字幕 ', this.secondarySubIdx === tIdx))
+                  .padding({ left: 10, right: isAiGeneratedSubtitleTrack(tr) ? 8 : 10, top: 6, bottom: 6 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.onSelectSecondarySubtitleTrack(tIdx);
+                  })
                 }
-              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub2_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0'))
+              }, (tr: SubtitleTrackMeta, tIdx: number) =>
+                'sub2_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
+                this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0')
+              )
             }.width('100%')
           }
         }.width('100%')

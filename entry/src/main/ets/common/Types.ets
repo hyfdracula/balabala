@@ -392,6 +392,14 @@ export interface SubtitleTrackMeta {
   lan: string;
   lanDoc: string;
   url: string;
+  /** B 站字幕轨道来源类型：0 = 人工 CC，1 = 官方 AI 生成 */
+  subtitleType?: number;
+  /** B 站 AI 字幕子类型：0 = 语音识别，1 = AI 翻译 */
+  aiType?: number;
+  /** B 站 AI 字幕状态：0 = 非 AI，1 = Exposure，2 = Assist */
+  aiStatus?: number;
+  /** 是否为 AI 生成字幕轨（官方 AI 字幕或本地 AI 语音转写） */
+  isAi?: boolean;
 }
 
 export interface VideoShotInfo {

@@ -261,7 +261,8 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'portraitVideoPullExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
-  'qqShareAppId', 'qqShareAppKey', 'qqShareStyle'
+  'qqShareAppId', 'qqShareAppKey', 'qqShareStyle',
+  'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

@@ -169,6 +169,47 @@ import {
   validateQqConnectAppId
 } from '../entry/src/main/ets/common/QqShareProtocol.ets';
 import {
+  BUILTIN_WECHAT_OPEN_APP_ID,
+  WECHAT_CMD_SEND_MESSAGE,
+  WECHAT_DESC_MAX_BYTES,
+  WECHAT_ERR_AUTH_DENIED,
+  WECHAT_ERR_OK,
+  WECHAT_ERR_SENT_FAILED,
+  WECHAT_ERR_UNSUPPORTED,
+  WECHAT_ERR_USER_CANCEL,
+  WECHAT_MEDIA_TYPE_IMAGE,
+  WECHAT_MEDIA_TYPE_URL,
+  WECHAT_SCENE_SESSION_NUM,
+  WECHAT_SCENE_TIMELINE_NUM,
+  WECHAT_SHARE_SCENE_SESSION,
+  WECHAT_SHARE_SCENE_TIMELINE,
+  WECHAT_SHARE_STYLE_POSTER_IMAGE,
+  WECHAT_SHARE_STYLE_WEBPAGE_CARD,
+  WECHAT_THUMB_MAX_BYTES,
+  WECHAT_TITLE_MAX_BYTES,
+  WECHAT_WANT_APPID_KEY,
+  WECHAT_WANT_CALLER_BUNDLE_KEY,
+  WECHAT_WANT_FROM_KEY,
+  WECHAT_WANT_FROM_VALUE,
+  WECHAT_WANT_LINK_FEATURE_KEY,
+  WECHAT_WANT_LINK_FEATURE_VALUE,
+  WECHAT_WANT_REQUEST_KEY,
+  WECHAT_WANT_RESPONSE_KEY,
+  buildWechatImageShareWantParams,
+  buildWechatWebpageShareWantParams,
+  clampUtf8ByByteLimit,
+  formatWechatConfigMissingHint,
+  formatWechatSettingsStatusText,
+  formatWechatShareErrorHint,
+  isWechatCallerBundle,
+  maskWechatAppId,
+  normalizeWechatShareScene,
+  normalizeWechatShareStyle,
+  parseWechatShareCallback,
+  resolveEffectiveWechatShareConfig,
+  validateWechatOpenAppId
+} from '../entry/src/main/ets/common/WechatShareProtocol.ets';
+import {
   DOLBY_VISION_MODE_COMPAT,
   DOLBY_VISION_MODE_DOWNGRADE,
   DOLBY_VISION_MODE_UNLOCK_ALL,
@@ -1962,13 +2003,19 @@ import {
   resolveVideoFrameCaptureGuard
 } from '../entry/src/main/ets/core/player/VideoFrameCaptureRules.ets';
 import {
+  findMatchingSubtitleTrack,
+  findSubtitleCueTextAtSec,
+  mergeRefreshedOfficialSubtitleTracks,
   normalizeSubtitleBtnMode,
   normalizeSubtitleBtnTapMode,
+  normalizeSubtitleCues,
+  normalizeSubtitleUrl,
   playerPickChineseTrackIndex,
   playerPickPreferredSubtitleTrack,
   playerResolveSubtitleBtnAction,
   playerResolveSubtitleExternalSync,
   playerResolveSubtitleGlobalPersistence,
+  playerResolveSubtitleLoadFeedback,
   playerShouldOverflowPortraitTopSubtitle,
   playerShouldShowSubtitleCtrlBtn,
   playerShouldShowSubtitlePillInTopBar,
@@ -1976,7 +2023,9 @@ import {
   subtitleCtrlBtnModeLabel,
   subtitleCtrlBtnModeShortLabel,
   subtitleCtrlBtnTapModeLabel,
-  subtitleCtrlBtnTapModeShortLabel
+  subtitleCtrlBtnTapModeShortLabel,
+  subtitleTrackChipLabel,
+  subtitleTrackOriginTag
 } from '../entry/src/main/ets/feature/player/PlayerSubtitleRules.ets';
 
 import {
@@ -1996,6 +2045,14 @@ import {
   storyShouldPreloadFirstSlideMeta,
   storyShouldShowActionCountLabel
 } from '../entry/src/main/ets/feature/story/StoryActionCountRules.ets';
+import {
+  formatSubtitleTrackPlainLabel,
+  isAiGeneratedSubtitleTrack,
+  parseBiliSubtitleTrackMeta,
+  subtitleTrackA11yLabel,
+  subtitleTrackAiBadgeText,
+  subtitleTrackDisplayBaseLabel
+} from '../entry/src/main/ets/common/SubtitleTrackRules.ets';
 import {
   StorySubtitleCache,
   storyComputeSubtitlePlacement,
@@ -20230,6 +20287,7 @@ describe('Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Br
   it('wires boundary re-anchoring consistently across PlayerPage (via PlayerVolumeState) and sibling LivePlayerPage', () => {
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
     const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const volCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8');
 
     assert.equal(playerSrc.includes('this.gestureStartBright = bStep.nextAnchorVal;'), true);
     assert.equal(playerSrc.includes('this.brightPanStartOffsetY = bStep.nextAnchorOffsetY;'), true);
@@ -20239,7 +20297,9 @@ describe('Suite 104: Clamped Vertical Drag Boundary Re-Anchoring for Volume & Br
     assert.equal(liveSrc.includes('playerComputeClampedVerticalStep('), true);
     assert.equal(liveSrc.includes('this.gestureBaseVal = step.nextAnchorVal;'), true);
     assert.equal(liveSrc.includes('this.gestureStartY = step.nextAnchorOffsetY;'), true);
-    assert.equal(liveSrc.includes("const minVal: number = this.gestureKind === 'bright' ? BRIGHTNESS_HAPTIC_MIN : 0.0;"), true);
+    assert.equal(liveSrc.includes('this.volCtrl.updateSlideGesture(ev.offsetY);'), true);
+    assert.equal(volCtrlSrc.includes('playerComputeClampedVerticalStep('), true);
+    assert.equal(volCtrlSrc.includes('this.state.reanchorGesture(vStep.nextAnchorVal, vStep.nextAnchorOffsetY);'), true);
   });
 });
 
@@ -29004,6 +29064,7 @@ describe('Suite 154: Responsive Stepless Volume Haptics & Mid-Drag System Panel 
   it('wires responsive volume haptics and mid-drag sync recovery across PlayerPage and sibling LivePlayerPage', () => {
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
     const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const volCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8');
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
 
     assert.equal(playerSrc.includes('out.clearSyncRetry'), true);
@@ -29011,10 +29072,14 @@ describe('Suite 154: Responsive Stepless Volume Haptics & Mid-Drag System Panel 
     assert.equal(playerSrc.includes('VOL_PANEL_DRAG_LAG_NUDGE_MS'), true);
     assert.equal(playerSrc.includes('this.volState.resetGestureHaptics();'), true);
 
-    assert.equal(liveSrc.includes('VolumeHapticTracker'), true);
-    assert.equal(liveSrc.includes('this.volHaptics.begin(this.volumeVal);'), true);
-    assert.equal(liveSrc.includes('this.volHaptics.update(nextVal, Date.now(), PrefsStore.settings().haptics)'), true);
-    assert.equal(liveSrc.includes('this.volHaptics.reset();'), true);
+    assert.equal(liveSrc.includes('PlayerSystemVolumeController'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.beginSlideGesture(offsetY);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.updateSlideGesture(ev.offsetY);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.resetGestureHaptics();'), true);
+    assert.equal(volCtrlSrc.includes('out.clearSyncRetry'), true);
+    assert.equal(volCtrlSrc.includes('out.needsSyncVerify'), true);
+    assert.equal(volCtrlSrc.includes('VOL_PANEL_DRAG_LAG_NUDGE_MS'), true);
+    assert.equal(volCtrlSrc.includes('this.state.resetGestureHaptics();'), true);
 
     assert.equal(engineSrc.includes('Math.abs(this.gestureHudRatio - clamped) >= 0.002'), true);
   });
@@ -36743,10 +36808,11 @@ describe('Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#
     assert.equal(shareStructSrc.includes('resolveShareActionCardStyle(false, false)'), true);
     assert.equal(extSectionSrc.includes("id('player_share_system_btn')"), true);
     assert.equal(extSectionSrc.includes("id('player_share_poster_btn')"), true);
+    assert.equal(extSectionSrc.includes("id('player_share_wechat_card_btn')"), true);
     assert.equal(extSectionSrc.includes("id('player_share_qq_ark_btn')"), true);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 3);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 3);
-    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 3);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 4);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 4);
+    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 4);
 
     // Cross-ticket guard (#568 x #572): neither system share nor poster card may hardcode selected-state tokens
     assert.equal(extSectionSrc.includes('accentTintCard'), false, 'external share cards must not use accentTintCard');
@@ -40639,6 +40705,862 @@ describe('Suite 215: Background PiP Return Landscape Fullscreen Recovery & Gravi
       ['PlayerPage.ets', playerSrc],
       ['LivePlayerPage.ets', liveSrc]
     ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 216: LivePlayerPage System Media Volume via AVVolumePanel, Gesture Settings Parity & Pip Handoff (#596)
+// ============================================================================
+describe('Suite 216: LivePlayerPage System Media Volume via AVVolumePanel, Gesture Settings Parity & Pip Handoff (#596)', () => {
+  it('classifies live vertical gestures via playerClassifyPanIntent respecting mode, toggles, and SmartGrip invert', () => {
+    const base = {
+      startX: 300,
+      startY: 120,
+      offsetX: 0,
+      offsetY: 10,
+      stageW: 400,
+      stageH: 225,
+      allowPending: false,
+      isLive: true,
+      durationMs: 0,
+      slideSeekOn: false,
+      centerSwipeFullscreen: 'off',
+      allowCenterSwipeDownToPortrait: false,
+      allowCenterSwipeDownPortraitExpand: false,
+      verticalGestureMode: 'left_bright_right_vol',
+      smartGripInvertActive: false,
+      smartGripThumbLeft: false,
+      leftSlideBrightness: true,
+      rightSlideVolume: true
+    };
+
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 100 }), 'brightness');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 300 }), 'volume');
+    assert.equal(playerClassifyPanIntent({ ...base, startX: 200 }), 'volume');
+
+    assert.equal(playerClassifyPanIntent({ ...base, verticalGestureMode: 'left_vol_right_bright', startX: 100 }), 'volume');
+    assert.equal(playerClassifyPanIntent({ ...base, verticalGestureMode: 'left_vol_right_bright', startX: 300 }), 'brightness');
+
+    assert.equal(playerClassifyPanIntent({ ...base, verticalGestureMode: 'off', startX: 300 }), '');
+    assert.equal(playerClassifyPanIntent({ ...base, rightSlideVolume: false, startX: 300 }), '');
+    assert.equal(playerClassifyPanIntent({ ...base, rightSlideVolume: false, startX: 100 }), 'brightness');
+    assert.equal(playerClassifyPanIntent({ ...base, leftSlideBrightness: false, startX: 100 }), '');
+    assert.equal(playerClassifyPanIntent({ ...base, leftSlideBrightness: false, startX: 300 }), 'volume');
+
+    // SmartGrip vertical invert swaps thumb side to brightness and opposite side to volume
+    assert.equal(playerClassifyPanIntent({ ...base, smartGripInvertActive: true, smartGripThumbLeft: true, startX: 100 }), 'volume');
+    assert.equal(playerClassifyPanIntent({ ...base, smartGripInvertActive: true, smartGripThumbLeft: true, startX: 300 }), 'brightness');
+    assert.equal(playerClassifyPanIntent({ ...base, smartGripInvertActive: true, smartGripThumbLeft: false, startX: 100 }), 'brightness');
+    assert.equal(playerClassifyPanIntent({ ...base, smartGripInvertActive: true, smartGripThumbLeft: false, startX: 300 }), 'volume');
+  });
+
+  it('drives real system volume targets across portrait, fullscreen, hardware-key sync, and warm-mount policy for live rooms', () => {
+    const st = new PlayerVolumeState();
+    assert.equal(st.initSystem(0, 15, 2), 2);
+    st.panelConfirmedReady = true;
+
+    // Starting at system step 2/15 (~13.3%), NOT hardcoded 70%
+    assert.equal(st.beginGesture(2, 0), 2);
+    assert.ok(Math.abs(st.volStartRatio - (2 / 15)) < 1e-6);
+
+    // Dragging up raises system AVVolumePanel target step from 2 -> 9 while keeping monotonic fineGain
+    const upOut = st.applyRatio(0.6, 1000, true, true);
+    assert.equal(upOut.useSystemPanel, true);
+    assert.equal(upOut.targetPanelLevel, 9);
+    assert.equal(upOut.playerGain, 1.0);
+    assert.equal(upOut.needsSyncVerify, true);
+
+    // System confirms step 9 via streamVolumeChange -> clears sync retry and settles fineGain
+    const confirmed = st.handleStreamEvent(9, false, true, 1040);
+    assert.equal(confirmed.action, 'confirm_drag_step');
+    assert.equal(confirmed.clearSyncRetry, true);
+    assert.equal(st.confirmedSysVol, 9);
+
+    // Dragging down to 0% drives system step to 0 and mutes fineGain
+    const muteOut = st.applyRatio(0.0, 1200, true, true);
+    assert.equal(muteOut.useSystemPanel, true);
+    assert.equal(muteOut.targetPanelLevel, 0);
+    assert.equal(muteOut.playerGain, 0.0);
+
+    // Hardware volume key raises system volume to 6 -> clears stepless attenuation back to 1.0
+    const hwUp = st.handleStreamEvent(6, true, false, 1500);
+    assert.equal(hwUp.action, 'sync_external');
+    assert.equal(hwUp.panelLevel, 6);
+    assert.equal(hwUp.playerGain, 1.0);
+    assert.equal(st.hasSteplessVol, false);
+
+    // Keyboard volume step advances cleanly from real system step 6/15 (40%) to 50% (step 8)
+    assert.equal(st.prepareKeyboardStep(6, 1600), true);
+    const kbdUp = st.applyRatio(Math.min(1.0, st.currentRatio() + 0.1), 1600, false, true);
+    assert.equal(kbdUp.useSystemPanel, true);
+    assert.equal(kbdUp.targetPanelLevel, 8);
+
+    // Portrait vs fullscreen drag span scaling
+    assert.ok(Math.abs(playerComputeVolumeDragSpan(220, false) - 158.4) < 1e-6);
+    assert.ok(Math.abs(playerComputeVolumeDragSpan(390, true) - 210.6) < 1e-6);
+
+    // Warm policy gates background, mini-window, and disabled volume gestures
+    const liveWarm = {
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      popCommitted: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      exitingToMiniWindow: false,
+      sysVolReady: true,
+      verticalGestureMode: 'left_bright_right_vol',
+      rightSlideVolume: true
+    };
+    assert.equal(playerShouldKeepVolPanelWarm(liveWarm), true);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, exitingToMiniWindow: true }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, appBackgrounded: true }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, rightSlideVolume: false }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...liveWarm, rightSlideVolume: false }), true);
+  });
+
+  it('wires PlayerSystemVolumeController across LivePlayerPage & restores stepless stream gain on PlayerPage mini-window handoff (#596)', () => {
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const volCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8');
+
+    // Controller owns AudioVolumeManager STREAM_USAGE_MUSIC + streamVolumeChange subscribe/unsubscribe + AVVolumePanel lifecycle
+    assert.equal(volCtrlSrc.includes("import { audio } from '@kit.AudioKit';"), true);
+    assert.equal(volCtrlSrc.includes('audio.getAudioManager().getVolumeManager()'), true);
+    assert.equal(volCtrlSrc.includes('audio.StreamUsage.STREAM_USAGE_MUSIC'), true);
+    assert.equal(volCtrlSrc.includes("vm.on('streamVolumeChange', audio.StreamUsage.STREAM_USAGE_MUSIC, this.sysVolCb)"), true);
+    assert.equal(volCtrlSrc.includes("this.volManager.off('streamVolumeChange', this.sysVolCb)"), true);
+    assert.equal(volCtrlSrc.includes('playerShouldKeepVolPanelWarm(input)'), true);
+    assert.equal(volCtrlSrc.includes('playerCanMountVolPanelNow(input)'), true);
+    assert.equal(volCtrlSrc.includes('playerComputeVolumeDragSpan('), true);
+    assert.equal(volCtrlSrc.includes('prepareAvCtrlForPipHandoff('), true);
+    assert.equal(volCtrlSrc.includes('AVVolumePanel({'), false, 'AVVolumePanel must stay isolated in PlayerVolumePanelHost');
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(volCtrlSrc), false, 'PlayerSystemVolumeController must not use raw setTimeout/setInterval');
+
+    // LivePlayerPage mounts PlayerVolumePanelHost, classifies vertical gestures via SSOT, and manages full lifecycle
+    assert.equal(liveSrc.includes('PlayerVolumePanelHost({ model: this.volPanel })'), true);
+    assert.equal(liveSrc.includes('AVVolumePanel({'), false, 'LivePlayerPage must not instantiate AVVolumePanel directly');
+    assert.equal(liveSrc.includes('playerClassifyPanIntent({'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.beginSlideGesture(offsetY);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.updateSlideGesture(ev.offsetY);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.finishPanelSession(true);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.cancelActiveDrag();'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.scheduleWarmup(260);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.scheduleWarmup(220);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.ensureWarmIfEligible();'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.unmountPanel();'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.release();'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.syncNewAvCtrl(fresh);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.prepareAvCtrlForPipHandoff(handoffCtrl);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.toggleKeyboardMute();'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.adjustKeyboardVolume(0.1);'), true);
+    assert.equal(liveSrc.includes('this.volCtrl.adjustKeyboardVolume(-0.1);'), true);
+    assert.equal(liveSrc.includes('this.avCtrl?.setVolume(nextVal)'), false, 'LivePlayerPage must no longer adjust volume via AVPlayer-only setVolume');
+    assert.equal(liveSrc.includes(".id('live_gesture_hud')"), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not use raw setTimeout/setInterval');
+
+    // Sibling parity in PlayerPage: reset stepless fineGain to 1.0 before mini-window handoff
+    assert.equal(
+      playerSrc.includes('if (this.volState.sysVolReady && this.volState.hasSteplessVol) {\n          handoffCtrl.setVolume(1.0);\n        }') ||
+      playerSrc.includes('if (this.volState.sysVolReady && this.volState.hasSteplessVol) {\r\n          handoffCtrl.setVolume(1.0);\r\n        }'),
+      true,
+      'PlayerPage mini-window handoff must reset stepless stream gain to 1.0'
+    );
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerSystemVolumeController.ets', volCtrlSrc],
+      ['LivePlayerPage.ets', liveSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 217: WeChat OpenSDK Native Link Card Protocol, UTF-8 Byte Guards & Honest Share UX (#598)
+// ============================================================================
+describe('Suite 217: WeChat OpenSDK Native Link Card Protocol, UTF-8 Byte Guards & Honest Share UX (#598)', () => {
+  it('keeps open-source repo secret-free, validates 18-char wx AppIDs, and resolves user/builtin/none configs cleanly', () => {
+    assert.equal(BUILTIN_WECHAT_OPEN_APP_ID, '', 'open-source repo must not embed hardcoded WeChat AppID');
+
+    assert.equal(validateWechatOpenAppId('wx0123456789ABCDEF'), 'wx0123456789abcdef');
+    assert.equal(validateWechatOpenAppId('  wxd5a4741234b8fd17 '), 'wxd5a4741234b8fd17');
+    assert.equal(validateWechatOpenAppId('wx12345'), '');
+    assert.equal(validateWechatOpenAppId('102061317'), '');
+    assert.equal(validateWechatOpenAppId('wx0123456789abcdeg'), '');
+
+    const noneCfg = resolveEffectiveWechatShareConfig('', '', '');
+    assert.equal(noneCfg.configured, false);
+    assert.equal(noneCfg.source, 'none');
+    assert.equal(noneCfg.missingReason, 'missing_app_id');
+    assert.equal(noneCfg.style, WECHAT_SHARE_STYLE_WEBPAGE_CARD);
+    assert.equal(noneCfg.scene, WECHAT_SHARE_SCENE_SESSION);
+    assert.equal(formatWechatSettingsStatusText(noneCfg), '待配置 AppID');
+    assert.ok(formatWechatConfigMissingHint(noneCfg.missingReason).includes('封面图卡'));
+
+    const invalidCfg = resolveEffectiveWechatShareConfig('wx_bad', '', '');
+    assert.equal(invalidCfg.configured, false);
+    assert.equal(invalidCfg.missingReason, 'invalid_app_id');
+
+    const userCfg = resolveEffectiveWechatShareConfig(
+      'WX0123456789ABCDEF',
+      WECHAT_SHARE_STYLE_POSTER_IMAGE,
+      WECHAT_SHARE_SCENE_TIMELINE
+    );
+    assert.equal(userCfg.configured, true);
+    assert.equal(userCfg.source, 'user');
+    assert.equal(userCfg.appId, 'wx0123456789abcdef');
+    assert.equal(userCfg.style, WECHAT_SHARE_STYLE_POSTER_IMAGE);
+    assert.equal(userCfg.scene, WECHAT_SHARE_SCENE_TIMELINE);
+    assert.equal(formatWechatSettingsStatusText(userCfg), '已配置 · 微信直发海报');
+
+    const builtinCfg = resolveEffectiveWechatShareConfig('', undefined, undefined, 'wxd5a4741234b8fd17');
+    assert.equal(builtinCfg.configured, true);
+    assert.equal(builtinCfg.source, 'builtin');
+    assert.equal(builtinCfg.appId, 'wxd5a4741234b8fd17');
+
+    assert.equal(normalizeWechatShareStyle('invalid'), WECHAT_SHARE_STYLE_WEBPAGE_CARD);
+    assert.equal(normalizeWechatShareScene('invalid'), WECHAT_SHARE_SCENE_SESSION);
+    assert.equal(maskWechatAppId(''), '未配置');
+    assert.equal(maskWechatAppId('wx0123456789abcdef'), 'wx0123****cdef');
+  });
+
+  it('clamps CJK titles/descriptions by exact UTF-8 byte limits and builds official WeChat OpenSDK Want payloads', () => {
+    const longCjkTitle = '揭秘比太阳亮万亿倍的超级光机'.repeat(40);
+    const clampedTitle = clampUtf8ByByteLimit(longCjkTitle, WECHAT_TITLE_MAX_BYTES);
+    assert.ok(Buffer.byteLength(clampedTitle, 'utf8') <= WECHAT_TITLE_MAX_BYTES);
+    assert.ok(clampedTitle.endsWith('...'));
+
+    const copy = buildShareCardCopy({
+      title: '揭秘比太阳亮万亿倍的“超级X光机”',
+      ownerName: '硬核科普君',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      coverUrl: 'https://i0.hdslb.com/bfs/archive/demo.jpg@960w_540h.webp',
+      durationSec: 420,
+      bvid: 'BV1xx411c7mD'
+    });
+
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+    const built = buildWechatWebpageShareWantParams(
+      'wxd5a4741234b8fd17',
+      copy,
+      fakeJpeg,
+      WECHAT_SHARE_SCENE_SESSION,
+      'tx_598'
+    );
+    assert.equal(built.ok, true);
+    assert.equal(built.hasThumb, true);
+    assert.equal(built.thumbByteLen, fakeJpeg.byteLength);
+    assert.ok(built.titleByteLen <= WECHAT_TITLE_MAX_BYTES);
+    assert.ok(built.descByteLen <= WECHAT_DESC_MAX_BYTES);
+
+    assert.equal(built.params[WECHAT_WANT_APPID_KEY], 'wxd5a4741234b8fd17');
+    assert.equal(built.params[WECHAT_WANT_FROM_KEY], WECHAT_WANT_FROM_VALUE);
+    assert.equal(built.params[WECHAT_WANT_LINK_FEATURE_KEY], WECHAT_WANT_LINK_FEATURE_VALUE);
+
+    const reqObj = built.params[WECHAT_WANT_REQUEST_KEY] as Record<string, any>;
+    assert.equal(reqObj.__type__, WECHAT_CMD_SEND_MESSAGE);
+    assert.equal(reqObj.scene, WECHAT_SCENE_SESSION_NUM);
+    assert.equal(reqObj.transaction, 'tx_598');
+    assert.equal(reqObj.callbackAbility, 'EntryAbility');
+    assert.equal(reqObj.message.wx_media_message_title, copy.cleanTitle);
+    assert.equal(reqObj.message.wx_media_message_description, copy.description);
+    assert.equal(reqObj.message.wx_media_message_media_object_type, WECHAT_MEDIA_TYPE_URL);
+    assert.equal(reqObj.message.wx_media_message_media_object.wx_webpage_url, 'https://www.bilibili.com/video/BV1xx411c7mD');
+    assert.equal(reqObj.message.wx_media_message_media_object.wx_webpage_issecretmsg, false);
+    assert.equal(
+      Buffer.from(reqObj.message.wx_media_message_thumb_data, 'base64').compare(Buffer.from(fakeJpeg)),
+      0
+    );
+
+    // Oversized (> 64KB) thumbData must be safely omitted rather than breaking IPC / WeChat check
+    const oversizedThumb = new Uint8Array(WECHAT_THUMB_MAX_BYTES + 1);
+    const noOversize = buildWechatWebpageShareWantParams(
+      'wxd5a4741234b8fd17',
+      copy,
+      oversizedThumb,
+      WECHAT_SHARE_SCENE_TIMELINE
+    );
+    assert.equal(noOversize.ok, true);
+    assert.equal(noOversize.hasThumb, false);
+    const timelineReq = noOversize.params[WECHAT_WANT_REQUEST_KEY] as Record<string, any>;
+    assert.equal(timelineReq.scene, WECHAT_SCENE_TIMELINE_NUM);
+    assert.equal(timelineReq.message.wx_media_message_thumb_data, undefined);
+
+    // WXImageObject poster payload
+    const imgBuilt = buildWechatImageShareWantParams(
+      'wxd5a4741234b8fd17',
+      copy,
+      'file://com.balabala.app/data/storage/el2/base/haps/entry/files/share_cards/card_demo.jpg',
+      fakeJpeg,
+      WECHAT_SHARE_SCENE_SESSION
+    );
+    assert.equal(imgBuilt.ok, true);
+    const imgReq = imgBuilt.params[WECHAT_WANT_REQUEST_KEY] as Record<string, any>;
+    assert.equal(imgReq.message.wx_media_message_media_object_type, WECHAT_MEDIA_TYPE_IMAGE);
+    assert.equal(
+      imgReq.message.wx_media_message_media_object.uri,
+      'file://com.balabala.app/data/storage/el2/base/haps/entry/files/share_cards/card_demo.jpg'
+    );
+
+    // Invalid AppID or empty URL rejected
+    assert.equal(buildWechatWebpageShareWantParams('bad', copy, fakeJpeg).ok, false);
+    assert.equal(buildWechatImageShareWantParams('wxd5a4741234b8fd17', copy, '', fakeJpeg).ok, false);
+  });
+
+  it('validates WeChat OpenSDK callback caller whitelist, __type__ filtering, and error code diagnostics', () => {
+    assert.equal(isWechatCallerBundle('com.tencent.wechat'), true);
+    assert.equal(isWechatCallerBundle('com.tencent.wechat.debug'), true);
+    assert.equal(isWechatCallerBundle('com.example.spoof'), false);
+
+    // Non-WeChat caller rejected when requireCallerCheck=true
+    assert.equal(
+      parseWechatShareCallback({
+        [WECHAT_WANT_CALLER_BUNDLE_KEY]: 'com.example.spoof',
+        [WECHAT_WANT_RESPONSE_KEY]: { __type__: WECHAT_CMD_SEND_MESSAGE, errCode: WECHAT_ERR_OK }
+      }, true),
+      null
+    );
+
+    // Non-SendMessage response (e.g. Auth __type__=1) ignored so handleWant never mis-consumes Wants
+    assert.equal(
+      parseWechatShareCallback({
+        [WECHAT_WANT_CALLER_BUNDLE_KEY]: 'com.tencent.wechat',
+        [WECHAT_WANT_RESPONSE_KEY]: { __type__: 1, errCode: WECHAT_ERR_OK }
+      }, true),
+      null
+    );
+
+    const okCb = parseWechatShareCallback({
+      [WECHAT_WANT_CALLER_BUNDLE_KEY]: 'com.tencent.wechat',
+      [WECHAT_WANT_RESPONSE_KEY]: { __type__: WECHAT_CMD_SEND_MESSAGE, errCode: WECHAT_ERR_OK, transaction: 'tx_1' }
+    }, true);
+    assert.ok(okCb !== null && okCb.errCode === WECHAT_ERR_OK && okCb.transaction === 'tx_1');
+
+    // AbilityResult from openLink (requireCallerCheck=false)
+    const cancelCb = parseWechatShareCallback({
+      [WECHAT_WANT_RESPONSE_KEY]: { __type__: WECHAT_CMD_SEND_MESSAGE, errCode: WECHAT_ERR_USER_CANCEL }
+    }, false);
+    assert.ok(cancelCb !== null && cancelCb.errCode === WECHAT_ERR_USER_CANCEL);
+    assert.ok(cancelCb!.userHint.includes('取消'));
+
+    assert.ok(formatWechatShareErrorHint(WECHAT_ERR_AUTH_DENIED, '').includes('AppIdentifier'));
+    assert.ok(formatWechatShareErrorHint(WECHAT_ERR_UNSUPPORTED, '').includes('封面图卡'));
+    assert.ok(formatWechatShareErrorHint(WECHAT_ERR_SENT_FAILED, 'net').includes('net'));
+  });
+
+  it('wires PrefsDomains general routing, module.json5 schemes/skills, SettingsWechatSharePage, PlayerShareSheetView & zero ohpm deps / zero Emoji (#598)', () => {
+    assert.equal(classifyPrefsFieldDomain('wechatShareAppId'), 'general');
+    assert.equal(classifyPrefsFieldDomain('wechatShareStyle'), 'general');
+    assert.equal(classifyPrefsFieldDomain('wechatShareScene'), 'general');
+
+    const base = { wechatShareAppId: '', wechatShareStyle: 'webpage_card', wechatShareScene: 'session' };
+    const next = { wechatShareAppId: 'wxd5a4741234b8fd17', wechatShareStyle: 'poster_image', wechatShareScene: 'timeline' };
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.equal(diff.general, true);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    // Zero third-party ohpm dependency constraint preserved
+    const ohPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'oh-package.json5'), 'utf8'));
+    assert.deepEqual(ohPkg.dependencies, {}, 'oh-package.json5 must remain zero third-party ohpm dependencies');
+
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    assert.ok(modJson.module.querySchemes.includes('weixin'), 'querySchemes must include weixin');
+    assert.ok(modJson.module.querySchemes.includes('wxopensdk'), 'querySchemes must include wxopensdk');
+    const skills = modJson.module.abilities[0].skills ?? [];
+    assert.ok(
+      skills.some((sk: any) => Array.isArray(sk.actions) && sk.actions.includes('wxentity.action.open')),
+      'EntryAbility skills must declare wxentity.action.open for WeChat OpenSDK callbacks'
+    );
+
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WechatShareProtocol.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WechatShareHelper.ets'), 'utf8');
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const shareSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsWxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWechatSharePage.ets'), 'utf8');
+    const settingsPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const simpleModeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    assert.equal(entryAbilitySrc.includes('WechatShareHelper.handleCallbackWant(want)'), true);
+    assert.equal(prefsSrc.includes('wechatShareAppId: string;'), true);
+    assert.equal(prefsSrc.includes('wechatShareStyle: string;'), true);
+    assert.equal(prefsSrc.includes('wechatShareScene: string;'), true);
+    assert.equal(prefsSrc.includes("'wechat_share_card'"), true);
+    assert.equal(backupSrc.includes("'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene'"), true);
+
+    assert.equal(shareSheetSrc.includes("id('player_share_wechat_card_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_wechat_open_settings_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_wechat_fallback_poster_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_wechat_guide_box')"), true);
+    assert.equal(playerSrc.includes("this.stack.pushPathByName('settings_wechat_share', null);"), true);
+    assert.equal(playerSrc.includes('WechatShareHelper.shareVideoCard(payload)'), true);
+    assert.equal(indexSrc.includes("name === 'settings_wechat_share'"), true);
+    assert.equal(settingsPageSrc.includes("id('settings_wechat_share_row')"), true);
+    assert.equal(simpleModeSrc.includes("if (id === 'wechat_share_card')"), true);
+
+    assert.equal(settingsWxSrc.includes("new NavPageTransitionHost('settings_wechat_share')"), true);
+    assert.equal(settingsWxSrc.includes('this.wave.armEnter('), true);
+    assert.equal(settingsWxSrc.includes("id('settings_wechat_share_appid_input')"), true);
+    assert.equal(settingsWxSrc.includes("id('settings_wechat_share_save_btn')"), true);
+    assert.equal(settingsWxSrc.includes("id('settings_wechat_share_test_btn')"), true);
+    assert.equal(settingsWxSrc.includes("id('settings_wechat_share_copy_sig_btn')"), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_wechat_share_card');
+    assert.ok(regItem !== undefined, 'sr_wechat_share_card must be registered in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_wechat_share');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['WechatShareProtocol.ets', protoSrc],
+      ['WechatShareHelper.ets', helperSrc],
+      ['SettingsWechatSharePage.ets', settingsWxSrc],
+      ['PlayerEpisodeShareSheets.ets', shareSheetSrc],
+      ['SettingsPage.ets', settingsPageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 218: AI/CC Subtitle URL Normalization, Overlapping Lookup, Refresh Recovery & UI Consistency (#600 x #602)
+// ============================================================================
+describe('Suite 218: AI/CC Subtitle URL Normalization, Overlapping Lookup, Refresh Recovery & UI Consistency (#600)', () => {
+  it('normalizes protocol-relative and Bilibili/hdslb http subtitle URLs while preserving third-party URLs', () => {
+    assert.equal(
+      normalizeSubtitleUrl('//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/123.json?auth_key=abc'),
+      'https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/123.json?auth_key=abc'
+    );
+    assert.equal(
+      normalizeSubtitleUrl('http://i0.hdslb.com/bfs/subtitle/abc.json'),
+      'https://i0.hdslb.com/bfs/subtitle/abc.json'
+    );
+    assert.equal(
+      normalizeSubtitleUrl('  http://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/x.json  '),
+      'https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/x.json'
+    );
+    assert.equal(
+      normalizeSubtitleUrl('https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/x.json'),
+      'https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/x.json'
+    );
+    assert.equal(
+      normalizeSubtitleUrl('http://192.168.1.5:8080/sub.json'),
+      'http://192.168.1.5:8080/sub.json'
+    );
+    assert.equal(normalizeSubtitleUrl('   '), '');
+  });
+
+  it('normalizes unsorted cues and resolves overlapping / simultaneous cues without binary-search drops', () => {
+    const raw = [
+      { fromSec: 21, toSec: 24, content: 'Next line' },
+      { fromSec: 10, toSec: 20, content: 'Long narration' },
+      { fromSec: 11, toSec: 13, content: 'Short note' },
+      { fromSec: 11, toSec: 13, content: 'Short note' },
+      { fromSec: 5, toSec: 3, content: 'Inverted end' },
+      { fromSec: -2, toSec: 1, content: '  Intro  ' },
+      { fromSec: Number.NaN, toSec: 2, content: 'Bad' },
+      { fromSec: 30, toSec: 32, content: '   ' }
+    ];
+    const cues = normalizeSubtitleCues(raw);
+    assert.equal(cues.length, 6);
+    assert.equal(cues[0].fromSec, 0);
+    assert.equal(cues[0].content, 'Intro');
+    assert.equal(cues[1].fromSec, 5);
+    assert.equal(cues[1].toSec, 5);
+
+    // Enclosing long cue [10, 20] must NOT be dropped at 15s after nested [11, 13]
+    assert.equal(findSubtitleCueTextAtSec(cues, 15), 'Long narration');
+    // Simultaneous cues at 12s join cleanly and deduplicate identical lines
+    assert.equal(findSubtitleCueTextAtSec(cues, 12), 'Long narration\nShort note');
+    // Exact boundary and silent gap behavior
+    assert.equal(findSubtitleCueTextAtSec(cues, 5), 'Inverted end');
+    assert.equal(findSubtitleCueTextAtSec(cues, 8), '');
+    assert.equal(findSubtitleCueTextAtSec(cues, 22), 'Next line');
+    assert.equal(findSubtitleCueTextAtSec(cues, Number.NaN), '');
+  });
+
+  it('matches refreshed official tracks by id > lan > lanDoc and merges fresh URLs + AI metadata without shifting virtual track indices', () => {
+    const current = [
+      {
+        id: '101',
+        lan: 'ai-zh',
+        lanDoc: '中文',
+        url: 'https://aisubtitle.hdslb.com/old_zh.json?auth_key=expired',
+        subtitleType: 1,
+        aiType: 0,
+        aiStatus: 2,
+        isAi: true
+      },
+      {
+        id: '102',
+        lan: 'en-US',
+        lanDoc: '英语',
+        url: 'https://i0.hdslb.com/old_en.json',
+        subtitleType: 0,
+        aiType: 0,
+        aiStatus: 0,
+        isAi: false
+      },
+      { id: '__asr_local__', lan: 'asr_local', lanDoc: '语音转写（已缓存）', url: '', isAi: true }
+    ];
+    const fresh = [
+      {
+        id: '101',
+        lan: 'ai-zh',
+        lanDoc: '中文',
+        url: 'https://aisubtitle.hdslb.com/new_zh.json?auth_key=fresh',
+        subtitleType: 1,
+        aiType: 0,
+        aiStatus: 2,
+        isAi: true
+      },
+      {
+        id: '999',
+        lan: 'en-US',
+        lanDoc: '英语',
+        url: 'https://i0.hdslb.com/new_en.json',
+        subtitleType: 0,
+        aiType: 0,
+        aiStatus: 0,
+        isAi: false
+      }
+    ];
+    const matchedById = findMatchingSubtitleTrack(fresh, current[0]);
+    assert.equal(matchedById?.url, 'https://aisubtitle.hdslb.com/new_zh.json?auth_key=fresh');
+    const matchedByLan = findMatchingSubtitleTrack(fresh, current[1]);
+    assert.equal(matchedByLan?.url, 'https://i0.hdslb.com/new_en.json');
+    const unmatched = findMatchingSubtitleTrack(fresh, { id: '555', lan: 'ja', lanDoc: '日语', url: 'https://x' });
+    assert.equal(unmatched, null);
+
+    const merged = mergeRefreshedOfficialSubtitleTracks(current, fresh);
+    assert.equal(merged.length, 3);
+    assert.equal(merged[0].url, 'https://aisubtitle.hdslb.com/new_zh.json?auth_key=fresh');
+    assert.equal(merged[0].isAi, true);
+    assert.equal(merged[0].subtitleType, 1);
+    assert.equal(merged[1].url, 'https://i0.hdslb.com/new_en.json');
+    assert.equal(merged[1].isAi, false);
+    assert.equal(merged[2].id, '__asr_local__');
+    assert.equal(merged[2].isAi, true);
+  });
+
+  it('tags official AI vs CC accurately via isAiGeneratedSubtitleTrack and arbitrates honest load feedback without false-positive toasts', () => {
+    const aiTrack = { id: '1', lan: 'ai-zh', lanDoc: '中文', url: 'https://aisubtitle.hdslb.com/a.json', subtitleType: 1, isAi: true };
+    const aiByTypeTrack = { id: '1b', lan: 'zh-Hans', lanDoc: '中文', url: 'https://i0.hdslb.com/a2.json', subtitleType: 1, isAi: true };
+    const ccTrack = { id: '2', lan: 'zh-CN', lanDoc: '中文（简体）', url: 'https://i0.hdslb.com/b.json', subtitleType: 0, isAi: false };
+    const thaiCcTrack = { id: '2b', lan: 'th', lanDoc: 'Thai', url: 'https://i0.hdslb.com/th.json', subtitleType: 0, isAi: false };
+    const asrTrack = { id: '__asr_local__', lan: 'asr_local', lanDoc: '语音转写字幕', url: '', isAi: true };
+    const offTrack = { id: '__offline_cached__', lan: 'offline_cached', lanDoc: '离线缓存字幕', url: '__offline_cached__' };
+
+    assert.equal(subtitleTrackOriginTag(aiTrack), '官方AI');
+    assert.equal(subtitleTrackOriginTag(aiByTypeTrack), '官方AI');
+    assert.equal(subtitleTrackChipLabel(aiTrack), '中文 · 官方AI');
+    assert.equal(subtitleTrackOriginTag(ccTrack), '官方CC');
+    assert.equal(subtitleTrackOriginTag(thaiCcTrack), '官方CC');
+    assert.equal(subtitleTrackChipLabel(ccTrack), '中文（简体） · 官方CC');
+    assert.equal(subtitleTrackOriginTag(asrTrack), '');
+    assert.equal(subtitleTrackChipLabel(asrTrack), '语音转写字幕');
+    assert.equal(subtitleTrackOriginTag(offTrack), '');
+
+    const failed = playerResolveSubtitleLoadFeedback('主字幕', '中文（AI）', false, 0, false);
+    assert.equal(failed.kind, 'fetch_failed');
+    assert.equal(failed.toastKind, 'err');
+    assert.equal(failed.shouldRevertSelection, true);
+
+    const empty = playerResolveSubtitleLoadFeedback('主字幕', '中文（AI）', true, 0, false);
+    assert.equal(empty.kind, 'empty_track');
+    assert.equal(empty.toastKind, 'info');
+    assert.equal(empty.shouldRevertSelection, true);
+    assert.equal(empty.message.includes('暂无有效字幕'), true);
+
+    const silent = playerResolveSubtitleLoadFeedback('主字幕', '中文（AI）', true, 42, false, ' · 长按选轨与样式');
+    assert.equal(silent.kind, 'ok_silent_now');
+    assert.equal(silent.toastKind, 'ok');
+    assert.equal(silent.shouldRevertSelection, false);
+    assert.equal(silent.message.includes('当前时段暂无对白'), true);
+
+    const visible = playerResolveSubtitleLoadFeedback('Story 字幕', '中文（AI）', true, 42, true);
+    assert.equal(visible.kind, 'ok_visible');
+    assert.equal(visible.toastKind, 'ok');
+    assert.equal(visible.shouldRevertSelection, false);
+    assert.equal(visible.message, 'Story 字幕：中文（AI）');
+  });
+
+  it('wires refresh recovery, honest feedback, overlapping lookup & closed-state checkmark consistently across PlayerPage, Story, panels & APIs (#600 x #602)', () => {
+    const commonRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubtitleTrackRules.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleRules.ets'), 'utf8');
+    const modelsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerModels.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8');
+    const aiApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/AiClientApi.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubtitleView.ets'), 'utf8');
+    const fsPanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsFloatingPanel.ets'), 'utf8');
+    const subSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8');
+    const moreSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+
+    assert.equal(commonRulesSrc.includes('export function normalizeSubtitleUrl('), true);
+    assert.equal(modelsSrc.includes('return findSubtitleCueTextAtSec(cues, sec);'), true);
+    assert.equal(apiSrc.includes('static async fetchSubtitleCuesDetailed('), true);
+    assert.equal(apiSrc.includes('static async fetchSubtitleCuesWithRefresh('), true);
+    assert.equal(apiSrc.includes('normalizeSubtitleUrl('), true);
+    assert.equal(apiSrc.includes('normalizeSubtitleCues(rawCues)'), true);
+    assert.equal(aiApiSrc.includes('parseBiliSubtitleTrackMeta('), true);
+
+    assert.equal(playerSrc.includes('BiliVideoApi.fetchSubtitleCuesWithRefresh('), true);
+    assert.equal(playerSrc.includes('playerResolveSubtitleLoadFeedback('), true);
+    assert.equal(playerSrc.includes('mergeRefreshedOfficialSubtitleTracks('), true);
+    assert.equal(playerSrc.includes('effectiveSubtitleSyncMs()'), true);
+
+    assert.equal(storySubSrc.includes('BiliVideoApi.fetchSubtitleCuesWithRefresh('), true);
+    assert.equal(storySubSrc.includes('playerResolveSubtitleLoadFeedback('), true);
+    assert.equal(storySubSrc.includes('mergeRefreshedOfficialSubtitleTracks('), true);
+
+    assert.equal(fsPanelSrc.includes('!this.subtitleOn || this.activeSubIdx < 0'), true);
+    assert.equal(fsPanelSrc.includes('this.subtitleTracks.length > 1 && this.subtitleOn && this.activeSubIdx >= 0'), true);
+    assert.equal(fsPanelSrc.includes("id('player_fs_subtitle_close_row')"), true);
+    assert.equal(fsPanelSrc.includes("id('player_fs_subtitle_track_row_' + String(idx))"), true);
+    // Rich selector panels use unified #602 SubtitleAiBadge instead of raw text suffix tags
+    assert.equal(fsPanelSrc.includes('SubtitleAiBadge({'), true);
+    assert.equal(subSheetSrc.includes('SubtitleAiBadge({'), true);
+    assert.equal(moreSheetSrc.includes('SubtitleAiBadge({'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SubtitleTrackRules.ets', commonRulesSrc],
+      ['PlayerSubtitleRules.ets', rulesSrc],
+      ['PlayerModels.ets', modelsSrc],
+      ['BiliVideoApi.ets', apiSrc],
+      ['AiClientApi.ets', aiApiSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StorySubtitleView.ets', storySubSrc],
+      ['PlayerFsFloatingPanel.ets', fsPanelSrc],
+      ['PlayerSubtitleSheet.ets', subSheetSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSheetSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 219: AI-Generated CC Subtitle Metadata Parsing, Badge Rules & Full-Surface Wiring (#602)
+// ============================================================================
+describe('Suite 219: AI-Generated CC Subtitle Metadata Parsing, Badge Rules & Full-Surface Wiring (#602)', () => {
+  it('parses Bilibili v2 subtitle metadata preserving type/ai_type/ai_status, upgrading http hdslb URLs, and distinguishing AI from human CC', () => {
+    const aiZhPlain = parseBiliSubtitleTrackMeta({
+      id_str: '1497922385058359296',
+      lan: 'ai-zh',
+      lan_doc: '中文',
+      subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/demo.json',
+      type: 1,
+      ai_type: 0,
+      ai_status: 2
+    });
+    assert.ok(aiZhPlain !== null);
+    assert.equal(aiZhPlain.id, '1497922385058359296');
+    assert.equal(aiZhPlain.lan, 'ai-zh');
+    assert.equal(aiZhPlain.lanDoc, '中文');
+    assert.equal(aiZhPlain.url, 'https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/demo.json');
+    assert.equal(aiZhPlain.subtitleType, 1);
+    assert.equal(aiZhPlain.aiType, 0);
+    assert.equal(aiZhPlain.aiStatus, 2);
+    assert.equal(aiZhPlain.isAi, true);
+    assert.equal(isAiGeneratedSubtitleTrack(aiZhPlain), true);
+    assert.equal(subtitleTrackAiBadgeText(aiZhPlain), 'AI');
+
+    // Cross-ticket #600 x #602: http://*.hdslb.com URLs are upgraded to https:// inside parseBiliSubtitleTrackMeta
+    const aiHttpUrl = parseBiliSubtitleTrackMeta({
+      id_str: '1001b',
+      lan: 'ai-zh',
+      lan_doc: '中文',
+      subtitle_url: 'http://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/http_demo.json',
+      type: 1,
+      ai_type: 0,
+      ai_status: 2
+    });
+    assert.ok(aiHttpUrl !== null);
+    assert.equal(aiHttpUrl.url, 'https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/http_demo.json');
+    assert.equal(aiHttpUrl.isAi, true);
+
+    // AI track without ai- prefix in lan and plain lan_doc (relies on type=1 / ai_status=2)
+    const aiByTypeOnly = parseBiliSubtitleTrackMeta({
+      id: 1002,
+      lan: 'zh-Hans',
+      lan_doc: '中文',
+      subtitle_url: 'https://i0.hdslb.com/bfs/subtitle/demo.json',
+      type: 1,
+      ai_type: 0,
+      ai_status: 2
+    });
+    assert.ok(aiByTypeOnly !== null);
+    assert.equal(aiByTypeOnly.isAi, true);
+    assert.equal(isAiGeneratedSubtitleTrack(aiByTypeOnly), true);
+
+    // AI translated track (ai_type=1)
+    const aiTranslated = parseBiliSubtitleTrackMeta({
+      id_str: '1003',
+      lan: 'ai-en',
+      lan_doc: '英语',
+      subtitle_url: '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/en.json',
+      type: 1,
+      ai_type: 1,
+      ai_status: 2
+    });
+    assert.ok(aiTranslated !== null);
+    assert.equal(aiTranslated.isAi, true);
+
+    // Human-uploaded CC Chinese subtitle
+    const humanZh = parseBiliSubtitleTrackMeta({
+      id_str: '2001',
+      lan: 'zh-CN',
+      lan_doc: '中文',
+      subtitle_url: '//i0.hdslb.com/bfs/subtitle/human_zh.json',
+      type: 0,
+      ai_type: 0,
+      ai_status: 0
+    });
+    assert.ok(humanZh !== null);
+    assert.equal(humanZh.isAi, false);
+    assert.equal(isAiGeneratedSubtitleTrack(humanZh), false);
+    assert.equal(subtitleTrackAiBadgeText(humanZh), '');
+
+    // Must not falsely match 'ai' substring inside natural language words like Thai / Taiwan
+    const humanThai = parseBiliSubtitleTrackMeta({
+      id_str: '2002',
+      lan: 'th',
+      lan_doc: 'Thai',
+      subtitle_url: 'https://i0.hdslb.com/bfs/subtitle/th.json',
+      type: 0,
+      ai_type: 0,
+      ai_status: 0
+    });
+    assert.ok(humanThai !== null);
+    assert.equal(isAiGeneratedSubtitleTrack(humanThai), false);
+
+    const humanTw = parseBiliSubtitleTrackMeta({
+      id_str: '2003',
+      lan: 'zh-TW',
+      lan_doc: '中文 (Taiwan)',
+      subtitle_url: 'https://i0.hdslb.com/bfs/subtitle/tw.json',
+      type: 0,
+      ai_type: 0,
+      ai_status: 0
+    });
+    assert.ok(humanTw !== null);
+    assert.equal(isAiGeneratedSubtitleTrack(humanTw), false);
+
+    // Invalid / empty URL returns null
+    assert.equal(parseBiliSubtitleTrackMeta(null), null);
+    assert.equal(parseBiliSubtitleTrackMeta({ id_str: '3001', lan: 'ai-zh', lan_doc: '中文', subtitle_url: '' }), null);
+  });
+
+  it('handles local ASR, offline cached, CDN URL fallback, plain-text formatting & accessibility labels cleanly', () => {
+    const asrTrack = { id: 'asr_local', lan: 'asr_local', lanDoc: '语音转写（已缓存）', url: '' };
+    assert.equal(isAiGeneratedSubtitleTrack(asrTrack), true);
+    assert.equal(formatSubtitleTrackPlainLabel(asrTrack), '语音转写（AI · 已缓存）');
+
+    const offlineTrack = {
+      id: OFFLINE_CACHED_SUBTITLE_TRACK_ID,
+      lan: 'offline_cached',
+      lanDoc: '离线缓存字幕',
+      url: '__offline_cached__'
+    };
+    assert.equal(isAiGeneratedSubtitleTrack(offlineTrack), false);
+    assert.equal(formatSubtitleTrackPlainLabel(offlineTrack), '离线缓存字幕');
+
+    const aiPlainZh = { id: '1', lan: 'ai-zh', lanDoc: '中文', url: 'https://aisubtitle.hdslb.com/bfs/ai_subtitle/1.json' };
+    assert.equal(subtitleTrackDisplayBaseLabel(aiPlainZh), '中文');
+    assert.equal(formatSubtitleTrackPlainLabel(aiPlainZh), '中文（AI）');
+    assert.equal(subtitleTrackA11yLabel(aiPlainZh, '', true), '中文，AI 生成字幕，已选中');
+
+    const aiAutoDoc = { id: '2', lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://example.com/2.json' };
+    assert.equal(formatSubtitleTrackPlainLabel(aiAutoDoc), '中文（AI · 自动生成）');
+
+    const aiAsciiParen = { id: '3', lan: 'ai-en', lanDoc: 'English (auto)', url: 'https://example.com/3.json' };
+    assert.equal(formatSubtitleTrackPlainLabel(aiAsciiParen), 'English (AI · auto)');
+
+    const aiAlreadyTagged = { id: '4', lan: 'ai-zh', lanDoc: '中文（AI）', url: 'https://example.com/4.json' };
+    assert.equal(formatSubtitleTrackPlainLabel(aiAlreadyTagged), '中文（AI）');
+
+    const humanZh = { id: '5', lan: 'zh-CN', lanDoc: '中文（简体）', url: 'https://i0.hdslb.com/bfs/subtitle/5.json' };
+    assert.equal(formatSubtitleTrackPlainLabel(humanZh), '中文（简体）');
+    assert.equal(subtitleTrackA11yLabel(humanZh, '副字幕 ', false), '副字幕 中文（简体）');
+
+    // Story status text differentiates AI plain '中文' from human '中文（简体）'
+    assert.equal(storySubtitleStatusText(false, '', true, 0, [aiPlainZh, humanZh], true), '已开启 · 中文（AI）');
+    assert.equal(storySubtitleStatusText(false, '', true, 1, [aiPlainZh, humanZh], true), '已开启 · 中文（简体）');
+  });
+
+  it('ranks human CC strictly above AI Chinese across BiliVideoApi and PlayerSubtitleRules even when lan_doc is plain 中文', () => {
+    const tracks = [
+      {
+        id: 'ai_1',
+        lan: 'zh-Hans',
+        lanDoc: '中文',
+        url: 'https://i0.hdslb.com/bfs/subtitle/a.json',
+        subtitleType: 1,
+        aiType: 0,
+        aiStatus: 2,
+        isAi: true
+      },
+      {
+        id: 'cc_1',
+        lan: 'zh-Hans',
+        lanDoc: '中文',
+        url: 'https://i0.hdslb.com/bfs/subtitle/b.json',
+        subtitleType: 0,
+        aiType: 0,
+        aiStatus: 0,
+        isAi: false
+      }
+    ];
+    assert.ok(BiliVideoApi.chineseSubtitlePriority(tracks[1]) > BiliVideoApi.chineseSubtitlePriority(tracks[0]));
+    assert.equal(BiliVideoApi.pickChineseSubtitleIndex(tracks), 1);
+    assert.equal(playerPickChineseTrackIndex(tracks), 1);
+    assert.equal(playerPickChineseTrackIndex([tracks[0]]), 0);
+  });
+
+  it('verifies full-surface AI subtitle badge & plain-label wiring across Player/Story/API and zero literal Emoji (#602)', () => {
+    const files: Array<[string, string]> = [
+      ['SubtitleTrackRules.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubtitleTrackRules.ets'), 'utf8')],
+      ['SubtitleAiBadge.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubtitleAiBadge.ets'), 'utf8')],
+      ['BiliVideoApi.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliVideoApi.ets'), 'utf8')],
+      ['AiClientApi.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/AiClientApi.ets'), 'utf8')],
+      ['PlayerSubtitleRules.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleRules.ets'), 'utf8')],
+      ['PlayerSubtitleSheet.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubtitleSheet.ets'), 'utf8')],
+      ['PlayerFsFloatingPanel.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsFloatingPanel.ets'), 'utf8')],
+      ['PlayerMoreOptionsSheet.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8')],
+      ['PlayerPage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8')],
+      ['StorySubtitleRules.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubtitleRules.ets'), 'utf8')],
+      ['StorySubtitleView.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubtitleView.ets'), 'utf8')]
+    ];
+    const byName = new Map<string, string>(files);
+    assert.equal(byName.get('BiliVideoApi.ets')?.includes('parseBiliSubtitleTrackMeta('), true);
+    assert.equal(byName.get('BiliVideoApi.ets')?.includes('isAiGeneratedSubtitleTrack(track)'), true);
+    assert.equal(byName.get('AiClientApi.ets')?.includes('parseBiliSubtitleTrackMeta('), true);
+    assert.equal(byName.get('PlayerSubtitleRules.ets')?.includes('isAiGeneratedSubtitleTrack(tracks[i])'), true);
+    assert.equal(byName.get('PlayerSubtitleSheet.ets')?.includes('SubtitleAiBadge({'), true);
+    assert.equal(byName.get('PlayerSubtitleSheet.ets')?.includes('story_sub_sheet_ai_badge_'), true);
+    assert.equal(byName.get('PlayerSubtitleSheet.ets')?.includes('sub_sheet_ai_badge_'), true);
+    assert.equal(byName.get('PlayerFsFloatingPanel.ets')?.includes('SubtitleAiBadge({'), true);
+    assert.equal(byName.get('PlayerFsFloatingPanel.ets')?.includes('player_fs_sub1_ai_badge_'), true);
+    assert.equal(byName.get('PlayerMoreOptionsSheet.ets')?.includes('SubtitleAiBadge({'), true);
+    assert.equal(byName.get('PlayerMoreOptionsSheet.ets')?.includes('player_more_sub1_ai_badge_'), true);
+    assert.equal(byName.get('PlayerPage.ets')?.includes('formatSubtitleTrackPlainLabel(track)'), true);
+    assert.equal(byName.get('StorySubtitleRules.ets')?.includes('formatSubtitleTrackPlainLabel('), true);
+    assert.equal(byName.get('StorySubtitleView.ets')?.includes('formatSubtitleTrackPlainLabel(track)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
