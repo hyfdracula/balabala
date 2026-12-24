@@ -18,6 +18,7 @@ import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -40,7 +41,6 @@ import {
   formatSeasonSubscribeLabel,
   shouldShowPlayerSeasonCard
 } from '../../core/api/SeasonSubscribeHelper';
-import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
@@ -423,6 +423,7 @@ export struct PlayerIntroTabView {
   private partsVerifyTimer: number = -1;
   private seasonVerifyTimer: number = -1;
   private segmentsVerifyTimer: number = -1;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private chaptersVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
   @State private descCloseSelectionRev: number = 0;
@@ -438,6 +439,7 @@ export struct PlayerIntroTabView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.touchPrewarm.clear();
     this.resetIntroDescSelection();
     this.clearPartsLocateTimer();
     this.clearSeasonLocateTimer();
@@ -1689,11 +1691,7 @@ export struct PlayerIntroTabView {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .onTouch((ev: TouchEvent) => {
                       if (item.pt.cid !== this.currentCid && this.currentBvid !== '') {
-                        if (ev.type === TouchType.Down) {
-                          PlayPreloadCache.warmOnTouch(this.currentBvid, item.pt.cid, this.currentQuality);
-                        } else if (ev.type === TouchType.Cancel) {
-                          PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, item.pt.cid);
-                        }
+                        this.touchPrewarm.handleVideoTouch(ev, this.currentBvid, item.pt.cid, this.currentQuality);
                       }
                     })
                     .onClick(() => {

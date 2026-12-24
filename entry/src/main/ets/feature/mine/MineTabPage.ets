@@ -1,3 +1,4 @@
+import { ComponentContent } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
@@ -8,6 +9,13 @@ import {
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  FloatingRefreshController,
+  FloatingRefreshTopSpacer,
+  createHiddenRefreshContent,
+  disposeHiddenRefreshContent
+} from '../../common/FloatingRefreshIndicator';
+import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -191,6 +199,8 @@ export struct MineTabPage {
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private enterTimer: number = -1;
   private deferredInitTimer: number = -1;
   private pageDisposed: boolean = false;
@@ -326,6 +336,7 @@ export struct MineTabPage {
   }
 
   aboutToAppear(): void {
+    this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.pageDisposed = false;
     this.appliedWinWidthVp = this.winWidthVp;
     this.wasMineForeground = this.isMineForegroundVisible();
@@ -351,6 +362,9 @@ export struct MineTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pullRefreshCtrl.reset();
+    disposeHiddenRefreshContent(this.hiddenRefreshContent);
+    this.hiddenRefreshContent = undefined;
     this.removingWatchLaterKeys.clear();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -2443,10 +2457,16 @@ export struct MineTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Refresh({ refreshing: $$this.refreshing }) {
+      Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
         Scroll(this.scroller) {
           Column({ space: this.mineBox().sectionSpace }) {
-            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+            FloatingRefreshTopSpacer({
+              topPadVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+              refreshing: this.refreshing,
+              triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+              indicatorId: 'mine_pull_refresh_indicator',
+              controller: this.pullRefreshCtrl
+            })
 
             // 1. 紧凑型个人抬头卡（释放首屏高度）
             if (this.isMineVisible('mine_profile')) {
@@ -2680,6 +2700,14 @@ export struct MineTabPage {
           setShellTabScrolled('2', isSc);
         })
       }
+      .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+      .pullToRefresh(true)
+      .onOffsetChange((offset: number) => {
+        this.pullRefreshCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+      })
+      .onStateChange((state: RefreshStatus) => {
+        this.pullRefreshCtrl.notifyState(state);
+      })
       .onRefreshing(() => {
         Haptics.soft();
         this.scrolled = false;

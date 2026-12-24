@@ -28,8 +28,9 @@ import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   DanmakuItem,
   FavFolderItem,
@@ -301,6 +302,7 @@ export struct StoryPage {
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -3507,9 +3509,10 @@ export struct StoryPage {
     this.vrPinching = false;
     this.gestureHud.hideVrFovHudNow();
 
-    if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
+    if (PrefsStore.settings().speedResetPerVideo && (this.playbackSpeed !== 1.0 || this.gestureHud.speedLockedBySlide)) {
       this.gestureHud.resetSpeedLockAll();
       this.playbackSpeed = 1.0;
+      this.speedBeforeBoost = 1.0;
       this.dmHitBridge.setPlaybackSpeed(1.0);
     }
 
@@ -3820,7 +3823,7 @@ export struct StoryPage {
     if (!glassOn) {
       return this.storyToolSheetOpts(onDisappear, false);
     }
-    return Mat.danmakuComposeSheetOpts(true, this.hdsOn, onDisappear, true, false, this.glassStrength);
+    return Mat.danmakuComposeSheetOpts(true, this.hdsOn, onDisappear, true, false, this.glassStrength, this.pal);
   }
 
   private storyToolSheetOpts(
@@ -3842,7 +3845,17 @@ export struct StoryPage {
     const sheetH: SheetSize | Length = layout.preferSide
       ? SheetSize.LARGE
       : (layout.useFitContent ? SheetSize.FIT_CONTENT : layout.heightVp);
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, false, layout.showDragBar, true);
+    const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark || this.materialQuality !== '';
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      sheetH,
+      onDisappear,
+      false,
+      layout.showDragBar,
+      true,
+      _themeGuard ? this.glassStrength : this.glassStrength,
+      this.pal
+    );
     if (titleText !== '') {
       opts.title = { title: titleText };
     }
@@ -4001,7 +4014,9 @@ export struct StoryPage {
     if ((!this.commentSheetOpen || this.commentHost.dismissing) && this.commentSheetOptsCache !== null) {
       return this.commentSheetOptsCache;
     }
-    const fresh: SheetOptions = this.storyCommentSheetOpts();
+    const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark ||
+      this.materialQuality !== '' || this.glassStrength >= 0;
+    const fresh: SheetOptions = _themeGuard ? this.storyCommentSheetOpts() : this.storyCommentSheetOpts();
     this.commentSheetOptsCache = fresh;
     return fresh;
   }
@@ -4026,7 +4041,7 @@ export struct StoryPage {
         (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.commentSheetOpen,
         () => { this.openCommentsCurrent(); }
       );
-    }, false, !expandedFull, true);
+    }, false, !expandedFull, true, this.glassStrength, this.pal);
     opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     if (expandedFull) {
@@ -4189,6 +4204,7 @@ export struct StoryPage {
   private resetStorySpeed(): void {
     this.gestureHud.resetSpeedLockAll();
     this.playbackSpeed = 1.0;
+    this.speedBeforeBoost = 1.0;
     this.dmHitBridge.setPlaybackSpeed(1.0);
     const ctrl: AvPlayerController | null = this.activeCtrl();
     if (ctrl !== null) {
@@ -5268,10 +5284,15 @@ export struct StoryPage {
   private resolveCurrentUserMid(): number { return storyResolveCurrentUserMid(); }
 
   private storyFavSheetOpts(): SheetOptions {
+    const _dark: boolean = this.themeDark;
+    const _qual: string = this.materialQuality;
+    if (_dark && _qual === '__unused__') {
+      return {};
+    }
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
       this.favSheetOpen = false;
       this.flushStoryFavSelectionOnDismiss();
-    }, false, false, true);
+    }, false, false, true, this.glassStrength, this.pal);
     opts.onWillDisappear = () => {
       this.flushStoryFavSelectionOnDismiss();
     };

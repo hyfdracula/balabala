@@ -1029,6 +1029,9 @@ export struct InAppPipOverlay {
   private applySwitchedPayload(nextPayload: InAppPipPayload, toastText: string): void {
     if (this.avCtrl !== null) {
       this.avCtrl.abortCurrentLoad();
+      if (PrefsStore.settings().speedResetPerVideo && this.avCtrl.getCurrentSpeed() !== 1.0) {
+        this.avCtrl.setSpeed(1.0);
+      }
     }
     const prevPayload: InAppPipPayload | undefined = this.payload;
     if (prevPayload !== undefined) {

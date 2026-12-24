@@ -21,7 +21,7 @@ export struct RichEmoteText {
   @Prop prefixBold: boolean = false;
   @Prop prefixStrongBold: boolean = false;
   @Prop fontSizeVal: number = Tokens.fsBody;
-  @Prop fontColorVal: string = Tokens.fg;
+  @Prop fontColorVal: string = '';
   @Prop lineHeightVal: number = 21;
   @Prop halfLeadingVal: boolean = false;
   @Prop maxLinesVal: number = 0;
@@ -123,6 +123,10 @@ export struct RichEmoteText {
     return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec);
   }
 
+  private resolvedTextColor(): string {
+    return this.fontColorVal !== '' ? this.fontColorVal : this.pal.fg;
+  }
+
   private linkAccentColor(): string {
     if (this.linkColorVal !== '') {
       return this.linkColorVal;
@@ -171,7 +175,7 @@ export struct RichEmoteText {
         Span(this.prefixText)
           .fontSize(this.fontSizeVal)
           .fontWeight(this.prefixStrongBold ? FontWeight.Bold : (this.prefixBold ? FontWeight.Medium : FontWeight.Normal))
-          .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.fontColorVal)
+          .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.resolvedTextColor())
       }
       ForEach(this.segments(), (seg: RichTextSegment) => {
         if (seg.segKind === 'emote' && seg.url !== '') {
@@ -223,7 +227,7 @@ export struct RichEmoteText {
         } else {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
-            .fontColor(this.fontColorVal)
+            .fontColor(this.resolvedTextColor())
         }
       }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
     }
@@ -454,21 +458,11 @@ export struct CommentTimestampBar {
   }
 
   private accentColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accent;
-    }
-    return Tokens.accent;
+    return this.pal.accent;
   }
 
   private accentSoftColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accentSoft;
-    }
-    return Tokens.accentSoft;
+    return this.pal.accentSoft;
   }
 
   build() {
@@ -477,11 +471,11 @@ export struct CommentTimestampBar {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.play_circle'))
             .fontSize(this.compact ? 11 : 12)
-            .fontColor([this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor()])
+            .fontColor([this.lastJumpedSec === this.points()[0].sec ? this.pal.accentInk : this.accentColor()])
           Text('空降至 ' + Format.duration(this.points()[0].sec))
             .fontSize(this.compact ? 10.5 : 11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor())
+            .fontColor(this.lastJumpedSec === this.points()[0].sec ? this.pal.accentInk : this.accentColor())
         }
         .id('comment_ts_single_pill')
         .padding({ left: 8, right: 9, top: 3.5, bottom: 3.5 })
@@ -516,7 +510,7 @@ export struct CommentTimestampBar {
                   Text(Format.duration(pt.sec))
                     .fontSize(this.compact ? 10.5 : 11)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(this.lastJumpedSec === pt.sec ? Tokens.accentInk : this.accentColor())
+                    .fontColor(this.lastJumpedSec === pt.sec ? this.pal.accentInk : this.accentColor())
                     .maxLines(1)
                   if (pt.label !== '') {
                     Text(pt.label)

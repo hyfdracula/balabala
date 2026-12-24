@@ -42,8 +42,9 @@ import {
   subReplyPopupCardShadow
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
@@ -351,6 +352,7 @@ export struct MessagesPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
@@ -363,7 +365,7 @@ export struct MessagesPage {
   }
 
   private msgPageRootBg(): string {
-    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -1545,13 +1547,13 @@ export struct MessagesPage {
           Text(this.threadRoot !== null ? ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname)) : '评论详情')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.threadRoot !== null) {
             Text('共 ' + Math.max(this.threadRoot.replyCount, this.threadReplies.length) + ' 条回复')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
         }
         .layoutWeight(1)
@@ -1561,10 +1563,10 @@ export struct MessagesPage {
           Text('查看原内容')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+            .backgroundColor(this.pal.accentSoft)
             .onClick(() => {
               const src: MessageFeedItem | null = this.threadSourceMsg;
               this.threadSheetOpen = false;
@@ -1577,19 +1579,19 @@ export struct MessagesPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           this.threadSheetOpen = false;
         })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (!this.threadLoading && this.threadRoot !== null && this.threadError === '') {
         SubReplySortBar({
@@ -1606,8 +1608,8 @@ export struct MessagesPage {
         Column() {
       if (this.threadLoading) {
         Column({ space: 8 }) {
-          LoadingProgress().width(28).height(28).color(Tokens.accent)
-          Text('正在定位评论...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+          LoadingProgress().width(28).height(28).color(this.pal.accent)
+          Text('正在定位评论...').fontSize(Tokens.fsCaption).fontColor(this.pal.dim2)
         }
         .layoutWeight(1)
         .width('100%')
@@ -1616,7 +1618,7 @@ export struct MessagesPage {
         Column({ space: 8 }) {
           Text(this.threadError !== '' ? this.threadError : '未找到对应评论，可能已被删除')
             .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
         }
         .layoutWeight(1)
         .width('100%')
@@ -1659,7 +1661,7 @@ export struct MessagesPage {
           if (this.threadReplies.length === 0 && this.threadSubLoading) {
             ListItem() {
               Column() {
-                LoadingProgress().width(24).height(24).color(Tokens.accent)
+                LoadingProgress().width(24).height(24).color(this.pal.accent)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1670,7 +1672,7 @@ export struct MessagesPage {
               Column() {
                 Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isThreadFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1709,7 +1711,7 @@ export struct MessagesPage {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.dim)
+                        .fontColor(this.pal.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
@@ -1720,10 +1722,10 @@ export struct MessagesPage {
                         Text('定位回复')
                           .fontSize(9.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -1731,7 +1733,7 @@ export struct MessagesPage {
                     .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .flexShrink(0)
                   }
@@ -1739,7 +1741,7 @@ export struct MessagesPage {
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
+                    fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
@@ -1767,11 +1769,11 @@ export struct MessagesPage {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                         .fontSize(15.5)
-                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                        .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                         .fontSize(12)
                         .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                        .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 50, minHeight: this.threadCommentSpacing().actionMinHeight })
                     .padding({ top: this.threadCommentSpacing().actionPadV, bottom: this.threadCommentSpacing().actionPadV, left: 8, right: 12 })
@@ -1786,10 +1788,10 @@ export struct MessagesPage {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.message'))
                         .fontSize(14)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                       Text('回复')
                         .fontSize(12)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 62, minHeight: this.threadCommentSpacing().actionMinHeight })
                     .padding({ top: this.threadCommentSpacing().actionPadV, bottom: this.threadCommentSpacing().actionPadV, left: 10, right: 12 })
@@ -1808,10 +1810,10 @@ export struct MessagesPage {
                       Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(13)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                         Text('删除')
                           .fontSize(11.5)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                       }
                       .constraintSize({ minHeight: this.threadCommentSpacing().secondaryActionMinHeight })
                       .padding({ top: this.threadCommentSpacing().secondaryActionPadV, bottom: this.threadCommentSpacing().secondaryActionPadV, left: 8, right: 6 })
@@ -1853,7 +1855,7 @@ export struct MessagesPage {
                 top: this.threadCommentSpacing().padTop,
                 bottom: this.threadCommentSpacing().padBottom
               })
-              .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? Tokens.accentSoft : Color.Transparent)
+              .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? this.pal.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1882,9 +1884,9 @@ export struct MessagesPage {
             ListItem() {
               Row() {
                 if (this.threadLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                  LoadingProgress().width(18).height(18).color(this.pal.accent)
                 } else if (!this.threadHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                  Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
                 }
               }
               .width('100%')
@@ -1974,13 +1976,13 @@ export struct MessagesPage {
         Row({ space: 8 }) {
           Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text('取消')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
             .flexShrink(0)
             .onClick(() => { this.threadReplyTarget = null; })
@@ -2011,13 +2013,13 @@ export struct MessagesPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
-            .fontColor([this.threadEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.threadEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('msg_thread_emote_btn')
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
           if (!this.threadEmoteOpen) {
@@ -2029,12 +2031,12 @@ export struct MessagesPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
-            .fontColor([(this.threadPics.length > 0 || this.threadUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.threadPics.length > 0 || this.threadUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.threadPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.threadPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tap();
           void this.pickThreadPics();
@@ -2069,10 +2071,10 @@ export struct MessagesPage {
         Text('发送')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => { this.submitThreadReply(); })
       }
       .width('100%')
@@ -2086,9 +2088,9 @@ export struct MessagesPage {
       bottom: this.bottomInset + 14
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
-    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Tokens.bg)
+    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : this.pal.bg)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {
@@ -2745,7 +2747,7 @@ export struct MessagesPage {
     .width('100%')
     .padding({ left: 14, right: 14, top: 13, bottom: 13 })
     .borderRadius(Tokens.rMd)
-    .backgroundColor(Tokens.surface2)
+    .backgroundColor(this.pal.surface2)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .onClick(() => {
       Haptics.tap();
@@ -2763,27 +2765,27 @@ export struct MessagesPage {
             .height(36)
             .borderRadius(18)
             .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface3)
+            .backgroundColor(this.pal.surface3)
         } else {
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.person_fill')).fontSize(16).fontColor([Tokens.dim2])
+            SymbolGlyph($r('sys.symbol.person_fill')).fontSize(16).fontColor([this.pal.dim2])
           }
           .width(36)
           .height(36)
           .borderRadius(18)
-          .backgroundColor(Tokens.surface3)
+          .backgroundColor(this.pal.surface3)
         }
 
         Column({ space: 2 }) {
           Text(this.menuPreviewTitle())
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.menuPreviewSubtitle())
             .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -2797,7 +2799,7 @@ export struct MessagesPage {
         this.actionMenuRow(
           $r('sys.symbol.chevron_up'),
           (this.actionSession.topTs ?? 0) > 0 ? '取消置顶' : '置顶会话',
-          (this.actionSession.topTs ?? 0) > 0 ? Tokens.accent : Tokens.fg,
+          (this.actionSession.topTs ?? 0) > 0 ? this.pal.accent : this.pal.fg,
           () => {
             if (this.actionSession !== null) {
               void this.handleToggleSessionTop(this.actionSession);
@@ -2809,7 +2811,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.checkmark_circle_fill'),
             '标记已读',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionSession !== null) {
                 void this.handleMarkSessionRead(this.actionSession);
@@ -2822,7 +2824,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.person'),
             '查看对方主页',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionSession !== null) {
                 const target: WhisperSessionItem = this.actionSession;
@@ -2837,7 +2839,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.doc_plaintext'),
             '复制最近消息',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionSession !== null) {
                 const txt: string = this.actionSession.lastMsg.trim();
@@ -2854,7 +2856,7 @@ export struct MessagesPage {
         this.actionMenuRow(
           $r('sys.symbol.trash'),
           '删除会话',
-          Tokens.err,
+          this.pal.err,
           () => {
             if (this.actionSession !== null) {
               this.confirmDeleteSession(this.actionSession);
@@ -2866,7 +2868,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.play_circle'),
             '打开相关视频',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionFeed !== null) {
                 const target: MessageFeedItem = this.actionFeed;
@@ -2881,7 +2883,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.person'),
             '查看对方主页',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionFeed !== null) {
                 const target: MessageFeedItem = this.actionFeed;
@@ -2894,7 +2896,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.message'),
             '发私信给 TA',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionFeed !== null) {
                 const target: MessageFeedItem = this.actionFeed;
@@ -2909,7 +2911,7 @@ export struct MessagesPage {
           this.actionMenuRow(
             $r('sys.symbol.doc_plaintext'),
             '复制消息内容',
-            Tokens.fg,
+            this.pal.fg,
             () => {
               if (this.actionFeed !== null) {
                 const txt: string = this.feedBodyText(this.actionFeed);
@@ -2926,7 +2928,7 @@ export struct MessagesPage {
         this.actionMenuRow(
           $r('sys.symbol.trash'),
           '删除该条消息',
-          Tokens.err,
+          this.pal.err,
           () => {
             if (this.actionFeed !== null) {
               this.confirmDeleteFeed(this.actionFeed);
@@ -2938,13 +2940,13 @@ export struct MessagesPage {
       Text('取消')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.dim)
+        .fontColor(this.pal.dim)
         .textAlign(TextAlign.Center)
         .width('100%')
         .padding({ top: 12, bottom: 12 })
         .margin({ top: 4 })
         .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface3)
+        .backgroundColor(this.pal.surface3)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {
           Haptics.soft();
@@ -2967,7 +2969,7 @@ export struct MessagesPage {
       Text('另有 ' + (this.hiddenWhisperUnread > 99 ? '99+' : String(this.hiddenWhisperUnread)) + ' 条折叠或系统通知私信未读')
         .fontSize(Tokens.fsCaption)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.fg)
+        .fontColor(this.pal.fg)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -2989,8 +2991,8 @@ export struct MessagesPage {
       : { left: 12, right: 12, top: 10, bottom: 10 })
     .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
     .backgroundColor(this.msgListBox().flatContinuous
-      ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-      : Mat.cardBg(this.hdsOn))
+      ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+      : Mat.cardBg(this.hdsOn, this.pal))
     .border(this.msgListBox().flatContinuous
       ? { width: { bottom: 0.5 }, color: this.themeDark ? '#44EF4444' : '#33EF4444' }
       : { width: 0.8, color: this.themeDark ? '#44EF4444' : '#33EF4444' })
@@ -3002,7 +3004,7 @@ export struct MessagesPage {
     Column() {
       if (this.loadingWhisper && this.sessions.length === 0) {
         Column() {
-          LoadingProgress().width(30).height(30).color(Tokens.accent)
+          LoadingProgress().width(30).height(30).color(this.pal.accent)
         }
         .width('100%')
         .layoutWeight(1)
@@ -3048,15 +3050,15 @@ export struct MessagesPage {
                         .height(44)
                         .borderRadius(22)
                         .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                        .backgroundColor(this.pal.surface2)
                     } else {
                       Stack({ alignContent: Alignment.Center }) {
-                        SymbolGlyph($r('sys.symbol.person_fill')).fontSize(20).fontColor([Tokens.dim2])
+                        SymbolGlyph($r('sys.symbol.person_fill')).fontSize(20).fontColor([this.pal.dim2])
                       }
                       .width(44)
                       .height(44)
                       .borderRadius(22)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.pal.surface2)
                     }
                     if (s.unreadCount > 0) {
                       Text(s.unreadCount > 99 ? '99+' : String(s.unreadCount))
@@ -3066,7 +3068,7 @@ export struct MessagesPage {
                         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                         .borderRadius(999)
                         .backgroundColor('#EF4444')
-                        .border({ width: 1.5, color: Tokens.surface })
+                        .border({ width: 1.5, color: this.pal.surface })
                     }
                   }
 
@@ -3075,7 +3077,7 @@ export struct MessagesPage {
                       Text(PrefsStore.formatUpName(s.talkerId, s.uname))
                         .fontSize(Tokens.fsBody)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
+                        .fontColor(this.pal.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .layoutWeight(1)
@@ -3083,15 +3085,15 @@ export struct MessagesPage {
                         Text('置顶')
                           .fontSize(9.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .flexShrink(0)
                       }
                       Text(Format.relativeTime(s.lastTimeSec))
                         .fontSize(11)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                         .flexShrink(0)
                     }
                     .width('100%')
@@ -3099,7 +3101,7 @@ export struct MessagesPage {
 
                     Text(s.lastMsg)
                       .fontSize(Tokens.fsFoot)
-                      .fontColor(Tokens.dim)
+                      .fontColor(this.pal.dim)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
@@ -3110,7 +3112,7 @@ export struct MessagesPage {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
                       .fontSize(14)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                   }
                   .width(28)
                   .height(28)
@@ -3127,13 +3129,13 @@ export struct MessagesPage {
                   : 12)
                 .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
                 .backgroundColor(this.msgListBox().flatContinuous
-                  ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-                  : Mat.cardBg(this.hdsOn))
+                  ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+                  : Mat.cardBg(this.hdsOn, this.pal))
                 .border(this.msgListBox().flatContinuous
-                  ? { width: { bottom: 0.5 }, color: s.unreadCount > 0 ? (this.themeDark ? '#55EF4444' : '#40EF4444') : Tokens.lineSoft }
+                  ? { width: { bottom: 0.5 }, color: s.unreadCount > 0 ? (this.themeDark ? '#55EF4444' : '#40EF4444') : this.pal.lineSoft }
                   : (s.unreadCount > 0
                     ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
-                    : Mat.cardBorder(this.hdsOn)))
+                    : Mat.cardBorder(this.hdsOn, this.pal)))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                 .gesture(
                   LongPressGesture({ repeat: false, duration: 420 })
@@ -3203,7 +3205,7 @@ export struct MessagesPage {
                     .height(40)
                     .borderRadius(20)
                     .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                     .onClick(() => {
                       if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
                         return;
@@ -3217,12 +3219,12 @@ export struct MessagesPage {
                     })
                 } else {
                   Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.person_fill')).fontSize(18).fontColor([Tokens.dim2])
+                    SymbolGlyph($r('sys.symbol.person_fill')).fontSize(18).fontColor([this.pal.dim2])
                   }
                   .width(40)
                   .height(40)
                   .borderRadius(20)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                 }
 
                 if (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
@@ -3232,7 +3234,7 @@ export struct MessagesPage {
                     .height(9)
                     .borderRadius(4.5)
                     .backgroundColor('#EF4444')
-                    .border({ width: 1.5, color: Tokens.surface })
+                    .border({ width: 1.5, color: this.pal.surface })
                     .hitTestBehavior(HitTestMode.None)
                 }
               }
@@ -3245,13 +3247,13 @@ export struct MessagesPage {
                     Text(PrefsStore.formatUpName(m.userMid, m.userName))
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .constraintSize({ maxWidth: '62%' })
                     Text(this.messageActionLabel(m))
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                   }
                   .layoutWeight(1)
@@ -3269,7 +3271,7 @@ export struct MessagesPage {
                   }
                   Text(Format.relativeTime(m.timeSec))
                     .fontSize(11)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                     .flexShrink(0)
                 }
                 .width('100%')
@@ -3277,7 +3279,7 @@ export struct MessagesPage {
                 if (m.summary !== '') {
                   Text(m.summary)
                     .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .lineHeight(19)
                     .maxLines(3)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3289,7 +3291,7 @@ export struct MessagesPage {
                   Row() {
                     Text(m.quotedContent ?? '')
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .layoutWeight(1)
@@ -3297,12 +3299,12 @@ export struct MessagesPage {
                   .width('100%')
                   .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                   .borderRadius(6)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                 } else if (m.targetTitle !== '' && m.targetTitle !== m.summary) {
                   Row() {
                     Text(m.targetTitle)
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .layoutWeight(1)
@@ -3310,14 +3312,14 @@ export struct MessagesPage {
                   .width('100%')
                   .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                   .borderRadius(6)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                 }
 
                 Row({ space: 8 }) {
                   if ((m.business ?? '') !== '') {
                     Text(m.business ?? '')
                       .fontSize(10.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                   }
                   Blank()
@@ -3325,10 +3327,10 @@ export struct MessagesPage {
                     Text('快捷回复')
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 9, right: 9, top: 3, bottom: 3 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .onClick(() => {
                         if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
                           return;
@@ -3345,10 +3347,10 @@ export struct MessagesPage {
                     Row({ space: 2 }) {
                       Text(this.messageJumpHint(m))
                         .fontSize(11)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                       SymbolGlyph($r('sys.symbol.chevron_right'))
                         .fontSize(11)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                     }
                     .alignItems(VerticalAlign.Center)
                   }
@@ -3367,12 +3369,12 @@ export struct MessagesPage {
                     .height(50)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                 }
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
                     .fontSize(14)
-                    .fontColor([Tokens.dim2])
+                    .fontColor([this.pal.dim2])
                 }
                 .width(26)
                 .height(26)
@@ -3391,18 +3393,18 @@ export struct MessagesPage {
               : 12)
             .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
             .backgroundColor(this.msgListBox().flatContinuous
-              ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-              : Mat.cardBg(this.hdsOn))
+              ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+              : Mat.cardBg(this.hdsOn, this.pal))
             .border(this.msgListBox().flatContinuous
               ? {
                   width: { bottom: 0.5 },
                   color: (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
                     ? (this.themeDark ? '#55EF4444' : '#40EF4444')
-                    : Tokens.lineSoft
+                    : this.pal.lineSoft
                 }
               : ((this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
                 ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
-                : Mat.cardBorder(this.hdsOn)))
+                : Mat.cardBorder(this.hdsOn, this.pal)))
             .alignItems(VerticalAlign.Top)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
             .gesture(
@@ -3553,6 +3555,15 @@ export struct MessagesPage {
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+    const _dark: boolean = this.themeDark;
+    const _qual: string = this.materialQuality;
+    if (_dark && _qual === '__unused__') {
+      return {};
+    }
+    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -3562,7 +3573,7 @@ export struct MessagesPage {
           Column() {
             if (this.loadingReply && this.replyList.length === 0) {
               Column() {
-                LoadingProgress().width(30).height(30).color(Tokens.accent)
+                LoadingProgress().width(30).height(30).color(this.pal.accent)
               }
               .width('100%')
               .layoutWeight(1)
@@ -3586,7 +3597,7 @@ export struct MessagesPage {
           Column() {
             if (this.loadingAt && this.atList.length === 0) {
               Column() {
-                LoadingProgress().width(30).height(30).color(Tokens.accent)
+                LoadingProgress().width(30).height(30).color(this.pal.accent)
               }
               .width('100%')
               .layoutWeight(1)
@@ -3610,7 +3621,7 @@ export struct MessagesPage {
           Column() {
             if (this.loadingLike && this.likeList.length === 0) {
               Column() {
-                LoadingProgress().width(30).height(30).color(Tokens.accent)
+                LoadingProgress().width(30).height(30).color(this.pal.accent)
               }
               .width('100%')
               .layoutWeight(1)
@@ -3733,14 +3744,14 @@ export struct MessagesPage {
 
         // 独立 0x0 锚点挂载长按操作菜单半模态
         Row().width(0).height(0)
-          .bindSheet($$this.actionSheetOpen, this.messageActionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.actionSheetOpen, this.messageActionSheet(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.actionSheetOpen = false;
             this.actionSession = null;
             this.actionFeed = null;
           }))
         // 独立 0x0 锚点挂载快捷评论回复抽屉半模态
         Row().width(0).height(0)
-          .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+          .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), this.buildSheetOpts('74%', () => {
             this.threadSheetOpen = false;
             this.collapseThreadComposer();
           }))

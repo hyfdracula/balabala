@@ -1,6 +1,8 @@
 import { EmptyStateView } from './Chrome';
 import { Haptics } from './Haptics';
-import { Tokens } from './Tokens';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import { MainCommentFooterKind } from '../core/comment/CommentThreadHelpers';
 
 /**
@@ -25,6 +27,7 @@ export struct MainCommentEmptyStateView {
   onLoadNextFiltered: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -38,17 +41,17 @@ export struct MainCommentEmptyStateView {
       Column({ space: 10 }) {
         Text('评论加载失败：' + this.loadError)
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .textAlign(TextAlign.Center)
           .padding({ left: 24, right: 24 })
         Text('重新加载')
           .id(this.reloadBtnId !== '' ? this.reloadBtnId : 'main_comments_reload_btn')
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             Haptics.tap();
@@ -62,7 +65,7 @@ export struct MainCommentEmptyStateView {
       Column({ space: 10 }) {
         Text('当前页 ' + this.filteredOutCount + ' 条评论已被筛选规则隐藏')
           .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .textAlign(TextAlign.Center)
           .padding({ left: 24, right: 24 })
         if (this.hasMore) {
@@ -70,10 +73,10 @@ export struct MainCommentEmptyStateView {
             .id(this.nextFilteredBtnId !== '' ? this.nextFilteredBtnId : 'main_comments_next_filtered_btn')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
+            .fontColor(this.pal.accentInk)
             .padding({ left: 14, right: 14, top: 7, bottom: 7 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .backgroundColor(this.pal.accent)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               Haptics.tap();
@@ -106,6 +109,7 @@ export struct MainCommentPaginationFooter {
   onManualLoadMore: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
@@ -114,18 +118,18 @@ export struct MainCommentPaginationFooter {
         LoadingProgress()
           .width(18)
           .height(18)
-          .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .color(this.pal.accent)
         Text('正在加载更多评论...')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
       } else if (this.footerKind === 'error') {
         Text('加载失败，点击重试')
           .id(this.retryBtnId !== '' ? this.retryBtnId : 'main_comments_retry_more_btn')
           .fontSize(Tokens.fsCaption)
-          .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .fontColor(this.pal.accent)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
+          .backgroundColor(this.pal.accentSoft)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             Haptics.tap();
@@ -135,10 +139,10 @@ export struct MainCommentPaginationFooter {
         Text('上拉或点击加载更多')
           .id(this.loadMoreBtnId !== '' ? this.loadMoreBtnId : 'main_comments_load_more_btn')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim)
+          .fontColor(this.pal.dim)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.pal.surface2)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {
             Haptics.tap();
@@ -147,11 +151,11 @@ export struct MainCommentPaginationFooter {
       } else if (this.footerKind === 'login_for_more') {
         Text('登录后可查看更多评论')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
       } else if (this.footerKind === 'end') {
         Text('已加载全部评论')
           .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
       }
     }
     .width('100%')

@@ -36,8 +36,10 @@ import {
   subReplyPopupCardShadow
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
@@ -168,6 +170,7 @@ export struct DynamicDetailPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -205,15 +208,15 @@ export struct DynamicDetailPage {
   }
 
   private pageRootBg(): string {
-    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
 
   private mainCommentItemBg(rpid: string): ResourceColor {
     const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
     if (!this.mainCommentBox().showCardChrome) {
-      return highlighted ? Tokens.accentTintCard : Color.Transparent;
+      return highlighted ? this.pal.accentTintCard : Color.Transparent;
     }
-    return Mat.cardBg(this.hdsOn);
+    return Mat.cardBg(this.hdsOn, this.pal);
   }
 
   private mainCommentItemBorder(rpid: string): BorderOptions {
@@ -221,12 +224,12 @@ export struct DynamicDetailPage {
     if (!this.mainCommentBox().showCardChrome) {
       return {
         width: { bottom: 0.5 },
-        color: highlighted ? Tokens.accent : Tokens.line
+        color: highlighted ? this.pal.accent : this.pal.line
       };
     }
     return highlighted
-      ? { width: 1.2, color: Tokens.accent }
-      : Mat.cardBorder(this.hdsOn);
+      ? { width: 1.2, color: this.pal.accent }
+      : Mat.cardBorder(this.hdsOn, this.pal);
   }
 
   private subCommentSpacing(): FlatCommentSpacingMetrics {
@@ -363,6 +366,8 @@ export struct DynamicDetailPage {
     return AiContentLabel.effectiveMessage(this.dyn.contentNotice, this.dyn.isAigc === true) !== '';
   }
 
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
+
   private hasVideoStat(raw: string | undefined): boolean {
     if (raw === undefined) {
       return false;
@@ -397,7 +402,7 @@ export struct DynamicDetailPage {
   }
 
   aboutToAppear(): void {
-    SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+    SafeArea.syncSystemBar(this.pal.isDark, this.pal.bg);
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     if (this.param.item.id !== '') {
@@ -415,6 +420,7 @@ export struct DynamicDetailPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.touchPrewarm.clear();
     this.pageTrans.unbind();
     this.clearSubComposerFocusTimer();
     this.clearSubScrollTimer();
@@ -1524,13 +1530,13 @@ export struct DynamicDetailPage {
           Text(this.subTarget !== null ? ('回复 @' + this.subTarget.uname) : '全部回复')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subTarget !== null) {
             Text('共 ' + Math.max(this.subTarget.replyCount, this.subReplies.length) + ' 条回复')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
         }
         .layoutWeight(1)
@@ -1540,11 +1546,11 @@ export struct DynamicDetailPage {
           Row({ space: 4 }) {
             SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
               .fontSize(14.5)
-              .fontColor([this.subTarget.isLiked ? Tokens.accent : Tokens.dim])
+              .fontColor([this.subTarget.isLiked ? this.pal.accent : this.pal.dim])
             Text(this.subTarget.likeCount > 0 ? Format.count(this.subTarget.likeCount) : '赞楼主')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.subTarget.isLiked ? Tokens.accent : Tokens.dim)
+              .fontColor(this.subTarget.isLiked ? this.pal.accent : this.pal.dim)
               .maxLines(1)
           }
           .id('dyn_sub_header_root_like_btn')
@@ -1552,7 +1558,7 @@ export struct DynamicDetailPage {
           .height(34)
           .padding({ left: 11, right: 12 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.subTarget.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.subTarget.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1564,19 +1570,19 @@ export struct DynamicDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           this.subSheetOpen = false;
         })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (this.subTarget !== null) {
         SubReplySortBar({
@@ -1593,14 +1599,14 @@ export struct DynamicDetailPage {
         Column() {
       if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
-          LoadingProgress().width(26).height(26).color(Tokens.accent)
+          LoadingProgress().width(26).height(26).color(this.pal.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
-          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(this.pal.dim2)
         }
         .layoutWeight(1)
         .width('100%')
@@ -1640,7 +1646,7 @@ export struct DynamicDetailPage {
           if (this.subReplies.length === 0 && this.subLoading) {
             ListItem() {
               Column() {
-                LoadingProgress().width(24).height(24).color(Tokens.accent)
+                LoadingProgress().width(24).height(24).color(this.pal.accent)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1651,7 +1657,7 @@ export struct DynamicDetailPage {
               Column() {
                 Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isSubFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1703,7 +1709,7 @@ export struct DynamicDetailPage {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.dim)
+                        .fontColor(this.pal.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
@@ -1717,7 +1723,7 @@ export struct DynamicDetailPage {
                           .fontColor('#FFFFFF')
                           .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accent)
+                          .backgroundColor(this.pal.accent)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -1727,17 +1733,17 @@ export struct DynamicDetailPage {
                           .fontColor('#FFFFFF')
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.levelBg)
+                          .backgroundColor(this.pal.levelBg)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
                       if (c.upLiked === true) {
                         Text('UP赞过')
                           .fontSize(9.5)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -1745,10 +1751,10 @@ export struct DynamicDetailPage {
                         Text('定位回复')
                           .fontSize(9.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -1763,7 +1769,7 @@ export struct DynamicDetailPage {
                     .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .flexShrink(0)
                   }
@@ -1772,7 +1778,7 @@ export struct DynamicDetailPage {
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
+                    fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
                     maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('dsub_' + c.rpid)
                       ? PrefsStore.settings().commentFoldLines : 0,
@@ -1787,7 +1793,7 @@ export struct DynamicDetailPage {
                     Text(this.isCommentExpanded('dsub_' + c.rpid) ? '收起' : '展开全文')
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ top: 2, bottom: 2 })
                       .onClick(() => {
                         this.toggleCommentExpanded('dsub_' + c.rpid);
@@ -1804,11 +1810,11 @@ export struct DynamicDetailPage {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                         .fontSize(15.5)
-                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                        .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                         .fontSize(12)
                         .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                        .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 50, minHeight: this.subCommentSpacing().actionMinHeight })
                     .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 8, right: 12 })
@@ -1823,10 +1829,10 @@ export struct DynamicDetailPage {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.message'))
                         .fontSize(14)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                       Text('回复')
                         .fontSize(12)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 62, minHeight: this.subCommentSpacing().actionMinHeight })
                     .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 10, right: 12 })
@@ -1849,7 +1855,7 @@ export struct DynamicDetailPage {
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.nosign'))
                           .fontSize(13.5)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                       }
                       .id('dyn_sub_comment_block_btn_' + c.rpid)
                       .accessibilityText('拉黑该用户')
@@ -1868,10 +1874,10 @@ export struct DynamicDetailPage {
                       Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(13)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                         Text('删除')
                           .fontSize(11.5)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                       }
                       .constraintSize({ minHeight: this.subCommentSpacing().secondaryActionMinHeight })
                       .padding({ top: this.subCommentSpacing().secondaryActionPadV, bottom: this.subCommentSpacing().secondaryActionPadV, left: 8, right: 6 })
@@ -1896,7 +1902,7 @@ export struct DynamicDetailPage {
                 top: this.subCommentSpacing().padTop,
                 bottom: this.subCommentSpacing().padBottom
               })
-              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
+              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1925,9 +1931,9 @@ export struct DynamicDetailPage {
           ListItem() {
             Row() {
               if (this.subLoadingMore) {
-                LoadingProgress().width(18).height(18).color(Tokens.accent)
+                LoadingProgress().width(18).height(18).color(this.pal.accent)
               } else if (!this.subHasMore) {
-                Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
               }
             }
             .width('100%')
@@ -2012,13 +2018,13 @@ export struct DynamicDetailPage {
         Row({ space: 8 }) {
           Text('正在回复 @' + this.subReplyTarget.uname)
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text('取消')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
             .flexShrink(0)
             .onClick(() => { this.subReplyTarget = null; })
@@ -2049,13 +2055,13 @@ export struct DynamicDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
-            .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.subEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('dyn_detail_sub_emote_btn')
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
           if (!this.subEmoteOpen) {
@@ -2067,12 +2073,12 @@ export struct DynamicDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
-            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tap();
           void this.pickSubCommentPics();
@@ -2107,10 +2113,10 @@ export struct DynamicDetailPage {
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => { this.submitSubReplyNow(); })
       }
       .width('100%')
@@ -2124,9 +2130,9 @@ export struct DynamicDetailPage {
       bottom: Math.max(20, this.bottomInset + 10)
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
-    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality) : Color.Transparent)
+    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : Color.Transparent)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {
@@ -2140,19 +2146,19 @@ export struct DynamicDetailPage {
         Text(this.replyToTarget !== null ? ('回复 @' + this.replyToTarget.uname) : '发表评论')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(30)
         .height(30)
         .borderRadius(15)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           this.commentComposeOpen = false;
           this.replyToTarget = null;
@@ -2186,13 +2192,13 @@ export struct DynamicDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(19)
-            .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.commentEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('dyn_detail_cmt_emote_btn')
         .width(38)
         .height(38)
         .borderRadius(19)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
           if (!this.commentEmoteOpen) {
@@ -2204,12 +2210,12 @@ export struct DynamicDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(18)
-            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(38)
         .height(38)
         .borderRadius(19)
-        .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tap();
           void this.pickMainCommentPics();
@@ -2244,10 +2250,10 @@ export struct DynamicDetailPage {
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 16, right: 16, top: 10, bottom: 10 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.submitComment();
@@ -2267,15 +2273,15 @@ export struct DynamicDetailPage {
         Text('转发动态')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
+          .fontColor(this.pal.fg)
         Blank()
         Text('发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => {
             this.submitRepost();
           })
@@ -2305,15 +2311,15 @@ export struct DynamicDetailPage {
         Row({ space: 5 }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(15)
-            .fontColor([this.repostEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.repostEmoteOpen ? this.pal.accent : this.pal.dim])
           Text('表情')
             .fontSize(12)
-            .fontColor(this.repostEmoteOpen ? Tokens.accent : Tokens.dim)
+            .fontColor(this.repostEmoteOpen ? this.pal.accent : this.pal.dim)
         }
         .id('dyn_detail_repost_emote_btn')
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(this.repostEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.repostEmoteOpen ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
           if (!this.repostEmoteOpen) {
@@ -2372,6 +2378,15 @@ export struct DynamicDetailPage {
     })
   }
 
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+    const _dark: boolean = this.themeDark;
+    const _qual: string = this.materialQuality;
+    if (_dark && _qual === '__unused__') {
+      return {};
+    }
+    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
@@ -2391,12 +2406,12 @@ export struct DynamicDetailPage {
                     Text(PrefsStore.formatUpName(this.dyn.authorMid, this.dyn.authorName))
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                     Text((this.dyn.pubTime !== '' && this.dyn.pubAction !== '')
                       ? (this.dyn.pubTime + ' · ' + this.dyn.pubAction)
                       : (this.dyn.pubTime !== '' ? this.dyn.pubTime : this.dyn.pubAction))
                       .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
@@ -2408,17 +2423,17 @@ export struct DynamicDetailPage {
                   if (this.isPgcAuthorDyn(this.dyn)) {
                     Text('影片')
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                   } else if (this.dyn.authorMid > 0) {
                     Text('主页')
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                   }
                 }
                 .width('100%')
@@ -2449,7 +2464,7 @@ export struct DynamicDetailPage {
                   RichEmoteText({
                     content: this.dyn.text,
                     fontSizeVal: Tokens.fsSub,
-                    fontColorVal: Tokens.fg,
+                    fontColorVal: this.pal.fg,
                     lineHeightVal: 23,
                     enableLinks: true,
                     jumpLinks: this.dyn.jumpLinks ?? [],
@@ -2469,7 +2484,7 @@ export struct DynamicDetailPage {
                         .aspectRatio(1.77)
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                        .backgroundColor(this.pal.surface2)
 
                       if (this.hasVideoStat(this.dyn.videoPlayText) || this.hasVideoStat(this.dyn.videoDanmakuText)) {
                         Row()
@@ -2565,7 +2580,7 @@ export struct DynamicDetailPage {
                       Text(this.dyn.videoTitle)
                         .fontSize(Tokens.fsBody)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
+                        .fontColor(this.pal.fg)
                         .layoutWeight(1)
 
                       VideoCoverMoreButton({
@@ -2581,11 +2596,7 @@ export struct DynamicDetailPage {
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                   .onTouch((ev: TouchEvent) => {
                     if (this.dyn.videoBvid !== '') {
-                      if (ev.type === TouchType.Down) {
-                        PlayPreloadCache.warmOnTouch(this.dyn.videoBvid, 0);
-                      } else if (ev.type === TouchType.Cancel) {
-                        PlayPreloadCache.cancelTouchPrewarm(this.dyn.videoBvid, 0);
-                      }
+                      this.touchPrewarm.handleVideoTouch(ev, this.dyn.videoBvid, 0);
                     }
                   })
                   .gesture(
@@ -2634,7 +2645,7 @@ export struct DynamicDetailPage {
                         .aspectRatio(1.77)
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                        .backgroundColor(this.pal.surface2)
 
                       Row()
                         .width('100%')
@@ -2651,10 +2662,10 @@ export struct DynamicDetailPage {
                           Text(this.pgcBadgeOf(this.dyn))
                             .fontSize(10.5)
                             .fontWeight(FontWeight.Bold)
-                            .fontColor(Tokens.accentInk)
+                            .fontColor(this.pal.accentInk)
                             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                             .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                           Blank()
                         }
                         .width('100%')
@@ -2729,7 +2740,7 @@ export struct DynamicDetailPage {
                     Text(this.pgcTitleOf(this.dyn))
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                       .width('100%')
                   }
                   .width('100%')
@@ -2738,11 +2749,7 @@ export struct DynamicDetailPage {
                     const sid: number = this.dyn.pgcSeasonId ?? 0;
                     const ep: number = this.dyn.pgcEpId ?? 0;
                     if (sid > 0 || ep > 0) {
-                      if (ev.type === TouchType.Down) {
-                        PlayPreloadCache.warmBangumi(sid, ep, true);
-                      } else if (ev.type === TouchType.Cancel) {
-                        PlayPreloadCache.cancelTouchBangumi(sid, ep);
-                      }
+                      this.touchPrewarm.handleBangumiTouch(ev, sid, ep);
                     }
                   })
                   .onClick(() => {
@@ -2759,7 +2766,7 @@ export struct DynamicDetailPage {
                         .aspectRatio(1.77)
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                        .backgroundColor(this.pal.surface2)
                       Row({ space: 6 }) {
                         Text((this.dyn.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
                           .fontSize(10.5)
@@ -2767,7 +2774,7 @@ export struct DynamicDetailPage {
                           .fontColor('#FFFFFF')
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                           .borderRadius(Tokens.rPill)
-                          .backgroundColor((this.dyn.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                          .backgroundColor((this.dyn.liveStatus ?? 1) === 1 ? this.pal.accent : '#99000000')
                         if (this.dyn.liveArea !== undefined && this.dyn.liveArea !== '') {
                           Text(this.dyn.liveArea)
                             .fontSize(10.5)
@@ -2784,7 +2791,7 @@ export struct DynamicDetailPage {
                       Text(this.dyn.liveTitle)
                         .fontSize(Tokens.fsBody)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
+                        .fontColor(this.pal.fg)
                         .width('100%')
                     }
                   }
@@ -2810,7 +2817,7 @@ export struct DynamicDetailPage {
                     .constraintSize({ maxHeight: 360 })
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                     .onClick(() => {
                       this.openBigImage(this.dyn.images[0], 'hl_dynd_img_' + this.dyn.id + '_0', Tokens.rMd);
                     })
@@ -2825,7 +2832,7 @@ export struct DynamicDetailPage {
                             .aspectRatio(1)
                             .borderRadius(Tokens.rSm)
                             .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
+                            .backgroundColor(this.pal.surface2)
                             .onClick(() => {
                               this.openBigImageGallery(
                                 this.dyn.images,
@@ -2888,7 +2895,7 @@ export struct DynamicDetailPage {
                           Text('@' + this.origAuthorDisplayName())
                             .fontSize(Tokens.fsCaption)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
+                            .fontColor(this.pal.accent)
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .constraintSize({ maxWidth: '72%' })
@@ -2903,10 +2910,10 @@ export struct DynamicDetailPage {
                           Row({ space: 2 }) {
                             Text('原动态')
                               .fontSize(11)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(this.pal.dim2)
                             SymbolGlyph($r('sys.symbol.chevron_right'))
                               .fontSize(11)
-                              .fontColor([Tokens.dim2])
+                              .fontColor([this.pal.dim2])
                           }
                           .padding({ left: 6, top: 2, bottom: 2 })
                         }
@@ -2918,7 +2925,7 @@ export struct DynamicDetailPage {
                       RichEmoteText({
                         content: this.dyn.origText,
                         fontSizeVal: Tokens.fsFoot,
-                        fontColorVal: Tokens.dim,
+                        fontColorVal: this.pal.dim,
                         lineHeightVal: 20,
                         enableLinks: true,
                         jumpLinks: this.dyn.origItem !== undefined ? (this.dyn.origItem.jumpLinks ?? []) : [],
@@ -2944,18 +2951,14 @@ export struct DynamicDetailPage {
                         .flexShrink(0)
                         Text(this.dyn.origVideoTitle)
                           .fontSize(Tokens.fsFoot)
-                          .fontColor(Tokens.fg)
+                          .fontColor(this.pal.fg)
                           .maxLines(3)
                           .layoutWeight(1)
                       }
                       .width('100%')
                       .onTouch((ev: TouchEvent) => {
                         if (this.dyn.origVideoBvid !== '') {
-                          if (ev.type === TouchType.Down) {
-                            PlayPreloadCache.warmOnTouch(this.dyn.origVideoBvid, 0);
-                          } else if (ev.type === TouchType.Cancel) {
-                            PlayPreloadCache.cancelTouchPrewarm(this.dyn.origVideoBvid, 0);
-                          }
+                          this.touchPrewarm.handleVideoTouch(ev, this.dyn.origVideoBvid, 0);
                         }
                       })
                       .onClick(() => {
@@ -2985,20 +2988,20 @@ export struct DynamicDetailPage {
                             .height(68)
                             .borderRadius(Tokens.rSm)
                             .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface3)
+                            .backgroundColor(this.pal.surface3)
                           Text(this.pgcBadgeOf(this.dyn.origItem))
                             .fontSize(9)
                             .fontWeight(FontWeight.Bold)
-                            .fontColor(Tokens.accentInk)
+                            .fontColor(this.pal.accentInk)
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.accent)
+                            .backgroundColor(this.pal.accent)
                             .margin(4)
                         }
                         .flexShrink(0)
                         Text(this.pgcTitleOf(this.dyn.origItem))
                           .fontSize(Tokens.fsFoot)
-                          .fontColor(Tokens.fg)
+                          .fontColor(this.pal.fg)
                           .maxLines(3)
                           .layoutWeight(1)
                       }
@@ -3018,7 +3021,7 @@ export struct DynamicDetailPage {
                           .height(60)
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface3)
+                          .backgroundColor(this.pal.surface3)
                         Column({ space: 4 }) {
                           Text((this.dyn.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
                             .fontSize(9.5)
@@ -3026,12 +3029,12 @@ export struct DynamicDetailPage {
                             .fontColor('#FFFFFF')
                             .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                             .borderRadius(Tokens.rPill)
-                            .backgroundColor((this.dyn.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                            .backgroundColor((this.dyn.origItem.liveStatus ?? 1) === 1 ? this.pal.accent : '#99000000')
                           Text((this.dyn.origItem.liveTitle !== undefined && this.dyn.origItem.liveTitle !== '')
                             ? this.dyn.origItem.liveTitle
                             : (this.dyn.origAuthorName + ' 的直播间'))
                             .fontSize(Tokens.fsFoot)
-                            .fontColor(Tokens.fg)
+                            .fontColor(this.pal.fg)
                             .maxLines(2)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
@@ -3059,7 +3062,7 @@ export struct DynamicDetailPage {
                         .constraintSize({ maxHeight: 240 })
                         .borderRadius(Tokens.rSm)
                         .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface3)
+                        .backgroundColor(this.pal.surface3)
                         .onClick(() => {
                           if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
                             this.openBigImage(this.dyn.origItem.images[0], 'hl_dynd_oimg_' + this.dyn.id + '_0', Tokens.rSm);
@@ -3076,7 +3079,7 @@ export struct DynamicDetailPage {
                                 .aspectRatio(1)
                                 .borderRadius(Tokens.rSm)
                                 .objectFit(ImageFit.Cover)
-                                .backgroundColor(Tokens.surface3)
+                                .backgroundColor(this.pal.surface3)
                                 .onClick(() => {
                                   if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
                                     this.openBigImageGallery(
@@ -3135,7 +3138,7 @@ export struct DynamicDetailPage {
                   .width('100%')
                   .padding(12)
                   .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .alignItems(HorizontalAlign.Start)
                   .clickEffect(this.canOpenOrigDetail() && !this.isLongCommentText(this.dyn.origText)
                     ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
@@ -3149,11 +3152,11 @@ export struct DynamicDetailPage {
                   Row({ space: 5 }) {
                     SymbolGlyph(this.dyn.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                       .fontSize(17)
-                      .fontColor([this.dyn.isLiked ? Tokens.accent : Tokens.dim2])
+                      .fontColor([this.dyn.isLiked ? this.pal.accent : this.pal.dim2])
                       .symbolEffect(Motion.replaceEffect(), this.dyn.isLiked ? 1 : 0)
                     Text(Format.count(this.dyn.likeCount))
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(this.dyn.isLiked ? Tokens.accent : Tokens.dim2)
+                      .fontColor(this.dyn.isLiked ? this.pal.accent : this.pal.dim2)
                       .contentTransition(Motion.numTransitionIfPos(this.dyn.likeCount))
                   }
                   .id('dynd_like_btn')
@@ -3169,20 +3172,20 @@ export struct DynamicDetailPage {
                   Row({ space: 5 }) {
                     SymbolGlyph($r('sys.symbol.message'))
                       .fontSize(17)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                     Text(Format.count(this.resolvedCommentDisplayCount()))
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                   }
                   .padding({ right: 22, top: 6, bottom: 2 })
 
                   Row({ space: 5 }) {
                     SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
                       .fontSize(16)
-                      .fontColor([Tokens.dim2])
+                      .fontColor([this.pal.dim2])
                     Text(Format.count(this.dyn.forwardCount))
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                   }
                   .padding({ right: 20, top: 6, bottom: 2 })
                   .onClick(() => {
@@ -3193,7 +3196,7 @@ export struct DynamicDetailPage {
                   if (this.dyn.text !== '') {
                     Text('复制文案')
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .padding({ left: 2, right: 8, top: 6, bottom: 2 })
                       .onClick(() => {
                         Format.copyText(this.dyn.text);
@@ -3205,16 +3208,16 @@ export struct DynamicDetailPage {
                   Blank()
                 }
                 .width('100%')
-                .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+                .border({ width: { top: 0.5 }, color: this.pal.lineSoft })
                 .padding({ top: 6 })
               }
               .width('100%')
               .padding(this.detailBodyBox().showCardChrome ? 16 : { left: 0, right: 0, top: 8, bottom: 12 })
               .borderRadius(this.detailBodyBox().bodyRadius)
-              .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn) : Color.Transparent)
+              .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent)
               .border(this.detailBodyBox().showCardChrome
-                ? Mat.cardBorder(this.hdsOn)
-                : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
+                ? Mat.cardBorder(this.hdsOn, this.pal)
+                : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
               // 评论区抬头与按热度/时间排序（紧邻标题左侧排布，避免被右下角悬浮发评论圆钮遮挡）
               Column() {
@@ -3222,15 +3225,15 @@ export struct DynamicDetailPage {
                   Text('评论 ' + Format.count(this.resolvedCommentDisplayCount()))
                     .fontSize(Tokens.fsSection)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                   Row({ space: 6 }) {
                     Text('按热度')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+                      .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
+                      .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
                       .onClick(() => {
                         if (this.commentSortMode !== 3) {
                           Haptics.tick();
@@ -3241,10 +3244,10 @@ export struct DynamicDetailPage {
                     Text('按时间')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+                      .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
+                      .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
                       .onClick(() => {
                         if (this.commentSortMode !== 2) {
                           Haptics.tick();
@@ -3271,7 +3274,7 @@ export struct DynamicDetailPage {
 
               if (this.commentsLoading) {
                 Column() {
-                  LoadingProgress().width(28).height(28).color(Tokens.accent)
+                  LoadingProgress().width(28).height(28).color(this.pal.accent)
                 }
                 .width('100%')
                 .padding({ top: 40, bottom: 40 })
@@ -3310,7 +3313,7 @@ export struct DynamicDetailPage {
                         bottom: this.mainCommentBox().foldBarPadV
                       })
                       .border(this.mainCommentBox().showBottomDivider
-                        ? { width: { bottom: 0.5 }, color: Tokens.line }
+                        ? { width: { bottom: 0.5 }, color: this.pal.line }
                         : { width: 0, color: Color.Transparent })
                     } else {
                     Column({ space: 8 }) {
@@ -3331,7 +3334,7 @@ export struct DynamicDetailPage {
                               Text(PrefsStore.formatUpName(c.mid, c.uname))
                                 .fontSize(Tokens.fsCaption)
                                 .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.dim)
+                                .fontColor(this.pal.dim)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                                 .flexShrink(1)
@@ -3345,7 +3348,7 @@ export struct DynamicDetailPage {
                                   .fontColor('#FFFFFF')
                                   .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accent)
+                                  .backgroundColor(this.pal.accent)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -3355,27 +3358,27 @@ export struct DynamicDetailPage {
                                   .fontColor('#FFFFFF')
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.levelBg)
+                                  .backgroundColor(this.pal.levelBg)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
                               if (c.isTop) {
                                 Text('置顶')
                                   .fontSize(9.5)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
                               if (c.upLiked === true) {
                                 Text('UP赞过')
                                   .fontSize(9.5)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -3383,10 +3386,10 @@ export struct DynamicDetailPage {
                                 Text('定位评论')
                                   .fontSize(9.5)
                                   .fontWeight(FontWeight.Medium)
-                                  .fontColor(Tokens.accent)
+                                  .fontColor(this.pal.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
+                                  .backgroundColor(this.pal.accentSoft)
                                   .margin({ left: 5 })
                                   .flexShrink(0)
                               }
@@ -3401,7 +3404,7 @@ export struct DynamicDetailPage {
                             .layoutWeight(1)
                             Text(Format.relativeTime(c.ctime))
                               .fontSize(10.5)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(this.pal.dim2)
                               .maxLines(1)
                               .flexShrink(0)
                           }
@@ -3411,7 +3414,7 @@ export struct DynamicDetailPage {
                           RichEmoteText({
                             content: c.content,
                             fontSizeVal: Tokens.fsBody,
-                            fontColorVal: Tokens.fg,
+                            fontColorVal: this.pal.fg,
                             lineHeightVal: 20,
                             maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
                               ? PrefsStore.settings().commentFoldLines : 0,
@@ -3433,7 +3436,7 @@ export struct DynamicDetailPage {
                             Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
                               .fontSize(11.5)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.accent)
+                              .fontColor(this.pal.accent)
                               .padding({ top: 2, bottom: 2 })
                               .onClick(() => {
                                 this.toggleCommentExpanded(c.rpid);
@@ -3452,10 +3455,10 @@ export struct DynamicDetailPage {
                             Row({ space: 4 }) {
                               SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                                 .fontSize(14)
-                                .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                                .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                               Text(Format.count(c.likeCount))
                                 .fontSize(11)
-                                .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                                .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                             }
                             .onClick(() => {
                               this.toggleCommentLike(c, idx);
@@ -3463,7 +3466,7 @@ export struct DynamicDetailPage {
 
                             Text('回复')
                               .fontSize(11)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(this.pal.dim2)
                               .onClick(() => {
                                 Haptics.tap();
                                 this.replyToTarget = c;
@@ -3479,7 +3482,7 @@ export struct DynamicDetailPage {
                               Stack({ alignContent: Alignment.Center }) {
                                 SymbolGlyph($r('sys.symbol.nosign'))
                                   .fontSize(13)
-                                  .fontColor([Tokens.dim2])
+                                  .fontColor([this.pal.dim2])
                               }
                               .id('dyn_comment_block_btn_' + c.rpid)
                               .accessibilityText('拉黑该用户')
@@ -3496,10 +3499,10 @@ export struct DynamicDetailPage {
                               Row({ space: 2 }) {
                                 SymbolGlyph($r('sys.symbol.trash'))
                                   .fontSize(12)
-                                  .fontColor([Tokens.dim2])
+                                  .fontColor([this.pal.dim2])
                                 Text('删除')
                                   .fontSize(11)
-                                  .fontColor(Tokens.dim2)
+                                  .fontColor(this.pal.dim2)
                               }
                               .padding({ top: 2, bottom: 2, left: 6, right: 2 })
                               .alignItems(VerticalAlign.Center)
@@ -3701,22 +3704,22 @@ export struct DynamicDetailPage {
         }
 
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.buildSheetOpts('74%', () => {
             this.subSheetOpen = false;
             this.collapseSubComposer();
-          }, false, true, false, this.glassStrength))
+          }))
 
         Row().width(0).height(0)
-          .bindSheet($$this.repostSheetOpen, this.repostDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.repostSheetOpen, this.repostDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.repostSheetOpen = false;
             this.repostEmoteOpen = false;
-          }, false, true, false, this.glassStrength))
+          }))
 
         Row().width(0).height(0)
-          .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
             this.replyToTarget = null;
-          }, false, true, false, this.glassStrength))
+          }))
       }
       .width('100%')
       .height('100%')

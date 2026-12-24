@@ -33,8 +33,9 @@ import {
   subReplyPopupCardShadow
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { Tokens } from '../../common/Tokens';
+import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
@@ -188,6 +189,7 @@ export struct ArticleDetailPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('filterRev') @Watch('onGlobalSettingsRev') filterRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -223,15 +225,15 @@ export struct ArticleDetailPage {
   }
 
   private pageRootBg(): string {
-    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
 
   private mainCommentItemBg(rpid: string): ResourceColor {
     const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
     if (!this.mainCommentBox().showCardChrome) {
-      return highlighted ? Tokens.accentTintCard : Color.Transparent;
+      return highlighted ? this.pal.accentTintCard : Color.Transparent;
     }
-    return Mat.cardBg(this.hdsOn);
+    return Mat.cardBg(this.hdsOn, this.pal);
   }
 
   private mainCommentItemBorder(rpid: string): BorderOptions {
@@ -239,12 +241,12 @@ export struct ArticleDetailPage {
     if (!this.mainCommentBox().showCardChrome) {
       return {
         width: { bottom: 0.5 },
-        color: highlighted ? Tokens.accent : Tokens.line
+        color: highlighted ? this.pal.accent : this.pal.line
       };
     }
     return highlighted
-      ? { width: 1.2, color: Tokens.accent }
-      : Mat.cardBorder(this.hdsOn);
+      ? { width: 1.2, color: this.pal.accent }
+      : Mat.cardBorder(this.hdsOn, this.pal);
   }
 
   private subCommentSpacing(): FlatCommentSpacingMetrics {
@@ -378,7 +380,7 @@ export struct ArticleDetailPage {
     if (this.hdsOn && this.materialQuality !== 'smooth') {
       return this.themeDark ? '#24FFFFFF' : '#12000000';
     }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   @Builder
@@ -1552,13 +1554,13 @@ export struct ArticleDetailPage {
           Text(this.subTarget !== null ? ('回复 @' + PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname)) : '全部回复')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subTarget !== null) {
             Text('共 ' + Math.max(this.subTarget.replyCount, this.subReplies.length) + ' 条回复')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
         }
         .layoutWeight(1)
@@ -1568,11 +1570,11 @@ export struct ArticleDetailPage {
           Row({ space: 4 }) {
             SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
               .fontSize(14.5)
-              .fontColor([this.subTarget.isLiked ? Tokens.accent : Tokens.dim])
+              .fontColor([this.subTarget.isLiked ? this.pal.accent : this.pal.dim])
             Text(this.subTarget.likeCount > 0 ? Format.count(this.subTarget.likeCount) : '赞楼主')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.subTarget.isLiked ? Tokens.accent : Tokens.dim)
+              .fontColor(this.subTarget.isLiked ? this.pal.accent : this.pal.dim)
               .maxLines(1)
           }
           .id('article_sub_header_root_like_btn')
@@ -1580,7 +1582,7 @@ export struct ArticleDetailPage {
           .height(34)
           .padding({ left: 11, right: 12 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.subTarget.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.subTarget.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1592,19 +1594,19 @@ export struct ArticleDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([Tokens.dim])
+            .fontColor([this.pal.dim])
         }
         .width(32)
         .height(32)
         .borderRadius(16)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .onClick(() => {
           this.subSheetOpen = false;
         })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
-      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (this.subTarget !== null) {
         SubReplySortBar({
@@ -1621,14 +1623,14 @@ export struct ArticleDetailPage {
         Column() {
       if (shouldShowSubReplyFullLoading(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
-          LoadingProgress().width(26).height(26).color(Tokens.accent)
+          LoadingProgress().width(26).height(26).color(this.pal.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else if (shouldShowSubReplyFullEmpty(this.subLoading, this.subReplies.length, this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot)) {
         Column() {
-          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(this.pal.dim2)
         }
         .layoutWeight(1)
         .width('100%')
@@ -1664,7 +1666,7 @@ export struct ArticleDetailPage {
           if (this.subReplies.length === 0 && this.subLoading) {
             ListItem() {
               Column() {
-                LoadingProgress().width(24).height(24).color(Tokens.accent)
+                LoadingProgress().width(24).height(24).color(this.pal.accent)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1675,7 +1677,7 @@ export struct ArticleDetailPage {
               Column() {
                 Text(resolveSubReplyEmptyHint(this.subReplyInputMode, this.isSubFabAnchoredLeft()))
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(this.pal.dim2)
               }
               .width('100%')
               .padding({ top: 32, bottom: 24 })
@@ -1712,7 +1714,7 @@ export struct ArticleDetailPage {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.dim)
+                        .fontColor(this.pal.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
@@ -1723,10 +1725,10 @@ export struct ArticleDetailPage {
                         Text('定位回复')
                           .fontSize(9.5)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
+                          .fontColor(this.pal.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
+                          .backgroundColor(this.pal.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -1741,7 +1743,7 @@ export struct ArticleDetailPage {
                     .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
-                      .fontColor(Tokens.dim2)
+                      .fontColor(this.pal.dim2)
                       .maxLines(1)
                       .flexShrink(0)
                   }
@@ -1749,7 +1751,7 @@ export struct ArticleDetailPage {
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
+                    fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
@@ -1769,11 +1771,11 @@ export struct ArticleDetailPage {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                         .fontSize(15.5)
-                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                        .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                         .fontSize(12)
                         .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                        .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 50, minHeight: this.subCommentSpacing().actionMinHeight })
                     .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 8, right: 12 })
@@ -1788,10 +1790,10 @@ export struct ArticleDetailPage {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.message'))
                         .fontSize(14)
-                        .fontColor([Tokens.dim2])
+                        .fontColor([this.pal.dim2])
                       Text('回复')
                         .fontSize(12)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                     }
                     .constraintSize({ minWidth: 62, minHeight: this.subCommentSpacing().actionMinHeight })
                     .padding({ top: this.subCommentSpacing().actionPadV, bottom: this.subCommentSpacing().actionPadV, left: 10, right: 12 })
@@ -1814,7 +1816,7 @@ export struct ArticleDetailPage {
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.nosign'))
                           .fontSize(13.5)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                       }
                       .id('article_sub_comment_block_btn_' + c.rpid)
                       .accessibilityText('拉黑该用户')
@@ -1833,10 +1835,10 @@ export struct ArticleDetailPage {
                       Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
                           .fontSize(13)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.pal.dim2])
                         Text('删除')
                           .fontSize(11.5)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.pal.dim2)
                       }
                       .constraintSize({ minHeight: this.subCommentSpacing().secondaryActionMinHeight })
                       .padding({ top: this.subCommentSpacing().secondaryActionPadV, bottom: this.subCommentSpacing().secondaryActionPadV, left: 8, right: 6 })
@@ -1861,7 +1863,7 @@ export struct ArticleDetailPage {
                 top: this.subCommentSpacing().padTop,
                 bottom: this.subCommentSpacing().padBottom
               })
-              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
+              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1890,9 +1892,9 @@ export struct ArticleDetailPage {
             ListItem() {
               Row() {
                 if (this.subLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                  LoadingProgress().width(18).height(18).color(this.pal.accent)
                 } else if (!this.subHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                  Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
                 }
               }
               .width('100%')
@@ -1982,13 +1984,13 @@ export struct ArticleDetailPage {
         Row({ space: 8 }) {
           Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
             .fontSize(11.5)
-            .fontColor(Tokens.accent)
+            .fontColor(this.pal.accent)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text('取消')
             .fontSize(11.5)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
             .flexShrink(0)
             .onClick(() => { this.subReplyTarget = null; })
@@ -2019,7 +2021,7 @@ export struct ArticleDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
-            .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+            .fontColor([this.subEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('article_sub_emote_btn')
         .width(34)
@@ -2037,12 +2039,12 @@ export struct ArticleDetailPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
-            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+            .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? this.pal.accent : this.pal.dim])
         }
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.commentInputFieldBg())
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.commentInputFieldBg())
         .onClick(() => {
           Haptics.tap();
           void this.pickArticleSubCommentPics();
@@ -2078,10 +2080,10 @@ export struct ArticleDetailPage {
         Text('发送')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
+          .fontColor(this.pal.accentInk)
           .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .onClick(() => { this.submitSubReplyNow(); })
       }
       .width('100%')
@@ -2096,10 +2098,10 @@ export struct ArticleDetailPage {
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
     .backgroundColor(popup
-      ? subReplyPopupCardBg(this.hdsOn, this.materialQuality)
-      : ((!this.hdsOn || this.materialQuality === 'smooth') ? Tokens.bg : Color.Transparent))
+      ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal)
+      : ((!this.hdsOn || this.materialQuality === 'smooth') ? this.pal.bg : Color.Transparent))
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality) : { width: { top: 0.5 }, color: Tokens.lineSoft })
+    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {
@@ -2115,14 +2117,23 @@ export struct ArticleDetailPage {
     })
   }
 
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+    const _dark: boolean = this.themeDark;
+    const _qual: string = this.materialQuality;
+    if (_dark && _qual === '__unused__') {
+      return {};
+    }
+    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+  }
+
   build() {
     NavDestination() {
       Column() {
         if (this.loading) {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-            LoadingProgress().width(32).height(32).color(Tokens.accent)
-            Text('正在排版专栏正文...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+            LoadingProgress().width(32).height(32).color(this.pal.accent)
+            Text('正在排版专栏正文...').fontSize(Tokens.fsCaption).fontColor(this.pal.dim2)
           }
           .layoutWeight(1)
           .width('100%')
@@ -2148,7 +2159,7 @@ export struct ArticleDetailPage {
                 Text(this.title)
                   .fontSize(21)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.pal.fg)
                   .lineHeight(30)
                   .width('100%')
               }
@@ -2167,11 +2178,11 @@ export struct ArticleDetailPage {
                     Text(PrefsStore.formatUpName(this.authorMid, this.authorName))
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
+                      .fontColor(this.pal.fg)
                     if (this.pubTimeText !== '' || this.likeCount > 0) {
                       Text(this.pubTimeText + (this.likeCount > 0 ? (' · ' + Format.count(this.likeCount) + ' 赞') : ''))
                         .fontSize(11.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.pal.dim2)
                     }
                   }
                   .layoutWeight(1)
@@ -2180,10 +2191,10 @@ export struct ArticleDetailPage {
                   if (this.authorMid > 0) {
                     Text('看主页')
                       .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.accent)
+                      .fontColor(this.pal.accent)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(this.pal.accentSoft)
                       .onClick(() => {
                         Haptics.tap();
                         const up: UpSpaceRouteParam = { mid: this.authorMid, name: this.authorName, face: this.authorFace };
@@ -2194,10 +2205,10 @@ export struct ArticleDetailPage {
                 .width('100%')
                 .padding(this.detailBodyBox().showCardChrome ? 10 : { left: 0, right: 0, top: 6, bottom: 10 })
                 .borderRadius(this.detailBodyBox().bodyRadius)
-                .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn) : Color.Transparent)
+                .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent)
                 .border(this.detailBodyBox().showCardChrome
-                  ? Mat.cardBorder(this.hdsOn)
-                  : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
+                  ? Mat.cardBorder(this.hdsOn, this.pal)
+                  : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
               }
 
               if (this.shouldShowArticleNotice()) {
@@ -2240,7 +2251,7 @@ export struct ArticleDetailPage {
                     .width('100%')
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Contain)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.pal.surface2)
                     .onClick(() => {
                       Haptics.tap();
                       this.openArticleImageGallery(idx);
@@ -2249,7 +2260,7 @@ export struct ArticleDetailPage {
                   Text(blk.text)
                     .fontSize(17)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
+                    .fontColor(this.pal.fg)
                     .lineHeight(25)
                     .width('100%')
                     .padding({ top: 6 })
@@ -2257,7 +2268,7 @@ export struct ArticleDetailPage {
                   RichEmoteText({
                     content: blk.text,
                     fontSizeVal: 15,
-                    fontColorVal: Tokens.fg,
+                    fontColorVal: this.pal.fg,
                     lineHeightVal: 25,
                     enableLinks: true,
                     onLinkClick: (link: CommentJumpLink) => {
@@ -2278,13 +2289,13 @@ export struct ArticleDetailPage {
                           : ('评论 ' + Format.count(this.resolvedArticleCommentDisplayCount())))
                           .fontSize(Tokens.fsSub)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.fg)
+                          .fontColor(this.pal.fg)
                           .maxLines(1)
                         if (this.commentsLoading && this.comments.length > 0) {
                           LoadingProgress()
                             .width(14)
                             .height(14)
-                            .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                            .color(this.pal.accent)
                         }
                       }
                       .alignItems(VerticalAlign.Center)
@@ -2294,25 +2305,25 @@ export struct ArticleDetailPage {
                           .fontSize(11.5)
                           .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
                           .fontColor(this.commentSortMode === 3
-                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                            : Tokens.dim2)
+                            ? this.pal.accent
+                            : this.pal.dim2)
                           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(this.commentSortMode === 3
-                            ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-                            : Tokens.surface2)
+                            ? this.pal.accentSoft
+                            : this.pal.surface2)
                           .onClick(() => { this.switchCommentSort(3); })
                         Text('按时间')
                           .fontSize(11.5)
                           .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
                           .fontColor(this.commentSortMode === 2
-                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                            : Tokens.dim2)
+                            ? this.pal.accent
+                            : this.pal.dim2)
                           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(this.commentSortMode === 2
-                            ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-                            : Tokens.surface2)
+                            ? this.pal.accentSoft
+                            : this.pal.surface2)
                           .onClick(() => { this.switchCommentSort(2); })
                       }
                       .flexShrink(0)
@@ -2335,7 +2346,7 @@ export struct ArticleDetailPage {
 
                   if (this.commentsLoading && this.comments.length === 0) {
                     Column() {
-                      LoadingProgress().width(28).height(28).color(Tokens.accent)
+                      LoadingProgress().width(28).height(28).color(this.pal.accent)
                     }
                     .width('100%')
                     .padding({ top: 32, bottom: 32 })
@@ -2374,7 +2385,7 @@ export struct ArticleDetailPage {
                         bottom: this.mainCommentBox().foldBarPadV
                       })
                       .border(this.mainCommentBox().showBottomDivider
-                        ? { width: { bottom: 0.5 }, color: Tokens.line }
+                        ? { width: { bottom: 0.5 }, color: this.pal.line }
                         : { width: 0, color: Color.Transparent })
                     } else {
                     Row({ space: this.mainCommentSpacing().rowGap }) {
@@ -2394,7 +2405,7 @@ export struct ArticleDetailPage {
                             Text(PrefsStore.formatUpName(c.mid, c.uname))
                               .fontSize(Tokens.fsCaption)
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.dim)
+                              .fontColor(this.pal.dim)
                               .maxLines(1)
                               .textOverflow({ overflow: TextOverflow.Ellipsis })
                               .flexShrink(1)
@@ -2408,7 +2419,7 @@ export struct ArticleDetailPage {
                                 .fontColor('#FFFFFF')
                                 .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                                 .borderRadius(4)
-                                .backgroundColor(Tokens.accent)
+                                .backgroundColor(this.pal.accent)
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
@@ -2419,27 +2430,27 @@ export struct ArticleDetailPage {
                                 .fontColor('#FFFFFF')
                                 .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                                 .borderRadius(4)
-                                .backgroundColor(Tokens.levelBg)
+                                .backgroundColor(this.pal.levelBg)
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
                             if (c.isTop) {
                               Text('置顶')
                                 .fontSize(9.5)
-                                .fontColor(Tokens.accent)
+                                .fontColor(this.pal.accent)
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                 .borderRadius(4)
-                                .backgroundColor(Tokens.accentSoft)
+                                .backgroundColor(this.pal.accentSoft)
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
                             if (c.upLiked === true) {
                               Text('UP赞过')
                                 .fontSize(9.5)
-                                .fontColor(Tokens.accent)
+                                .fontColor(this.pal.accent)
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                 .borderRadius(4)
-                                .backgroundColor(Tokens.accentSoft)
+                                .backgroundColor(this.pal.accentSoft)
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
@@ -2447,10 +2458,10 @@ export struct ArticleDetailPage {
                               Text('定位评论')
                                 .fontSize(9.5)
                                 .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.accent)
+                                .fontColor(this.pal.accent)
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                 .borderRadius(4)
-                                .backgroundColor(Tokens.accentSoft)
+                                .backgroundColor(this.pal.accentSoft)
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
@@ -2465,7 +2476,7 @@ export struct ArticleDetailPage {
                           .layoutWeight(1)
                           Text(Format.relativeTime(c.ctime))
                             .fontSize(10.5)
-                            .fontColor(Tokens.dim2)
+                            .fontColor(this.pal.dim2)
                             .maxLines(1)
                             .flexShrink(0)
                         }
@@ -2474,7 +2485,7 @@ export struct ArticleDetailPage {
                         RichEmoteText({
                           content: c.content,
                           fontSizeVal: Tokens.fsBody,
-                          fontColorVal: Tokens.fg,
+                          fontColorVal: this.pal.fg,
                           lineHeightVal: 20,
                           enableLinks: true,
                           jumpLinks: c.jumpLinks ?? [],
@@ -2500,10 +2511,10 @@ export struct ArticleDetailPage {
                           Row({ space: 4 }) {
                             SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                               .fontSize(14)
-                              .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                              .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
                             Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                               .fontSize(11)
-                              .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                              .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
                           }
                           .padding({ top: 4, bottom: 2, right: 4 })
                           .onClick(() => {
@@ -2512,7 +2523,7 @@ export struct ArticleDetailPage {
 
                           Text('回复')
                             .fontSize(11)
-                            .fontColor(Tokens.dim2)
+                            .fontColor(this.pal.dim2)
                             .padding({ top: 4, bottom: 2, left: 2, right: 4 })
                             .onClick(() => {
                               this.openSubReplies(c);
@@ -2527,7 +2538,7 @@ export struct ArticleDetailPage {
                             Stack({ alignContent: Alignment.Center }) {
                               SymbolGlyph($r('sys.symbol.nosign'))
                                 .fontSize(13)
-                                .fontColor([Tokens.dim2])
+                                .fontColor([this.pal.dim2])
                             }
                             .id('article_comment_block_btn_' + c.rpid)
                             .accessibilityText('拉黑该用户')
@@ -2544,10 +2555,10 @@ export struct ArticleDetailPage {
                             Row({ space: 2 }) {
                               SymbolGlyph($r('sys.symbol.trash'))
                                 .fontSize(12)
-                                .fontColor([Tokens.dim2])
+                                .fontColor([this.pal.dim2])
                               Text('删除')
                                 .fontSize(11)
-                                .fontColor(Tokens.dim2)
+                                .fontColor(this.pal.dim2)
                             }
                             .padding({ top: 4, bottom: 2, left: 6, right: 2 })
                             .alignItems(VerticalAlign.Center)
@@ -2710,7 +2721,7 @@ export struct ArticleDetailPage {
                   .height(0.5)
                   .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
                     ? (this.themeDark ? '#26FFFFFF' : '#66FFFFFF')
-                    : Tokens.lineSoft)
+                    : this.pal.lineSoft)
                   .hitTestBehavior(HitTestMode.None)
 
                 Column({ space: 6 }) {
@@ -2737,7 +2748,7 @@ export struct ArticleDetailPage {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.face_smiling'))
                         .fontSize(18)
-                        .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+                        .fontColor([this.emoteOpen ? this.pal.accent : this.pal.dim])
                     }
                     .id('article_cmt_emote_btn')
                     .width(34)
@@ -2755,12 +2766,12 @@ export struct ArticleDetailPage {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.picture_on_square'))
                         .fontSize(17)
-                        .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+                        .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
                     }
                     .width(34)
                     .height(34)
                     .borderRadius(17)
-                    .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : this.commentInputFieldBg())
+                    .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.commentInputFieldBg())
                     .onClick(() => {
                       Haptics.tap();
                       void this.pickArticleCommentPics();
@@ -2793,10 +2804,10 @@ export struct ArticleDetailPage {
                     Text('发送')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accentInk)
+                      .fontColor(this.pal.accentInk)
                       .padding({ left: 14, right: 14, top: 8, bottom: 8 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accent)
+                      .backgroundColor(this.pal.accent)
                       .onClick(() => { this.submitComment(); })
                   }
                   .width('100%')
@@ -2823,10 +2834,10 @@ export struct ArticleDetailPage {
           .width('100%')
         }
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.buildSheetOpts('74%', () => {
             this.subSheetOpen = false;
             this.collapseSubComposer();
-          }, false, true, false, this.glassStrength))
+          }))
       }
       .width('100%')
       .height('100%')

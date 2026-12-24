@@ -15,10 +15,10 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { Tokens } from '../../common/Tokens';
 import { CommentJumpLink, DynamicFeedItem, DynamicQaJumpInfo, DynamicReserveInfo, VideoCardItem } from '../../common/Types';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
@@ -399,6 +399,8 @@ export struct DynamicFeedCard {
   @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
+  @State private likeAnimArmed: boolean = false;
+
   private cardBoxLayout(): DynamicFeedBoxLayout {
     return resolveDynamicFeedBoxLayout(
       this.playerInfoBoxStyle,
@@ -440,9 +442,18 @@ export struct DynamicFeedCard {
   }
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private lastVideoLongPressAt: number = 0;
   private lastImageLongPressAt: number = 0;
   private lastInlineLinkTapAt: number = 0;
+
+  aboutToDisappear(): void {
+    this.touchPrewarm.clear();
+  }
+
+  private handleMediaTouch(ev: TouchEvent, bvid: string, pgcSid: number = 0, pgcEp: number = 0): void {
+    this.touchPrewarm.handleMediaTouch(ev, bvid, 0, undefined, pgcSid, pgcEp, this.isSwipeClickBlocked());
+  }
 
   private hasPgc(item: DynamicFeedItem): boolean {
     return (item.pgcEpId ?? 0) > 0 || (item.pgcSeasonId ?? 0) > 0;
@@ -1001,7 +1012,7 @@ export struct DynamicFeedCard {
         Text(Format.count(this.curItem().likeCount))
           .fontSize(this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 11 : Tokens.fsCaption))
           .fontColor(this.curItem().isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2)
-          .contentTransition(Motion.numTransitionIfPos(this.curItem().likeCount))
+          .contentTransition(this.likeAnimArmed ? Motion.numTransitionIfPos(this.curItem().likeCount) : undefined)
       }
       .padding({
         right: this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 14 : 20),
@@ -1013,6 +1024,7 @@ export struct DynamicFeedCard {
       .accessibilityText(this.curItem().isLiked ? '取消点赞' : '点赞')
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
+        this.likeAnimArmed = true;
         this.onToggleLike(this.curItem(), this.curIndex());
       })
 
@@ -1023,7 +1035,6 @@ export struct DynamicFeedCard {
         Text(Format.count(this.curItem().commentCount))
           .fontSize(this.actionDense(listCompact) ? 10 : (this.actionCompact(listCompact) ? 11 : Tokens.fsCaption))
           .fontColor(Tokens.dim2)
-          .contentTransition(Motion.numTransitionIfPos(this.curItem().commentCount))
       }
       .padding({
         left: this.actionDense(listCompact) ? 2 : 4,
@@ -1046,7 +1057,6 @@ export struct DynamicFeedCard {
           Text(Format.count(this.curItem().forwardCount))
             .fontSize(this.actionCompact(listCompact) ? 11 : Tokens.fsCaption)
             .fontColor(Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(this.curItem().forwardCount))
         }
         .padding({ left: 4, right: this.actionCompact(listCompact) ? 10 : 16, top: 8, bottom: 8 })
         .constraintSize({ minHeight: 34 })
@@ -1290,22 +1300,10 @@ export struct DynamicFeedCard {
               ? item.videoBvid
               : (kind === 'orig_video' ? item.origVideoBvid : '');
             if (bvid !== '') {
-              if (ev.type === TouchType.Down) {
-                PlayPreloadCache.warmOnTouch(bvid, 0);
-              } else if (ev.type === TouchType.Cancel) {
-                PlayPreloadCache.cancelTouchPrewarm(bvid, 0);
-              }
+              this.handleMediaTouch(ev, bvid);
             } else if (kind === 'pgc' || (kind === 'orig_pgc' && item.origItem !== undefined)) {
               const target: DynamicFeedItem = kind === 'pgc' ? item : item.origItem!;
-              const sid: number = target.pgcSeasonId ?? 0;
-              const ep: number = target.pgcEpId ?? 0;
-              if (sid > 0 || ep > 0) {
-                if (ev.type === TouchType.Down) {
-                  PlayPreloadCache.warmBangumi(sid, ep, true);
-                } else if (ev.type === TouchType.Cancel) {
-                  PlayPreloadCache.cancelTouchBangumi(sid, ep);
-                }
-              }
+              this.handleMediaTouch(ev, '', target.pgcSeasonId ?? 0, target.pgcEpId ?? 0);
             }
           })
           .gesture(
@@ -1826,13 +1824,7 @@ export struct DynamicFeedCard {
         .width('100%')
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onTouch((ev: TouchEvent) => {
-          if (item.videoBvid !== '') {
-            if (ev.type === TouchType.Down) {
-              PlayPreloadCache.warmOnTouch(item.videoBvid, 0);
-            } else if (ev.type === TouchType.Cancel) {
-              PlayPreloadCache.cancelTouchPrewarm(item.videoBvid, 0);
-            }
-          }
+          this.handleMediaTouch(ev, item.videoBvid);
         })
         .gesture(
           LongPressGesture({ repeat: false, duration: 420 })
@@ -1997,15 +1989,7 @@ export struct DynamicFeedCard {
         .width('100%')
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onTouch((ev: TouchEvent) => {
-          const sid: number = item.pgcSeasonId ?? 0;
-          const ep: number = item.pgcEpId ?? 0;
-          if (sid > 0 || ep > 0) {
-            if (ev.type === TouchType.Down) {
-              PlayPreloadCache.warmBangumi(sid, ep, true);
-            } else if (ev.type === TouchType.Cancel) {
-              PlayPreloadCache.cancelTouchBangumi(sid, ep);
-            }
-          }
+          this.handleMediaTouch(ev, '', item.pgcSeasonId ?? 0, item.pgcEpId ?? 0);
         })
         .onClick(() => {
           this.openPgcCard(item, this.heroPrefix + '_pgc', dense ? Tokens.rSm : Tokens.rMd);
@@ -2449,13 +2433,7 @@ export struct DynamicFeedCard {
               }
               .width('100%')
               .onTouch((ev: TouchEvent) => {
-                if (item.origVideoBvid !== '') {
-                  if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
-                  } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
-                  }
-                }
+                this.handleMediaTouch(ev, item.origVideoBvid);
               })
               .onClick(() => {
                 Haptics.tap();
@@ -2499,13 +2477,7 @@ export struct DynamicFeedCard {
               }
               .width('100%')
               .onTouch((ev: TouchEvent) => {
-                if (item.origVideoBvid !== '') {
-                  if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
-                  } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
-                  }
-                }
+                this.handleMediaTouch(ev, item.origVideoBvid);
               })
               .onClick(() => {
                 Haptics.tap();

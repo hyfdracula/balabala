@@ -22,6 +22,7 @@ import {
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -30,7 +31,6 @@ import {
   VideoViewPoint,
   WhisperSessionItem
 } from '../../common/Types';
-import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { formatSeasonSubscribeLabel } from '../../core/api/SeasonSubscribeHelper';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSummary, formatSeasonWatchedHeader } from '../../core/storage/WatchProgressHelper';
@@ -142,6 +142,7 @@ export struct PlayerEpisodeListSheetView {
   private seasonVerifyTimer: number = -1;
   private chapterVerifyTimer: number = -1;
   private sortResetTimer: number = -1;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -152,6 +153,7 @@ export struct PlayerEpisodeListSheetView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.touchPrewarm.clear();
     this.clearLocateTimer();
     this.clearPartsVerifyTimer();
     this.clearSeasonVerifyTimer();
@@ -999,11 +1001,7 @@ export struct PlayerEpisodeListSheetView {
               .border({ width: entry.active ? 1 : 0, color: Tokens.accentTintBorder })
               .onTouch((ev: TouchEvent) => {
                 if (!entry.active && this.currentBvid !== '') {
-                  if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmOnTouch(this.currentBvid, entry.pt.cid, this.currentQuality);
-                  } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, entry.pt.cid);
-                  }
+                  this.touchPrewarm.handleVideoTouch(ev, this.currentBvid, entry.pt.cid, this.currentQuality);
                 }
               })
               .onClick(() => {
@@ -1209,11 +1207,7 @@ export struct PlayerEpisodeListSheetView {
               .alignItems(VerticalAlign.Center)
               .onTouch((ev: TouchEvent) => {
                 if (!this.isCurrentSeasonEpFn(entry.ep) && entry.ep.bvid !== '' && entry.ep.cid > 0 && !this.isBangumi) {
-                  if (ev.type === TouchType.Down) {
-                    PlayPreloadCache.warmOnTouch(entry.ep.bvid, entry.ep.cid, this.currentQuality);
-                  } else if (ev.type === TouchType.Cancel) {
-                    PlayPreloadCache.cancelTouchPrewarm(entry.ep.bvid, entry.ep.cid);
-                  }
+                  this.touchPrewarm.handleVideoTouch(ev, entry.ep.bvid, entry.ep.cid, this.currentQuality);
                 }
               })
               .onClick(() => {

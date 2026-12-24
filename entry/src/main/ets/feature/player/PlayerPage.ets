@@ -719,7 +719,7 @@ import {
   resolveDeferredTimeSyncMs,
   shouldAcceptPlayerSliderCommit
 } from './PlayerSliderClockRules';
-import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, PlayerOwnerProfileSnapshot, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump, resolvePlayerOwnerProfile } from './PlayerPureHelpers';
+import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, PlayerOwnerProfileSnapshot, PlayerSessionIdentity, PlayerSessionSpeedPolicyOutcome, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump, resolvePlayerOwnerProfile, isPlayerSessionContentSwitch, resolvePlayerSessionSpeedPolicy } from './PlayerPureHelpers';
 import {
   evaluateSwitchQualityNoOp,
   FullscreenQualitySwitchPlan,
@@ -1345,6 +1345,7 @@ export struct PlayerPage {
   private loadingDmSegments: Set<number> = new Set<number>();
   private dmSegFailAt: Map<number, number> = new Map<number, number>();
   private speedBeforeBoost: number = 1.0;
+  private lastLoadedSessionIdentity: PlayerSessionIdentity | null = null;
   private gestureStartMs: number = 0;
   private seekPanStartOffsetX: number = 0;
   private brightnessVal: number = 0.5;
@@ -2279,6 +2280,8 @@ export struct PlayerPage {
     const cfg: AppSettings = PrefsStore.settings();
     this.syncDanmakuStateFromPrefs();
     this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
+    this.speedBeforeBoost = this.playbackSpeed;
+    this.lastLoadedSessionIdentity = null;
     this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
@@ -4355,6 +4358,17 @@ export struct PlayerPage {
     }
 
     const cfg: AppSettings = PrefsStore.settings();
+    this.lastLoadedSessionIdentity = null;
+    this.gestureHud.resetSpeedLockAll();
+    if (incoming.fromInAppPip !== true) {
+      const defSp: number = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
+      this.playbackSpeed = defSp;
+      this.speedBeforeBoost = defSp;
+      this.dmHitBridge.setPlaybackSpeed(defSp);
+      if (this.avCtrl !== null) {
+        this.avCtrl.setSpeed(defSp);
+      }
+    }
     this.completedProgressKey = '';
     this.sessionAppliedResumeMs = 0;
     this.suppressCloudResume = false;
@@ -11106,6 +11120,12 @@ export struct PlayerPage {
       this.hasPlayerDuration = false;
     }
     this.playError = '';
+    this.fsFloatingPanel = '';
+    this.resetTransientGestureState();
+    this.applySessionSwitchSpeedPolicy(
+      { kind: 'bangumi', bvid: '', cid: 0, epId: epId },
+      adoptingLive
+    );
     if (!hasRestoredSnap) {
       this.danmakus = [];
       this.dmHitBridge.setItems([]);
@@ -11203,6 +11223,14 @@ export struct PlayerPage {
       activeEpId = detail.seasonEpisodes[0].epId ?? 0;
     }
     this.currentEpId = activeEpId;
+    if (this.lastLoadedSessionIdentity !== null && this.lastLoadedSessionIdentity.kind === 'bangumi') {
+      this.lastLoadedSessionIdentity = {
+        kind: 'bangumi',
+        bvid: detail.bvid,
+        cid: detail.cid,
+        epId: activeEpId
+      };
+    }
     if (!PrefsStore.settings().incognitoMode && ((detail.seasonId ?? 0) > 0 || activeEpId > 0 || detail.bvid !== '')) {
       PrefsStore.pushLocalHistory({
         id: 'lh_bgm_' + String(detail.seasonId ?? activeEpId) + '_' + String(activeEpId),
@@ -11897,6 +11925,7 @@ export struct PlayerPage {
       if (liveQn > 0 && liveQn < 30000) { this.currentQuality = liveQn; }
       if (this.param.isLive !== true) {
         this.playbackSpeed = adopted.ctrl.getCurrentSpeed();
+        this.speedBeforeBoost = this.playbackSpeed;
         this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
         adopted.ctrl.setLooping(this.playLoopMode === 'single');
       }
@@ -12323,7 +12352,6 @@ export struct PlayerPage {
       this.resetSubtitleAndAiContext();
       this.dismissPickedDanmaku();
       this.fsFloatingPanel = '';
-      this.gestureHud.clearSpeedLockState();
       this.resetTransientGestureState();
       this.resetVideoZoom(false);
       if (this.portraitSplitRatio !== 0) {
@@ -12353,17 +12381,13 @@ export struct PlayerPage {
     } else {
       this.dismissPickedDanmaku();
       this.fsFloatingPanel = '';
-      this.gestureHud.clearSpeedLockState();
       this.resetTransientGestureState();
       this.resetVideoZoom(false);
     }
-    if (!adoptingLive && PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
-      this.playbackSpeed = 1.0;
-      this.dmHitBridge.setPlaybackSpeed(1.0);
-      if (this.avCtrl !== null) {
-        this.avCtrl.setSpeed(1.0);
-      }
-    }
+    this.applySessionSwitchSpeedPolicy(
+      { kind: 'video', bvid: bvid, cid: effPreferredCid > 0 ? effPreferredCid : this.currentCid, epId: 0 },
+      adoptingLive
+    );
 
     const offlineCachesNow: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
     const netConnectedNow: boolean = NetUtil.getCompactNetworkStatus().connected;
@@ -12519,6 +12543,17 @@ export struct PlayerPage {
     }
 
     const activeCid: number = this.currentCid;
+    if (this.lastLoadedSessionIdentity !== null &&
+      this.lastLoadedSessionIdentity.kind === 'video' &&
+      this.lastLoadedSessionIdentity.bvid === bvid &&
+      activeCid > 0) {
+      this.lastLoadedSessionIdentity = {
+        kind: 'video',
+        bvid: bvid,
+        cid: activeCid,
+        epId: 0
+      };
+    }
     const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
     const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
       ? this.param.startMs
@@ -13039,6 +13074,18 @@ export struct PlayerPage {
         this.resetDanmakuForCidChange();
       }
       this.currentCid = nextCid;
+    }
+    if (this.lastLoadedSessionIdentity !== null &&
+      this.lastLoadedSessionIdentity.kind === 'video' &&
+      detail.bvid !== '' &&
+      this.lastLoadedSessionIdentity.bvid === detail.bvid &&
+      this.currentCid > 0) {
+      this.lastLoadedSessionIdentity = {
+        kind: 'video',
+        bvid: detail.bvid,
+        cid: this.currentCid,
+        epId: 0
+      };
     }
     if (this.playError !== '' && detail.isBangumi !== true && detail.bvid === this.currentBvid &&
       nextCid > 0 && nextCid !== prevCid && replacedAnyStaleCid) {
@@ -14712,6 +14759,31 @@ export struct PlayerPage {
       Toast.playerInfo('当前杜比视界策略触发自动降级播放');
     } else {
       Toast.playerOk('已切换至 ' + qualityLabelOf(effectivePlayQn));
+    }
+  }
+
+  private applySessionSwitchSpeedPolicy(nextIdentity: PlayerSessionIdentity, adoptingLive: boolean): void {
+    const isSwitch: boolean = isPlayerSessionContentSwitch(this.lastLoadedSessionIdentity, nextIdentity);
+    this.lastLoadedSessionIdentity = nextIdentity;
+    const ctrlSpeed: number = this.avCtrl !== null ? this.avCtrl.getCurrentSpeed() : this.playbackSpeed;
+    const effectiveSpeed: number = Math.abs(this.playbackSpeed - 1.0) > 0.01 ? this.playbackSpeed : ctrlSpeed;
+    const outcome: PlayerSessionSpeedPolicyOutcome = resolvePlayerSessionSpeedPolicy({
+      adoptingLive: adoptingLive,
+      isContentSwitch: isSwitch,
+      speedResetPerVideo: PrefsStore.settings().speedResetPerVideo,
+      currentSpeed: effectiveSpeed,
+      speedLockedBySlide: this.gestureHud.speedLockedBySlide
+    });
+    if (outcome.shouldClearSpeedLock) {
+      this.gestureHud.resetSpeedLockAll();
+    }
+    if (outcome.shouldResetSpeed) {
+      this.playbackSpeed = outcome.nextSpeed;
+      this.speedBeforeBoost = outcome.nextSpeed;
+      this.dmHitBridge.setPlaybackSpeed(outcome.nextSpeed);
+      if (this.avCtrl !== null) {
+        this.avCtrl.setSpeed(outcome.nextSpeed);
+      }
     }
   }
 
@@ -19275,7 +19347,10 @@ export struct PlayerPage {
       const prev: SheetOptions | undefined = this.sheetOptsCache.get(key);
       return prev !== undefined ? prev : IDLE_SHEET_OPTS;
     }
-    const fresh: SheetOptions = build();
+    // 打开态显式订阅 themeDark / pal / materialQuality / glassStrength，确保深浅色或纯黑切换时半模态宿主底色与材质同步更新
+    const _openThemeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark ||
+      this.materialQuality !== '' || this.glassStrength >= 0;
+    const fresh: SheetOptions = _openThemeGuard ? build() : build();
     const origDisappear: (() => void) | undefined = fresh.onDisappear;
     fresh.onDisappear = () => {
       if (origDisappear !== undefined) {
@@ -19303,7 +19378,7 @@ export struct PlayerPage {
         : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio))));
     const sheetH: SheetSize | Length = landscapeSide ? SheetSize.LARGE : portraitHeightVp;
     const hasTitle: boolean = titleText !== undefined && titleText !== '';
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide, this.isFullscreen);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide, this.isFullscreen, this.glassStrength, this.pal);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -19322,7 +19397,7 @@ export struct PlayerPage {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
     const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, !landscapeSide, this.isFullscreen);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, !landscapeSide, this.isFullscreen, this.glassStrength, this.pal);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -19349,7 +19424,7 @@ export struct PlayerPage {
 
   /** 短输入表单类弹窗（笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
   private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen, this.glassStrength, this.pal);
     opts.preferType = SheetType.BOTTOM;
     return opts;
   }
@@ -19362,9 +19437,9 @@ export struct PlayerPage {
     // 显式读取 themeDark / materialQuality / glassStrength 以确保 ArkUI 状态变更时同步刷新材质
     const _darkDep: boolean = this.themeDark;
     if (_darkDep && !glassActive) {
-      return Mat.danmakuComposeSheetOpts(false, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength);
+      return Mat.danmakuComposeSheetOpts(false, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength, this.pal);
     }
-    return Mat.danmakuComposeSheetOpts(glassActive, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength);
+    return Mat.danmakuComposeSheetOpts(glassActive, this.hdsOn, onDisappear, this.isFullscreen, showDragBar, this.glassStrength, this.pal);
   }
 
   /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：全屏横屏右侧全高抽屉，其余统一底部展开 */
@@ -19377,7 +19452,7 @@ export struct PlayerPage {
       : (h < 460
         ? Math.max(220, Math.round(h * 0.86))
         : Math.max(300, Math.min(640, Math.round(h * portraitRatio))));
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide, this.isFullscreen);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide, this.isFullscreen, this.glassStrength, this.pal);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -19417,7 +19492,7 @@ export struct PlayerPage {
     let opts: SheetOptions;
     if (!this.isFullscreen && this.isWideSplitLayout()) {
       const rightPanelW: number = geoSplitSubReplySheetWidth(w, this.splitStageWidth());
-      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false);
+      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, false, this.glassStrength, this.pal);
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = rightPanelW;
@@ -19427,7 +19502,7 @@ export struct PlayerPage {
       const totalH: number = (this.rootBoxH > 100 && Math.abs(this.rootBoxH - h) <= 48) ? this.rootBoxH : h;
       const belowVideoH: number = Math.floor(totalH - this.topInset - this.activePortraitStageHeight());
       if (belowVideoH >= 240) {
-        opts = Mat.sheetOpts(this.hdsOn, belowVideoH, onDisappear, false, true);
+        opts = Mat.sheetOpts(this.hdsOn, belowVideoH, onDisappear, false, true, false, this.glassStrength, this.pal);
         opts.preferType = SheetType.BOTTOM;
         opts.maskColor = Color.Transparent;
         opts.enableOutsideInteractive = true;
@@ -19435,7 +19510,7 @@ export struct PlayerPage {
         opts = this.listSheetOpts(onDisappear, 0.62);
       }
     } else if (this.isFsCommentSplitActive()) {
-      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false);
+      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, true, this.glassStrength, this.pal);
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = this.fsCommentDrawerWidth();

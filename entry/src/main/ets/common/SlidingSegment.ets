@@ -3,7 +3,8 @@ import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { computeSegmentScrollTarget } from './SlidingSegmentHelpers';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 
 export interface SegmentOption {
   id: string;
@@ -47,6 +48,7 @@ export struct SlidingSegment {
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -388,8 +390,8 @@ export struct SlidingSegment {
           .width(this.thumbW)
           .height(this.thumbH > 0 ? this.thumbH : 30)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          .shadow(Motion.isFlagship(this.motionMode) ? { radius: 10, color: Tokens.accentGlow, offsetY: 2 } : undefined)
+          .backgroundColor(this.pal.accent)
+          .shadow(Motion.isFlagship(this.motionMode) ? { radius: 10, color: this.pal.accentGlow, offsetY: 2 } : undefined)
           .translate({ x: this.thumbX })
           .scale({
             x: this.pressingId === this.selected ? 0.95 : 1,
@@ -414,7 +416,7 @@ export struct SlidingSegment {
                   .textAlign(TextAlign.Center)
                   .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.visualSelectedId() === opt.id
-                    ? Tokens.accentInk
+                    ? this.pal.accentInk
                     : (this.floatingGlass
                       ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
                       : (this.themeDark ? '#A0A9B8' : '#61666D')))
@@ -457,7 +459,7 @@ export struct SlidingSegment {
                 .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
                 .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
                 .fontColor(this.visualSelectedId() === opt.id
-                  ? Tokens.accentInk
+                  ? this.pal.accentInk
                   : (this.floatingGlass
                     ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
                     : (this.themeDark ? '#A0A9B8' : '#61666D')))
@@ -490,7 +492,7 @@ export struct SlidingSegment {
           .layoutWeight(this.equalWidth && !this.scrollable ? 1 : 0)
           .borderRadius(Tokens.rPill)
           .backgroundColor(!this.thumbReady && this.visualSelectedId() === opt.id
-            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            ? this.pal.accent
             : Color.Transparent)
           .scale({
             x: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1,
@@ -610,7 +612,7 @@ export struct SlidingSegment {
             Row() {
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(10)
-                .fontColor([Tokens.accent])
+                .fontColor([this.pal.accent])
                 .opacity(0.85)
             }
             .width(26)

@@ -68,7 +68,7 @@ import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, normalizeThemeMode, resolveDark, THEME_AUTO } from '../common/Theme';
-import { decideThemeSwitchAction, ThemeSwitchAction } from '../common/ThemeAppearance';
+import { decideThemeSwitchAction, shouldFlushDeferredThemeRev, ThemeSwitchAction } from '../common/ThemeAppearance';
 import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
 import {
@@ -254,6 +254,7 @@ struct Index {
   private themeSwapPending: boolean = false;
   private themeSwapTargetMode: string = '';
   private themeSwapTargetDark: boolean = false;
+  private themeSwapRevPending: boolean = false;
   private bigImgSource: BigImageOpenSnapshot | null = null;
   private bigImgSwiperCtrl: SwiperController = new SwiperController();
   private bigImgNatSizes: Map<number, BigImgNaturalSize> = new Map<number, BigImgNaturalSize>();
@@ -1375,20 +1376,28 @@ struct Index {
       return;
     }
     if (action === 'noop_apply' || action === 'apply_immediate') {
+      const hadPendingRev: boolean = this.themeSwapRevPending;
+      this.themeSwapRevPending = false;
       if (this.themeSwapPending || this.themeVeilOn || this.themeSwapTimers.length > 0) {
         this.themeSwapSeq += 1;
         this.clearThemeSwapTimers();
+        this.themeSwapPending = false;
         this.themeVeilOn = false;
         this.themeVeilOpacity = 0;
         this.releaseThemeSnap();
       }
-      applyTheme(mode, sysDark, trustSysDark, false);
+      const changed: boolean = applyTheme(mode, sysDark, trustSysDark, false);
+      if (shouldFlushDeferredThemeRev(hadPendingRev, changed)) {
+        bumpThemeRevNow();
+        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+      }
       return;
     }
     this.themeSwapSeq += 1;
     const seq: number = this.themeSwapSeq;
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
+    this.themeSwapRevPending = false;
     this.themeSwapPending = true;
     this.themeSwapTargetMode = mode;
     this.themeSwapTargetDark = nextDark;
@@ -1408,7 +1417,9 @@ struct Index {
       if (seq !== this.themeSwapSeq) {
         return;
       }
-      applyTheme(mode, sysDark, trustSysDark, true);
+      if (applyTheme(mode, sysDark, trustSysDark, true)) {
+        this.themeSwapRevPending = true;
+      }
     }, 16);
     this.themeSwapTimers.push(t1);
 
@@ -1416,6 +1427,7 @@ struct Index {
       if (seq !== this.themeSwapSeq) {
         return;
       }
+      this.themeSwapRevPending = false;
       bumpThemeRevNow();
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     }, 76);

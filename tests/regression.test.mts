@@ -1002,12 +1002,32 @@ import {
   parseBatchRelationsData
 } from '../entry/src/main/ets/common/FollowedUpLabel.ets';
 import {
+  PULL_REFRESH_DRAG_MAX_OPACITY,
+  PULL_REFRESH_FADE_END_VP,
+  PULL_REFRESH_FADE_START_VP,
+  PULL_REFRESH_INDICATOR_SIZE_VP,
+  PULL_REFRESH_MAX_SCALE,
+  PULL_REFRESH_MIN_SCALE,
+  PULL_REFRESH_STATUS_DONE,
+  PULL_REFRESH_STATUS_DRAG,
+  PULL_REFRESH_STATUS_INACTIVE,
+  PULL_REFRESH_STATUS_OVER_DRAG,
+  PULL_REFRESH_STATUS_REFRESH,
+  PULL_REFRESH_TRIGGER_OFFSET_VP,
+  computeCardAttachedIndicatorBounds,
+  normalizePullRefreshOffsetVp,
+  resolvePullRefreshVisualState,
+  shouldDispatchPullRefreshOffset
+} from '../entry/src/main/ets/common/PullRefreshIndicatorPolicy.ets';
+import {
   buildThemeAppearanceSnapshot,
   currentThemeAppearanceSnapshot,
   currentThemePalette,
   decideThemeSwitchAction,
+  isThemePaletteSynced,
   publishThemeAppearancePatch,
   resetThemeAppearanceCacheForTest,
+  shouldFlushDeferredThemeRev,
   themeAppearanceEqual
 } from '../entry/src/main/ets/common/ThemeAppearance.ets';
 import {
@@ -1025,12 +1045,15 @@ import {
   resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
   SEEK_IN_TRANSIT_SUPPRESS_MS,
+  shouldApplyNativeSpeedOnPrepare,
   shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
+  shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
-  shouldSuppressTimeUpdateDuringSeek
+  shouldSuppressTimeUpdateDuringSeek,
+  shouldSyncNativeSpeedOnResume
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
 import {
   buildLocalFdUrl,
@@ -1409,12 +1432,14 @@ import { Format } from '../entry/src/main/ets/common/Format.ets';
 import { tokenizeRichText } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
 import {
+  isPlayerSessionContentSwitch,
   playerComputeFlyerTransform,
   playerComputeSlideSeekDeltaMs,
   playerPickAsrAudioCandidates,
   playerPickAsrAudioUrls,
   playerPlanCommentTimestampJump,
-  resolvePlayerOwnerProfile
+  resolvePlayerOwnerProfile,
+  resolvePlayerSessionSpeedPolicy
 } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
 import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
@@ -2025,6 +2050,9 @@ import {
   computeFollowPreviewItemLimit,
   dampedSwipeCommitThresholdVp,
   directSwipeCommitThresholdVp,
+  DYN_DRAG_PREWARM_CANCEL_SLOP_VP,
+  DYN_EMPTY_CACHE_TTL_MS,
+  DYN_FOLLOW_LOADING_WATCHDOG_MS,
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
@@ -2034,12 +2062,19 @@ import {
   evaluateDynamicSwipeDrag,
   evaluateDynamicSwipeRelease,
   followSwipeCommitThresholdVp,
+  isDynamicEmptyCacheFresh,
   normalizeDynamicSwipeMode,
+  resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
+  resolveDynamicViewportWindowPolicy,
   resolveFollowCommitCacheAction,
   resolveFollowPageStrideVp,
   resolveOtherFollowSlot,
-  shouldPlayDynamicSwipeHaptic
+  shouldCancelTouchPrewarmByMove,
+  shouldDeferFollowNeighborUiUpdate,
+  shouldPlayDynamicSwipeHaptic,
+  shouldReusePreparedFollowNeighbor,
+  shouldSkipDynamicFeedFallbackOnError
 } from '../entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets';
 import {
   ACTION_BAR_COIN,
@@ -43277,5 +43312,522 @@ describe('Suite 227: Dock Full System Display Scale Following (#614)', () => {
     assert.equal(searchItem.anchorId, 'dock');
     assert.ok(matchSettingsSearchRank(searchItem, '底栏 系统界面缩放', false, false) > 0);
     assert.ok(matchSettingsSearchRank(searchItem, '底栏大小 跟随缩放', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 228: Floating-TopBar Card-Attached Pull-to-Refresh Indicator Across Shell Tabs (#607 x #609)
+// ============================================================================
+describe('Suite 228: Floating-TopBar Card-Attached Pull-to-Refresh Indicator Across Shell Tabs (#607 x #609)', () => {
+  it('normalizes raw pull offsets safely against negative, NaN and Infinity values', () => {
+    assert.equal(normalizePullRefreshOffsetVp(0), 0);
+    assert.equal(normalizePullRefreshOffsetVp(-18), 0);
+    assert.equal(normalizePullRefreshOffsetVp(Number.NaN), 0);
+    assert.equal(normalizePullRefreshOffsetVp(Number.POSITIVE_INFINITY), 0);
+    assert.equal(normalizePullRefreshOffsetVp(42.5), 42.5);
+  });
+
+  it('transitions visual state smoothly across idle, drag, over-drag, refresh, programmatic refresh and done-rebound', () => {
+    const idle = resolvePullRefreshVisualState(0, PULL_REFRESH_STATUS_INACTIVE, false);
+    assert.equal(idle.mounted, false);
+    assert.equal(idle.opacity, 0);
+    assert.equal(idle.ready, false);
+
+    const earlyDrag = resolvePullRefreshVisualState(PULL_REFRESH_FADE_START_VP - 1, PULL_REFRESH_STATUS_DRAG, false);
+    assert.equal(earlyDrag.mounted, true);
+    assert.equal(earlyDrag.opacity, 0);
+    assert.equal(earlyDrag.ready, false);
+
+    const midDrag = resolvePullRefreshVisualState(20, PULL_REFRESH_STATUS_DRAG, false);
+    assert.equal(midDrag.mounted, true);
+    assert.equal(midDrag.opacity > 0 && midDrag.opacity < PULL_REFRESH_DRAG_MAX_OPACITY, true);
+    assert.equal(midDrag.scale > PULL_REFRESH_MIN_SCALE && midDrag.scale < PULL_REFRESH_MAX_SCALE, true);
+    assert.equal(midDrag.ready, false);
+
+    const lateDrag = resolvePullRefreshVisualState(PULL_REFRESH_FADE_END_VP + 10, PULL_REFRESH_STATUS_DRAG, false);
+    assert.equal(lateDrag.opacity, PULL_REFRESH_DRAG_MAX_OPACITY);
+    assert.equal(lateDrag.scale > midDrag.scale, true);
+    assert.equal(lateDrag.ready, false);
+
+    const overDrag = resolvePullRefreshVisualState(PULL_REFRESH_TRIGGER_OFFSET_VP, PULL_REFRESH_STATUS_OVER_DRAG, false);
+    assert.equal(overDrag.mounted, true);
+    assert.equal(overDrag.opacity, 1);
+    assert.equal(overDrag.scale, PULL_REFRESH_MAX_SCALE);
+    assert.equal(overDrag.ready, true);
+
+    const deepDrag = resolvePullRefreshVisualState(140, PULL_REFRESH_STATUS_OVER_DRAG, false);
+    assert.equal(deepDrag.mounted, true);
+    assert.equal(deepDrag.opacity, 1);
+    assert.equal(deepDrag.scale, PULL_REFRESH_MAX_SCALE);
+    assert.equal(deepDrag.ready, true);
+
+    const progRefresh = resolvePullRefreshVisualState(0, PULL_REFRESH_STATUS_INACTIVE, true);
+    assert.equal(progRefresh.mounted, true);
+    assert.equal(progRefresh.opacity, 1);
+    assert.equal(progRefresh.scale, PULL_REFRESH_MAX_SCALE);
+    assert.equal(progRefresh.ready, true);
+
+    const activeRefresh = resolvePullRefreshVisualState(PULL_REFRESH_TRIGGER_OFFSET_VP, PULL_REFRESH_STATUS_REFRESH, true);
+    assert.equal(activeRefresh.mounted, true);
+    assert.equal(activeRefresh.opacity, 1);
+    assert.equal(activeRefresh.ready, true);
+
+    const doneMid = resolvePullRefreshVisualState(20, PULL_REFRESH_STATUS_DONE, false);
+    assert.equal(doneMid.mounted, true);
+    assert.equal(doneMid.opacity > 0 && doneMid.opacity < 1, true);
+    assert.equal(doneMid.ready, false);
+
+    const doneTop = resolvePullRefreshVisualState(0, PULL_REFRESH_STATUS_DONE, false);
+    assert.equal(doneTop.mounted, false);
+    assert.equal(doneTop.opacity, 0);
+  });
+
+  it('throttles deep-pull and sub-epsilon offset updates while preserving zero-boundary and threshold crossings', () => {
+    assert.equal(shouldDispatchPullRefreshOffset(0, 0), false);
+    assert.equal(shouldDispatchPullRefreshOffset(0, 0.2), false);
+    assert.equal(shouldDispatchPullRefreshOffset(0, 1.0), true);
+    assert.equal(shouldDispatchPullRefreshOffset(1.0, 0), true);
+    assert.equal(shouldDispatchPullRefreshOffset(20, 20.3), false);
+    assert.equal(shouldDispatchPullRefreshOffset(20, 21.0), true);
+    assert.equal(shouldDispatchPullRefreshOffset(63.8, 64.0), true);
+    assert.equal(shouldDispatchPullRefreshOffset(64.0, 63.8), true);
+    assert.equal(shouldDispatchPullRefreshOffset(70, 95), false);
+    assert.equal(shouldDispatchPullRefreshOffset(120, 145), false);
+  });
+
+  it('keeps the refresh indicator locked directly above pulled cards across single-row, double-row and zero-inset viewports', () => {
+    const rcmdMid = computeCardAttachedIndicatorBounds(101, 91, 32, 10);
+    assert.equal(rcmdMid.gapToCardVp, 14);
+    assert.equal(rcmdMid.clearanceBelowTopBarVp > 0, true);
+    assert.equal(rcmdMid.indicatorBottomVp - rcmdMid.indicatorTopVp, PULL_REFRESH_INDICATOR_SIZE_VP);
+
+    const rcmdHover = computeCardAttachedIndicatorBounds(101, 91, 64, 10);
+    assert.equal(rcmdHover.gapToCardVp, 14);
+    assert.equal(rcmdHover.clearanceBelowTopBarVp, 38);
+
+    const rcmdDeep = computeCardAttachedIndicatorBounds(101, 91, 140, 10);
+    assert.equal(rcmdDeep.gapToCardVp, 14);
+    assert.equal(rcmdDeep.indicatorTopVp - rcmdHover.indicatorTopVp, 76);
+    assert.equal(rcmdDeep.cardTopVp - rcmdHover.cardTopVp, 76);
+
+    const subHover = computeCardAttachedIndicatorBounds(139, 131, 64, 10);
+    assert.equal(subHover.gapToCardVp, 14);
+    assert.equal(subHover.clearanceBelowTopBarVp, 36);
+
+    const zeroInsetHover = computeCardAttachedIndicatorBounds(56, 48, 64, 10);
+    assert.equal(zeroInsetHover.gapToCardVp, 14);
+    assert.equal(zeroInsetHover.clearanceBelowTopBarVp, 36);
+    assert.equal(zeroInsetHover.indicatorTopVp > 0, true);
+  });
+
+  it('unifies FloatingRefreshTopSpacer across Home, Dynamic, Mine & Listen shell tabs with reactive THEME_PALETTE and zero Emoji (#607 x #609)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PullRefreshIndicatorPolicy.ets'), 'utf8');
+    const widgetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/FloatingRefreshIndicator.ets'), 'utf8');
+    const hostEntries: Array<[string, string]> = [
+      ['entry/src/main/ets/feature/home/HomeFeedCanvas.ets', "indicatorId: 'home_pull_refresh_' + this.currentCacheKey()"],
+      ['entry/src/main/ets/feature/dynamic/DynamicTabPage.ets', "indicatorId: 'dynamic_pull_refresh_indicator'"],
+      ['entry/src/main/ets/feature/mine/MineTabPage.ets', "indicatorId: 'mine_pull_refresh_indicator'"],
+      ['entry/src/main/ets/feature/listen/ListenTabPage.ets', "indicatorId: 'listen_pull_refresh_indicator'"]
+    ];
+
+    assert.equal(widgetSrc.includes('content.dispose()'), true);
+    assert.equal(widgetSrc.includes('this.controller.attach('), true);
+    assert.equal(widgetSrc.includes('this.controller.detach()'), true);
+    assert.equal(widgetSrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(widgetSrc.includes('.color(this.pal.accent)'), true);
+    assert.equal(/\bTokens\.accent\b/.test(widgetSrc), false, 'FloatingRefreshIndicator must read reactive this.pal.accent');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false);
+    assert.equal(emojiRe.test(widgetSrc), false);
+
+    for (const [rel, expectedIdLine] of hostEntries) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(src.includes('refreshingContent: this.hiddenRefreshContent'), true, rel + ' missing hiddenRefreshContent');
+      assert.equal(src.includes('this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());'), true, rel + ' missing createHiddenRefreshContent');
+      assert.equal(src.includes('disposeHiddenRefreshContent(this.hiddenRefreshContent);'), true, rel + ' missing disposeHiddenRefreshContent');
+      assert.equal(src.includes('FloatingRefreshTopSpacer({'), true, rel + ' missing FloatingRefreshTopSpacer');
+      assert.equal(src.includes(expectedIdLine), true, rel + ' missing unique indicatorId');
+      assert.equal(src.includes('.refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)'), true, rel + ' missing refreshOffset');
+      assert.equal(src.includes('.onOffsetChange((offset: number) => {'), true, rel + ' missing onOffsetChange');
+      assert.equal(src.includes('.onStateChange((state: RefreshStatus) => {'), true, rel + ' missing onStateChange');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 229: Dynamic UP Swipe Perf, Anti-Stuck-Skeleton & Unified TouchPrewarmGuard (#608)
+// ============================================================================
+describe('Suite 229: Dynamic UP Swipe Perf, Anti-Stuck-Skeleton & Unified TouchPrewarmGuard (#608)', () => {
+  it('tightens viewport virtualization on page-1 active & neighbor panes while keeping smooth scroll overscan', () => {
+    const active1 = resolveDynamicViewportWindowPolicy(1, false, 844);
+    assert.equal(active1.minVirtualizeCount, 4);
+    assert.ok(active1.overscanVp >= 420 && active1.overscanVp <= 600);
+
+    const active2 = resolveDynamicViewportWindowPolicy(2, false, 844);
+    assert.equal(active2.minVirtualizeCount, 6);
+
+    const preview1 = resolveDynamicViewportWindowPolicy(1, true, 844);
+    assert.equal(preview1.minVirtualizeCount, 2);
+    assert.ok(preview1.overscanVp >= 80 && preview1.overscanVp <= 140);
+
+    const preview2 = resolveDynamicViewportWindowPolicy(2, true, 844);
+    assert.equal(preview2.minVirtualizeCount, 4);
+
+    const earlyDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_FOLLOW, -4, 0, 5, 390, false, false);
+    assert.equal(earlyDrag.showNeighborPane, true);
+    assert.equal(earlyDrag.shouldPrefetchTarget, true);
+  });
+
+  it('defers neighbor UI mount during active snap glide and prevents per-pixel drag-loop re-fetch storms', () => {
+    assert.equal(shouldDeferFollowNeighborUiUpdate(true, false), true);
+    assert.equal(shouldDeferFollowNeighborUiUpdate(false, true), false);
+    assert.equal(shouldDeferFollowNeighborUiUpdate(false, false), false);
+    assert.equal(shouldDeferFollowNeighborUiUpdate(true, true), false);
+
+    assert.equal(shouldReusePreparedFollowNeighbor(false, true, true, true), false);
+    assert.equal(shouldReusePreparedFollowNeighbor(true, true, false, false), true);
+    assert.equal(shouldReusePreparedFollowNeighbor(true, false, true, false), true);
+    assert.equal(shouldReusePreparedFollowNeighbor(true, false, false, true), true);
+    assert.equal(shouldReusePreparedFollowNeighbor(true, false, false, false), false);
+
+    assert.equal(isDynamicEmptyCacheFresh(true, 10000, 10000 + DYN_EMPTY_CACHE_TTL_MS - 1), true);
+    assert.equal(isDynamicEmptyCacheFresh(true, 10000, 10000 + DYN_EMPTY_CACHE_TTL_MS), false);
+    assert.equal(isDynamicEmptyCacheFresh(false, 10000, 10500), false);
+    assert.equal(isDynamicEmptyCacheFresh(undefined, 10000, 10500), false);
+  });
+
+  it('resolves dual-slot view phases unconditionally across skeleton, spinner, empty & list without short-circuit traps', () => {
+    assert.equal(resolveDynamicSlotViewPhase(false, false, 12, true, 0, false), 'skeleton');
+    assert.equal(resolveDynamicSlotViewPhase(true, true, 0, false, 0, true), 'skeleton');
+    assert.equal(resolveDynamicSlotViewPhase(true, true, 0, false, 0, false), 'spinner');
+    assert.equal(resolveDynamicSlotViewPhase(true, false, 0, true, 0, true), 'empty');
+    assert.equal(resolveDynamicSlotViewPhase(false, true, 0, false, 0, true), 'empty');
+    assert.equal(resolveDynamicSlotViewPhase(true, false, 5, true, 0, true), 'list');
+    assert.equal(resolveDynamicSlotViewPhase(false, true, 0, false, 2, true), 'list');
+    assert.ok(DYN_FOLLOW_LOADING_WATCHDOG_MS >= 8000 && DYN_FOLLOW_LOADING_WATCHDOG_MS <= 15000);
+  });
+
+  it('aborts serial fallback storms on explicit rate-limit codes and cancels video prewarm on swipe slop', () => {
+    assert.equal(shouldSkipDynamicFeedFallbackOnError(-509, 200), true);
+    assert.equal(shouldSkipDynamicFeedFallbackOnError(-799, 200), true);
+    assert.equal(shouldSkipDynamicFeedFallbackOnError(-1, 429), true);
+    assert.equal(shouldSkipDynamicFeedFallbackOnError(-352, 200), false);
+    assert.equal(shouldSkipDynamicFeedFallbackOnError(-1, 412), false);
+
+    assert.equal(shouldCancelTouchPrewarmByMove(100, 200, 100 + DYN_DRAG_PREWARM_CANCEL_SLOP_VP, 200), false);
+    assert.equal(shouldCancelTouchPrewarmByMove(100, 200, 100 + DYN_DRAG_PREWARM_CANCEL_SLOP_VP + 1, 200), true);
+    assert.equal(shouldCancelTouchPrewarmByMove(100, 200, 100, 200 - DYN_DRAG_PREWARM_CANCEL_SLOP_VP - 1), true);
+    assert.equal(shouldCancelTouchPrewarmByMove(Number.NaN, 200, 150, 200), false);
+  });
+
+  it('wires #608 perf, anti-stuck-skeleton & unified TouchPrewarmGuard across all 5 sibling hosts with zero Emoji', () => {
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+    const polSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets'), 'utf8');
+    const guardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/TouchPrewarmGuard.ets'), 'utf8');
+
+    assert.equal(dynTabSrc.includes('this.slotViewPhase(slotId)'), true);
+    assert.equal(dynTabSrc.includes('resolveDynamicViewportWindowPolicy('), true);
+    assert.equal(dynTabSrc.includes('shouldDeferFollowNeighborUiUpdate(this.followSnapping, this.dragActive)'), true);
+    assert.equal(dynTabSrc.includes('shouldReusePreparedFollowNeighbor('), true);
+    assert.equal(dynTabSrc.includes('armFollowLoadingWatchdog('), true);
+    assert.equal(dynTabSrc.includes('schedulePostCommitWindowExpand('), true);
+    assert.equal(dynTabSrc.includes('PlayPreloadCache.cancelAllUnconfirmedTouchPrewarms();'), true);
+    assert.equal(dynTabSrc.includes('let settled: boolean = false;'), true);
+
+    const adoptStart = dynTabSrc.indexOf('if (canAdoptBuckets) {');
+    const adoptEnd = dynTabSrc.indexOf('} else {', adoptStart);
+    assert.ok(adoptStart > 0 && adoptEnd > adoptStart);
+    assert.equal(dynTabSrc.slice(adoptStart, adoptEnd).includes('this.dynItemRev += 1'), false);
+
+    assert.equal(guardSrc.includes('shouldCancelTouchPrewarmByMove('), true);
+    assert.equal(cardSrc.includes('private handleMediaTouch('), true);
+    assert.equal(cardSrc.includes('this.touchPrewarm.handleMediaTouch('), true);
+    assert.equal(cardSrc.includes('this.likeAnimArmed ? Motion.numTransitionIfPos(this.curItem().likeCount) : undefined'), true);
+
+    // Whole-repo TouchPrewarmGuard sibling coverage (zero raw TouchType.Cancel-only warmOnTouch leaks)
+    for (const rel of [
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/home/HomeFeedCanvas.ets',
+      'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroTab.ets'
+    ]) {
+      const s = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(s.includes('TouchPrewarmGuard'), true, rel + ' must use shared TouchPrewarmGuard');
+      assert.equal(s.includes('this.touchPrewarm.clear()'), true, rel + ' must clear touchPrewarm in aboutToDisappear');
+      assert.equal(s.includes('PlayPreloadCache.warmOnTouch('), false, rel + ' must route warmOnTouch through TouchPrewarmGuard');
+    }
+
+    assert.equal(preloadSrc.includes('static cancelAllUnconfirmedTouchPrewarms(): void'), true);
+    assert.equal(preloadSrc.includes('if (entry.touchCancelled) {'), true);
+    assert.equal(dynApiSrc.includes('shouldSkipDynamicFeedFallbackOnError('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['TouchPrewarmGuard.ets', guardSrc],
+      ['DynamicSwipePolicy.ets', polSrc],
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['DynamicCardView.ets', cardSrc],
+      ['PlayPreloadCache.ets', preloadSrc],
+      ['BiliDynamicApi.ets', dynApiSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 230: Dark-Mode Comment Surface & Reactive ThemePalette Closure (#609 x #606/#612/#613)
+// ============================================================================
+describe('Suite 230: Dark-Mode Comment Surface & Reactive ThemePalette Closure (#609 x #606/#612/#613)', () => {
+  it('detects stale or drifted AppStorage THEME_PALETTE via isThemePaletteSynced', () => {
+    const darkPink = resolveThemePalette(true, false, 'pink');
+    const lightPink = resolveThemePalette(false, false, 'pink');
+    const darkPurePink = resolveThemePalette(true, true, 'pink');
+    const darkViolet = resolveThemePalette(true, false, 'violet');
+
+    assert.equal(isThemePaletteSynced(undefined, true, false, 'pink'), false);
+    assert.equal(isThemePaletteSynced(null, true, false, 'pink'), false);
+    assert.equal(isThemePaletteSynced(darkPink, true, false, 'pink'), true);
+    assert.equal(isThemePaletteSynced(lightPink, true, false, 'pink'), false);
+    assert.equal(isThemePaletteSynced(darkPink, true, true, 'pink'), false);
+    assert.equal(isThemePaletteSynced(darkPurePink, true, true, 'pink'), true);
+    assert.equal(isThemePaletteSynced(darkPink, true, false, 'violet'), false);
+    assert.equal(isThemePaletteSynced(darkViolet, true, false, 'violet'), true);
+    assert.equal(isThemePaletteSynced({ ...darkPink, bg: '#F4F6F9' }, true, false, 'pink'), false);
+  });
+
+  it('flushes deferred themeRev when an interrupted dissolve settles on an unchanged immediate reapply', () => {
+    assert.equal(shouldFlushDeferredThemeRev(true, false), true);
+    assert.equal(shouldFlushDeferredThemeRev(true, true), false);
+    assert.equal(shouldFlushDeferredThemeRev(false, false), false);
+    assert.equal(shouldFlushDeferredThemeRev(false, true), false);
+  });
+
+  it('guards reactive ThemePalette, sheet options (incl. #612 fs side sheet), shared comment widgets, sibling hosts & zero Emoji (#609)', () => {
+    const themeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Theme.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const subRootSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SubReplyRootBlock.ets'), 'utf8');
+
+    assert.equal(themeSrc.includes('isThemePaletteSynced('), true);
+    assert.equal(indexSrc.includes('themeSwapRevPending'), true);
+    assert.equal(indexSrc.includes('shouldFlushDeferredThemeRev('), true);
+
+    assert.equal(matSrc.includes('pal?: ThemePalette'), true);
+    assert.equal(playerSrc.includes('this.glassStrength, this.pal'), true);
+    assert.equal(
+      playerSrc.includes('} else if (this.isFsCommentSplitActive()) {\r\n      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, true, this.glassStrength, this.pal);') ||
+      playerSrc.includes('} else if (this.isFsCommentSplitActive()) {\n      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, true, this.glassStrength, this.pal);'),
+      true,
+      'PlayerPage #612 fullscreen side sub-reply sheet must pass glassStrength and reactive pal'
+    );
+    assert.equal(storySrc.includes('StorageKeys.THEME_PALETTE'), true);
+    assert.equal(storySrc.includes('this.glassStrength, this.pal'), true);
+
+    assert.equal(subRootSrc.includes('StorageKeys.HDS_ON'), true);
+    assert.equal(subRootSrc.includes("'hdsGlass'"), false);
+
+    const strictPaletteFiles = [
+      'entry/src/main/ets/common/SubReplyRootBlock.ets',
+      'entry/src/main/ets/common/MainCommentStateViews.ets',
+      'entry/src/main/ets/common/DafeiyuCommentBanner.ets',
+      'entry/src/main/ets/common/SlidingSegment.ets',
+      'entry/src/main/ets/common/EmoteRichInput.ets',
+      'entry/src/main/ets/common/RichEmoteText.ets',
+      'entry/src/main/ets/common/FloatingRefreshIndicator.ets',
+      'entry/src/main/ets/feature/player/PlayerFsCommentDrawer.ets',
+      'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/story/StorySubDialogView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets'
+    ];
+    const staticTokensColorRe = /\bTokens\.(bg|bgEl|surface|surface2|surface3|glassStrong|glassLine|pillEdge|glassBar|popBg|popShadow|scrim|fg|dim|dim2|line|lineSoft|accent|accentStrong|accentSoft|accentInk|accentGlow|accentTintCard|accentTintBorder|ok|warn|err|gold|goldBg|levelBg|isDark)\b/;
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+
+    for (const rel of strictPaletteFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const codeOnly = src.replace(/\/\/.*$/gm, '');
+      assert.equal(src.includes('StorageKeys.THEME_PALETTE') || src.includes('pal: ThemePalette'), true, `${rel} must bind reactive ThemePalette`);
+      assert.equal(staticTokensColorRe.test(codeOnly), false, `${rel} must not read static Tokens.* colors`);
+      assert.equal(/Mat\.cardBg\(this\.hdsOn\)/.test(codeOnly), false, `${rel} must pass this.pal to Mat.cardBg`);
+      assert.equal(/Mat\.cardBorder\(this\.hdsOn\)/.test(codeOnly), false, `${rel} must pass this.pal to Mat.cardBorder`);
+      assert.equal(/subReplyPopupCardBg\(this\.hdsOn,\s*this\.materialQuality\)/.test(codeOnly), false, `${rel} must pass this.pal to subReplyPopupCardBg`);
+      assert.equal(/subReplyPopupCardBorder\(this\.hdsOn,\s*this\.themeDark,\s*this\.materialQuality\)/.test(codeOnly), false, `${rel} must pass this.pal to subReplyPopupCardBorder`);
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero literal Emoji`);
+    }
+
+    for (const rel of [
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets'
+    ]) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(src.includes('private buildSheetOpts('), true, `${rel} must use reactive buildSheetOpts`);
+      assert.equal(src.includes('this.glassStrength, this.pal'), true, `${rel} must pass glassStrength & pal to Mat.sheetOpts`);
+    }
+
+    for (const rel of [
+      'entry/src/main/ets/common/ThemeAppearance.ets',
+      'entry/src/main/ets/common/Theme.ets',
+      'entry/src/main/ets/common/Mat.ets',
+      'entry/src/main/ets/common/SubReplyComposerUi.ets',
+      'entry/src/main/ets/common/AiContentLabel.ets',
+      'entry/src/main/ets/pages/Index.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets'
+    ]) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 231: Native AVPlayer Speed Reset Across Episode/Part/Playlist Switches & Pool Isolation (#610)
+// ============================================================================
+describe('Suite 231: Native AVPlayer Speed Reset Across Episode/Part/Playlist Switches & Pool Isolation (#610)', () => {
+  it('forces native setSpeed(1.0x) on prepared/resume when reused AVPlayer had non-default speed (#610)', () => {
+    assert.equal(shouldApplyNativeSpeedOnPrepare(false, 1.0, false), false);
+    assert.equal(shouldApplyNativeSpeedOnPrepare(false, 2.0, false), true);
+    assert.equal(shouldApplyNativeSpeedOnPrepare(false, 1.0, true), true);
+    assert.equal(shouldApplyNativeSpeedOnPrepare(true, 1.0, true), false);
+    assert.equal(shouldApplyNativeSpeedOnPrepare(true, 2.0, true), false);
+
+    assert.equal(shouldRebuildAvPlayerForLiveStream(false, false), false);
+    assert.equal(shouldRebuildAvPlayerForLiveStream(false, true), true);
+    assert.equal(shouldRebuildAvPlayerForLiveStream(true, false), true);
+
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, false, false), true);
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, false, true), false);
+    assert.equal(shouldRecycleAvPlayerToPool(1, false, false, true), false);
+
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'playing', 1.0, true, 4, 1, false), true);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'playing', 1.0, true, -1, 1, false), true);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'playing', 1.0, true, 1, 1, false), false);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'playing', 1.0, true, -1, 1, true), false);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'completed', 1.0, true, 4, 1, false), false);
+    assert.equal(shouldSyncNativeSpeedOnResume(true, 'playing', 1.0, true, 4, 1, false), false);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'paused', 2.0, false, 1, 4, false), true);
+    assert.equal(shouldSyncNativeSpeedOnResume(false, 'playing', 1.0, false, -1, 1, false), false);
+  });
+
+  it('distinguishes initial entry/retry from part/collection/bangumi/playlist switches and reconciles speed & lock state (#610)', () => {
+    assert.equal(isPlayerSessionContentSwitch(null, { kind: 'video', bvid: 'BV1A', cid: 101, epId: 0 }), false);
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'video', bvid: 'BV1A', cid: 101, epId: 0 },
+        { kind: 'video', bvid: 'BV1A', cid: 101, epId: 0 }
+      ),
+      false
+    );
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'video', bvid: 'BV1A', cid: 0, epId: 0 },
+        { kind: 'video', bvid: 'BV1A', cid: 101, epId: 0 }
+      ),
+      false
+    );
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'video', bvid: 'BV1A', cid: 101, epId: 0 },
+        { kind: 'video', bvid: 'BV1A', cid: 102, epId: 0 }
+      ),
+      true
+    );
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'video', bvid: 'BV1V7Taz2E8i', cid: 30400971317, epId: 0 },
+        { kind: 'video', bvid: 'BV1H6JJzxENo', cid: 30090857976, epId: 0 }
+      ),
+      true
+    );
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'bangumi', bvid: 'BV1EP1', cid: 201, epId: 9001 },
+        { kind: 'bangumi', bvid: '', cid: 0, epId: 9002 }
+      ),
+      true
+    );
+    assert.equal(
+      isPlayerSessionContentSwitch(
+        { kind: 'bangumi', bvid: 'BV1EP1', cid: 201, epId: 9001 },
+        { kind: 'bangumi', bvid: '', cid: 0, epId: 9001 }
+      ),
+      false
+    );
+
+    assert.deepEqual(resolvePlayerSessionSpeedPolicy({
+      adoptingLive: false,
+      isContentSwitch: false,
+      speedResetPerVideo: true,
+      currentSpeed: 1.5,
+      speedLockedBySlide: false
+    }), { shouldResetSpeed: false, shouldClearSpeedLock: false, nextSpeed: 1.5 });
+
+    assert.deepEqual(resolvePlayerSessionSpeedPolicy({
+      adoptingLive: false,
+      isContentSwitch: true,
+      speedResetPerVideo: true,
+      currentSpeed: 2.0,
+      speedLockedBySlide: true
+    }), { shouldResetSpeed: true, shouldClearSpeedLock: true, nextSpeed: 1.0 });
+
+    assert.deepEqual(resolvePlayerSessionSpeedPolicy({
+      adoptingLive: false,
+      isContentSwitch: true,
+      speedResetPerVideo: false,
+      currentSpeed: 2.0,
+      speedLockedBySlide: true
+    }), { shouldResetSpeed: false, shouldClearSpeedLock: false, nextSpeed: 2.0 });
+
+    assert.deepEqual(resolvePlayerSessionSpeedPolicy({
+      adoptingLive: true,
+      isContentSwitch: true,
+      speedResetPerVideo: true,
+      currentSpeed: 2.0,
+      speedLockedBySlide: false
+    }), { shouldResetSpeed: false, shouldClearSpeedLock: false, nextSpeed: 2.0 });
+  });
+
+  it('locks down AvPlayerController, PlayerPage, StoryPage & InAppPip speed reset wiring and zero Emoji (#610)', () => {
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const ptSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlaybackTransport.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+
+    assert.equal(avSrc.includes('shouldApplyNativeSpeedOnPrepare(this.liveStreamMode, this.currentSpeed, this.nativePlayerSpeedDirty)'), true);
+    assert.equal(avSrc.includes('shouldSyncNativeSpeedOnResume('), true);
+    assert.equal(avSrc.includes('shouldRebuildAvPlayerForLiveStream('), true);
+    assert.equal(avSrc.includes('shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)'), true);
+    assert.equal(playerSrc.includes('private applySessionSwitchSpeedPolicy('), true);
+    assert.equal(playerSrc.includes('resolvePlayerSessionSpeedPolicy({'), true);
+    assert.equal(storySrc.includes('this.speedBeforeBoost = 1.0;'), true);
+    assert.equal(pipSrc.includes('PrefsStore.settings().speedResetPerVideo && this.avCtrl.getCurrentSpeed() !== 1.0'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AvPlayerController.ets', avSrc],
+      ['PlaybackTransport.ets', ptSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerPureHelpers.ets', helpersSrc],
+      ['StoryPage.ets', storySrc],
+      ['InAppPip.ets', pipSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

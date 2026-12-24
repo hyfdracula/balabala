@@ -42,12 +42,15 @@ import {
   PlaybackTransport,
   resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
+  shouldApplyNativeSpeedOnPrepare,
   shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
+  shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
   shouldSuppressTimeUpdateDuringSeek,
+  shouldSyncNativeSpeedOnResume,
   VideoRenderBox
 } from './PlaybackTransport';
 import {
@@ -443,6 +446,9 @@ export class AvPlayerController implements SystemMediaHost {
   private postPlayVerifySeekMs: number = 0;
   private currentSpeed: number = 1.0;
   private appliedNativeSpeedEnum: number = -1;
+  private nativePlayerSpeedDirty: boolean = false;
+  private nativePlayerEverNonDefaultSpeed: boolean = false;
+  private speedResetRetryCount: number = 0;
   private speedChangePending: boolean = false;
   private pendingNativeSpeed: number = -1;
   private speedDoneGuardTimer: number = -1;
@@ -1022,6 +1028,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.appliedNativeSpeedEnum = -1;
     this.speedChangePending = false;
     this.pendingNativeSpeed = -1;
+    this.speedResetRetryCount = 0;
     this.clearSpeedDoneGuardTimer();
     this.clearAvSessionSpeedSyncTimer();
   }
@@ -1068,8 +1075,22 @@ export class AvPlayerController implements SystemMediaHost {
         if (stNow === 'prepared' || stNow === 'playing' || stNow === 'paused') {
           this.applyNativeSpeed(av, queued, true);
         }
+      } else if (this.nativePlayerSpeedDirty &&
+        !this.liveStreamMode &&
+        this.mapSpeed(this.currentSpeed) === media.PlaybackSpeed.SPEED_FORWARD_1_00_X &&
+        this.speedResetRetryCount < 1) {
+        this.speedResetRetryCount += 1;
+        this.appliedNativeSpeedEnum = -1;
+        const stNow: string = this.getNativeState(av);
+        if (stNow === 'prepared' || stNow === 'playing' || stNow === 'paused') {
+          this.applyNativeSpeed(av, 1.0, false);
+        }
       }
     }, 450);
+    if (targetEnum !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X) {
+      this.nativePlayerSpeedDirty = true;
+      this.nativePlayerEverNonDefaultSpeed = true;
+    }
     try {
       av.setSpeed(targetEnum);
       this.appliedNativeSpeedEnum = targetEnum;
@@ -2752,8 +2773,11 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.player !== null) {
       const oldAv: media.AVPlayer = this.player;
       const realState: string = this.getNativeState(oldAv);
+      const effectiveForceRebuild: boolean = this.liveStreamMode
+        ? shouldRebuildAvPlayerForLiveStream(forceRebuild, this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed)
+        : forceRebuild;
       let needRebuild: boolean = shouldRebuildAvPlayerAfterResets(
-        this.reuseResetCount, forceRebuild, this.hadFatalError, realState
+        this.reuseResetCount, effectiveForceRebuild, this.hadFatalError, realState
       );
       if (!needRebuild && realState !== 'idle') {
         try {
@@ -2806,6 +2830,8 @@ export class AvPlayerController implements SystemMediaHost {
       this.unbindEvents(oldAv);
       this.player = null;
       this.reuseResetCount = 0;
+      this.nativePlayerSpeedDirty = false;
+      this.nativePlayerEverNonDefaultSpeed = false;
       this.currentState = 'idle';
       const oldLocalFd: number = this.activeLocalFd;
       this.activeLocalFd = -1;
@@ -2835,6 +2861,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.player = freshAv;
     this.reuseResetCount = 0;
+    this.nativePlayerSpeedDirty = false;
+    this.nativePlayerEverNonDefaultSpeed = false;
     this.currentState = 'idle';
     this.hadFatalError = false;
     this.bindEvents(freshAv);
@@ -2866,6 +2894,8 @@ export class AvPlayerController implements SystemMediaHost {
           return;
         }
         this.player = av;
+        this.nativePlayerSpeedDirty = false;
+        this.nativePlayerEverNonDefaultSpeed = false;
         this.currentState = 'idle';
         this.hadFatalError = false;
         this.bindEvents(av);
@@ -3520,7 +3550,10 @@ export class AvPlayerController implements SystemMediaHost {
         try {
           if (!this.liveStreamMode) {
             av.loop = this.loopSingle;
-            if (this.currentSpeed !== 1.0) {
+            if (shouldApplyNativeSpeedOnPrepare(this.liveStreamMode, this.currentSpeed, this.nativePlayerSpeedDirty)) {
+              if (Math.abs(this.currentSpeed - 1.0) <= 0.01 && this.nativePlayerSpeedDirty) {
+                DiagLog.record('PLAYER', 'prepared reset dirty native speed -> 1.0x');
+              }
               this.applyNativeSpeed(av, this.currentSpeed, false);
             } else {
               this.appliedNativeSpeedEnum = media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
@@ -3626,6 +3659,17 @@ export class AvPlayerController implements SystemMediaHost {
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
         this.applyAvOutputVolume(av);
+        if (shouldSyncNativeSpeedOnResume(
+          this.liveStreamMode,
+          'playing',
+          this.currentSpeed,
+          this.nativePlayerSpeedDirty,
+          this.appliedNativeSpeedEnum,
+          this.mapSpeed(this.currentSpeed),
+          this.speedChangePending
+        )) {
+          this.applyNativeSpeed(av, this.currentSpeed, false);
+        }
         this.syncPitchAudioSidecar();
         // 兜底校验：仅当流彻底忽略 prepared 态 seek 跌回片头 (<1.5s) 时补发一次精确跳转，避免长 GOP 误差触发二次向前回退
         if (!this.liveStreamMode && this.postPlayVerifySeekMs > 3000) {
@@ -3955,10 +3999,17 @@ export class AvPlayerController implements SystemMediaHost {
       const queued: number = this.pendingNativeSpeed;
       this.pendingNativeSpeed = -1;
       if (queued > 0 && this.mapSpeed(queued) !== this.appliedNativeSpeedEnum) {
+        if (speedEnum !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X ||
+          this.mapSpeed(queued) !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X) {
+          this.nativePlayerSpeedDirty = true;
+          this.nativePlayerEverNonDefaultSpeed = true;
+        }
         const stNow: string = this.getNativeState(av);
         if (stNow === 'prepared' || stNow === 'playing' || stNow === 'paused') {
           this.applyNativeSpeed(av, queued, true);
         }
+      } else if (this.sourceGen > 0) {
+        this.nativePlayerSpeedDirty = speedEnum !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
       }
     });
 
@@ -5153,7 +5204,11 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
     DiagLog.record('PLAYER', 'loadLive count=' + String(cleanUrls.length) + ' host0=' + NetUtil.extractHost(primaryUrl));
-    await this.loadDirectUrlInternal(gen, attempt, primaryUrl, 0, forceRebuild, true);
+    const liveForceRebuild: boolean = shouldRebuildAvPlayerForLiveStream(
+      forceRebuild,
+      this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed
+    );
+    await this.loadDirectUrlInternal(gen, attempt, primaryUrl, 0, liveForceRebuild, true);
   }
 
   async loadDirectUrl(
@@ -5518,7 +5573,15 @@ export class AvPlayerController implements SystemMediaHost {
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
       try {
-        if (!this.liveStreamMode && this.currentSpeed !== 1.0 && st !== 'completed') {
+        if (shouldSyncNativeSpeedOnResume(
+          this.liveStreamMode,
+          st,
+          this.currentSpeed,
+          this.nativePlayerSpeedDirty,
+          this.appliedNativeSpeedEnum,
+          this.mapSpeed(this.currentSpeed),
+          this.speedChangePending
+        )) {
           this.applyNativeSpeed(av, this.currentSpeed, false);
         }
         this.applyAvOutputVolume(av);
@@ -6578,12 +6641,15 @@ export class AvPlayerController implements SystemMediaHost {
         if (this.player !== null) {
           const av: media.AVPlayer = this.player;
           const resetsSnap: number = this.reuseResetCount;
+          const speedDirtySnap: boolean = this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed;
           this.player = null;
           this.reuseResetCount = 0;
+          this.nativePlayerSpeedDirty = false;
+          this.nativePlayerEverNonDefaultSpeed = false;
           this.unbindEvents(av);
           let recycled: boolean = false;
-          // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值且 reset 后确认为干净 idle 状态时才回收进热池
-          if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null)) {
+          // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值、未曾被设过非 1.0x 倍速且 reset 后确认为干净 idle 状态时才回收进热池
+          if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)) {
             try {
               await av.reset();
               if (this.getNativeState(av) === 'idle') {

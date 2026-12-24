@@ -8,10 +8,19 @@
 export type DynamicSwipeMode = 'direct' | 'damped' | 'follow';
 
 export type FollowCommitCacheAction = 'use_cache' | 'use_stale_and_refresh' | 'keep_empty' | 'fetch_loading';
+export type DynamicSlotViewPhase = 'skeleton' | 'spinner' | 'empty' | 'list';
 
 export const DYN_SWIPE_DIRECT: DynamicSwipeMode = 'direct';
 export const DYN_SWIPE_DAMPED: DynamicSwipeMode = 'damped';
 export const DYN_SWIPE_FOLLOW: DynamicSwipeMode = 'follow';
+export const DYN_FOLLOW_LOADING_WATCHDOG_MS: number = 12000;
+export const DYN_EMPTY_CACHE_TTL_MS: number = 20000;
+export const DYN_DRAG_PREWARM_CANCEL_SLOP_VP: number = 10;
+
+export interface DynamicViewportWindowPolicy {
+  overscanVp: number;
+  minVirtualizeCount: number;
+}
 
 export interface DynamicSwipeDragEval {
   dragOffsetX: number;
@@ -185,6 +194,119 @@ export function computeFollowPreviewItemLimit(resolvedCols: number): number {
 }
 
 /**
+ * 动态流视窗虚拟化策略（解决首屏 12 条动态全量同步挂载导致 300~430ms 主线程掉帧）：
+ * - 相邻跟手预览槽位严格按当前一屏可见条数裁剪（单列 2 张 / 双列 4 张），避免拖拽期主线程突增构建开销；
+ * - 活跃槽位从第 1 页即启用视窗虚拟化（minVirtualizeCount 按列数缩放而非固定 14），滚动时按需增量挂载。
+ */
+export function resolveDynamicViewportWindowPolicy(
+  resolvedCols: number,
+  isNeighborPreview: boolean,
+  viewportH: number
+): DynamicViewportWindowPolicy {
+  const safeCols: number = resolvedCols > 1 ? Math.floor(resolvedCols) : 1;
+  const safeVh: number = Number.isFinite(viewportH) && viewportH > 120 ? viewportH : 844;
+  if (isNeighborPreview) {
+    return {
+      overscanVp: Math.max(80, Math.round(safeVh * 0.12)),
+      minVirtualizeCount: Math.max(2, Math.min(8, safeCols * 2))
+    };
+  }
+  return {
+    overscanVp: Math.max(420, Math.round(safeVh * 0.65)),
+    minVirtualizeCount: Math.max(4, Math.min(10, safeCols * 3))
+  };
+}
+
+/**
+ * 判断相邻预取回包时是否应延后挂载预览卡片：
+ * - 松手收尾平滑滑入动画（100~140ms）进行中若立刻构建新卡片，会抢占主线程造成 150ms+ 动画停顿，
+ *   此时仅落盘缓存与状态，待滑入落地 commitFollowSwitch 一次性承接；
+ * - 手指仍在跟手拖拽时允许立即渲染轻量预览。
+ */
+export function shouldDeferFollowNeighborUiUpdate(followSnapping: boolean, dragActive: boolean): boolean {
+  return followSnapping && !dragActive;
+}
+
+/**
+ * 判断拖拽过程 `onActionUpdate` 是否可复用已准备好的相邻槽位状态，禁止对同一空动态/失败 UP 在每帧重复发请求。
+ */
+export function shouldReusePreparedFollowNeighbor(
+  sameNeighbor: boolean,
+  fetchedReady: boolean,
+  hasInFlight: boolean,
+  hasFreshCache: boolean
+): boolean {
+  if (!sameNeighbor) {
+    return false;
+  }
+  return fetchedReady || hasInFlight || hasFreshCache;
+}
+
+/**
+ * 统一解析双槽面板当前渲染阶段（无短路读取活跃态与相邻态，确保 ArkUI ViewPU 首次渲染即完整订阅双槽依赖，
+ * 杜绝 slot1 晋升为活跃槽位后因未订阅 loading/items 而卡死在两张空白骨架卡的问题）。
+ */
+export function resolveDynamicSlotViewPhase(
+  isActive: boolean,
+  activeLoading: boolean,
+  activeLen: number,
+  neighborLoading: boolean,
+  neighborLen: number,
+  followLoadingSkeletonOn: boolean
+): DynamicSlotViewPhase {
+  const loadingNow: boolean = isActive ? activeLoading : neighborLoading;
+  const countNow: number = isActive ? activeLen : neighborLen;
+  if (loadingNow && countNow === 0) {
+    return (!isActive || followLoadingSkeletonOn) ? 'skeleton' : 'spinner';
+  }
+  if (countNow === 0) {
+    return 'empty';
+  }
+  return 'list';
+}
+
+/**
+ * 识别 B 站明确限流错误（-509 / -799 / HTTP 429）：
+ * 命中后立即终止后续多级串行兜底重试，避免在两张骨架卡状态长时间阻塞并进一步触发风控。
+ */
+export function shouldSkipDynamicFeedFallbackOnError(code: number, statusCode: number): boolean {
+  return code === -509 || code === -799 || statusCode === 429;
+}
+
+/**
+ * 判定已确认的空动态缓存是否仍在短效保护窗口内（避免反复横滑经过无动态 UP 时每帧重拉）。
+ */
+export function isDynamicEmptyCacheFresh(
+  confirmedEmpty: boolean | undefined,
+  savedAt: number,
+  nowMs: number
+): boolean {
+  if (confirmedEmpty !== true) {
+    return false;
+  }
+  if (!Number.isFinite(savedAt) || !Number.isFinite(nowMs) || nowMs < savedAt) {
+    return false;
+  }
+  return (nowMs - savedAt) < DYN_EMPTY_CACHE_TTL_MS;
+}
+
+/**
+ * 判定手指在卡片上移动位移是否已超过点击容差，应立即中止投机性视频预热下载。
+ */
+export function shouldCancelTouchPrewarmByMove(
+  downX: number,
+  downY: number,
+  curX: number,
+  curY: number
+): boolean {
+  if (!Number.isFinite(downX) || !Number.isFinite(downY) || !Number.isFinite(curX) || !Number.isFinite(curY)) {
+    return false;
+  }
+  return Math.abs(curX - downX) > DYN_DRAG_PREWARM_CANCEL_SLOP_VP ||
+    Math.abs(curY - downY) > DYN_DRAG_PREWARM_CANCEL_SLOP_VP;
+}
+
+/**
  * 评估拖拽过程中的实时位移、相邻页坐标、浮标显隐、预加载与直接切换触发时机。
  */
 export function evaluateDynamicSwipeDrag(
@@ -291,7 +413,7 @@ export function evaluateDynamicSwipeDrag(
       showEdgeOverlay: false,
       paneOpacity: 1,
       shouldLoadMoreUps: nearEndLoadMore,
-      shouldPrefetchTarget: absX >= 6
+      shouldPrefetchTarget: true
     };
   }
 

@@ -1,3 +1,4 @@
+import { ComponentContent } from '@kit.ArkUI';
 import {
   BREAKPOINT_SM_END,
   resolveBangumiColumns,
@@ -13,6 +14,14 @@ import {
   VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import {
+  FloatingRefreshController,
+  FloatingRefreshTopSpacer,
+  createHiddenRefreshContent,
+  disposeHiddenRefreshContent
+} from '../../common/FloatingRefreshIndicator';
+import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { DiagLog } from '../../common/DiagLog';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
@@ -252,6 +261,9 @@ export struct HomeFeedCanvas {
   private degradedSessionKeys: Set<string> = new Set<string>();
 
   private scroller: Scroller = new Scroller();
+  private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private indexMap: Map<string, number> = new Map<string, number>();
   private appendOrderMap: Map<string, number> = new Map<string, number>();
   private heroCoverLatched: Map<string, string> = new Map<string, string>();
@@ -331,6 +343,7 @@ export struct HomeFeedCanvas {
   }
 
   aboutToAppear(): void {
+    this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.subIdStr = this.initialSubStr;
     this.subIdNum = this.initialSubNum;
     if (this.tabId === 'rcmd') {
@@ -357,14 +370,23 @@ export struct HomeFeedCanvas {
         this.pruneExternallyDislikedItems();
       }
       this.ensureLoaded(false);
-    } else if (this.lastScrollActiveFlag) {
-      this.lastScrollActiveFlag = false;
-      HomeRcmdCache.setScrollActive(false);
+    } else {
+      if (this.lastScrollActiveFlag) {
+        this.lastScrollActiveFlag = false;
+        HomeRcmdCache.setScrollActive(false);
+      }
+      if (!this.refreshing) {
+        this.pullRefreshCtrl.reset();
+      }
     }
   }
 
   aboutToDisappear(): void {
     this.saveCurrentToCache();
+    this.touchPrewarm.clear();
+    this.pullRefreshCtrl.reset();
+    disposeHiddenRefreshContent(this.hiddenRefreshContent);
+    this.hiddenRefreshContent = undefined;
     if (this.lastScrollActiveFlag) {
       this.lastScrollActiveFlag = false;
       HomeRcmdCache.setScrollActive(false);
@@ -2419,11 +2441,17 @@ export struct HomeFeedCanvas {
   }
 
   build() {
-    Refresh({ refreshing: $$this.refreshing }) {
+    Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
       Scroll(this.scroller) {
         Column({ space: 10 }) {
-          // 顶部导航留白（避让完全悬浮的液态玻璃顶栏与分区子栏）
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()))
+          // 顶部导航留白 + 紧跟首行卡片的下拉刷新圆圈（避让悬浮液态玻璃顶栏且不阻断上滑玻璃穿透）
+          FloatingRefreshTopSpacer({
+            topPadVp: FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()),
+            refreshing: this.refreshing,
+            triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+            indicatorId: 'home_pull_refresh_' + this.currentCacheKey(),
+            controller: this.pullRefreshCtrl
+          })
 
           if (this.loading && (this.tabId === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0)) {
             Column({ space: 12 }) {
@@ -2563,11 +2591,7 @@ export struct HomeFeedCanvas {
                   .onTouch((ev: TouchEvent) => {
                     if (bIdx < this.bangumis.length) {
                       const bm: BangumiCardItem = this.bangumis[bIdx];
-                      if (ev.type === TouchType.Down) {
-                        PlayPreloadCache.warmBangumi(bm.seasonId, bm.epId, true);
-                      } else if (ev.type === TouchType.Cancel) {
-                        PlayPreloadCache.cancelTouchBangumi(bm.seasonId, bm.epId);
-                      }
+                      this.touchPrewarm.handleBangumiTouch(ev, bm.seasonId, bm.epId);
                     }
                   })
                   .onClick(() => {
@@ -2769,11 +2793,7 @@ export struct HomeFeedCanvas {
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onTouch((ev: TouchEvent) => {
                       if (!hero.isLive && hero.bvid !== '') {
-                        if (ev.type === TouchType.Down) {
-                          PlayPreloadCache.warmOnTouch(hero.bvid, hero.cid);
-                        } else if (ev.type === TouchType.Cancel) {
-                          PlayPreloadCache.cancelTouchPrewarm(hero.bvid, hero.cid);
-                        }
+                        this.touchPrewarm.handleVideoTouch(ev, hero.bvid, hero.cid);
                       }
                     })
                     .gesture(
@@ -3141,6 +3161,14 @@ export struct HomeFeedCanvas {
         }
       })
     }
+    .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+    .pullToRefresh(true)
+    .onOffsetChange((offset: number) => {
+      this.pullRefreshCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+    })
+    .onStateChange((state: RefreshStatus) => {
+      this.pullRefreshCtrl.notifyState(state);
+    })
     .onRefreshing(() => {
       Haptics.soft();
       this.topBarTracker.reset(0);
