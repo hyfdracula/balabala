@@ -12,7 +12,17 @@ export const VOL_MIN_ACTIVE_FINE_GAIN: number = 0.04;
 export const VOL_FINE_GAIN_EPS: number = 0.004;
 export const VOL_EXTERNAL_SYNC_IDLE_MS: number = 800;
 export const VOL_WARMUP_READY_MS: number = 650;
-export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 6;
+export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 8;
+/** 按需冷挂载尚未确认就绪时的校验轮询间隔（ms），缩短至 100ms 使扩展就绪后中段立即追平。 */
+export const VOL_PANEL_COLD_RETRY_DELAY_MS: number = 100;
+/** 扩展已确认就绪后的稳态校验轮询间隔（ms）。 */
+export const VOL_PANEL_WARM_RETRY_DELAY_MS: number = 140;
+/** 触摸音量手势确认落地后的延迟卸载时长（ms）：兼顾紧邻二次微调与尽快归还物理音量键原生条。 */
+export const VOL_PANEL_SYNCED_UNMOUNT_MS: number = 380;
+/** 外接键盘连续音量按键确认落地后的延迟卸载时长（ms）：保活连按手感，停手后自动卸载归还物理键。 */
+export const VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS: number = 900;
+/** 同步校验尚未确认落地时的保底最大驻留卸载时长（ms），杜绝 `AVVolumePanel` 异常常驻泄漏。 */
+export const VOL_PANEL_FALLBACK_UNMOUNT_MS: number = 1400;
 /** 无极音量相对震感步距（2% 触发一次轻点，消除 15 级固定网格 6.67% 起手死区并自带 ±2% 对称防抖滞回）。 */
 export const VOL_HAPTIC_STEP_RATIO: number = 0.02;
 export const VOL_HAPTIC_STEP_EPS: number = 1e-6;
@@ -408,11 +418,29 @@ export function playerCanMountVolPanelNow(input: VolPanelWarmPolicyInput): boole
     input.sysVolReady;
 }
 
-/** 是否应在当前播放页前台可见期间保持 AVVolumePanel 预热常驻（消除首次及每次冷挂载 400~550ms 延迟）。 */
-export function playerShouldKeepVolPanelWarm(input: VolPanelWarmPolicyInput): boolean {
-  return playerCanMountVolPanelNow(input) &&
-    input.verticalGestureMode !== 'off' &&
-    input.rightSlideVolume;
+/**
+ * 是否应在当前播放页前台空闲期间保持 `AVVolumePanel` 常驻挂载：
+ * 鸿蒙运行期实证表明，挂载带离屏坐标 `position: { x: -1, y: -1 }` 的 `AVVolumePanel` 时，
+ * 系统 `AVVolumeExtension` 会持续订阅物理 `KEYCODE_VOLUME_UP/DOWN` 并以 `updateUi=0` 下发，
+ * 导致手机按侧边音量键时声音变化但系统原生音量条（`SCBVolumePanel`）完全不出现；
+ * 而动态切换 `volumeParameter` 同样会触发 `UIExtensionComponent` 销毁重建。
+ * 因此空闲态必须返回 `false`（绝不常驻挂着 `AVVolumePanel`），仅在手势/键盘调节期间按需挂载并在同步落地后迅速卸载。
+ */
+export function playerShouldKeepVolPanelWarm(_input: VolPanelWarmPolicyInput): boolean {
+  return false;
+}
+
+/** 决策手势/键盘调音量结束后的 `AVVolumePanel` 卸载延迟（ms）。 */
+export function playerResolveVolPanelPostSessionUnmountMs(synced: boolean, isKeyboardSession: boolean): number {
+  if (!synced) {
+    return VOL_PANEL_FALLBACK_UNMOUNT_MS;
+  }
+  return isKeyboardSession ? VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS : VOL_PANEL_SYNCED_UNMOUNT_MS;
+}
+
+/** 决策 `AVVolumePanel` 同步校验的下一次轮询间隔（ms）：冷挂载未确认期加密至 100ms 加速中段追平。 */
+export function playerResolveVolPanelVerifyRetryMs(panelConfirmedReady: boolean): number {
+  return panelConfirmedReady ? VOL_PANEL_WARM_RETRY_DELAY_MS : VOL_PANEL_COLD_RETRY_DELAY_MS;
 }
 
 /**

@@ -737,6 +737,10 @@ export struct StoryTopSubtitlePill {
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @Prop pillFontSize: number = 11;
+  @Prop pillPadH: number = 9;
+  @Prop pillHeight: number = 30;
+  @Prop minimalChrome: boolean = false;
 
   @StorageLink('playbackRev') playbackRev: number = 0;
 
@@ -764,14 +768,15 @@ export struct StoryTopSubtitlePill {
       active: this.isActive(),
       available: this.isAvailable(),
       boldInactive: false,
-      fontSize: 11,
-      padH: this.stageW < 360 ? 7 : 9,
+      fontSize: this.pillFontSize,
+      padH: this.pillPadH,
       padV: 0,
-      pillHeight: 30,
+      pillHeight: this.pillHeight,
       immersive: this.immersive,
       inScope: this.inScope,
       themeDark: this.themeDark,
       materialQuality: this.materialQuality,
+      minimalChrome: this.minimalChrome,
       onTap: () => {
         this.onTap();
       },

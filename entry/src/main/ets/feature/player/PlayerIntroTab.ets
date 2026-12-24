@@ -70,7 +70,9 @@ import {
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   PlayerIntroRelatedLayout,
-  resolvePlayerIntroRelatedLayout
+  PlayerIntroSectionStyle,
+  resolvePlayerIntroRelatedLayout,
+  resolvePlayerIntroSectionStyle
 } from './PlayerInfoBoxStylePolicy';
 import { PlayerStaffStripView } from './PlayerStaffStrip';
 import {
@@ -1123,6 +1125,10 @@ export struct PlayerIntroTabView {
     return resolvePlayerIntroRelatedLayout(this.playerInfoBoxStyle, this.isCompactSplit, this.horizontalPad());
   }
 
+  private introSecStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
+
   private isCinemaSubtitle(): boolean {
     const s: string = this.ownerSubtitle;
     return s.startsWith('影视') || s.startsWith('电影') || s.startsWith('电视剧') ||
@@ -1462,9 +1468,11 @@ export struct PlayerIntroTabView {
                   .fontSize(12.5)
                   .fontColor([this.pal.accent])
               }
-              .padding({ left: 8, right: 6, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.accentSoft)
+              .padding(this.introSecStyle().continuous
+                ? { left: 2, right: 0, top: 3, bottom: 3 }
+                : { left: 8, right: 6, top: 3, bottom: 3 })
+              .borderRadius(this.introSecStyle().continuous ? 0 : Tokens.rPill)
+              .backgroundColor(this.introSecStyle().continuous ? Color.Transparent : this.pal.accentSoft)
               .onClick(() => {
                 this.onOpenEpisodePicker('parts');
               })
@@ -1479,11 +1487,15 @@ export struct PlayerIntroTabView {
                     .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
                     .fontColor(item.active ? this.pal.accent : this.pal.fg)
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(item.active ? this.pal.accentSoft : this.pal.surface2)
+                    .borderRadius(this.introSecStyle().chipRadius)
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
                     .border({
-                      width: item.active ? 1 : 0,
-                      color: this.pal.accent
+                      width: item.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: item.active ? this.pal.accent : this.pal.line
                     })
                     .constraintSize({ maxWidth: 180 })
                     .maxLines(1)
@@ -1549,7 +1561,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedPartSig = '';
             })
           }
+          .id('player_intro_parts_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -1580,9 +1597,18 @@ export struct PlayerIntroTabView {
                       .constraintSize({ maxWidth: 160 })
                   }
                   .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                  .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                  .borderRadius(this.introSecStyle().chipRadius)
+                  .backgroundColor(entry.active
+                    ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                    : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                  .border({
+                    width: entry.active
+                      ? this.introSecStyle().chipActiveBorderWidth
+                      : this.introSecStyle().chipBorderWidth,
+                    color: entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                      : this.pal.line
+                  })
                   .alignItems(VerticalAlign.Center)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                   .onClick(() => {
@@ -1638,7 +1664,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedSegmentSig = '';
             })
           }
+          .id('player_intro_segments_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -1682,7 +1713,7 @@ export struct PlayerIntroTabView {
                         Image(entry.vp.imgUrl)
                           .width(120)
                           .height(66)
-                          .borderRadius(Tokens.rSm)
+                          .borderRadius(this.introSecStyle().chapterCoverRadius)
                           .objectFit(ImageFit.Cover)
                           .backgroundColor(this.pal.surface3)
                         Row({ space: 4 }) {
@@ -1716,10 +1747,19 @@ export struct PlayerIntroTabView {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width(120)
                     }
-                    .padding(6)
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                    .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                    .padding(this.introSecStyle().chapterCardPad)
+                    .borderRadius(this.introSecStyle().chapterCardRadius)
+                    .backgroundColor(entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                    .border({
+                      width: entry.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: entry.active
+                        ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                        : this.pal.line
+                    })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       this.onSeekToChapter(entry.vp);
@@ -1731,7 +1771,7 @@ export struct PlayerIntroTabView {
                         .fontWeight(FontWeight.Bold)
                         .fontColor(entry.active ? this.pal.accentInk : this.pal.accent)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(5)
+                        .borderRadius(this.introSecStyle().continuous ? 3 : 5)
                         .backgroundColor(entry.active ? this.pal.accent : this.pal.accentSoft)
                       Text(entry.vp.content)
                         .fontSize(Tokens.fsCaption)
@@ -1742,9 +1782,18 @@ export struct PlayerIntroTabView {
                         .constraintSize({ maxWidth: 164 })
                     }
                     .padding({ left: 9, right: 10, top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                    .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                    .borderRadius(this.introSecStyle().chipRadius)
+                    .backgroundColor(entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                    .border({
+                      width: entry.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: entry.active
+                        ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                        : this.pal.line
+                    })
                     .alignItems(VerticalAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
@@ -1801,7 +1850,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedChapterSig = '';
             })
           }
+          .id('player_intro_chapters_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -2116,12 +2170,16 @@ export struct PlayerIntroTabView {
                       .justifyContent(FlexAlign.Start)
                     }
                     .width(138)
-                    .borderRadius(Tokens.rMd)
+                    .borderRadius(this.introSecStyle().seasonEpRadius)
                     .clip(true)
-                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().seasonCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal)))
                     .border({
-                      width: item.active ? 1.5 : 0.5,
-                      color: item.active ? this.pal.accent : this.pal.lineSoft
+                      width: item.active ? 1.5 : (this.introSecStyle().seasonCardFlat ? 0.75 : 0.5),
+                      color: item.active
+                        ? this.pal.accent
+                        : (this.introSecStyle().seasonCardFlat ? this.pal.line : this.pal.lineSoft)
                     })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
@@ -2174,11 +2232,15 @@ export struct PlayerIntroTabView {
                       })
                     }
                     .padding({ left: 8, right: 10, top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rSm)
-                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
+                    .borderRadius(this.introSecStyle().seasonEpTextRadius)
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().seasonCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal)))
                     .border({
-                      width: item.active ? 1 : 0.5,
-                      color: item.active ? this.pal.accent : this.pal.lineSoft
+                      width: item.active ? 1 : (this.introSecStyle().seasonCardFlat ? 0.75 : 0.5),
+                      color: item.active
+                        ? this.pal.accent
+                        : (this.introSecStyle().seasonCardFlat ? this.pal.line : this.pal.lineSoft)
                     })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
@@ -2241,10 +2303,14 @@ export struct PlayerIntroTabView {
           }
           .id('player_season_preview_card')
           .width('100%')
-          .padding(12)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(this.pal.accentTintCard)
-          .border({ width: 1, color: this.pal.accentTintBorder })
+          .padding(this.introSecStyle().seasonCardFlat
+            ? { left: 0, right: 0, top: 2, bottom: 10 }
+            : this.introSecStyle().seasonCardPad)
+          .borderRadius(this.introSecStyle().seasonCardRadius)
+          .backgroundColor(this.introSecStyle().seasonCardFlat ? Color.Transparent : this.pal.accentTintCard)
+          .border(this.introSecStyle().seasonCardFlat
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 1, color: this.pal.accentTintBorder })
           .alignItems(HorizontalAlign.Start)
           } else {
             // 官方精简单行合集横条：不挂载内层横向预览 List，避免左滑进入评论区时误滑合集视频
@@ -2383,15 +2449,19 @@ export struct PlayerIntroTabView {
               this.seasonCanSubscribe
             ).accessibilityLabel)
             .width('100%')
-            .padding({
-              left: this.isCompactSplit ? 10 : 12,
-              right: this.isCompactSplit ? 8 : 10,
-              top: 10,
-              bottom: 10
-            })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.pal.accentTintCard)
-            .border({ width: 0.5, color: this.pal.accentTintBorder })
+            .padding(this.introSecStyle().seasonCardFlat
+              ? { left: 0, right: 0, top: 8, bottom: 10 }
+              : {
+                  left: this.isCompactSplit ? 10 : 12,
+                  right: this.isCompactSplit ? 8 : 10,
+                  top: 10,
+                  bottom: 10
+                })
+            .borderRadius(this.introSecStyle().seasonCompactRadius)
+            .backgroundColor(this.introSecStyle().seasonCardFlat ? Color.Transparent : this.pal.accentTintCard)
+            .border(this.introSecStyle().seasonCardFlat
+              ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+              : { width: 0.5, color: this.pal.accentTintBorder })
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
             .onClick(() => {
@@ -2453,7 +2523,7 @@ export struct PlayerIntroTabView {
                 .id('player_up_collections_more_btn')
                 .accessibilityText('查看 UP 主全部合集与系列')
                 .padding({ left: 9, right: 7, top: 5.5, bottom: 5.5 })
-                .borderRadius(Tokens.rPill)
+                .borderRadius(this.introSecStyle().collectionPillRadius)
                 .backgroundColor(this.pal.accentSoft)
                 .border({ width: 0.5, color: this.pal.accentTintBorder })
                 .alignItems(VerticalAlign.Center)
@@ -2508,7 +2578,7 @@ export struct PlayerIntroTabView {
                 Image(this.introVideoBgmTracks()[0].coverUrl)
                   .width('100%')
                   .height('100%')
-                  .borderRadius(8)
+                  .borderRadius(this.introSecStyle().bgmCoverRadius)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(this.pal.surface3)
                 Stack({ alignContent: Alignment.Center }) {
@@ -2533,7 +2603,7 @@ export struct PlayerIntroTabView {
               }
               .width(this.isCompactSplit ? 30 : 34)
               .height(this.isCompactSplit ? 30 : 34)
-              .borderRadius(8)
+              .borderRadius(this.introSecStyle().bgmCoverRadius)
               .backgroundColor(this.pal.accentSoft)
               .flexShrink(0)
             }
@@ -2579,15 +2649,19 @@ export struct PlayerIntroTabView {
           .id('player_bgm_entry_bar')
           .accessibilityText(formatBgmEntryLabel(this.introVideoBgmTracks()))
           .width('100%')
-          .padding({
-            left: this.isCompactSplit ? 8 : 10,
-            right: this.isCompactSplit ? 8 : 10,
-            top: 8,
-            bottom: 8
-          })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(this.pal.surface2)
-          .border({ width: 0.5, color: this.pal.lineSoft })
+          .padding(this.introSecStyle().bgmBarFlat
+            ? { left: 0, right: 0, top: 6, bottom: 10 }
+            : {
+                left: this.isCompactSplit ? 8 : 10,
+                right: this.isCompactSplit ? 8 : 10,
+                top: 8,
+                bottom: 8
+              })
+          .borderRadius(this.introSecStyle().bgmBarRadius)
+          .backgroundColor(this.introSecStyle().bgmBarFlat ? Color.Transparent : this.pal.surface2)
+          .border(this.introSecStyle().bgmBarFlat
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0.5, color: this.pal.lineSoft })
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
           .onClick(() => {
@@ -2880,6 +2954,11 @@ struct PlayerIntroCollectionsAllPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Row({ space: 4 }) {
@@ -2894,7 +2973,7 @@ struct PlayerIntroCollectionsAllPill {
     }
     .id('player_up_collections_all_btn')
     .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-    .borderRadius(Tokens.rPill)
+    .borderRadius(this.secStyle().collectionPillRadius)
     .backgroundColor(this.pal.accentSoft)
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2916,6 +2995,11 @@ struct PlayerIntroCollectionPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Row({ space: 4 }) {
@@ -2941,11 +3025,15 @@ struct PlayerIntroCollectionPill {
     }
     .id(this.chipId)
     .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-    .borderRadius(Tokens.rPill)
-    .backgroundColor(this.isLiveReplay ? this.pal.accentSoft : this.pal.surface2)
+    .borderRadius(this.secStyle().collectionPillRadius)
+    .backgroundColor(this.isLiveReplay
+      ? this.pal.accentSoft
+      : (this.secStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
     .border({
-      width: 0.5,
-      color: this.isLiveReplay ? this.pal.accentTintBorder : this.pal.lineSoft
+      width: this.secStyle().chipTransparentBg ? 0.75 : 0.5,
+      color: this.isLiveReplay
+        ? this.pal.accentTintBorder
+        : (this.secStyle().chipTransparentBg ? this.pal.line : this.pal.lineSoft)
     })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2964,6 +3052,11 @@ struct PlayerIntroVideoTagPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Text('# ' + this.tag)
@@ -2973,9 +3066,12 @@ struct PlayerIntroVideoTagPill {
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .constraintSize({ maxWidth: this.maxWidth })
       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(this.pal.surface2)
-      .border({ width: 0.5, color: this.pal.lineSoft })
+      .borderRadius(this.secStyle().tagPillRadius)
+      .backgroundColor(this.secStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2)
+      .border({
+        width: this.secStyle().chipTransparentBg ? 0.75 : 0.5,
+        color: this.secStyle().chipTransparentBg ? this.pal.line : this.pal.lineSoft
+      })
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         Haptics.tap();

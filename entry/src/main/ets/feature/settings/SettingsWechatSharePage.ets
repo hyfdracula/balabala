@@ -1,8 +1,7 @@
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -36,7 +35,11 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   VividSpinIcon,
-  settingsCardBorder
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 interface WechatOptionItem {
@@ -94,6 +97,7 @@ export struct SettingsWechatSharePage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -407,10 +411,10 @@ export struct SettingsWechatSharePage {
                 }, (opt: WechatOptionItem) => opt.id + '_' + (normalizeWechatShareStyle(this.cfg.wechatShareStyle) === opt.id ? '1' : '0'))
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'wx_style'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'wx_style', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -495,10 +499,10 @@ export struct SettingsWechatSharePage {
                 }, (opt: WechatOptionItem) => opt.id + '_' + (normalizeWechatShareScene(this.cfg.wechatShareScene) === opt.id ? '1' : '0'))
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'wx_scene'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'wx_scene', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -705,10 +709,10 @@ export struct SettingsWechatSharePage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'wx_creds'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'wx_creds', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -754,10 +758,10 @@ export struct SettingsWechatSharePage {
               }
               .width('100%')
               .padding(14)
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'wx_guide'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'wx_guide', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -780,7 +784,7 @@ export struct SettingsWechatSharePage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

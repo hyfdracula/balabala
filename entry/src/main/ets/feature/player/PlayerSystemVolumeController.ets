@@ -9,9 +9,12 @@ import { PlayerVolumePanelModel } from './PlayerVolumePanelHost';
 import {
   playerCanMountVolPanelNow,
   playerComputeVolumeDragSpan,
+  playerResolveVolPanelPostSessionUnmountMs,
+  playerResolveVolPanelVerifyRetryMs,
   playerShouldKeepVolPanelWarm,
   PlayerVolumeState,
   VOL_MAX_SYNC_RETRY_ATTEMPTS,
+  VOL_PANEL_COLD_RETRY_DELAY_MS,
   VOL_PANEL_DRAG_LAG_NUDGE_MS,
   VOL_WARMUP_READY_MS,
   VolPanelWarmPolicyInput,
@@ -38,7 +41,8 @@ export interface PlayerSystemVolumeHost {
 /**
  * 鸿蒙系统媒体音量（AudioVolumeManager + AVVolumePanel）与播放器流内无极增益统一控制器：
  * - 纯规则与状态机由 PlayerVolumeRules.PlayerVolumeState 承载，本类负责 AudioKit 订阅、
- *   AVVolumePanel 预热常驻/卸载、冷挂载与中段丢包校验推齐、物理音量键接管与键盘音量快捷键闭环；
+ *   AVVolumePanel 按需挂载与同步后及时卸载（闲置期绝不常驻以免抢占物理音量键原生系统条）、
+ *   冷挂载与中段丢包校验推齐、物理音量键外部对齐与键盘音量快捷键闭环；
  * - 全部定时器收口至宿主 PlayerSessionScope，离页 release() 完整注销 streamVolumeChange 监听并卸载面板。
  */
 export class PlayerSystemVolumeController {
@@ -46,6 +50,7 @@ export class PlayerSystemVolumeController {
   private readonly host: PlayerSystemVolumeHost;
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
+  private volPanelKeyboardSession: boolean = false;
   private preMuteVolRatio: number = 0.7;
   private isKeyboardMuted: boolean = false;
 
@@ -55,13 +60,17 @@ export class PlayerSystemVolumeController {
 
   clearSyncTimers(): void {
     const scope: PlayerSessionScope = this.host.getSessionScope();
-    scope.cancelPage('vol.panelHide');
     scope.cancelPage('vol.syncRetry');
     scope.cancelPage('vol.syncNudge');
   }
 
+  clearHideTimer(): void {
+    this.host.getSessionScope().cancelPage('vol.panelHide');
+  }
+
   clearAllTimers(): void {
     this.clearSyncTimers();
+    this.clearHideTimer();
     const scope: PlayerSessionScope = this.host.getSessionScope();
     scope.cancelPage('vol.warmup');
     scope.cancelPage('vol.warmReady');
@@ -92,26 +101,40 @@ export class PlayerSystemVolumeController {
   unmountPanel(): void {
     this.clearAllTimers();
     this.state.panelConfirmedReady = false;
+    this.volPanelKeyboardSession = false;
     this.host.getPanelModel().unmount();
+  }
+
+  scheduleIdleUnmount(synced: boolean): void {
+    if (!this.host.getPanelModel().mounted || this.host.isDraggingVolume() || this.canKeepPanelWarm(true)) {
+      return;
+    }
+    const delayMs: number = playerResolveVolPanelPostSessionUnmountMs(synced, this.volPanelKeyboardSession);
+    this.host.getSessionScope().schedulePage('vol.panelHide', delayMs, () => {
+      if (!this.host.isDraggingVolume() && !this.canKeepPanelWarm(true)) {
+        this.unmountPanel();
+      }
+    });
   }
 
   ensureWarmIfEligible(): void {
     if (!this.state.sysVolReady) {
       return;
     }
-    if (!this.canKeepPanelWarm(true)) {
-      if (!this.host.isDraggingVolume() && !this.host.getSessionScope().hasPageTimer('vol.panelHide')) {
-        this.unmountPanel();
-      }
-      return;
-    }
+    const idleNow: boolean = !this.host.isDraggingVolume() && !this.host.getSessionScope().hasPageTimer('vol.panelHide');
     const cur: number = this.readFreshSystemVolume();
-    if (this.state.reconcileFreshStep(cur)) {
+    if (idleNow && this.state.reconcileFreshStep(cur)) {
       this.state.syncExternal(cur);
       const ctrl: AvPlayerController | null = this.host.getAvCtrl();
       if (ctrl !== null) {
         ctrl.setVolume(1.0);
       }
+    }
+    if (!this.canKeepPanelWarm(true)) {
+      if (idleNow && this.host.getPanelModel().mounted) {
+        this.unmountPanel();
+      }
+      return;
     }
     this.mountPanelAt(cur);
   }
@@ -159,6 +182,9 @@ export class PlayerSystemVolumeController {
         );
         if (out.clearSyncRetry) {
           this.clearSyncTimers();
+          if (this.host.getPanelModel().mounted && !this.host.isDraggingVolume()) {
+            this.scheduleIdleUnmount(true);
+          }
         }
         if (out.syncPanelLevel) {
           this.host.getPanelModel().setLevel(out.panelLevel);
@@ -202,6 +228,10 @@ export class PlayerSystemVolumeController {
         ctrl.setVolume(res.playerGain);
       }
       if (res.decision === 'already_synced' || res.decision === 'stop') {
+        if (!this.host.isDraggingVolume() &&
+          (res.decision === 'already_synced' || !this.host.getSessionScope().hasPageTimer('vol.panelHide'))) {
+          this.scheduleIdleUnmount(true);
+        }
         return;
       }
       if (res.decision === 'retry_later') {
@@ -218,7 +248,7 @@ export class PlayerSystemVolumeController {
         latestPanel.setLevel(this.state.targetSysVolStep);
         this.state.volSyncRetryAttempts += 1;
         if (this.state.volSyncRetryAttempts < VOL_MAX_SYNC_RETRY_ATTEMPTS) {
-          this.runVerifyCheck(140);
+          this.runVerifyCheck(playerResolveVolPanelVerifyRetryMs(this.state.panelConfirmedReady));
         }
       });
     });
@@ -232,33 +262,32 @@ export class PlayerSystemVolumeController {
     this.runVerifyCheck(delayMs);
   }
 
-  finishPanelSession(verifyNow: boolean): void {
+  finishPanelSession(verifyNow: boolean, isKeyboardSession: boolean = false): void {
     if (!this.host.getPanelModel().mounted) {
       return;
     }
+    this.volPanelKeyboardSession = isKeyboardSession;
+    const syncedNow: boolean = this.state.panelConfirmedReady &&
+      this.state.confirmedSysVol === this.state.targetSysVolStep;
     if (verifyNow) {
-      this.scheduleVerifySync(120);
+      this.scheduleVerifySync(this.state.panelConfirmedReady ? 120 : VOL_PANEL_COLD_RETRY_DELAY_MS);
     }
-    if (!this.canKeepPanelWarm(true)) {
-      this.host.getSessionScope().schedulePage('vol.panelHide', 1200, () => {
-        if (!this.canKeepPanelWarm(true)) {
-          this.unmountPanel();
-        }
-      });
-    }
+    this.scheduleIdleUnmount(syncedNow);
   }
 
   beginSlideGesture(offsetY: number): number {
+    this.volPanelKeyboardSession = false;
     this.clearSyncTimers();
+    this.clearHideTimer();
     if (!this.state.sysVolReady) {
       this.initSystemVolume();
     }
     const curVol: number = this.state.sysVolReady ? this.readFreshSystemVolume() : 0;
     const startStep: number = this.state.beginGesture(curVol, offsetY);
-    if (this.state.sysVolReady) {
+    if (this.state.sysVolReady && this.canKeepPanelWarm(false)) {
       const wasMounted: boolean = this.mountPanelAt(startStep);
       if (!wasMounted || !this.state.panelConfirmedReady) {
-        this.scheduleVerifySync(100);
+        this.scheduleVerifySync(VOL_PANEL_COLD_RETRY_DELAY_MS);
       }
     }
     this.host.onVolumeHudRatio(this.state.volStartRatio);
@@ -317,6 +346,8 @@ export class PlayerSystemVolumeController {
   }
 
   prepareKeyboardSync(): void {
+    this.clearHideTimer();
+    this.volPanelKeyboardSession = true;
     if (!this.state.sysVolReady) {
       this.initSystemVolume();
     }
@@ -333,7 +364,7 @@ export class PlayerSystemVolumeController {
     if (!this.state.sysVolReady) {
       return;
     }
-    this.finishPanelSession(true);
+    this.finishPanelSession(true, true);
   }
 
   toggleKeyboardMute(): void {

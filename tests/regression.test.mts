@@ -904,12 +904,18 @@ import {
   playerInfoBoxStyleFullLabel,
   playerInfoBoxStyleShortLabel,
   playerInfoBoxStyleToastText,
+  resolveCompactGridCardBoxLayout,
+  resolveDetailBodyBoxLayout,
+  resolveDynamicFeedBoxLayout,
   resolveHomeFeedCardBoxLayout,
   resolveHomeFeedOuterPadH,
   resolveLiveChatBoxLayout,
+  resolveMinePageBoxLayout,
   resolvePlayerCommentBoxLayout,
   resolvePlayerIntroRelatedLayout,
+  resolvePlayerIntroSectionStyle,
   resolvePlayerPanelUsesSurfaceBg,
+  resolveSettingsBoxLayout,
   resolveSiblingCommentBoxLayout,
   resolveSubReplyPreviewRadius,
   resolveVideoListBoxLayout
@@ -1449,12 +1455,15 @@ import {
   CTRL_SCALE_PCT_MIN,
   defaultPlayerControlLayout,
   detectPlayerLayoutPreset,
+  FS_CTRL_SCALE_FOLLOW,
   fsStatusQuickSideShortLabel,
   isPlayerControlLayoutDefault,
   normalizeControlChromeStyle,
   normalizeControlScalePct,
+  normalizeFsControlScalePct,
   normalizePlayerControlLayout,
   playerLayoutSummaryText,
+  resolveEffectiveControlScalePct,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
   resolveFsClockFloatEdgePad,
@@ -1466,7 +1475,10 @@ import {
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
   resolvePlayerControlMetrics,
-  resolvePlayerControlSlots
+  resolvePlayerControlSlots,
+  resolveStoryControlMetrics,
+  storyScaledRailEstimatedHeight,
+  storyScaledTopBarHostHeight
 } from '../entry/src/main/ets/feature/player/PlayerControlLayout.ets';
 import {
   fsStatusItemCount,
@@ -1561,7 +1573,9 @@ import {
   playerComputeVolumeDragSpan,
   playerEvalVolumeHaptic,
   playerResolveStreamVolumeAction,
+  playerResolveVolPanelPostSessionUnmountMs,
   playerResolveVolPanelSyncDecision,
+  playerResolveVolPanelVerifyRetryMs,
   playerResolveVolumeHapticEdge,
   playerShouldApplyFineGain,
   playerShouldKeepVolPanelWarm,
@@ -1569,7 +1583,13 @@ import {
   VOL_EXTERNAL_SYNC_IDLE_MS,
   VOL_HAPTIC_MIN_INTERVAL_MS,
   VOL_HAPTIC_STEP_RATIO,
+  VOL_MAX_SYNC_RETRY_ATTEMPTS,
+  VOL_PANEL_COLD_RETRY_DELAY_MS,
   VOL_PANEL_DRAG_LAG_NUDGE_MS,
+  VOL_PANEL_FALLBACK_UNMOUNT_MS,
+  VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS,
+  VOL_PANEL_SYNCED_UNMOUNT_MS,
+  VOL_PANEL_WARM_RETRY_DELAY_MS,
   VolumeHapticTracker
 } from '../entry/src/main/ets/feature/player/PlayerVolumeRules.ets';
 import {
@@ -1899,6 +1919,26 @@ import {
   toggleMineShortcut
 } from '../entry/src/main/ets/feature/mine/MineShortcutsConfig.ets';
 import { LivePanelDataStore, PlayerPanelDataStore } from '../entry/src/main/ets/feature/player/PlayerPanelDataStore.ets';
+import {
+  buildStablePlaylistEntries,
+  cyclePlaylistLoopMode,
+  formatPlaylistFsBadgeText,
+  formatPlaylistProgressText,
+  isSamePlaylistItemTarget,
+  normalizePlayerPlaylistKind,
+  PLAYER_PLAYLIST_BAR_CLEARANCE_VP,
+  PLAYER_PLAYLIST_BAR_FAB_LIFT_VP,
+  playlistItemIdentityKey,
+  removePlaylistItemByKey,
+  resolveActivePlaylistIndex,
+  resolvePlayerFabLiftForPlaylistBar,
+  resolvePlayerPlaylistBottomClearanceVp,
+  resolvePlaylistDisplayTitle,
+  resolvePlaylistKindBadge,
+  resolvePlaylistStepTarget,
+  shouldShowPlayerPlaylistBar,
+  shouldShowPlaylistKindBadge
+} from '../entry/src/main/ets/feature/player/PlayerPlaylistRules.ets';
 import {
   canFollowStaffMember,
   extractStaffMids,
@@ -17118,15 +17158,21 @@ describe('Suite 86: Real-Time Slide Volume Tracking, Warm AVVolumePanel Lifecycl
       verticalGestureMode: 'left_bright_right_vol',
       rightSlideVolume: true
     };
-    assert.equal(playerShouldKeepVolPanelWarm(basePolicy), true);
+    // #604: foreground idle warm-mount is disabled so AVVolumeExtension never hijacks hardware volume keys (updateUi=0)
+    assert.equal(playerShouldKeepVolPanelWarm(basePolicy), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, appBackgrounded: true }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, pageActive: false }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, enteringPip: true }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, openingInAppPip: true }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, rightSlideVolume: false }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...basePolicy, verticalGestureMode: 'off' }), false);
+    assert.equal(playerCanMountVolPanelNow(basePolicy), true);
     assert.equal(playerCanMountVolPanelNow({ ...basePolicy, rightSlideVolume: false }), true);
     assert.equal(playerCanMountVolPanelNow({ ...basePolicy, appBackgrounded: true }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, enteringPip: true }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, openingInAppPip: true }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, popCommitted: true }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...basePolicy, sysVolReady: false }), false);
   });
 
   it('guards PlayerVolumePanelHost isolation and PlayerPage foreground warm-mount / teardown wiring (#429)', () => {
@@ -17889,7 +17935,11 @@ describe('Suite 93: Minimal Center Play Button Glyph-Contour Shadow & Zero Box-S
     assert.equal(sMinimalBlock.includes('.clip(false)'), true);
     assert.equal(sMinimalBlock.includes("'story_center_play_minimal'"), true);
     assert.equal(sOrbBlock.includes("'story_center_play_orb'"), true);
-    assert.equal(sOrbBlock.includes('.borderRadius(36)'), true, 'StoryPage default orb must remain circular');
+    assert.equal(
+      sOrbBlock.includes('.borderRadius(36)') || sOrbBlock.includes('.borderRadius(this.storyCtrlMetrics().centerPlaySize / 2)'),
+      true,
+      'StoryPage default orb must remain circular'
+    );
   });
 
   it('forbids calling rectangular box .shadow() directly on any SymbolGlyph across entry/src/main/ets (#451)', () => {
@@ -40814,11 +40864,14 @@ describe('Suite 216: LivePlayerPage System Media Volume via AVVolumePanel, Gestu
       verticalGestureMode: 'left_bright_right_vol',
       rightSlideVolume: true
     };
-    assert.equal(playerShouldKeepVolPanelWarm(liveWarm), true);
+    // #604 x #596: idle warm-mount is disabled so AVVolumeExtension never hijacks hardware volume keys; on-demand mount remains enabled
+    assert.equal(playerShouldKeepVolPanelWarm(liveWarm), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, exitingToMiniWindow: true }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, appBackgrounded: true }), false);
     assert.equal(playerShouldKeepVolPanelWarm({ ...liveWarm, rightSlideVolume: false }), false);
+    assert.equal(playerCanMountVolPanelNow(liveWarm), true);
     assert.equal(playerCanMountVolPanelNow({ ...liveWarm, rightSlideVolume: false }), true);
+    assert.equal(playerCanMountVolPanelNow({ ...liveWarm, exitingToMiniWindow: true }), false);
   });
 
   it('wires PlayerSystemVolumeController across LivePlayerPage & restores stepless stream gain on PlayerPage mini-window handoff (#596)', () => {
@@ -41562,6 +41615,882 @@ describe('Suite 219: AI-Generated CC Subtitle Metadata Parsing, Badge Rules & Fu
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     for (const [name, src] of files) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 220: Fullscreen Independent Button Scale, Story Fullscreen Coverage, Row-2 Monotonicity & Live Quick Overlay (#603)
+// ============================================================================
+describe('Suite 220: Fullscreen Independent Button Scale, Story Fullscreen Coverage, Row-2 Monotonicity & Live Quick Overlay (#603)', () => {
+  it('normalizes fsControlScalePct, migrates legacy payloads, and resolves half-screen vs fullscreen independent scaling', () => {
+    assert.equal(normalizeFsControlScalePct(NaN), FS_CTRL_SCALE_FOLLOW);
+    assert.equal(normalizeFsControlScalePct(-1), FS_CTRL_SCALE_FOLLOW);
+    assert.equal(normalizeFsControlScalePct(-99), FS_CTRL_SCALE_FOLLOW);
+    assert.equal(normalizeFsControlScalePct(30), CTRL_SCALE_PCT_MIN);
+    assert.equal(normalizeFsControlScalePct(180), CTRL_SCALE_PCT_MAX);
+    assert.equal(normalizeFsControlScalePct(78.6), 79);
+
+    const legacy = normalizePlayerControlLayout({ controlScalePct: 85 });
+    assert.equal(legacy.controlScalePct, 85);
+    assert.equal(legacy.fsControlScalePct, FS_CTRL_SCALE_FOLLOW);
+    assert.equal(resolveEffectiveControlScalePct(legacy, false), 85);
+    assert.equal(resolveEffectiveControlScalePct(legacy, true), 85);
+
+    const indep = normalizePlayerControlLayout({ controlScalePct: 100, fsControlScalePct: 72 });
+    assert.equal(indep.fsControlScalePct, 72);
+    assert.equal(resolveEffectiveControlScalePct(indep, false), 100);
+    assert.equal(resolveEffectiveControlScalePct(indep, true), 72);
+    assert.equal(playerLayoutSummaryText(indep, 'clean'), '自定义 · 全屏 72%');
+
+    const base = defaultAppSettings();
+    const next = defaultAppSettings();
+    next.playerLayout.fsControlScalePct = 75;
+    const diff = computeChangedPrefsDomains(base, next);
+    assert.deepEqual(diff, {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+  });
+
+  it('guarantees strictly non-decreasing geoPlayerBottomRow2Layout sizing across 65%-125% on Portrait FS, Wide-Fold FS, and Phone Landscape FS', () => {
+    const scales = [65, 80, 100, 115, 125];
+    const cases = [
+      { name: 'PortraitFS_374', stageW: 374, sidePad: 10, wide: false, canEp: false },
+      { name: 'PortraitFS_412', stageW: 412, sidePad: 10, wide: false, canEp: true },
+      { name: 'WideFold_680_ep', stageW: 680, sidePad: 22, wide: true, canEp: true },
+      { name: 'PhoneLand_823_ep', stageW: 823, sidePad: 22, wide: true, canEp: true }
+    ];
+    for (const c of cases) {
+      let prevPlay = 0;
+      let prevFont = 0;
+      let prevFs = 0;
+      for (const sc of scales) {
+        const m = geoPlayerBottomRow2Layout({
+          stageW: c.stageW, sidePadLeft: c.sidePad, sidePadRight: c.sidePad,
+          isFullscreen: true, isWideFullscreenBar: c.wide,
+          canSwitchEpisode: c.canEp, episodeBadgeLen: c.canEp ? '选集 1/52'.length : 0,
+          hasMergedDanmaku: true, hasSendDmOnly: false,
+          hasQuality: true, qualityBadgeLen: '1080P'.length,
+          hasSpeed: true, hasSubtitle: true, hasAspect: false,
+          hasCast: false, hasScreenshot: false, hasOrientSwitch: false, orientHasLabel: false,
+          controlScalePct: sc, minimalChrome: false
+        });
+        assert.ok(m.estimatedWidth <= m.usableWidth, `${c.name} @${sc}% overflowed: ${m.estimatedWidth} > ${m.usableWidth}`);
+        assert.ok(m.playSize >= prevPlay, `${c.name} playSize must not collapse when enlarging (${prevPlay} -> ${m.playSize} @${sc}%)`);
+        assert.ok(m.pillFont >= prevFont, `${c.name} pillFont must not collapse when enlarging (${prevFont} -> ${m.pillFont} @${sc}%)`);
+        assert.ok(m.fsBtnHeight >= prevFs, `${c.name} fsBtnHeight must not collapse when enlarging (${prevFs} -> ${m.fsBtnHeight} @${sc}%)`);
+        prevPlay = m.playSize;
+        prevFont = m.pillFont;
+        prevFs = m.fsBtnHeight;
+      }
+      const m65 = geoPlayerBottomRow2Layout({
+        stageW: c.stageW, sidePadLeft: c.sidePad, sidePadRight: c.sidePad,
+        isFullscreen: true, isWideFullscreenBar: c.wide,
+        canSwitchEpisode: c.canEp, episodeBadgeLen: c.canEp ? '选集 1/52'.length : 0,
+        hasMergedDanmaku: true, hasSendDmOnly: false,
+        hasQuality: true, qualityBadgeLen: '1080P'.length,
+        hasSpeed: true, hasSubtitle: true, hasAspect: false,
+        hasCast: false, hasScreenshot: false, hasOrientSwitch: false, orientHasLabel: false,
+        controlScalePct: 65, minimalChrome: false
+      });
+      assert.ok(prevPlay > m65.playSize, `${c.name} 125% playSize (${prevPlay}) must exceed 65% (${m65.playSize})`);
+    }
+
+    const v100 = geoPlayerControlVerticalMetrics({
+      stageH: 390, isFullscreen: true, isWideFullscreenBar: true, topPadVp: 14, bottomPadVp: 14,
+      ctrlTopRowH: 42, hasTopSecondRow: false, hasVrRow: false, hasChapters: true, hasHighEnergy: false,
+      useTwoRowBottomBar: true, hideProgressBar: false, useNativeGlass: true,
+      ctrlBotPlaySize: 44, ctrlBotFsHeight: 44, controlScalePct: 100, minimalChrome: false
+    });
+    const v125 = geoPlayerControlVerticalMetrics({
+      stageH: 390, isFullscreen: true, isWideFullscreenBar: true, topPadVp: 14, bottomPadVp: 14,
+      ctrlTopRowH: 52, hasTopSecondRow: false, hasVrRow: false, hasChapters: true, hasHighEnergy: false,
+      useTwoRowBottomBar: true, hideProgressBar: false, useNativeGlass: true,
+      ctrlBotPlaySize: 54, ctrlBotFsHeight: 54, controlScalePct: 125, minimalChrome: false
+    });
+    assert.ok(v125.chapterHostHeight > v100.chapterHostHeight, 'chapterHostHeight must expand at 125%');
+  });
+
+  it('resolves Story fullscreen metrics and Live fullscreen independent metrics accurately across 65%-125% & minimal chrome', () => {
+    const st100 = resolveStoryControlMetrics({
+      ultraShortViewport: false, compactViewport: false, stageW: 412, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    assert.equal(st100.topBackSize, 34);
+    assert.equal(st100.topPillHeight, 30);
+    assert.equal(st100.orbSize, 40);
+    assert.equal(st100.centerPlaySize, 72);
+    assert.equal(st100.sendDmHeight, 28);
+    assert.equal(st100.lockOrbSize, 46);
+
+    const st65 = resolveStoryControlMetrics({
+      ultraShortViewport: false, compactViewport: false, stageW: 412, controlScalePct: 65, controlChromeStyle: 'pill'
+    });
+    const st125 = resolveStoryControlMetrics({
+      ultraShortViewport: false, compactViewport: false, stageW: 412, controlScalePct: 125, controlChromeStyle: 'pill'
+    });
+    const stMin = resolveStoryControlMetrics({
+      ultraShortViewport: false, compactViewport: false, stageW: 412, controlScalePct: 100, controlChromeStyle: 'minimal'
+    });
+    assert.ok(st65.orbSize < st100.orbSize && st100.orbSize < st125.orbSize);
+    assert.ok(st65.topBackSize < st100.topBackSize && st100.topBackSize < st125.topBackSize);
+    assert.ok(st65.sendDmHeight < st100.sendDmHeight && st100.sendDmHeight < st125.sendDmHeight);
+    assert.ok(st65.lockOrbSize < st100.lockOrbSize && st100.lockOrbSize < st125.lockOrbSize);
+    assert.equal(stMin.minimalChrome, true);
+    assert.ok(stMin.orbSize < st100.orbSize);
+
+    const host100 = storyScaledTopBarHostHeight(54, st100.topBackSize, st100.topPillHeight, st100.scale, false, false);
+    const host125 = storyScaledTopBarHostHeight(54, st125.topBackSize, st125.topPillHeight, st125.scale, false, false);
+    assert.ok(host125 >= host100 && host125 >= st125.topBackSize + 24);
+
+    const rail100 = storyScaledRailEstimatedHeight(264, false, st100.orbSize, st100.orbLabelFont, st100.railItemSpace);
+    const rail125 = storyScaledRailEstimatedHeight(264, false, st125.orbSize, st125.orbLabelFont, st125.railItemSpace);
+    assert.ok(rail125 > rail100);
+
+    // Narrow straight-phone Story top bar at 125% must fit within stageW - 28 without clipping the rightmost more button
+    const stNarrow125 = resolveStoryControlMetrics({
+      ultraShortViewport: false, compactViewport: false, stageW: 374, controlScalePct: 125, controlChromeStyle: 'pill'
+    });
+    const estNarrowTopW = stNarrow125.topBackSize +
+      (stNarrow125.topDmPadLeft + stNarrow125.topDmPadRight + stNarrow125.topDmFont * 1.4 + stNarrow125.topDmGearWidth + 4) +
+      (stNarrow125.topQualityPadLeft + stNarrow125.topQualityPadRight + stNarrow125.topPillFont * 4.6 + stNarrow125.topChevronIcon + 6) +
+      (stNarrow125.topSubPadH * 2 + stNarrow125.topDmFont * 2.2) +
+      stNarrow125.topActionSize * 2 +
+      stNarrow125.topRowSpace * 5;
+    assert.ok(estNarrowTopW <= 374 - 28, `Story 374vp top bar at 125% (${estNarrowTopW}vp) must fit within 346vp`);
+    assert.ok(stNarrow125.topBackSize > st100.topBackSize, 'Story 374vp top bar at 125% must still enlarge above 100%');
+
+    const liveLayout = defaultPlayerControlLayout();
+    liveLayout.controlScalePct = 100;
+    liveLayout.fsControlScalePct = 70;
+    const liveHalf = resolveLiveControlMetrics(liveLayout, false);
+    const liveFs = resolveLiveControlMetrics(liveLayout, true);
+    assert.equal(liveHalf.btnSize, 34);
+    assert.ok(liveFs.btnSize < liveHalf.btnSize);
+    assert.ok(liveFs.lockOrbSize < liveHalf.lockOrbSize);
+  });
+
+  it('wires full-chain fullscreen scaling across VOD, Story, Live, Sheets, Settings & stays Emoji-free (#603)', () => {
+    const files = [
+      'entry/src/main/ets/feature/player/PlayerControlLayout.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets',
+      'entry/src/main/ets/feature/player/PlayerLayoutQuickOverlay.ets',
+      'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets',
+      'entry/src/main/ets/feature/player/PlayerFsStatus.ets',
+      'entry/src/main/ets/feature/player/PlayerFsOrientPill.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/feature/story/StoryMoreSheet.ets',
+      'entry/src/main/ets/feature/story/StoryLockOverlay.ets',
+      'entry/src/main/ets/feature/story/StoryOnlineWatchingView.ets',
+      'entry/src/main/ets/feature/story/StorySubtitleView.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero literal Emoji`);
+    }
+
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyMoreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const quickSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutQuickOverlay.ets'), 'utf8');
+    const studioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('resolveEffectiveControlScalePct(this.playerLayout(), this.isFullscreen)'), true);
+    assert.equal(playerSrc.includes('this.ctrlMetrics().zoomResetTabsW'), true);
+    assert.equal(playerSrc.includes('this.ctrlMetrics().vrPillFont'), true);
+    assert.equal(playerSrc.includes('this.ctrlMetrics().sponsorFont'), true);
+    assert.equal(playerSrc.includes('this.ctrlMetrics().fsClockFloatTranslateH'), true);
+
+    assert.equal(storySrc.includes('resolveStoryControlMetrics({'), true);
+    assert.equal(storySrc.includes('resolveEffectiveControlScalePct(layout, true)'), true);
+    assert.equal(storySrc.includes('storyScaledTopBarHostHeight('), true);
+    assert.equal(storySrc.includes('storyScaledRailEstimatedHeight('), true);
+    assert.equal(storySrc.includes('orbSize: this.storyCtrlMetrics().lockOrbSize'), true);
+    assert.equal(storySrc.includes('controlScale: this.storyCtrlMetrics().scale'), true);
+
+    assert.equal(storyMoreSrc.includes("'story_more_ctrl_scale_slider'"), true);
+    assert.equal(storyMoreSrc.includes("'story_more_ctrl_scale_scope_btn'"), true);
+    assert.equal(storyMoreSrc.includes("'story_more_ctrl_chrome_toggle'"), true);
+
+    assert.equal(liveSrc.includes('resolveLiveControlMetrics(this.liveLayout(), this.isFullscreen)'), true);
+    assert.equal(liveSrc.includes('PlayerLayoutQuickOverlay({'), true);
+    assert.equal(liveSrc.includes('this.lm().lockOrbSize'), true);
+
+    assert.equal(moreSrc.includes("'player_more_ctrl_scale_slider'"), true);
+    assert.equal(moreSrc.includes("'live_more_ctrl_scale_slider'"), true);
+    assert.equal(moreSrc.includes("'live_more_layout_tile'"), true);
+    assert.equal(moreSrc.includes("'player_more_ctrl_scale_scope_btn'"), true);
+    assert.equal(quickSrc.includes("'player_layout_quick_scale_scope_btn'"), true);
+    assert.equal(quickSrc.includes("'live_layout_quick_scale_scope_btn'"), true);
+    assert.equal(studioSrc.includes("'player_layout_fs_scale_slider'"), true);
+    assert.equal(studioSrc.includes("'player_layout_fs_scale_follow_btn'"), true);
+
+    const fsEntry = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_control_size');
+    assert.ok(fsEntry !== undefined);
+    assert.ok(matchSettingsSearchRank(fsEntry!, '全屏按键', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 221: Hardware Volume Key Native System Bar Preservation & Prompt AVVolumePanel Teardown (#604 x #596)
+// ============================================================================
+describe('Suite 221: Hardware Volume Key Native System Bar Preservation & Prompt AVVolumePanel Teardown (#604 x #596)', () => {
+  it('never keeps off-screen AVVolumePanel warm-mounted while idle so hardware volume keys always show the native system volume bar', () => {
+    const fgActive = {
+      pageDisposed: false,
+      pageActive: true,
+      appBackgrounded: false,
+      popCommitted: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      exitingToMiniWindow: false,
+      sysVolReady: true,
+      verticalGestureMode: 'left_bright_right_vol',
+      rightSlideVolume: true
+    };
+    assert.equal(playerShouldKeepVolPanelWarm(fgActive), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...fgActive, verticalGestureMode: 'left_vol_right_bright' }), false);
+    assert.equal(playerShouldKeepVolPanelWarm({ ...fgActive, verticalGestureMode: 'onehand' }), false);
+    assert.equal(playerCanMountVolPanelNow(fgActive), true);
+    assert.equal(playerCanMountVolPanelNow({ ...fgActive, pageActive: false }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...fgActive, pageDisposed: true }), false);
+    assert.equal(playerCanMountVolPanelNow({ ...fgActive, exitingToMiniWindow: true }), false);
+  });
+
+  it('resolves prompt post-sync unmount delays and faster cold-mount retry cadence without leaking AVVolumePanel', () => {
+    assert.equal(playerResolveVolPanelPostSessionUnmountMs(true, false), VOL_PANEL_SYNCED_UNMOUNT_MS);
+    assert.equal(playerResolveVolPanelPostSessionUnmountMs(true, true), VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS);
+    assert.equal(playerResolveVolPanelPostSessionUnmountMs(false, false), VOL_PANEL_FALLBACK_UNMOUNT_MS);
+    assert.equal(playerResolveVolPanelPostSessionUnmountMs(false, true), VOL_PANEL_FALLBACK_UNMOUNT_MS);
+    assert.ok(VOL_PANEL_SYNCED_UNMOUNT_MS < VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS);
+    assert.ok(VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS < VOL_PANEL_FALLBACK_UNMOUNT_MS);
+
+    assert.equal(playerResolveVolPanelVerifyRetryMs(false), VOL_PANEL_COLD_RETRY_DELAY_MS);
+    assert.equal(playerResolveVolPanelVerifyRetryMs(true), VOL_PANEL_WARM_RETRY_DELAY_MS);
+    assert.ok(VOL_PANEL_COLD_RETRY_DELAY_MS < VOL_PANEL_WARM_RETRY_DELAY_MS);
+    assert.ok(VOL_MAX_SYNC_RETRY_ATTEMPTS >= 8);
+  });
+
+  it('isolates vol.panelHide from clearSyncTimers across BOTH PlayerPage and sibling PlayerSystemVolumeController (LivePlayerPage) (#604 x #596)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const volCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8');
+    const hostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVolumePanelHost.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVolumeRules.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    const syncClearMatch = playerSrc.match(/private clearVolPanelSyncTimers\(\): void \{([\s\S]*?)\n  \}/);
+    assert.ok(syncClearMatch !== null, 'clearVolPanelSyncTimers must exist in PlayerPage.ets');
+    assert.equal(
+      syncClearMatch[1].includes('vol.panelHide'),
+      false,
+      'PlayerPage.clearVolPanelSyncTimers must NEVER cancel vol.panelHide or AVVolumePanel leaks mounted after first swipe/keyboard press'
+    );
+    assert.equal(playerSrc.includes('private clearVolPanelHideTimer(): void'), true);
+    assert.equal(playerSrc.includes('private scheduleVolPanelIdleUnmount(synced: boolean): void'), true);
+    assert.equal(playerSrc.includes('playerResolveVolPanelPostSessionUnmountMs('), true);
+    assert.equal(playerSrc.includes('playerResolveVolPanelVerifyRetryMs('), true);
+    assert.equal(playerSrc.includes('this.scheduleVolPanelIdleUnmount(true);'), true);
+    assert.equal(playerSrc.includes('this.finishVolPanelSession(true, true);'), true);
+
+    // Cross-batch #604 x #596 parity in PlayerSystemVolumeController (used by LivePlayerPage)
+    const ctrlSyncClearMatch = volCtrlSrc.match(/clearSyncTimers\(\): void \{([\s\S]*?)\n  \}/);
+    assert.ok(ctrlSyncClearMatch !== null, 'clearSyncTimers must exist in PlayerSystemVolumeController.ets');
+    assert.equal(
+      ctrlSyncClearMatch[1].includes('vol.panelHide'),
+      false,
+      'PlayerSystemVolumeController.clearSyncTimers must NEVER cancel vol.panelHide'
+    );
+    assert.equal(volCtrlSrc.includes('clearHideTimer(): void'), true);
+    assert.equal(volCtrlSrc.includes('scheduleIdleUnmount(synced: boolean): void'), true);
+    assert.equal(volCtrlSrc.includes('playerResolveVolPanelPostSessionUnmountMs('), true);
+    assert.equal(volCtrlSrc.includes('playerResolveVolPanelVerifyRetryMs('), true);
+    assert.equal(volCtrlSrc.includes('this.scheduleIdleUnmount(true);'), true);
+    assert.equal(volCtrlSrc.includes('this.finishPanelSession(true, true);'), true);
+
+    assert.equal(storySrc.includes('AVVolumePanel'), false, 'StoryPage must not mount AVVolumePanel');
+    assert.equal(liveSrc.includes('AVVolumePanel'), false, 'LivePlayerPage must not instantiate AVVolumePanel directly');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerVolumePanelHost.ets', hostSrc],
+      ['PlayerVolumeRules.ets', rulesSrc],
+      ['PlayerSystemVolumeController.ets', volCtrlSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 222: External Playlist Floating Bar, Sheet & Watch-Later Play-All Queue (#605)
+// ============================================================================
+describe('Suite 222: External Playlist Floating Bar, Sheet & Watch-Later Play-All Queue (#605)', () => {
+  const mkCard = (bvid: string, aid: number, cid: number, title: string, ownerName = 'UP主'): VideoCardItem => ({
+    id: bvid + '_' + String(cid),
+    bvid,
+    aid,
+    cid,
+    title,
+    cover: 'https://i0.hdslb.com/' + bvid + '.jpg',
+    ownerName,
+    ownerMid: aid,
+    ownerFace: '',
+    viewCount: 1200,
+    danmakuCount: 10,
+    likeCount: 80,
+    duration: 240,
+    pubdate: 1700000000,
+    tname: '',
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: 0
+  });
+
+  it('resolves playlist titles, badges, active index across multi-P/unrelated jumps, same-target guard & progress labels (#605)', () => {
+    assert.equal(normalizePlayerPlaylistKind('watch_later'), 'watch_later');
+    assert.equal(normalizePlayerPlaylistKind('unknown_kind'), 'custom');
+    assert.equal(resolvePlaylistDisplayTitle('', 'watch_later'), '稍后再看');
+    assert.equal(resolvePlaylistDisplayTitle('默认收藏夹', 'favorite'), '默认收藏夹');
+    assert.equal(resolvePlaylistDisplayTitle('  ', 'offline'), '离线缓存');
+    assert.equal(resolvePlaylistKindBadge('watch_later'), '稍后再看');
+    assert.equal(resolvePlaylistKindBadge('collection'), '合集');
+    assert.equal(shouldShowPlaylistKindBadge('稍后再看', 'watch_later'), false);
+    assert.equal(shouldShowPlaylistKindBadge('', 'watch_later'), false);
+    assert.equal(shouldShowPlaylistKindBadge('默认收藏夹', 'favorite'), true);
+    assert.equal(shouldShowPlaylistKindBadge('离线缓存', 'offline'), true);
+
+    const list = [
+      mkCard('BV1AAA', 101, 1001, '视频一'),
+      mkCard('BV1AAA', 101, 1002, '视频一 P2'),
+      mkCard('BV1BBB', 102, 2001, '视频二'),
+      mkCard('BV1CCC', 103, 0, '视频三')
+    ];
+    assert.equal(resolveActivePlaylistIndex(list, 'BV1AAA', 101, 1002, 1), 1);
+    assert.equal(resolveActivePlaylistIndex(list, 'BV1AAA', 101, 1002, 0), 1);
+    assert.equal(resolveActivePlaylistIndex(list, 'BV1CCC', 103, 9999, 0), 3);
+    assert.equal(resolveActivePlaylistIndex(list, 'BV1OTHER', 999, 8888, 2), -1);
+    assert.equal(resolveActivePlaylistIndex([], 'BV1AAA', 101, 1001, 0), -1);
+
+    assert.equal(isSamePlaylistItemTarget(list[1], 1, 1, 'BV1AAA', 101, 1002), true);
+    assert.equal(isSamePlaylistItemTarget(list[0], 0, 1, 'BV1AAA', 101, 1002), false);
+    assert.equal(isSamePlaylistItemTarget(list[3], 3, 3, 'BV1CCC', 103, 9999), true);
+
+    assert.equal(formatPlaylistProgressText(0, 12), '1/12');
+    assert.equal(formatPlaylistProgressText(-1, 12), '共 12 个');
+    assert.equal(formatPlaylistProgressText(0, 0), '');
+    assert.equal(formatPlaylistFsBadgeText(2, 10, false), '列表 3/10');
+    assert.equal(formatPlaylistFsBadgeText(-1, 10, false), '列表 10');
+    assert.equal(formatPlaylistFsBadgeText(2, 10, true), '列表');
+  });
+
+  it('computes visibility, list bottom clearance, SmartGrip FAB lift, loop cycling & stepping (#605)', () => {
+    assert.equal(shouldShowPlayerPlaylistBar({ isLive: false, isFullscreen: false, playlistCount: 3 }), true);
+    assert.equal(shouldShowPlayerPlaylistBar({ isLive: false, isFullscreen: false, playlistCount: 1 }), true);
+    assert.equal(shouldShowPlayerPlaylistBar({ isLive: false, isFullscreen: false, playlistCount: 0 }), false);
+    assert.equal(shouldShowPlayerPlaylistBar({ isLive: true, isFullscreen: false, playlistCount: 5 }), false);
+    assert.equal(shouldShowPlayerPlaylistBar({ isLive: false, isFullscreen: true, playlistCount: 5 }), false);
+
+    assert.equal(resolvePlayerPlaylistBottomClearanceVp(true), PLAYER_PLAYLIST_BAR_CLEARANCE_VP);
+    assert.equal(resolvePlayerPlaylistBottomClearanceVp(false), 0);
+    assert.equal(resolvePlayerFabLiftForPlaylistBar('quick', true), PLAYER_PLAYLIST_BAR_FAB_LIFT_VP);
+    assert.equal(resolvePlayerFabLiftForPlaylistBar('compose', true), 0);
+    assert.equal(resolvePlayerFabLiftForPlaylistBar('quick', false), 0);
+
+    assert.equal(cyclePlaylistLoopMode('list'), 'reverse');
+    assert.equal(cyclePlaylistLoopMode('reverse'), 'random');
+    assert.equal(cyclePlaylistLoopMode('random'), 'single');
+    assert.equal(cyclePlaylistLoopMode('single'), 'pause');
+    assert.equal(cyclePlaylistLoopMode('pause'), 'list');
+    assert.equal(cyclePlaylistLoopMode('invalid'), 'list');
+
+    assert.equal(resolvePlaylistStepTarget(5, 0, 1, 'pause'), 1);
+    assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'pause'), -1);
+    assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'list'), 4);
+    assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'list'), 0);
+    assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'pause'), -1);
+    assert.equal(resolvePlaylistStepTarget(5, -1, 1, 'pause'), 0);
+    assert.equal(resolvePlaylistStepTarget(1, 0, 1, 'list'), -1);
+  });
+
+  it('builds stable playlist entries with reference reuse & safely adjusts active index on watch-later removal (#605)', () => {
+    const items = [
+      mkCard('BV1ONE', 1, 11, '第一条'),
+      mkCard('BV1TWO', 2, 22, '第二条'),
+      mkCard('BV1THR', 3, 33, '第三条')
+    ];
+    const asc1 = buildStablePlaylistEntries([], items, 1, false);
+    assert.equal(asc1.length, 3);
+    assert.equal(asc1[1].active, true);
+    assert.equal(asc1[1].origIdx, 1);
+
+    const asc2 = buildStablePlaylistEntries(asc1, items, 1, false);
+    assert.equal(asc2[0], asc1[0]);
+    assert.equal(asc2[1], asc1[1]);
+
+    const desc = buildStablePlaylistEntries(asc2, items, 1, true);
+    assert.equal(desc[0].origIdx, 2);
+    assert.equal(desc[1].origIdx, 1);
+    assert.equal(desc[1].active, true);
+    assert.equal(desc[2].origIdx, 0);
+
+    assert.equal(playlistItemIdentityKey(items[0]), 'bv:BV1ONE:11');
+
+    const rBefore = removePlaylistItemByKey(items, 2, 'BV1ONE', 1, 11);
+    assert.equal(rBefore.removed, true);
+    assert.equal(rBefore.removedCurrent, false);
+    assert.equal(rBefore.nextItems.length, 2);
+    assert.equal(rBefore.nextIdx, 1);
+
+    const rAfter = removePlaylistItemByKey(items, 0, 'BV1THR', 3, 33);
+    assert.equal(rAfter.removed, true);
+    assert.equal(rAfter.nextIdx, 0);
+
+    const rCur = removePlaylistItemByKey(items, 1, 'BV1TWO', 2, 22);
+    assert.equal(rCur.removed, true);
+    assert.equal(rCur.removedCurrent, true);
+    assert.equal(rCur.nextItems.length, 2);
+    assert.equal(rCur.nextIdx, -1);
+
+    const rMiss = removePlaylistItemByKey(items, 1, 'BV1NOPE', 999, 0);
+    assert.equal(rMiss.removed, false);
+    assert.equal(rMiss.nextItems, items);
+  });
+
+  it('syncs PlayerPanelDataStore playlistItems & preserves playlist metadata through PiP & offline routes (#605)', () => {
+    const store = new PlayerPanelDataStore();
+    const list = [mkCard('BV1P1', 11, 111, 'A'), mkCard('BV1P2', 22, 222, 'B')];
+    const r1 = store.syncPlaylistItems(list);
+    assert.equal(r1, 1);
+    assert.equal(store.syncPlaylistItems(list), 1);
+    store.clear();
+    assert.equal(store.playlistItems.length, 0);
+
+    const pipPayload: InAppPipPayload = {
+      bvid: 'BV1P1',
+      aid: 11,
+      cid: 111,
+      title: 'A',
+      cover: '',
+      ownerName: 'UP',
+      ownerMid: 11,
+      ownerFace: '',
+      duration: 120,
+      startMs: 0,
+      quality: 80,
+      playlist: list,
+      playlistIndex: 0,
+      playlistTitle: '稍后再看',
+      playlistKind: 'watch_later',
+      playLoopMode: 'list'
+    };
+    const sw = resolvePipEpisodeSwitch(pipPayload, 1);
+    assert.equal(sw.switched, true);
+    assert.equal(sw.nextPayload?.playlistTitle, '稍后再看');
+    assert.equal(sw.nextPayload?.playlistKind, 'watch_later');
+
+    const offShared = buildPlayerRouteFromOfflineCache([
+      { bvid: 'BV1O1', cid: 1, title: 'Off1', cover: '', ownerName: 'UP', qualityLabel: '1080P', filePath: '/a.mp4', sizeBytes: 100, durationSec: 60, createdAt: 1, groupTitle: '精选离线' },
+      { bvid: 'BV1O2', cid: 2, title: 'Off2', cover: '', ownerName: 'UP', qualityLabel: '1080P', filePath: '/b.mp4', sizeBytes: 100, durationSec: 60, createdAt: 2, groupTitle: '精选离线' }
+    ], 0);
+    assert.equal(offShared?.playlistTitle, '精选离线');
+    assert.equal(offShared?.playlistKind, 'offline');
+
+    const offMixed = buildPlayerRouteFromOfflineCache([
+      { bvid: 'BV1O1', cid: 1, title: 'Off1', cover: '', ownerName: 'UP', qualityLabel: '1080P', filePath: '/a.mp4', sizeBytes: 100, durationSec: 60, createdAt: 1, groupTitle: '分组A' },
+      { bvid: 'BV1O2', cid: 2, title: 'Off2', cover: '', ownerName: 'UP', qualityLabel: '1080P', filePath: '/b.mp4', sizeBytes: 100, durationSec: 60, createdAt: 2, groupTitle: '分组B' }
+    ], 0);
+    assert.equal(offMixed?.playlistTitle, '离线缓存');
+    assert.equal(offMixed?.playlistKind, 'offline');
+  });
+
+  it('wires floating bar, playlist sheet host, brother playlist callers & zero Emoji (#605)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPlaylistRules.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPlaylistSheet.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const wlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/WatchLaterPage.ets'), 'utf8');
+    const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
+    const favSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+
+    assert.equal(sheetSrc.includes("id('player_playlist_floating_bar')"), true);
+    assert.equal(sheetSrc.includes("id('player_playlist_sheet_root')"), true);
+    assert.equal(sheetSrc.includes("id('player_playlist_sheet_list')"), true);
+    assert.equal(sheetSrc.includes("id('player_playlist_sheet_loop_btn')"), true);
+    assert.equal(sheetSrc.includes("id('player_playlist_sheet_sort_btn')"), true);
+    assert.equal(sheetSrc.includes('PlayerPlaylistSheetHost'), true);
+
+    assert.equal(playerSrc.includes('PlayerPlaylistFloatingBar({'), true);
+    assert.equal(playerSrc.includes('PlayerPlaylistSheetHost({'), true);
+    assert.equal(playerSrc.includes('this.playlistBarBottomClearance()'), true);
+    assert.equal(playerSrc.includes('this.playerBottomFabExtraBottomMargin()'), true);
+    assert.equal(playerSrc.includes("this.hasExternalPlaylist() ? 'player_fs_playlist_btn' : 'player_fs_episode_btn'"), true);
+    assert.equal(playerSrc.includes('resolveActivePlaylistIndex('), true);
+    assert.equal(playerSrc.includes('this.playlistItems.length === 0 &&'), true);
+
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/NavRouteHelper.ets'), 'utf8');
+    assert.equal(navSrc.includes('if (param.playlist !== undefined && param.playlist.length > 0)'), true);
+
+    // Runtime check: storyAutoAllVideos=true must NOT hijack playlist routes into single-card Story
+    const prevStoryCfg = PrefsStore.settings();
+    try {
+      PrefsStore.saveSettings({ ...prevStoryCfg, storyAutoAllVideos: true });
+      const pushed: Array<{ name: string; param: unknown }> = [];
+      const fakeStack = {
+        pushPath(info: { name: string; param: unknown }) {
+          pushed.push(info);
+        }
+      } as unknown as NavPathStack;
+      pushFreshPlayerRoute(fakeStack, {
+        bvid: 'BV1WL1',
+        aid: 101,
+        cid: 1001,
+        title: 'WatchLater 1',
+        cover: '',
+        ownerName: 'UP',
+        ownerMid: 1,
+        ownerFace: '',
+        duration: 120,
+        playlist: [mkCard('BV1WL1', 101, 1001, 'WatchLater 1'), mkCard('BV1WL2', 102, 1002, 'WatchLater 2')],
+        playlistIndex: 0,
+        playlistTitle: '稍后再看',
+        playlistKind: 'watch_later'
+      });
+      assert.equal(pushed.length, 1);
+      assert.equal(pushed[0].name, 'player');
+    } finally {
+      PrefsStore.saveSettings(prevStoryCfg);
+    }
+
+    assert.equal(wlSrc.includes("'稍后再看', 'watch_later'"), true);
+    assert.equal(wlSrc.includes("id('watch_later_play_all_btn')"), true);
+    assert.equal(mineSrc.includes("playlistTitle: '稍后再看', playlistKind: 'watch_later'"), true);
+    assert.equal(favSrc.includes("this.isSubscribedSeason() ? 'collection' : 'favorite'"), true);
+    assert.equal(upSrc.includes("playlistKind: playlist !== undefined && playlist.length > 0 ? 'collection' : undefined"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPlaylistRules.ets', rulesSrc],
+      ['PlayerPlaylistSheet.ets', sheetSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['WatchLaterPage.ets', wlSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 223: Global Official Continuous Style Across Player Intro, Dynamic, All 23 Settings Pages (incl. WeChat Share), Mine & Sibling Pages (#606 x #598)
+// ============================================================================
+describe('Suite 223: Global Official Continuous Style Across Player Intro, Dynamic, All 23 Settings Pages, Mine & Sibling Pages (#606 x #598)', () => {
+  it('resolves zero-drift card defaults and continuous flat specs for Player Intro sections (#606)', () => {
+    const card = resolvePlayerIntroSectionStyle('card');
+    assert.equal(card.continuous, false);
+    assert.equal(card.actionBarFlat, false);
+    assert.equal(card.actionBarRadius, 16);
+    assert.equal(card.actionBarTileRadius, 12);
+    assert.equal(card.actionBarBottomDivider, false);
+    assert.equal(card.sectionBottomDivider, false);
+    assert.equal(card.chipRadius, 12);
+    assert.equal(card.chipTransparentBg, false);
+    assert.equal(card.chapterCardRadius, 12);
+    assert.equal(card.chapterCoverRadius, 8);
+    assert.equal(card.seasonCardFlat, false);
+    assert.equal(card.seasonCardRadius, 16);
+    assert.equal(card.seasonCompactRadius, 12);
+    assert.equal(card.seasonCardPad, 12);
+    assert.equal(card.seasonEpRadius, 12);
+    assert.equal(card.bgmBarFlat, false);
+    assert.equal(card.staffCardRadius, 12);
+    assert.equal(card.tagPillRadius, 999);
+    assert.equal(card.collectionPillRadius, 999);
+
+    const cont = resolvePlayerIntroSectionStyle('continuous');
+    assert.equal(cont.continuous, true);
+    assert.equal(cont.actionBarFlat, true);
+    assert.equal(cont.actionBarRadius, 0);
+    assert.equal(cont.actionBarTileRadius, 6);
+    assert.equal(cont.actionBarBottomDivider, true);
+    assert.equal(cont.sectionBottomDivider, true);
+    assert.equal(cont.chipRadius, 4);
+    assert.equal(cont.chipTransparentBg, true);
+    assert.equal(cont.chipBorderWidth, 0.75);
+    assert.equal(cont.chapterCardRadius, 4);
+    assert.equal(cont.chapterCoverRadius, 4);
+    assert.equal(cont.seasonCardFlat, true);
+    assert.equal(cont.seasonCardRadius, 0);
+    assert.equal(cont.seasonCompactRadius, 0);
+    assert.equal(cont.seasonCardPad, 0);
+    assert.equal(cont.seasonEpRadius, 4);
+    assert.equal(cont.seasonEpTextRadius, 4);
+    assert.equal(cont.bgmBarFlat, true);
+    assert.equal(cont.bgmBarRadius, 0);
+    assert.equal(cont.staffCardRadius, 4);
+    assert.equal(cont.staffCardTransparentBg, true);
+    assert.equal(cont.tagPillRadius, 4);
+    assert.equal(cont.collectionPillRadius, 4);
+
+    assert.equal(resolvePlayerIntroSectionStyle(undefined).continuous, false);
+    assert.equal(resolvePlayerIntroSectionStyle('unknown').actionBarFlat, false);
+  });
+
+  it('resolves Dynamic feed, Settings, Mine, Compact Grid & Detail Body box layouts across breakpoints (#606)', () => {
+    const dynCardLarge = resolveDynamicFeedBoxLayout('card', 'large', 390, 14, 1, 362);
+    assert.equal(dynCardLarge.continuous, false);
+    assert.equal(dynCardLarge.outerPadH, 14);
+    assert.equal(dynCardLarge.cardRadius, 16);
+    assert.equal(dynCardLarge.showCardChrome, true);
+    assert.equal(dynCardLarge.showBottomDivider, false);
+    assert.equal(dynCardLarge.showShadow, true);
+
+    const dynContLargePhone = resolveDynamicFeedBoxLayout('continuous', 'large', 390, 14, 1, 390);
+    assert.equal(dynContLargePhone.continuous, true);
+    assert.equal(dynContLargePhone.outerPadH, 0);
+    assert.equal(dynContLargePhone.colGap, 0);
+    assert.equal(dynContLargePhone.rowGap, 0);
+    assert.equal(dynContLargePhone.cardRadius, 0);
+    assert.equal(dynContLargePhone.mediaRadius, 6);
+    assert.equal(dynContLargePhone.repostRadius, 4);
+    assert.equal(dynContLargePhone.showCardChrome, false);
+    assert.equal(dynContLargePhone.showBottomDivider, true);
+    assert.equal(dynContLargePhone.showShadow, false);
+    assert.equal(dynContLargePhone.usesSurfaceBg, true);
+    assert.equal(dynContLargePhone.liveBannerFlat, true);
+
+    const dynContLargeTab = resolveDynamicFeedBoxLayout('continuous', 'large', 840, 20, 1, 640);
+    assert.equal(dynContLargeTab.outerPadH, 20);
+    assert.equal(dynContLargeTab.liveBannerFlat, false);
+
+    const dynContList1 = resolveDynamicFeedBoxLayout('continuous', 'list', 390, 14, 1, 390);
+    assert.equal(dynContList1.outerPadH, 0);
+    assert.equal(dynContList1.colGap, 0);
+    assert.equal(dynContList1.showBottomDivider, true);
+    const dynContList2 = resolveDynamicFeedBoxLayout('continuous', 'list', 840, 20, 2, 390);
+    assert.equal(dynContList2.outerPadH, 16);
+    assert.equal(dynContList2.colGap, 12);
+    assert.equal(dynContList2.rowGap, 0);
+    assert.equal(dynContList2.liveBannerFlat, false);
+
+    const dynContG2 = resolveDynamicFeedBoxLayout('continuous', 'grid2', 390, 14, 2, 180);
+    assert.equal(dynContG2.outerPadH, 6);
+    assert.equal(dynContG2.colGap, 6);
+    assert.equal(dynContG2.cardRadius, 6);
+    assert.equal(dynContG2.showCardChrome, true);
+    assert.equal(dynContG2.showShadow, false);
+    assert.equal(dynContG2.usesSurfaceBg, false);
+    const dynContG3 = resolveDynamicFeedBoxLayout('continuous', 'grid3', 390, 14, 3, 120);
+    assert.equal(dynContG3.outerPadH, 5);
+    assert.equal(dynContG3.cardRadius, 4);
+
+    const setCard = resolveSettingsBoxLayout('card', 390, 14, 0);
+    assert.equal(setCard.continuous, false);
+    assert.equal(setCard.outerPadH, 14);
+    assert.equal(setCard.groupRadius, 18);
+    assert.equal(setCard.fullBleedHairline, false);
+    assert.equal(setCard.showShadow, true);
+
+    const setContPhone = resolveSettingsBoxLayout('continuous', 390, 14, 0);
+    assert.equal(setContPhone.continuous, true);
+    assert.equal(setContPhone.outerPadH, 0);
+    assert.equal(setContPhone.groupRadius, 0);
+    assert.equal(setContPhone.innerCardRadius, 6);
+    assert.equal(setContPhone.fullBleedHairline, true);
+    assert.equal(setContPhone.groupTitlePadLeft, 14);
+    assert.equal(setContPhone.groupTitlePadRight, 14);
+    assert.equal(setContPhone.footnotePadH, 14);
+    assert.equal(setContPhone.showShadow, false);
+
+    const setContTablet = resolveSettingsBoxLayout('continuous', 1000, 20, 720);
+    assert.equal(setContTablet.continuous, true);
+    assert.equal(setContTablet.outerPadH, 20);
+    assert.equal(setContTablet.groupRadius, 6);
+    assert.equal(setContTablet.fullBleedHairline, false);
+    assert.equal(setContTablet.showShadow, false);
+
+    const mineCard = resolveMinePageBoxLayout('card', 390, 14, false);
+    assert.equal(mineCard.continuous, false);
+    assert.equal(mineCard.profileFlat, false);
+    assert.equal(mineCard.profileRadius, 18);
+    assert.equal(mineCard.shortcutGridFlat, false);
+    assert.equal(mineCard.shortcutTileRadius, 16);
+    assert.equal(mineCard.coverRadius, 12);
+    assert.equal(mineCard.showShadow, true);
+
+    const mineContPhone = resolveMinePageBoxLayout('continuous', 390, 14, false);
+    assert.equal(mineContPhone.continuous, true);
+    assert.equal(mineContPhone.outerPadH, 0);
+    assert.equal(mineContPhone.sectionSpace, 0);
+    assert.equal(mineContPhone.usesSurfaceBg, true);
+    assert.equal(mineContPhone.profileFlat, true);
+    assert.equal(mineContPhone.profileRadius, 0);
+    assert.equal(mineContPhone.profilePadH, 14);
+    assert.equal(mineContPhone.shortcutGridFlat, true);
+    assert.equal(mineContPhone.shortcutTileRadius, 0);
+    assert.equal(mineContPhone.shortcutRowGap, 0);
+    assert.equal(mineContPhone.shortcutColGap, 0);
+    assert.equal(mineContPhone.sectionHeaderPadH, 14);
+    assert.equal(mineContPhone.sectionBottomDivider, true);
+    assert.equal(mineContPhone.scrollEdgePadH, 14);
+    assert.equal(mineContPhone.coverRadius, 6);
+    assert.equal(mineContPhone.folderTabRadius, 4);
+    assert.equal(mineContPhone.emptyCardFlat, true);
+    assert.equal(mineContPhone.textCardRadius, 6);
+    assert.equal(mineContPhone.showShadow, false);
+
+    const mineContWide = resolveMinePageBoxLayout('continuous', 1200, 24, true);
+    assert.equal(mineContWide.outerPadH, 24);
+    assert.equal(mineContWide.profilePadH, 0);
+    assert.equal(mineContWide.sectionHeaderPadH, 0);
+
+    const cgCard = resolveCompactGridCardBoxLayout('card', 390, 14);
+    assert.equal(cgCard.continuous, false);
+    assert.equal(cgCard.cardRadius, 16);
+    assert.equal(cgCard.showShadow, true);
+    const cgContPhone = resolveCompactGridCardBoxLayout('continuous', 390, 14);
+    assert.equal(cgContPhone.continuous, true);
+    assert.equal(cgContPhone.outerPadH, 6);
+    assert.equal(cgContPhone.cardRadius, 6);
+    assert.equal(cgContPhone.coverRadius, 4);
+    assert.equal(cgContPhone.showShadow, false);
+    assert.equal(resolveCompactGridCardBoxLayout('continuous', 800, 20).outerPadH, 10);
+
+    const dbCard = resolveDetailBodyBoxLayout('card', 390, 14, 0);
+    assert.equal(dbCard.continuous, false);
+    assert.equal(dbCard.bodyRadius, 16);
+    assert.equal(dbCard.showCardChrome, true);
+    assert.equal(dbCard.showBottomDivider, false);
+    const dbContPhone = resolveDetailBodyBoxLayout('continuous', 390, 14, 0);
+    assert.equal(dbContPhone.continuous, true);
+    assert.equal(dbContPhone.outerPadH, 0);
+    assert.equal(dbContPhone.bodyPadH, 14);
+    assert.equal(dbContPhone.bodyRadius, 0);
+    assert.equal(dbContPhone.mediaRadius, 6);
+    assert.equal(dbContPhone.repostRadius, 4);
+    assert.equal(dbContPhone.showCardChrome, false);
+    assert.equal(dbContPhone.showBottomDivider, true);
+    assert.equal(dbContPhone.usesSurfaceBg, true);
+    const dbContTablet = resolveDetailBodyBoxLayout('continuous', 1000, 20, 720);
+    assert.equal(dbContTablet.outerPadH, 20);
+  });
+
+  it('wires Player Intro, Dynamic, all 23 Settings pages (including SettingsWechatSharePage), Mine & sibling pages with zero literal Emoji (#606 x #598)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+
+    const actionBarSrc = read('entry/src/main/ets/feature/player/PlayerActionBar.ets');
+    const introTabSrc = read('entry/src/main/ets/feature/player/PlayerIntroTab.ets');
+    const staffSrc = read('entry/src/main/ets/feature/player/PlayerStaffStrip.ets');
+    assert.equal(actionBarSrc.includes('resolvePlayerIntroSectionStyle('), true);
+    assert.equal(actionBarSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
+    assert.equal(introTabSrc.includes('resolvePlayerIntroSectionStyle('), true);
+    assert.equal(introTabSrc.includes('player_intro_parts_section'), true);
+    assert.equal(introTabSrc.includes('player_intro_segments_section'), true);
+    assert.equal(introTabSrc.includes('player_intro_chapters_section'), true);
+    assert.equal(introTabSrc.includes('player_season_preview_card'), true);
+    assert.equal(introTabSrc.includes('player_season_compact_bar'), true);
+    assert.equal(staffSrc.includes('resolvePlayerIntroSectionStyle('), true);
+
+    const dynCardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    const dynTabSrc = read('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const dynDetailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const artDetailSrc = read('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    assert.equal(dynCardSrc.includes('resolveDynamicFeedBoxLayout('), true);
+    assert.equal(dynTabSrc.includes('resolveDynamicFeedBoxLayout('), true);
+    assert.equal(dynTabSrc.includes('onInfoBoxStyleChange'), true);
+    assert.equal(dynDetailSrc.includes('resolveDetailBodyBoxLayout('), true);
+    assert.equal(artDetailSrc.includes('resolveDetailBodyBoxLayout('), true);
+
+    const widgetsSrc = read('entry/src/main/ets/feature/settings/SettingsWidgets.ets');
+    assert.equal(widgetsSrc.includes('resolveSettingsBoxLayout('), true);
+    assert.equal(widgetsSrc.includes('export function settingsPageOuterPadH('), true);
+    assert.equal(widgetsSrc.includes('export function settingsGroupRadius('), true);
+    const settingsPages = [
+      'SettingsPage.ets',
+      'SettingsAdvancedVisualPage.ets',
+      'SettingsAiSummaryPage.ets',
+      'SettingsAppIconPage.ets',
+      'SettingsAppearancePages.ets',
+      'SettingsBlacklistPage.ets',
+      'SettingsDafeiyuPage.ets',
+      'SettingsDanmakuPage.ets',
+      'SettingsDockCustomPage.ets',
+      'SettingsDynCommentPage.ets',
+      'SettingsFeedbackPage.ets',
+      'SettingsFilterAiPages.ets',
+      'SettingsGesturePage.ets',
+      'SettingsHomeSearchPages.ets',
+      'SettingsMineDisplayPage.ets',
+      'SettingsPlayerLayoutPage.ets',
+      'SettingsPlayerPages.ets',
+      'SettingsQqSharePage.ets',
+      'SettingsWechatSharePage.ets',
+      'SettingsSearchPage.ets',
+      'SettingsSimpleModePage.ets',
+      'SettingsSponsorPage.ets',
+      'SettingsWebDavPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const file of settingsPages) {
+      const src = read('entry/src/main/ets/feature/settings/' + file);
+      assert.equal(src.includes('settingsPageOuterPadH('), true, file + ' must wire settingsPageOuterPadH');
+      assert.equal(src.includes('settingsGroupRadius('), true, file + ' must wire settingsGroupRadius');
+      assert.equal(emojiRe.test(src), false, file + ' must contain zero literal Emoji');
+    }
+
+    const mineSrc = read('entry/src/main/ets/feature/mine/MineTabPage.ets');
+    const mineScSrc = read('entry/src/main/ets/feature/mine/MineShortcutComponents.ets');
+    const mineHistSrc = read('entry/src/main/ets/feature/mine/MineHistoryCard.ets');
+    const videoCardSrc = read('entry/src/main/ets/feature/home/VideoCardView.ets');
+    assert.equal(mineSrc.includes('resolveMinePageBoxLayout('), true);
+    assert.equal(mineScSrc.includes('@Prop flatContinuous: boolean = false;'), true);
+    assert.equal(mineHistSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
+    assert.equal(videoCardSrc.includes('@Prop flatHideDivider: boolean = false;'), true);
+    assert.equal(videoCardSrc.includes("params['flatHideDivider']"), true);
+
+    const siblingFiles = [
+      'entry/src/main/ets/feature/mine/HistoryCardRow.ets',
+      'entry/src/main/ets/feature/mine/HistoryPage.ets',
+      'entry/src/main/ets/feature/mine/WatchLaterPage.ets',
+      'entry/src/main/ets/feature/mine/FavoritesPage.ets',
+      'entry/src/main/ets/feature/mine/FavDetailPage.ets',
+      'entry/src/main/ets/feature/mine/RelationsPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets',
+      'entry/src/main/ets/feature/search/SearchArticleCard.ets',
+      'entry/src/main/ets/feature/search/SearchFeaturedUpCard.ets',
+      'entry/src/main/ets/feature/search/SearchPage.ets'
+    ];
+    for (const rel of siblingFiles) {
+      const src = read(rel);
+      assert.equal(src.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true, rel + ' must bind PLAYER_INFO_BOX_STYLE');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+
+    for (const rel of [
+      'entry/src/main/ets/feature/player/PlayerInfoBoxStylePolicy.ets',
+      'entry/src/main/ets/feature/player/PlayerActionBar.ets',
+      'entry/src/main/ets/feature/player/PlayerIntroTab.ets',
+      'entry/src/main/ets/feature/player/PlayerStaffStrip.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicCardView.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/mine/MineTabPage.ets',
+      'entry/src/main/ets/feature/mine/MineShortcutComponents.ets',
+      'entry/src/main/ets/feature/mine/MineHistoryCard.ets',
+      'entry/src/main/ets/feature/home/VideoCardView.ets'
+    ]) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

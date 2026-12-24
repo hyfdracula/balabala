@@ -181,6 +181,7 @@ import { PlayerLivePanelView, PlayerLiveSuperChatBanner } from '../player/Player
 import { resolvePlayerPanelUsesSurfaceBg } from '../player/PlayerInfoBoxStylePolicy';
 import { PlayerFansMedalSheetView, PlayerQualitySheetView } from '../player/PlayerMediaSheets';
 import { PlayerMoreOptionsSheetView } from '../player/PlayerMoreOptionsSheet';
+import { PlayerLayoutQuickOverlay } from '../player/PlayerLayoutQuickOverlay';
 import { VideoFrameCaptureHelper } from '../../core/player/VideoFrameCaptureHelper';
 import { PlayerSessionScope } from '../player/PlayerSessionScope';
 import {
@@ -352,6 +353,7 @@ export struct LivePlayerPage {
   @State private dmComposeSheetOpen: boolean = false;
   @State private medalSheetOpen: boolean = false;
   @State private castSheetOpen: boolean = false;
+  @State private layoutAdjustOpen: boolean = false;
   @State private castSessionReady: boolean = false;
   @State private castManualIp: string = '';
   @State private castState: CastStateSnapshot = CastManager.shared().snapshot();
@@ -1197,7 +1199,7 @@ export struct LivePlayerPage {
   }
 
   private lm(): LiveControlMetrics {
-    return resolveLiveControlMetrics(this.liveLayout());
+    return resolveLiveControlMetrics(this.liveLayout(), this.isFullscreen);
   }
 
   private lBg(legacyBg: string = '#66000000'): ResourceColor {
@@ -1386,7 +1388,7 @@ export struct LivePlayerPage {
 
   private hasAnySheetOpen(): boolean {
     return this.qualitySheetOpen || this.moreSheetOpen || this.dmSettingsSheetOpen ||
-      this.dmComposeSheetOpen || this.medalSheetOpen || this.castSheetOpen;
+      this.dmComposeSheetOpen || this.medalSheetOpen || this.castSheetOpen || this.layoutAdjustOpen;
   }
 
   private hasBlockingModalForAutoRotate(): boolean {
@@ -1735,6 +1737,7 @@ export struct LivePlayerPage {
     }
     this.isFullscreen = false;
     this.screenLocked = false;
+    this.layoutAdjustOpen = false;
     this.resetVideoZoom(false);
     this.syncStageDimensions();
     AppStorage.setOrCreate('playerFullscreenActive', false);
@@ -3116,6 +3119,11 @@ export struct LivePlayerPage {
     if (this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
       return true;
     }
+    if (this.layoutAdjustOpen) {
+      this.layoutAdjustOpen = false;
+      this.scheduleHideControls();
+      return true;
+    }
     if (this.castSheetOpen) {
       this.castSheetOpen = false;
       return true;
@@ -3490,6 +3498,7 @@ export struct LivePlayerPage {
   moreOptionsSheet() {
     PlayerMoreOptionsSheetView({
       isLive: true,
+      isFullscreen: this.isFullscreen,
       currentQualityLabel: resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn),
       isHdrActive: false,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
@@ -3654,6 +3663,16 @@ export struct LivePlayerPage {
       },
       onSubmitNotInterested: (reason: VideoNotInterestedReason) => {
         this.handleCurrentLiveNotInterested(reason);
+      },
+      onOpenLayoutCustom: () => {
+        this.moreSheetOpen = false;
+        if (this.isFullscreen || this.isWideSplitLayout()) {
+          this.controlsVisible = true;
+          this.sessionScope.cancelPage('live_hide_ctrl');
+          this.layoutAdjustOpen = true;
+        } else {
+          this.stack.pushPathByName('settings_player_layout', null);
+        }
       }
     })
   }
@@ -3765,7 +3784,7 @@ export struct LivePlayerPage {
             })
 
             Row({ space: 5 }) {
-              Row().width(6).height(6).borderRadius(3).backgroundColor(this.liveWsConnected ? '#22C55E' : '#F59E0B')
+              Row().width(this.lm().liveDotSize).height(this.lm().liveDotSize).borderRadius(this.lm().liveDotSize / 2).backgroundColor(this.liveWsConnected ? '#22C55E' : '#F59E0B')
               Text(this.livePopularity > 0 ? ('LIVE · ' + Format.count(this.livePopularity) + '人气') : 'LIVE')
                 .fontSize(this.lm().liveBadgeFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh()).maxLines(1)
             }
@@ -3845,12 +3864,16 @@ export struct LivePlayerPage {
 
             Row({ space: 5 }) {
               if (this.resolvedAnchorFace() !== '') {
-                Image(this.resolvedAnchorFace()).width(18).height(18).borderRadius(9).objectFit(ImageFit.Cover)
+                Image(this.resolvedAnchorFace())
+                  .width(this.lm().anchorAvatarSize)
+                  .height(this.lm().anchorAvatarSize)
+                  .borderRadius(this.lm().anchorAvatarSize / 2)
+                  .objectFit(ImageFit.Cover)
               }
               Text(this.resolvedAnchorName())
                 .fontSize(this.lm().liveBadgeFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 110 })
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor(['#CCFFFFFF']).symbolShadow(this.lSymSh())
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(this.lm().chevronIcon).fontColor(['#CCFFFFFF']).symbolShadow(this.lSymSh())
             }
             .id('live_fs_anchor_pill').accessibilityText('进入主播个人主页')
             .padding({ left: 6, right: this.lm().pillPadH, top: this.lm().pillPadV, bottom: this.lm().pillPadV })
@@ -3867,7 +3890,7 @@ export struct LivePlayerPage {
               .fontColor(this.danmakuOn ? this.pal.accent : '#CCFFFFFF').textShadow(this.lTxtSh())
               .padding({ left: this.lm().pillPadH, right: Math.max(4, this.lm().pillPadH - 3), top: this.lm().pillPadV, bottom: this.lm().pillPadV })
               .onClick(() => { this.toggleDanmakuQuick(); })
-            Row().width(0.5).height(12).backgroundColor('#4DFFFFFF')
+            Row().width(0.5).height(this.lm().dmDividerH).backgroundColor('#4DFFFFFF')
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.gearshape')).fontSize(this.lm().dmGearIcon).fontColor(['#E6FFFFFF']).symbolShadow(this.lSymSh())
             }
@@ -3980,22 +4003,29 @@ export struct LivePlayerPage {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-          .fontSize(12)
+          .fontSize(this.lm().zoomResetIcon)
           .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
+          .symbolShadow(this.lSymSh())
         Text(formatVideoScale(this.videoScale) + ' · 还原')
-          .fontSize(11.5)
+          .fontSize(this.lm().zoomResetFont)
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(FontWeight.Medium)
           .fontColor('#FFFFFF')
+          .textShadow(this.lTxtSh())
       }
       .id('live_zoom_reset_pill')
       .accessibilityText('还原画面缩放')
-      .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+      .padding({
+        left: this.lm().zoomResetPadH,
+        right: this.lm().zoomResetPadH + 1,
+        top: this.lm().zoomResetPadV,
+        bottom: this.lm().zoomResetPadV
+      })
       .borderRadius(Tokens.rPill)
-      .backgroundColor('#B8000000')
-      .border({ width: 0.5, color: '#38FFFFFF' })
+      .backgroundColor(this.lBg('#B8000000'))
+      .border(this.lm().minimalChrome ? { width: 0, color: Color.Transparent } : { width: 0.5, color: '#38FFFFFF' })
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
@@ -4471,7 +4501,9 @@ export struct LivePlayerPage {
               showTime: this.fsStatusFlags().time,
               showBattery: this.fsStatusFlags().battery,
               showNetwork: this.fsStatusFlags().network,
-              wideBar: this.isLandscapeFullscreen()
+              wideBar: this.isLandscapeFullscreen(),
+              controlScale: this.lm().scale,
+              minimalChrome: this.lm().minimalChrome
             })
               .position(this.fsClockFloatingPosition())
               .hitTestBehavior(HitTestMode.None)
@@ -4502,20 +4534,48 @@ export struct LivePlayerPage {
           } else if (this.controlsVisible && this.screenLocked) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.lock_fill'))
-                .fontSize(18)
+                .fontSize(this.lm().lockOrbIcon)
                 .fontColor(['#FFFFFF'])
+                .symbolShadow(this.lSymSh())
             }
             .id('live_unlock_floating_btn')
             .accessibilityText('解锁屏幕')
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor('#80000000')
-            .position({ x: 18, y: '50%' })
-            .translate({ y: -20 })
+            .width(this.lm().lockOrbSize)
+            .height(this.lm().lockOrbSize)
+            .borderRadius(this.lm().lockOrbSize / 2)
+            .backgroundColor(this.lm().minimalChrome ? '#40000000' : '#80000000')
+            .responseRegion({ x: -6, y: -6, width: this.lm().lockOrbSize + 12, height: this.lm().lockOrbSize + 12 })
+            .position({
+              x: this.liveLayout().lockBtnEdgePadVp,
+              y: this.isFullscreen ? (this.liveLayout().lockBtnPosY + '%') : '50%'
+            })
+            .translate({ y: this.isFullscreen ? 0 : -(this.lm().lockOrbSize / 2) })
             .onClick(() => {
               this.toggleScreenLock();
             })
+          }
+
+          // 直播全屏 / 宽屏按键大小与位置实时悬浮微调卡
+          if (this.layoutAdjustOpen && (this.isFullscreen || this.isWideSplitLayout()) && !this.screenLocked) {
+            PlayerLayoutQuickOverlay({
+              stageW: this.stageW,
+              stageH: this.stageH,
+              autoTopPadVp: 14,
+              playbackRev: this.playbackRev,
+              isFullscreen: this.isFullscreen,
+              isLive: true,
+              onOpenFullEditor: () => {
+                this.layoutAdjustOpen = false;
+                if (this.isFullscreen) {
+                  this.toggleFullscreen(false);
+                }
+                this.stack.pushPathByName('settings_player_layout', null);
+              },
+              onDismiss: () => {
+                this.layoutAdjustOpen = false;
+                this.scheduleHideControls();
+              }
+            }).width('100%').height('100%')
           }
 
           // 双指缩放一键复位胶囊（支持缩小与放大双向复位；PiliPlus 模式常驻，自由模式随控制栏显隐）

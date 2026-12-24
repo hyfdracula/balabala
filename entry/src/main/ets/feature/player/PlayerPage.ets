@@ -93,6 +93,7 @@ import {
   OfflineCacheFolder,
   OfflineCacheItem,
   OfflineHubRouteParam,
+  PlayerPlaylistKind,
   PlayerRouteParam,
   PlayStreamBundle,
   SearchRouteParam,
@@ -442,9 +443,12 @@ import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePan
 import {
   playerCanMountVolPanelNow,
   playerComputeVolumeDragSpan,
+  playerResolveVolPanelPostSessionUnmountMs,
+  playerResolveVolPanelVerifyRetryMs,
   playerShouldKeepVolPanelWarm,
   PlayerVolumeState,
   VOL_MAX_SYNC_RETRY_ATTEMPTS,
+  VOL_PANEL_COLD_RETRY_DELAY_MS,
   VOL_PANEL_DRAG_LAG_NUDGE_MS,
   VOL_WARMUP_READY_MS,
   VolPanelWarmPolicyInput,
@@ -506,6 +510,7 @@ import {
   PlayerControlMetrics,
   ResolvedPlayerControlSlots,
   applyFsStatusQuickSide,
+  resolveEffectiveControlScalePct,
   resolveFsBottomPad,
   resolveFsBottomSidePad,
   resolveFsClockFloatEdgePad,
@@ -649,6 +654,12 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
+import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
+import {
+  cyclePlaylistLoopMode, formatPlaylistFsBadgeText, isSamePlaylistItemTarget, normalizePlayerPlaylistKind,
+  removePlaylistItemByKey, resolveActivePlaylistIndex, resolvePlayerFabLiftForPlaylistBar,
+  resolvePlayerPlaylistBottomClearanceVp, resolvePlaylistStepTarget, shouldShowPlayerPlaylistBar
+} from './PlayerPlaylistRules';
 import { PlayerStaffSheetHost } from './PlayerStaffStrip';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { PlayerPortraitExpandHandle } from './PlayerPortraitExpandHandle';
@@ -1093,6 +1104,9 @@ export struct PlayerPage {
   @State private currentEpId: number = 0;
   @State private playlistItems: VideoCardItem[] = [];
   @State private playlistIdx: number = -1;
+  @State private playlistTitle: string = '';
+  @State private playlistKind: PlayerPlaylistKind = 'custom';
+  @State private playlistSheetOpen: boolean = false;
   private playedVideoHistory: VideoCardItem[] = [];
   private currentTrackId: string = '';
 
@@ -1323,6 +1337,7 @@ export struct PlayerPage {
   private readonly brightHaptics: BrightnessHapticTracker = new BrightnessHapticTracker();
   private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
   private readonly volState: PlayerVolumeState = new PlayerVolumeState();
+  private volPanelKeyboardSession: boolean = false;
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
   private dragMode: string = ''; // 'seek' | 'brightness' | 'volume' | 'pan'
@@ -1596,7 +1611,7 @@ export struct PlayerPage {
     if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed || this.sessionScope.hasPageTimer('vol.deferredInit')) {
       return;
     }
-    // 延后错峰初始化 AudioKit 音量监听并预热 AVVolumePanel，避开一镜到底与全屏旋转关键帧，实际手势时亦可按需立即就绪
+    // 延后错峰初始化 AudioKit 音量监听并同步系统音量基线，避开一镜到底与全屏旋转关键帧（AVVolumePanel 仅在手势/键盘调音量期间按需挂载，不抢占物理音量键原生条）
     this.sessionScope.schedulePage('vol.deferredInit', 400, () => {
       if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
         return;
@@ -2266,7 +2281,9 @@ export struct PlayerPage {
     this.currentTrackId = this.param.trackId !== undefined ? this.param.trackId : '';
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
       this.playlistItems = this.param.playlist.slice();
-      this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
+      this.playlistTitle = this.param.playlistTitle ?? '';
+      this.playlistKind = normalizePlayerPlaylistKind(this.param.playlistKind);
+      this.playlistIdx = resolveActivePlaylistIndex(this.playlistItems, this.param.bvid, this.param.aid, this.param.cid, this.param.playlistIndex ?? 0);
     }
     this.currentEpId = this.param.epId !== undefined ? this.param.epId : 0;
     if (this.param.isBangumi === true && this.param.bangumiFollowed === true) {
@@ -2516,13 +2533,17 @@ export struct PlayerPage {
   }
 
   private clearVolPanelSyncTimers(): void {
-    this.sessionScope.cancelPage('vol.panelHide');
     this.sessionScope.cancelPage('vol.syncRetry');
     this.sessionScope.cancelPage('vol.syncNudge');
   }
 
+  private clearVolPanelHideTimer(): void {
+    this.sessionScope.cancelPage('vol.panelHide');
+  }
+
   private clearVolPanelTimers(): void {
     this.clearVolPanelSyncTimers();
+    this.clearVolPanelHideTimer();
     this.sessionScope.cancelPage('vol.warmup');
     this.sessionScope.cancelPage('vol.warmReady');
   }
@@ -2563,25 +2584,39 @@ export struct PlayerPage {
   private unmountVolPanel(): void {
     this.clearVolPanelTimers();
     this.volState.panelConfirmedReady = false;
+    this.volPanelKeyboardSession = false;
     this.volPanel.unmount();
+  }
+
+  private scheduleVolPanelIdleUnmount(synced: boolean): void {
+    if (!this.volPanel.mounted || this.dragMode === 'volume' || this.canKeepVolPanelWarm(true)) {
+      return;
+    }
+    const delayMs: number = playerResolveVolPanelPostSessionUnmountMs(synced, this.volPanelKeyboardSession);
+    this.sessionScope.schedulePage('vol.panelHide', delayMs, () => {
+      if (this.dragMode !== 'volume' && !this.canKeepVolPanelWarm(true)) {
+        this.unmountVolPanel();
+      }
+    });
   }
 
   private ensureVolPanelWarmIfEligible(): void {
     if (!this.volState.sysVolReady) {
       return;
     }
-    if (!this.canKeepVolPanelWarm(true)) {
-      if (this.dragMode !== 'volume' && !this.sessionScope.hasPageTimer('vol.panelHide')) {
-        this.unmountVolPanel();
-      }
-      return;
-    }
+    const idleNow: boolean = this.dragMode !== 'volume' && !this.sessionScope.hasPageTimer('vol.panelHide');
     const cur: number = this.readFreshSystemVolume();
-    if (this.volState.reconcileFreshStep(cur)) {
+    if (idleNow && this.volState.reconcileFreshStep(cur)) {
       this.volState.syncExternal(cur);
       if (this.avCtrl !== null) {
         this.avCtrl.setVolume(1.0);
       }
+    }
+    if (!this.canKeepVolPanelWarm(true)) {
+      if (idleNow && this.volPanel.mounted) {
+        this.unmountVolPanel();
+      }
+      return;
     }
     this.mountVolPanelAt(cur);
   }
@@ -2629,6 +2664,9 @@ export struct PlayerPage {
         );
         if (out.clearSyncRetry) {
           this.clearVolPanelSyncTimers();
+          if (this.volPanel.mounted && this.dragMode !== 'volume') {
+            this.scheduleVolPanelIdleUnmount(true);
+          }
         }
         if (out.syncPanelLevel) {
           this.volPanel.setLevel(out.panelLevel);
@@ -2673,6 +2711,9 @@ export struct PlayerPage {
         this.avCtrl.setVolume(res.playerGain);
       }
       if (res.decision === 'already_synced' || res.decision === 'stop') {
+        if (this.dragMode !== 'volume' && (res.decision === 'already_synced' || !this.sessionScope.hasPageTimer('vol.panelHide'))) {
+          this.scheduleVolPanelIdleUnmount(true);
+        }
         return;
       }
       if (res.decision === 'retry_later') {
@@ -2688,7 +2729,7 @@ export struct PlayerPage {
         this.volPanel.setLevel(this.volState.targetSysVolStep);
         this.volState.volSyncRetryAttempts += 1;
         if (this.volState.volSyncRetryAttempts < VOL_MAX_SYNC_RETRY_ATTEMPTS) {
-          this.runVolPanelVerifyCheck(140);
+          this.runVolPanelVerifyCheck(playerResolveVolPanelVerifyRetryMs(this.volState.panelConfirmedReady));
         }
       });
     });
@@ -2702,20 +2743,17 @@ export struct PlayerPage {
     this.runVolPanelVerifyCheck(delayMs);
   }
 
-  private finishVolPanelSession(verifyNow: boolean): void {
+  private finishVolPanelSession(verifyNow: boolean, isKeyboardSession: boolean = false): void {
     if (!this.volPanel.mounted) {
       return;
     }
+    this.volPanelKeyboardSession = isKeyboardSession;
+    const syncedNow: boolean = this.volState.panelConfirmedReady &&
+      this.volState.confirmedSysVol === this.volState.targetSysVolStep;
     if (verifyNow) {
-      this.scheduleVolPanelVerifySync(120);
+      this.scheduleVolPanelVerifySync(this.volState.panelConfirmedReady ? 120 : VOL_PANEL_COLD_RETRY_DELAY_MS);
     }
-    if (!this.canKeepVolPanelWarm(true)) {
-      this.sessionScope.schedulePage('vol.panelHide', 1200, () => {
-        if (!this.canKeepVolPanelWarm(true)) {
-          this.unmountVolPanel();
-        }
-      });
-    }
+    this.scheduleVolPanelIdleUnmount(syncedNow);
   }
 
   /** 无极连续音量调节：常驻预热系统音量面板实时进档 + 按实测系统档位单调协同流内增益 */
@@ -4344,10 +4382,15 @@ export struct PlayerPage {
     this.prefetchedBangumiTask = null;
     if (incoming.playlist !== undefined && incoming.playlist.length > 0) {
       this.playlistItems = incoming.playlist.slice();
-      this.playlistIdx = incoming.playlistIndex !== undefined ? incoming.playlistIndex : 0;
+      this.playlistTitle = incoming.playlistTitle ?? '';
+      this.playlistKind = normalizePlayerPlaylistKind(incoming.playlistKind);
+      this.playlistIdx = resolveActivePlaylistIndex(this.playlistItems, incoming.bvid, incoming.aid, incoming.cid, incoming.playlistIndex ?? 0);
     } else {
       this.playlistItems = [];
-      this.playlistIdx = 0;
+      this.playlistIdx = -1;
+      this.playlistTitle = '';
+      this.playlistKind = 'custom';
+      this.playlistSheetOpen = false;
     }
     const hasCommentJump: boolean = incoming.commentJump !== undefined;
     if (incoming.commentJump !== undefined) {
@@ -5088,16 +5131,18 @@ export struct PlayerPage {
     }
     if (intent === 'volume') {
       this.dragMode = 'volume';
+      this.volPanelKeyboardSession = false;
       this.clearVolPanelSyncTimers();
+      this.clearVolPanelHideTimer();
       if (!this.volState.sysVolReady) {
         this.initSystemVolume();
       }
       const curVol: number = this.volState.sysVolReady ? this.readFreshSystemVolume() : 0;
       const startStep: number = this.volState.beginGesture(curVol, offsetY);
-      if (this.volState.sysVolReady) {
+      if (this.volState.sysVolReady && this.canKeepVolPanelWarm(false)) {
         const wasMounted: boolean = this.mountVolPanelAt(startStep);
         if (!wasMounted || !this.volState.panelConfirmedReady) {
-          this.scheduleVolPanelVerifySync(100);
+          this.scheduleVolPanelVerifySync(VOL_PANEL_COLD_RETRY_DELAY_MS);
         }
       }
       this.gestureHud.setVolumeHud(this.volState.volStartRatio);
@@ -5641,6 +5686,7 @@ export struct PlayerPage {
       this.dmSheetOpen ||
       this.favSheetOpen ||
       this.episodeSheetOpen ||
+      this.playlistSheetOpen ||
       this.dmSettingsSheetOpen ||
       this.dmListSheetOpen ||
       this.moreSheetOpen ||
@@ -5812,6 +5858,7 @@ export struct PlayerPage {
       this.episodeSheetOpen = false;
       return true;
     }
+    if (this.playlistSheetOpen) { this.playlistSheetOpen = false; return true; }
     if (this.favSheetOpen) {
       this.favSheetOpen = false;
       this.flushFavSelectionOnDismiss();
@@ -5829,6 +5876,8 @@ export struct PlayerPage {
   }
 
   private prepareKeyboardVolumeSync(): void {
+    this.clearVolPanelHideTimer();
+    this.volPanelKeyboardSession = true;
     if (!this.volState.sysVolReady) {
       this.initSystemVolume();
     }
@@ -5845,7 +5894,7 @@ export struct PlayerPage {
     if (!this.volState.sysVolReady) {
       return;
     }
-    this.finishVolPanelSession(true);
+    this.finishVolPanelSession(true, true);
   }
 
   private toggleKeyboardMute(): void {
@@ -6606,13 +6655,17 @@ export struct PlayerPage {
     return this.playerLayout().controlChromeStyle === 'minimal';
   }
 
+  private effectiveControlScalePct(): number {
+    return resolveEffectiveControlScalePct(this.playerLayout(), this.isFullscreen);
+  }
+
   private ctrlMetrics(): PlayerControlMetrics {
     const layout: PlayerControlLayoutConfig = this.playerLayout();
     return resolvePlayerControlMetrics({
       isFullscreen: this.isFullscreen,
       isWideFullscreenBar: this.isWideFullscreenBar(),
       stageW: this.effectiveStageW(),
-      controlScalePct: layout.controlScalePct,
+      controlScalePct: this.effectiveControlScalePct(),
       controlChromeStyle: layout.controlChromeStyle
     });
   }
@@ -8933,8 +8986,59 @@ export struct PlayerPage {
     return this.param.isLive !== true && this.viewPoints.length > 0;
   }
 
-  private canSwitchEpisodeList(): boolean {
-    return this.hasMultiParts() || this.hasSeasonEpisodes();
+  private hasExternalPlaylist(): boolean { return this.param.isLive !== true && this.playlistItems.length > 0; }
+
+  private resolvedPlaylistIndex(): number {
+    return this.playlistItems.length === 0 ? -1
+      : resolveActivePlaylistIndex(this.playlistItems, this.currentBvid, this.currentAid, this.currentCid, this.playlistIdx);
+  }
+
+  private shouldShowIntroPlaylistBar(): boolean {
+    return shouldShowPlayerPlaylistBar({ isLive: this.param.isLive === true, isFullscreen: this.isFullscreen, playlistCount: this.playlistItems.length });
+  }
+
+  private playlistBarBottomClearance(): number { return resolvePlayerPlaylistBottomClearanceVp(this.shouldShowIntroPlaylistBar()); }
+  private playerBottomFabExtraBottomMargin(): number { return resolvePlayerFabLiftForPlaylistBar(this.fabOrbKind, this.shouldShowIntroPlaylistBar()); }
+  private canSwitchEpisodeList(): boolean { return this.hasMultiParts() || this.hasSeasonEpisodes() || this.hasExternalPlaylist(); }
+
+  private flushLiveWatchProgressForPicker(syncChapters: boolean): void {
+    if (this.param.isLive === true || this.currentBvid === '' || this.switchingVideoSession) { return; }
+    const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    const latestSessionPos: number = this.latestTimeUpdateSessionSeq === this.videoSessionSeq ? this.latestTimeUpdateMs : 0;
+    const bestMs: number = Math.max(this.currentMs, latestSessionPos, livePos);
+    if (syncChapters && this.viewPoints.length > 0 && !this.isDraggingSlider) { this.syncActiveChapterIndex(bestMs); }
+    if (bestMs >= 1000) {
+      const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000)
+        : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+      WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, bestMs / 1000, durSec, false, this.currentEpId);
+    }
+  }
+
+  private openPlaylistSheet(): void {
+    if (!this.hasExternalPlaylist()) { return; }
+    Haptics.tap();
+    this.fsFloatingPanel = '';
+    this.flushLiveWatchProgressForPicker(false);
+    this.playlistSheetOpen = true;
+    this.scheduleAutoHideControls();
+  }
+
+  private selectPlaylistItem(item: VideoCardItem, origIdx: number): void {
+    if (origIdx < 0 || origIdx >= this.playlistItems.length) { return; }
+    const isSame: boolean = isSamePlaylistItemTarget(item, origIdx, this.resolvedPlaylistIndex(), this.currentBvid, this.currentAid, this.currentCid);
+    this.playlistSheetOpen = false;
+    if (isSame) { this.scheduleAutoHideControls(); return; }
+    Haptics.tick();
+    const prevIdx: number = this.playlistIdx;
+    this.playlistIdx = origIdx;
+    this.switchToVideo(item, true, true, true, prevIdx);
+  }
+
+  private applyWatchLaterPlaylistRemoval(item: VideoCardItem): void {
+    const pruned = removePlaylistItemByKey(this.playlistItems, this.playlistIdx, item.bvid, item.aid, item.cid);
+    if (pruned.removed) { this.playlistItems = pruned.nextItems; this.playlistIdx = pruned.nextIdx; }
+    if ((item.bvid !== '' && item.bvid === this.currentBvid) || (item.aid > 0 && item.aid === this.currentAid)) { this.watchLater = false; }
+    if (this.playlistItems.length === 0) { this.playlistSheetOpen = false; }
   }
 
   private pickerSheetTabCount(): number {
@@ -8975,20 +9079,7 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
-    if (this.param.isLive !== true && this.currentBvid !== '' && !this.switchingVideoSession) {
-      const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
-      const latestSessionPos: number = this.latestTimeUpdateSessionSeq === this.videoSessionSeq ? this.latestTimeUpdateMs : 0;
-      const bestMs: number = Math.max(this.currentMs, latestSessionPos, livePos);
-      if (this.viewPoints.length > 0 && !this.isDraggingSlider) {
-        this.syncActiveChapterIndex(bestMs);
-      }
-      if (bestMs >= 1000) {
-        const durSec: number = this.durationMs > 0
-          ? Math.floor(this.durationMs / 1000)
-          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
-        WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, bestMs / 1000, durSec, false, this.currentEpId);
-      }
-    }
+    this.flushLiveWatchProgressForPicker(true);
     const effEps: VideoSeasonEpisode[] = this.effectiveSeasonEpisodes();
     if (effEps.length > 0) {
       void WatchProgressSync.ensureCloudSyncedForEpisodes(effEps, this.detail !== null && this.detail.isBangumi === true);
@@ -9002,6 +9093,9 @@ export struct PlayerPage {
   }
 
   private hasPrevPartOrEp(): boolean {
+    if (this.hasExternalPlaylist() && this.playlistItems.length > 1) {
+      return resolvePlaylistStepTarget(this.playlistItems.length, this.resolvedPlaylistIndex(), -1, this.playLoopMode) >= 0;
+    }
     if (this.hasMultiParts()) {
       return this.currentPartIndex() > 0;
     }
@@ -9012,6 +9106,9 @@ export struct PlayerPage {
   }
 
   private hasNextPartOrEp(): boolean {
+    if (this.hasExternalPlaylist() && this.playlistItems.length > 1) {
+      return resolvePlaylistStepTarget(this.playlistItems.length, this.resolvedPlaylistIndex(), 1, this.playLoopMode) >= 0;
+    }
     if (this.hasMultiParts() && this.detail !== null) {
       const idx: number = this.currentPartIndex();
       return idx >= 0 && idx < this.detail.pages.length - 1;
@@ -9025,6 +9122,9 @@ export struct PlayerPage {
   }
 
   private episodePickerBadgeText(): string {
+    if (this.hasExternalPlaylist()) {
+      return formatPlaylistFsBadgeText(this.resolvedPlaylistIndex(), this.playlistItems.length, false);
+    }
     if (this.hasMultiParts() && this.detail !== null) {
       const idx: number = this.currentPartIndex();
       return '选集 P' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(this.detail.pages.length);
@@ -9037,7 +9137,23 @@ export struct PlayerPage {
     return '选集';
   }
 
+  private stepExternalPlaylist(direction: number): boolean {
+    if (!this.hasExternalPlaylist() || this.playlistItems.length <= 1) { return false; }
+    const targetIdx: number = resolvePlaylistStepTarget(this.playlistItems.length, this.resolvedPlaylistIndex(), direction, this.playLoopMode);
+    if (targetIdx >= 0) {
+      const prevIdx: number = this.playlistIdx;
+      this.playlistIdx = targetIdx;
+      Toast.playerInfo((direction < 0 ? '上一项：' : '下一项：') + this.playlistItems[targetIdx].title);
+      this.switchToVideo(this.playlistItems[targetIdx], true, true, true, prevIdx);
+      this.scheduleAutoHideControls();
+    } else {
+      Toast.playerInfo(direction < 0 ? '已经是列表第 1 项了' : '已经是列表最后一项了');
+    }
+    return true;
+  }
+
   private switchPrevPartOrEp(): void {
+    if (this.stepExternalPlaylist(-1)) { return; }
     if (this.hasMultiParts() && this.detail !== null) {
       const idx: number = this.currentPartIndex();
       if (idx > 0) {
@@ -9065,6 +9181,7 @@ export struct PlayerPage {
   }
 
   private switchNextPartOrEp(): void {
+    if (this.stepExternalPlaylist(1)) { return; }
     if (this.hasMultiParts() && this.detail !== null) {
       const idx: number = this.currentPartIndex();
       if (idx >= 0 && idx < this.detail.pages.length - 1) {
@@ -11497,8 +11614,10 @@ export struct PlayerPage {
       pages: (d !== null && d.isBangumi !== true && d.pages.length > 1) ? d.pages.slice() : undefined,
       seasonEpisodes: effSeasonEps.length > 1 ? effSeasonEps.slice() : undefined,
       seasonTitle: effSeasonTitle !== '' ? effSeasonTitle : undefined,
-      playlist: this.playlistItems.length > 1 ? this.playlistItems.slice() : undefined,
-      playlistIndex: this.playlistItems.length > 1 ? this.playlistIdx : undefined,
+      playlist: this.playlistItems.length > 0 ? this.playlistItems.slice() : undefined,
+      playlistIndex: this.playlistItems.length > 0 ? this.resolvedPlaylistIndex() : undefined,
+      playlistTitle: this.playlistItems.length > 0 && this.playlistTitle !== '' ? this.playlistTitle : undefined,
+      playlistKind: this.playlistItems.length > 0 ? this.playlistKind : undefined,
       related: effPipRelated.length > 0 ? effPipRelated.slice(0, 20) : undefined,
       history: this.playedVideoHistory.length > 0 ? this.playedVideoHistory.slice(-20) : undefined,
       playLoopMode: this.playLoopMode,
@@ -11675,6 +11794,8 @@ export struct PlayerPage {
       aiContextCues: this.aiContextCues.slice(), aiContextSource: this.aiContextSource, aiSummary: this.aiSummary,
       activeTab: this.activeTab, dualRightTab: this.dualRightTab, descExpanded: this.descExpanded,
       playlistItems: this.playlistItems.slice(), playlistIdx: this.playlistIdx,
+      playlistTitle: this.playlistTitle !== '' ? this.playlistTitle : undefined,
+      playlistKind: this.playlistItems.length > 0 ? this.playlistKind : undefined,
       videoHistoryStack: this.videoHistoryStack.slice(), switchedInPlace: this.switchedInPlace,
       isVrVideo: this.isVrVideo, vrModeActive: this.vrModeActive, aspectMode: this.aspectMode,
       userOverrodeAspectInVideo: this.userOverrodeAspectInVideo, audioOnlyMode: this.audioOnlyMode,
@@ -11744,7 +11865,10 @@ export struct PlayerPage {
       this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), snap.cid);
     }
     this.descExpanded = snap.descExpanded;
-    if (snap.playlistItems.length > 0) { this.playlistItems = snap.playlistItems.slice(); this.playlistIdx = snap.playlistIdx; }
+    if (snap.playlistItems.length > 0) {
+      this.playlistItems = snap.playlistItems.slice(); this.playlistIdx = snap.playlistIdx;
+      this.playlistTitle = snap.playlistTitle ?? ''; this.playlistKind = normalizePlayerPlaylistKind(snap.playlistKind);
+    }
     this.videoHistoryStack = snap.videoHistoryStack.slice(); this.videoHistoryDepth = this.videoHistoryStack.length;
     this.switchedInPlace = snap.switchedInPlace; this.isVrVideo = snap.isVrVideo; this.vrModeActive = snap.vrModeActive;
     if (snap.aspectMode !== '') { this.aspectMode = snap.aspectMode; this.userOverrodeAspectInVideo = snap.userOverrodeAspectInVideo; }
@@ -12533,6 +12657,7 @@ export struct PlayerPage {
         !this.appBackgrounded &&
         !this.suppressStoryAutoRedirect &&
         this.param.forcePlayerPage !== true &&
+        this.playlistItems.length === 0 &&
         this.videoHistoryStack.length === 0 &&
         !this.isWideSplitViewportForPortrait() &&
         this.param.startMs === undefined &&
@@ -13429,7 +13554,7 @@ export struct PlayerPage {
     if (!backgroundOnly) {
       // 节流同步当前播放上下文至鸿蒙应用接续（Continuation）状态（1.5s 一次，消除 10Hz 对象分配与 AppStorage 广播）
       const nowTickMs: number = Date.now();
-      if (this.episodeSheetOpen && this.currentBvid !== '' && sec >= 1 && (nowTickMs - this.lastLiveProgressSyncTs) >= 2000) {
+      if ((this.episodeSheetOpen || this.playlistSheetOpen) && this.currentBvid !== '' && sec >= 1 && (nowTickMs - this.lastLiveProgressSyncTs) >= 2000) {
         this.lastLiveProgressSyncTs = nowTickMs;
         WatchProgressSync.updateLiveProgress(this.currentBvid, this.currentCid, sec, tickDurSec, false, this.currentEpId);
       }
@@ -14125,6 +14250,9 @@ export struct PlayerPage {
         }
       }
     }
+    if (this.playlistItems.length > 0) {
+      this.playlistIdx = resolveActivePlaylistIndex(this.playlistItems, targetBvid, item.aid, item.cid, this.playlistIdx);
+    }
     this.persistCurrentProgressNow();
     this.completedProgressKey = '';
     this.pendingExitFullscreenOnFgReturn = false;
@@ -14562,6 +14690,7 @@ export struct PlayerPage {
       this.bgmSheetOpen ||
       this.staffSheetOpen ||
       this.episodeSheetOpen ||
+      this.playlistSheetOpen ||
       this.favSheetOpen;
   }
 
@@ -19770,7 +19899,7 @@ export struct PlayerPage {
       hasScreenshot: this.param.isLive !== true && slots.bottomScreenshot,
       hasOrientSwitch: this.shouldShowControlBarOrientSwitch(),
       orientHasLabel: this.shouldShowControlBarOrientLabel(),
-      controlScalePct: layout.controlScalePct,
+      controlScalePct: this.effectiveControlScalePct(),
       minimalChrome: layout.controlChromeStyle === 'minimal'
     });
   }
@@ -19798,7 +19927,7 @@ export struct PlayerPage {
       useNativeGlass: this.useNativeVideoCtrlGlass(),
       ctrlBotPlaySize: twoRow ? row2.playSize : this.ctrlBotPlaySize(),
       ctrlBotFsHeight: twoRow ? row2.fsBtnHeight : this.ctrlBotFsSize(),
-      controlScalePct: layout.controlScalePct,
+      controlScalePct: this.effectiveControlScalePct(),
       minimalChrome: layout.controlChromeStyle === 'minimal'
     });
   }
@@ -19880,7 +20009,7 @@ export struct PlayerPage {
       if (this.ctrlBottomRow2Layout().showMergedDmGear) {
         Row()
           .width(0.5)
-          .height(this.isWideFullscreenBar() ? 15 : 12)
+          .height(this.ctrlMetrics().dmDividerH)
           .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
 
         Stack({ alignContent: Alignment.Center }) {
@@ -19901,7 +20030,7 @@ export struct PlayerPage {
 
       Row()
         .width(0.5)
-        .height(this.isWideFullscreenBar() ? 15 : 12)
+        .height(this.ctrlMetrics().dmDividerH)
         .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
 
       Row({ space: 5 }) {
@@ -20224,7 +20353,7 @@ export struct PlayerPage {
               )
             Row()
               .width(0.5)
-              .height(this.isWideFullscreenBar() ? 16 : 12)
+              .height(this.ctrlMetrics().dmDividerH)
               .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.gearshape'))
@@ -20523,60 +20652,64 @@ export struct PlayerPage {
       if (this.vrModeActive && !this.audioOnlyMode) {
         Row({ space: this.isFullscreen ? 8 : 6 }) {
           Text(vrProjectionLabel(this.vrProjectionMode))
-            .fontSize(this.isFullscreen ? 13.5 : 11)
+            .fontSize(this.ctrlMetrics().vrPillFont)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
-            .padding({ left: this.isFullscreen ? 12 : 9, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
+            .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+            .textShadow(this.ctrlMinTextShadow())
+            .padding({ left: this.ctrlMetrics().vrPillPadH, right: this.ctrlMetrics().vrPillPadH, top: this.ctrlMetrics().vrPillPadV, bottom: this.ctrlMetrics().vrPillPadV })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#80000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.ctrlBg(inScope, '#80000000'))
+            .backgroundEffect(this.ctrlEffect(inScope))
+            .border(this.ctrlBorder(inScope, { width: 0.5, color: '#38FFFFFF' }))
+            .shadow(this.ctrlShadow(inScope))
+            .systemMaterial(this.ctrlMaterial(true, inScope))
             .onClick(() => {
               this.setVrProjection((this.vrProjectionMode + 1) % 3);
             })
           Row({ space: 5 }) {
             Circle()
-              .width(this.isFullscreen ? 7 : 6)
-              .height(this.isFullscreen ? 7 : 6)
+              .width(this.ctrlMetrics().vrDotSize)
+              .height(this.ctrlMetrics().vrDotSize)
               .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
             Text('陀螺仪')
-              .fontSize(this.isFullscreen ? 13.5 : 11)
+              .fontSize(this.ctrlMetrics().vrPillFont)
               .fontColor(this.vrGyroOn
                 ? '#FFFFFF'
-                : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+                : this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.vrGyroOn ? Mat.videoNoShadow() : this.ctrlMinTextShadow())
           }
-          .padding({ left: this.isFullscreen ? 11 : 8, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
+          .padding({ left: Math.max(4, this.ctrlMetrics().vrPillPadH - 1), right: this.ctrlMetrics().vrPillPadH, top: this.ctrlMetrics().vrPillPadV, bottom: this.ctrlMetrics().vrPillPadV })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.vrGyroOn
             ? '#73FB7299'
-            : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#80000000'))
-          .backgroundEffect(this.vrGyroOn ? undefined : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+            : this.ctrlBg(inScope, '#80000000'))
+          .backgroundEffect(this.vrGyroOn ? undefined : this.ctrlEffect(inScope))
           .border(this.vrGyroOn
             ? { width: 0.5, color: '#99FB7299' }
-            : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
-          .shadow(this.vrGyroOn ? undefined : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(this.vrGyroOn ? Mat.empty() : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            : this.ctrlBorder(inScope, { width: 0.5, color: '#38FFFFFF' }))
+          .shadow(this.vrGyroOn ? undefined : this.ctrlShadow(inScope))
+          .systemMaterial(this.vrGyroOn ? Mat.empty() : this.ctrlMaterial(true, inScope))
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
             this.toggleVrGyro();
           })
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-              .fontSize(this.isFullscreen ? 13.5 : 11)
-              .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+              .fontSize(this.ctrlMetrics().vrPillFont)
+              .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+              .symbolShadow(this.ctrlMinSymbolShadow())
             Text('回正')
-              .fontSize(this.isFullscreen ? 13.5 : 11)
-              .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .fontSize(this.ctrlMetrics().vrPillFont)
+              .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+              .textShadow(this.ctrlMinTextShadow())
           }
-          .padding({ left: this.isFullscreen ? 11 : 8, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
+          .padding({ left: Math.max(4, this.ctrlMetrics().vrPillPadH - 1), right: this.ctrlMetrics().vrPillPadH, top: this.ctrlMetrics().vrPillPadV, bottom: this.ctrlMetrics().vrPillPadV })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#80000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
-          .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .backgroundColor(this.ctrlBg(inScope, '#80000000'))
+          .backgroundEffect(this.ctrlEffect(inScope))
+          .border(this.ctrlBorder(inScope, { width: 0.5, color: '#38FFFFFF' }))
+          .shadow(this.ctrlShadow(inScope))
+          .systemMaterial(this.ctrlMaterial(true, inScope))
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
             this.recenterVrView();
@@ -20828,12 +20961,12 @@ export struct PlayerPage {
 
       if (this.canSwitchEpisodeList()) {
         Row({ space: this.isFullscreen ? 5 : 4 }) {
-          SymbolGlyph($r('sys.symbol.rectangle_stack'))
+          SymbolGlyph(this.hasExternalPlaylist() ? $r('sys.symbol.list_bullet') : $r('sys.symbol.rectangle_stack'))
             .fontSize(this.ctrlBottomRow2Layout().pillIcon)
             .maxFontScale(1.15)
             .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
             .symbolShadow(this.ctrlMinSymbolShadow())
-          Text(this.ctrlBottomRow2Layout().compactEpisodeLabel ? '选集' : this.episodePickerBadgeText())
+          Text(this.ctrlBottomRow2Layout().compactEpisodeLabel ? (this.hasExternalPlaylist() ? '列表' : '选集') : this.episodePickerBadgeText())
             .fontSize(this.ctrlBottomRow2Layout().pillFont)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
@@ -20841,6 +20974,7 @@ export struct PlayerPage {
             .textShadow(this.ctrlMinTextShadow())
             .maxLines(1)
         }
+        .id(this.hasExternalPlaylist() ? 'player_fs_playlist_btn' : 'player_fs_episode_btn')
         .padding({ left: this.ctrlBottomRow2Layout().pillPadH, right: this.ctrlBottomRow2Layout().pillPadH, top: this.ctrlBottomRow2Layout().pillPadV, bottom: this.ctrlBottomRow2Layout().pillPadV })
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.ctrlBg(inScope, '#66000000'))
@@ -20851,7 +20985,8 @@ export struct PlayerPage {
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
         .onClick(() => {
-          this.openEpisodePicker(this.hasMultiParts() ? 'parts' : 'season');
+          if (this.hasExternalPlaylist()) { this.openPlaylistSheet(); }
+          else { this.openEpisodePicker(this.hasMultiParts() ? 'parts' : 'season'); }
         })
       }
 
@@ -21076,23 +21211,30 @@ export struct PlayerPage {
   playerZoomResetPillInner(inScope: boolean) {
     Row({ space: 5 }) {
       SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-        .fontSize(12)
+        .fontSize(this.ctrlMetrics().zoomResetIcon)
         .maxFontScale(1.15)
-        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+        .fontColor([this.ctrlIconColor(inScope, '#FFFFFF')])
+        .symbolShadow(this.ctrlMinSymbolShadow())
       Text(formatVideoScale(this.videoScale) + ' · 还原')
-        .fontSize(11.5)
+        .fontSize(this.ctrlMetrics().zoomResetFont)
         .maxFontScale(1.15)
         .maxLines(1)
         .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        .fontColor(this.ctrlFg(inScope, '#FFFFFF'))
+        .textShadow(this.ctrlMinTextShadow())
     }
-    .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+    .padding({
+      left: this.ctrlMetrics().zoomResetPadH,
+      right: this.ctrlMetrics().zoomResetPadH + 1,
+      top: this.ctrlMetrics().zoomResetPadV,
+      bottom: this.ctrlMetrics().zoomResetPadV
+    })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B8000000'))
-    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
-    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .backgroundColor(this.ctrlBg(inScope, '#B8000000'))
+    .backgroundEffect(this.ctrlEffect(inScope))
+    .border(this.ctrlBorder(inScope, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(this.ctrlShadow(inScope))
+    .systemMaterial(this.ctrlMaterial(true, inScope))
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .onClick(() => {
@@ -21550,7 +21692,8 @@ export struct PlayerPage {
 
   @Builder
   playerIntroTabContent(isDual: boolean) {
-    PlayerIntroTabView({
+    Stack({ alignContent: Alignment.Bottom }) {
+      PlayerIntroTabView({
       hasDetail: this.detail !== null,
       isLive: this.param.isLive === true,
       isBangumi: this.detail !== null ? this.detail.isBangumi === true : this.param.isBangumi === true,
@@ -21626,7 +21769,7 @@ export struct PlayerPage {
       isCompactSplit: isDual ? this.isCompactDualLeft() : this.panelMetrics.compactSplit,
       isWideSplit: isDual ? true : this.panelMetrics.wideSplit,
       contentTopPad: this.playerPanelContentTopPadFor('intro'),
-      bottomInset: this.panelMetrics.bottomInset,
+      bottomInset: this.panelMetrics.bottomInset + this.playlistBarBottomClearance(),
       panelData: this.panelData,
       pendingStaffFollowMids: this.staffFollowPendingMids,
       scroller: this.introScroller,
@@ -21773,6 +21916,15 @@ export struct PlayerPage {
         return this.shouldBlockPanelScrollForPortraitExpand(scrollOffset, scrollSource);
       }
     })
+      if (this.shouldShowIntroPlaylistBar()) {
+        PlayerPlaylistFloatingBar({
+          playlistTitle: this.playlistTitle, playlistKind: this.playlistKind, activeIdx: this.resolvedPlaylistIndex(),
+          totalCount: this.playlistItems.length, immersive: this.isPlayerPanelImmersiveActive(),
+          compactPad: isDual ? this.isCompactDualLeft() : this.panelMetrics.compactSplit, bottomInset: this.panelMetrics.bottomInset,
+          onOpenPlaylist: () => { this.openPlaylistSheet(); }
+        })
+      }
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -23508,14 +23660,19 @@ export struct PlayerPage {
             Row() {
               Row({ space: 6 }) {
                 Text('跳过 ' + this.activeSponsorSeg.label)
-                  .fontSize(Tokens.fsCaption)
+                  .fontSize(this.ctrlMetrics().sponsorFont)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FFFFFF')
                 SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                  .fontSize(13)
+                  .fontSize(this.ctrlMetrics().sponsorIcon)
                   .fontColor(['#FFFFFF'])
               }
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .padding({
+                left: this.ctrlMetrics().sponsorPadH,
+                right: this.ctrlMetrics().sponsorPadH,
+                top: this.ctrlMetrics().sponsorPadV,
+                bottom: this.ctrlMetrics().sponsorPadV
+              })
               .borderRadius(Tokens.rPill)
               .backgroundColor('#CC10B981')
               .onClick(() => {
@@ -23547,10 +23704,10 @@ export struct PlayerPage {
               Row({ space: 6 }) {
                 Row({ space: 5 }) {
                   SymbolGlyph($r('sys.symbol.paperplane_fill'))
-                    .fontSize(12)
+                    .fontSize(this.ctrlMetrics().sponsorFont)
                     .fontColor(['#FFFFFF'])
                   Text('起点 ' + Format.duration(Math.floor(this.sponsorDraftStartSec)) + ' · 标终点')
-                    .fontSize(11.5)
+                    .fontSize(this.ctrlMetrics().sponsorFont)
                     .fontWeight(FontWeight.Medium)
                     .fontColor('#FFFFFF')
                 }
@@ -23560,12 +23717,12 @@ export struct PlayerPage {
 
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.xmark'))
-                    .fontSize(10.5)
+                    .fontSize(Math.max(8.5, this.ctrlMetrics().sponsorFont - 1.5))
                     .fontColor(['#CCFFFFFF'])
                 }
-                .width(18)
-                .height(18)
-                .borderRadius(9)
+                .width(Math.max(15, Math.round(18 * this.ctrlMetrics().scale)))
+                .height(Math.max(15, Math.round(18 * this.ctrlMetrics().scale)))
+                .borderRadius(Math.max(7.5, Math.round(9 * this.ctrlMetrics().scale)))
                 .backgroundColor('#33FFFFFF')
                 .onClick(() => {
                   Haptics.soft();
@@ -23574,7 +23731,12 @@ export struct PlayerPage {
                   Toast.playerInfo('已取消空降打点');
                 })
               }
-              .padding({ left: 11, right: 7, top: 6.5, bottom: 6.5 })
+              .padding({
+                left: Math.max(7, this.ctrlMetrics().sponsorPadH - 3),
+                right: Math.max(5, this.ctrlMetrics().sponsorPadH - 7),
+                top: Math.max(4, this.ctrlMetrics().sponsorPadV - 1.5),
+                bottom: Math.max(4, this.ctrlMetrics().sponsorPadV - 1.5)
+              })
               .borderRadius(Tokens.rPill)
               .backgroundColor('#D9111827')
               .border({ width: 0.6, color: Tokens.accent })
@@ -23650,14 +23812,22 @@ export struct PlayerPage {
               if (this.playerLayout().fsClockFloatPos === 'top_right' || this.playerLayout().fsClockFloatPos === 'bottom_right') {
                 Blank()
               }
-              PlayerFsClockFloatingBadge({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar() })
+              PlayerFsClockFloatingBadge({
+                status: this.fsStatus,
+                showTime: this.isFsStatusTimeEnabled(),
+                showBattery: this.isFsStatusBatteryEnabled(),
+                showNetwork: this.isFsStatusNetworkEnabled(),
+                wideBar: this.isWideFullscreenBar(),
+                controlScale: this.ctrlMetrics().scale,
+                minimalChrome: this.isMinimalControlChrome()
+              })
             }
             .width('100%')
             .padding(this.fsClockFloatingPadding())
             .position({ x: 0, y: (this.playerLayout().fsClockFloatPos === 'bottom_right' || this.playerLayout().fsClockFloatPos === 'bottom_left') ? '100%' : 0 })
             .translate({
               y: (this.playerLayout().fsClockFloatPos === 'bottom_right' || this.playerLayout().fsClockFloatPos === 'bottom_left')
-                ? -(26 + (this.isPortraitFullscreen() ? this.bottomInset : 0) + resolveFsClockFloatEdgePad(this.isLandscapeFullscreen(), this.playerLayout()))
+                ? -(this.ctrlMetrics().fsClockFloatTranslateH + (this.isPortraitFullscreen() ? this.bottomInset : 0) + resolveFsClockFloatEdgePad(this.isLandscapeFullscreen(), this.playerLayout()))
                 : 0
             })
             .hitTestBehavior(HitTestMode.None)
@@ -23814,8 +23984,8 @@ export struct PlayerPage {
                               })
                             }
                             .width('100%')
-                            .height(12)
-                            .padding({ left: 6, right: 6 })
+                            .height(Math.max(12, this.ctrlMetrics().sliderBlockSize))
+                            .padding({ left: this.ctrlMetrics().sliderBlockSize / 2, right: this.ctrlMetrics().sliderBlockSize / 2 })
                             .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                           }
                         }
@@ -23998,8 +24168,8 @@ export struct PlayerPage {
                               })
                             }
                             .width('100%')
-                            .height(12)
-                            .padding({ left: 6, right: 6 })
+                            .height(Math.max(12, this.ctrlMetrics().sliderBlockSize))
+                            .padding({ left: this.ctrlMetrics().sliderBlockSize / 2, right: this.ctrlMetrics().sliderBlockSize / 2 })
                             .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                           }
                         }
@@ -24024,7 +24194,7 @@ export struct PlayerPage {
                           btnId: 'player_fs_orient_switch_btn_classic',
                           targetPortrait: !this.isPortraitFullscreen(), showLabel: false,
                           btnSize: this.ctrlBotFsSize(), iconSize: this.ctrlBotPillIcon(), fontSize: this.ctrlBotPillFont(),
-                          padH: 8, padV: 5, immersive: this.isPlayerControlsImmersiveActive(), inScope: false,
+                          padH: this.ctrlBotPillPadH(), padV: this.ctrlBotPillPadV(), immersive: this.isPlayerControlsImmersiveActive(), inScope: false,
                           themeDark: this.themeDark, materialQuality: this.materialQuality,
                           minimalChrome: this.isMinimalControlChrome(),
                           onTap: () => { this.switchFullscreenOrientation(this.isPortraitFullscreen() ? 'landscape' : 'portrait'); }
@@ -24141,6 +24311,8 @@ export struct PlayerPage {
               immersive: this.isPlayerControlsImmersiveActive(),
               themeDark: this.themeDark,
               materialQuality: this.materialQuality,
+              controlScale: this.ctrlMetrics().scale,
+              minimalChrome: this.isMinimalControlChrome(),
               onTap: () => { this.switchFullscreenOrientation('landscape'); }
             })
           }
@@ -24297,6 +24469,8 @@ export struct PlayerPage {
               stageW: this.effectiveStageW(), stageH: this.effectiveStageH(),
               autoTopPadVp: this.landscapeFsTopBarSafePad() > 0 ? this.landscapeFsTopBarSafePad() : 10,
               playbackRev: this.playbackRev,
+              isFullscreen: this.isFullscreen,
+              isLive: false,
               onOpenFullEditor: () => {
                 this.layoutAdjustOpen = false;
                 if (this.isFullscreen) {
@@ -24340,8 +24514,8 @@ export struct PlayerPage {
                   .barWidth('100%')
                   .barHeight('100%')
                   .divider(null)
-                  .width(136)
-                  .height(40)
+                  .width(this.ctrlMetrics().zoomResetTabsW)
+                  .height(this.ctrlMetrics().zoomResetTabsH)
                   .clip(false)
                   .backgroundColor(Color.Transparent)
                   .hitTestBehavior(HitTestMode.Transparent)
@@ -24577,7 +24751,7 @@ export struct PlayerPage {
                 .height(this.playerBottomFabHostSize())
                 .clip(false)
                 .backgroundColor(Color.Transparent)
-                .margin({ bottom: this.panelMetrics.bottomInset })
+                .margin({ bottom: this.panelMetrics.bottomInset + this.playerBottomFabExtraBottomMargin() })
                 .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
                 .enabled(this.fabVisualVisible)
                 .transition(TransitionEffect.IDENTITY)
@@ -24729,8 +24903,8 @@ export struct PlayerPage {
                 .enabled(this.fabVisualVisible)
                 .transition(TransitionEffect.IDENTITY)
                 .margin(this.isFabAnchoredLeft()
-                  ? { left: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) }
-                  : { right: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) })
+                  ? { left: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) + this.playerBottomFabExtraBottomMargin() }
+                  : { right: this.isShortCommentViewport() ? 12 : 16, bottom: this.panelMetrics.bottomInset + (this.isShortCommentViewport() ? 10 : 16) + this.playerBottomFabExtraBottomMargin() })
               }
             }
             .layoutWeight(1)
@@ -24891,7 +25065,7 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 独立隔离的鸿蒙系统媒体音量面板宿主（前台可见期预热常驻消除冷挂载延迟，离页/退后台立即卸载）
+        // 独立隔离的鸿蒙系统媒体音量面板宿主（仅手势/键盘调节期间按需挂载并在同步后卸载，彻底避免闲置期抢占物理音量键原生系统条）
         PlayerVolumePanelHost({ model: this.volPanel })
 
         // 各 bindSheet 按首次打开惰性挂载并锁存锚点（关闭态保活退场动画，彻底消除进页首帧挂载 16 个空闲弹窗耗时与 AceSheet 报错）
@@ -25151,6 +25325,22 @@ export struct PlayerPage {
           }).onAppear(() => {
             this.mountedSheetsMask |= 1048576;
           })
+        }
+        if (this.playlistSheetOpen || (this.mountedSheetsMask & 2097152) !== 0) {
+          PlayerPlaylistSheetHost({
+            open: $playlistSheetOpen, playlistTitle: this.playlistTitle, playlistKind: this.playlistKind,
+            playlistDataRev: this.panelData.syncPlaylistItems(this.playlistItems), activeIdx: this.resolvedPlaylistIndex(),
+            currentBvid: this.currentBvid, currentCid: this.currentCid, playLoopMode: this.playLoopMode,
+            hasMultiParts: this.hasMultiParts(), hasSeasonEpisodes: this.hasSeasonEpisodes(),
+            partsCount: this.detail !== null ? this.detail.pages.length : 0, seasonCount: this.effectiveSeasonEpisodes().length,
+            bottomInset: this.bottomInset, panelData: this.panelData,
+            buildSheetOpts: (open: boolean) => this.cachedSheetOpts('playlist', open, () => this.listSheetOpts(() => { this.playlistSheetOpen = false; }, 0.70)),
+            onClose: () => { this.playlistSheetOpen = false; },
+            onSelectItem: (item: VideoCardItem, origIdx: number) => { this.selectPlaylistItem(item, origIdx); },
+            onWatchLaterItemRemoved: (item: VideoCardItem) => { this.applyWatchLaterPlaylistRemoval(item); },
+            onCycleLoopMode: () => { this.setLoopMode(cyclePlaylistLoopMode(this.playLoopMode)); },
+            onOpenVideoEpisodes: (kind: string) => { this.playlistSheetOpen = false; this.openEpisodePicker(kind); }
+          }).onAppear(() => { this.mountedSheetsMask |= 2097152; })
         }
         // 专用零视觉侵入叶节点键盘焦点锚点（避免容器焦点被子级 onClick/Swiper/Slider 吞噬或触控后失焦）
         Text('')

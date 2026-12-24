@@ -65,6 +65,7 @@ export struct VideoCardView {
   @Prop flatContinuous: boolean = false;
   @Prop flatPadH: number = Tokens.pagePad;
   @Prop flatPadV: number = 10;
+  @Prop flatHideDivider: boolean = false;
   @Prop entered: boolean = true;
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
@@ -142,6 +143,8 @@ export struct VideoCardView {
     this.flatPadH = (nextFlatPadH !== undefined && Number.isFinite(nextFlatPadH)) ? nextFlatPadH : Tokens.pagePad;
     const nextFlatPadV: number | undefined = params['flatPadV'] as number | undefined;
     this.flatPadV = (nextFlatPadV !== undefined && Number.isFinite(nextFlatPadV)) ? nextFlatPadV : 10;
+    const nextFlatHideDivider: boolean | undefined = params['flatHideDivider'] as boolean | undefined;
+    this.flatHideDivider = nextFlatHideDivider === true;
     const nextLarge: boolean | undefined = params['largeCover'] as boolean | undefined;
     if (nextLarge !== undefined) {
       this.largeCover = nextLarge;
@@ -1245,7 +1248,7 @@ export struct VideoCardView {
         ? (!this.themeDark ? this.pal.surface : Color.Transparent)
         : Mat.cardBg(this.hdsOn, this.pal))
       .border(this.flatContinuous
-        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+        ? (this.flatHideDivider ? { width: 0, color: Color.Transparent } : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
         : Mat.cardBorder(this.hdsOn, this.pal))
       .shadow(this.flatContinuous ? undefined : Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)

@@ -6,6 +6,7 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
 import {
@@ -30,7 +31,12 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 const SPONSOR_ACTION_OPTS: PickOption[] = [
@@ -55,6 +61,7 @@ export struct SettingsSponsorPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -349,9 +356,9 @@ export struct SettingsSponsorPage {
               }, (cat: SponsorCategoryMeta) => 'sp_cat_' + cat.id)
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_main'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'sponsor_main', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -480,9 +487,9 @@ export struct SettingsSponsorPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 14 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_uid'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'sponsor_uid', this.winWidthVp))
             .alignItems(HorizontalAlign.Start)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -586,9 +593,9 @@ export struct SettingsSponsorPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 14 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'sponsor_server'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'sponsor_server', this.winWidthVp))
             .alignItems(HorizontalAlign.Start)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -700,9 +707,9 @@ export struct SettingsSponsorPage {
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -722,7 +729,7 @@ export struct SettingsSponsorPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

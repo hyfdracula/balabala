@@ -683,6 +683,12 @@ export class AudioPlayerManager {
       startMsIsAutoResume: audioHandoffStartMs !== undefined ? true : undefined,
       playlist: cards.length > 1 ? cards : undefined,
       playlistIndex: cards.length > 1 ? idx : undefined,
+      playlistTitle: cards.length > 1
+        ? ((cur.sourceTag !== undefined && cur.sourceTag.trim() !== '') ? cur.sourceTag.trim() : '听单续看')
+        : undefined,
+      playlistKind: cards.length > 1
+        ? (cur.sourceTag === '稍后再看' ? 'watch_later' : 'custom')
+        : undefined,
       forceVideoMode: true,
       forcePlayerPage: curLocalPath !== '' ? true : undefined,
       localFilePath: curLocalPath !== '' ? curLocalPath : undefined,

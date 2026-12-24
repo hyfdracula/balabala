@@ -78,6 +78,11 @@ import {
   shouldTriggerFrameBeginLoadMore
 } from '../home/HomeFeedLoadMoreRules';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
+import {
+  DynamicFeedBoxLayout,
+  resolveDynamicFeedBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg
+} from '../player/PlayerInfoBoxStylePolicy';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 import { DynamicUnreadCoordinator } from './DynamicUnreadCoordinator';
 import {
@@ -158,6 +163,30 @@ export struct DynamicTabPage {
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
+    PrefsStore.settings().playerInfoBoxStyle;
+
+  private dynBoxLayout(): DynamicFeedBoxLayout {
+    return resolveDynamicFeedBoxLayout(
+      this.playerInfoBoxStyle,
+      this.layoutMode,
+      this.winWidthVp,
+      resolvePagePad(this.winWidthVp),
+      this.resolvedCols,
+      this.cardWidthVp
+    );
+  }
+
+  private dynPageBg(): string {
+    if (this.dynBoxLayout().usesSurfaceBg && resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark)) {
+      return Tokens.surface;
+    }
+    return Tokens.bg;
+  }
+
+  private onInfoBoxStyleChange(): void {
+    this.recomputeLayout(true, false);
+  }
 
   @Provide('dynLayoutMode') layoutMode: string = 'large';
   @Provide('dynCardWidthVp') cardWidthVp: number = 362;
@@ -318,7 +347,13 @@ export struct DynamicTabPage {
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
     const overscan: number = previewTightOverscan ? Math.max(vh * 0.4, 240) : Math.max(vh * 1.15, 760);
     const localY: number = previewTightOverscan ? 0 : Math.max(0, scrollY - this.estimateHeaderOffsetVp());
-    const rowGap: number = DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp);
+    const rowGap: number = DynamicLayoutCalc.rowGap(
+      this.layoutMode,
+      this.cardWidthVp,
+      this.playerInfoBoxStyle,
+      this.winWidthVp,
+      cols
+    );
     const minVirtualize: number = previewTightOverscan
       ? Math.max(2, Math.ceil(computeFollowPreviewItemLimit(cols) / Math.max(1, cols)))
       : 14;
@@ -686,7 +721,9 @@ export struct DynamicTabPage {
       next,
       this.resolvedCols,
       this.layoutMode,
-      this.cardWidthVp
+      this.cardWidthVp,
+      this.playerInfoBoxStyle,
+      this.winWidthVp
     );
     this.columnBuckets = masonry.buckets;
     this.estMaxColH = masonry.maxColHeight;
@@ -705,9 +742,9 @@ export struct DynamicTabPage {
       ? layoutOverride
       : resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
     const nextCols: number = resolveDynamicColumns(this.winWidthVp, effLayout);
-    const feedW: number = DynamicLayoutCalc.effectiveFeedWidth(this.winWidthVp, effLayout);
-    const nextCardW: number = DynamicLayoutCalc.cardWidthOf(feedW, nextCols, effLayout);
-    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(this.items, nextCols, effLayout, nextCardW);
+    const feedW: number = DynamicLayoutCalc.effectiveFeedWidth(this.winWidthVp, effLayout, this.playerInfoBoxStyle, nextCols);
+    const nextCardW: number = DynamicLayoutCalc.cardWidthOf(feedW, nextCols, effLayout, this.playerInfoBoxStyle, this.winWidthVp);
+    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(this.items, nextCols, effLayout, nextCardW, this.playerInfoBoxStyle, this.winWidthVp);
 
     let targetScrollY: number = -1;
     if (preserveScroll && this.estMaxColH > 120 && masonry.maxColHeight > 0 && this.items.length > 0) {
@@ -1034,7 +1071,9 @@ export struct DynamicTabPage {
       next,
       this.resolvedCols,
       this.layoutMode,
-      this.cardWidthVp
+      this.cardWidthVp,
+      this.playerInfoBoxStyle,
+      this.winWidthVp
     );
     this.followNeighborBuckets = masonry.buckets;
     this.followNeighborEstMaxColH = masonry.maxColHeight;
@@ -3137,7 +3176,7 @@ export struct DynamicTabPage {
 
   @Builder
   slotMasonryColumn(slotId: number, colIdx: number) {
-    Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
+    Column({ space: this.dynBoxLayout().rowGap }) {
       if (this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp > 0) {
         Blank()
           .height(this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp)
@@ -3287,10 +3326,16 @@ export struct DynamicTabPage {
           .fontColor(Tokens.accent)
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-      .borderRadius(Tokens.rMd)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
+      .padding(this.dynBoxLayout().liveBannerFlat
+        ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 9, bottom: 9 }
+        : { left: 12, right: 12, top: 9, bottom: 9 })
+      .borderRadius(this.dynBoxLayout().liveBannerFlat ? 0 : (this.dynBoxLayout().continuous ? 6 : Tokens.rMd))
+      .backgroundColor(this.dynBoxLayout().liveBannerFlat
+        ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+        : (this.dynBoxLayout().continuous ? Tokens.surface : Mat.cardBg(this.hdsOn)))
+      .border(this.dynBoxLayout().liveBannerFlat
+        ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+        : (this.dynBoxLayout().continuous ? { width: 0.5, color: Tokens.lineSoft } : Mat.cardBorder(this.hdsOn)))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
         if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
@@ -3383,9 +3428,9 @@ export struct DynamicTabPage {
               .constraintSize({ maxWidth: 132 })
             }
             .padding({ left: 10, right: 12, top: 7, bottom: 7 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .borderRadius(this.dynBoxLayout().liveStripCardRadius)
+            .backgroundColor(this.dynBoxLayout().continuous ? Tokens.surface2 : Mat.cardBg(this.hdsOn))
+            .border(this.dynBoxLayout().continuous ? { width: 0.5, color: Tokens.lineSoft } : Mat.cardBorder(this.hdsOn))
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
@@ -3451,14 +3496,20 @@ export struct DynamicTabPage {
       Row()
         .width('100%')
         .aspectRatio(1.77)
-        .borderRadius(Tokens.rMd)
+        .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().mediaRadius : Tokens.rMd)
         .backgroundColor(Tokens.surface2)
     }
     .width('100%')
-    .padding(12)
-    .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
+    .padding(this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12)
+    .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().cardRadius : Tokens.rLg)
+    .backgroundColor(this.dynBoxLayout().continuous
+      ? (this.dynBoxLayout().showCardChrome ? Tokens.surface : (!this.themeDark ? Tokens.surface : Color.Transparent))
+      : Mat.cardBg(this.hdsOn))
+    .border(this.dynBoxLayout().continuous
+      ? (this.dynBoxLayout().showCardChrome
+        ? { width: 0.5, color: Tokens.lineSoft }
+        : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
+      : Mat.cardBorder(this.hdsOn))
   }
 
   @Builder
@@ -3514,14 +3565,25 @@ export struct DynamicTabPage {
           .color(Tokens.accent)
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .borderRadius(Tokens.rLg)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
+      .padding({
+        left: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12,
+        right: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12,
+        top: 10,
+        bottom: 10
+      })
+      .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().cardRadius : Tokens.rLg)
+      .backgroundColor(this.dynBoxLayout().continuous
+        ? (this.dynBoxLayout().showCardChrome ? Tokens.surface : (!this.themeDark ? Tokens.surface : Color.Transparent))
+        : Mat.cardBg(this.hdsOn))
+      .border(this.dynBoxLayout().continuous
+        ? (this.dynBoxLayout().showCardChrome
+          ? { width: 0.5, color: Tokens.lineSoft }
+          : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
+        : Mat.cardBorder(this.hdsOn))
       .alignItems(VerticalAlign.Center)
 
       if (this.resolvedCols >= 2) {
-        Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+        Row({ space: this.dynBoxLayout().colGap }) {
           Column({ space: 10 }) {
             this.followNeighborSkeletonCard()
           }
@@ -3564,7 +3626,7 @@ export struct DynamicTabPage {
               this.liveUpsStripView(slotId)
             }
 
-            Column({ space: 10 }) {
+            Column({ space: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? 0 : 10 }) {
               this.upLiveBannerFor(slotId)
 
               if (this.slotLoading(slotId) && this.slotItemsLen(slotId) === 0) {
@@ -3594,7 +3656,7 @@ export struct DynamicTabPage {
                 })
               } else {
                 Column() {
-                  Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                  Row({ space: this.dynBoxLayout().colGap }) {
                     this.slotMasonryColumn(slotId, 0)
                     if (this.resolvedCols >= 2) {
                       this.slotMasonryColumn(slotId, 1)
@@ -3643,13 +3705,13 @@ export struct DynamicTabPage {
                   }
                   .width('100%')
                   .justifyContent(FlexAlign.Center)
-                  .padding({ top: 6 })
+                  .padding({ top: this.dynBoxLayout().continuous ? 12 : 6, bottom: this.dynBoxLayout().continuous ? 6 : 0 })
                 }
               }
             }
             .width('100%')
             .alignItems(HorizontalAlign.Center)
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+            .padding({ left: this.dynBoxLayout().outerPadH, right: this.dynBoxLayout().outerPadH })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)
@@ -4021,6 +4083,9 @@ export struct DynamicTabPage {
                 .alignListItem(ListItemAlign.Center)
                 .width('100%')
                 .height(Math.round(94 + Math.max(0, Math.min(1.75, this.effectiveFontScale) - 1.0) * 20))
+                .border(this.dynBoxLayout().continuous && this.dynBoxLayout().usesSurfaceBg
+                  ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+                  : { width: 0, color: Color.Transparent })
                 .onTouch((ev: TouchEvent) => {
                   this.markHorizBarTouch(ev);
                 })
@@ -4218,6 +4283,6 @@ export struct DynamicTabPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.dynPageBg())
   }
 }

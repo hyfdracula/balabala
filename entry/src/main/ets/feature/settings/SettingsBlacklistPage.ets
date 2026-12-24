@@ -48,7 +48,12 @@ import {
   SettingsHeader,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 import {
   UnifiedRuleRowItem,
@@ -89,6 +94,7 @@ export struct SettingsBlacklistPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -803,10 +809,10 @@ export struct SettingsBlacklistPage {
                   .padding({ left: 14, right: 14, top: 10, bottom: 12 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_sync_policy', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_sync_policy', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1078,10 +1084,10 @@ export struct SettingsBlacklistPage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_account', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_account', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1286,10 +1292,10 @@ export struct SettingsBlacklistPage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_ups', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_ups', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1478,10 +1484,10 @@ export struct SettingsBlacklistPage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_whitelist', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_whitelist', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1559,10 +1565,10 @@ export struct SettingsBlacklistPage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_remarks', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_remarks', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1720,10 +1726,10 @@ export struct SettingsBlacklistPage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'bl_keywords', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'bl_keywords', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1746,7 +1752,7 @@ export struct SettingsBlacklistPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

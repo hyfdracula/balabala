@@ -47,6 +47,10 @@ import {
   setPlayerActionBarTripleHidden,
   togglePlayerActionBarItem
 } from './PlayerActionBarConfig';
+import {
+  PlayerIntroSectionStyle,
+  resolvePlayerIntroSectionStyle
+} from './PlayerInfoBoxStylePolicy';
 
 const ACTION_BAR_PRESET_IDS: PlayerActionBarPresetId[] = [
   'default',
@@ -109,6 +113,7 @@ export struct PlayerActionBarView {
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private measuredWidthVp: number = 0;
   @State private activeTripleSource: string = '';
@@ -144,6 +149,14 @@ export struct PlayerActionBarView {
     return resolvePlayerActionBarLayout(this.activeConfig(), this.effectiveWidthVp(), this.isCompactSplit);
   }
 
+  private introSecStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
+
+  private useFlatContinuousBar(): boolean {
+    return !this.embeddedInSheet && this.introSecStyle().actionBarFlat;
+  }
+
   private isLikeCharging(): boolean {
     return this.tripleCharging && this.activeTripleSource !== ACTION_BAR_TRIPLE;
   }
@@ -157,6 +170,9 @@ export struct PlayerActionBarView {
       return this.pal.accentSoft;
     }
     if (plan.distinctTileBg) {
+      if (this.useFlatContinuousBar()) {
+        return Color.Transparent;
+      }
       return this.embeddedInSheet ? this.pal.surface : this.pal.surface2;
     }
     return Color.Transparent;
@@ -167,7 +183,7 @@ export struct PlayerActionBarView {
       return { width: 0.8, color: this.pal.accent };
     }
     if (plan.distinctTileBg) {
-      return { width: 0.5, color: this.pal.lineSoft };
+      return { width: this.useFlatContinuousBar() ? 0.75 : 0.5, color: this.useFlatContinuousBar() ? this.pal.line : this.pal.lineSoft };
     }
     return { width: 0, color: Color.Transparent };
   }
@@ -396,7 +412,7 @@ export struct PlayerActionBarView {
       top: this.activePlan().itemPadVVp,
       bottom: this.activePlan().itemPadVVp
     })
-    .borderRadius(Tokens.rMd)
+    .borderRadius(this.introSecStyle().actionBarTileRadius)
     .backgroundColor(this.tileBg(this.isItemCharging(id), this.activePlan()))
     .border(this.tileBorder(this.isItemCharging(id), this.activePlan()))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -451,14 +467,22 @@ export struct PlayerActionBarView {
       .id(this.idPrefix + '_action_bar')
       .width('100%')
       .padding({
-        left: this.activePlan().outerPadHVp,
-        right: this.activePlan().outerPadHVp,
-        top: this.activePlan().outerPadVVp,
-        bottom: this.activePlan().outerPadVVp
+        left: this.useFlatContinuousBar() ? 0 : this.activePlan().outerPadHVp,
+        right: this.useFlatContinuousBar() ? 0 : this.activePlan().outerPadHVp,
+        top: this.useFlatContinuousBar() ? Math.max(2, this.activePlan().outerPadVVp - 2) : this.activePlan().outerPadVVp,
+        bottom: this.useFlatContinuousBar() ? Math.max(8, this.activePlan().outerPadVVp + 2) : this.activePlan().outerPadVVp
       })
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(this.embeddedInSheet ? this.pal.surface2 : Mat.cardBg(this.hdsOn, this.pal))
-      .border(this.embeddedInSheet ? { width: 0.5, color: this.pal.lineSoft } : Mat.cardBorder(this.hdsOn, this.pal))
+      .borderRadius(this.useFlatContinuousBar()
+        ? this.introSecStyle().actionBarRadius
+        : (this.embeddedInSheet && this.introSecStyle().continuous ? 6 : Tokens.rCard))
+      .backgroundColor(this.useFlatContinuousBar()
+        ? Color.Transparent
+        : (this.embeddedInSheet ? this.pal.surface2 : Mat.cardBg(this.hdsOn, this.pal)))
+      .border(this.useFlatContinuousBar()
+        ? (this.introSecStyle().actionBarBottomDivider
+          ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+          : { width: 0, color: Color.Transparent })
+        : (this.embeddedInSheet ? { width: 0.5, color: this.pal.lineSoft } : Mat.cardBorder(this.hdsOn, this.pal)))
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         if (this.previewMode) {
           return;

@@ -24,6 +24,7 @@ export class PlayerPanelDataStore {
   pages: VideoPagePart[] = [];
   seasonEpisodes: VideoSeasonEpisode[] = [];
   related: VideoCardItem[] = [];
+  playlistItems: VideoCardItem[] = [];
   comments: CommentItem[] = [];
   expandedCommentIds: string[] = [];
   unfoldedAiCommentIds: string[] = [];
@@ -38,6 +39,7 @@ export class PlayerPanelDataStore {
   pagesDataRev: number = 0;
   seasonDataRev: number = 0;
   relatedDataRev: number = 0;
+  playlistDataRev: number = 0;
   commentsDataRev: number = 0;
   metaDataRev: number = 0;
   viewPointsDataRev: number = 0;
@@ -141,6 +143,19 @@ export class PlayerPanelDataStore {
     return this.relatedDataRev;
   }
 
+  syncPlaylistItems(next: VideoCardItem[]): number {
+    if (this.playlistItems === next) {
+      return this.playlistDataRev;
+    }
+    if (this.playlistItems.length === 0 && next.length === 0) {
+      this.playlistItems = next;
+      return this.playlistDataRev;
+    }
+    this.playlistItems = next;
+    this.playlistDataRev += 1;
+    return this.playlistDataRev;
+  }
+
   syncComments(
     nextComments: CommentItem[],
     nextExpandedIds: string[],
@@ -226,6 +241,7 @@ export class PlayerPanelDataStore {
     this.pages = [];
     this.seasonEpisodes = [];
     this.related = [];
+    this.playlistItems = [];
     this.comments = [];
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];

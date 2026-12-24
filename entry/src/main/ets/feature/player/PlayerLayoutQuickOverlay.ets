@@ -8,6 +8,7 @@ import {
   CTRL_SCALE_PCT_MIN,
   FS_BOTTOM_PAD_MAX,
   FS_BOTTOM_PAD_MIN,
+  FS_CTRL_SCALE_FOLLOW,
   FS_SIDE_PAD_MAX,
   FS_SIDE_PAD_MIN,
   FS_TOP_PAD_AUTO,
@@ -21,7 +22,8 @@ import {
   buildPlayerLayoutPreset,
   clonePlayerControlLayout,
   defaultPlayerControlLayout,
-  detectPlayerLayoutPreset
+  detectPlayerLayoutPreset,
+  resolveEffectiveControlScalePct
 } from './PlayerControlLayout';
 
 const QUICK_PRESETS: PlayerLayoutPresetId[] = ['default', 'minimal', 'compact_top', 'one_hand', 'classic_top'];
@@ -38,6 +40,8 @@ export struct PlayerLayoutQuickOverlay {
   @Prop stageH: number = 390;
   @Prop autoTopPadVp: number = 42;
   @Prop playbackRev: number = 0;
+  @Prop isFullscreen: boolean = true;
+  @Prop isLive: boolean = false;
 
   onOpenFullEditor: () => void = () => {};
   onDismiss: () => void = () => {};
@@ -51,6 +55,25 @@ export struct PlayerLayoutQuickOverlay {
 
   private layout(): PlayerControlLayoutConfig {
     return this.currentCfg().playerLayout;
+  }
+
+  private isIndependentFsScale(): boolean {
+    return this.isFullscreen && this.layout().fsControlScalePct >= 0;
+  }
+
+  private activeScalePct(): number {
+    return resolveEffectiveControlScalePct(this.layout(), this.isFullscreen);
+  }
+
+  private setActiveScalePct(pct: number): void {
+    const clamped: number = Math.max(CTRL_SCALE_PCT_MIN, Math.min(CTRL_SCALE_PCT_MAX, Math.round(pct)));
+    this.save((c: AppSettings) => {
+      if (this.isFullscreen && c.playerLayout.fsControlScalePct >= 0) {
+        c.playerLayout.fsControlScalePct = clamped;
+      } else {
+        c.playerLayout.controlScalePct = clamped;
+      }
+    });
   }
 
   private effectiveTopPad(): number {
@@ -118,7 +141,7 @@ export struct PlayerLayoutQuickOverlay {
               .maxLines(1)
             Blank()
             Text('全部自定义')
-              .id('player_layout_quick_more_btn')
+              .id(this.isLive ? 'live_layout_quick_more_btn' : 'player_layout_quick_more_btn')
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.accent)
@@ -130,7 +153,7 @@ export struct PlayerLayoutQuickOverlay {
                 this.onOpenFullEditor();
               })
             Text('重置')
-              .id('player_layout_quick_reset_btn')
+              .id(this.isLive ? 'live_layout_quick_reset_btn' : 'player_layout_quick_reset_btn')
               .fontSize(11)
               .fontColor('#D9FFFFFF')
               .padding({ left: 7, right: 7, top: 4, bottom: 4 })
@@ -145,7 +168,7 @@ export struct PlayerLayoutQuickOverlay {
                 Toast.playerInfo('已恢复默认按键大小与位置');
               })
             Text('完成')
-              .id('player_layout_quick_done_btn')
+              .id(this.isLive ? 'live_layout_quick_done_btn' : 'player_layout_quick_done_btn')
               .fontSize(11)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
@@ -164,7 +187,7 @@ export struct PlayerLayoutQuickOverlay {
           Row({ space: 5 }) {
             ForEach(QUICK_PRESETS, (pid: PlayerLayoutPresetId) => {
               Text(this.quickPresetLabel(pid))
-                .id('player_layout_quick_preset_' + pid)
+                .id((this.isLive ? 'live_layout_quick_preset_' : 'player_layout_quick_preset_') + pid)
                 .fontSize(10.5)
                 .fontWeight(detectPlayerLayoutPreset(this.layout(), this.currentCfg().playerControlBarStyle) === pid
                   ? FontWeight.Bold : FontWeight.Medium)
@@ -187,46 +210,80 @@ export struct PlayerLayoutQuickOverlay {
 
           Scroll() {
             Column({ space: 2 }) {
-              // 0. 按键大小实时缩放（65%~125%，点右侧数值在 80% 与 100% 间快切）
+              // 0. 按键大小实时缩放（65%~125%，支持全局同步或仅全屏独立，点右侧数值在 80% 与 100% 间快切）
               Row({ space: 6 }) {
-                Text('按键大小')
+                Text(this.isIndependentFsScale() ? '全屏按键' : '按键大小')
                   .fontSize(11.5)
                   .fontColor('#E6FFFFFF')
                   .width(54)
                   .flexShrink(0)
                 Slider({
-                  value: this.layout().controlScalePct,
+                  value: this.activeScalePct(),
                   min: CTRL_SCALE_PCT_MIN,
                   max: CTRL_SCALE_PCT_MAX,
                   step: 1
                 })
-                  .id('player_layout_quick_scale_slider')
+                  .id(this.isLive ? 'live_layout_quick_scale_slider' : 'player_layout_quick_scale_slider')
                   .layoutWeight(1)
                   .height(30)
                   .selectedColor(Tokens.accent)
                   .trackColor('#40FFFFFF')
                   .blockColor('#FFFFFF')
                   .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.playerLayout.controlScalePct = Math.round(v); });
+                    this.setActiveScalePct(v);
                   })
-                Text(this.layout().controlScalePct + '%')
-                  .id('player_layout_quick_scale_reset_btn')
+                Text(this.activeScalePct() + '%')
+                  .id(this.isLive ? 'live_layout_quick_scale_reset_btn' : 'player_layout_quick_scale_reset_btn')
                   .fontSize(10.5)
                   .fontColor(Tokens.accent)
                   .width(36)
                   .textAlign(TextAlign.End)
                   .onClick(() => {
                     Haptics.tick();
-                    this.save((c: AppSettings) => {
-                      c.playerLayout.controlScalePct = c.playerLayout.controlScalePct === CTRL_SCALE_PCT_DEFAULT
-                        ? 80
-                        : CTRL_SCALE_PCT_DEFAULT;
-                    });
+                    this.setActiveScalePct(this.activeScalePct() === CTRL_SCALE_PCT_DEFAULT
+                      ? 80
+                      : CTRL_SCALE_PCT_DEFAULT);
                   })
               }
               .width('100%')
               .height(32)
               .alignItems(VerticalAlign.Center)
+
+              if (this.isFullscreen) {
+                Row({ space: 6 }) {
+                  Text('生效范围')
+                    .fontSize(11.5)
+                    .fontColor('#E6FFFFFF')
+                    .width(54)
+                    .flexShrink(0)
+                  Text(this.isIndependentFsScale() ? '仅全屏独立（不影响半屏）' : '全局同步（半屏/全屏/竖屏）')
+                    .fontSize(10.5)
+                    .fontColor('#B3FFFFFF')
+                    .layoutWeight(1)
+                    .maxLines(1)
+                  Text(this.isIndependentFsScale() ? '切回同步' : '仅调全屏')
+                    .id(this.isLive ? 'live_layout_quick_scale_scope_btn' : 'player_layout_quick_scale_scope_btn')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.isIndependentFsScale() ? '#FFFFFF' : Tokens.accent)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.isIndependentFsScale() ? Tokens.accent : '#29FB7299')
+                    .onClick(() => {
+                      const nextIndep: boolean = !this.isIndependentFsScale();
+                      Haptics.tick();
+                      this.save((c: AppSettings) => {
+                        c.playerLayout.fsControlScalePct = nextIndep
+                          ? c.playerLayout.controlScalePct
+                          : FS_CTRL_SCALE_FOLLOW;
+                      });
+                      Toast.playerInfo(nextIndep ? '已切换为仅调节全屏按键大小' : '已恢复全局同步按键大小');
+                    })
+                }
+                .width('100%')
+                .height(30)
+                .alignItems(VerticalAlign.Center)
+              }
 
               // 0.5 按键底框样式（胶囊底框 / 无底框极简）
               Row({ space: 6 }) {
@@ -241,7 +298,7 @@ export struct PlayerLayoutQuickOverlay {
                   .layoutWeight(1)
                   .maxLines(1)
                 Text(this.layout().controlChromeStyle === 'minimal' ? '切回底框' : '无底框极简')
-                  .id('player_layout_quick_chrome_toggle')
+                  .id(this.isLive ? 'live_layout_quick_chrome_toggle' : 'player_layout_quick_chrome_toggle')
                   .fontSize(10.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.layout().controlChromeStyle === 'minimal' ? '#FFFFFF' : Tokens.accent)
@@ -272,7 +329,7 @@ export struct PlayerLayoutQuickOverlay {
                   max: FS_TOP_PAD_MAX,
                   step: 1
                 })
-                  .id('player_layout_quick_top_slider')
+                  .id(this.isLive ? 'live_layout_quick_top_slider' : 'player_layout_quick_top_slider')
                   .layoutWeight(1)
                   .height(30)
                   .selectedColor(Tokens.accent)
@@ -400,7 +457,7 @@ export struct PlayerLayoutQuickOverlay {
           .constraintSize({ maxHeight: Math.max(138, this.cardMaxHeight() - 78) })
           .scrollBar(BarState.Off)
         }
-        .id('player_layout_quick_overlay')
+        .id(this.isLive ? 'live_layout_quick_overlay' : 'player_layout_quick_overlay')
         .width(this.cardWidth())
         .padding({ left: 13, right: 13, top: 10, bottom: 10 })
         .borderRadius(Tokens.rLg)

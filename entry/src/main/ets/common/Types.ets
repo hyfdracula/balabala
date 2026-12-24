@@ -13,6 +13,8 @@ export interface CommentJumpTarget {
   hintUserAvatar?: string;
 }
 
+export type PlayerPlaylistKind = 'watch_later' | 'favorite' | 'collection' | 'offline' | 'custom';
+
 export interface PlayerRouteParam {
   bvid: string;
   aid: number;
@@ -36,6 +38,8 @@ export interface PlayerRouteParam {
   bangumiFollowed?: boolean;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
+  playlistTitle?: string;
+  playlistKind?: PlayerPlaylistKind;
   videoWidth?: number;
   videoHeight?: number;
   is360?: boolean;
@@ -757,6 +761,8 @@ export interface InAppPipPayload {
   seasonTitle?: string;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
+  playlistTitle?: string;
+  playlistKind?: PlayerPlaylistKind;
   related?: VideoCardItem[];
   history?: VideoCardItem[];
   playLoopMode?: string;

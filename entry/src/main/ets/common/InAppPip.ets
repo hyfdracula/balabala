@@ -1735,6 +1735,8 @@ export struct InAppPipOverlay {
         epId: p.epId,
         playlist: p.playlist !== undefined && p.playlist.length > 0 ? p.playlist.slice() : undefined,
         playlistIndex: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistIndex : undefined,
+        playlistTitle: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistTitle : undefined,
+        playlistKind: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistKind : undefined,
         videoWidth: this.videoW,
         videoHeight: this.videoH,
         is360: p.is360,

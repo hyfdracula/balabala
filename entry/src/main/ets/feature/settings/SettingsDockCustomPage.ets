@@ -70,6 +70,7 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -86,7 +87,12 @@ import {
   settingsReactiveChipBg,
   settingsReactiveChipFg,
   settingsReactiveOptionLabelColor,
-  settingsReactiveToken
+  settingsReactiveToken,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 interface DockPresetItem {
@@ -187,6 +193,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -2312,10 +2319,10 @@ export struct SettingsDockCustomPage {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock_custom'))
-    .shadow(Mat.cardShadow(this.hdsOn))
+    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
+    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock_custom', this.winWidthVp))
+    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
       ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
@@ -2593,10 +2600,10 @@ export struct SettingsDockCustomPage {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-    .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
-    .shadow(Mat.cardShadow(this.hdsOn))
+    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
+    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
       ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
@@ -2839,10 +2846,10 @@ export struct SettingsDockCustomPage {
               }
               .id('dock_custom_master_card')
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -3182,10 +3189,10 @@ export struct SettingsDockCustomPage {
                 }
                 .id('dock_style_tweaks_card')
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -3209,7 +3216,7 @@ export struct SettingsDockCustomPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

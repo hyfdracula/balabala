@@ -62,7 +62,10 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
+  DetailBodyBoxLayout,
   SiblingCommentBoxLayout,
+  resolveDetailBodyBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
   resolveSiblingCommentBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
@@ -190,6 +193,19 @@ export struct DynamicDetailPage {
 
   private mainCommentBox(): SiblingCommentBoxLayout {
     return resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 12, 10, 34, 4);
+  }
+
+  private detailBodyBox(): DetailBodyBoxLayout {
+    return resolveDetailBodyBoxLayout(
+      this.playerInfoBoxStyle,
+      this.winWidthVp,
+      resolvePagePad(this.winWidthVp),
+      resolveReadingMaxWidth(this.winWidthVp)
+    );
+  }
+
+  private pageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
   }
 
   private mainCommentItemBg(rpid: string): ResourceColor {
@@ -3193,10 +3209,12 @@ export struct DynamicDetailPage {
                 .padding({ top: 6 })
               }
               .width('100%')
-              .padding(16)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .padding(this.detailBodyBox().showCardChrome ? 16 : { left: 0, right: 0, top: 8, bottom: 12 })
+              .borderRadius(this.detailBodyBox().bodyRadius)
+              .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn) : Color.Transparent)
+              .border(this.detailBodyBox().showCardChrome
+                ? Mat.cardBorder(this.hdsOn)
+                : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
               // 评论区抬头与按热度/时间排序（紧邻标题左侧排布，避免被右下角悬浮发评论圆钮遮挡）
               Column() {
@@ -3702,7 +3720,7 @@ export struct DynamicDetailPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -3714,7 +3732,7 @@ export struct DynamicDetailPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pageRootBg())
     .onShown(() => {
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.commentComposeOpen) {

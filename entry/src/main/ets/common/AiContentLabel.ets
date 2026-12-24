@@ -1,7 +1,12 @@
 import { Haptics } from './Haptics';
+import { StorageKeys } from './StorageKeys';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { VideoCardItem } from './Types';
+import {
+  isContinuousPlayerInfoBox,
+  PLAYER_INFO_BOX_STYLE_DEFAULT
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 export type ContentNoticeKind = 'none' | 'ai_declared' | 'ai_suspected' | 'notice';
 
@@ -304,6 +309,7 @@ export struct AiContentNoticeBanner {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT;
 
   private resolvedMsg(): string {
     return AiContentLabel.effectiveMessage(this.message, this.isAigc);
@@ -352,7 +358,7 @@ export struct AiContentNoticeBanner {
             .maxLines(1)
         }
         .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
-        .borderRadius(Tokens.rPill)
+        .borderRadius(isContinuousPlayerInfoBox(this.playerInfoBoxStyle) ? 4 : Tokens.rPill)
         .backgroundColor(AiContentLabel.badgeBg(this.kind(), this.themeDark))
         .alignItems(VerticalAlign.Center)
         .flexShrink(0)
@@ -384,7 +390,7 @@ export struct AiContentNoticeBanner {
         top: this.compact ? 6 : 7,
         bottom: this.compact ? 6 : 7
       })
-      .borderRadius(Tokens.rMd)
+      .borderRadius(isContinuousPlayerInfoBox(this.playerInfoBoxStyle) ? 6 : Tokens.rMd)
       .backgroundColor(AiContentLabel.surfaceBg(this.kind(), this.themeDark))
       .border({ width: 0.6, color: AiContentLabel.surfaceBorder(this.kind(), this.themeDark) })
       .alignItems(VerticalAlign.Center)

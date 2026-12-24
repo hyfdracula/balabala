@@ -101,6 +101,11 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  VideoListBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 
 const MSG_TABS: SegmentOption[] = [
   { id: 'whisper', label: '私信' },
@@ -347,6 +352,19 @@ export struct MessagesPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private msgListBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.playerInfoBoxStyle,
+      resolveListColumns(this.winWidthVp),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private msgPageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+  }
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -2966,10 +2984,16 @@ export struct MessagesPage {
         })
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border({ width: 0.8, color: this.themeDark ? '#44EF4444' : '#33EF4444' })
+    .padding(this.msgListBox().flatContinuous
+      ? { left: this.msgListBox().flatPadH, right: this.msgListBox().flatPadH, top: 10, bottom: 10 }
+      : { left: 12, right: 12, top: 10, bottom: 10 })
+    .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
+    .backgroundColor(this.msgListBox().flatContinuous
+      ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+      : Mat.cardBg(this.hdsOn))
+    .border(this.msgListBox().flatContinuous
+      ? { width: { bottom: 0.5 }, color: this.themeDark ? '#44EF4444' : '#33EF4444' }
+      : { width: 0.8, color: this.themeDark ? '#44EF4444' : '#33EF4444' })
     .alignItems(VerticalAlign.Center)
   }
 
@@ -3008,7 +3032,7 @@ export struct MessagesPage {
         .justifyContent(FlexAlign.Center)
       } else {
         Refresh({ refreshing: $$this.refreshingWhisper }) {
-          List({ space: 10 }) {
+          List({ space: this.msgListBox().listSpace }) {
             if (this.hiddenWhisperUnread > 0) {
               ListItem() {
                 this.hiddenWhisperBanner()
@@ -3098,12 +3122,18 @@ export struct MessagesPage {
                   })
                 }
                 .width('100%')
-                .padding(12)
-                .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(s.unreadCount > 0
-                  ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
-                  : Mat.cardBorder(this.hdsOn))
+                .padding(this.msgListBox().flatContinuous
+                  ? { left: this.msgListBox().flatPadH, right: this.msgListBox().flatPadH, top: 12, bottom: 12 }
+                  : 12)
+                .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
+                .backgroundColor(this.msgListBox().flatContinuous
+                  ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+                  : Mat.cardBg(this.hdsOn))
+                .border(this.msgListBox().flatContinuous
+                  ? { width: { bottom: 0.5 }, color: s.unreadCount > 0 ? (this.themeDark ? '#55EF4444' : '#40EF4444') : Tokens.lineSoft }
+                  : (s.unreadCount > 0
+                    ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
+                    : Mat.cardBorder(this.hdsOn)))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                 .gesture(
                   LongPressGesture({ repeat: false, duration: 420 })
@@ -3120,12 +3150,12 @@ export struct MessagesPage {
               }
             }, (s: WhisperSessionItem) => String(s.talkerId) + '_' + String(s.sessionType ?? 1) + '_' + String(s.topTs ?? 0) + '_' + String(s.unreadCount))
           }
-          .lanes(resolveListColumns(this.winWidthVp), 10)
+          .lanes(resolveListColumns(this.winWidthVp), this.msgListBox().laneGutter)
           .contentStartOffset(this.msgContentTopPad())
           .contentEndOffset(this.bottomInset + 20)
           .width('100%')
           .height('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
         }
@@ -3160,7 +3190,7 @@ export struct MessagesPage {
       .padding({ top: this.msgContentTopPad() })
       .justifyContent(FlexAlign.Center)
     } else {
-      List({ space: 10 }) {
+      List({ space: this.msgListBox().listSpace }) {
         ForEach(
           kind === 'reply' ? this.replyList : (kind === 'at' ? this.atList : this.likeList),
           (m: MessageFeedItem) => {
@@ -3356,12 +3386,23 @@ export struct MessagesPage {
               .flexShrink(0)
             }
             .width('100%')
-            .padding(12)
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border((this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
-              ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
-              : Mat.cardBorder(this.hdsOn))
+            .padding(this.msgListBox().flatContinuous
+              ? { left: this.msgListBox().flatPadH, right: this.msgListBox().flatPadH, top: 12, bottom: 12 }
+              : 12)
+            .borderRadius(this.msgListBox().flatContinuous ? 0 : Tokens.rCard)
+            .backgroundColor(this.msgListBox().flatContinuous
+              ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+              : Mat.cardBg(this.hdsOn))
+            .border(this.msgListBox().flatContinuous
+              ? {
+                  width: { bottom: 0.5 },
+                  color: (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
+                    ? (this.themeDark ? '#55EF4444' : '#40EF4444')
+                    : Tokens.lineSoft
+                }
+              : ((this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
+                ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
+                : Mat.cardBorder(this.hdsOn)))
             .alignItems(VerticalAlign.Top)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
             .gesture(
@@ -3379,12 +3420,12 @@ export struct MessagesPage {
           }
         }, (m: MessageFeedItem) => m.id + '_' + (m.isUnread === true ? '1' : '0'))
       }
-      .lanes(resolveListColumns(this.winWidthVp), 10)
+      .lanes(resolveListColumns(this.winWidthVp), this.msgListBox().laneGutter)
       .contentStartOffset(this.msgContentTopPad())
       .contentEndOffset(this.bottomInset + 20)
       .width('100%')
       .height('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+      .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
     }
@@ -3706,7 +3747,7 @@ export struct MessagesPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.msgPageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: this.msgTitleH() },
@@ -3718,7 +3759,7 @@ export struct MessagesPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.msgPageRootBg())
     .onShown(() => {
       const nowLoggedIn: boolean = BiliHttp.hasLoginCookie();
       if (nowLoggedIn !== this.lastLoggedIn) {

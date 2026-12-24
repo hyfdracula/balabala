@@ -92,7 +92,13 @@ import {
   SettingsToggleRow,
   settingsCardBorder,
   settingsReactiveChipBg,
-  settingsReactiveChipFg
+  settingsReactiveChipFg,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsFootnotePadH
 } from './SettingsWidgets';
 
 export {
@@ -206,6 +212,7 @@ export struct SettingsAppearancePage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1977,10 +1984,10 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'theme', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'theme', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2030,10 +2037,10 @@ export struct SettingsAppearancePage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'scale', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'scale', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2073,10 +2080,10 @@ export struct SettingsAppearancePage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2114,7 +2121,7 @@ export struct SettingsAppearancePage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '圆角卡片式（默认）或官方方形接续式（首页推荐、评论区、相关推荐与搜索同步生效）',
+                  subtitle: '圆角卡片式（默认）或全局官方方形接续式（首页、动态、我的、设置与播放页同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -2137,14 +2144,10 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(
-                this.hdsOn,
-                this.highlightAnchor === 'layout' || this.highlightAnchor === 'info_box_style',
-                this.pal
-              ))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'layout' || this.highlightAnchor === 'info_box_style', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2374,10 +2377,10 @@ export struct SettingsAppearancePage {
                   })
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock', this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock', this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -2482,10 +2485,10 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'haptics', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'haptics', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2510,14 +2513,14 @@ export struct SettingsAppearancePage {
                   .fontColor(this.pal.dim2)
                   .lineHeight(17)
                   .width('100%')
-                  .padding({ left: 6, right: 6, top: 2 })
+                  .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
               }
 
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
           }
         .width('100%')
         .height('100%')

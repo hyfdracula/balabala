@@ -29,6 +29,11 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
+import {
+  VideoListBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { HistoryCardRow, HistoryRowEntry } from './HistoryCardRow';
 import {
@@ -93,6 +98,19 @@ export struct HistoryPage {
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
   @StorageLink(StorageKeys.MINE_HISTORY_TICK) @Watch('onHistoryTick') mineHistoryTick: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private listBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.playerInfoBoxStyle,
+      resolveListColumns(this.winWidthVp, 720),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private pageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
+  }
   @StorageLink(StorageKeys.GENERAL_REV) @Watch('onGeneralPrefsChanged') generalRev: number = 0;
   @StorageLink(StorageKeys.AUTH_REFRESH_TICK) @Watch('onAuthRefreshChanged') authRefreshTick: number = 0;
 
@@ -1387,10 +1405,10 @@ export struct HistoryPage {
         .padding({ top: this.historyContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10, scroller: this.scrollerOf(tab) }) {
+        List({ space: this.listBox().listSpace, scroller: this.scrollerOf(tab) }) {
           if (tab === 'live') {
             ListItemGroup({
-              space: 10,
+              space: this.listBox().listSpace,
               header: () => { this.liveHistoryStatusBar(); },
               footer: () => { this.historyLoadMoreFooter(tab); }
             }) {
@@ -1411,7 +1429,7 @@ export struct HistoryPage {
             }
           } else {
             ListItemGroup({
-              space: 10,
+              space: this.listBox().listSpace,
               footer: () => { this.historyLoadMoreFooter(tab); }
             }) {
               LazyForEach(this.dataSourceOf(tab), (entry: HistoryRowEntry) => {
@@ -1433,11 +1451,11 @@ export struct HistoryPage {
         }
         .id('history_list_' + tab)
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+        .lanes(resolveListColumns(this.winWidthVp, 720), this.listBox().laneGutter)
         .contentStartOffset(this.historyContentTopPad())
         .width('100%')
         .height('100%')
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
         .scrollBar(BarState.Off)
         .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
           const total: number = this.visibleCountOf(tab);
@@ -1809,7 +1827,7 @@ export struct HistoryPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pal.bg)
+    .backgroundColor(this.pageRootBg())
     .onShown(() => {
       this.pageVisible = true;
       this.incognitoMode = PrefsStore.settings().incognitoMode;

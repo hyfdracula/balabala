@@ -2515,7 +2515,7 @@ export struct SearchPage {
         .id((featured ? 'hl_sbgm_top_' : 'hl_sbgm_') + b.seasonId)
         .width(featured ? 74 : 78)
         .height(featured ? 98 : 104)
-        .borderRadius(Tokens.rMd)
+        .borderRadius(this.searchListLayout().flatContinuous ? 6 : Tokens.rMd)
         .objectFit(ImageFit.Cover)
         .backgroundColor(Tokens.surface2)
         .flexShrink(0)
@@ -2592,10 +2592,18 @@ export struct SearchPage {
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .padding(12)
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(featured ? Tokens.accentTintCard : Mat.cardBg(this.hdsOn))
-    .border(featured ? { width: 1, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn))
+    .padding(this.searchListLayout().flatContinuous && !featured
+      ? { left: this.searchListLayout().flatPadH, right: this.searchListLayout().flatPadH, top: this.searchListLayout().flatPadV, bottom: this.searchListLayout().flatPadV }
+      : 12)
+    .borderRadius(this.searchListLayout().flatContinuous ? (featured ? 6 : 0) : Tokens.rCard)
+    .backgroundColor(featured
+      ? Tokens.accentTintCard
+      : (this.searchListLayout().flatContinuous ? Color.Transparent : Mat.cardBg(this.hdsOn)))
+    .border(featured
+      ? { width: this.searchListLayout().flatContinuous ? 0.5 : 1, color: Tokens.accentTintBorder }
+      : (this.searchListLayout().flatContinuous
+        ? { width: { bottom: 0.5 }, color: { bottom: this.pal.lineSoft } }
+        : Mat.cardBorder(this.hdsOn)))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
     .onClick(() => {
       this.openBangumi(b, (featured ? 'hl_sbgm_top_' : 'hl_sbgm_') + b.seasonId);
@@ -2715,7 +2723,7 @@ export struct SearchPage {
       .width('100%')
       .padding({ left: 12, right: 10, top: 8, bottom: 8 })
       .margin({ bottom: 10 })
-      .borderRadius(Tokens.rMd)
+      .borderRadius(this.searchListLayout().flatContinuous ? 6 : Tokens.rMd)
       .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
       .border(Mat.cardBorder(this.hdsOn, this.pal))
       .alignItems(VerticalAlign.Center)
@@ -2838,7 +2846,7 @@ export struct SearchPage {
         .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.searchListLayout().listSpace }) {
           LazyForEach(this.bangumiDataSource, (b: BangumiCardItem) => {
             ListItem() {
               this.bangumiCardItemView(b, false)
@@ -2846,12 +2854,12 @@ export struct SearchPage {
           }, (b: BangumiCardItem) => String(b.seasonId))
         }
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.searchListBottomPad() })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.searchListBottomPad() })
         .scrollBar(BarState.Off)
       }
     } else if (this.activeTab === 'live') {
@@ -2921,15 +2929,17 @@ export struct SearchPage {
         .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.searchListLayout().listSpace }) {
           ListItemGroup({
-            space: 10,
+            space: this.searchListLayout().listSpace,
             footer: () => { this.articleLoadMoreFooter(); }
           }) {
             LazyForEach(this.articleDataSource, (art: SearchArticleItem) => {
               ListItem() {
                 SearchArticleCard({
                   item: art,
+                  flatContinuous: this.searchListLayout().flatContinuous,
+                  flatPadH: this.searchListLayout().flatPadH,
                   onOpen: (target: SearchArticleItem) => {
                     this.openArticle(target);
                   }
@@ -2939,12 +2949,12 @@ export struct SearchPage {
           }
         }
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
           if (!this.articleLoading && !this.articleLoadingMore && this.articleHasMore && this.articles.length > 0) {
@@ -2967,7 +2977,7 @@ export struct SearchPage {
         .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 10 }) {
+        List({ space: this.searchListLayout().listSpace }) {
           LazyForEach(this.upDataSource, (up: SearchUpItem) => {
             ListItem() {
               Row({ space: 12 }) {
@@ -3000,10 +3010,16 @@ export struct SearchPage {
                   .fontColor([Tokens.dim2])
               }
               .width('100%')
-              .padding(14)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .padding(this.searchListLayout().flatContinuous
+                ? { left: this.searchListLayout().flatPadH, right: this.searchListLayout().flatPadH, top: 12, bottom: 12 }
+                : 14)
+              .borderRadius(this.searchListLayout().flatContinuous ? 0 : Tokens.rCard)
+              .backgroundColor(this.searchListLayout().flatContinuous
+                ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+                : Mat.cardBg(this.hdsOn))
+              .border(this.searchListLayout().flatContinuous
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : Mat.cardBorder(this.hdsOn))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .onClick(() => {
                 Haptics.tap();
@@ -3013,12 +3029,12 @@ export struct SearchPage {
           }, (up: SearchUpItem) => String(up.mid))
         }
         .cachedCount(6)
-        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
         .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.bottomInset + 20 })
         .scrollBar(BarState.Off)
       }
     }
@@ -3861,7 +3877,7 @@ export struct SearchPage {
               .width('100%')
               .layoutWeight(1)
             } else {
-              List({ space: 10 }) {
+              List({ space: this.searchListLayout().listSpace }) {
                 LazyForEach(this.bangumiDataSource, (b: BangumiCardItem) => {
                   ListItem() {
                     this.bangumiCardItemView(b, false)
@@ -3869,12 +3885,12 @@ export struct SearchPage {
                 }, (b: BangumiCardItem) => String(b.seasonId))
               }
               .cachedCount(6)
-              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.searchListBottomPad())
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
             }
           } else if (this.activeTab === 'live') {
@@ -3945,15 +3961,17 @@ export struct SearchPage {
               .width('100%')
               .layoutWeight(1)
             } else {
-              List({ space: 10 }) {
+              List({ space: this.searchListLayout().listSpace }) {
                 ListItemGroup({
-                  space: 10,
+                  space: this.searchListLayout().listSpace,
                   footer: () => { this.articleLoadMoreFooter(); }
                 }) {
                   LazyForEach(this.articleDataSource, (art: SearchArticleItem) => {
                     ListItem() {
                       SearchArticleCard({
                         item: art,
+                        flatContinuous: this.searchListLayout().flatContinuous,
+                        flatPadH: this.searchListLayout().flatPadH,
                         onOpen: (target: SearchArticleItem) => {
                           this.openArticle(target);
                         }
@@ -3964,11 +3982,11 @@ export struct SearchPage {
               }
               .id('search_article_list')
               .cachedCount(6)
-              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
               .onReachEnd(() => {
                 if (!this.articleLoading && !this.articleLoadingMore && this.articleHasMore && this.articles.length > 0) {
@@ -3989,7 +4007,7 @@ export struct SearchPage {
               .width('100%')
               .layoutWeight(1)
             } else {
-              List({ space: 10 }) {
+              List({ space: this.searchListLayout().listSpace }) {
                 LazyForEach(this.upDataSource, (up: SearchUpItem) => {
                   ListItem() {
                     Row({ space: 12 }) {
@@ -4022,10 +4040,16 @@ export struct SearchPage {
                         .fontColor([this.pal.dim2])
                     }
                     .width('100%')
-                    .padding(14)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                    .border(Mat.cardBorder(this.hdsOn, this.pal))
+                    .padding(this.searchListLayout().flatContinuous
+                      ? { left: this.searchListLayout().flatPadH, right: this.searchListLayout().flatPadH, top: 12, bottom: 12 }
+                      : 14)
+                    .borderRadius(this.searchListLayout().flatContinuous ? 0 : Tokens.rCard)
+                    .backgroundColor(this.searchListLayout().flatContinuous
+                      ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+                      : Mat.cardBg(this.hdsOn, this.pal))
+                    .border(this.searchListLayout().flatContinuous
+                      ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                      : Mat.cardBorder(this.hdsOn, this.pal))
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onClick(() => {
                       Haptics.tap();
@@ -4035,12 +4059,12 @@ export struct SearchPage {
                 }, (up: SearchUpItem) => String(up.mid))
               }
               .cachedCount(6)
-              .lanes(resolveListColumns(this.winWidthVp), 10)
+              .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
               .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+              .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
               .scrollBar(BarState.Off)
             }
           }

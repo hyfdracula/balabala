@@ -38,14 +38,18 @@ import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
 import {
   CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_PCT_MAX,
+  CTRL_SCALE_PCT_MIN,
   CTRL_SCALE_QUICK_STEPS,
+  FS_CTRL_SCALE_FOLLOW,
   PlayerControlLayoutConfig,
   PlayerLayoutPresetSpec,
   buildPlayerLayoutPreset,
   clonePlayerControlLayout,
   controlScaleQuickLabel,
   defaultPlayerControlLayout,
-  detectPlayerLayoutPreset
+  detectPlayerLayoutPreset,
+  resolveEffectiveControlScalePct
 } from './PlayerControlLayout';
 import {
   ASPECT_MODES,
@@ -255,6 +259,25 @@ export struct PlayerMoreOptionsSheetView {
   private currentPlayerLayout(): PlayerControlLayoutConfig {
     const revGuard: number = this.playbackRev;
     return revGuard >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+  }
+
+  private isFsScaleIndependent(): boolean {
+    return this.isFullscreen && this.currentPlayerLayout().fsControlScalePct >= 0;
+  }
+
+  private activeControlScalePct(): number {
+    return resolveEffectiveControlScalePct(this.currentPlayerLayout(), this.isFullscreen);
+  }
+
+  private setActiveControlScalePct(pct: number): void {
+    const clamped: number = Math.max(CTRL_SCALE_PCT_MIN, Math.min(CTRL_SCALE_PCT_MAX, Math.round(pct)));
+    this.mutatePlayerLayout((c: AppSettings) => {
+      if (this.isFullscreen && c.playerLayout.fsControlScalePct >= 0) {
+        c.playerLayout.fsControlScalePct = clamped;
+      } else {
+        c.playerLayout.controlScalePct = clamped;
+      }
+    });
   }
 
   private isMinimalPresetActive(): boolean {
@@ -686,18 +709,16 @@ export struct PlayerMoreOptionsSheetView {
               this.onOpenDmSettings();
             }
           })
-          if (!this.isLive) {
-            PlayerMoreToolTile({
-              sym: $r('sys.symbol.slider_horizontal_2'),
-              label: '大小与位置',
-              active: this.currentPlayerLayout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ||
-                this.currentPlayerLayout().controlChromeStyle === 'minimal',
-              onTap: () => {
-                this.onOpenLayoutCustom();
-              }
-            })
-            .id('player_more_layout_tile')
-          }
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.slider_horizontal_2'),
+            label: '大小与位置',
+            active: this.activeControlScalePct() !== CTRL_SCALE_PCT_DEFAULT ||
+              this.currentPlayerLayout().controlChromeStyle === 'minimal',
+            onTap: () => {
+              this.onOpenLayoutCustom();
+            }
+          })
+          .id(this.isLive ? 'live_more_layout_tile' : 'player_more_layout_tile')
           if (!this.isLive && this.isFullscreen && this.canSwitchFsOrientation) {
             PlayerMoreToolTile({
               sym: $r('sys.symbol.rectangle_portrait_rotate'),
@@ -1119,40 +1140,102 @@ export struct PlayerMoreOptionsSheetView {
           Text('即时生效').fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
 
-        // 播放按键大小与极简无底框快调（点播与直播通用，实时缩放不占屏）
+        // 播放按键大小与极简无底框快调（点播半屏/全屏与直播全屏通用，支持滑块自由调节与仅全屏独立开关）
         Column({ space: 6 }) {
           Row() {
-            Text('播放按键大小与外观')
+            Text(this.isFullscreen ? '全屏按键大小与外观' : '播放按键大小与外观')
               .fontSize(11.5)
               .fontColor(Tokens.dim)
             Blank()
-            Text(this.currentPlayerLayout().controlScalePct + '%' +
+            Text(this.activeControlScalePct() + '%' +
+              (this.isFsScaleIndependent() ? ' · 仅全屏' : '') +
               (this.currentPlayerLayout().controlChromeStyle === 'minimal' ? ' · 无底框极简' : ' · 胶囊底框'))
               .fontSize(11)
-              .fontColor((this.currentPlayerLayout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ||
+              .fontColor((this.activeControlScalePct() !== CTRL_SCALE_PCT_DEFAULT ||
+                this.isFsScaleIndependent() ||
                 this.currentPlayerLayout().controlChromeStyle === 'minimal') ? Tokens.accent : Tokens.dim)
           }.width('100%')
+
+          Row({ space: 8 }) {
+            Text(CTRL_SCALE_PCT_MIN + '%')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
+            Slider({
+              value: this.activeControlScalePct(),
+              min: CTRL_SCALE_PCT_MIN,
+              max: CTRL_SCALE_PCT_MAX,
+              step: 1
+            })
+              .id(this.isLive ? 'live_more_ctrl_scale_slider' : 'player_more_ctrl_scale_slider')
+              .layoutWeight(1)
+              .height(28)
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.setActiveControlScalePct(v);
+              })
+            Text(CTRL_SCALE_PCT_MAX + '%')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
 
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(CTRL_SCALE_QUICK_STEPS, (pct: number) => {
               Text(controlScaleQuickLabel(pct))
                 .id((this.isLive ? 'live_more_ctrl_scale_' : 'player_more_ctrl_scale_') + pct)
                 .fontSize(Tokens.fsCaption)
-                .fontWeight(this.currentPlayerLayout().controlScalePct === pct ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.currentPlayerLayout().controlScalePct === pct ? Tokens.accentInk : Tokens.fg)
+                .fontWeight(this.activeControlScalePct() === pct ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.activeControlScalePct() === pct ? Tokens.accentInk : Tokens.fg)
                 .padding({ left: 11, right: 11, top: 6, bottom: 6 })
                 .margin({ right: 8, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.currentPlayerLayout().controlScalePct === pct ? Tokens.accent : Tokens.surface2)
+                .backgroundColor(this.activeControlScalePct() === pct ? Tokens.accent : Tokens.surface2)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
-                  this.mutatePlayerLayout((c: AppSettings) => {
-                    c.playerLayout.controlScalePct = pct;
-                  });
-                  Toast.playerInfo('播放按键大小已设为 ' + pct + '%');
+                  this.setActiveControlScalePct(pct);
+                  Toast.playerInfo((this.isFsScaleIndependent() ? '全屏按键大小已设为 ' : '播放按键大小已设为 ') + pct + '%');
                 })
             }, (pct: number) => 'mctrlsc_' + pct)
+
+            if (this.isFullscreen) {
+              Text(this.isFsScaleIndependent() ? '仅全屏独立：开' : '仅全屏独立')
+                .id(this.isLive ? 'live_more_ctrl_scale_scope_btn' : 'player_more_ctrl_scale_scope_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.isFsScaleIndependent() ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.isFsScaleIndependent() ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isFsScaleIndependent() ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const nextIndep: boolean = !this.isFsScaleIndependent();
+                  Haptics.toggle(nextIndep);
+                  this.mutatePlayerLayout((c: AppSettings) => {
+                    c.playerLayout.fsControlScalePct = nextIndep
+                      ? c.playerLayout.controlScalePct
+                      : FS_CTRL_SCALE_FOLLOW;
+                  });
+                  Toast.playerInfo(nextIndep ? '已开启全屏独立大小（不影响半屏）' : '已恢复全局同步按键大小');
+                })
+
+              Text('实时画内微调')
+                .id(this.isLive ? 'live_more_ctrl_quick_btn' : 'player_more_ctrl_quick_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onOpenLayoutCustom();
+                })
+            }
 
             Text(this.currentPlayerLayout().controlChromeStyle === 'minimal' ? '无底框极简：开' : '无底框极简')
               .id(this.isLive ? 'live_more_ctrl_chrome_toggle' : 'player_more_ctrl_chrome_toggle')

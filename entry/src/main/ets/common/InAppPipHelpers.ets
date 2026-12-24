@@ -555,6 +555,8 @@ function clonePayloadBase(p: InAppPipPayload): InAppPipPayload {
     seasonTitle: p.seasonTitle,
     playlist: p.playlist !== undefined ? p.playlist.slice() : undefined,
     playlistIndex: p.playlistIndex,
+    playlistTitle: p.playlistTitle,
+    playlistKind: p.playlistKind,
     related: p.related !== undefined ? p.related.slice() : undefined,
     history: p.history !== undefined ? p.history.slice() : undefined,
     playLoopMode: p.playLoopMode,
@@ -703,6 +705,8 @@ export function resolvePipEpisodeSwitch(
       is360: false,
       playlist: p.playlist.slice(),
       playlistIndex: nextIdx,
+      playlistTitle: p.playlistTitle,
+      playlistKind: p.playlistKind,
       playLoopMode: p.playLoopMode,
       localFilePath: item.localFilePath,
       preferOffline: item.preferOffline === true ? true : p.preferOffline,
@@ -980,6 +984,8 @@ export function resolvePipAutoComplete(
         is360: false,
         playlist: p.playlist.slice(),
         playlistIndex: nextIdx,
+        playlistTitle: p.playlistTitle,
+        playlistKind: p.playlistKind,
         playLoopMode: mode
       };
       return {

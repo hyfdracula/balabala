@@ -63,7 +63,12 @@ import {
   VividSpinIcon,
   settingsCardBorder,
   settingsReactiveChipBg,
-  settingsReactiveChipFg
+  settingsReactiveChipFg,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 const MOTION_OPTIONS: PickOption[] = [
@@ -149,6 +154,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1555,10 +1561,10 @@ export struct SettingsAdvancedVisualPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(Mat.cardBorder(this.hdsOn, this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .alignItems(VerticalAlign.Center)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1631,10 +1637,10 @@ export struct SettingsAdvancedVisualPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'skin', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'skin', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1710,10 +1716,10 @@ export struct SettingsAdvancedVisualPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'blur', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'blur', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1828,10 +1834,10 @@ export struct SettingsAdvancedVisualPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'player_glass', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'player_glass', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1919,10 +1925,10 @@ export struct SettingsAdvancedVisualPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'motion', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'motion', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1945,7 +1951,7 @@ export struct SettingsAdvancedVisualPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .height('100%')

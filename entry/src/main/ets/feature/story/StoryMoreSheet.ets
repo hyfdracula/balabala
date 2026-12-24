@@ -20,6 +20,17 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { playerToggleVerticalLandscapeFsSetting } from '../player/PlayerFsOrientPill';
+import {
+  CTRL_SCALE_PCT_DEFAULT,
+  CTRL_SCALE_PCT_MAX,
+  CTRL_SCALE_PCT_MIN,
+  CTRL_SCALE_QUICK_STEPS,
+  FS_CTRL_SCALE_FOLLOW,
+  PlayerControlLayoutConfig,
+  clonePlayerControlLayout,
+  controlScaleQuickLabel,
+  resolveEffectiveControlScalePct
+} from '../player/PlayerControlLayout';
 import { VERTICAL_LANDSCAPE_FS_BTN_DEFAULT } from '../player/PlayerFsOrientSwitchRules';
 import {
   STORY_COMPLETE_MODES,
@@ -146,6 +157,37 @@ export struct StoryMoreSheetView {
     }
     const cfg: AppSettings = PrefsStore.settings();
     return storyCompleteModeSummary(this.storyCompleteMode, cfg.playLoopMode, cfg.autoPlayNext);
+  }
+
+  private currentStoryLayout(): PlayerControlLayoutConfig {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+  }
+
+  private isStoryFsScaleIndependent(): boolean {
+    return this.currentStoryLayout().fsControlScalePct >= 0;
+  }
+
+  private activeStoryScalePct(): number {
+    return resolveEffectiveControlScalePct(this.currentStoryLayout(), true);
+  }
+
+  private mutateStoryLayout(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.playerLayout = clonePlayerControlLayout(next.playerLayout);
+    mutator(next);
+    PrefsStore.saveSettings(next);
+  }
+
+  private setActiveStoryScalePct(pct: number): void {
+    const clamped: number = Math.max(CTRL_SCALE_PCT_MIN, Math.min(CTRL_SCALE_PCT_MAX, Math.round(pct)));
+    this.mutateStoryLayout((c: AppSettings) => {
+      if (c.playerLayout.fsControlScalePct >= 0) {
+        c.playerLayout.fsControlScalePct = clamped;
+      } else {
+        c.playerLayout.controlScalePct = clamped;
+      }
+    });
   }
 
   @Builder
@@ -449,6 +491,123 @@ export struct StoryMoreSheetView {
             Haptics.tap();
             this.onToggleScreenLock();
           })
+
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.enlarge_window'))
+                  .fontSize(15)
+                  .fontColor([Tokens.accent])
+                Text('全屏按键大小与外观')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .alignItems(VerticalAlign.Center)
+              Blank()
+              Text(this.activeStoryScalePct() + '%' +
+                (this.isStoryFsScaleIndependent() ? ' · 仅全屏' : '') +
+                (this.currentStoryLayout().controlChromeStyle === 'minimal' ? ' · 无底框' : ''))
+                .fontSize(11)
+                .fontColor((this.activeStoryScalePct() !== CTRL_SCALE_PCT_DEFAULT ||
+                  this.isStoryFsScaleIndependent() ||
+                  this.currentStoryLayout().controlChromeStyle === 'minimal') ? Tokens.accent : Tokens.dim)
+                .maxLines(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 8 }) {
+              Text(CTRL_SCALE_PCT_MIN + '%')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+              Slider({
+                value: this.activeStoryScalePct(),
+                min: CTRL_SCALE_PCT_MIN,
+                max: CTRL_SCALE_PCT_MAX,
+                step: 1
+              })
+                .id('story_more_ctrl_scale_slider')
+                .layoutWeight(1)
+                .height(28)
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  this.setActiveStoryScalePct(v);
+                })
+              Text(CTRL_SCALE_PCT_MAX + '%')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(CTRL_SCALE_QUICK_STEPS, (pct: number) => {
+                Text(controlScaleQuickLabel(pct))
+                  .id('story_more_ctrl_scale_' + pct)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.activeStoryScalePct() === pct ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.activeStoryScalePct() === pct ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .margin({ right: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.activeStoryScalePct() === pct ? Tokens.accent : Tokens.surface)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.setActiveStoryScalePct(pct);
+                    Toast.playerInfo((this.isStoryFsScaleIndependent() ? '全屏按键大小已设为 ' : '播放按键大小已设为 ') + pct + '%');
+                  })
+              }, (pct: number) => 'stctrlsc_' + pct)
+
+              Text(this.isStoryFsScaleIndependent() ? '仅全屏独立：开' : '仅全屏独立')
+                .id('story_more_ctrl_scale_scope_btn')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.isStoryFsScaleIndependent() ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.isStoryFsScaleIndependent() ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isStoryFsScaleIndependent() ? Tokens.accent : Tokens.surface)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const nextIndep: boolean = !this.isStoryFsScaleIndependent();
+                  Haptics.toggle(nextIndep);
+                  this.mutateStoryLayout((c: AppSettings) => {
+                    c.playerLayout.fsControlScalePct = nextIndep
+                      ? c.playerLayout.controlScalePct
+                      : FS_CTRL_SCALE_FOLLOW;
+                  });
+                  Toast.playerInfo(nextIndep ? '已开启全屏独立大小（不影响半屏）' : '已恢复全局同步按键大小');
+                })
+
+              Text(this.currentStoryLayout().controlChromeStyle === 'minimal' ? '无底框极简：开' : '无底框极简')
+                .id('story_more_ctrl_chrome_toggle')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.currentStoryLayout().controlChromeStyle === 'minimal' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.currentStoryLayout().controlChromeStyle === 'minimal' ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.currentStoryLayout().controlChromeStyle === 'minimal' ? Tokens.accent : Tokens.surface)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  const nextMinimal: boolean = this.currentStoryLayout().controlChromeStyle !== 'minimal';
+                  Haptics.toggle(nextMinimal);
+                  this.mutateStoryLayout((c: AppSettings) => {
+                    c.playerLayout.controlChromeStyle = nextMinimal ? 'minimal' : 'pill';
+                  });
+                  Toast.playerInfo(nextMinimal ? '已切换无底框极简按键' : '已恢复胶囊底框按键');
+                })
+            }
+            .width('100%')
+          }
+          .id('story_more_ctrl_scale_row')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 6 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(HorizontalAlign.Start)
 
           Column({ space: 8 }) {
             Row({ space: 8 }) {

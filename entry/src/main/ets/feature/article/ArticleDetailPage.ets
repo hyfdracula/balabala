@@ -54,7 +54,10 @@ import {
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
+  DetailBodyBoxLayout,
   SiblingCommentBoxLayout,
+  resolveDetailBodyBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
   resolveSiblingCommentBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
@@ -208,6 +211,19 @@ export struct ArticleDetailPage {
 
   private mainCommentBox(): SiblingCommentBoxLayout {
     return resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 10, 10, 32, 4);
+  }
+
+  private detailBodyBox(): DetailBodyBoxLayout {
+    return resolveDetailBodyBoxLayout(
+      this.playerInfoBoxStyle,
+      this.winWidthVp,
+      resolvePagePad(this.winWidthVp),
+      resolveReadingMaxWidth(this.winWidthVp)
+    );
+  }
+
+  private pageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
   }
 
   private mainCommentItemBg(rpid: string): ResourceColor {
@@ -2176,10 +2192,12 @@ export struct ArticleDetailPage {
                   }
                 }
                 .width('100%')
-                .padding(10)
-                .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
+                .padding(this.detailBodyBox().showCardChrome ? 10 : { left: 0, right: 0, top: 6, bottom: 10 })
+                .borderRadius(this.detailBodyBox().bodyRadius)
+                .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn) : Color.Transparent)
+                .border(this.detailBodyBox().showCardChrome
+                  ? Mat.cardBorder(this.hdsOn)
+                  : { width: { bottom: 0.5 }, color: Tokens.lineSoft })
               }
 
               if (this.shouldShowArticleNotice()) {
@@ -2201,7 +2219,7 @@ export struct ArticleDetailPage {
                 Image(this.cover)
                   .id('hl_art_cover_' + this.param.id)
                   .width('100%')
-                  .borderRadius(Tokens.rCard)
+                  .borderRadius(this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard)
                   .objectFit(ImageFit.Cover)
                   .onClick(() => {
                     Haptics.tap();
@@ -2209,7 +2227,7 @@ export struct ArticleDetailPage {
                       this.getUIContext(),
                       this.cover,
                       'hl_art_cover_' + this.param.id,
-                      Tokens.rCard
+                      this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard
                     );
                   })
               }
@@ -2812,7 +2830,7 @@ export struct ArticleDetailPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -2824,7 +2842,7 @@ export struct ArticleDetailPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pageRootBg())
     .onShown(() => {
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.subSheetOpen) {

@@ -75,7 +75,14 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsSplitToggleRow,
-  SettingsToggleRow
+  SettingsToggleRow,
+  settingsFootnotePadH,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupGap,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 const CACHE_QUALITY_OPTIONS: PickOption[] = [
@@ -118,12 +125,14 @@ export struct SettingsPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private isLoggedIn: boolean = false;
@@ -978,9 +987,9 @@ export struct SettingsPage {
                   }, (it: SearchableSettingItem) => it.id + '_' + (this.simpleSettingsMode ? '1' : '0'))
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
                 .clip(true)
               } else if (this.hasHiddenAdvancedSearchMatches()) {
                 Column({ space: 10 }) {
@@ -1005,9 +1014,9 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .padding({ left: 18, right: 18, top: 20, bottom: 20 })
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
                 .alignItems(HorizontalAlign.Center)
               } else {
                 Text('未找到匹配的设置项')
@@ -1022,9 +1031,12 @@ export struct SettingsPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+            .padding({
+              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp)
+            })
           } else {
-            Column({ space: 9 }) {
+            Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 1. 外观与显示
@@ -1086,10 +1098,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1183,10 +1195,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1260,10 +1272,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1327,10 +1339,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1403,10 +1415,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1658,10 +1670,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1751,10 +1763,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
-                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1798,10 +1810,10 @@ export struct SettingsPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1822,7 +1834,11 @@ export struct SettingsPage {
                 .fontColor(this.pal.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: 6, right: 6, top: 2 })
+                .padding({
+                  left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                  right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                  top: 2
+                })
 
               if (this.isLoggedIn) {
                 Text('退出登录')
@@ -1854,7 +1870,11 @@ export struct SettingsPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({
+              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+              top: 2
+            })
           }
         }
         .width('100%')

@@ -1,4 +1,4 @@
-import { resolvePagePad } from '../../common/Adaptive';
+import { resolveDynamicColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCardBadge, AiContentLabel, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import {
@@ -22,6 +22,11 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import {
+  DynamicFeedBoxLayout,
+  PLAYER_INFO_BOX_STYLE_DEFAULT,
+  resolveDynamicFeedBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
 import { DynamicStatStore } from './DynamicStatStore';
@@ -43,27 +48,38 @@ export interface DynMasonryLayout {
  * - 平板大屏下 large 模式自动居中限宽 640vp，避免单卡横向拉伸过大。
  */
 export class DynamicLayoutCalc {
-  static colGap(effectiveLayout: string, cardWidthVp: number): number {
-    if (effectiveLayout === 'grid3') {
-      return cardWidthVp < 155 ? 6 : 8;
-    }
-    if (effectiveLayout === 'grid2') {
-      return cardWidthVp < 220 ? 8 : 10;
-    }
-    return 10;
+  static colGap(
+    effectiveLayout: string,
+    cardWidthVp: number,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT,
+    winWidthVp: number = 390,
+    cols: number = 1
+  ): number {
+    return resolveDynamicFeedBoxLayout(
+      infoBoxStyle,
+      effectiveLayout,
+      winWidthVp,
+      resolvePagePad(winWidthVp),
+      cols,
+      cardWidthVp
+    ).colGap;
   }
 
-  static rowGap(effectiveLayout: string, cardWidthVp: number): number {
-    if (effectiveLayout === 'grid3') {
-      return cardWidthVp < 155 ? 6 : 8;
-    }
-    if (effectiveLayout === 'list') {
-      return 8;
-    }
-    if (effectiveLayout === 'grid2') {
-      return cardWidthVp < 220 ? 8 : 10;
-    }
-    return 10;
+  static rowGap(
+    effectiveLayout: string,
+    cardWidthVp: number,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT,
+    winWidthVp: number = 390,
+    cols: number = 1
+  ): number {
+    return resolveDynamicFeedBoxLayout(
+      infoBoxStyle,
+      effectiveLayout,
+      winWidthVp,
+      resolvePagePad(winWidthVp),
+      cols,
+      cardWidthVp
+    ).rowGap;
   }
 
   /** 大卡片模式在大屏上居中限宽，避免 16:9 封面拉爆占满整屏 */
@@ -77,8 +93,21 @@ export class DynamicLayoutCalc {
     return 0;
   }
 
-  static effectiveFeedWidth(winWidthVp: number, effectiveLayout: string): number {
-    const raw: number = Math.max(240, winWidthVp - resolvePagePad(winWidthVp) * 2);
+  static effectiveFeedWidth(
+    winWidthVp: number,
+    effectiveLayout: string,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT,
+    cols: number = 1
+  ): number {
+    const outerPad: number = resolveDynamicFeedBoxLayout(
+      infoBoxStyle,
+      effectiveLayout,
+      winWidthVp,
+      resolvePagePad(winWidthVp),
+      cols,
+      362
+    ).outerPadH;
+    const raw: number = Math.max(240, winWidthVp - outerPad * 2);
     if (effectiveLayout === 'large') {
       const cap: number = DynamicLayoutCalc.largeReadingMaxWidth(winWidthVp);
       return cap > 0 ? Math.min(raw, cap) : raw;
@@ -86,11 +115,17 @@ export class DynamicLayoutCalc {
     return raw;
   }
 
-  static cardWidthOf(feedWidthVp: number, cols: number, effectiveLayout: string): number {
+  static cardWidthOf(
+    feedWidthVp: number,
+    cols: number,
+    effectiveLayout: string,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT,
+    winWidthVp: number = 390
+  ): number {
     const safeCols: number = cols < 1 ? 1 : cols;
     const approxGap: number = effectiveLayout === 'grid3' ? 7 : 10;
     const approxW: number = (feedWidthVp - approxGap * (safeCols - 1)) / safeCols;
-    const gap: number = DynamicLayoutCalc.colGap(effectiveLayout, approxW);
+    const gap: number = DynamicLayoutCalc.colGap(effectiveLayout, approxW, infoBoxStyle, winWidthVp, safeCols);
     return Math.max(92, (feedWidthVp - gap * (safeCols - 1)) / safeCols);
   }
 
@@ -273,12 +308,14 @@ export class DynamicLayoutCalc {
     items: DynamicFeedItem[],
     cols: number,
     effectiveLayout: string,
-    cardW: number
+    cardW: number,
+    infoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT,
+    winWidthVp: number = 390
   ): DynMasonryLayout {
     const safeCols: number = cols < 1 ? 1 : (cols > 5 ? 5 : cols);
     const buckets: DynBucketEntry[][] = [];
     const heights: number[] = [];
-    const rGap: number = DynamicLayoutCalc.rowGap(effectiveLayout, cardW);
+    const rGap: number = DynamicLayoutCalc.rowGap(effectiveLayout, cardW, infoBoxStyle, winWidthVp, safeCols);
     for (let c = 0; c < safeCols; c++) {
       buckets.push([]);
       heights.push(0);
@@ -349,6 +386,8 @@ export struct DynamicFeedCard {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -358,6 +397,47 @@ export struct DynamicFeedCard {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private cardBoxLayout(): DynamicFeedBoxLayout {
+    return resolveDynamicFeedBoxLayout(
+      this.playerInfoBoxStyle,
+      this.layoutMode,
+      this.winWidthVp,
+      resolvePagePad(this.winWidthVp),
+      resolveDynamicColumns(this.winWidthVp, this.layoutMode),
+      this.cardWidthVp
+    );
+  }
+
+  private mediaCornerRadius(dense: boolean): number {
+    const box: DynamicFeedBoxLayout = this.cardBoxLayout();
+    return box.continuous ? box.mediaRadius : (dense ? Tokens.rSm : Tokens.rMd);
+  }
+
+  private cardShellBg(): ResourceColor {
+    const box: DynamicFeedBoxLayout = this.cardBoxLayout();
+    if (!box.continuous) {
+      return Mat.cardBg(this.hdsOn);
+    }
+    if (!box.showCardChrome) {
+      return !this.themeDark ? Tokens.surface : Color.Transparent;
+    }
+    return Tokens.surface;
+  }
+
+  private cardShellBorder(): BorderOptions {
+    const box: DynamicFeedBoxLayout = this.cardBoxLayout();
+    if (!box.continuous) {
+      return Mat.cardBorder(this.hdsOn);
+    }
+    if (!box.showCardChrome) {
+      return { width: { bottom: 0.5 }, color: Tokens.lineSoft };
+    }
+    return (this.themeDark && this.pureBlackDark)
+      ? { width: 0.5, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent };
+  }
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
   private lastVideoLongPressAt: number = 0;
@@ -1621,7 +1701,7 @@ export struct DynamicFeedCard {
               .id(this.heroPrefix + '_v')
               .width('100%')
               .aspectRatio(1.77)
-              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
 
@@ -1629,7 +1709,7 @@ export struct DynamicFeedCard {
               Row()
                 .width('100%')
                 .aspectRatio(1.77)
-                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .borderRadius(this.mediaCornerRadius(dense))
                 .backgroundColor('#38000000')
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -1640,8 +1720,8 @@ export struct DynamicFeedCard {
                 .width('100%')
                 .height(dense ? 28 : 34)
                 .borderRadius({
-                  bottomLeft: dense ? Tokens.rSm : Tokens.rMd,
-                  bottomRight: dense ? Tokens.rSm : Tokens.rMd
+                  bottomLeft: this.mediaCornerRadius(dense),
+                  bottomRight: this.mediaCornerRadius(dense)
                 })
                 .linearGradient({
                   angle: 180,
@@ -1799,7 +1879,7 @@ export struct DynamicFeedCard {
               .id(this.heroPrefix + '_pgc')
               .width('100%')
               .aspectRatio(1.77)
-              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
 
@@ -1807,7 +1887,7 @@ export struct DynamicFeedCard {
               Row()
                 .width('100%')
                 .aspectRatio(1.77)
-                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .borderRadius(this.mediaCornerRadius(dense))
                 .backgroundColor('#38000000')
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -1817,8 +1897,8 @@ export struct DynamicFeedCard {
                 .width('100%')
                 .height(dense ? 28 : 34)
                 .borderRadius({
-                  bottomLeft: dense ? Tokens.rSm : Tokens.rMd,
-                  bottomRight: dense ? Tokens.rSm : Tokens.rMd
+                  bottomLeft: this.mediaCornerRadius(dense),
+                  bottomRight: this.mediaCornerRadius(dense)
                 })
                 .linearGradient({
                   angle: 180,
@@ -1940,7 +2020,7 @@ export struct DynamicFeedCard {
               .id(this.heroPrefix + '_live')
               .width('100%')
               .aspectRatio(1.77)
-              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
 
@@ -1948,7 +2028,7 @@ export struct DynamicFeedCard {
               Row()
                 .width('100%')
                 .aspectRatio(1.77)
-                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .borderRadius(this.mediaCornerRadius(dense))
                 .backgroundColor('#38000000')
                 .hitTestBehavior(HitTestMode.None)
             }
@@ -2029,13 +2109,13 @@ export struct DynamicFeedCard {
               .id(this.heroPrefix + '_i0')
               .width('100%')
               .constraintSize({ maxHeight: 240 })
-              .borderRadius(Tokens.rMd)
+              .borderRadius(this.mediaCornerRadius(false))
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
               .gesture(
                 LongPressGesture({ repeat: false, duration: 400 })
                   .onAction(() => {
-                    this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', Tokens.rMd, true);
+                    this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', this.mediaCornerRadius(false), true);
                   })
               )
               .onClick(() => {
@@ -2060,7 +2140,7 @@ export struct DynamicFeedCard {
             .margin({ right: 8, bottom: 8 })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
-              this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', Tokens.rMd, false);
+              this.openBigImageWithGuard(item.images[0], this.heroPrefix + '_i0', this.mediaCornerRadius(false), false);
             })
           }
           .width('100%')
@@ -2069,7 +2149,7 @@ export struct DynamicFeedCard {
             .id(this.heroPrefix + '_i0')
             .width('100%')
             .constraintSize({ maxHeight: compact ? 156 : 204 })
-            .borderRadius(Tokens.rMd)
+            .borderRadius(this.mediaCornerRadius(false))
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
@@ -2077,7 +2157,7 @@ export struct DynamicFeedCard {
                 return;
               }
               Haptics.tap();
-              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rMd);
+              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', this.mediaCornerRadius(false));
             })
         }
       } else if (item.images.length > 1) {
@@ -2938,7 +3018,7 @@ export struct DynamicFeedCard {
         }
         .width('100%')
         .padding(dense ? 6 : (compact ? 8 : 10))
-        .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+        .borderRadius(this.cardBoxLayout().repostRadius)
         .backgroundColor(Tokens.surface2)
         .alignItems(HorizontalAlign.Start)
         .clickEffect(this.canOpenOrigDetail(item) ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
@@ -2982,11 +3062,11 @@ export struct DynamicFeedCard {
       }
     }
     .width('100%')
-    .borderRadius(this.isDenseCard() ? Tokens.rMd : Tokens.rCard)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
-    .shadow(Mat.cardShadow(this.hdsOn))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.layoutMode === 'large' ? 0.985 : 0.975 })
+    .borderRadius(this.cardBoxLayout().cardRadius)
+    .backgroundColor(this.cardShellBg())
+    .border(this.cardShellBorder())
+    .shadow(this.cardBoxLayout().showShadow ? Mat.cardShadow(this.hdsOn) : undefined)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.cardBoxLayout().continuous ? 0.99 : (this.layoutMode === 'large' ? 0.985 : 0.975) })
     .onClick(() => {
       if ((Date.now() - this.lastInlineLinkTapAt) < 280 || (Date.now() - this.lastImageLongPressAt) < 600) {
         return;

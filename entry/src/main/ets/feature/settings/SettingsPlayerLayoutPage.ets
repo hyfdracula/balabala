@@ -6,6 +6,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -23,6 +24,7 @@ import {
   FS_BOTTOM_PAD_MAX,
   FS_BOTTOM_PAD_MIN,
   FS_BOTTOM_SIDE_AUTO,
+  FS_CTRL_SCALE_FOLLOW,
   FS_SIDE_PAD_DEFAULT,
   FS_SIDE_PAD_MAX,
   FS_SIDE_PAD_MIN,
@@ -50,7 +52,7 @@ import {
   controlScaleQuickLabel,
   defaultPlayerControlLayout,
   detectPlayerLayoutPreset,
-  normalizeControlScalePct,
+  resolveEffectiveControlScalePct,
   resolveFsStatusPlacement,
   resolveLockButtonVisibility,
   resolveOnlinePillPlacement,
@@ -70,7 +72,13 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsInsetRowPadH
 } from './SettingsWidgets';
 
 const SECTION_TABS: SegmentOption[] = [
@@ -178,6 +186,7 @@ export struct SettingsPlayerLayoutPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('playbackRev') @Watch('onPlaybackRev') playbackRev: number = 0;
@@ -250,7 +259,7 @@ export struct SettingsPlayerLayoutPage {
   }
 
   private previewCtrlScale(): number {
-    return normalizeControlScalePct(this.layout().controlScalePct) / 100;
+    return resolveEffectiveControlScalePct(this.layout(), true) / 100;
   }
 
   private isPreviewMinimal(): boolean {
@@ -668,10 +677,10 @@ export struct SettingsPlayerLayoutPage {
         // 空降跳过胶囊示意（点击切换至锁屏浮标页）
         Row() {
           Text('跳过广告')
-            .fontSize(8)
+            .fontSize(this.pDim(8, 6.5, 10.5))
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+            .padding({ left: this.pDim(6, 4, 8), right: this.pDim(6, 4, 8), top: this.pDim(2.5, 1.5, 4), bottom: this.pDim(2.5, 1.5, 4) })
             .borderRadius(99)
             .backgroundColor('#CC10B981')
             .border({ width: this.selectedZone === 'sponsor' ? 1 : 0, color: '#FFFFFF' })
@@ -713,7 +722,7 @@ export struct SettingsPlayerLayoutPage {
             }
           } else {
             Row({ space: 5 }) {
-              SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(10).fontColor(['#FFFFFF'])
+              SymbolGlyph($r('sys.symbol.pause_fill')).fontSize(this.pDim(10, 7.5, 13)).fontColor(['#FFFFFF'])
               this.previewMiniPill('发弹幕')
               Row() {
                 Row().width('48%').height(2.5).borderRadius(1.5).backgroundColor(Tokens.accent)
@@ -722,7 +731,7 @@ export struct SettingsPlayerLayoutPage {
               .height(2.5)
               .borderRadius(1.5)
               .backgroundColor('#4DFFFFFF')
-              SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(10).fontColor(['#FFFFFF'])
+              SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(this.pDim(10, 7.5, 13)).fontColor(['#FFFFFF'])
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -790,13 +799,15 @@ export struct SettingsPlayerLayoutPage {
 
       // 实时数值状态条
       Row({ space: 6 }) {
-        Text('按键 ' + this.layout().controlScalePct + '%')
+        Text((this.layout().fsControlScalePct >= 0 ? '全屏 ' : '按键 ') + resolveEffectiveControlScalePct(this.layout(), true) + '%')
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.layout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ? Tokens.accent : Tokens.dim)
+          .fontColor((resolveEffectiveControlScalePct(this.layout(), true) !== CTRL_SCALE_PCT_DEFAULT ||
+            this.layout().fsControlScalePct >= 0) ? Tokens.accent : Tokens.dim)
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.layout().controlScalePct !== CTRL_SCALE_PCT_DEFAULT ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor((resolveEffectiveControlScalePct(this.layout(), true) !== CTRL_SCALE_PCT_DEFAULT ||
+            this.layout().fsControlScalePct >= 0) ? Tokens.accentSoft : Tokens.surface2)
           .onClick(() => { this.activeTab = 'bars'; })
 
         Text('顶栏 ' + (this.layout().fsTopBarPadVp < 0 ? ('自动 ' + this.autoLandscapeTopVp() + 'vp') : (this.layout().fsTopBarPadVp + 'vp')))
@@ -828,9 +839,9 @@ export struct SettingsPlayerLayoutPage {
     }
     .width('100%')
     .padding(12)
-    .borderRadius(Tokens.rLg)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(settingsCardBorder(this.hdsOn, false))
+    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
       ? Motion.bloomOpacityAnimByDist(this.cardDist('c_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -849,7 +860,7 @@ export struct SettingsPlayerLayoutPage {
   @Builder
   previewProgressRow() {
     Row({ space: 4 }) {
-      Text('03:42').fontSize(8).fontColor('#E6FFFFFF')
+      Text('03:42').fontSize(this.pDim(8, 6, 10.5)).fontColor('#E6FFFFFF')
       Row() {
         Row().width('56%').height(2.5).borderRadius(1.5).backgroundColor(Tokens.accent)
       }
@@ -857,7 +868,7 @@ export struct SettingsPlayerLayoutPage {
       .height(2.5)
       .borderRadius(1.5)
       .backgroundColor('#4DFFFFFF')
-      Text('04:40').fontSize(8).fontColor('#B3FFFFFF')
+      Text('04:40').fontSize(this.pDim(8, 6, 10.5)).fontColor('#B3FFFFFF')
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
@@ -999,6 +1010,10 @@ export struct SettingsPlayerLayoutPage {
             })
           }
           .width('100%')
+          .padding({
+            left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
+            right: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)
+          })
           .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
           .animation(this.useBloom() && this.entered
             ? Motion.bloomOpacityAnimByDist(this.cardDist('c_seg', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1032,13 +1047,13 @@ export struct SettingsPlayerLayoutPage {
                     slotSize: 22
                   })
                   Column({ space: 2 }) {
-                    Text('播放页按键大小')
+                    Text('播放页按键大小（全局）')
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Tokens.fg)
                     Text(this.layout().controlScalePct === CTRL_SCALE_PCT_DEFAULT
-                      ? '当前 100% 标准大小；缩小可解决阔折叠/小屏按键偏大占屏，放大更易大屏单手点击'
-                      : ('已缩放至 ' + this.layout().controlScalePct + '%（同步作用于视频与直播播放页全部控制按键）'))
+                      ? '当前 100% 标准大小；同步作用于点播半屏/全屏、竖屏全屏与直播播放页'
+                      : ('已全局缩放至 ' + this.layout().controlScalePct + '%（覆盖点播半屏/全屏、竖屏连刷与直播播放页）'))
                       .fontSize(11.5)
                       .fontColor(Tokens.dim2)
                   }
@@ -1107,6 +1122,94 @@ export struct SettingsPlayerLayoutPage {
 
               SettingsDivider()
 
+              // 全屏播放页独立按键大小（可选与半屏分离，覆盖横屏全屏 / 竖屏全屏 Story / 直播全屏）
+              Column({ space: 8 }) {
+                Row({ space: 10 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_size_chrome', 350),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Column({ space: 2 }) {
+                    Text('全屏播放页独立按键大小')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    Text(this.layout().fsControlScalePct < 0
+                      ? ('当前跟随全局（' + this.layout().controlScalePct + '%）；拖动滑块可为横屏全屏、竖屏全屏与直播全屏单独调整，不影响半屏')
+                      : ('全屏已独立设为 ' + this.layout().fsControlScalePct + '%（覆盖横屏/竖屏全屏与直播全屏，半屏保持 ' + this.layout().controlScalePct + '%）'))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.layout().fsControlScalePct < 0 ? '跟随全局' : ('独立 ' + this.layout().fsControlScalePct + '%'))
+                    .id('player_layout_fs_scale_follow_btn')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.layout().fsControlScalePct < 0 ? Tokens.accentInk : Tokens.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.layout().fsControlScalePct < 0 ? Tokens.accent : Tokens.accentSoft)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                        l.fsControlScalePct = l.fsControlScalePct < 0
+                          ? (l.controlScalePct === CTRL_SCALE_PCT_DEFAULT ? 85 : l.controlScalePct)
+                          : FS_CTRL_SCALE_FOLLOW;
+                      });
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Slider({
+                  value: resolveEffectiveControlScalePct(this.layout(), true),
+                  min: CTRL_SCALE_PCT_MIN,
+                  max: CTRL_SCALE_PCT_MAX,
+                  step: 1
+                })
+                  .id('player_layout_fs_scale_slider')
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                      l.fsControlScalePct = Math.round(v);
+                    });
+                  })
+
+                Row({ space: 6 }) {
+                  ForEach(CTRL_SCALE_QUICK_STEPS, (pct: number) => {
+                    Text(controlScaleQuickLabel(pct))
+                      .id('player_layout_fs_scale_chip_' + pct)
+                      .fontSize(11)
+                      .fontWeight(this.layout().fsControlScalePct === pct ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.layout().fsControlScalePct === pct ? Tokens.accentInk : Tokens.dim)
+                      .textAlign(TextAlign.Center)
+                      .maxLines(1)
+                      .layoutWeight(1)
+                      .padding({ top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.layout().fsControlScalePct === pct ? Tokens.accent : Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.mutateLayout((l: PlayerControlLayoutConfig) => {
+                          l.fsControlScalePct = pct;
+                        });
+                      })
+                  }, (pct: number) => 'plfssc_' + pct)
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+              SettingsDivider()
+
               SettingsChipSelectorRow({
                 icon: $r('sys.symbol.circle_lefthalf_inset_filled'),
                 title: '按键底框外观样式',
@@ -1124,9 +1227,9 @@ export struct SettingsPlayerLayoutPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1301,9 +1404,9 @@ export struct SettingsPlayerLayoutPage {
               .padding({ left: 14, right: 14, top: 12, bottom: 10 })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1467,9 +1570,9 @@ export struct SettingsPlayerLayoutPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1655,9 +1758,9 @@ export struct SettingsPlayerLayoutPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1796,9 +1899,9 @@ export struct SettingsPlayerLayoutPage {
               .padding({ left: 14, right: 14, top: 12, bottom: 10 })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1877,9 +1980,9 @@ export struct SettingsPlayerLayoutPage {
               .padding({ left: 14, right: 14, top: 12, bottom: 10 })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1993,9 +2096,9 @@ export struct SettingsPlayerLayoutPage {
               .padding({ left: 14, right: 14, top: 12, bottom: 10 })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -2047,9 +2150,9 @@ export struct SettingsPlayerLayoutPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, false))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -2097,9 +2200,9 @@ export struct SettingsPlayerLayoutPage {
             })
           }
           .width('100%')
-          .borderRadius(Tokens.rLg)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(settingsCardBorder(this.hdsOn, false))
+          .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+          .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+          .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
           .clip(true)
           .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
           .animation(this.useBloom() && this.entered
@@ -2121,7 +2224,7 @@ export struct SettingsPlayerLayoutPage {
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0
             ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) }
             : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

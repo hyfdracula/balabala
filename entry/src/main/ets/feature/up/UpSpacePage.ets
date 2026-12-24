@@ -73,6 +73,12 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
+import {
+  PLAYER_INFO_BOX_CARD,
+  VideoListBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { DynamicUpowerQaCard } from '../dynamic/DynamicQaCard';
 import { DynamicReserveCard } from '../dynamic/DynamicReserveCard';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
@@ -148,6 +154,34 @@ export struct UpSpacePage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private effectiveUpBoxStyle(): string {
+    return this.isSpaceImmersiveActive() ? PLAYER_INFO_BOX_CARD : this.playerInfoBoxStyle;
+  }
+
+  private upVideoListBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.effectiveUpBoxStyle(),
+      resolveListColumns(this.winWidthVp),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private upSingleListBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.effectiveUpBoxStyle(),
+      1,
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private upPageRootBg(): string {
+    if (!this.isSpaceImmersiveActive() && resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark)) {
+      return Tokens.surface;
+    }
+    return Tokens.bg;
+  }
 
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
@@ -1452,7 +1486,12 @@ export struct UpSpacePage {
     return this.videoCollectionFilter !== null ? '搜索当前合集内的视频...' : '搜索该 UP 主的投稿视频...';
   }
 
-  private openVideoItem(v: VideoCardItem, playlist?: VideoCardItem[], playlistIndex?: number): void {
+  private openVideoItem(
+    v: VideoCardItem,
+    playlist?: VideoCardItem[],
+    playlistIndex?: number,
+    playlistTitle?: string
+  ): void {
     if (!v.isLive && v.bvid !== '') {
       PlayPreloadCache.warmVideo(v.bvid, v.cid);
     }
@@ -1468,7 +1507,9 @@ export struct UpSpacePage {
       duration: v.duration,
       isChargeOnly: v.isChargeOnly,
       playlist: playlist,
-      playlistIndex: playlistIndex
+      playlistIndex: playlistIndex,
+      playlistTitle: playlist !== undefined && playlist.length > 0 ? playlistTitle : undefined,
+      playlistKind: playlist !== undefined && playlist.length > 0 ? 'collection' : undefined
     };
     pushFreshPlayerRoute(this.stack, p);
   }
@@ -2596,40 +2637,52 @@ export struct UpSpacePage {
           VideoCardView({
             item: row.items[0],
             columns: 1,
+            flatContinuous: this.upVideoListBox().flatContinuous,
+            flatPadH: this.upVideoListBox().flatPadH,
+            flatPadV: this.upVideoListBox().flatPadV,
             entered: true,
             showWatchProgress: attachPlaylist,
             onOpen: (v: VideoCardItem) => {
               if (attachPlaylist) {
                 const list: VideoCardItem[] = this.resolveVideoList(mode);
                 const flatIdx: number = list.findIndex((x: VideoCardItem) => x.id === v.id);
-                this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : row.startIndex);
+                const plTitle: string = mode === 'colDetail'
+                  ? (this.activeCollection !== null ? this.activeCollection.title : '合集列表')
+                  : (this.videoCollectionFilter !== null ? this.videoCollectionFilter.title : '合集列表');
+                this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : row.startIndex, plTitle);
               } else {
                 this.openVideoItem(v);
               }
             }
           })
-            .reuseId('up_video_card_1col')
+            .reuseId(this.upVideoListBox().flatContinuous ? 'up_video_card_1col_flat' : 'up_video_card_1col')
         } else {
-          Row({ space: 10 }) {
+          Row({ space: this.upVideoListBox().laneGutter }) {
             ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
               Column() {
                 VideoCardView({
                   item: item,
                   columns: 1,
                   compactList: this.winWidthVp < 760,
+                  flatContinuous: this.upVideoListBox().flatContinuous,
+                  flatPadH: this.upVideoListBox().flatPadH,
+                  flatPadV: this.upVideoListBox().flatPadV,
                   entered: true,
                   showWatchProgress: attachPlaylist,
                   onOpen: (v: VideoCardItem) => {
                     if (attachPlaylist) {
                       const list: VideoCardItem[] = this.resolveVideoList(mode);
                       const flatIdx: number = list.findIndex((x: VideoCardItem) => x.id === v.id);
-                      this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : (row.startIndex + cIdx));
+                      const plTitle: string = mode === 'colDetail'
+                        ? (this.activeCollection !== null ? this.activeCollection.title : '合集列表')
+                        : (this.videoCollectionFilter !== null ? this.videoCollectionFilter.title : '合集列表');
+                      this.openVideoItem(v, list, flatIdx >= 0 ? flatIdx : (row.startIndex + cIdx), plTitle);
                     } else {
                       this.openVideoItem(v);
                     }
                   }
                 })
-                  .reuseId('up_video_card_grid')
+                  .reuseId(this.upVideoListBox().flatContinuous ? 'up_video_card_grid_flat' : 'up_video_card_grid')
               }
               .layoutWeight(1)
             }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
@@ -2647,7 +2700,7 @@ export struct UpSpacePage {
   /** 页签 0：视频（含原搜索框位置的合集快捷筛选胶囊 + 排序条） */
   @Builder
   videoTabPane() {
-    List({ space: 10, scroller: this.videoScroller }) {
+    List({ space: this.upVideoListBox().listSpace, scroller: this.videoScroller }) {
       // 原搜索框位置：横向合集快捷筛选胶囊（全部视频 + 各个合集/列表）
       if (this.collections.length > 0) {
         ListItem() {
@@ -2763,7 +2816,14 @@ export struct UpSpacePage {
                 })
               }
             }
-            .padding(this.isSpaceImmersiveActive() ? { top: 2, bottom: 6, left: 2, right: 2 } : 0)
+            .padding(this.isSpaceImmersiveActive()
+              ? { top: 2, bottom: 6, left: 2, right: 2 }
+              : {
+                  left: this.upVideoListBox().headerPadH,
+                  right: this.upVideoListBox().headerPadH,
+                  top: this.upVideoListBox().continuous ? 4 : 0,
+                  bottom: this.upVideoListBox().continuous ? 8 : 0
+                })
           }
           .width('100%')
           .margin(this.isSpaceImmersiveActive() ? { top: -2, bottom: -4 } : 0)
@@ -2809,6 +2869,9 @@ export struct UpSpacePage {
             }
           }
           .width('100%')
+          .padding(this.upVideoListBox().continuous
+            ? { left: this.upVideoListBox().headerPadH, right: this.upVideoListBox().headerPadH, top: 4, bottom: 8 }
+            : 0)
           .alignItems(VerticalAlign.Center)
         }
 
@@ -3058,7 +3121,7 @@ export struct UpSpacePage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .padding({ left: this.upVideoListBox().outerPadH, right: this.upVideoListBox().outerPadH })
     .contentStartOffset(this.tabPaneContentTopPad())
     .contentEndOffset(this.tabBottomSafeHeight())
     .cachedCount(6)
@@ -3082,7 +3145,7 @@ export struct UpSpacePage {
   /** 页签 1：动态 */
   @Builder
   dynamicTabPane() {
-    List({ space: 10, scroller: this.dynScroller }) {
+    List({ space: this.upSingleListBox().listSpace, scroller: this.dynScroller }) {
       if (this.dynLoading && this.dynamics.length === 0) {
         ListItem() {
           Column() {
@@ -3526,11 +3589,17 @@ export struct UpSpacePage {
                 .width('100%')
               }
               .width('100%')
-              .padding(14)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .padding(this.upSingleListBox().flatContinuous
+                ? { left: this.upSingleListBox().flatPadH, right: this.upSingleListBox().flatPadH, top: 14, bottom: 14 }
+                : 14)
+              .borderRadius(this.upSingleListBox().flatContinuous ? 0 : Tokens.rCard)
+              .backgroundColor(this.upSingleListBox().flatContinuous
+                ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+                : Mat.cardBg(this.hdsOn))
+              .border(this.upSingleListBox().flatContinuous
+                ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+                : Mat.cardBorder(this.hdsOn))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.upSingleListBox().flatContinuous ? 0.99 : 0.98 })
               .onClick(() => {
                 this.openDynamicDetail(d);
               })
@@ -3582,7 +3651,7 @@ export struct UpSpacePage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .padding({ left: this.upSingleListBox().outerPadH, right: this.upSingleListBox().outerPadH })
     .contentStartOffset(this.tabPaneContentTopPad())
     .contentEndOffset(this.tabBottomSafeHeight())
     .cachedCount(5)
@@ -3606,7 +3675,7 @@ export struct UpSpacePage {
   /** 页签 2：专栏 */
   @Builder
   articleTabPane() {
-    List({ space: 10, scroller: this.articleScroller }) {
+    List({ space: this.upSingleListBox().listSpace, scroller: this.articleScroller }) {
       // 专栏排序与篇数栏
       if (this.articleSource !== 'opus') {
         ListItem() {
@@ -3649,6 +3718,9 @@ export struct UpSpacePage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding(this.upSingleListBox().continuous
+              ? { left: this.upSingleListBox().headerPadH, right: this.upSingleListBox().headerPadH, top: 4, bottom: 8 }
+              : 0)
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
@@ -3755,10 +3827,16 @@ export struct UpSpacePage {
                 .alignItems(VerticalAlign.Center)
               }
               .width('100%')
-              .padding(13)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .padding(this.upSingleListBox().flatContinuous
+                ? { left: this.upSingleListBox().flatPadH, right: this.upSingleListBox().flatPadH, top: 13, bottom: 13 }
+                : 13)
+              .borderRadius(this.upSingleListBox().flatContinuous ? 0 : Tokens.rCard)
+              .backgroundColor(this.upSingleListBox().flatContinuous
+                ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+                : Mat.cardBg(this.hdsOn))
+              .border(this.upSingleListBox().flatContinuous
+                ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+                : Mat.cardBorder(this.hdsOn))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
               .onClick(() => {
                 this.openArticleDetail(a);
@@ -3818,7 +3896,7 @@ export struct UpSpacePage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .padding({ left: this.upSingleListBox().outerPadH, right: this.upSingleListBox().outerPadH })
     .contentStartOffset(this.tabPaneContentTopPad())
     .contentEndOffset(this.tabBottomSafeHeight())
     .cachedCount(6)
@@ -3925,10 +4003,16 @@ export struct UpSpacePage {
         .flexShrink(0)
     }
     .width('100%')
-    .padding(11)
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
+    .padding(this.upVideoListBox().flatContinuous
+      ? { left: this.upVideoListBox().flatPadH, right: this.upVideoListBox().flatPadH, top: 11, bottom: 11 }
+      : 11)
+    .borderRadius(this.upVideoListBox().flatContinuous ? 0 : Tokens.rCard)
+    .backgroundColor(this.upVideoListBox().flatContinuous
+      ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+      : Mat.cardBg(this.hdsOn))
+    .border(this.upVideoListBox().flatContinuous
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : Mat.cardBorder(this.hdsOn))
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
     .onClick(() => {
@@ -3939,7 +4023,7 @@ export struct UpSpacePage {
   /** 页签 3：合集与视频列表（总览卡片 + 点击直达合集内视频列表与连播） */
   @Builder
   collectionTabPane() {
-    List({ space: 10, scroller: this.collectionScroller }) {
+    List({ space: this.upVideoListBox().listSpace, scroller: this.collectionScroller }) {
       if (this.activeCollection !== null) {
         // 合集详情头部控制栏
         ListItem() {
@@ -4096,10 +4180,16 @@ export struct UpSpacePage {
             }
           }
           .width('100%')
-          .padding(12)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
+          .padding(this.upVideoListBox().flatContinuous
+            ? { left: this.upVideoListBox().flatPadH, right: this.upVideoListBox().flatPadH, top: 10, bottom: 10 }
+            : 12)
+          .borderRadius(this.upVideoListBox().flatContinuous ? 0 : Tokens.rCard)
+          .backgroundColor(this.upVideoListBox().flatContinuous
+            ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+            : Mat.cardBg(this.hdsOn))
+          .border(this.upVideoListBox().flatContinuous
+            ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+            : Mat.cardBorder(this.hdsOn))
         }
 
         if (this.colDetailLoading && this.colDetailVideos.length === 0) {
@@ -4335,7 +4425,7 @@ export struct UpSpacePage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+    .padding({ left: this.upVideoListBox().outerPadH, right: this.upVideoListBox().outerPadH })
     .contentStartOffset(this.tabPaneContentTopPad())
     .contentEndOffset(this.tabBottomSafeHeight())
     .cachedCount(6)
@@ -4617,13 +4707,19 @@ export struct UpSpacePage {
         }
       }
       .width('100%')
-      .padding(14)
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
+      .padding(this.upSingleListBox().flatContinuous
+        ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 10, bottom: 12 }
+        : 14)
+      .borderRadius(this.upSingleListBox().flatContinuous ? 0 : Tokens.rCard)
+      .backgroundColor(this.upSingleListBox().flatContinuous ? Color.Transparent : Mat.cardBg(this.hdsOn))
+      .border(this.upSingleListBox().flatContinuous
+        ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+        : Mat.cardBorder(this.hdsOn))
     }
     .width('100%')
-    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4, bottom: 10 })
+    .padding(this.upSingleListBox().flatContinuous
+      ? { left: 0, right: 0, top: 0, bottom: 4 }
+      : { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4, bottom: 10 })
     .opacity(this.profileScrollOpacity)
     .hitTestBehavior(this.profileScrollOpacity < 0.15 ? HitTestMode.None : HitTestMode.Default)
     .onAreaChange((_oldVal: Area, newVal: Area) => {
@@ -4850,7 +4946,7 @@ export struct UpSpacePage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.upPageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: this.upSpaceTitleH() },
@@ -4862,7 +4958,7 @@ export struct UpSpacePage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.upPageRootBg())
     .onShown(() => {
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
       this.blocked = PrefsStore.isBlockedUp(this.param.mid);

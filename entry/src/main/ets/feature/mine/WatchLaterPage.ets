@@ -29,7 +29,13 @@ import {
   watchLaterItemKey
 } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
+import {
+  VideoListBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { pushVideoFromCard } from './MineNavHelper';
 
 const WL_FILTER_TABS: SegmentOption[] = [
@@ -54,6 +60,19 @@ export struct WatchLaterPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private listBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.playerInfoBoxStyle,
+      resolveListColumns(this.winWidthVp, 720),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private pageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+  }
 
   @State private items: VideoCardItem[] = [];
   @State private filterMode: string = 'all';
@@ -148,7 +167,7 @@ export struct WatchLaterPage {
     }
     HeroTransition.clearPendingPlayerSource();
     Haptics.confirm();
-    pushVideoFromCard(this.stack, list[0], list, 0);
+    pushVideoFromCard(this.stack, list[0], list, 0, '稍后再看', 'watch_later');
   }
 
   private removeOne(item: VideoCardItem): void {
@@ -268,6 +287,7 @@ export struct WatchLaterPage {
                 }
               })
             }
+            .id('watch_later_play_all_btn')
             .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
             .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
             .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
@@ -395,7 +415,7 @@ export struct WatchLaterPage {
           .padding({ top: this.watchLaterContentTopPad() })
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: 10 }) {
+          List({ space: this.listBox().listSpace }) {
             ForEach(this.visibleItems(), (item: VideoCardItem) => {
               ListItem() {
                 Row({ space: 8 }) {
@@ -405,6 +425,10 @@ export struct WatchLaterPage {
                       columns: 1,
                       compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
                       narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
+                      flatContinuous: this.listBox().flatContinuous,
+                      flatPadH: 0,
+                      flatPadV: this.listBox().flatPadV,
+                      flatHideDivider: true,
                       entered: true,
                       hideWatchLater: true,
                       showWatchProgress: true,
@@ -415,7 +439,7 @@ export struct WatchLaterPage {
                       onOpen: (v: VideoCardItem) => {
                         const list: VideoCardItem[] = this.visibleItems();
                         const liveIdx: number = findWatchLaterItemIndex<VideoCardItem>(list, v.bvid, v.aid);
-                        pushVideoFromCard(this.stack, v, list, liveIdx >= 0 ? liveIdx : 0);
+                        pushVideoFromCard(this.stack, v, list, liveIdx >= 0 ? liveIdx : 0, '稍后再看', 'watch_later');
                       }
                     })
                   }
@@ -429,29 +453,38 @@ export struct WatchLaterPage {
                   .width(34)
                   .height(34)
                   .borderRadius(17)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.listBox().flatContinuous ? Color.Transparent : Tokens.surface2)
                   .flexShrink(0)
                   .onClick(() => {
                     this.removeOne(item);
                   })
                 }
                 .width('100%')
+                .padding(this.listBox().flatContinuous
+                  ? { left: this.listBox().flatPadH, right: Math.max(4, this.listBox().flatPadH - 6) }
+                  : 0)
+                .backgroundColor(this.listBox().flatContinuous
+                  ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+                  : Color.Transparent)
+                .border(this.listBox().flatContinuous
+                  ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+                  : { width: 0, color: Color.Transparent })
                 .alignItems(VerticalAlign.Center)
               }
             }, (item: VideoCardItem) => watchLaterItemKey(item.bvid, item.aid, item.id) + '_' + this.filterMode)
           }
-          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+          .lanes(resolveListColumns(this.winWidthVp, 720), this.listBox().laneGutter)
           .contentStartOffset(this.watchLaterContentTopPad())
           .contentEndOffset(this.bottomInset + 20)
           .width('100%')
           .height('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
           .scrollBar(BarState.Off)
         }
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: this.watchLaterTitleH() },
@@ -463,6 +496,6 @@ export struct WatchLaterPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pageRootBg())
   }
 }

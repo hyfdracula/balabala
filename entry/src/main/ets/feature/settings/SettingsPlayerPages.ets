@@ -21,6 +21,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import {
   CDN_PRESET_NODES,
@@ -126,7 +127,13 @@ import {
   SettingsSwitch,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsFootnotePadH
 } from './SettingsWidgets';
 
 export { SettingsGesturePage, SettingsSponsorPage };
@@ -470,6 +477,7 @@ export struct SettingsPlayerPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
@@ -3338,7 +3346,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面按键大小与位置',
-                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶底栏贴边、锁屏键与按钮栏位',
+                  subtitle: '自定义半屏/全屏独立按键大小（65%~125%，覆盖横屏/竖屏全屏与直播）、无底框极简播放、顶底栏贴边、锁屏键与按钮栏位',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3378,7 +3386,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '选择圆角卡片式（默认）或官方方形接续式：首页推荐、评论区、相关推荐、搜索结果与直播弹幕同步生效',
+                  subtitle: '选择圆角卡片式（默认）或全局官方方形接续式：首页、动态、我的、设置与播放页简介/评论/推荐同步生效',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -3503,9 +3511,10 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(
+              this.playerInfoBoxStyle,
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
@@ -3514,7 +3523,8 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
-                  this.highlightAnchor === 'screen_panel'))
+                  this.highlightAnchor === 'screen_panel')),
+              this.winWidthVp
             ))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -3726,7 +3736,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面按键大小与位置',
-                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶栏上移、底栏、锁屏键与按钮分配',
+                  subtitle: '自定义半屏/全屏独立按键大小（65%~125%，覆盖横屏/竖屏全屏与直播）、无底框极简播放、顶栏上移、底栏、锁屏键与按钮分配',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
@@ -3867,9 +3877,9 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'screen_panel'))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'screen_panel', this.winWidthVp))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -4043,7 +4053,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页推荐、播放页评论、相关推荐、搜索列表、直播弹幕及动态/专栏评论同步生效）',
+                  subtitle: '选择圆角卡片式（默认）或全局官方方形接续式（首页、动态、我的、设置、播放页简介三连/选集/分段/章节/合集与评论同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -4114,16 +4124,18 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
                 this.hdsOn,
                 this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
-                  this.highlightAnchor === 'intro_wrap_chips'
+                  this.highlightAnchor === 'intro_wrap_chips',
+                this.winWidthVp
               ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -4230,9 +4242,9 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'window_pip'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'window_pip', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -4446,9 +4458,9 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'quality'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'quality', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -4574,9 +4586,9 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'engine_cdn'))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'engine_cdn', this.winWidthVp))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -4602,14 +4614,14 @@ export struct SettingsPlayerPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: 6, right: 6, top: 2 })
+                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
             }
 
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)
