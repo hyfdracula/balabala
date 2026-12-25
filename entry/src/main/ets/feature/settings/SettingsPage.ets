@@ -743,7 +743,7 @@ export struct SettingsPage {
         .fontColor(this.pal.fg)
         .width('100%')
 
-      Text('BalaBala v1.8.6')
+      Text('BalaBala v1.8.7')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.pal.fg)
@@ -1805,7 +1805,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.info_circle'),
                       title: '关于项目',
-                      valueText: 'v1.8.6',
+                      valueText: 'v1.8.7',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
