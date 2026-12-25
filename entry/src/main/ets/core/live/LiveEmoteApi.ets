@@ -1,7 +1,8 @@
 import {
   LiveDanmakuEmote,
   LiveEmoteItem,
-  LiveEmotePackage
+  LiveEmotePackage,
+  LiveReplyTarget
 } from '../../common/Types';
 import { BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import {
@@ -199,14 +200,15 @@ export class LiveEmoteApi {
     return { ok: true, needLogin: false, errorMsg: '', packages: packages };
   }
 
-  /** 发送直播间弹幕（普通/行内小表情 dmType=0，或大表情/房间表情/收藏集表情 dmType=1 + msg=emoticon_unique） */
+  /** 发送直播间弹幕（普通/行内小表情 dmType=0 支持 reply/@，或大表情/房间表情/收藏集表情 dmType=1 + msg=emoticon_unique） */
   static async sendLiveDanmakuDetailed(
     roomId: number,
     msg: string,
     color: number = 16777215,
     mode: number = 1,
     dmType: number = 0,
-    emoticonOptions?: string
+    emoticonOptions?: string,
+    reply?: LiveReplyTarget | null
   ): Promise<LiveSendDanmakuOutcome> {
     const csrf: string = BiliHttp.csrfToken();
     const clean: string = msg.trim();
@@ -220,6 +222,7 @@ export class LiveEmoteApi {
       return { ok: false, code: -400, errorMsg: '弹幕内容不能为空', idStr: '', dmType: dmType };
     }
     await BiliHttp.ensureBuvid();
+    const hasReply: boolean = dmType !== 1 && reply !== undefined && reply !== null && reply.mid > 0;
     const formParams: Record<string, string> = buildLiveSendDanmakuForm({
       roomId: roomId,
       msg: clean,
@@ -228,7 +231,10 @@ export class LiveEmoteApi {
       csrf: csrf,
       rndSec: Math.floor(Date.now() / 1000),
       dmType: dmType,
-      emoticonOptions: emoticonOptions
+      emoticonOptions: emoticonOptions,
+      replyMid: hasReply && reply !== undefined && reply !== null ? reply.mid : 0,
+      replyUname: hasReply && reply !== undefined && reply !== null ? reply.uname : '',
+      replayDmid: hasReply && reply !== undefined && reply !== null ? reply.dmid : ''
     });
     const headers: Record<string, string> = {
       'referer': 'https://live.bilibili.com/' + String(roomId),

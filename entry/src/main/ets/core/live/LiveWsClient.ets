@@ -1079,7 +1079,12 @@ export class LiveWsClient {
           fontSize: dmFontSize,
           dmType: emoteData.dmType,
           sticker: emoteData.sticker,
-          inlineEmotes: emoteData.inlineEmotes
+          inlineEmotes: emoteData.inlineEmotes,
+          dmid: emoteData.idStr !== '' ? emoteData.idStr : undefined,
+          replyMid: emoteData.replyMid > 0 ? emoteData.replyMid : undefined,
+          replyUname: emoteData.replyUname !== '' ? emoteData.replyUname : undefined,
+          replyUnameColor: emoteData.replyUnameColor !== '' ? emoteData.replyUnameColor : undefined,
+          showReply: emoteData.showReply ? true : undefined
         });
       } else if (cmd === 'SUPER_CHAT_MESSAGE' || cmd === 'SUPER_CHAT_MESSAGE_JPN') {
         const d: Record<string, Object> | null = asObj(obj['data']);

@@ -131,6 +131,12 @@ export struct BiliWebPage {
     if (low.indexOf('music.bilibili.com/h5/music-detail') >= 0) {
       return '音乐详情';
     }
+    if (low.indexOf('pay.bilibili.com') >= 0 && low.indexOf('battery') >= 0) {
+      return '电池充值';
+    }
+    if (low.indexOf('live-app-guard') >= 0) {
+      return '大航海权益';
+    }
     return '哔哩哔哩网页';
   }
 
@@ -151,7 +157,10 @@ export struct BiliWebPage {
       'https://api.bilibili.com',
       'https://m.bilibili.com',
       'https://member.bilibili.com',
-      'https://music.bilibili.com'
+      'https://music.bilibili.com',
+      'https://live.bilibili.com',
+      'https://pay.bilibili.com',
+      'https://link.bilibili.com'
     ];
     try {
       webview.WebCookieManager.clearAllCookiesSync(false);

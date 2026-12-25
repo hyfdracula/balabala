@@ -8,6 +8,7 @@ import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
 import {
   computeLiveOverlayStickerSize,
+  formatLiveOverlayDanmakuText,
   LiveStickerDisplaySize,
   LiveTextSegment,
   tokenizeLiveDanmakuText
@@ -631,6 +632,13 @@ export struct DanmakuOverlay {
     if (!hasAnyEmote) {
       return null;
     }
+    if (this.isLive && item.replyUname !== undefined && item.replyUname.trim() !== '') {
+      const cleanReply: string = item.replyUname.trim();
+      if (!item.content.startsWith('@' + cleanReply)) {
+        const shortReply: string = cleanReply.length > 10 ? (cleanReply.substring(0, 10) + '\u2026') : cleanReply;
+        segs.unshift({ isEmote: false, text: '@' + shortReply + ' ', url: '' });
+      }
+    }
     if (this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
       const rawName: string = item.senderName.trim();
       const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '\u2026') : rawName;
@@ -942,12 +950,13 @@ export struct DanmakuOverlay {
   }
 
   private formatBaseText(item: DanmakuItem): string {
-    if (this.isLive && this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
-      const rawName: string = item.senderName.trim();
-      const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '…') : rawName;
-      return shortName + ': ' + item.content;
-    }
-    return item.content;
+    return formatLiveOverlayDanmakuText(
+      item.content,
+      this.isLive,
+      this.liveShowUser,
+      item.senderName,
+      item.replyUname
+    );
   }
 
   private effectiveCurrentMs(): number {

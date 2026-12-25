@@ -78,6 +78,7 @@ import {
 } from '../../core/player/AvPlayerController';
 import {
   BundleDolbyVisionStatus,
+  canBundlePlayDolbyVision,
   DOLBY_VISION_MODE_DOWNGRADE,
   dolbyVisionQualityBadgeText,
   evaluateBundleDolbyVisionStatus,
@@ -95,6 +96,7 @@ import {
   createDefaultColorPlan,
   EffectiveColorPlan,
   resolveEffectiveColorPlan,
+  resolveNativeHdrBoostActive,
   resolveScopedSdrColorMode,
   shouldBypassVideoStageBlurForHdr,
   VideoColorController
@@ -1123,10 +1125,32 @@ export struct StoryPage {
     this.syncActiveColorState();
   }
 
+  private resolveSlotHdrBoost(slot: StoryPlayerSlot | undefined, controllerHdr: boolean): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
+    const bundle: PlayStreamBundle | null = slot !== undefined ? slot.ctrl.getActiveStreamBundle() : null;
+    const bundleCanDv: boolean = bundle === null || canBundlePlayDolbyVision(
+      bundle,
+      SafeArea.isDisplayDolbyVisionSupported(),
+      cfg.dolbyVisionMode
+    );
+    return resolveNativeHdrBoostActive({
+      controllerHdrActive: controllerHdr,
+      activeQualityId: slot !== undefined ? slot.ctrl.getActiveQualityId() : 0,
+      requestedQualityId: slot !== undefined ? slot.currentQuality : this.activeQuality,
+      bundleCanPlayDolbyVision: bundleCanDv,
+      hdrPlayEnabled: cfg.hdrPlayEnabled
+    });
+  }
+
   private onPlaybackSettingsRev(): void {
     this.slots.forEach((slot: StoryPlayerSlot) => {
       slot.colorVpeFailed = false;
+      slot.isHdr = this.resolveSlotHdrBoost(slot, slot.ctrl.isHdrActive());
     });
+    const activeSlot: StoryPlayerSlot | null = this.activeSlot();
+    if (activeSlot !== null) {
+      this.isHdrActive = activeSlot.isHdr;
+    }
     const cfg: AppSettings = PrefsStore.settings();
     const effComplete: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
       cfg.storyCompleteMode,
@@ -2033,8 +2057,8 @@ export struct StoryPage {
         }
       },
       onHdrStateChange: (isHdr: boolean) => {
-        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
         const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        const allow: boolean = this.resolveSlotHdrBoost(slot, isHdr);
         if (slot !== undefined) {
           slot.isHdr = allow;
         }

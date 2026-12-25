@@ -310,6 +310,7 @@ import {
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  resolveNativeHdrBoostActive,
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
@@ -2290,6 +2291,9 @@ export struct PlayerPage {
       onQualityChanged: (qn: number, _label: string) => {
         if (qn > 0 && qn < 30000) {
           this.currentQuality = qn;
+          if (this.avCtrl !== null && this.avCtrl.isHdrActive()) {
+            this.syncHdrDisplayState(true);
+          }
         }
       },
       onHdrStateChange: (isHdr: boolean) => {
@@ -4604,14 +4608,19 @@ export struct PlayerPage {
   }
 
   private syncHdrDisplayState(active: boolean): void {
-    const curIsUnsupportedDv: boolean = isDolbyVisionQuality(this.currentQuality) &&
-      !canBundlePlayDolbyVision(
-        this.streamBundle,
-        SafeArea.isDisplayDolbyVisionSupported(),
-        PrefsStore.settings().dolbyVisionMode
-      );
-    const allowBoost: boolean = active && !curIsUnsupportedDv &&
-      (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
+    const activeQn: number = this.avCtrl !== null ? this.avCtrl.getActiveQualityId() : 0;
+    const bundleCanDv: boolean = this.streamBundle === null || canBundlePlayDolbyVision(
+      this.streamBundle,
+      SafeArea.isDisplayDolbyVisionSupported(),
+      PrefsStore.settings().dolbyVisionMode
+    );
+    const allowBoost: boolean = resolveNativeHdrBoostActive({
+      controllerHdrActive: active,
+      activeQualityId: activeQn,
+      requestedQualityId: this.currentQuality,
+      bundleCanPlayDolbyVision: bundleCanDv,
+      hdrPlayEnabled: PrefsStore.settings().hdrPlayEnabled
+    });
     this.isHdrActive = allowBoost;
     this.syncColorDisplayState();
   }
@@ -4760,7 +4769,7 @@ export struct PlayerPage {
       const mp4Resolver = (!isBangumi && bvid !== '' && cid > 0)
         ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, cid, fallbackQn)
         : undefined;
-      await ctrl.playBundle(
+      const pickedRec = await ctrl.playBundle(
         freshStream,
         targetQn,
         freshStream.durlFallbackUrl,
@@ -4773,6 +4782,11 @@ export struct PlayerPage {
         true,
         true
       );
+      if (pickedRec !== null && sessionSeq === this.videoSessionSeq && this.avCtrl === ctrl &&
+        !this.audioOnlyMode && pickedRec.id > 0 && pickedRec.id < 30000) {
+        this.currentQuality = pickedRec.id;
+        this.syncHdrDisplayState(ctrl.isHdrActive());
+      }
       return true;
     }
     if (!isBangumi && bvid !== '' && cid > 0) {
@@ -8592,7 +8606,7 @@ export struct PlayerPage {
     this.syncDualColumnLayoutState();
     this.syncKeepScreenOnState(true);
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
-    this.syncColorDisplayState();
+    this.syncHdrDisplayState(this.avCtrl !== null && !this.avCtrl.isDisposed() && this.avCtrl.isHdrActive());
   }
 
   private cancelPendingFgPipTimers(): void {
@@ -11847,6 +11861,9 @@ export struct PlayerPage {
           }
           if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
             this.currentQuality = picked.id;
+            if (this.avCtrl !== null) {
+              this.syncHdrDisplayState(this.avCtrl.isHdrActive());
+            }
             if (isDolbyVisionQuality(bgmReqQn) && !isDolbyVisionQuality(picked.id) &&
               this.hasTrackForQuality(126)) {
               const cfgNow: AppSettings = PrefsStore.settings();
@@ -13471,6 +13488,9 @@ export struct PlayerPage {
         );
         if (picked !== null && sessionSeq === this.videoSessionSeq && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
           this.currentQuality = picked.id;
+          if (this.avCtrl !== null) {
+            this.syncHdrDisplayState(this.avCtrl.isHdrActive());
+          }
           if (isDolbyVisionQuality(reqQn) && !isDolbyVisionQuality(picked.id) &&
             this.hasTrackForQuality(126)) {
             const cfgNow: AppSettings = PrefsStore.settings();
@@ -15097,6 +15117,7 @@ export struct PlayerPage {
     const forceResync: boolean = !autoFromFullscreen && (qn === prevQuality || switchingFromOffline);
     if (!switchingFromOffline && forceResync && this.avCtrl !== null && this.avCtrl.isActualResolutionMatched(qn) &&
       !this.isBuffering && prevPlayError === '') {
+      this.syncHdrDisplayState(this.avCtrl.isHdrActive());
       return;
     }
     if (autoFromFullscreen && qn === prevQuality) {
@@ -15236,6 +15257,9 @@ export struct PlayerPage {
     }
     if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
       this.currentQuality = picked.id;
+      if (this.avCtrl !== null) {
+        this.syncHdrDisplayState(this.avCtrl.isHdrActive());
+      }
       if (picked.id === effectivePlayQn) {
         if (isDolbyVisionQuality(effectivePlayQn)) {
           Toast.playerOk(formatDolbyVisionSwitchSuccessToast(

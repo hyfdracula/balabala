@@ -2,7 +2,9 @@ import {
   LiveDanmakuEmote,
   LiveDanmakuMsg,
   LiveEmoteItem,
-  LiveEmotePackage
+  LiveEmotePackage,
+  LiveReplyTarget,
+  LiveSuperChatMsg
 } from '../../common/Types';
 
 export interface LiveSendFormInput {
@@ -14,6 +16,11 @@ export interface LiveSendFormInput {
   rndSec: number;
   dmType?: number;
   emoticonOptions?: string;
+  replyMid?: number;
+  replyUname?: string;
+  replayDmid?: string;
+  replyAttr?: number;
+  replyType?: number;
 }
 
 export interface LiveSendDanmakuOutcome {
@@ -27,6 +34,10 @@ export interface LiveSendDanmakuOutcome {
   senderUname?: string;
   medalName?: string;
   medalLevel?: number;
+  replyMid?: number;
+  replyUname?: string;
+  replyUnameColor?: string;
+  showReply?: boolean;
 }
 
 export interface ParsedLiveWsEmoteData {
@@ -38,6 +49,10 @@ export interface ParsedLiveWsEmoteData {
   fallbackUname: string;
   fallbackMedalName: string;
   fallbackMedalLevel: number;
+  replyMid: number;
+  replyUname: string;
+  replyUnameColor: string;
+  showReply: boolean;
 }
 
 export interface ParsedLiveHistoryEmoteData {
@@ -45,6 +60,15 @@ export interface ParsedLiveHistoryEmoteData {
   idStr: string;
   sticker?: LiveDanmakuEmote;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  replyMid: number;
+  replyUname: string;
+  replyUnameColor: string;
+  showReply: boolean;
+}
+
+export interface PreparedLiveSendPayload {
+  msg: string;
+  replyTarget: LiveReplyTarget | null;
 }
 
 export interface LiveStickerDisplaySize {
@@ -266,7 +290,31 @@ export function parseGetEmoticonsPayload(raw: Record<string, Object> | null): Li
   return pkgs;
 }
 
-/** 构造直播间 `/msg/send` 表单参数（区分普通/行内表情弹幕 dm_type=0 与贴纸/房间/收藏集表情 dm_type=1） */
+export function sanitizeLiveReplayDmid(raw: string | undefined): string {
+  if (raw === undefined) {
+    return '';
+  }
+  let clean: string = raw.trim();
+  if (clean === '') {
+    return '';
+  }
+  if (clean.startsWith('self_live_ts_')) {
+    clean = clean.substring(13);
+  } else if (clean.startsWith('self_live_')) {
+    clean = clean.substring(10);
+  } else if (clean.startsWith('ldm_')) {
+    clean = clean.substring(4);
+  } else if (clean.startsWith('lhist_')) {
+    clean = clean.substring(6);
+  }
+  // 排除客户端合成占位 ID（如时间戳_序号或 room_idx_uid），仅透传真实服务端 id_str
+  if (/^\d{12,15}(?:_\d+)?$/.test(clean) || /^\d+_\d+_\d+$/.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+/** 构造直播间 `/msg/send` 表单参数（区分普通/行内表情弹幕 dm_type=0（含回复/@）与贴纸/房间/收藏集表情 dm_type=1） */
 export function buildLiveSendDanmakuForm(input: LiveSendFormInput): Record<string, string> {
   const cleanMode: number = (input.mode === 4 || input.mode === 5) ? input.mode : 1;
   const cleanColor: number = Number.isFinite(input.color) && input.color >= 0
@@ -290,15 +338,30 @@ export function buildLiveSendDanmakuForm(input: LiveSendFormInput): Record<strin
       ? input.emoticonOptions
       : '[object Object]';
   } else {
+    const validReplyMid: number = (input.replyMid !== undefined && Number.isFinite(input.replyMid) && input.replyMid > 0)
+      ? Math.floor(input.replyMid)
+      : 0;
+    const cleanReplyUname: string = validReplyMid > 0 && input.replyUname !== undefined
+      ? input.replyUname.trim()
+      : '';
+    const cleanReplayDmid: string = validReplyMid > 0
+      ? sanitizeLiveReplayDmid(input.replayDmid)
+      : '';
+    const replyAttrVal: number = validReplyMid > 0 && input.replyAttr !== undefined && Number.isFinite(input.replyAttr)
+      ? Math.floor(input.replyAttr)
+      : 0;
+    const replyTypeVal: number = validReplyMid > 0 && input.replyType !== undefined && Number.isFinite(input.replyType)
+      ? Math.floor(input.replyType)
+      : 0;
     form['dm_type'] = '0';
     form['room_type'] = '0';
     form['jumpfrom'] = '0';
-    form['reply_mid'] = '0';
-    form['reply_attr'] = '0';
-    form['replay_dmid'] = '';
+    form['reply_mid'] = String(validReplyMid);
+    form['reply_attr'] = String(replyAttrVal);
+    form['replay_dmid'] = cleanReplayDmid;
     form['statistics'] = '{"appId":100,"platform":5}';
-    form['reply_type'] = '0';
-    form['reply_uname'] = '';
+    form['reply_type'] = String(replyTypeVal);
+    form['reply_uname'] = cleanReplyUname;
   }
   return form;
 }
@@ -435,6 +498,10 @@ export function parseLiveSendResponse(
   let senderUname: string = '';
   let medalName: string = '';
   let medalLevel: number = 0;
+  let replyMid: number = 0;
+  let replyUname: string = '';
+  let replyUnameColor: string = '';
+  let showReply: boolean = false;
   const dataObj: Record<string, Object> | null = raw !== null ? asObj(raw['data']) : null;
   const modeInfo: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['mode_info']) : null;
   const extraObj: Record<string, Object> | null = modeInfo !== null ? parseJsonObjectSafe(modeInfo['extra']) : null;
@@ -442,6 +509,10 @@ export function parseLiveSendResponse(
     idStr = asStr(extraObj['id_str']).trim();
     dmType = asNum(extraObj['dm_type'], 0);
     inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+    replyMid = asNum(extraObj['reply_mid'], 0);
+    replyUname = asStr(extraObj['reply_uname']).trim();
+    replyUnameColor = asStr(extraObj['reply_uname_color']).trim();
+    showReply = extraObj['show_reply'] === true || (replyMid > 0 && replyUname !== '');
   }
   if (modeInfo !== null) {
     const userObj: Record<string, Object> | null = asObj(modeInfo['user']);
@@ -471,11 +542,15 @@ export function parseLiveSendResponse(
     senderUid: senderUid > 0 ? senderUid : undefined,
     senderUname: senderUname !== '' ? senderUname : undefined,
     medalName: medalName !== '' ? medalName : undefined,
-    medalLevel: medalLevel > 0 ? medalLevel : undefined
+    medalLevel: medalLevel > 0 ? medalLevel : undefined,
+    replyMid: replyMid > 0 ? replyMid : undefined,
+    replyUname: replyUname !== '' ? replyUname : undefined,
+    replyUnameColor: replyUnameColor !== '' ? replyUnameColor : undefined,
+    showReply: showReply ? true : undefined
   };
 }
 
-/** 解析实时 WebSocket `DANMU_MSG` 中的贴纸（`info[0][13]`）与行内表情映射（`info[0][15].extra.emots`） */
+/** 解析实时 WebSocket `DANMU_MSG` 中的贴纸（`info[0][13]`）、行内表情（`info[0][15].extra.emots`）与回复/@ 元数据 */
 export function parseLiveWsDanmakuPayload(
   info: Object[],
   roomStickerLookup?: (unique: string) => LiveDanmakuEmote | undefined
@@ -488,6 +563,10 @@ export function parseLiveWsDanmakuPayload(
   let fallbackUname: string = '';
   let fallbackMedalName: string = '';
   let fallbackMedalLevel: number = 0;
+  let replyMid: number = 0;
+  let replyUname: string = '';
+  let replyUnameColor: string = '';
+  let showReply: boolean = false;
 
   const contentFallback: string = info.length > 1 ? asStr(info[1]).trim() : '';
   const metaRaw: Object | undefined = info.length > 0 ? info[0] : undefined;
@@ -523,6 +602,25 @@ export function parseLiveWsDanmakuPayload(
             }
           }
           inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+          replyMid = asNum(extraObj['reply_mid'], 0);
+          replyUname = asStr(extraObj['reply_uname']).trim();
+          replyUnameColor = asStr(extraObj['reply_uname_color']).trim();
+          showReply = extraObj['show_reply'] === true || (replyMid > 0 && replyUname !== '');
+        }
+        const replyObj: Record<string, Object> | null = parseJsonObjectSafe(extContainer['reply']);
+        if (replyObj !== null) {
+          if (replyMid <= 0) {
+            replyMid = asNum(replyObj['reply_mid'], 0);
+          }
+          if (replyUname === '') {
+            replyUname = asStr(replyObj['reply_uname']).trim();
+          }
+          if (replyUnameColor === '') {
+            replyUnameColor = asStr(replyObj['reply_uname_color']).trim();
+          }
+          if (!showReply && (replyObj['show_reply'] === true || (replyMid > 0 && replyUname !== ''))) {
+            showReply = true;
+          }
         }
         const userObj: Record<string, Object> | null = asObj(extContainer['user']);
         if (userObj !== null) {
@@ -549,11 +647,15 @@ export function parseLiveWsDanmakuPayload(
     fallbackUid: fallbackUid,
     fallbackUname: fallbackUname,
     fallbackMedalName: fallbackMedalName,
-    fallbackMedalLevel: fallbackMedalLevel
+    fallbackMedalLevel: fallbackMedalLevel,
+    replyMid: replyMid,
+    replyUname: replyUname,
+    replyUnameColor: replyUnameColor,
+    showReply: showReply
   };
 }
 
-/** 解析历史弹幕 `/xlive/web-room/v1/dM/gethistory` 中的 `emoticon` 贴纸与 `emots` 行内表情 */
+/** 解析历史弹幕 `/xlive/web-room/v1/dM/gethistory` 中的 `emoticon` 贴纸、`emots` 行内表情与回复/@ 元数据 */
 export function parseLiveHistoryEmotePayload(itemObj: Record<string, Object>): ParsedLiveHistoryEmoteData {
   let dmType: number = asNum(itemObj['dm_type'], 0);
   const idStr: string = asStr(itemObj['id_str']).trim();
@@ -563,21 +665,59 @@ export function parseLiveHistoryEmotePayload(itemObj: Record<string, Object>): P
   if (sticker !== undefined && dmType === 0) {
     dmType = 1;
   }
+  const extraObj: Record<string, Object> | null = parseJsonObjectSafe(itemObj['extra']);
+  const replyObj: Record<string, Object> | null = parseJsonObjectSafe(itemObj['reply']);
   let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = parseInlineEmotsDict(itemObj['emots']);
-  if (inlineEmotes === undefined) {
-    const extraObj: Record<string, Object> | null = parseJsonObjectSafe(itemObj['extra']);
-    if (extraObj !== null) {
-      inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
-      if (dmType === 0) {
-        dmType = asNum(extraObj['dm_type'], 0);
-      }
+  if (inlineEmotes === undefined && extraObj !== null) {
+    inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
+    if (dmType === 0) {
+      dmType = asNum(extraObj['dm_type'], 0);
     }
+  }
+  let replyMid: number = asNum(itemObj['reply_mid'], 0);
+  let replyUname: string = asStr(itemObj['reply_uname']).trim();
+  let replyUnameColor: string = asStr(itemObj['reply_uname_color']).trim();
+  let showReply: boolean = itemObj['show_reply'] === true;
+  if (extraObj !== null) {
+    if (replyMid <= 0) {
+      replyMid = asNum(extraObj['reply_mid'], 0);
+    }
+    if (replyUname === '') {
+      replyUname = asStr(extraObj['reply_uname']).trim();
+    }
+    if (replyUnameColor === '') {
+      replyUnameColor = asStr(extraObj['reply_uname_color']).trim();
+    }
+    if (!showReply && extraObj['show_reply'] === true) {
+      showReply = true;
+    }
+  }
+  if (replyObj !== null) {
+    if (replyMid <= 0) {
+      replyMid = asNum(replyObj['reply_mid'], 0);
+    }
+    if (replyUname === '') {
+      replyUname = asStr(replyObj['reply_uname']).trim();
+    }
+    if (replyUnameColor === '') {
+      replyUnameColor = asStr(replyObj['reply_uname_color']).trim();
+    }
+    if (!showReply && replyObj['show_reply'] === true) {
+      showReply = true;
+    }
+  }
+  if (!showReply && replyMid > 0 && replyUname !== '') {
+    showReply = true;
   }
   return {
     dmType: dmType,
     idStr: idStr,
     sticker: sticker,
-    inlineEmotes: inlineEmotes
+    inlineEmotes: inlineEmotes,
+    replyMid: replyMid,
+    replyUname: replyUname,
+    replyUnameColor: replyUnameColor,
+    showReply: showReply
   };
 }
 
@@ -876,8 +1016,10 @@ function cloneLiveDanmakuWithOverrides(
   uname: string,
   isSelf: boolean,
   inlineEmotes?: Record<string, LiveDanmakuEmote>,
-  sticker?: LiveDanmakuEmote
+  sticker?: LiveDanmakuEmote,
+  replySource?: LiveDanmakuMsg
 ): LiveDanmakuMsg {
+  const rSrc: LiveDanmakuMsg = replySource !== undefined ? replySource : base;
   return {
     id: base.id,
     uname: uname,
@@ -892,8 +1034,33 @@ function cloneLiveDanmakuWithOverrides(
     isSelf: isSelf,
     dmType: base.dmType,
     sticker: sticker,
-    inlineEmotes: inlineEmotes
+    inlineEmotes: inlineEmotes,
+    dmid: base.dmid !== undefined && base.dmid !== '' ? base.dmid : rSrc.dmid,
+    replyMid: (base.replyMid !== undefined && base.replyMid > 0) ? base.replyMid : rSrc.replyMid,
+    replyUname: (base.replyUname !== undefined && base.replyUname !== '') ? base.replyUname : rSrc.replyUname,
+    replyUnameColor: (base.replyUnameColor !== undefined && base.replyUnameColor !== '') ? base.replyUnameColor : rSrc.replyUnameColor,
+    showReply: base.showReply !== undefined ? base.showReply : rSrc.showReply
   };
+}
+
+/** 归一化直播弹幕的回复/@ 展示昵称（无有效目标或显式隐藏时返回空串） */
+export function normalizeLiveReplyDisplay(
+  replyMid?: number,
+  replyUname?: string,
+  showReply?: boolean
+): string {
+  if (showReply === false) {
+    return '';
+  }
+  const cleanName: string = replyUname !== undefined ? replyUname.trim() : '';
+  if (cleanName === '') {
+    return '';
+  }
+  const hasMid: boolean = replyMid !== undefined && Number.isFinite(replyMid) && replyMid > 0;
+  if (!hasMid && showReply !== true) {
+    return '';
+  }
+  return cleanName;
 }
 
 /**
@@ -936,7 +1103,7 @@ function areLiveInlineEmotesEqual(
   return true;
 }
 
-/** 判断两条同键直播聊天消息的所有可见渲染字段是否完全一致，用于消除 WS 回推零差异合并时的多余重绘 */
+/** 判断两条同键直播聊天消息的所有可见渲染字段（含回复/@ 徽标）是否完全一致，用于消除 WS 回推零差异合并时的多余重绘 */
 export function isLiveDanmakuVisualEqual(a: LiveDanmakuMsg, b: LiveDanmakuMsg): boolean {
   if (a === b) {
     return true;
@@ -948,7 +1115,10 @@ export function isLiveDanmakuVisualEqual(a: LiveDanmakuMsg, b: LiveDanmakuMsg): 
     a.content !== b.content ||
     a.medalName !== b.medalName ||
     a.medalLevel !== b.medalLevel ||
-    (a.dmType ?? 0) !== (b.dmType ?? 0)
+    (a.dmType ?? 0) !== (b.dmType ?? 0) ||
+    (a.replyMid ?? 0) !== (b.replyMid ?? 0) ||
+    normalizeLiveReplyDisplay(a.replyMid, a.replyUname, a.showReply) !==
+      normalizeLiveReplyDisplay(b.replyMid, b.replyUname, b.showReply)
   ) {
     return false;
   }
@@ -995,7 +1165,7 @@ export function hasConfirmedLiveDanmakuByIdStr(
   return false;
 }
 
-/** 将 WS 回推的本人真实弹幕合并覆盖先前乐观插入的本地占位项，并反向兜底 WS 早于 HTTP 回包场景，避免聊天流双条重复 */
+/** 将 WS 回推的本人真实弹幕合并覆盖先前乐观插入的本地占位项，并反向兜底 WS 早于 HTTP 回包场景，避免聊天流双条重复并保留回复/@ 元数据 */
 export function mergeLiveDanmakusWithSelfDedup(
   existing: LiveDanmakuMsg[],
   incoming: LiveDanmakuMsg[],
@@ -1019,8 +1189,17 @@ export function mergeLiveDanmakusWithSelfDedup(
           }
           if (incomingHasServerId && itemCoreId !== '' && !prev.id.startsWith('self_live_') &&
             stripLiveSelfIdPrefix(prev.id) === itemCoreId) {
-            if (prev.isSelf !== true) {
-              out[j] = cloneLiveDanmakuWithOverrides(prev, prev.uname, true, prev.inlineEmotes, prev.sticker);
+            const needReplyFromOpt: boolean = (prev.replyMid === undefined || prev.replyMid <= 0) &&
+              item.replyMid !== undefined && item.replyMid > 0;
+            if (prev.isSelf !== true || needReplyFromOpt) {
+              out[j] = cloneLiveDanmakuWithOverrides(
+                prev,
+                prev.uname,
+                true,
+                prev.inlineEmotes,
+                prev.sticker,
+                needReplyFromOpt ? item : undefined
+              );
             }
             replaced = true;
             break;
@@ -1043,13 +1222,16 @@ export function mergeLiveDanmakusWithSelfDedup(
           const keepPrevName: boolean = isGenericLiveSenderName(item.uname) && !isGenericLiveSenderName(prev.uname);
           const keepPrevInline: boolean = item.inlineEmotes === undefined && prev.inlineEmotes !== undefined;
           const keepPrevSticker: boolean = item.sticker === undefined && prev.sticker !== undefined;
-          if (keepPrevName || keepPrevInline || keepPrevSticker) {
+          const keepPrevReply: boolean = (item.replyMid === undefined || item.replyMid <= 0) &&
+            prev.replyMid !== undefined && prev.replyMid > 0;
+          if (keepPrevName || keepPrevInline || keepPrevSticker || keepPrevReply) {
             out[j] = cloneLiveDanmakuWithOverrides(
               item,
               keepPrevName ? prev.uname : item.uname,
               true,
               keepPrevInline ? prev.inlineEmotes : item.inlineEmotes,
-              keepPrevSticker ? prev.sticker : item.sticker
+              keepPrevSticker ? prev.sticker : item.sticker,
+              keepPrevReply ? prev : undefined
             );
           } else {
             out[j] = item;
@@ -1064,4 +1246,246 @@ export function mergeLiveDanmakusWithSelfDedup(
     }
   }
   return out.length > maxItems ? out.slice(out.length - maxItems) : out;
+}
+
+/** 构造直播画布飘屏弹幕前缀（支持 `liveShowUser` 与 `@被提及人`，避免正文已有重复 `@昵称`） */
+export function formatLiveOverlayDanmakuText(
+  content: string,
+  isLive: boolean,
+  liveShowUser: boolean,
+  senderName?: string,
+  replyUname?: string
+): string {
+  let body: string = content;
+  if (isLive && replyUname !== undefined) {
+    const cleanReply: string = replyUname.trim();
+    if (cleanReply !== '') {
+      const mentionPrefix: string = '@' + cleanReply;
+      if (!body.startsWith(mentionPrefix)) {
+        const shortReply: string = cleanReply.length > 10 ? (cleanReply.substring(0, 10) + '\u2026') : cleanReply;
+        body = '@' + shortReply + ' ' + body;
+      }
+    }
+  }
+  if (isLive && liveShowUser && senderName !== undefined && senderName.trim() !== '') {
+    const rawName: string = senderName.trim();
+    const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '\u2026') : rawName;
+    return shortName + ': ' + body;
+  }
+  return body;
+}
+
+/** 收集当前直播间可 @ 的候选用户（主播优先 -> 近期醒目留言 -> 近期发言观众，按 UID 去重并剔除自己与匿名 UID） */
+export function collectLiveMentionCandidates(
+  danmakus: LiveDanmakuMsg[],
+  superChats: LiveSuperChatMsg[],
+  anchorMid: number,
+  anchorName: string,
+  anchorFace: string,
+  myMid: number,
+  limit: number = 24
+): LiveReplyTarget[] {
+  const maxItems: number = Math.max(1, Math.min(60, Math.floor(limit)));
+  const out: LiveReplyTarget[] = [];
+  const seenMids: Set<number> = new Set<number>();
+  const safeSelfMid: number = Number.isFinite(myMid) && myMid > 0 ? Math.floor(myMid) : 0;
+
+  const tryAdd = (target: LiveReplyTarget): void => {
+    if (out.length >= maxItems) {
+      return;
+    }
+    const uid: number = Number.isFinite(target.mid) ? Math.floor(target.mid) : 0;
+    const uname: string = target.uname.trim();
+    if (uid <= 0 || uname === '' || uid === safeSelfMid || seenMids.has(uid)) {
+      return;
+    }
+    seenMids.add(uid);
+    out.push({
+      mid: uid,
+      uname: uname,
+      dmid: sanitizeLiveReplayDmid(target.dmid),
+      face: target.face,
+      isAnchor: target.isAnchor,
+      isSuperChat: target.isSuperChat
+    });
+  };
+
+  if (Number.isFinite(anchorMid) && anchorMid > 0 && anchorName.trim() !== '') {
+    tryAdd({
+      mid: Math.floor(anchorMid),
+      uname: anchorName.trim(),
+      dmid: '',
+      face: anchorFace,
+      isAnchor: true
+    });
+  }
+
+  for (let i = 0; i < superChats.length && out.length < maxItems; i++) {
+    const sc: LiveSuperChatMsg = superChats[i];
+    if (sc.uid > 0 && sc.uname.trim() !== '') {
+      tryAdd({
+        mid: sc.uid,
+        uname: sc.uname,
+        dmid: '',
+        face: sc.face,
+        isSuperChat: true
+      });
+    }
+  }
+
+  for (let i = danmakus.length - 1; i >= 0 && out.length < maxItems; i--) {
+    const dm: LiveDanmakuMsg = danmakus[i];
+    if (dm.isSelf === true || dm.uid <= 0) {
+      continue;
+    }
+    const cleanName: string = dm.uname.trim();
+    if (cleanName === '' || cleanName === '观众') {
+      continue;
+    }
+    tryAdd({
+      mid: dm.uid,
+      uname: cleanName,
+      dmid: dm.dmid !== undefined ? dm.dmid : sanitizeLiveReplayDmid(dm.id)
+    });
+  }
+
+  return out;
+}
+
+/** 识别输入框尾部是否正在键入 `@` 或 `@关键词`（前置空格或句首触发，规避邮箱等非提及场景） */
+export function extractTrailingLiveMentionQuery(draft: string): string | null {
+  if (draft === '') {
+    return null;
+  }
+  const atIdx: number = draft.lastIndexOf('@');
+  if (atIdx < 0) {
+    return null;
+  }
+  if (atIdx > 0) {
+    const prevCh: string = draft.charAt(atIdx - 1);
+    if (prevCh !== ' ' && prevCh !== '\u3000' && prevCh !== '\t' && prevCh !== '\n') {
+      return null;
+    }
+  }
+  const tail: string = draft.substring(atIdx + 1);
+  if (tail.length > 24 || /[\s\r\n]/.test(tail)) {
+    return null;
+  }
+  return tail;
+}
+
+/** 选中行内 `@` 候选后移除草稿尾部的 `@关键词` 占位，保留此前已输入内容 */
+export function stripTrailingLiveMentionQuery(draft: string): string {
+  const q: string | null = extractTrailingLiveMentionQuery(draft);
+  if (q === null) {
+    return draft;
+  }
+  const atIdx: number = draft.lastIndexOf('@');
+  if (atIdx < 0) {
+    return draft;
+  }
+  return draft.substring(0, atIdx);
+}
+
+/** 按输入关键词过滤直播间可 @ 候选（前缀命中优先于包含命中） */
+export function filterLiveMentionCandidates(
+  candidates: LiveReplyTarget[],
+  query: string,
+  limit: number = 10
+): LiveReplyTarget[] {
+  const maxItems: number = Math.max(1, Math.min(30, Math.floor(limit)));
+  const q: string = query.trim().toLowerCase();
+  if (q === '') {
+    return candidates.length > maxItems ? candidates.slice(0, maxItems) : candidates.slice();
+  }
+  const prefixHits: LiveReplyTarget[] = [];
+  const subHits: LiveReplyTarget[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const c: LiveReplyTarget = candidates[i];
+    const low: string = c.uname.toLowerCase();
+    const pos: number = low.indexOf(q);
+    if (pos === 0) {
+      prefixHits.push(c);
+    } else if (pos > 0) {
+      subHits.push(c);
+    }
+  }
+  const merged: LiveReplyTarget[] = prefixHits.concat(subHits);
+  return merged.length > maxItems ? merged.slice(0, maxItems) : merged;
+}
+
+/**
+ * 直播弹幕发送前统一处理 `@` 目标与正文：
+ * - 若已显式选中 `explicitReply`，自动去重用户手动再打一遍的前导 `@昵称 `，避免 B 站渲染双 `@`；
+ * - 若未显式选中但用户手打了 `@已知观众名 正文`，自动升格为正式协议 `reply_mid / reply_uname / replay_dmid` 发送。
+ */
+export function prepareLiveSendWithMention(
+  rawDraft: string,
+  explicitReply: LiveReplyTarget | null,
+  candidates: LiveReplyTarget[]
+): PreparedLiveSendPayload {
+  const trimmed: string = rawDraft.trim();
+  if (trimmed === '') {
+    return { msg: '', replyTarget: null };
+  }
+  if (explicitReply !== null && Number.isFinite(explicitReply.mid) && explicitReply.mid > 0) {
+    const cleanUname: string = explicitReply.uname.trim();
+    const cleanTarget: LiveReplyTarget = {
+      mid: Math.floor(explicitReply.mid),
+      uname: cleanUname,
+      dmid: sanitizeLiveReplayDmid(explicitReply.dmid),
+      face: explicitReply.face,
+      isAnchor: explicitReply.isAnchor,
+      isSuperChat: explicitReply.isSuperChat
+    };
+    if (cleanUname !== '' && trimmed.startsWith('@' + cleanUname)) {
+      const restRaw: string = trimmed.substring(1 + cleanUname.length);
+      if (restRaw.length > 0) {
+        const sep: string = restRaw.charAt(0);
+        if (sep === ' ' || sep === '\u3000' || sep === ':' || sep === '\uFF1A') {
+          const restBody: string = restRaw.substring(1).trim();
+          if (restBody !== '') {
+            return { msg: restBody, replyTarget: cleanTarget };
+          }
+        }
+      }
+    }
+    return { msg: trimmed, replyTarget: cleanTarget };
+  }
+
+  if (trimmed.startsWith('@') && candidates.length > 0) {
+    const sorted: LiveReplyTarget[] = candidates.slice();
+    sorted.sort((a: LiveReplyTarget, b: LiveReplyTarget) => b.uname.trim().length - a.uname.trim().length);
+    for (let i = 0; i < sorted.length; i++) {
+      const cand: LiveReplyTarget = sorted[i];
+      const cname: string = cand.uname.trim();
+      if (cand.mid <= 0 || cname === '') {
+        continue;
+      }
+      if (trimmed.startsWith('@' + cname)) {
+        const restRaw: string = trimmed.substring(1 + cname.length);
+        if (restRaw.length > 0) {
+          const sep: string = restRaw.charAt(0);
+          if (sep === ' ' || sep === '\u3000' || sep === ':' || sep === '\uFF1A') {
+            const body: string = restRaw.substring(1).trim();
+            if (body !== '') {
+              return {
+                msg: body,
+                replyTarget: {
+                  mid: Math.floor(cand.mid),
+                  uname: cname,
+                  dmid: sanitizeLiveReplayDmid(cand.dmid),
+                  face: cand.face,
+                  isAnchor: cand.isAnchor,
+                  isSuperChat: cand.isSuperChat
+                }
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { msg: trimmed, replyTarget: null };
 }

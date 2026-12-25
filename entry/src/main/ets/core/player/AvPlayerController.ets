@@ -36,6 +36,10 @@ import {
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
 import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
 import {
+  AVPLAYER_HDR_MODE_HDR,
+  AVPLAYER_HDR_MODE_SDR,
+  AVPLAYER_HDR_MODE_VIRGIN,
+  canReusePooledAvPlayerForTarget,
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
   isSeekPositionWithinLandedWindow,
@@ -47,6 +51,7 @@ import {
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
+  shouldRebuildAvPlayerForHdrTransition,
   shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
   shouldSuppressTimeUpdateDuringSeek,
@@ -117,6 +122,11 @@ export interface PlayerCallbacks {
   onExternalSeek?: (targetMs: number) => void;
 }
 
+interface PooledAvPlayerLease {
+  player: media.AVPlayer;
+  lastHdrMode: number;
+}
+
 /**
  * 鸿蒙原生播放引擎控制器（PlayerEngine 实现）：
  * 1. 直连多码率 MPEG-DASH：MPD 内同时写入低清秒开轨 + 目标高清轨（同编码），由 HiStreamer 原生 C++ 线程
@@ -135,6 +145,7 @@ export class AvPlayerController implements SystemMediaHost {
   private static avSessionAssetSeq: number = 0;
   // 全局预热 AVPlayer 实例池：复用已创建并 reset 的原生播放器，省去每次进页 ~120ms createAVPlayer 冷启动开销
   private static pooledPlayer: media.AVPlayer | null = null;
+  private static pooledPlayerLastHdr: number = AVPLAYER_HDR_MODE_VIRGIN;
   private static poolWarming: boolean = false;
   private static appInBackground: boolean = false;
   private static bridgeBound: boolean = false;
@@ -355,6 +366,7 @@ export class AvPlayerController implements SystemMediaHost {
     void media.createAVPlayer().then((av: media.AVPlayer) => {
       if (AvPlayerController.pooledPlayer === null) {
         AvPlayerController.pooledPlayer = av;
+        AvPlayerController.pooledPlayerLastHdr = AVPLAYER_HDR_MODE_VIRGIN;
       } else {
         void av.release().catch(() => {});
       }
@@ -363,24 +375,32 @@ export class AvPlayerController implements SystemMediaHost {
     });
   }
 
-  private static async takePooledOrCreate(): Promise<media.AVPlayer> {
+  private static async takePooledOrCreate(requireVirginForHdr: boolean = false): Promise<PooledAvPlayerLease> {
     let av: media.AVPlayer | null = AvPlayerController.pooledPlayer;
     if (av !== null) {
+      const pooledMode: number = AvPlayerController.pooledPlayerLastHdr;
+      if (!canReusePooledAvPlayerForTarget(pooledMode, requireVirginForHdr)) {
+        const fresh: media.AVPlayer = await media.createAVPlayer();
+        return { player: fresh, lastHdrMode: AVPLAYER_HDR_MODE_VIRGIN };
+      }
       AvPlayerController.pooledPlayer = null;
+      AvPlayerController.pooledPlayerLastHdr = AVPLAYER_HDR_MODE_VIRGIN;
       let st: string = '';
       try {
         st = av.state;
       } catch (_e) {
       }
       if (st === 'idle') {
-        return av;
+        return { player: av, lastHdrMode: pooledMode };
       }
       void av.release().catch(() => {});
     }
-    return media.createAVPlayer();
+    const created: media.AVPlayer = await media.createAVPlayer();
+    return { player: created, lastHdrMode: AVPLAYER_HDR_MODE_VIRGIN };
   }
 
   private player: media.AVPlayer | null = null;
+  private playerLastHdrMode: number = AVPLAYER_HDR_MODE_VIRGIN;
   private reuseResetCount: number = 0;
   private pendingOldRelease: Promise<void> | null = null;
   private createPromise: Promise<void> | null = null;
@@ -962,11 +982,13 @@ export class AvPlayerController implements SystemMediaHost {
         const hdrRaw: Object | undefined = desc[media.MediaDescriptionKey.MD_KEY_HDR_TYPE];
         if (hdrRaw !== undefined && hdrRaw !== null) {
           if (typeof hdrRaw === 'number' && hdrRaw > 0) {
+            this.playerLastHdrMode = AVPLAYER_HDR_MODE_HDR;
             this.notifyHdrState(true);
             return;
           }
           const s: string = String(hdrRaw).trim().toLowerCase();
           if (s !== '' && s !== '0' && s !== 'none' && s !== 'sdr' && s !== 'av_hdr_type_none') {
+            this.playerLastHdrMode = AVPLAYER_HDR_MODE_HDR;
             this.notifyHdrState(true);
             return;
           }
@@ -1824,13 +1846,20 @@ export class AvPlayerController implements SystemMediaHost {
         this.activeTargetTrackWidth = targetTrack.width;
         this.activeTargetTrackHeight = targetTrack.height;
         this.activePrimaryVideoUrl = targetTrack.baseUrl;
+        const recDvMode: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
+        const recIsHdr: boolean = isHdrTrack(targetTrack) &&
+          isDolbyVisionTrackPlayable(targetTrack, SafeArea.isDisplayDolbyVisionSupported(), recDvMode);
+        if (this.callbacks.onQualityChanged !== undefined) {
+          this.callbacks.onQualityChanged(targetTrack.id, targetTrack.label);
+        }
+        this.notifyHdrState(recIsHdr);
         this.fallbackProxyBundle = nextMode === 'proxy' ? bundle : null;
         this.fallbackProxyLadder = nextMode === 'proxy' ? [targetTrack] : [];
         this.fallbackProxyAudio = nextMode === 'proxy' ? audioTrack : null;
         this.fallbackProxyQuickTrack = null;
         this.fallbackDirectUrl = this.activeSourceFallbackDirectUrl;
         this.fallbackDirectResolver = this.activeSourceFallbackResolver;
-        await this.loadDashSession(gen, nextAttempt, bundle, [targetTrack], audioTrack, null, nextMode, true);
+        await this.loadDashSession(gen, nextAttempt, bundle, [targetTrack], audioTrack, null, nextMode, true, recIsHdr);
         return;
       }
 
@@ -2771,7 +2800,7 @@ export class AvPlayerController implements SystemMediaHost {
    * - 真实读取 av.state 避免异步 stateChange 滞后导致的 5400102；
    * - 重建时并行释放旧实例并优先从热池 0ms 取出新实例，避免阻塞在卡死的旧 prepare() 上。
    */
-  private async prepareIdlePlayer(forceRebuild: boolean): Promise<media.AVPlayer | null> {
+  private async prepareIdlePlayer(forceRebuild: boolean, requireVirginForHdr: boolean = false): Promise<media.AVPlayer | null> {
     if (this.disposed) {
       return null;
     }
@@ -2846,6 +2875,7 @@ export class AvPlayerController implements SystemMediaHost {
         ' force=' + (forceRebuild ? '1' : '0') + ' resets=' + String(this.reuseResetCount) + ')');
       this.unbindEvents(oldAv);
       this.player = null;
+      this.playerLastHdrMode = AVPLAYER_HDR_MODE_VIRGIN;
       this.reuseResetCount = 0;
       this.nativePlayerSpeedDirty = false;
       this.nativePlayerEverNonDefaultSpeed = false;
@@ -2868,7 +2898,8 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.disposed) {
       return null;
     }
-    const freshAv: media.AVPlayer = await AvPlayerController.takePooledOrCreate();
+    const lease: PooledAvPlayerLease = await AvPlayerController.takePooledOrCreate(requireVirginForHdr);
+    const freshAv: media.AVPlayer = lease.player;
     if (this.disposed) {
       try {
         await freshAv.release();
@@ -2877,6 +2908,7 @@ export class AvPlayerController implements SystemMediaHost {
       return null;
     }
     this.player = freshAv;
+    this.playerLastHdrMode = lease.lastHdrMode;
     this.reuseResetCount = 0;
     this.nativePlayerSpeedDirty = false;
     this.nativePlayerEverNonDefaultSpeed = false;
@@ -2898,10 +2930,12 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.createPromise = (async () => {
       try {
-        const av: media.AVPlayer = await AvPlayerController.takePooledOrCreate();
+        const lease: PooledAvPlayerLease = await AvPlayerController.takePooledOrCreate(false);
+        const av: media.AVPlayer = lease.player;
         if (this.disposed) {
           if (AvPlayerController.pooledPlayer === null && this.getNativeState(av) === 'idle') {
             AvPlayerController.pooledPlayer = av;
+            AvPlayerController.pooledPlayerLastHdr = lease.lastHdrMode;
           } else {
             try {
               await av.release();
@@ -2911,6 +2945,7 @@ export class AvPlayerController implements SystemMediaHost {
           return;
         }
         this.player = av;
+        this.playerLastHdrMode = lease.lastHdrMode;
         this.nativePlayerSpeedDirty = false;
         this.nativePlayerEverNonDefaultSpeed = false;
         this.currentState = 'idle';
@@ -4393,11 +4428,11 @@ export class AvPlayerController implements SystemMediaHost {
       const stage1DvMode: string = PrefsStore.settings().dolbyVisionMode;
       const stage1IsHdr: boolean = isHdrTrack(safeTrack) &&
         isDolbyVisionTrackPlayable(safeTrack, SafeArea.isDisplayDolbyVisionSupported(), stage1DvMode);
-      this.notifyHdrState(stage1IsHdr);
       if (this.callbacks.onQualityChanged !== undefined) {
         this.callbacks.onQualityChanged(safeTrack.id, safeTrack.label);
       }
-      void this.loadDashSession(gen, nextAttempt, b, stage1Ladder, a, null, effectiveStage1Mode, true);
+      this.notifyHdrState(stage1IsHdr);
+      void this.loadDashSession(gen, nextAttempt, b, stage1Ladder, a, null, effectiveStage1Mode, true, stage1IsHdr);
       return;
     }
     // Stage 2 兜底：若 HDR / 杜比视界 / 10-bit 轨解码失败，重建干净 AVPlayer 并通过预热代理降级至兼容 HDR10/SDR DASH 轨
@@ -4416,12 +4451,12 @@ export class AvPlayerController implements SystemMediaHost {
       this.activeVideoLadder = [altTrack];
       this.activeQualityId = altTrack.id;
       this.pendingUpgradeTarget = null;
-      this.notifyHdrState(altIsHdr);
       if (this.callbacks.onQualityChanged !== undefined) {
         this.callbacks.onQualityChanged(altTrack.id, altTrack.label);
       }
+      this.notifyHdrState(altIsHdr);
       DiagLog.record('PLAYER', 'fallback -> stage2 alt-dash qn=' + String(altTrack.id) + ' codecs=' + altTrack.codecs);
-      void this.loadDashSession(gen, nextAttempt, altBundle, [altTrack], altAudio, null, 'proxy', true);
+      void this.loadDashSession(gen, nextAttempt, altBundle, [altTrack], altAudio, null, 'proxy', true, altIsHdr);
       return;
     }
 
@@ -4810,6 +4845,9 @@ export class AvPlayerController implements SystemMediaHost {
       const dvModeNow: string = cfg.dolbyVisionMode ?? DOLBY_VISION_MODE_COMPAT;
       const allowTargetHdr: boolean = isHdrTrack(targetTrack) &&
         isDolbyVisionTrackPlayable(targetTrack, SafeArea.isDisplayDolbyVisionSupported(), dvModeNow);
+      if (this.callbacks.onQualityChanged !== undefined) {
+        this.callbacks.onQualityChanged(targetTrack.id, targetTrack.label);
+      }
       this.notifyHdrState(allowTargetHdr);
       // 单轨目标 MPD 直出目标清晰度，配合流式 RAM 预热 + 多 CDN 故障转移加速代理，保证首帧清晰无切轨滞留
       const compactLadder: VideoStreamTrack[] = [targetTrack];
@@ -4819,7 +4857,9 @@ export class AvPlayerController implements SystemMediaHost {
       this.fallbackProxyLadder = compactLadder;
       this.fallbackProxyAudio = audioTrack;
       this.fallbackProxyQuickTrack = null;
-      await this.loadDashSession(gen, attempt, bundle, compactLadder, audioTrack, null, 'proxy', effectiveRebuild);
+      const dashRebuild: boolean = effectiveRebuild ||
+        shouldRebuildAvPlayerForHdrTransition(this.playerLastHdrMode, allowTargetHdr);
+      await this.loadDashSession(gen, attempt, bundle, compactLadder, audioTrack, null, 'proxy', dashRebuild, allowTargetHdr);
       return targetTrack;
     }
 
@@ -4881,7 +4921,8 @@ export class AvPlayerController implements SystemMediaHost {
     audioTrack: VideoStreamTrack | null,
     quickStartTrack: VideoStreamTrack | null,
     dashMode: string,
-    forceRebuild: boolean = false
+    forceRebuild: boolean = false,
+    requireVirginForHdr: boolean = false
   ): Promise<void> {
     await this.enqueueOp(async () => {
       if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen) {
@@ -4891,7 +4932,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.pitchSidecar.resetForNewSource();
         this.cancelActiveDashSession();
         this.currentDashMode = dashMode === 'proxy' ? 'proxy' : 'direct';
-        const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
+        const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild, requireVirginForHdr);
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
           return;
         }
@@ -4976,6 +5017,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.sourceGen = gen;
         this.activeAttemptGen = attempt;
         this.prepareStarted = false;
+        this.playerLastHdrMode = (this.activeIsHdr || wantHdr) ? AVPLAYER_HDR_MODE_HDR : AVPLAYER_HDR_MODE_SDR;
         await av.setMediaSource(src, strategy);
         if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
           this.player === av && this.getNativeState(av) === 'initialized') {
@@ -5018,7 +5060,9 @@ export class AvPlayerController implements SystemMediaHost {
         const localPath: string = isLocal ? normalizeLocalFilePath(url) : '';
         this.currentDashMode = isLiveStream ? 'live' : (isLocal ? 'local' : 'mp4');
         this.activePrimaryVideoUrl = isLocal ? localPath : url;
-        const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
+        const directRebuild: boolean = forceRebuild ||
+          shouldRebuildAvPlayerForHdrTransition(this.playerLastHdrMode, this.activeIsHdr);
+        const av: media.AVPlayer | null = await this.prepareIdlePlayer(directRebuild, this.activeIsHdr);
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
           return;
         }
@@ -5051,6 +5095,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.activeAttemptGen = attempt;
           this.prepareStarted = false;
           this.activeLocalFd = opened.fd;
+          this.playerLastHdrMode = this.activeIsHdr ? AVPLAYER_HDR_MODE_HDR : AVPLAYER_HDR_MODE_SDR;
           DiagLog.record('PLAYER', 'loadLocal fd=' + String(opened.fd) + ' audioOnly=' + (this.pureAudioStream ? '1' : '0'));
           try {
             av.url = fdUrl;
@@ -5097,6 +5142,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.sourceGen = gen;
         this.activeAttemptGen = attempt;
         this.prepareStarted = false;
+        this.playerLastHdrMode = this.activeIsHdr ? AVPLAYER_HDR_MODE_HDR : AVPLAYER_HDR_MODE_SDR;
         await av.setMediaSource(src, directStrategy);
         if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
           this.player === av && this.getNativeState(av) === 'initialized') {
@@ -5193,6 +5239,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.loadStartTs = Date.now();
     this.pendingUpgradeTarget = null;
     this.activeVideoLadder = [];
+    this.activeQualityId = 0;
     this.fallbackStage = 3;
     this.notifyHdrState(false);
     const effectiveAutoPlay: boolean = autoPlay || this.pendingPromoteAutoPlay;
@@ -5299,6 +5346,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.loadStartTs = Date.now();
     this.pendingUpgradeTarget = null;
     this.activeVideoLadder = [];
+    this.activeQualityId = 0;
     this.fallbackStage = 3;
     this.notifyHdrState(false);
     const effectiveAutoPlay: boolean = autoPlay || this.pendingPromoteAutoPlay;
@@ -6632,6 +6680,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.activeSourceFallbackDirectUrl = '';
     this.activeSourceFallbackResolver = null;
     this.activeVideoLadder = [];
+    this.activeQualityId = 0;
     this.activeIsHdr = false;
     this.boundNativeSurfaceId = '';
     this.pendingSeekMs = 0;
@@ -6658,19 +6707,25 @@ export class AvPlayerController implements SystemMediaHost {
         if (this.player !== null) {
           const av: media.AVPlayer = this.player;
           const resetsSnap: number = this.reuseResetCount;
+          const lastHdrSnap: number = this.playerLastHdrMode;
           const speedDirtySnap: boolean = this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed;
           this.player = null;
+          this.playerLastHdrMode = AVPLAYER_HDR_MODE_VIRGIN;
           this.reuseResetCount = 0;
           this.nativePlayerSpeedDirty = false;
           this.nativePlayerEverNonDefaultSpeed = false;
           this.unbindEvents(av);
           let recycled: boolean = false;
-          // 仅在播放器从未出现致命异常、连续 reset 次数未超阈值、未曾被设过非 1.0x 倍速且 reset 后确认为干净 idle 状态时才回收进热池
-          if (shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)) {
+          // 仅在播放器从未出现致命异常、非 HDR 脏态、连续 reset 次数未超阈值、未曾被设过非 1.0x 倍速且 reset 后确认为干净 idle 状态时才回收进热池
+          if (lastHdrSnap !== AVPLAYER_HDR_MODE_HDR &&
+            shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)) {
             try {
               await av.reset();
               if (this.getNativeState(av) === 'idle') {
                 AvPlayerController.pooledPlayer = av;
+                AvPlayerController.pooledPlayerLastHdr = lastHdrSnap === AVPLAYER_HDR_MODE_VIRGIN
+                  ? AVPLAYER_HDR_MODE_VIRGIN
+                  : AVPLAYER_HDR_MODE_SDR;
                 recycled = true;
               }
             } catch (_re) {

@@ -1,10 +1,24 @@
 import {
   AccountProfile,
+  DanmakuItem,
+  LiveDanmakuEmote,
   LiveDanmakuMsg,
+  LiveEmoteItem,
   LiveQualityOption,
+  LiveReplyTarget,
   LiveSuperChatMsg,
-  SavedAccountEntry
+  SavedAccountEntry,
+  VideoCardItem
 } from '../../common/Types';
+import {
+  LiveSendDanmakuOutcome,
+  normalizeLiveReplyDisplay,
+  sanitizeLiveReplayDmid
+} from '../../core/live/LiveEmoteProtocol';
+import {
+  formatSelfGiftChatContent,
+  LiveGiftSentNotice
+} from '../../core/live/LiveGiftProtocol';
 
 export const DEFAULT_LIVE_QUALITIES: LiveQualityOption[] = [
   { qn: 10000, desc: '原画' },
@@ -327,5 +341,241 @@ export function resolveLiveSelfSenderIdentity(input: LiveSelfSenderInput): LiveS
     uid: uid,
     medalName: medalName,
     medalLevel: medalLevel
+  };
+}
+
+export interface LiveSelfTextDanmakuBundle {
+  selfId: string;
+  overlay: DanmakuItem;
+  chatMsg: LiveDanmakuMsg;
+  replyDisplayUname: string;
+}
+
+export interface LiveSelfStickerDanmakuBundle {
+  selfId: string;
+  overlay: DanmakuItem;
+  chatMsg: LiveDanmakuMsg;
+}
+
+/** 校验并归一化直播间 `@` 回复目标（过滤匿名或空昵称并清洗客户端合成 dmid） */
+export function normalizeLiveReplyTargetInput(target: LiveReplyTarget): LiveReplyTarget | null {
+  const uid: number = Number.isFinite(target.mid) ? Math.floor(target.mid) : 0;
+  const uname: string = target.uname.trim();
+  if (uid <= 0 || uname === '') {
+    return null;
+  }
+  return {
+    mid: uid,
+    uname: uname,
+    dmid: sanitizeLiveReplayDmid(target.dmid),
+    face: target.face,
+    isAnchor: target.isAnchor,
+    isSuperChat: target.isSuperChat
+  };
+}
+
+/** 将实时 WS 直播弹幕转换为视频画布飘屏 DanmakuItem（含 `@` 回复前缀与贴纸/行内表情元数据） */
+export function buildLiveWsOverlayDanmakuItem(
+  msg: LiveDanmakuMsg,
+  inlineUrls?: Record<string, string>
+): DanmakuItem {
+  const replyDisplay: string = normalizeLiveReplyDisplay(msg.replyMid, msg.replyUname, msg.showReply);
+  return {
+    id: msg.id,
+    progressMs: 0,
+    mode: msg.mode !== undefined ? msg.mode : 1,
+    fontSize: msg.fontSize !== undefined ? msg.fontSize : 25,
+    colorHex: msg.colorHex,
+    content: msg.content,
+    weight: 10,
+    senderHash: msg.uid > 0 ? ('live_' + msg.uid) : '',
+    senderName: msg.uname,
+    replyUname: replyDisplay !== '' ? replyDisplay : undefined,
+    dmType: msg.dmType,
+    stickerUrl: msg.sticker !== undefined ? msg.sticker.url : undefined,
+    stickerUnique: msg.sticker !== undefined ? msg.sticker.emoticonUnique : undefined,
+    stickerWidth: msg.sticker !== undefined ? msg.sticker.width : undefined,
+    stickerHeight: msg.sticker !== undefined ? msg.sticker.height : undefined,
+    inlineEmoteUrls: inlineUrls
+  };
+}
+
+/** 构造本人发送普通/带 `@` 回复直播弹幕后的本地画布项与聊天室项（融合 #619 真实身份与 #623 回复元数据） */
+export function buildLiveSelfTextDanmakuBundle(
+  msg: string,
+  sendColorHex: string,
+  sendMode: number,
+  nowMs: number,
+  res: LiveSendDanmakuOutcome,
+  selfIdentity: LiveSelfSenderIdentity,
+  replyTarget: LiveReplyTarget | null,
+  inlineUrls?: Record<string, string>
+): LiveSelfTextDanmakuBundle {
+  const effReplyMid: number = (res.replyMid !== undefined && res.replyMid > 0)
+    ? res.replyMid
+    : (replyTarget !== null ? replyTarget.mid : 0);
+  const effReplyUname: string = (res.replyUname !== undefined && res.replyUname !== '')
+    ? res.replyUname
+    : (replyTarget !== null ? replyTarget.uname : '');
+  const effShowReply: boolean = res.showReply === true || (effReplyMid > 0 && effReplyUname !== '');
+  const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_ts_' + String(nowMs));
+  const replyDisplayUname: string = effShowReply && effReplyUname !== '' ? effReplyUname : '';
+  const overlay: DanmakuItem = {
+    id: selfId,
+    progressMs: 0,
+    mode: sendMode,
+    fontSize: 25,
+    colorHex: sendColorHex,
+    content: msg,
+    weight: 10,
+    senderName: selfIdentity.uname,
+    replyUname: replyDisplayUname !== '' ? replyDisplayUname : undefined,
+    isSelf: true,
+    dmType: 0,
+    inlineEmoteUrls: inlineUrls
+  };
+  const chatMsg: LiveDanmakuMsg = {
+    id: selfId,
+    uname: selfIdentity.uname,
+    uid: selfIdentity.uid,
+    content: msg,
+    colorHex: sendColorHex,
+    medalName: selfIdentity.medalName,
+    medalLevel: selfIdentity.medalLevel,
+    timeSec: Math.floor(nowMs / 1000),
+    mode: sendMode,
+    fontSize: 25,
+    isSelf: true,
+    dmType: 0,
+    inlineEmotes: res.inlineEmotes,
+    dmid: res.idStr !== '' ? res.idStr : undefined,
+    replyMid: effReplyMid > 0 ? effReplyMid : undefined,
+    replyUname: effReplyUname !== '' ? effReplyUname : undefined,
+    showReply: effShowReply ? true : undefined
+  };
+  return {
+    selfId: selfId,
+    overlay: overlay,
+    chatMsg: chatMsg,
+    replyDisplayUname: replyDisplayUname
+  };
+}
+
+/** 构造本人发送直播贴纸表情后的本地画布项与聊天室项 */
+export function buildLiveSelfStickerDanmakuBundle(
+  item: LiveEmoteItem,
+  unique: string,
+  sendColorHex: string,
+  sendMode: number,
+  nowMs: number,
+  res: LiveSendDanmakuOutcome,
+  selfIdentity: LiveSelfSenderIdentity
+): LiveSelfStickerDanmakuBundle {
+  const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_ts_' + String(nowMs));
+  const stickerData: LiveDanmakuEmote = {
+    url: item.url,
+    emoticonUnique: unique,
+    emoji: item.emoji,
+    width: item.width,
+    height: item.height,
+    isDynamic: item.isDynamic,
+    inPlayerArea: item.inPlayerArea,
+    bulgeDisplay: item.bulgeDisplay
+  };
+  const overlay: DanmakuItem = {
+    id: selfId,
+    progressMs: 0,
+    mode: sendMode,
+    fontSize: 25,
+    colorHex: sendColorHex,
+    content: item.emoji,
+    weight: 10,
+    senderName: selfIdentity.uname,
+    isSelf: true,
+    dmType: 1,
+    stickerUrl: item.url,
+    stickerUnique: unique,
+    stickerWidth: item.width,
+    stickerHeight: item.height
+  };
+  const chatMsg: LiveDanmakuMsg = {
+    id: selfId,
+    uname: selfIdentity.uname,
+    uid: selfIdentity.uid,
+    content: item.emoji,
+    colorHex: sendColorHex,
+    medalName: selfIdentity.medalName,
+    medalLevel: selfIdentity.medalLevel,
+    timeSec: Math.floor(nowMs / 1000),
+    mode: sendMode,
+    fontSize: 25,
+    isSelf: true,
+    dmType: 1,
+    sticker: stickerData
+  };
+  return {
+    selfId: selfId,
+    overlay: overlay,
+    chatMsg: chatMsg
+  };
+}
+
+/** 构造本人投喂直播礼物后的本地聊天室提示消息（融合 #619 真实发送者身份） */
+export function buildLiveSelfGiftChatMsg(
+  notice: LiveGiftSentNotice,
+  selfIdentity: LiveSelfSenderIdentity,
+  fallbackNowMs: number
+): LiveDanmakuMsg {
+  const nowMs: number = notice.sentAtMs > 0 ? notice.sentAtMs : fallbackNowMs;
+  return {
+    id: 'self_gift_' + String(notice.giftId) + '_' + String(nowMs),
+    uname: selfIdentity.uname,
+    uid: selfIdentity.uid,
+    content: formatSelfGiftChatContent(notice),
+    colorHex: '#FEF08A',
+    medalName: selfIdentity.medalName,
+    medalLevel: selfIdentity.medalLevel,
+    timeSec: Math.floor(nowMs / 1000),
+    mode: 1,
+    fontSize: 25,
+    isSelf: true,
+    dmType: 0
+  };
+}
+
+/** 构造直播观看本地历史记录卡片 */
+export function buildLiveWatchHistoryCard(
+  roomId: number,
+  title: string,
+  cover: string,
+  ownerName: string,
+  ownerMid: number,
+  ownerFace: string,
+  areaName: string,
+  liveStatus: number,
+  nowSec: number
+): VideoCardItem {
+  return {
+    id: 'local_live_' + roomId,
+    bvid: '',
+    aid: roomId,
+    cid: 0,
+    title: title !== '' ? title : ('直播间 ' + roomId),
+    cover: cover,
+    ownerName: ownerName,
+    ownerMid: ownerMid,
+    ownerFace: ownerFace,
+    viewCount: 0,
+    danmakuCount: 0,
+    likeCount: 0,
+    duration: 0,
+    pubdate: nowSec,
+    tname: areaName,
+    badgeText: liveStatus === 1 ? '直播中' : (liveStatus === 2 ? '轮播中' : '未开播'),
+    isLive: true,
+    roomId: roomId,
+    progressSec: 0,
+    historyBusiness: 'live',
+    liveStatus: liveStatus
   };
 }

@@ -51,6 +51,31 @@ import {
   shouldSuppressSaveButtonClick
 } from '../entry/src/main/ets/common/ImageSaveRules.ets';
 import {
+  applyLocalBagDeduction,
+  buildLiveSendBagV1Form,
+  buildLiveSendBagV2Query,
+  buildLiveSendPaidV1Form,
+  buildLiveSendPaidV2Query,
+  clampGiftSendCount,
+  computeGiftTotalCost,
+  evaluateLiveGiftEligibility,
+  formatBagExpireMark,
+  formatBatteryNumber,
+  formatGiftPriceLabel,
+  formatGoldSeedsToYuan,
+  formatSelfGiftChatContent,
+  goldSeedsToBatteryValue,
+  LIVE_BAG_TAB_ID,
+  LIVE_BATTERY_RECHARGE_URL,
+  normalizeLiveGiftUrl,
+  parseGiftConfigDictionary,
+  parseLiveBagListPayload,
+  parseLiveGiftSendResponse,
+  parseLiveWalletPayload,
+  parseRoomGiftListPayload,
+  resolveGiftCountOptions
+} from '../entry/src/main/ets/core/live/LiveGiftProtocol.ets';
+import {
   BANGUMI_SUB_SPECS,
   HOT_SUB_SPECS,
   LIVE_SUB_SPECS,
@@ -555,9 +580,13 @@ import {
 } from '../entry/src/main/ets/feature/search/SearchArticleRules.ets';
 import {
   buildLiveSendDanmakuForm,
+  collectLiveMentionCandidates,
   computeLiveOverlayStickerSize,
   computeLiveStickerDisplaySize,
   extractInlineEmoteUrlMap,
+  extractTrailingLiveMentionQuery,
+  filterLiveMentionCandidates,
+  formatLiveOverlayDanmakuText,
   hasConfirmedLiveDanmakuByIdStr,
   isLiveDanmakuVisualEqual,
   isLiveEmoteLocked,
@@ -567,12 +596,16 @@ import {
   mapLiveSendRejectReason,
   mergeLiveDanmakusWithSelfDedup,
   normalizeLiveEmoteUrl,
+  normalizeLiveReplyDisplay,
   parseGetEmoticonsPayload,
   parseLiveHistoryEmotePayload,
   parseLiveSendResponse,
   parseLiveWsDanmakuPayload,
+  prepareLiveSendWithMention,
   resolveLiveDanmakuRowKey,
   resolveLiveEmoteLockHint,
+  sanitizeLiveReplayDmid,
+  stripTrailingLiveMentionQuery,
   tokenizeLiveDanmakuText
 } from '../entry/src/main/ets/core/live/LiveEmoteProtocol.ets';
 import {
@@ -933,12 +966,17 @@ import {
 } from '../entry/src/main/ets/core/comment/SubReplyScrollRestore.ets';
 import { CommentThreadController } from '../entry/src/main/ets/core/comment/CommentThreadController.ets';
 import {
+  buildLiveSelfGiftChatMsg,
+  buildLiveSelfTextDanmakuBundle,
+  buildLiveWatchHistoryCard,
+  buildLiveWsOverlayDanmakuItem,
   computeLiveAnchorSubtitle,
   DEFAULT_LIVE_QUALITIES,
   formatLiveMedalBadge,
   formatLiveSenderPrefix,
   isLiveDanmakuBlocked,
   mergeLiveSuperChat,
+  normalizeLiveReplyTargetInput,
   pruneExpiredLiveSuperChats,
   resolveLiveChatRowMetrics,
   resolveLiveQualityBadge,
@@ -1053,8 +1091,12 @@ import {
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
+  AVPLAYER_HDR_MODE_HDR,
+  AVPLAYER_HDR_MODE_SDR,
+  AVPLAYER_HDR_MODE_VIRGIN,
   AVPLAYER_MAX_INPLACE_RESETS,
   AVPLAYER_MAX_POOL_REUSE_RESETS,
+  canReusePooledAvPlayerForTarget,
   evaluatePrematureCompletedState,
   isSeekPositionWithinLandedWindow,
   PlaybackTransport,
@@ -1066,6 +1108,7 @@ import {
   shouldDropStartupSeekNearEnd,
   shouldIgnoreSuddenEofTimeJump,
   shouldRebuildAvPlayerAfterResets,
+  shouldRebuildAvPlayerForHdrTransition,
   shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
   shouldSuppressTimeUpdateDuringSeek,
@@ -1165,6 +1208,7 @@ import {
   pureColorPlanEqual,
   resolveAiHdrHardwareSupport,
   resolveAiHdrProbeTier,
+  resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   resolveVpeHardwareSupport,
@@ -44887,6 +44931,802 @@ describe('Suite 235: Live Self Danmaku Real Sender ID & Zero-Flicker Echo Merge 
       ['LiveEmoteProtocol.ets', protoSrc]
     ] as const) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 236: HDR Brightness Boost Sync on 126->125 Fallback & AVPlayer HDR Transition Rebuild (#620 x #610)
+// ============================================================================
+describe('Suite 236: HDR Brightness Boost Sync on 126->125 Fallback & AVPlayer HDR Transition Rebuild (#620 x #610)', () => {
+  it('enables HDR peak brightness when requested quality is 126 (DV) but active playing track resolves to 125 (HDR10/HLG)', () => {
+    const hdr125FromReq126 = resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 125,
+      requestedQualityId: 126,
+      bundleCanPlayDolbyVision: false,
+      hdrPlayEnabled: true
+    });
+    assert.equal(hdr125FromReq126, true);
+
+    const plan = resolvePureColorPlan({
+      rawMode: SDR_FULL_COLOR_OFF,
+      nativeHdrActive: hdr125FromReq126,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 3840,
+      videoH: 2160,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false
+    });
+    assert.equal(plan.hdrBrightness, 1.0);
+    assert.equal(plan.hdrKind, 'default');
+    assert.equal(plan.effectiveMode, 'native_hdr');
+    assert.equal(plan.wantWideGamut, false);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 126,
+      requestedQualityId: 126,
+      bundleCanPlayDolbyVision: true,
+      hdrPlayEnabled: true
+    }), true);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 126,
+      requestedQualityId: 126,
+      bundleCanPlayDolbyVision: false,
+      hdrPlayEnabled: true
+    }), false);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 125,
+      requestedQualityId: 80,
+      bundleCanPlayDolbyVision: false,
+      hdrPlayEnabled: false
+    }), true);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 120,
+      requestedQualityId: 120,
+      bundleCanPlayDolbyVision: false,
+      hdrPlayEnabled: false
+    }), false);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: false,
+      activeQualityId: 125,
+      requestedQualityId: 125,
+      bundleCanPlayDolbyVision: true,
+      hdrPlayEnabled: true
+    }), false);
+
+    assert.equal(resolveNativeHdrBoostActive({
+      controllerHdrActive: true,
+      activeQualityId: 0,
+      requestedQualityId: 126,
+      bundleCanPlayDolbyVision: true,
+      hdrPlayEnabled: true
+    }), true);
+  });
+
+  it('forces clean virgin AVPlayer rebuild on HDR transitions while keeping 0ms reuse for virgin/SDR and #610 speed-dirty isolation', () => {
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_VIRGIN, false), false);
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_VIRGIN, true), false);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_VIRGIN, false), true);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_VIRGIN, true), true);
+
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_SDR, false), false);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_SDR, false), true);
+
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_SDR, true), true);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_SDR, true), false);
+
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_HDR, true), true);
+    assert.equal(shouldRebuildAvPlayerForHdrTransition(AVPLAYER_HDR_MODE_HDR, false), true);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_HDR, true), false);
+    assert.equal(canReusePooledAvPlayerForTarget(AVPLAYER_HDR_MODE_HDR, false), false);
+
+    // Cross-ticket #610 x #620: speed-dirty instances still refuse pool recycling even when SDR
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, false, true), false);
+    assert.equal(shouldRecycleAvPlayerToPool(0, false, false, false), true);
+  });
+
+  it('wires quality-before-HDR ordering, unified boost decision & dual pool hygiene across all playback stages (#620 x #610)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const rulesSrc = read('entry/src/main/ets/core/player/VideoColorRules.ets');
+    const transportSrc = read('entry/src/main/ets/core/player/PlaybackTransport.ets');
+
+    const playBundleBlock = avSrc.slice(avSrc.indexOf('const allowTargetHdr: boolean = isHdrTrack(targetTrack)'), avSrc.indexOf('const compactLadder: VideoStreamTrack[] = [targetTrack];'));
+    assert.ok(playBundleBlock.indexOf('onQualityChanged(targetTrack.id') >= 0);
+    assert.ok(playBundleBlock.indexOf('notifyHdrState(allowTargetHdr)') > playBundleBlock.indexOf('onQualityChanged(targetTrack.id'));
+
+    const stage1Block = avSrc.slice(avSrc.indexOf('const stage1IsHdr: boolean = isHdrTrack(safeTrack)'), avSrc.indexOf('// Stage 2 兜底'));
+    assert.ok(stage1Block.indexOf('onQualityChanged(safeTrack.id') >= 0);
+    assert.ok(stage1Block.indexOf('notifyHdrState(stage1IsHdr)') > stage1Block.indexOf('onQualityChanged(safeTrack.id'));
+
+    const stage2Block = avSrc.slice(avSrc.indexOf('const altIsHdr: boolean = isHdrTrack(altTrack)'), avSrc.indexOf('// Stage 3 兜底'));
+    assert.ok(stage2Block.indexOf('onQualityChanged(altTrack.id') >= 0);
+    assert.ok(stage2Block.indexOf('notifyHdrState(altIsHdr)') > stage2Block.indexOf('onQualityChanged(altTrack.id'));
+
+    assert.equal(avSrc.includes('shouldRebuildAvPlayerForHdrTransition(this.playerLastHdrMode, allowTargetHdr)'), true);
+    assert.equal(avSrc.includes('canReusePooledAvPlayerForTarget(pooledMode, requireVirginForHdr)'), true);
+    assert.equal(avSrc.includes('lastHdrSnap !== AVPLAYER_HDR_MODE_HDR &&'), true);
+    assert.equal(avSrc.includes('shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)'), true);
+
+    assert.equal(playerSrc.includes('resolveNativeHdrBoostActive({'), true);
+    assert.equal(playerSrc.includes('this.syncHdrDisplayState(this.avCtrl.isHdrActive());'), true);
+    assert.equal(storySrc.includes('resolveNativeHdrBoostActive({'), true);
+    assert.equal(pipSrc.includes('resolveNativeHdrBoostActive({'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', rulesSrc],
+      ['PlaybackTransport.ets', transportSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc],
+      ['InAppPip.ets', pipSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 237: Live Room Gift Sending Protocol, Bag Hydration, Safety Guards & UI Wiring (#622 x #619)
+// ============================================================================
+describe('Suite 237: Live Room Gift Sending Protocol, Bag Hydration, Safety Guards & UI Wiring (#622 x #619)', () => {
+  it('parses roomGiftList base/room configs, category tabs, interactive_pay & locked special hints (#622)', () => {
+    const raw: Record<string, Object> = {
+      code: 0,
+      data: {
+        gift_config: {
+          base_config: {
+            list: [
+              {
+                id: 33988,
+                name: '人气票',
+                price: 100,
+                coin_type: 'gold',
+                img_basic: '//s1.hdslb.com/bfs/live/pop.png',
+                desc: '助力主播人气',
+                corner_mark: '人气',
+                max_send_limit: 200,
+                count_map: [{ num: 1 }, { num: 10 }, { num: 66 }, { num: 520 }]
+              },
+              {
+                id: 34527,
+                name: '舰长礼炮',
+                price: 198000,
+                coin_type: 'gold',
+                img_basic: 'http://i0.hdslb.com/bfs/live/guard.png',
+                desc: '大航海专属',
+                max_send_limit: 10
+              }
+            ]
+          },
+          room_config: [
+            {
+              id: 34638,
+              name: '提督一号',
+              price: 1998000,
+              coin_type: 'gold',
+              img_basic: 'https://s1.hdslb.com/bfs/live/tidu.png',
+              desc: '投喂后可开通1个月提督',
+              corner_mark: '提督',
+              gift_banner: { web_jump_url: 'https://live.bilibili.com/p/html/live-app-guard-pilot/gift.html?level=2' }
+            }
+          ]
+        },
+        gift_data: {
+          combo_interval_time: 3,
+          bag_tab_disable: 0,
+          room_gift_list: {
+            gold_list: [
+              {
+                gift_id: 33988,
+                special: { is_use: 1, tips: '' },
+                gift_scene: { scene: 'default_gift', pay_type: 'send_gift', hide_price: false }
+              },
+              {
+                gift_id: 34638,
+                special: { is_use: 1, tips: '' },
+                gift_scene: { scene: 'guard_gift', pay_type: 'interactive_pay', hide_price: false }
+              }
+            ],
+            silver_list: []
+          },
+          tab_list: [
+            {
+              tab_id: 2,
+              tab_name: '航海',
+              list: [
+                {
+                  gift_id: 34527,
+                  special: { is_use: 0, tips: '开通大航海即可投喂' },
+                  gift_scene: { scene: 'guard_attire', pay_type: 'interactive_pay', hide_price: false }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    };
+
+    const catalog = parseRoomGiftListPayload(raw);
+    assert.equal(catalog.tabs.length, 2);
+    assert.equal(catalog.tabs[0].tabId, 0);
+    assert.equal(catalog.tabs[0].tabName, '礼物');
+    assert.equal(catalog.tabs[0].items.length, 2);
+    assert.equal(catalog.tabs[0].items[0].iconUrl, 'https://s1.hdslb.com/bfs/live/pop.png');
+    assert.deepEqual(catalog.tabs[0].items[0].countOptions, [1, 10, 66]);
+    assert.equal(formatGiftPriceLabel(catalog.tabs[0].items[0]), '1 电池');
+    assert.equal(catalog.tabs[0].items[1].payType, 'interactive_pay');
+    assert.equal(formatGiftPriceLabel(catalog.tabs[0].items[1]), '19980 电池 · 网页');
+    assert.equal(catalog.tabs[0].items[1].specialUrl.includes('live-app-guard-pilot'), true);
+
+    assert.equal(catalog.tabs[1].tabId, 2);
+    assert.equal(catalog.tabs[1].tabName, '航海');
+    assert.equal(catalog.tabs[1].items[0].usable, false);
+    assert.equal(catalog.tabs[1].items[0].specialTips, '开通大航海即可投喂');
+    assert.equal(catalog.tabs[1].items[0].iconUrl, 'https://i0.hdslb.com/bfs/live/guard.png');
+    assert.equal(normalizeLiveGiftUrl('//a.b/c.png'), 'https://a.b/c.png');
+  });
+
+  it('hydrates bag gifts from giftConfig, filters expired/zero items, and prioritizes soon-expiring usable items (#622)', () => {
+    const dict = parseGiftConfigDictionary({
+      code: 0,
+      data: {
+        list: [
+          { id: 1, name: '辣条', price: 100, coin_type: 'silver', img_basic: 'https://s1.hdslb.com/bfs/live/latiao.png' },
+          { id: 30607, name: '小心心', price: 0, coin_type: 'silver', img_basic: 'https://s1.hdslb.com/bfs/live/heart.png' }
+        ]
+      }
+    });
+    assert.equal(dict.size, 2);
+
+    const nowSec = 1790000000;
+    const bagItems = parseLiveBagListPayload({
+      code: 0,
+      data: {
+        list: [
+          { bag_id: 10, gift_id: 1, gift_name: '辣条', gift_num: 5, expire_at: 0, corner_mark: '', bind_roomid: 0 },
+          { bag_id: 11, gift_id: 30607, gift_name: '小心心', gift_num: 12, expire_at: nowSec + 7200, corner_mark: '', bind_roomid: 0 },
+          { bag_id: 12, gift_id: 1, gift_name: '辣条', gift_num: 3, expire_at: nowSec - 10, corner_mark: '', bind_roomid: 0 },
+          { bag_id: 13, gift_id: 1, gift_name: '辣条', gift_num: 0, expire_at: 0, corner_mark: '', bind_roomid: 0 },
+          { bag_id: 14, gift_id: 30607, gift_name: '小心心', gift_num: 2, expire_at: nowSec + 1800, corner_mark: '', bind_roomid: 99999, bind_room_text: '仅限指定直播间' }
+        ]
+      }
+    }, dict, 21452505, nowSec);
+
+    assert.equal(bagItems.length, 3);
+    assert.equal(bagItems[0].bagId, 11);
+    assert.equal(bagItems[0].iconUrl, 'https://s1.hdslb.com/bfs/live/heart.png');
+    assert.equal(bagItems[0].cornerMark, '剩2小时');
+    assert.deepEqual(bagItems[0].countOptions, [1, 5, 10, 12]);
+    assert.equal(bagItems[1].bagId, 10);
+    assert.equal(bagItems[1].cornerMark, '永久');
+    assert.equal(bagItems[2].bagId, 14);
+    assert.equal(formatBagExpireMark(nowSec + 600, '', nowSec), '即将过期');
+
+    const afterPartial = applyLocalBagDeduction(bagItems, 11, 5);
+    assert.equal(afterPartial.length, 3);
+    assert.equal(afterPartial[0].giftNum, 7);
+    const afterDeplete = applyLocalBagDeduction(bagItems, 11, 12);
+    assert.equal(afterDeplete.length, 2);
+    assert.equal(afterDeplete.some((b) => b.bagId === 11), false);
+  });
+
+  it('enforces wallet formatting, self-room guard, paid battery two-step confirmation, and non-retry financial safety (#622)', () => {
+    const wallet = parseLiveWalletPayload({ code: 0, data: { gold: 1250, silver: 3400, bp: 5 } }, 'userInfo', 1);
+    assert.equal(wallet.loaded, true);
+    assert.equal(wallet.goldSeeds, 1250);
+    assert.equal(goldSeedsToBatteryValue(1250), 12.5);
+    assert.equal(formatBatteryNumber(1250), '12.5');
+    assert.equal(formatBatteryNumber(100), '1');
+    assert.equal(formatGoldSeedsToYuan(100), '0.1');
+    assert.equal(formatGoldSeedsToYuan(1500), '1.5');
+    assert.equal(formatGoldSeedsToYuan(10000), '10');
+
+    const paidGift = {
+      id: 33988, name: '人气票', price: 100, coinType: 'gold', iconUrl: '', webpUrl: '', desc: '',
+      cornerMark: '', leftCornerText: '', countOptions: [1, 10, 50], maxSendLimit: 200,
+      usable: true, specialTips: '', specialUrl: '', payType: 'send_gift', scene: 'default_gift',
+      hidePrice: false, bagGift: 0, privilegeRequired: 0
+    };
+    const bagGift = {
+      bagId: 555, giftId: 1, giftName: '辣条', giftNum: 6, giftType: 0, expireAtSec: 0,
+      cornerMark: '永久', bindRoomId: 0, bindRoomText: '', iconUrl: '', desc: '',
+      price: 0, coinType: 'silver', countOptions: [1, 5, 6]
+    };
+
+    assert.equal(evaluateLiveGiftEligibility({
+      isLoggedIn: false, senderUid: 0, roomId: 21452505, anchorMid: 10002,
+      count: 1, isBag: false, catalogItem: paidGift, wallet, nowSec: 1790000000
+    }).reason, 'need_login');
+
+    assert.equal(evaluateLiveGiftEligibility({
+      isLoggedIn: true, senderUid: 10002, roomId: 21452505, anchorMid: 10002,
+      count: 1, isBag: false, catalogItem: paidGift, wallet, nowSec: 1790000000
+    }).reason, 'self_room');
+
+    const paidOk = evaluateLiveGiftEligibility({
+      isLoggedIn: true, senderUid: 10001, roomId: 21452505, anchorMid: 10002,
+      count: 10, isBag: false, catalogItem: paidGift, wallet, nowSec: 1790000000
+    });
+    assert.equal(paidOk.allowed, true);
+    assert.equal(paidOk.requiresConfirm, true);
+    assert.equal(paidOk.totalCost, 1000);
+
+    const paidNoBal = evaluateLiveGiftEligibility({
+      isLoggedIn: true, senderUid: 10001, roomId: 21452505, anchorMid: 10002,
+      count: 20, isBag: false, catalogItem: paidGift, wallet, nowSec: 1790000000
+    });
+    assert.equal(paidNoBal.allowed, false);
+    assert.equal(paidNoBal.reason, 'insufficient_gold');
+
+    const bagOk = evaluateLiveGiftEligibility({
+      isLoggedIn: true, senderUid: 10001, roomId: 21452505, anchorMid: 10002,
+      count: 3, isBag: true, bagItem: bagGift, wallet, nowSec: 1790000000
+    });
+    assert.equal(bagOk.allowed, true);
+    assert.equal(bagOk.requiresConfirm, false);
+    assert.equal(bagOk.totalCost, 0);
+
+    assert.deepEqual(resolveGiftCountOptions(paidGift, null), [1, 10, 50]);
+    assert.equal(clampGiftSendCount(999, paidGift, null), 200);
+    assert.equal(clampGiftSendCount(99, null, bagGift), 6);
+    assert.equal(computeGiftTotalCost(100, 5, true), 0);
+    assert.equal(computeGiftTotalCost(100, 5, false), 500);
+
+    const bagQ = buildLiveSendBagV2Query({
+      uid: 10001, ruid: 10002, roomId: 21452505, giftId: 1, giftNum: 2,
+      bagId: 555, price: 0, coinType: 'silver', csrf: 'abc123', rndSec: 1790000000
+    });
+    assert.equal(bagQ['receive_users'], '[{"uid":10002}]');
+    assert.equal(bagQ['bag_id'], '555');
+    assert.equal(bagQ['csrf'], 'abc123');
+    assert.equal(bagQ['csrf_token'], 'abc123');
+    assert.equal(/[!'()*]/.test(bagQ['live_statistics'] + bagQ['statistics'] + bagQ['receive_users']), false);
+
+    const paidQ = buildLiveSendPaidV2Query({
+      uid: 10001, ruid: 10002, roomId: 21452505, giftId: 33988, giftNum: 1,
+      coinType: 'gold', price: 100, csrf: 'abc123', rndSec: 1790000000
+    });
+    assert.equal(paidQ['coin_type'], 'gold');
+    assert.equal(paidQ['bag_id'], '0');
+    assert.equal(paidQ['price'], '100');
+
+    const bagV1 = buildLiveSendBagV1Form({
+      uid: 10001, ruid: 10002, roomId: 21452505, giftId: 1, giftNum: 1,
+      bagId: 555, price: 0, coinType: 'silver', csrf: 'abc123', rndSec: 1790000000
+    });
+    assert.equal(bagV1['rnd'], '1790000000');
+    const paidV1 = buildLiveSendPaidV1Form({
+      uid: 10001, ruid: 10002, roomId: 21452505, giftId: 33988, giftNum: 1,
+      coinType: 'silver', price: 100, csrf: 'abc123', rndSec: 1790000000
+    });
+    assert.equal(paidV1['coin_type'], 'silver');
+
+    assert.equal(parseLiveGiftSendResponse(false, 0, -1, 'timeout', null).shouldFallbackV1, false);
+    assert.equal(parseLiveGiftSendResponse(false, 502, -1, 'bad gateway', null).shouldFallbackV1, false);
+    assert.equal(parseLiveGiftSendResponse(false, 412, -352, 'risk', null).shouldFallbackV1, false);
+    assert.equal(parseLiveGiftSendResponse(false, 200, 200008, '余额不足', null).shouldFallbackV1, false);
+    assert.equal(parseLiveGiftSendResponse(false, 200, 200008, '余额不足', null).insufficientBalance, true);
+    assert.equal(parseLiveGiftSendResponse(false, 404, -1, 'not found', null).shouldFallbackV1, true);
+    assert.equal(parseLiveGiftSendResponse(false, 200, -400, 'invalid', null).shouldFallbackV1, true);
+
+    const okRes = parseLiveGiftSendResponse(true, 200, 0, 'OK', {
+      code: 0,
+      data: { total_coin: 100, gold_remain: 1150, left_num: 4 }
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.goldRemainSeeds, 1150);
+    assert.equal(okRes.bagLeftNum, 4);
+
+    assert.equal(formatSelfGiftChatContent({
+      giftId: 33988, giftName: '人气票', giftNum: 2, iconUrl: '',
+      coinType: 'gold', totalCost: 200, isBag: false, sentAtMs: 1
+    }), '投喂了 人气票 \u00D7 2（2 电池）');
+    const giftChat = buildLiveSelfGiftChatMsg(
+      { giftId: 33988, giftName: '人气票', giftNum: 2, iconUrl: '', coinType: 'gold', totalCost: 200, isBag: false, sentAtMs: 1700000005000 },
+      { uname: '真实昵称', uid: 10001, medalName: '星光', medalLevel: 12 },
+      1700000000000
+    );
+    assert.equal(giftChat.uname, '真实昵称');
+    assert.equal(giftChat.uid, 10001);
+    assert.equal(giftChat.medalName, '星光');
+    assert.equal(giftChat.medalLevel, 12);
+    assert.equal(giftChat.content, '投喂了 人气票 \u00D7 2（2 电池）');
+    assert.equal(LIVE_BAG_TAB_ID, -1);
+    assert.equal(LIVE_BATTERY_RECHARGE_URL.startsWith('https://pay.bilibili.com/'), true);
+  });
+
+  it('wires LiveGiftSheet, portrait/split chat bar, fullscreen button, #619 real sender identity, PiP area restore & zero Emoji (#622 x #619)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+
+    const protoSrc = read('entry/src/main/ets/core/live/LiveGiftProtocol.ets');
+    const apiSrc = read('entry/src/main/ets/core/live/LiveGiftApi.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/live/LiveGiftSheet.ets');
+    const liveViewSrc = read('entry/src/main/ets/feature/player/PlayerLiveView.ets');
+    const livePageSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const userApiSrc = read('entry/src/main/ets/core/api/BiliUserApi.ets');
+    const webPageSrc = read('entry/src/main/ets/feature/web/BiliWebPage.ets');
+    const pipStoreSrc = read('entry/src/main/ets/feature/player/PlayerPipSessionStore.ets');
+
+    for (const [label, src] of [
+      ['LiveGiftProtocol.ets', protoSrc],
+      ['LiveGiftApi.ets', apiSrc],
+      ['LiveGiftSheet.ets', sheetSrc],
+      ['PlayerLiveView.ets', liveViewSrc],
+      ['LivePlayerPage.ets', livePageSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, label + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(liveViewSrc.includes(".id('live_chat_gift_btn')"), true);
+    assert.equal(liveViewSrc.includes('this.onOpenGiftSheet();'), true);
+    assert.equal(livePageSrc.includes(".id('live_fs_gift_btn')"), true);
+    assert.equal(livePageSrc.includes('$$this.giftSheetOpen, this.giftSheet()'), true);
+    assert.equal(livePageSrc.includes('this.giftSheetOpen ||'), true, 'hasAnySheetOpen must include giftSheetOpen');
+    assert.equal(livePageSrc.includes('if (this.giftSheetOpen)'), true, 'handleBackAction must close giftSheetOpen');
+
+    // Cross-ticket #619 x #622: handleLiveGiftSent must use resolveSelfSenderIdentity() instead of hardcoded '我'
+    const giftSentIdx = livePageSrc.indexOf('private handleLiveGiftSent(');
+    assert.ok(giftSentIdx > 0);
+    const giftSentBlock = livePageSrc.slice(giftSentIdx, giftSentIdx + 700);
+    assert.equal(giftSentBlock.includes('this.resolveSelfSenderIdentity()'), true);
+    assert.equal(giftSentBlock.includes("uname: '我'"), false);
+
+    // Unified sub-route exit helper preserves landscape desk orientation via exitFullscreenForPageLeave
+    const exitHelperIdx = livePageSrc.indexOf('private exitFullscreenBeforeSubRoute(');
+    assert.ok(exitHelperIdx > 0);
+    const exitHelperBlock = livePageSrc.slice(exitHelperIdx, exitHelperIdx + 650);
+    assert.equal(exitHelperBlock.includes('this.exitFullscreenForPageLeave('), true);
+
+    assert.equal(sheetSrc.includes('struct LiveGiftCardCell'), true);
+    assert.equal(sheetSrc.includes("'gtab_' + String(tab.tabId)"), true);
+    assert.equal(sheetSrc.includes("'lbg_' + String(bag.bagId)"), true);
+    assert.equal(sheetSrc.includes("'lgc_' + String(this.activeTabId) + '_' + String(item.id)"), true);
+    assert.equal(sheetSrc.includes(".id('live_gift_confirm_bar')"), true);
+    assert.equal(sheetSrc.includes(".id('live_gift_send_btn')"), true);
+
+    assert.equal(userApiSrc.includes('areaId?: number;'), true);
+    assert.equal(userApiSrc.includes('parentAreaId?: number;'), true);
+    assert.equal(pipStoreSrc.includes('liveAreaId?: number;'), true);
+    assert.equal(pipStoreSrc.includes('liveParentAreaId?: number;'), true);
+    assert.equal(webPageSrc.includes("'https://pay.bilibili.com'"), true);
+    assert.equal(webPageSrc.includes("'https://live.bilibili.com'"), true);
+
+    assert.equal(apiSrc.includes('/xlive/revenue/v2/gift/sendBagMultiUser'), true);
+    assert.equal(apiSrc.includes('/xlive/revenue/v2/gift/sendGoldMultiUser'), true);
+    assert.equal(apiSrc.includes('/gift/v2/gift/send'), false);
+    assert.equal(apiSrc.includes('/gift/v2/live/bag_send'), false);
+  });
+});
+
+// ============================================================================
+// Suite 238: Live Room @ Mention Reply Protocol & Viewer Profile Navigation (#623 x #619 x #622)
+// ============================================================================
+describe('Suite 238: Live Room @ Mention Reply Protocol & Viewer Profile Navigation (#623 x #619 x #622)', () => {
+  it('builds /msg/send reply payloads with sanitized replay_dmid while preserving sticker dm_type=1 contract', () => {
+    const replyForm = buildLiveSendDanmakuForm({
+      roomId: 21452505,
+      msg: '我也这么觉得',
+      color: 16777215,
+      mode: 1,
+      csrf: 'tok123',
+      rndSec: 1700000100,
+      dmType: 0,
+      replyMid: 8848123,
+      replyUname: '观众小明',
+      replayDmid: 'ldm_6b867472e1d4a970'
+    });
+    assert.equal(replyForm['dm_type'], '0');
+    assert.equal(replyForm['msg'], '我也这么觉得');
+    assert.equal(replyForm['reply_mid'], '8848123');
+    assert.equal(replyForm['reply_uname'], '观众小明');
+    assert.equal(replyForm['replay_dmid'], '6b867472e1d4a970');
+    assert.equal(replyForm['reply_attr'], '0');
+    assert.equal(replyForm['reply_type'], '0');
+
+    assert.equal(sanitizeLiveReplayDmid('ldm_1700000000000_1'), '');
+    assert.equal(sanitizeLiveReplayDmid('lhist_21452505_0_12345'), '');
+    assert.equal(sanitizeLiveReplayDmid('self_live_1700000000000'), '');
+    assert.equal(sanitizeLiveReplayDmid('self_live_ts_1700000000000'), '');
+    assert.equal(sanitizeLiveReplayDmid('lhist_real_dmid_abc99'), 'real_dmid_abc99');
+
+    const plainForm = buildLiveSendDanmakuForm({
+      roomId: 21452505,
+      msg: '普通弹幕',
+      color: 16777215,
+      mode: 1,
+      csrf: 'tok123',
+      rndSec: 1700000101,
+      dmType: 0,
+      replyMid: 0,
+      replyUname: '忽略我',
+      replayDmid: 'abc'
+    });
+    assert.equal(plainForm['reply_mid'], '0');
+    assert.equal(plainForm['reply_uname'], '');
+    assert.equal(plainForm['replay_dmid'], '');
+
+    const stickerForm = buildLiveSendDanmakuForm({
+      roomId: 21452505,
+      msg: 'official_101',
+      color: 16777215,
+      mode: 1,
+      csrf: 'tok123',
+      rndSec: 1700000102,
+      dmType: 1,
+      replyMid: 8848123,
+      replyUname: '观众小明'
+    });
+    assert.equal(stickerForm['dm_type'], '1');
+    assert.equal(stickerForm['reply_mid'], undefined);
+  });
+
+  it('parses reply_mid/reply_uname/show_reply alongside #619 sender identity across WS, gethistory & /msg/send', () => {
+    const wsMeta: unknown[] = new Array(16).fill(0);
+    wsMeta[12] = 0;
+    wsMeta[13] = '{}';
+    wsMeta[15] = {
+      extra: JSON.stringify({
+        dm_type: 0,
+        id_str: 'dmid_ws_reply_1',
+        show_reply: true,
+        reply_mid: 556677,
+        reply_uname: '小红',
+        reply_uname_color: '#FB7299'
+      })
+    };
+    const wsParsed = parseLiveWsDanmakuPayload([wsMeta, '晚上好', [1001, '小明'], []] as unknown as Object[]);
+    assert.equal(wsParsed.idStr, 'dmid_ws_reply_1');
+    assert.equal(wsParsed.replyMid, 556677);
+    assert.equal(wsParsed.replyUname, '小红');
+    assert.equal(wsParsed.replyUnameColor, '#FB7299');
+    assert.equal(wsParsed.showReply, true);
+
+    const histParsed = parseLiveHistoryEmotePayload({
+      text: '收到啦',
+      dm_type: 0,
+      id_str: 'dmid_hist_reply_2',
+      extra: JSON.stringify({
+        reply_mid: 889900,
+        reply_uname: '主播小王',
+        show_reply: true
+      })
+    } as unknown as Record<string, Object>);
+    assert.equal(histParsed.idStr, 'dmid_hist_reply_2');
+    assert.equal(histParsed.replyMid, 889900);
+    assert.equal(histParsed.replyUname, '主播小王');
+    assert.equal(histParsed.showReply, true);
+
+    const sendRes = parseLiveSendResponse(true, 0, '0', {
+      code: 0,
+      msg: '',
+      message: '0',
+      data: {
+        mode_info: {
+          extra: JSON.stringify({
+            id_str: 'dmid_send_ack_3',
+            dm_type: 0,
+            show_reply: true,
+            reply_mid: 556677,
+            reply_uname: '小红'
+          }),
+          user: {
+            uid: 999,
+            base: { name: '我的真名' },
+            medal: { name: '粉丝牌', level: 8 }
+          }
+        }
+      }
+    } as unknown as Record<string, Object>);
+    assert.equal(sendRes.ok, true);
+    assert.equal(sendRes.idStr, 'dmid_send_ack_3');
+    assert.equal(sendRes.replyMid, 556677);
+    assert.equal(sendRes.replyUname, '小红');
+    assert.equal(sendRes.showReply, true);
+    assert.equal(sendRes.senderUid, 999);
+    assert.equal(sendRes.senderUname, '我的真名');
+    assert.equal(sendRes.medalName, '粉丝牌');
+    assert.equal(sendRes.medalLevel, 8);
+
+    assert.equal(normalizeLiveReplyDisplay(556677, '小红', true), '小红');
+    assert.equal(normalizeLiveReplyDisplay(556677, '小红', false), '');
+    assert.equal(normalizeLiveReplyDisplay(0, '小红', undefined), '');
+    assert.equal(formatLiveOverlayDanmakuText('你好呀', true, false, '小明', '小红'), '@小红 你好呀');
+    assert.equal(formatLiveOverlayDanmakuText('你好呀', true, true, '小明', '小红'), '小明: @小红 你好呀');
+    assert.equal(formatLiveOverlayDanmakuText('@小红 你好呀', true, false, '小明', '小红'), '@小红 你好呀');
+  });
+
+  it('collects mention candidates, handles inline @ autocomplete, upgrades manual @uname sends, and fuses #619 visual-equal + echo merge', () => {
+    const danmakus = [
+      { id: 'ldm_d1', dmid: 'd1', uid: 101, uname: '观众甲', content: 'hi', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, timeSec: 1 },
+      { id: 'ldm_d2', dmid: 'd2', uid: 999, uname: '我自己', content: 'self', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, timeSec: 2, isSelf: true },
+      { id: 'ldm_d3', dmid: 'd3', uid: 0, uname: '匿名用户', content: 'anon', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, timeSec: 3 },
+      { id: 'ldm_d4', dmid: 'd4', uid: 202, uname: '小明同学', content: 'hello', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, timeSec: 4 },
+      { id: 'ldm_d5', dmid: 'd5', uid: 101, uname: '观众甲', content: 'latest', colorHex: '#FFFFFF', medalName: '', medalLevel: 0, timeSec: 5 }
+    ];
+    const scs = [
+      { id: 'sc_1', uid: 303, uname: 'SC老板', face: 'https://a/sc.png', price: 50, message: '加油', bgColor: '#2A60B2', timeSec: 6 }
+    ];
+    const cands = collectLiveMentionCandidates(danmakus, scs, 1000, '主播大人', 'https://a/up.png', 999, 10);
+    assert.deepEqual(cands.map((c) => c.mid), [1000, 303, 101, 202]);
+    assert.equal(cands[0].isAnchor, true);
+    assert.equal(cands[1].isSuperChat, true);
+    assert.equal(cands[2].dmid, 'd5');
+
+    assert.equal(extractTrailingLiveMentionQuery('@'), '');
+    assert.equal(extractTrailingLiveMentionQuery('哈哈 @小'), '小');
+    assert.equal(extractTrailingLiveMentionQuery('abc@def'), null);
+    assert.equal(extractTrailingLiveMentionQuery('@小明 你好'), null);
+    assert.equal(stripTrailingLiveMentionQuery('哈哈 @小'), '哈哈 ');
+    assert.equal(stripTrailingLiveMentionQuery('@'), '');
+
+    const filtered = filterLiveMentionCandidates(cands, '小', 8);
+    assert.deepEqual(filtered.map((c) => c.uname), ['小明同学']);
+
+    const prep1 = prepareLiveSendWithMention('@小明同学 晚上好', cands[3], cands);
+    assert.equal(prep1.msg, '晚上好');
+    assert.equal(prep1.replyTarget?.mid, 202);
+    assert.equal(prep1.replyTarget?.dmid, 'd4');
+
+    const prep2 = prepareLiveSendWithMention('@主播大人 辛苦了', null, cands);
+    assert.equal(prep2.msg, '辛苦了');
+    assert.equal(prep2.replyTarget?.mid, 1000);
+    assert.equal(prep2.replyTarget?.uname, '主播大人');
+
+    const prep3 = prepareLiveSendWithMention('@路人丙 哈喽', null, cands);
+    assert.equal(prep3.msg, '@路人丙 哈喽');
+    assert.equal(prep3.replyTarget, null);
+
+    // Self-echo merge retains replyMid/replyUname (both WS-after-optimistic AND WS-before-HTTP race)
+    const optimistic = {
+      id: 'self_live_dmid_x1',
+      dmid: 'dmid_x1',
+      uid: 999,
+      uname: '我的真名',
+      content: '晚上好',
+      colorHex: '#FFFFFF',
+      medalName: '',
+      medalLevel: 0,
+      timeSec: 10,
+      isSelf: true,
+      replyMid: 202,
+      replyUname: '小明同学',
+      showReply: true
+    };
+    const wsEcho = {
+      id: 'ldm_dmid_x1',
+      dmid: 'dmid_x1',
+      uid: 999,
+      uname: '我的真名',
+      content: '晚上好',
+      colorHex: '#FFFFFF',
+      medalName: '粉丝牌',
+      medalLevel: 8,
+      timeSec: 10,
+      isSelf: true
+    };
+    const merged = mergeLiveDanmakusWithSelfDedup([optimistic], [wsEcho], 180);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].replyMid, 202);
+    assert.equal(merged[0].replyUname, '小明同学');
+    assert.equal(merged[0].showReply, true);
+
+    // Cross-ticket #619 x #623: WS-before-HTTP race also backfills reply metadata onto earlier WS item
+    const wsFirstNoReply = { ...wsEcho, isSelf: false };
+    const mergedRace = mergeLiveDanmakusWithSelfDedup([wsFirstNoReply], [optimistic], 180);
+    assert.equal(mergedRace.length, 1);
+    assert.equal(mergedRace[0].isSelf, true);
+    assert.equal(mergedRace[0].replyMid, 202);
+    assert.equal(mergedRace[0].replyUname, '小明同学');
+    assert.equal(mergedRace[0].showReply, true);
+
+    // Cross-ticket #619 x #623: isLiveDanmakuVisualEqual detects reply changes for surgical ArrayDataSource updates
+    assert.equal(isLiveDanmakuVisualEqual(wsEcho, merged[0]), false);
+    assert.equal(isLiveDanmakuVisualEqual(merged[0], { ...merged[0] }), true);
+
+    // Extracted LivePlayerHelpers pure builders preserve reply metadata, real sender ID & watch history fields
+    assert.equal(normalizeLiveReplyTargetInput({ mid: 0, uname: '匿名', dmid: 'x' }), null);
+    const normTarget = normalizeLiveReplyTargetInput({ mid: 202, uname: ' 小明同学 ', dmid: 'ldm_real_99' });
+    assert.deepEqual(normTarget, { mid: 202, uname: '小明同学', dmid: 'real_99', face: undefined, isAnchor: undefined, isSuperChat: undefined });
+
+    const selfBuilt = buildLiveSelfTextDanmakuBundle(
+      '晚上好',
+      '#FFFFFF',
+      1,
+      1700000010000,
+      { ok: true, code: 0, errorMsg: '', idStr: 'dmid_99', dmType: 0 },
+      { uname: '真实昵称', uid: 999, medalName: '粉丝牌', medalLevel: 8 },
+      normTarget
+    );
+    assert.equal(selfBuilt.selfId, 'self_live_dmid_99');
+    assert.equal(selfBuilt.replyDisplayUname, '小明同学');
+    assert.equal(selfBuilt.overlay.replyUname, '小明同学');
+    assert.equal(selfBuilt.chatMsg.uname, '真实昵称');
+    assert.equal(selfBuilt.chatMsg.replyMid, 202);
+    assert.equal(selfBuilt.chatMsg.dmid, 'dmid_99');
+
+    const wsOverlay = buildLiveWsOverlayDanmakuItem(selfBuilt.chatMsg);
+    assert.equal(wsOverlay.replyUname, '小明同学');
+    assert.equal(wsOverlay.senderName, '真实昵称');
+
+    const histCard = buildLiveWatchHistoryCard(21452505, '直播测试', 'https://a/c.jpg', '主播', 1000, 'https://a/f.jpg', '网游', 1, 1700000000);
+    assert.equal(histCard.id, 'local_live_21452505');
+    assert.equal(histCard.badgeText, '直播中');
+  });
+
+  it('wires #623 live @ mention & user profile navigation across all live surfaces with #622 sheet exclusion, zero raw timers & zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const livePageSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const liveViewSrc = read('entry/src/main/ets/feature/player/PlayerLiveView.ets');
+    const dmSheetSrc = read('entry/src/main/ets/feature/player/PlayerDanmakuSheets.ets');
+    const msgContentSrc = read('entry/src/main/ets/feature/live/LiveChatMessageContent.ets');
+    const mentionBarSrc = read('entry/src/main/ets/feature/live/LiveMentionPickerBar.ets');
+    const emoteApiSrc = read('entry/src/main/ets/core/live/LiveEmoteApi.ets');
+    const wsSrc = read('entry/src/main/ets/core/live/LiveWsClient.ets');
+    const userApiSrc = read('entry/src/main/ets/core/api/BiliUserApi.ets');
+    const overlaySrc = read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+
+    assert.equal(livePageSrc.includes('openUserSpace('), true);
+    assert.equal(livePageSrc.includes('selectLiveReplyTarget('), true);
+    assert.equal(livePageSrc.includes('prepareLiveSendWithMention('), true);
+    // Cross-ticket #622 x #623: openUserSpace closes giftSheetOpen & reuses exitFullscreenBeforeSubRoute()
+    const openUserIdx = livePageSrc.indexOf('private openUserSpace(');
+    assert.ok(openUserIdx > 0);
+    const openUserBlock = livePageSrc.slice(openUserIdx, openUserIdx + 800);
+    assert.equal(openUserBlock.includes('this.giftSheetOpen = false;'), true);
+    assert.equal(openUserBlock.includes('this.exitFullscreenBeforeSubRoute();'), true);
+
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(livePageSrc), false, 'LivePlayerPage must not use raw timers');
+    assert.equal(liveViewSrc.includes(".id('live_picked_at_btn')"), true);
+    assert.equal(liveViewSrc.includes(".id('live_picked_profile_btn')"), true);
+    assert.equal(liveViewSrc.includes(".id('live_picked_user_header')"), true);
+    assert.equal(liveViewSrc.includes(".id('live_chat_at_btn')"), true);
+    assert.equal(liveViewSrc.includes(".id('live_reply_target_bar')"), true);
+    assert.equal(liveViewSrc.includes(".id('live_fs_sc_banner_user')"), true);
+    assert.equal(liveViewSrc.includes('LiveMentionPickerBar('), true);
+    assert.equal(dmSheetSrc.includes(".id('live_fs_compose_at_btn')"), true);
+    assert.equal(dmSheetSrc.includes(".id('live_fs_reply_target_bar')"), true);
+    assert.equal(dmSheetSrc.includes('LiveMentionPickerBar('), true);
+    assert.equal(msgContentSrc.includes('normalizeLiveReplyDisplay('), true);
+    assert.equal(msgContentSrc.includes('onOpenReplyUser'), true);
+    assert.equal(mentionBarSrc.includes(".id('live_mention_picker')"), true);
+    assert.equal(mentionBarSrc.includes(".id('live_mention_inline_strip')"), true);
+    assert.equal(emoteApiSrc.includes('replayDmid'), true);
+    assert.equal(wsSrc.includes('emoteData.replyMid'), true);
+    assert.equal(userApiSrc.includes('emoteParsed.replyMid'), true);
+    assert.equal(overlaySrc.includes('formatLiveOverlayDanmakuText('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/common/Types.ets',
+      'entry/src/main/ets/core/live/LiveEmoteProtocol.ets',
+      'entry/src/main/ets/core/live/LiveEmoteApi.ets',
+      'entry/src/main/ets/core/live/LiveWsClient.ets',
+      'entry/src/main/ets/core/api/BiliUserApi.ets',
+      'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets',
+      'entry/src/main/ets/feature/live/LiveChatMessageContent.ets',
+      'entry/src/main/ets/feature/live/LiveMentionPickerBar.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerLiveView.ets',
+      'entry/src/main/ets/feature/player/PlayerDanmakuSheets.ets'
+    ]) {
+      assert.equal(emojiRe.test(read(rel)), false, rel + ' must contain zero literal Emoji');
     }
   });
 });

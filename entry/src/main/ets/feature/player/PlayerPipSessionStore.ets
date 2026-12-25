@@ -125,6 +125,8 @@ export interface LivePipSessionSnapshot {
   liveRoomTitle: string;
   liveRoomCover: string;
   liveAreaName: string;
+  liveAreaId?: number;
+  liveParentAreaId?: number;
   ownerFans: number;
   ownerFollowed: boolean;
   ownerHasLiveReplay: boolean;

@@ -12,6 +12,9 @@ import {
 
 export const AVPLAYER_MAX_INPLACE_RESETS: number = 4;
 export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
+export const AVPLAYER_HDR_MODE_VIRGIN: number = -1;
+export const AVPLAYER_HDR_MODE_SDR: number = 0;
+export const AVPLAYER_HDR_MODE_HDR: number = 1;
 export const SEEK_IN_TRANSIT_SUPPRESS_MS: number = 2500;
 export const SEEK_LANDED_PAST_TOLERANCE_MS: number = 1500;
 export const SEEK_LANDED_FUTURE_TOLERANCE_MS: number = 1500;
@@ -138,6 +141,46 @@ export function shouldRecycleAvPlayerToPool(
     return false;
   }
   return reuseResetCount <= AVPLAYER_MAX_POOL_REUSE_RESETS;
+}
+
+/**
+ * 判断底层 AVPlayer 在装填新流前是否需要因 SDR/HDR 渲染管线切换而强制干净重建：
+ * - 鸿蒙原生 AVPlayer/HiStreamer 经 in-place reset() 复用的实例若此前承载过 SDR 或不同传输特性
+ *   （BT.709 / HLG / PQ ST2084）的视频流，再次装填 HDR 流时可能残留旧解码器/Surface 动态范围状态，
+ *   表现为仅色域切换但亮度未按 HDR 曲线提亮（手动切画质触发 forceRebuild=true 后才恢复正常）；
+ * - 首次全新创建的空闲实例（AVPLAYER_HDR_MODE_VIRGIN）零重建开销，直接复用；
+ * - SDR -> SDR 保持原位 reset() 秒切；任意涉及 HDR 的切换（SDR -> HDR、HDR -> SDR 或 HDR -> HDR 跨片源）
+ *   强制干净重建并取用全新未污染实例，兼顾普通视频零损耗与 HDR 亮度/色域稳定生效。
+ */
+export function shouldRebuildAvPlayerForHdrTransition(
+  lastHdrMode: number,
+  targetIsHdr: boolean
+): boolean {
+  if (lastHdrMode === AVPLAYER_HDR_MODE_VIRGIN) {
+    return false;
+  }
+  if (targetIsHdr) {
+    return true;
+  }
+  return lastHdrMode === AVPLAYER_HDR_MODE_HDR;
+}
+
+/**
+ * 判断全局预热池中的空闲 AVPlayer 是否允许被本次播放直接取用：
+ * - 全新 `warmPool()` 创建的 virgin 实例（pooledLastHdrMode === -1）对 SDR 与 HDR 均可 0ms 直接复用；
+ * - 经旧播放会话 `reset()` 回收的实例仅允许复用给普通 SDR 播放，禁止喂给 HDR 流，避免跨视频动态范围状态残留。
+ */
+export function canReusePooledAvPlayerForTarget(
+  pooledLastHdrMode: number,
+  targetIsHdr: boolean
+): boolean {
+  if (pooledLastHdrMode === AVPLAYER_HDR_MODE_VIRGIN) {
+    return true;
+  }
+  if (targetIsHdr) {
+    return false;
+  }
+  return pooledLastHdrMode === AVPLAYER_HDR_MODE_SDR;
 }
 
 /**

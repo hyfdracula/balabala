@@ -551,6 +551,7 @@ export interface DanmakuItem {
   weight: number;
   senderHash?: string;
   senderName?: string;
+  replyUname?: string;
   isSelf?: boolean;
   likeCount?: number;
   isLiked?: boolean;
@@ -826,6 +827,15 @@ export interface LiveEmotePackage {
   emoticons: LiveEmoteItem[];
 }
 
+export interface LiveReplyTarget {
+  mid: number;
+  uname: string;
+  dmid: string;
+  face?: string;
+  isAnchor?: boolean;
+  isSuperChat?: boolean;
+}
+
 export interface LiveDanmakuMsg {
   id: string;
   uname: string;
@@ -841,6 +851,11 @@ export interface LiveDanmakuMsg {
   dmType?: number;
   sticker?: LiveDanmakuEmote;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  dmid?: string;
+  replyMid?: number;
+  replyUname?: string;
+  replyUnameColor?: string;
+  showReply?: boolean;
 }
 
 export interface LiveSuperChatMsg {

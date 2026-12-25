@@ -219,6 +219,37 @@ export interface PureColorPlan {
   effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
 }
 
+export interface NativeHdrBoostDecisionInput {
+  controllerHdrActive: boolean;
+  activeQualityId: number;
+  requestedQualityId: number;
+  bundleCanPlayDolbyVision: boolean;
+  hdrPlayEnabled: boolean;
+}
+
+/**
+ * 统一判定当前播放舞台是否应开启原生 HDR 峰值亮度提亮（`hdrBrightness(1.0, HdrType.DEFAULT)`）：
+ * - 优先以控制器已落定的真实在播轨清晰度 `activeQualityId` 作为权威依据，避免首播/切集/降级期间
+ *   宿主 UI 尚停留在预请求的 `126`（杜比视界）而误将已落点至 `125`（HDR 真彩）的 HDR10/HLG 片源
+ *   判定为「不支持的杜比视界」，导致 `AVPlayer` 已以 BT.2020 色域解码送显但 `XComponent.hdrBrightness`
+ *   被锁死在 `0.0`（表现为仅色域匹配、亮度停留在 SDR 参考白，须手动重切 HDR 才恢复提亮）；
+ * - 仅当真实在播轨本身确为 `126`（杜比视界）且当前片源/策略不可直出时抑制提亮；
+ * - 用户在全局关闭 `hdrPlayEnabled` 时，若真实在播轨本身为显式 HDR 档位（`125` / 可播 `126`），仍保留提亮。
+ */
+export function resolveNativeHdrBoostActive(input: NativeHdrBoostDecisionInput): boolean {
+  if (!input.controllerHdrActive) {
+    return false;
+  }
+  const effectiveQn: number = input.activeQualityId > 0
+    ? input.activeQualityId
+    : input.requestedQualityId;
+  if (effectiveQn === 126 && !input.bundleCanPlayDolbyVision) {
+    return false;
+  }
+  const effectiveIsExplicitHdr: boolean = effectiveQn === 125 || effectiveQn === 126;
+  return input.hdrPlayEnabled || effectiveIsExplicitHdr;
+}
+
 export interface SdrColorCapabilities {
   aiHdrSupported: boolean;
   vpeHardwareSupported: boolean;
