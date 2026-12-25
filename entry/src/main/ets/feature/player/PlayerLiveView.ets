@@ -11,6 +11,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
+import { isLiveDanmakuVisualEqual, resolveLiveDanmakuRowKey } from '../../core/live/LiveEmoteProtocol';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   DANMAKU_SEND_COLORS,
@@ -346,13 +347,13 @@ export struct PlayerLivePanelView {
       const dm: LiveDanmakuMsg = src[i];
       rows.push({
         dm: dm,
-        key: dm.id
+        key: resolveLiveDanmakuRowKey(dm.id)
       });
     }
     this.liveDanmakuSource.sync(
       rows,
       (row: LiveDanmakuRow) => row.key,
-      (a: LiveDanmakuRow, b: LiveDanmakuRow) => a.key === b.key && a.dm === b.dm
+      (a: LiveDanmakuRow, b: LiveDanmakuRow) => a.key === b.key && isLiveDanmakuVisualEqual(a.dm, b.dm)
     );
   }
 
@@ -488,7 +489,7 @@ export struct PlayerLivePanelView {
                 }
                 Column() {
                   LiveChatMessageContent({
-                    dmId: row.dm.id,
+                    dmId: row.key,
                     senderPrefix: formatLiveSenderPrefix(row.dm.uname),
                     isSelf: row.dm.isSelf === true,
                     content: row.dm.content,
@@ -516,7 +517,7 @@ export struct PlayerLivePanelView {
                 bottom: this.liveBoxLayout().rowPadV
               })
               .borderRadius(this.liveBoxLayout().rowRadius)
-              .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
+              .backgroundColor(this.hasPickedMsg && resolveLiveDanmakuRowKey(this.pickedMsgId) === row.key
                 ? this.pal.accentSoft
                 : (this.liveBoxLayout().showCardBg ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent))
               .border(this.liveBoxLayout().showBottomDivider

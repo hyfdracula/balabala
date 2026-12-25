@@ -23,6 +23,10 @@ export interface LiveSendDanmakuOutcome {
   idStr: string;
   dmType: number;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  senderUid?: number;
+  senderUname?: string;
+  medalName?: string;
+  medalLevel?: number;
 }
 
 export interface ParsedLiveWsEmoteData {
@@ -427,6 +431,10 @@ export function parseLiveSendResponse(
   let idStr: string = '';
   let dmType: number = 0;
   let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = undefined;
+  let senderUid: number = 0;
+  let senderUname: string = '';
+  let medalName: string = '';
+  let medalLevel: number = 0;
   const dataObj: Record<string, Object> | null = raw !== null ? asObj(raw['data']) : null;
   const modeInfo: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['mode_info']) : null;
   const extraObj: Record<string, Object> | null = modeInfo !== null ? parseJsonObjectSafe(modeInfo['extra']) : null;
@@ -435,13 +443,35 @@ export function parseLiveSendResponse(
     dmType = asNum(extraObj['dm_type'], 0);
     inlineEmotes = parseInlineEmotsDict(extraObj['emots']);
   }
+  if (modeInfo !== null) {
+    const userObj: Record<string, Object> | null = asObj(modeInfo['user']);
+    if (userObj !== null) {
+      senderUid = asNum(userObj['uid'], 0);
+      const baseObj: Record<string, Object> | null = asObj(userObj['base']);
+      if (baseObj !== null) {
+        senderUname = asStr(baseObj['name']).trim();
+      }
+      if (senderUname === '') {
+        senderUname = asStr(userObj['uname']).trim();
+      }
+      const medalObj: Record<string, Object> | null = asObj(userObj['medal']);
+      if (medalObj !== null) {
+        medalName = asStr(medalObj['name']).trim();
+        medalLevel = asNum(medalObj['level'], 0);
+      }
+    }
+  }
   return {
     ok: true,
     code: 0,
     errorMsg: '',
     idStr: idStr,
     dmType: dmType,
-    inlineEmotes: inlineEmotes
+    inlineEmotes: inlineEmotes,
+    senderUid: senderUid > 0 ? senderUid : undefined,
+    senderUname: senderUname !== '' ? senderUname : undefined,
+    medalName: medalName !== '' ? medalName : undefined,
+    medalLevel: medalLevel > 0 ? medalLevel : undefined
   };
 }
 
@@ -821,6 +851,9 @@ export function isLiveSelfEchoMatch(
 }
 
 function stripLiveSelfIdPrefix(id: string): string {
+  if (id.startsWith('self_live_ts_')) {
+    return id.substring(13);
+  }
   if (id.startsWith('self_live_')) {
     return id.substring(10);
   }
@@ -833,7 +866,136 @@ function stripLiveSelfIdPrefix(id: string): string {
   return id;
 }
 
-/** 将 WS 回推的本人真实弹幕合并覆盖先前乐观插入的本地占位项，避免聊天流出现两条重复消息 */
+function isGenericLiveSenderName(uname: string): boolean {
+  const clean: string = uname.trim();
+  return clean === '' || clean === '我' || clean === '观众';
+}
+
+function cloneLiveDanmakuWithOverrides(
+  base: LiveDanmakuMsg,
+  uname: string,
+  isSelf: boolean,
+  inlineEmotes?: Record<string, LiveDanmakuEmote>,
+  sticker?: LiveDanmakuEmote
+): LiveDanmakuMsg {
+  return {
+    id: base.id,
+    uname: uname,
+    uid: base.uid,
+    content: base.content,
+    colorHex: base.colorHex,
+    medalName: base.medalName,
+    medalLevel: base.medalLevel,
+    timeSec: base.timeSec,
+    mode: base.mode,
+    fontSize: base.fontSize,
+    isSelf: isSelf,
+    dmType: base.dmType,
+    sticker: sticker,
+    inlineEmotes: inlineEmotes
+  };
+}
+
+/**
+ * 将带服务端 `id_str` 的本人乐观弹幕（`self_live_<idStr>`）与 WS 回推弹幕（`ldm_<idStr>`）归一化为同一列表渲染键，
+ * 避免 WS 回推合并替换时触发 `LazyForEach` 键变更、`onDataReloaded()` 整表重载与行闪烁。
+ */
+export function resolveLiveDanmakuRowKey(id: string): string {
+  if (id.startsWith('self_live_') && !id.startsWith('self_live_ts_')) {
+    const core: string = id.substring(10);
+    if (core !== '') {
+      return 'ldm_' + core;
+    }
+  }
+  return id;
+}
+
+function areLiveInlineEmotesEqual(
+  a?: Record<string, LiveDanmakuEmote>,
+  b?: Record<string, LiveDanmakuEmote>
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  const keysA: string[] = Object.keys(a);
+  const keysB: string[] = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (let i = 0; i < keysA.length; i++) {
+    const k: string = keysA[i];
+    const ea: LiveDanmakuEmote | undefined = a[k];
+    const eb: LiveDanmakuEmote | undefined = b[k];
+    if (ea === undefined || eb === undefined || ea.url !== eb.url) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 判断两条同键直播聊天消息的所有可见渲染字段是否完全一致，用于消除 WS 回推零差异合并时的多余重绘 */
+export function isLiveDanmakuVisualEqual(a: LiveDanmakuMsg, b: LiveDanmakuMsg): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (
+    a.uname !== b.uname ||
+    a.uid !== b.uid ||
+    (a.isSelf === true) !== (b.isSelf === true) ||
+    a.content !== b.content ||
+    a.medalName !== b.medalName ||
+    a.medalLevel !== b.medalLevel ||
+    (a.dmType ?? 0) !== (b.dmType ?? 0)
+  ) {
+    return false;
+  }
+  const sa: LiveDanmakuEmote | undefined = a.sticker;
+  const sb: LiveDanmakuEmote | undefined = b.sticker;
+  if (sa !== sb) {
+    if (
+      sa === undefined ||
+      sb === undefined ||
+      sa.url !== sb.url ||
+      sa.emoticonUnique !== sb.emoticonUnique ||
+      sa.emoji !== sb.emoji ||
+      sa.width !== sb.width ||
+      sa.height !== sb.height
+    ) {
+      return false;
+    }
+  }
+  return areLiveInlineEmotesEqual(a.inlineEmotes, b.inlineEmotes);
+}
+
+/** 检查同 `id_str` 的服务端确认弹幕是否已提前经 WebSocket 抵达（防止 WS 先于 HTTP 回包时重复上屏） */
+export function hasConfirmedLiveDanmakuByIdStr(
+  existing: LiveDanmakuMsg[],
+  pendingBatch: LiveDanmakuMsg[],
+  idStr: string
+): boolean {
+  const cleanId: string = idStr.trim();
+  if (cleanId === '') {
+    return false;
+  }
+  for (let i = existing.length - 1; i >= Math.max(0, existing.length - 30); i--) {
+    const dm: LiveDanmakuMsg = existing[i];
+    if (!dm.id.startsWith('self_live_') && stripLiveSelfIdPrefix(dm.id) === cleanId) {
+      return true;
+    }
+  }
+  for (let i = pendingBatch.length - 1; i >= 0; i--) {
+    const dm: LiveDanmakuMsg = pendingBatch[i];
+    if (!dm.id.startsWith('self_live_') && stripLiveSelfIdPrefix(dm.id) === cleanId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 将 WS 回推的本人真实弹幕合并覆盖先前乐观插入的本地占位项，并反向兜底 WS 早于 HTTP 回包场景，避免聊天流双条重复 */
 export function mergeLiveDanmakusWithSelfDedup(
   existing: LiveDanmakuMsg[],
   incoming: LiveDanmakuMsg[],
@@ -844,12 +1006,31 @@ export function mergeLiveDanmakusWithSelfDedup(
     const item: LiveDanmakuMsg = incoming[i];
     let replaced: boolean = false;
     if (item.isSelf === true) {
+      const incomingIsOptimistic: boolean = item.id.startsWith('self_live_');
+      const incomingHasServerId: boolean = incomingIsOptimistic && !item.id.startsWith('self_live_ts_');
       const itemCoreId: string = stripLiveSelfIdPrefix(item.id);
       for (let j = out.length - 1; j >= Math.max(0, out.length - 25); j--) {
         const prev: LiveDanmakuMsg = out[j];
+        if (incomingIsOptimistic) {
+          if (prev.id === item.id) {
+            out[j] = item;
+            replaced = true;
+            break;
+          }
+          if (incomingHasServerId && itemCoreId !== '' && !prev.id.startsWith('self_live_') &&
+            stripLiveSelfIdPrefix(prev.id) === itemCoreId) {
+            if (prev.isSelf !== true) {
+              out[j] = cloneLiveDanmakuWithOverrides(prev, prev.uname, true, prev.inlineEmotes, prev.sticker);
+            }
+            replaced = true;
+            break;
+          }
+          continue;
+        }
         if (prev.isSelf !== true || !prev.id.startsWith('self_live_')) {
           continue;
         }
+        const prevHasServerId: boolean = !prev.id.startsWith('self_live_ts_');
         const prevCoreId: string = stripLiveSelfIdPrefix(prev.id);
         const sameSticker: boolean = prev.sticker !== undefined && item.sticker !== undefined &&
           prev.sticker.emoticonUnique !== '' &&
@@ -857,9 +1038,22 @@ export function mergeLiveDanmakusWithSelfDedup(
         const sameText: boolean = prev.sticker === undefined && item.sticker === undefined &&
           prev.content === item.content;
         const sameId: boolean = prev.id === item.id ||
-          (itemCoreId.length >= 8 && prevCoreId === itemCoreId);
+          (prevHasServerId && itemCoreId.length >= 8 && prevCoreId === itemCoreId);
         if (sameId || sameSticker || sameText) {
-          out[j] = item;
+          const keepPrevName: boolean = isGenericLiveSenderName(item.uname) && !isGenericLiveSenderName(prev.uname);
+          const keepPrevInline: boolean = item.inlineEmotes === undefined && prev.inlineEmotes !== undefined;
+          const keepPrevSticker: boolean = item.sticker === undefined && prev.sticker !== undefined;
+          if (keepPrevName || keepPrevInline || keepPrevSticker) {
+            out[j] = cloneLiveDanmakuWithOverrides(
+              item,
+              keepPrevName ? prev.uname : item.uname,
+              true,
+              keepPrevInline ? prev.inlineEmotes : item.inlineEmotes,
+              keepPrevSticker ? prev.sticker : item.sticker
+            );
+          } else {
+            out[j] = item;
+          }
           replaced = true;
           break;
         }

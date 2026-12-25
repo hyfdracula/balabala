@@ -3633,8 +3633,20 @@ struct Index {
         }
       })
 
-      // 全局悬浮迷你音频播放条（独立「听」模式跨页常驻）
-      AudioMiniBar()
+      // 全局悬浮迷你音频播放条（独立「听」模式跨页常驻；视频后台听模式下点击直返详情页恢复画面）
+      AudioMiniBar({
+        onOpenVideo: (p: PlayerRouteParam) => {
+          HeroTransition.clearPendingPlayerSource();
+          if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
+            PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
+          } else if (p.isLive !== true && p.bvid !== '') {
+            PlayPreloadCache.warmVideo(p.bvid, p.cid);
+          }
+          p.forcePlayerPage = true;
+          p.forceVideoMode = true;
+          pushFreshPlayerRoute(this.stack, p);
+        }
+      })
 
       // 顶层液态玻璃弹簧 Toast 宿主
       Row() {

@@ -51,6 +51,8 @@ export interface PlayerRouteParam {
   routeToken?: number;
   forcePlayerPage?: boolean;
   fromInAppPip?: boolean;
+  fromBgListen?: boolean;
+  bgListenWasPlaying?: boolean;
   forceVideoMode?: boolean;
   startLandscapeFullscreen?: boolean;
   fromStoryLandscapeFs?: boolean;
@@ -1005,6 +1007,9 @@ export interface AudioTrackItem {
   partLabel?: string;
   isLive?: boolean;
   roomId?: number;
+  isBangumi?: boolean;
+  seasonId?: number;
+  epId?: number;
   localFilePath?: string;
   sourceTag?: string;
 }

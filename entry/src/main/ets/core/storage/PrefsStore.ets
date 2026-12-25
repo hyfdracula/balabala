@@ -572,6 +572,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerSplitDragResizeOn: boolean; // 左右分栏与下方双栏交界处显示可拖拽分割手柄，按住左右滑动实时调节评论区大小（默认关闭，保持原有静态分栏）
   playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
   portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
+  portraitVideoDefaultExpand: boolean; // 竖屏视频进入普通播放页时默认展开半屏舞台（默认开启，对齐官方体验；关闭后保持原 16:9 初始态）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -678,6 +679,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerQuickAudioBtn: boolean; // 播放页与竖屏顶栏展示听音乐快捷圆钮（默认关闭，保留简洁顶栏）
   playerAudioQuickTarget: string; // 'in_player' | 'music_page'（顶栏听音乐快键单击默认行为：页内听视频 / 直达全屏听音乐页）
   rememberAudioOnlyMode: boolean; // 记住「听视频」纯音频状态并在新点播视频自动延续（默认关闭，保留每次恢复画面）
+  autoBgListenOnLeave: boolean; // 后台听视频模式：离开详情页或切系统后台自动切音频，返回应用拉起播控，切回前台/点播控恢复视频（默认关闭）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -980,6 +982,7 @@ export function defaultAppSettings(): AppSettings {
     playerSplitDragResizeOn: false,
     playerDualSplitRatio: 0,
     portraitVideoPullExpand: true,
+    portraitVideoDefaultExpand: true,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1084,6 +1087,7 @@ export function defaultAppSettings(): AppSettings {
     playerQuickAudioBtn: false,
     playerAudioQuickTarget: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
     rememberAudioOnlyMode: false,
+    autoBgListenOnLeave: false,
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -1718,6 +1722,7 @@ export class PrefsStore {
         out.playerSplitDragResizeOn = mergeBool('playerSplitDragResizeOn', def.playerSplitDragResizeOn);
         out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
         out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
+        out.portraitVideoDefaultExpand = mergeBool('portraitVideoDefaultExpand', def.portraitVideoDefaultExpand);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -1880,6 +1885,7 @@ export class PrefsStore {
           mergeStr('playerAudioQuickTarget', def.playerAudioQuickTarget)
         );
         out.rememberAudioOnlyMode = mergeBool('rememberAudioOnlyMode', def.rememberAudioOnlyMode);
+        out.autoBgListenOnLeave = mergeBool('autoBgListenOnLeave', def.autoBgListenOnLeave);
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -2914,6 +2920,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
+    AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
@@ -2949,6 +2956,7 @@ export class PrefsStore {
       normalizePlayerAudioQuickTarget(cfg.playerAudioQuickTarget)
     );
     AppStorage.setOrCreate(StorageKeys.REMEMBER_AUDIO_ONLY_MODE, cfg.rememberAudioOnlyMode);
+    AppStorage.setOrCreate(StorageKeys.AUTO_BG_LISTEN_ON_LEAVE, cfg.autoBgListenOnLeave);
     AppStorage.setOrCreate(
       StorageKeys.PLAYER_ACTION_BAR_KEY,
       playerActionBarConfigSignature(normalizePlayerActionBarConfig(cfg.playerActionBar))

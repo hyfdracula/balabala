@@ -410,6 +410,7 @@ export class AvPlayerController implements SystemMediaHost {
   private hadFatalError: boolean = false;
   private audioOnlyActive: boolean = false;
   private pureAudioStream: boolean = false;
+  private bgPlayStrictlyFollowsPref: boolean = false;
   private pausedByAudioInterrupt: boolean = false;
   private userPausedIntent: boolean = false;
   private pendingPlayPauseIntent: PendingPlayPauseIntent = '';
@@ -655,6 +656,19 @@ export class AvPlayerController implements SystemMediaHost {
 
   isAudioOnlyActive(): boolean {
     return this.audioOnlyActive;
+  }
+
+  /** 控制纯音频态是否严格服从「后台播放」开关（供 #617 自动后台听视频模式隔离，不影响既有手动听视频/听音乐） */
+  setBgPlayStrictlyFollowsPref(strict: boolean): void {
+    this.bgPlayStrictlyFollowsPref = strict;
+  }
+
+  wasPlayingBeforeBackground(): boolean {
+    return this.wasPlayingBeforeBg;
+  }
+
+  isPausedForBackgroundDisabled(): boolean {
+    return this.pausedForBgDisabled;
   }
 
   isLiveStreamMode(): boolean {
@@ -1843,6 +1857,9 @@ export class AvPlayerController implements SystemMediaHost {
 
   /** 当前控制器是否允许在退后台/息屏期间继续播放（听视频模式、画中画、退后台自动画中画就绪或开启「后台播放」设置） */
   canPlayInBackground(): boolean {
+    if (this.bgPlayStrictlyFollowsPref) {
+      return this.pipActive || this.isAutoPiPArmed() || PrefsStore.settings().bgPlay;
+    }
     return this.audioOnlyActive || this.pipActive || this.isAutoPiPArmed() || PrefsStore.settings().bgPlay;
   }
 

@@ -82,6 +82,7 @@ export interface PanelSwipeGestureRejectInput {
   commentTextSelecting?: boolean;
   introTextSelecting?: boolean;
   portraitExpandDragging?: boolean;
+  videoCollapseDragging?: boolean;
 }
 
 export interface InfoPanelHitTestBlockInput {
@@ -283,7 +284,8 @@ export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureReje
     input.anySheetOpen ||
     input.commentTextSelecting === true ||
     input.introTextSelecting === true ||
-    input.portraitExpandDragging === true;
+    input.portraitExpandDragging === true ||
+    input.videoCollapseDragging === true;
 }
 
 /**

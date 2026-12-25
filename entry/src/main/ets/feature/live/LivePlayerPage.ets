@@ -15,6 +15,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
+  AccountProfile,
   DanmakuItem,
   FansMedalItem,
   InAppPipPayload,
@@ -26,6 +27,7 @@ import {
   LiveQualityOption,
   LiveSuperChatMsg,
   PlayerRouteParam,
+  SavedAccountEntry,
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
@@ -41,6 +43,7 @@ import {
   playerShouldEnterLandscapeFsOnAppear,
   playerShouldPreserveLandscapeOnPageExit
 } from '../player/PlayerLandscapeDeskRules';
+import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
 import {
@@ -53,6 +56,7 @@ import {
   UpCollectionsPage
 } from '../../core/api/BiliUserApi';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import {
@@ -69,11 +73,13 @@ import { shouldReviveLiveWsOnForeground } from '../../core/danmaku/DanmakuResili
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
 import {
   extractInlineEmoteUrlMap,
+  hasConfirmedLiveDanmakuByIdStr,
   isLiveEmoteLocked,
   isLiveSelfEchoMatch,
   LiveRecentSentMark,
   LiveSendDanmakuOutcome,
   mergeLiveDanmakusWithSelfDedup,
+  resolveLiveDanmakuRowKey,
   resolveLiveEmoteLockHint
 } from '../../core/live/LiveEmoteProtocol';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
@@ -220,10 +226,12 @@ import { VolPanelWarmPolicyInput } from '../player/PlayerVolumeRules';
 import {
   computeLiveAnchorSubtitle,
   isLiveDanmakuBlocked,
+  LiveSelfSenderIdentity,
   mergeLiveSuperChat,
   pruneExpiredLiveSuperChats,
   resolveLiveQualityBadge,
-  resolveLiveQualityOptions
+  resolveLiveQualityOptions,
+  resolveLiveSelfSenderIdentity
 } from './LivePlayerHelpers';
 
 /**
@@ -429,6 +437,11 @@ export struct LivePlayerPage {
     idStr: '',
     sentAtMs: 0
   };
+  private sessionSelfUid: number = 0;
+  private sessionSelfUname: string = '';
+  private sessionSelfMedalName: string = '';
+  private sessionSelfMedalLevel: number = 0;
+  private selfProfileWarmStarted: boolean = false;
   private ownerStatsSeq: number = 0;
   private gestureStartY: number = 0;
   private gestureStartX: number = 0;
@@ -2357,6 +2370,10 @@ export struct LivePlayerPage {
         this.liveHistoryLoadedRoomId = 0;
         this.liveEmotesPrefetchedRoomId = 0;
         this.lastLiveSentMark = { text: '', emoticonUnique: '', idStr: '', sentAtMs: 0 };
+        this.sessionSelfUid = 0;
+        this.sessionSelfUname = '';
+        this.sessionSelfMedalName = '';
+        this.sessionSelfMedalLevel = 0;
         this.dmHitBridge.clearLive();
       } else {
         this.clearLiveDanmakuBatch();
@@ -2369,6 +2386,7 @@ export struct LivePlayerPage {
           this.scheduleLiveChatScrollToBottom(false, true);
         }
       }
+      this.ensureSelfProfileWarm();
       const wsRoomId: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : roomId;
       this.connectLiveWs(wsRoomId);
       if (this.liveDanmakus.length === 0) {
@@ -2452,9 +2470,15 @@ export struct LivePlayerPage {
       return;
     }
     const filtered: LiveDanmakuMsg[] = [];
+    const myMid: number = this.resolveCurrentSelfMid();
     for (let i = 0; i < hist.length; i++) {
-      if (!isLiveDanmakuBlocked(hist[i], this.dmPrefs.blockedWords, this.dmPrefs.blockedHashes)) {
-        filtered.push(hist[i]);
+      const item: LiveDanmakuMsg = hist[i];
+      if (myMid > 0 && item.uid > 0 && item.uid === myMid) {
+        item.isSelf = true;
+        this.recordSessionSelfIdentity(item.uid, item.uname, '', 0, false, false);
+      }
+      if (!isLiveDanmakuBlocked(item, this.dmPrefs.blockedWords, this.dmPrefs.blockedHashes)) {
+        filtered.push(item);
       }
     }
     if (filtered.length === 0) {
@@ -2607,6 +2631,87 @@ export struct LivePlayerPage {
     });
   }
 
+  private resolveCurrentSelfMid(): number {
+    const cookieMid: number = BiliHttp.cookieMid();
+    if (cookieMid > 0) {
+      return cookieMid;
+    }
+    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+    if (cached !== null && cached.isLogin && cached.mid > 0) {
+      return Math.floor(cached.mid);
+    }
+    return 0;
+  }
+
+  private resolveSelfSenderIdentity(res?: LiveSendDanmakuOutcome): LiveSelfSenderIdentity {
+    const cookieMid: number = BiliHttp.cookieMid();
+    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+    const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+    return resolveLiveSelfSenderIdentity({
+      responseUname: res !== undefined ? res.senderUname : undefined,
+      responseUid: res !== undefined ? res.senderUid : undefined,
+      responseMedalName: res !== undefined ? res.medalName : undefined,
+      responseMedalLevel: res !== undefined ? res.medalLevel : undefined,
+      cookieMid: cookieMid,
+      cachedProfile: cached,
+      savedAccounts: saved,
+      sessionUid: this.sessionSelfUid,
+      sessionUname: this.sessionSelfUname,
+      sessionMedalName: this.sessionSelfMedalName,
+      sessionMedalLevel: this.sessionSelfMedalLevel
+    });
+  }
+
+  private recordSessionSelfIdentity(
+    uid: number,
+    uname: string,
+    medalName: string,
+    medalLevel: number,
+    updateMedal: boolean,
+    clearMedalIfEmpty: boolean
+  ): void {
+    const myMid: number = this.resolveCurrentSelfMid();
+    const effectiveUid: number = uid > 0 ? Math.floor(uid) : myMid;
+    if (myMid > 0 && effectiveUid > 0 && effectiveUid !== myMid) {
+      return;
+    }
+    if (effectiveUid > 0) {
+      if (this.sessionSelfUid > 0 && this.sessionSelfUid !== effectiveUid) {
+        this.sessionSelfUname = '';
+        this.sessionSelfMedalName = '';
+        this.sessionSelfMedalLevel = 0;
+      }
+      this.sessionSelfUid = effectiveUid;
+    }
+    const cleanName: string = uname.trim();
+    if (cleanName !== '' && cleanName !== '我' && cleanName !== '观众' && cleanName !== '点击登录 B 站账号') {
+      this.sessionSelfUname = cleanName;
+    }
+    if (updateMedal) {
+      const cleanMedal: string = medalName.trim();
+      const cleanLevel: number = Number.isFinite(medalLevel) ? Math.floor(medalLevel) : 0;
+      if (cleanMedal !== '' && cleanLevel > 0) {
+        this.sessionSelfMedalName = cleanMedal;
+        this.sessionSelfMedalLevel = cleanLevel;
+      } else if (clearMedalIfEmpty) {
+        this.sessionSelfMedalName = '';
+        this.sessionSelfMedalLevel = 0;
+      }
+    }
+  }
+
+  private ensureSelfProfileWarm(): void {
+    if (!BiliHttp.hasLoginCookie() || this.selfProfileWarmStarted) {
+      return;
+    }
+    const probe: LiveSelfSenderIdentity = this.resolveSelfSenderIdentity();
+    if (probe.uname !== '' && probe.uname !== '我') {
+      return;
+    }
+    this.selfProfileWarmStarted = true;
+    void BiliAuthApi.fetchProfileWithStatus();
+  }
+
   private appendLocalLiveChatMsg(localMsg: LiveDanmakuMsg): void {
     const merged: LiveDanmakuMsg[] = mergeLiveDanmakusWithSelfDedup(this.liveDanmakus, [localMsg], 180);
     this.liveDanmakus = merged;
@@ -2631,13 +2736,23 @@ export struct LivePlayerPage {
     const merged: LiveDanmakuMsg[] = mergeLiveDanmakusWithSelfDedup(this.liveDanmakus, incoming, 180);
     const trimmedHead: boolean = prevLen + incoming.length > 180;
     this.liveDanmakus = merged;
+    if (this.pickedLiveMsg !== null && this.pickedLiveMsg.id.startsWith('self_live_')) {
+      const pickedRowKey: string = resolveLiveDanmakuRowKey(this.pickedLiveMsg.id);
+      for (let i = merged.length - 1; i >= Math.max(0, merged.length - 30); i--) {
+        if (resolveLiveDanmakuRowKey(merged[i].id) === pickedRowKey && merged[i].id !== this.pickedLiveMsg.id) {
+          this.pickedLiveMsg = merged[i];
+          break;
+        }
+      }
+    }
     if (this.liveChatAutoScroll && !this.isFullscreen) {
       const now: number = Date.now();
       const useSmooth: boolean = !wasEmpty && !trimmedHead && incoming.length <= 2 &&
         (now - this.lastLiveChatSmoothScrollMs) >= 360;
       this.scheduleLiveChatScrollToBottom(useSmooth, wasEmpty || trimmedHead);
     } else {
-      this.liveChatUnread += incoming.length;
+      const netAdded: number = trimmedHead ? incoming.length : Math.max(0, merged.length - prevLen);
+      this.liveChatUnread += netAdded;
     }
   }
 
@@ -2662,10 +2777,12 @@ export struct LivePlayerPage {
         if (this.pageDisposed || isLiveDanmakuBlocked(msg, this.dmPrefs.blockedWords, this.dmPrefs.blockedHashes)) {
           return;
         }
-        const myMid: number = BiliHttp.cookieMid();
+        const myMid: number = this.resolveCurrentSelfMid();
         const isEchoSelf: boolean = isLiveSelfEchoMatch(msg, this.lastLiveSentMark, Date.now(), myMid);
-        if (isEchoSelf) {
+        const isSelfByUid: boolean = myMid > 0 && msg.uid > 0 && msg.uid === myMid;
+        if (isEchoSelf || isSelfByUid) {
           msg.isSelf = true;
+          this.recordSessionSelfIdentity(msg.uid, msg.uname, msg.medalName, msg.medalLevel, true, isEchoSelf);
         }
         if (!isEchoSelf) {
           const skipStickerOverlay: boolean = msg.sticker !== undefined && msg.sticker.inPlayerArea === 0;
@@ -2781,29 +2898,47 @@ export struct LivePlayerPage {
           LiveEmoteApi.getRoomInlineUrls(rid),
           (tok: string): string => BiliEmoteApi.lookupUrl(tok)
         );
-        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_' + String(nowMs));
-        const selfOverlay: DanmakuItem = {
-          id: selfId,
-          progressMs: 0,
-          mode: sendMode,
-          fontSize: 25,
-          colorHex: danmakuColorHexOf(sendColor),
-          content: msg,
-          weight: 10,
-          senderName: '我',
-          isSelf: true,
-          dmType: 0,
-          inlineEmoteUrls: inlineUrls
-        };
-        this.dmHitBridge.pushLocal(selfOverlay);
+        const selfIdentity: LiveSelfSenderIdentity = this.resolveSelfSenderIdentity(res);
+        if (res.senderUname !== undefined || res.medalName !== undefined) {
+          this.recordSessionSelfIdentity(
+            res.senderUid ?? selfIdentity.uid,
+            res.senderUname ?? '',
+            res.medalName ?? '',
+            res.medalLevel ?? 0,
+            res.medalName !== undefined,
+            false
+          );
+        }
+        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_ts_' + String(nowMs));
+        const alreadyConfirmedByWs: boolean = hasConfirmedLiveDanmakuByIdStr(
+          this.liveDanmakus,
+          this.liveDanmakuBatch,
+          res.idStr
+        );
+        if (!alreadyConfirmedByWs) {
+          const selfOverlay: DanmakuItem = {
+            id: selfId,
+            progressMs: 0,
+            mode: sendMode,
+            fontSize: 25,
+            colorHex: danmakuColorHexOf(sendColor),
+            content: msg,
+            weight: 10,
+            senderName: selfIdentity.uname,
+            isSelf: true,
+            dmType: 0,
+            inlineEmoteUrls: inlineUrls
+          };
+          this.dmHitBridge.pushLocal(selfOverlay);
+        }
         this.appendLocalLiveChatMsg({
           id: selfId,
-          uname: '我',
-          uid: BiliHttp.cookieMid(),
+          uname: selfIdentity.uname,
+          uid: selfIdentity.uid,
           content: msg,
           colorHex: danmakuColorHexOf(sendColor),
-          medalName: '',
-          medalLevel: 0,
+          medalName: selfIdentity.medalName,
+          medalLevel: selfIdentity.medalLevel,
           timeSec: Math.floor(nowMs / 1000),
           mode: sendMode,
           fontSize: 25,
@@ -2869,8 +3004,24 @@ export struct LivePlayerPage {
           inPlayerArea: item.inPlayerArea,
           bulgeDisplay: item.bulgeDisplay
         };
-        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_' + String(nowMs));
-        if (item.inPlayerArea !== 0) {
+        const selfIdentity: LiveSelfSenderIdentity = this.resolveSelfSenderIdentity(res);
+        if (res.senderUname !== undefined || res.medalName !== undefined) {
+          this.recordSessionSelfIdentity(
+            res.senderUid ?? selfIdentity.uid,
+            res.senderUname ?? '',
+            res.medalName ?? '',
+            res.medalLevel ?? 0,
+            res.medalName !== undefined,
+            false
+          );
+        }
+        const selfId: string = res.idStr !== '' ? ('self_live_' + res.idStr) : ('self_live_ts_' + String(nowMs));
+        const alreadyConfirmedByWs: boolean = hasConfirmedLiveDanmakuByIdStr(
+          this.liveDanmakus,
+          this.liveDanmakuBatch,
+          res.idStr
+        );
+        if (item.inPlayerArea !== 0 && !alreadyConfirmedByWs) {
           const selfOverlay: DanmakuItem = {
             id: selfId,
             progressMs: 0,
@@ -2879,7 +3030,7 @@ export struct LivePlayerPage {
             colorHex: danmakuColorHexOf(sendColor),
             content: item.emoji,
             weight: 10,
-            senderName: '我',
+            senderName: selfIdentity.uname,
             isSelf: true,
             dmType: 1,
             stickerUrl: item.url,
@@ -2891,12 +3042,12 @@ export struct LivePlayerPage {
         }
         this.appendLocalLiveChatMsg({
           id: selfId,
-          uname: '我',
-          uid: BiliHttp.cookieMid(),
+          uname: selfIdentity.uname,
+          uid: selfIdentity.uid,
           content: item.emoji,
           colorHex: danmakuColorHexOf(sendColor),
-          medalName: '',
-          medalLevel: 0,
+          medalName: selfIdentity.medalName,
+          medalLevel: selfIdentity.medalLevel,
           timeSec: Math.floor(nowMs / 1000),
           mode: sendMode,
           fontSize: 25,
@@ -3284,6 +3435,7 @@ export struct LivePlayerPage {
     this.pageDisposed = false;
     this.pageActive = true;
     this.userOverrodeAspectInVideo = false;
+    AudioPlayerManager.shared().pauseForVideoPlayerEntry();
     HeroTransition.clearPendingPlayerSource();
     const cfg: AppSettings = PrefsStore.settings();
     this.syncAutoRotatePrefsState(cfg);
@@ -3491,6 +3643,8 @@ export struct LivePlayerPage {
           Haptics.soft();
           void BiliUserApi.wearFansMedal(0).then((ok: boolean) => {
             if (ok) {
+              this.sessionSelfMedalName = '';
+              this.sessionSelfMedalLevel = 0;
               Toast.ok('已卸下粉丝勋章');
               this.medalSheetOpen = false;
             } else {
@@ -3501,6 +3655,8 @@ export struct LivePlayerPage {
           Haptics.confirm();
           void BiliUserApi.wearFansMedal(medalId).then((ok: boolean) => {
             if (ok) {
+              this.sessionSelfMedalName = '';
+              this.sessionSelfMedalLevel = 0;
               Toast.ok('已佩戴「' + medalName + '」');
               this.medalSheetOpen = false;
             } else {
@@ -4783,7 +4939,9 @@ export struct LivePlayerPage {
             this.pickedLiveMsg = null;
           },
           onTogglePickMsg: (dm: LiveDanmakuMsg) => {
-            this.pickedLiveMsg = (this.pickedLiveMsg !== null && this.pickedLiveMsg.id === dm.id) ? null : dm;
+            const samePicked: boolean = this.pickedLiveMsg !== null &&
+              resolveLiveDanmakuRowKey(this.pickedLiveMsg.id) === resolveLiveDanmakuRowKey(dm.id);
+            this.pickedLiveMsg = samePicked ? null : dm;
           },
           onListAreaChange: (oldH: number, newH: number) => {
             if (this.liveChatAutoScroll && !this.isFullscreen && this.liveDanmakus.length > 0 &&

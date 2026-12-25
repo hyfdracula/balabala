@@ -28,6 +28,13 @@ import {
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds
 } from './PlayerPortraitExpandRules';
+import {
+  VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+  VideoCollapseBounds,
+  clampVideoCollapseProgress,
+  resolveVideoCollapseBounds,
+  resolveVideoCollapseStageHeight
+} from './PlayerVideoCollapseRules';
 
 export {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -108,9 +115,11 @@ export interface PlayerViewport {
   audioOnlyMode?: boolean;
   /** 是否处于下方双栏信息面板模式（双栏模式自动关闭单栏下拉放大） */
   bottomDualPanel?: boolean;
+  /** 暂停态评论区上滑收起视频的连续过渡进度 [0, 1]（0 = 完整展开，1 = 48vp 紧凑顶栏；未传时按 videoCollapsed 布尔回落） */
+  videoCollapseProgress?: number;
 }
 
-export const COLLAPSED_STAGE_HEIGHT_VP: number = 48;
+export const COLLAPSED_STAGE_HEIGHT_VP: number = VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
 
 function safeWinW(vp: PlayerViewport, fallback: number): number {
   return vp.winW > 100 ? vp.winW : fallback;
@@ -352,10 +361,31 @@ export function geoIsVideoCollapsedActive(vp: PlayerViewport, videoCollapsed: bo
   return videoCollapsed && !vp.isFullscreen && !geoIsWideSplitLayout(vp) && !vp.isLive;
 }
 
+/** 计算当前视口下评论区暂停态收起视频的安全高度边界（纯函数，复用于几何与手势解算）。 */
+export function geoVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds {
+  return resolveVideoCollapseBounds({
+    normalH: geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset),
+    isFullscreen: vp.isFullscreen,
+    isWideSplit: geoIsWideSplitLayout(vp),
+    isLive: vp.isLive
+  });
+}
+
 export function geoActivePortraitStageHeight(vp: PlayerViewport, videoCollapsed: boolean): number {
+  const normalH: number = geoResolvedPortraitStageHeight(vp);
+  if (vp.isFullscreen || geoIsWideSplitLayout(vp) || vp.isLive) {
+    return normalH;
+  }
+  if (vp.videoCollapseProgress !== undefined && Number.isFinite(vp.videoCollapseProgress)) {
+    const p: number = clampVideoCollapseProgress(vp.videoCollapseProgress);
+    if (p > 0) {
+      return resolveVideoCollapseStageHeight(normalH, p, COLLAPSED_STAGE_HEIGHT_VP);
+    }
+    return normalH;
+  }
   return geoIsVideoCollapsedActive(vp, videoCollapsed)
     ? COLLAPSED_STAGE_HEIGHT_VP
-    : geoResolvedPortraitStageHeight(vp);
+    : normalH;
 }
 
 /** 折叠屏/大屏展开态视频下方双栏（左简介推荐 / 右评论）是否满足开启条件（不含全屏期间的状态保持）。 */

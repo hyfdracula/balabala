@@ -4861,6 +4861,7 @@ export struct StoryPage {
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
     }
+    AudioPlayerManager.shared().pauseForVideoPlayerEntry();
     SafeArea.enterDarkSurface(this.darkBarToken);
     SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);

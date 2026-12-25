@@ -1,11 +1,14 @@
 /**
- * 竖屏视频页面下拉放大视频区域（对标官方 B 站竖屏详情页交互）纯逻辑引擎：
- * - 零 HarmonyOS SDK / ArkUI 依赖，可直接在 Node 回归单测覆盖多端几何、手势仲裁、速度提交与滚动锁闭；
- * - 严格保持默认进入态仍为既有 16:9 舞台高度，仅在竖屏/方形视频非全屏单栏状态下支持下拉平滑放大与上滑平滑恢复。
+ * 竖屏视频页面半屏展开与纯 GPU 拖拽缩放引擎（对标官方 B 站竖屏详情页交互）：
+ * - 零 HarmonyOS SDK / ArkUI 依赖，可直接在 Node 回归单测覆盖多端几何、默认半屏展开判定、手势仲裁、速度提交、纯 GPU 合成变换与滚动锁闭；
+ * - 支持竖屏/方形视频非全屏单栏进入默认半屏展开（可通过设置独立开关回退 16:9 初始态），并在拖拽与弹簧落位全程采用零重排纯 GPU 变换消除掉帧。
  */
 
-/** 设置开关「竖屏视频下拉放大舞台」默认值（默认开启，不改动进页初始 16:9 布局与既有手势） */
+/** 设置开关「竖屏视频下拉放大舞台」默认值（默认开启） */
 export const PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT: boolean = true;
+
+/** 设置开关「竖屏视频默认展开半屏」默认值（默认开启，对齐官方进入即半屏展开，关闭可回退 16:9 初始高度） */
+export const PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT: boolean = true;
 
 /** 有效放大净增最小阈值（vp）：若受短屏或窗口高度限制增幅不足该值，不启用下拉放大 */
 export const PORTRAIT_EXPAND_MIN_GAIN_VP: number = 64;
@@ -92,6 +95,57 @@ export interface PanelPullCaptureInput {
   windowRotating: boolean;
   orientationTransitioning: boolean;
   inVideoCollapseCooldown: boolean;
+  allowBidirectionalWhileCompositing?: boolean;
+}
+
+export interface PortraitAutoExpandInput {
+  eligible: boolean;
+  defaultExpandEnabled: boolean;
+  alreadyAppliedInSession: boolean;
+  userTouchedInSession: boolean;
+  videoCollapsed: boolean;
+  hasCommentJump: boolean;
+}
+
+export interface PortraitCompositorRenderBox {
+  w: number;
+  h: number;
+}
+
+export interface PortraitExpandCompositorInput {
+  compositing: boolean;
+  bounds: PortraitStageExpandBounds;
+  availH: number;
+  stageW: number;
+  visualStageH: number;
+  anchorBoxW: number;
+  anchorBoxH: number;
+  videoW: number;
+  videoH: number;
+  aspectMode: string;
+}
+
+export interface PortraitExpandCompositorPose {
+  active: boolean;
+  visualStageH: number;
+  stageLayoutH: number;
+  panelLayoutH: number;
+  panelMarginTop: number;
+  panelTranslateY: number;
+  fabTranslateY: number;
+  videoScaleX: number;
+  videoScaleY: number;
+  videoTranslateY: number;
+  bottomOverlayTranslateY: number;
+  centerOverlayTranslateY: number;
+  progress: number;
+}
+
+export interface ComposedPortraitVideoTransform {
+  scaleX: number;
+  scaleY: number;
+  translateX: number;
+  translateY: number;
 }
 
 export interface CenterVideoExpandInput {
@@ -233,7 +287,8 @@ export function resolvePortraitExpandDragStep(
     ? Math.max(bounds.normalH, Math.min(bounds.expandedH, startH))
     : bounds.normalH;
   const safeDy: number = Number.isFinite(deltaY) ? deltaY : 0;
-  const rawH: number = Math.round(clampedStart + safeDy);
+  // 0.5vp 亚像素量化：整数输入保持精确整数，同时消除高刷屏慢速拖拽时 1vp（~3px）阶梯微抖
+  const rawH: number = Math.round((clampedStart + safeDy) * 2) / 2;
   const stageH: number = Math.max(bounds.normalH, Math.min(bounds.expandedH, rawH));
   return {
     stageH: stageH,
@@ -315,6 +370,9 @@ export function shouldCapturePanelPullGesture(input: PanelPullCaptureInput): Pan
   if (absY <= absX * 1.25) {
     return 'none';
   }
+  if (input.allowBidirectionalWhileCompositing === true && input.activeListFromTop <= 4) {
+    return dy > 0 ? 'expand' : 'collapse';
+  }
   if (!input.isExpanded && dy > 0 && input.activeListFromTop <= 4) {
     return 'expand';
   }
@@ -322,6 +380,296 @@ export function shouldCapturePanelPullGesture(input: PanelPullCaptureInput): Pan
     return 'collapse';
   }
   return 'none';
+}
+
+/**
+ * 判定当前竖屏/方形视频会话是否应在进入或首次获知画幅尺寸时默认展开至半屏：
+ * - 需同时满足舞台具备展开资格（非全屏/非分栏/非双栏/非直播/非纯音频/下拉放大开关已开）且「默认展开半屏」开关已开；
+ * - 单视频会话仅自动展开一次，且用户手动收起/展开或显式定位到某条通知评论（commentJump）时绝不强行抢回展开态。
+ */
+export function resolvePortraitAutoExpandOnEnter(input: PortraitAutoExpandInput): boolean {
+  return input.eligible &&
+    input.defaultExpandEnabled &&
+    !input.alreadyAppliedInSession &&
+    !input.userTouchedInSession &&
+    !input.videoCollapsed &&
+    !input.hasCommentJump;
+}
+
+/**
+ * 纯函数计算指定舞台尺寸下的视频内容渲染框（与 `computeVideoRenderBox` 公式严格一致，零 SDK 依赖），
+ * 供纯 GPU 合成变换解算拖拽缩放倍率，杜绝拖拽期逐帧改写 XComponent / ColorSurfaceView 布局宽高。
+ */
+export function computePortraitCompositorRenderBox(
+  stageW: number,
+  stageH: number,
+  videoW: number,
+  videoH: number,
+  aspectMode: string
+): PortraitCompositorRenderBox {
+  const sw: number = Number.isFinite(stageW) && stageW > 1 ? stageW : 390;
+  const sh: number = Number.isFinite(stageH) && stageH > 1 ? stageH : 220;
+  if (aspectMode === 'stretch') {
+    return { w: sw, h: sh };
+  }
+  let targetRatio: number = (Number.isFinite(videoW) && videoW > 0 && Number.isFinite(videoH) && videoH > 0)
+    ? (videoW / videoH)
+    : (16 / 9);
+  if (aspectMode === '16:9') {
+    targetRatio = 16 / 9;
+  } else if (aspectMode === '4:3') {
+    targetRatio = 4 / 3;
+  } else if (aspectMode === '1:1') {
+    targetRatio = 1.0;
+  }
+  const stageRatio: number = sw / sh;
+  if (aspectMode === 'fill') {
+    if (targetRatio > stageRatio) {
+      return { w: Math.ceil(sh * targetRatio), h: sh };
+    }
+    return { w: sw, h: Math.ceil(sw / targetRatio) };
+  }
+  if (targetRatio > stageRatio) {
+    return { w: sw, h: Math.max(1, Math.round(sw / targetRatio)) };
+  }
+  return { w: Math.max(1, Math.round(sh * targetRatio)), h: sh };
+}
+
+/**
+ * 纯 GPU 零重排合成姿态解算器（拖拽期与松手弹簧落位期专用）：
+ * - 舞台容器锁定为 `expandedH`，底部信息面板锁定为 `availH - normalH` 并以 `marginTop = -spanVp` 锚定在 16:9 线，
+ *   两者主轴高度总和恰好等于 `availH`（零溢出、零重排、拖拽上滑不露底白、拖拽下滑不裁视频）；
+ * - 拖拽与弹簧全程仅驱动 GPU `translateY`（面板 / 底部控条 / 居中控件 / 悬浮发评键）与 GPU `scale/translateY`（视频 Surface），
+ *   彻底消除每帧 `Flex -> Swiper -> List -> Tabs` 全树重排、`XComponent/VPE` Surface 重建与 80+ 节点响应式风暴。
+ */
+export function resolvePortraitExpandCompositorPose(
+  input: PortraitExpandCompositorInput
+): PortraitExpandCompositorPose {
+  if (!input.compositing || !input.bounds.eligible || input.bounds.spanVp <= 0) {
+    return {
+      active: false,
+      visualStageH: input.bounds.normalH,
+      stageLayoutH: 0,
+      panelLayoutH: 0,
+      panelMarginTop: 0,
+      panelTranslateY: 0,
+      fabTranslateY: 0,
+      videoScaleX: 1,
+      videoScaleY: 1,
+      videoTranslateY: 0,
+      bottomOverlayTranslateY: 0,
+      centerOverlayTranslateY: 0,
+      progress: 0
+    };
+  }
+  const rawVis: number = Number.isFinite(input.visualStageH) && input.visualStageH > 0
+    ? input.visualStageH
+    : input.bounds.normalH;
+  const clampedH: number = Math.max(input.bounds.normalH, Math.min(input.bounds.expandedH, rawVis));
+  const safeAvailH: number = Number.isFinite(input.availH) && input.availH > input.bounds.normalH
+    ? input.availH
+    : (input.bounds.expandedH + PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP);
+  const panelLayoutH: number = Math.max(
+    PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP,
+    Math.round(safeAvailH - input.bounds.normalH)
+  );
+  const panelShiftY: number = clampedH - input.bounds.normalH;
+  const bottomOverlayTy: number = clampedH - input.bounds.expandedH;
+  const centerOverlayTy: number = bottomOverlayTy * 0.5;
+  const curBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
+    input.stageW,
+    clampedH,
+    input.videoW,
+    input.videoH,
+    input.aspectMode
+  );
+  const safeAnchorW: number = Number.isFinite(input.anchorBoxW) && input.anchorBoxW > 1 ? input.anchorBoxW : curBox.w;
+  const safeAnchorH: number = Number.isFinite(input.anchorBoxH) && input.anchorBoxH > 1 ? input.anchorBoxH : curBox.h;
+  const videoScaleX: number = Math.max(0.1, Math.min(4.0, curBox.w / safeAnchorW));
+  const videoScaleY: number = Math.max(0.1, Math.min(4.0, curBox.h / safeAnchorH));
+  return {
+    active: true,
+    visualStageH: clampedH,
+    stageLayoutH: input.bounds.expandedH,
+    panelLayoutH: panelLayoutH,
+    panelMarginTop: -input.bounds.spanVp,
+    panelTranslateY: panelShiftY,
+    fabTranslateY: panelShiftY === 0 ? 0 : -panelShiftY,
+    videoScaleX: videoScaleX,
+    videoScaleY: videoScaleY,
+    videoTranslateY: centerOverlayTy === 0 ? 0 : centerOverlayTy,
+    bottomOverlayTranslateY: bottomOverlayTy === 0 ? 0 : bottomOverlayTy,
+    centerOverlayTranslateY: centerOverlayTy === 0 ? 0 : centerOverlayTy,
+    progress: resolvePortraitExpandProgress(input.bounds, clampedH)
+  };
+}
+
+/** 合成用户双指缩放/镜像/平移与竖屏展开纯 GPU 合成变换，确保放大/镜像态下拖拽仍严丝合缝。 */
+export function composePortraitVideoTransform(
+  videoScale: number,
+  videoMirrored: boolean,
+  videoPanX: number,
+  videoPanY: number,
+  pose: PortraitExpandCompositorPose
+): ComposedPortraitVideoTransform {
+  const safeScale: number = Number.isFinite(videoScale) && videoScale > 0 ? videoScale : 1;
+  const safePanX: number = Number.isFinite(videoPanX) ? videoPanX : 0;
+  const safePanY: number = Number.isFinite(videoPanY) ? videoPanY : 0;
+  const signX: number = videoMirrored ? -1 : 1;
+  if (!pose.active) {
+    return {
+      scaleX: signX * safeScale,
+      scaleY: safeScale,
+      translateX: safePanX,
+      translateY: safePanY
+    };
+  }
+  return {
+    scaleX: signX * safeScale * pose.videoScaleX,
+    scaleY: safeScale * pose.videoScaleY,
+    translateX: safePanX * pose.videoScaleX,
+    translateY: safePanY * pose.videoScaleY + pose.videoTranslateY
+  };
+}
+
+/** 弹簧落位兜底提交超时（ms）：覆盖优雅/均衡/快速三档物理弹簧尾段，防系统打断漏发 onFinish 导致合成态残留。 */
+export function resolvePortraitExpandSettleFallbackMs(
+  isFlagship: boolean,
+  scaledBaseMs: number
+): number {
+  const safeMs: number = Number.isFinite(scaledBaseMs) && scaledBaseMs > 80 ? scaledBaseMs : 250;
+  return Math.round(isFlagship ? (safeMs * 1.85 + 220) : (safeMs + 140));
+}
+
+const EMPTY_EXPAND_BOUNDS: PortraitStageExpandBounds = {
+  eligible: false,
+  normalH: 220,
+  expandedH: 220,
+  spanVp: 0
+};
+
+const INACTIVE_COMPOSITOR_POSE: PortraitExpandCompositorPose = {
+  active: false,
+  visualStageH: 220,
+  stageLayoutH: 0,
+  panelLayoutH: 0,
+  panelMarginTop: 0,
+  panelTranslateY: 0,
+  fabTranslateY: 0,
+  videoScaleX: 1,
+  videoScaleY: 1,
+  videoTranslateY: 0,
+  bottomOverlayTranslateY: 0,
+  centerOverlayTranslateY: 0,
+  progress: 0
+};
+
+/**
+ * 播放页竖屏半屏展开宿主状态与纯 GPU 合成快照控制器（零 SDK 依赖，独立于大宿主 `PlayerPage` 维护并可完整单测）：
+ * - 集中管理单视频会话自动展开一次标志、用户手动介入保护、Hero 转场延迟展开队列与动画代次防串台；
+ * - 冻结拖拽/弹簧期舞台与面板几何快照并按帧缓存 `PortraitExpandCompositorPose`，消除单帧多次属性求值的重复分配。
+ */
+export class PortraitExpandHostState {
+  compBounds: PortraitStageExpandBounds = EMPTY_EXPAND_BOUNDS;
+  compAnchorBox: PortraitCompositorRenderBox = { w: 390, h: 220 };
+  compStageW: number = 390;
+  compAvailH: number = 844;
+  animSeq: number = 0;
+  autoExpandApplied: boolean = false;
+  userTouched: boolean = false;
+  pendingAutoExpandAfterHero: boolean = false;
+  activePanelDragBounds: PortraitStageExpandBounds | null = null;
+
+  private cachedBounds: PortraitStageExpandBounds = EMPTY_EXPAND_BOUNDS;
+  private memoVisualH: number = Number.NaN;
+  private memoVideoW: number = -1;
+  private memoVideoH: number = -1;
+  private memoAspect: string = '';
+  private memoBoundsRef: PortraitStageExpandBounds = EMPTY_EXPAND_BOUNDS;
+  private memoPose: PortraitExpandCompositorPose = INACTIVE_COMPOSITOR_POSE;
+
+  stableBounds(next: PortraitStageExpandBounds): PortraitStageExpandBounds {
+    const c: PortraitStageExpandBounds = this.cachedBounds;
+    if (c.eligible !== next.eligible || c.normalH !== next.normalH || c.expandedH !== next.expandedH || c.spanVp !== next.spanVp) {
+      this.cachedBounds = next;
+    }
+    return this.cachedBounds;
+  }
+
+  captureCompositor(
+    alreadyCompositing: boolean,
+    bounds: PortraitStageExpandBounds,
+    stageW: number,
+    totalH: number,
+    topInset: number,
+    anchorBox: PortraitCompositorRenderBox
+  ): number {
+    this.animSeq += 1;
+    if (!alreadyCompositing) {
+      this.compBounds = bounds;
+      this.compStageW = stageW > 100 ? stageW : 390;
+      const safeTotalH: number = totalH > 100 ? totalH : 844;
+      const safeTop: number = topInset >= 0 ? topInset : 0;
+      this.compAvailH = Math.max(bounds.expandedH + PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP, safeTotalH - safeTop);
+      this.compAnchorBox = { w: anchorBox.w, h: anchorBox.h };
+      this.memoVisualH = Number.NaN;
+    }
+    return this.animSeq;
+  }
+
+  nextAnimSeq(): number {
+    this.animSeq += 1;
+    return this.animSeq;
+  }
+
+  poseFor(
+    compositing: boolean,
+    visualStageH: number,
+    videoW: number,
+    videoH: number,
+    aspectMode: string
+  ): PortraitExpandCompositorPose {
+    if (!compositing || !this.compBounds.eligible || this.compBounds.spanVp <= 0) {
+      return INACTIVE_COMPOSITOR_POSE;
+    }
+    if (this.memoBoundsRef === this.compBounds &&
+      this.memoVisualH === visualStageH &&
+      this.memoVideoW === videoW &&
+      this.memoVideoH === videoH &&
+      this.memoAspect === aspectMode) {
+      return this.memoPose;
+    }
+    const pose: PortraitExpandCompositorPose = resolvePortraitExpandCompositorPose({
+      compositing: true,
+      bounds: this.compBounds,
+      availH: this.compAvailH,
+      stageW: this.compStageW,
+      visualStageH: visualStageH,
+      anchorBoxW: this.compAnchorBox.w,
+      anchorBoxH: this.compAnchorBox.h,
+      videoW: videoW,
+      videoH: videoH,
+      aspectMode: aspectMode
+    });
+    this.memoBoundsRef = this.compBounds;
+    this.memoVisualH = visualStageH;
+    this.memoVideoW = videoW;
+    this.memoVideoH = videoH;
+    this.memoAspect = aspectMode;
+    this.memoPose = pose;
+    return pose;
+  }
+
+  panelLayoutHeight(): number {
+    return Math.max(PORTRAIT_EXPAND_MIN_PANEL_HEIGHT_VP, Math.round(this.compAvailH - this.compBounds.normalH));
+  }
+
+  resetSession(): void {
+    this.autoExpandApplied = false;
+    this.userTouched = false;
+    this.pendingAutoExpandAfterHero = false;
+    this.activePanelDragBounds = null;
+  }
 }
 
 /**
@@ -465,7 +813,8 @@ export class PortraitExpandDragTracker {
     commentTextSelecting: boolean,
     windowRotating: boolean,
     orientationTransitioning: boolean,
-    inVideoCollapseCooldown: boolean
+    inVideoCollapseCooldown: boolean,
+    allowBidirectionalWhileCompositing: boolean = false
   ): PanelTouchMoveOutcome {
     if (!this.touchActive || this.lockedMode === 'scroll') {
       return { captured: false, justStarted: false, stageH: -1, progress: 0, shouldTickHaptic: false };
@@ -501,7 +850,8 @@ export class PortraitExpandDragTracker {
         commentTextSelecting: commentTextSelecting,
         windowRotating: windowRotating,
         orientationTransitioning: orientationTransitioning,
-        inVideoCollapseCooldown: inVideoCollapseCooldown
+        inVideoCollapseCooldown: inVideoCollapseCooldown,
+        allowBidirectionalWhileCompositing: allowBidirectionalWhileCompositing
       });
       if (action === 'none') {
         this.lockedMode = 'scroll';
@@ -509,8 +859,8 @@ export class PortraitExpandDragTracker {
       }
       this.lockedMode = 'drag';
       this.dragAnchorY = this.startY + (action === 'expand' ? PORTRAIT_EXPAND_DRAG_DEADZONE_VP : -PORTRAIT_EXPAND_DRAG_DEADZONE_VP);
-      this.lastHitMin = !isExpanded;
-      this.lastHitMax = isExpanded;
+      this.lastHitMin = this.startStageH <= bounds.normalH + 0.5;
+      this.lastHitMax = this.startStageH >= bounds.expandedH - 0.5;
       justStarted = true;
     }
 
@@ -572,6 +922,14 @@ export class PortraitExpandDragTracker {
       targetExpanded: fin.targetExpanded,
       changed: fin.changed
     };
+  }
+
+  /**
+   * 拖拽进行中、纯 GPU 合成落位中或余滑保护窗内的 O(1) 零 IPC 快路径锁滚判定，
+   * 避免高频 `onWillScroll` 反复查询 `scroller.currentOffset()` 与 `layoutVp()`。
+   */
+  shouldFastBlockListScroll(compositing: boolean, nowMs: number): boolean {
+    return this.lockedMode === 'drag' || compositing || this.isInPostDragFlingGuard(nowMs);
   }
 
   /**

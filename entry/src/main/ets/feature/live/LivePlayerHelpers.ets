@@ -1,4 +1,10 @@
-import { LiveDanmakuMsg, LiveQualityOption, LiveSuperChatMsg } from '../../common/Types';
+import {
+  AccountProfile,
+  LiveDanmakuMsg,
+  LiveQualityOption,
+  LiveSuperChatMsg,
+  SavedAccountEntry
+} from '../../common/Types';
 
 export const DEFAULT_LIVE_QUALITIES: LiveQualityOption[] = [
   { qn: 10000, desc: '原画' },
@@ -207,4 +213,119 @@ export function formatLiveMedalBadge(medalName: string, medalLevel: number): str
 export function formatLiveSenderPrefix(uname: string): string {
   const clean: string = uname.trim();
   return (clean !== '' ? clean : '观众') + '：';
+}
+
+export interface LiveSelfSenderInput {
+  responseUname?: string;
+  responseUid?: number;
+  responseMedalName?: string;
+  responseMedalLevel?: number;
+  cookieMid: number;
+  cachedProfile: AccountProfile | null;
+  savedAccounts: SavedAccountEntry[];
+  sessionUid?: number;
+  sessionUname?: string;
+  sessionMedalName?: string;
+  sessionMedalLevel?: number;
+}
+
+export interface LiveSelfSenderIdentity {
+  uname: string;
+  uid: number;
+  medalName: string;
+  medalLevel: number;
+}
+
+function isUsableLiveSelfUname(raw?: string): boolean {
+  if (raw === undefined) {
+    return false;
+  }
+  const clean: string = raw.trim();
+  if (clean === '') {
+    return false;
+  }
+  return clean !== '我' && clean !== '观众' && clean !== '点击登录 B 站账号';
+}
+
+/**
+ * 解析当前已登录账号发送直播弹幕/表情时应展示的真实发送者身份（昵称、UID 与粉丝牌）：
+ * 1. 优先采用 `/msg/send` 响应自带的 `mode_info.user` 权威字段（与后续 WS `DANMU_MSG` 完全一致）；
+ * 2. 其次采用本场直播已通过同 UID 的 WS 回推或历史弹幕确认的最新昵称（覆盖刚改名场景）；
+ * 3. 再次读取与当前 `mid` 严格匹配的本地 `cachedProfile` 与多账号缓存 `savedAccounts`（覆盖冷启动直入与刚切号窗口）；
+ * 4. 仅在所有来源均不可用时才兜底 `'我'`，彻底消除发送时先显示「我」再闪变为自己 ID 的跳变。
+ */
+export function resolveLiveSelfSenderIdentity(input: LiveSelfSenderInput): LiveSelfSenderIdentity {
+  const respUid: number = input.responseUid !== undefined && Number.isFinite(input.responseUid) && input.responseUid > 0
+    ? Math.floor(input.responseUid)
+    : 0;
+  const cookieMid: number = Number.isFinite(input.cookieMid) && input.cookieMid > 0
+    ? Math.floor(input.cookieMid)
+    : 0;
+  const cached: AccountProfile | null = input.cachedProfile;
+  const cachedMid: number = cached !== null && cached.isLogin && Number.isFinite(cached.mid) && cached.mid > 0
+    ? Math.floor(cached.mid)
+    : 0;
+  const uid: number = respUid > 0 ? respUid : (cookieMid > 0 ? cookieMid : cachedMid);
+
+  const sessionMid: number = input.sessionUid !== undefined && Number.isFinite(input.sessionUid) && input.sessionUid > 0
+    ? Math.floor(input.sessionUid)
+    : 0;
+  const sessionMatchesAccount: boolean = uid <= 0 || sessionMid <= 0 || sessionMid === uid;
+
+  let uname: string = '';
+  if (isUsableLiveSelfUname(input.responseUname)) {
+    uname = input.responseUname!.trim();
+  }
+  if (uname === '' && sessionMatchesAccount && isUsableLiveSelfUname(input.sessionUname)) {
+    uname = input.sessionUname!.trim();
+  }
+  if (
+    uname === '' &&
+    cached !== null &&
+    cached.isLogin &&
+    cachedMid > 0 &&
+    (uid <= 0 || cachedMid === uid) &&
+    isUsableLiveSelfUname(cached.uname)
+  ) {
+    uname = cached.uname.trim();
+  }
+  if (uname === '' && uid > 0) {
+    for (let i = 0; i < input.savedAccounts.length; i++) {
+      const acc: SavedAccountEntry = input.savedAccounts[i];
+      if (Math.floor(acc.mid) === uid && isUsableLiveSelfUname(acc.uname)) {
+        uname = acc.uname.trim();
+        break;
+      }
+    }
+  }
+  if (uname === '') {
+    uname = '我';
+  }
+
+  let medalName: string = '';
+  let medalLevel: number = 0;
+  const respMedalName: string = input.responseMedalName !== undefined ? input.responseMedalName.trim() : '';
+  const respMedalLevel: number = input.responseMedalLevel !== undefined && Number.isFinite(input.responseMedalLevel)
+    ? Math.floor(input.responseMedalLevel)
+    : 0;
+  if (respMedalName !== '' && respMedalLevel > 0) {
+    medalName = respMedalName;
+    medalLevel = respMedalLevel;
+  } else if (sessionMatchesAccount) {
+    const sessMedalName: string = input.sessionMedalName !== undefined ? input.sessionMedalName.trim() : '';
+    const sessMedalLevel: number = input.sessionMedalLevel !== undefined && Number.isFinite(input.sessionMedalLevel)
+      ? Math.floor(input.sessionMedalLevel)
+      : 0;
+    if (sessMedalName !== '' && sessMedalLevel > 0) {
+      medalName = sessMedalName;
+      medalLevel = sessMedalLevel;
+    }
+  }
+
+  return {
+    uname: uname,
+    uid: uid,
+    medalName: medalName,
+    medalLevel: medalLevel
+  };
 }

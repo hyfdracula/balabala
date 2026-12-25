@@ -95,6 +95,8 @@ export class StorageKeys {
   static readonly AUDIO_SLEEP_REMAIN_SEC: string = 'audioSleepRemainSec';
   static readonly AUDIO_MINI_RIGHT_MODE: string = 'audioMiniRightMode';
   static readonly AUDIO_MINI_RIGHT_Y_RATIO: string = 'audioMiniRightYRatio';
+  static readonly AUDIO_VIDEO_RETURN_MODE: string = 'audioVideoReturnMode';
+  static readonly AUDIO_MINI_EXPAND_REQ: string = 'audioMiniExpandReq';
 
   // ===================== 消息未读与评论/AI 过滤偏好 =====================
   static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';
@@ -135,9 +137,11 @@ export class StorageKeys {
   static readonly PLAYER_QUICK_AUDIO_BTN: string = 'playerQuickAudioBtn';
   static readonly PLAYER_AUDIO_QUICK_TARGET: string = 'playerAudioQuickTarget';
   static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
+  static readonly AUTO_BG_LISTEN_ON_LEAVE: string = 'autoBgListenOnLeave';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
+  static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';

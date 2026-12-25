@@ -3048,6 +3048,30 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.headphones'),
+                title: '后台听视频模式',
+                subtitle: this.cfg.bgPlay
+                  ? '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前已开后台播放，离页/退后台自动续听'
+                  : '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前未开后台播放，将以暂停态低功耗挂起，一点即播',
+                isOn: this.cfg.autoBgListenOnLeave,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  const hadAutoPip: boolean = v && this.cfg.autoPip;
+                  this.save((c: AppSettings) => {
+                    c.autoBgListenOnLeave = v;
+                    if (v && c.autoPip) {
+                      c.autoPip = false;
+                    }
+                  });
+                  if (hadAutoPip) {
+                    Toast.info('已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突');
+                  }
+                }
+              })
+              .id('settings_player_auto_bg_listen')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.headphones'),
                 title: '播放页顶栏显示听音乐快捷按钮',
                 subtitle: '默认关闭保持顶栏简洁；开启后在视频与竖屏顶栏展示耳机圆钮，轻点即可切换纯音频/听音乐（长按临时切换另一落点）',
                 isOn: this.cfg.playerQuickAudioBtn,
@@ -3468,7 +3492,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可放大视频区域，上滑平滑恢复默认高度（默认开启）',
+                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9 高度（默认开启）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3478,6 +3502,22 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_portrait_video_pull_expand_toggle_simple')
+                if (this.cfg.portraitVideoPullExpand) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                    title: '竖屏视频默认展开半屏',
+                    subtitle: '进入竖屏视频播放页时默认直接展开至半屏高度（对齐官方），关闭后保持 16:9 初始高度按需下拉展开',
+                    isOn: this.cfg.portraitVideoDefaultExpand,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_behavior', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.portraitVideoDefaultExpand = v; });
+                      Toast.ok(v ? '已开启竖屏视频默认展开半屏' : '已关闭默认展开半屏，恢复 16:9 初始高度');
+                    }
+                  })
+                  .id('settings_portrait_video_default_expand_toggle_simple')
+                }
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
@@ -4011,7 +4051,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时放大视频区域，上滑平滑恢复默认 16:9 高度（默认开启，对齐官方体验）',
+                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时平滑放大视频区域，上滑恢复 16:9 高度（默认开启，对齐官方体验）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
@@ -4021,6 +4061,22 @@ export struct SettingsPlayerPage {
                   }
                 })
                   .id('settings_portrait_video_pull_expand_toggle')
+                if (this.cfg.portraitVideoPullExpand) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                    title: '竖屏视频默认展开半屏',
+                    subtitle: '进入竖屏/方形视频普通播放页时默认直接展开至半屏高度（对齐官方体验），关闭后保持既有 16:9 初始高度按需下拉展开',
+                    isOn: this.cfg.portraitVideoDefaultExpand,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_panel', 400),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.portraitVideoDefaultExpand = v; });
+                      Toast.ok(v ? '已开启竖屏视频默认展开半屏' : '已关闭默认展开半屏，恢复 16:9 初始高度');
+                    }
+                  })
+                    .id('settings_portrait_video_default_expand_toggle')
+                }
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
@@ -4228,12 +4284,19 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_pip', 560),
                 onChanged: (v: boolean) => {
+                  const hadAutoBgListen: boolean = v && this.cfg.autoBgListenOnLeave;
                   this.save((c: AppSettings) => {
                     c.autoPip = v;
                     if (v) {
                       c.inAppPipEnabled = true;
+                      if (c.autoBgListenOnLeave) {
+                        c.autoBgListenOnLeave = false;
+                      }
                     }
                   });
+                  if (hadAutoBgListen) {
+                    Toast.info('已开启返回自动小窗，并自动关闭「后台听视频模式」避免冲突');
+                  }
                 }
               })
               SettingsDivider()

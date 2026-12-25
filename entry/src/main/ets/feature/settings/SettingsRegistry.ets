@@ -401,6 +401,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_auto_bg_listen',
+    title: '后台听视频模式（离开详情页或切系统后台自动切音频并拉起播控，切回恢复视频）',
+    simpleTitle: '后台听视频模式（离页 / 退后台自动切音频）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '后台听视频 后台听 后台播放进阶 离页听视频 返回听视频 离开详情页 自动切音频 自动听视频 切后台听视频 听视频播控 拉起播控 低功耗 挂起 一点即播 切回视频 恢复视频 纯音频 省电 不开小窗',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_not_interested_auto_next',
     title: '标记不感兴趣后立即切下一个（播放页 / Story / 直播间）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
@@ -562,7 +574,19 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '竖屏视频下拉放大视频区域（对标官方竖屏详情页）',
     simpleTitle: '竖屏视频下拉放大视频区域',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '竖屏视频 下拉放大 下拉增大 增大视频区域 下拉增大视频区域 视频区域 增大视频 放大视频 竖屏详情 竖屏播放页 拖拽放大 上滑恢复 官方样式 拉手',
+    keywords: '竖屏视频 下拉放大 下拉增大 增大视频区域 下拉增大视频区域 视频区域 增大视频 放大视频 竖屏详情 竖屏播放页 拖拽放大 上滑恢复 官方样式 拉手 半屏展开',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'panel_tabs',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_portrait_video_default_expand',
+    title: '竖屏视频默认展开半屏（进入即半屏）',
+    simpleTitle: '竖屏视频默认展开半屏',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '竖屏视频 默认展开 默认半屏 半屏展开 展开半屏 进入默认 竖屏半屏 16:9 初始高度 官方样式 竖屏详情',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',

@@ -558,6 +558,8 @@ import {
   computeLiveOverlayStickerSize,
   computeLiveStickerDisplaySize,
   extractInlineEmoteUrlMap,
+  hasConfirmedLiveDanmakuByIdStr,
+  isLiveDanmakuVisualEqual,
   isLiveEmoteLocked,
   isLiveEmoteWideBanner,
   isLiveInlineEmotePkg,
@@ -569,6 +571,7 @@ import {
   parseLiveHistoryEmotePayload,
   parseLiveSendResponse,
   parseLiveWsDanmakuPayload,
+  resolveLiveDanmakuRowKey,
   resolveLiveEmoteLockHint,
   tokenizeLiveDanmakuText
 } from '../entry/src/main/ets/core/live/LiveEmoteProtocol.ets';
@@ -939,7 +942,8 @@ import {
   pruneExpiredLiveSuperChats,
   resolveLiveChatRowMetrics,
   resolveLiveQualityBadge,
-  resolveLiveQualityOptions
+  resolveLiveQualityOptions,
+  resolveLiveSelfSenderIdentity
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import {
   PLAYER_INFO_BOX_CARD,
@@ -1633,17 +1637,25 @@ import {
 import {
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
+  PlayerBgListenSessionState,
+  formatAudioMiniBarSubtitle,
   normalizePlayerAudioQuickTarget,
   playerAudioHandoffOpenMusicDelayMs,
   playerAudioQuickTargetLabel,
   playerAudioQuickTargetShortLabel,
+  playerBuildAudioHandoffCard,
   playerBuildAudioHandoffQueue,
   playerCanHandoffToMusicPage,
+  playerResolveAutoBgListenOnForeground,
+  playerResolveAutoBgListenOnLeave,
+  playerResolveAutoBgListenOnSystemBg,
   playerResolveInitialAudioOnlyMode,
   playerResolveQuickAudioAction,
   playerShouldAllowAutoFullscreenWithAudioOnly,
   playerShouldAllowAutoStoryWithAudioOnly,
-  playerShouldShowQuickAudioBtn
+  playerShouldAllowBackgroundPlay,
+  playerShouldShowQuickAudioBtn,
+  resolveAudioMiniBarTapAction
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
 import {
   playerCanMountPlayerDirectionShortcuts,
@@ -1858,22 +1870,42 @@ import {
 } from '../entry/src/main/ets/core/danmaku/DanmakuResilienceRules.ets';
 import {
   canCenterVideoSwipeExpandPortraitStage,
+  composePortraitVideoTransform,
+  computePortraitCompositorRenderBox,
   isPortraitExpandableVideo,
   PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS,
   PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS,
+  PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT,
   PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
   PortraitExpandDragTracker,
+  PortraitExpandHostState,
+  resolvePortraitAutoExpandOnEnter,
+  resolvePortraitExpandCompositorPose,
   resolvePortraitExpandDragFinish,
   resolvePortraitExpandDragStep,
   resolvePortraitExpandProgress,
+  resolvePortraitExpandSettleFallbackMs,
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds,
   shouldCapturePanelPullGesture
 } from '../entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets';
 import {
   geoPortraitStageExpandBounds,
-  geoResolvedPortraitStageHeight
+  geoResolvedPortraitStageHeight,
+  geoVideoCollapseBounds
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
+import {
+  clampVideoCollapseProgress,
+  resolveVideoCollapseBounds,
+  resolveVideoCollapseDragFinish,
+  resolveVideoCollapseSettleBaseMs,
+  resolveVideoCollapseStageHeight,
+  resolveVideoCollapseVisuals,
+  VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS,
+  VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+  VIDEO_COLLAPSE_VELOCITY_STALE_MS,
+  VideoCollapseDragTracker
+} from '../entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
@@ -43929,5 +43961,932 @@ describe('In-app XiaoXing AI Assistant Integration', () => {
     assert.ok(searchItem !== undefined, 'sr_xiaoxing_assistant must exist in SettingsRegistry');
     assert.equal(searchItem.route, 'xiaoxing_assistant');
     assert.ok(matchSettingsSearchRank(searchItem, '小行 助手', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 232: Smooth Scroll-Linked Video Collapse & Expand Transition (#615)
+// ============================================================================
+describe('Suite 232: Smooth Scroll-Linked Video Collapse & Expand Transition (#615)', () => {
+  it('computes continuous collapse bounds, stage geometry and exact sub-pixel visuals across device layouts', () => {
+    const slabVp = {
+      winW: 412, winH: 915, stageW: 412, stageH: 232, panelWinW: 412, panelWinH: 915,
+      topInset: 40, isFullscreen: false, isLive: false, videoW: 1920, videoH: 1080, largeScreen: false
+    };
+    const bounds = geoVideoCollapseBounds(slabVp);
+    assert.equal(bounds.eligible, true);
+    assert.equal(bounds.normalH, 232);
+    assert.equal(bounds.collapsedH, VIDEO_COLLAPSE_STAGE_HEIGHT_VP);
+    assert.equal(bounds.spanVp, 184);
+
+    assert.equal(resolveVideoCollapseBounds({ normalH: 232, isFullscreen: true, isWideSplit: false, isLive: false }).eligible, false);
+    assert.equal(resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: true, isLive: false }).eligible, false);
+    assert.equal(resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: false, isLive: true }).eligible, false);
+    assert.equal(resolveVideoCollapseBounds({ normalH: 80, isFullscreen: false, isWideSplit: false, isLive: false }).eligible, false);
+
+    assert.equal(geoActivePortraitStageHeight({ ...slabVp, videoCollapseProgress: 0 }, false), 232);
+    assert.equal(geoActivePortraitStageHeight({ ...slabVp, videoCollapseProgress: 0.5 }, false), 140);
+    assert.equal(geoActivePortraitStageHeight({ ...slabVp, videoCollapseProgress: 1 }, false), 48);
+    assert.equal(geoActivePortraitStageHeight(slabVp, true), 48);
+    assert.equal(geoBottomDualAreaTop({ ...slabVp, videoCollapseProgress: 0.5 }, false), 40 + 140);
+    assert.equal(geoBottomDualAreaHeight({ ...slabVp, videoCollapseProgress: 0.5 }, false), 915 - 180);
+
+    const v0 = resolveVideoCollapseVisuals(232, 0);
+    assert.equal(v0.stageH, 232);
+    assert.equal(v0.videoScale, 1);
+    assert.equal(v0.videoOpacity, 1);
+    assert.equal(v0.controlsOpacity, 1);
+    assert.equal(v0.controlsScale, 1);
+    assert.equal(v0.collapsedBarOpacity, 0);
+    assert.equal(v0.controlsInteractive, true);
+    assert.equal(v0.collapsedBarInteractive, false);
+
+    const vEarly = resolveVideoCollapseVisuals(232, 0.25);
+    assert.equal(vEarly.controlsOpacity, 0);
+    assert.ok(Math.abs(vEarly.controlsScale - 0.96) < 0.0001);
+
+    const vMid = resolveVideoCollapseVisuals(232, 0.5);
+    assert.equal(vMid.stageH, 140);
+    assert.ok(Math.abs(vMid.videoScale - (140 / 232)) < 0.0001);
+    assert.equal(vMid.videoOpacity, 1);
+    assert.equal(vMid.controlsOpacity, 0);
+    assert.equal(vMid.collapsedBarOpacity, 0);
+    assert.equal(vMid.controlsInteractive, false);
+    assert.equal(vMid.collapsedBarInteractive, false);
+
+    const vLate = resolveVideoCollapseVisuals(232, 0.76);
+    assert.ok(vLate.videoOpacity > 0.3 && vLate.videoOpacity < 0.6);
+    assert.ok(vLate.collapsedBarOpacity > 0.4 && vLate.collapsedBarOpacity < 0.6);
+    assert.ok(vLate.collapsedBarOffsetY < 0 && vLate.collapsedBarOffsetY > -4);
+
+    const v1 = resolveVideoCollapseVisuals(232, 1);
+    assert.equal(v1.stageH, 48);
+    assert.ok(Math.abs(v1.videoScale - (48 / 232)) < 0.0001);
+    assert.equal(v1.videoOpacity, 0);
+    assert.equal(v1.controlsOpacity, 0);
+    assert.equal(v1.collapsedBarOpacity, 1);
+    assert.equal(v1.collapsedBarOffsetY, 0);
+    assert.equal(v1.collapsedBarInteractive, true);
+
+    assert.equal(clampVideoCollapseProgress(-0.5), 0);
+    assert.equal(clampVideoCollapseProgress(1.8), 1);
+    assert.equal(resolveVideoCollapseStageHeight(232, Number.NaN), 232);
+  });
+
+  it('settles drag release cleanly by displacement threshold, fling velocity, stale-hold decay & proportional duration', () => {
+    const bounds = resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: false, isLive: false });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.15, 0, -80, false), { targetCollapsed: false, changed: false });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.42, 0, -40, false), { targetCollapsed: true, changed: true });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.12, 0, -700, false), { targetCollapsed: true, changed: true });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.86, 1, 60, true), { targetCollapsed: true, changed: false });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.60, 1, 40, true), { targetCollapsed: false, changed: true });
+    assert.deepEqual(resolveVideoCollapseDragFinish(bounds, 0.88, 1, 680, true), { targetCollapsed: false, changed: true });
+
+    const fullDur = resolveVideoCollapseSettleBaseMs(0, 1, 0, 250);
+    const tailDur = resolveVideoCollapseSettleBaseMs(0.8, 1, 0, 250);
+    const fastFlingDur = resolveVideoCollapseSettleBaseMs(0.2, 1, -1200, 250);
+    assert.equal(fullDur, 250);
+    assert.ok(tailDur >= 115 && tailDur < fullDur);
+    assert.ok(fastFlingDur < resolveVideoCollapseSettleBaseMs(0.2, 1, 0, 250));
+  });
+
+  it('tracks 1:1 continuous collapse, seamless handoff to comment list, reverse re-capture & horizontal/playing guards', () => {
+    const bounds = resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: false, isLive: false });
+    const tracker = new VideoCollapseDragTracker();
+
+    tracker.onTouchDown(200, 600, 0, 1000);
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, currentProgress: 0, scrollOffset: 4, isUserDrag: true,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, nowMs: 1008
+    }), true);
+
+    const m1 = tracker.onTouchMove({
+      windowX: 200, windowY: 590, nowMs: 1020, bounds, currentProgress: 0,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(m1.kind, 'drag');
+    assert.equal(m1.justStarted, true);
+    assert.equal(m1.stageH, 228);
+    assert.equal(tracker.isDragging(), true);
+
+    const m2 = tracker.onTouchMove({
+      windowX: 200, windowY: 500, nowMs: 1060, bounds, currentProgress: m1.progress,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(m2.kind, 'drag');
+    assert.equal(m2.stageH, 138);
+
+    const mRev = tracker.onTouchMove({
+      windowX: 200, windowY: 540, nowMs: 1090, bounds, currentProgress: m2.progress,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mRev.kind, 'drag');
+    assert.equal(mRev.stageH, 178);
+
+    const mHit = tracker.onTouchMove({
+      windowX: 200, windowY: 410, nowMs: 1140, bounds, currentProgress: mRev.progress,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mHit.kind, 'drag');
+    assert.equal(mHit.stageH, 48);
+    assert.equal(mHit.shouldTickHaptic, true);
+
+    const mHandoff = tracker.onTouchMove({
+      windowX: 200, windowY: 396, nowMs: 1160, bounds, currentProgress: 1,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mHandoff.kind, 'handoff_collapsed');
+    assert.equal(tracker.isDragging(), false);
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, currentProgress: 1, scrollOffset: 16, isUserDrag: true,
+      listFromTop: 12, canCollapse: true, canExpandCollapsed: true, nowMs: 1170
+    }), false);
+
+    const endAfterHandoff = tracker.onTouchEnd(bounds, true, false, 1200);
+    assert.equal(endAfterHandoff.wasDragging, false);
+    assert.equal(tracker.isInPostDragFlingGuard(1220), false);
+
+    tracker.onTouchDown(200, 300, 1, 2000);
+    const scrollBack = tracker.onTouchMove({
+      windowX: 200, windowY: 420, nowMs: 2040, bounds, currentProgress: 1,
+      listFromTop: 120, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(scrollBack.kind, 'none');
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, currentProgress: 1, scrollOffset: -20, isUserDrag: true,
+      listFromTop: 80, canCollapse: true, canExpandCollapsed: true, nowMs: 2045
+    }), false);
+
+    assert.equal(tracker.shouldBlockListScroll({
+      eligible: true, currentProgress: 1, scrollOffset: -12, isUserDrag: true,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, nowMs: 2070
+    }), true);
+    const reCap = tracker.onTouchMove({
+      windowX: 200, windowY: 500, nowMs: 2080, bounds, currentProgress: 1,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(reCap.kind, 'drag');
+    assert.equal(reCap.justStarted, true);
+    assert.equal(reCap.stageH, 128);
+    const endExpand = tracker.onTouchEnd(bounds, true, false, 2080 + VIDEO_COLLAPSE_VELOCITY_STALE_MS + 30);
+    assert.equal(endExpand.wasDragging, true);
+    assert.equal(endExpand.velocityY, 0);
+    assert.equal(endExpand.targetCollapsed, false);
+    assert.equal(endExpand.changed, true);
+    assert.equal(tracker.isInPostDragFlingGuard(2080 + VIDEO_COLLAPSE_VELOCITY_STALE_MS + 30 + VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS - 10), true);
+    assert.equal(tracker.isInPostDragFlingGuard(2080 + VIDEO_COLLAPSE_VELOCITY_STALE_MS + 30 + VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS + 10), false);
+
+    tracker.onTouchDown(200, 500, 0, 3000);
+    const horiz = tracker.onTouchMove({
+      windowX: 240, windowY: 510, nowMs: 3030, bounds, currentProgress: 0,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(horiz.kind, 'none');
+    assert.equal(tracker.isDragging(), false);
+    tracker.onTouchEnd(bounds, false, false, 3050);
+
+    tracker.onTouchDown(200, 600, 0, 4000);
+    const playingUp = tracker.onTouchMove({
+      windowX: 200, windowY: 500, nowMs: 4040, bounds, currentProgress: 0,
+      listFromTop: 0, canCollapse: false, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(playingUp.kind, 'none');
+    assert.equal(tracker.isDragging(), false);
+    tracker.onTouchEnd(bounds, false, false, 4060);
+
+    const wheel1 = tracker.stepNonTouchScroll(bounds, 0, 46, 0, true, true);
+    assert.equal(wheel1.consumed, true);
+    assert.ok(Math.abs(wheel1.nextProgress - 0.25) < 0.001);
+    assert.equal(wheel1.stageH, 186);
+    const wheelExpand = tracker.stepNonTouchScroll(bounds, 0.25, -46, 0, true, true);
+    assert.equal(wheelExpand.consumed, true);
+    assert.equal(wheelExpand.reachedExpanded, true);
+    assert.equal(wheelExpand.stageH, 232);
+
+    assert.equal(playerShouldRejectPanelSwipeGesture({
+      subSheetOpen: false, subSheetDismissing: false, anySheetOpen: false,
+      portraitExpandDragging: false, videoCollapseDragging: true
+    }), true);
+  });
+
+  it('guards PlayerPage continuous collapse wiring, fullscreen-drawer isolation, synced resets & zero Emoji (#615)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const watchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerWatchRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(geoSrc.includes('videoCollapseProgress?: number;'), true);
+    assert.equal(geoSrc.includes('export function geoVideoCollapseBounds('), true);
+    assert.equal(playerSrc.includes('private readonly videoCollapseTracker: VideoCollapseDragTracker = new VideoCollapseDragTracker();'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseVisuals().videoScale'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseVisuals().collapsedBarOpacity'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseVisuals().controlsOpacity'), true);
+    assert.equal(playerSrc.includes('if (this.shouldRenderCollapsedStageBar())'), true);
+    assert.equal(playerSrc.includes('this.shouldBlockCommentScrollForStageDrag(scrollOffset, scrollSource)'), true);
+    assert.equal(playerSrc.includes('this.cancelVideoCollapseDrag();'), true);
+    assert.equal(playerSrc.includes('videoCollapseDragging: this.videoCollapseDragging'), true);
+    assert.equal(playerSrc.includes('curve: Motion.smoothDecelFor(this.animationSpeed)'), true);
+    assert.equal(playerSrc.includes('if (!fsDrawer && !this.videoCollapseTracker.isTouchActive()'), true, 'fullscreen comment drawer must not trigger portrait collapse settle');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerVideoCollapseRules.ets', rulesSrc],
+      ['PlayerLayoutGeometry.ets', geoSrc],
+      ['PlayerWatchRules.ets', watchSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 233: Portrait Video Default Half-Screen Expand & Zero-Relayout Pure-GPU Compositor (#616)
+// ============================================================================
+describe('Suite 233: Portrait Video Default Half-Screen Expand & Zero-Relayout Pure-GPU Compositor (#616)', () => {
+  it('enables default half-screen auto-expand cleanly while honoring session/user/commentJump/form-factor guards', () => {
+    assert.equal(PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT, true);
+    const base = {
+      eligible: true,
+      defaultExpandEnabled: true,
+      alreadyAppliedInSession: false,
+      userTouchedInSession: false,
+      videoCollapsed: false,
+      hasCommentJump: false
+    };
+    assert.equal(resolvePortraitAutoExpandOnEnter(base), true);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, eligible: false }), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, defaultExpandEnabled: false }), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, alreadyAppliedInSession: true }), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, userTouchedInSession: true }), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, videoCollapsed: true }), false);
+    assert.equal(resolvePortraitAutoExpandOnEnter({ ...base, hasCommentJump: true }), false);
+  });
+
+  it('matches computeVideoRenderBox across all aspect modes and solves pixel-exact zero-relayout GPU compositor poses', () => {
+    for (const [vw, vh] of [[1080, 1920], [1080, 1080], [1080, 1440]] as Array<[number, number]>) {
+      for (const mode of ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1']) {
+        for (const sh of [232, 390, 549]) {
+          const ref = computeVideoRenderBox(412, sh, vw, vh, mode);
+          const comp = computePortraitCompositorRenderBox(412, sh, vw, vh, mode);
+          assert.deepEqual(comp, ref, `parity mismatch for ${vw}x${vh} ${mode} @${sh}`);
+        }
+      }
+    }
+
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 412, winH: 915, topInset: 42, normalH: 232,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    assert.equal(bounds.eligible, true);
+    assert.equal(bounds.normalH, 232);
+    assert.equal(bounds.expandedH, 549);
+    assert.equal(bounds.spanVp, 317);
+    const availH = 915 - 42;
+
+    const normalBox = computePortraitCompositorRenderBox(412, 232, 1080, 1920, 'fit');
+    const expandedBox = computePortraitCompositorRenderBox(412, 549, 1080, 1920, 'fit');
+    const startDown = resolvePortraitExpandCompositorPose({
+      compositing: true, bounds, availH, stageW: 412, visualStageH: 232,
+      anchorBoxW: normalBox.w, anchorBoxH: normalBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
+    });
+    assert.equal(startDown.active, true);
+    assert.equal(startDown.stageLayoutH, 549);
+    assert.equal(startDown.panelLayoutH, 641);
+    assert.equal(startDown.panelMarginTop, -317);
+    assert.equal(startDown.stageLayoutH + startDown.panelMarginTop + startDown.panelLayoutH, availH);
+    assert.equal(startDown.panelTranslateY, 0);
+    assert.equal(startDown.fabTranslateY, 0);
+    assert.equal(startDown.videoScaleX, 1);
+    assert.equal(startDown.videoScaleY, 1);
+    assert.equal(startDown.videoTranslateY, -158.5);
+    assert.equal(startDown.bottomOverlayTranslateY, -317);
+    assert.equal(startDown.progress, 0);
+
+    const endDown = resolvePortraitExpandCompositorPose({
+      compositing: true, bounds, availH, stageW: 412, visualStageH: 549,
+      anchorBoxW: normalBox.w, anchorBoxH: normalBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
+    });
+    assert.equal(endDown.panelTranslateY, 317);
+    assert.equal(endDown.panelTranslateY + endDown.fabTranslateY, 0);
+    assert.ok(Math.abs(normalBox.w * endDown.videoScaleX - expandedBox.w) < 0.01);
+    assert.ok(Math.abs(normalBox.h * endDown.videoScaleY - expandedBox.h) < 0.01);
+    assert.equal(endDown.videoTranslateY, 0);
+    assert.equal(endDown.bottomOverlayTranslateY, 0);
+    assert.equal(endDown.progress, 1);
+
+    const startUp = resolvePortraitExpandCompositorPose({
+      compositing: true, bounds, availH, stageW: 412, visualStageH: 549,
+      anchorBoxW: expandedBox.w, anchorBoxH: expandedBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
+    });
+    assert.equal(startUp.videoScaleX, 1);
+    assert.equal(startUp.videoScaleY, 1);
+    assert.equal(startUp.panelTranslateY, 317);
+    assert.equal(startUp.fabTranslateY, -317);
+
+    const midUp = resolvePortraitExpandCompositorPose({
+      compositing: true, bounds, availH, stageW: 412, visualStageH: 390.5,
+      anchorBoxW: expandedBox.w, anchorBoxH: expandedBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
+    });
+    assert.equal(midUp.panelTranslateY + midUp.fabTranslateY, 0);
+    assert.equal(midUp.videoTranslateY, -79.25);
+    assert.equal(midUp.bottomOverlayTranslateY, -158.5);
+
+    const composed = composePortraitVideoTransform(1.5, true, 20, -10, midUp);
+    assert.ok(composed.scaleX < 0);
+    assert.ok(Math.abs(Math.abs(composed.scaleX) - 1.5 * midUp.videoScaleX) < 0.001);
+    assert.ok(Math.abs(composed.scaleY - 1.5 * midUp.videoScaleY) < 0.001);
+    assert.ok(Math.abs(composed.translateX - 20 * midUp.videoScaleX) < 0.001);
+    assert.ok(Math.abs(composed.translateY - (-10 * midUp.videoScaleY + midUp.videoTranslateY)) < 0.001);
+
+    const idlePose = resolvePortraitExpandCompositorPose({
+      compositing: false, bounds, availH, stageW: 412, visualStageH: 390,
+      anchorBoxW: expandedBox.w, anchorBoxH: expandedBox.h, videoW: 1080, videoH: 1920, aspectMode: 'fit'
+    });
+    assert.equal(idlePose.active, false);
+    assert.deepEqual(composePortraitVideoTransform(1.2, false, 8, -4, idlePose), {
+      scaleX: 1.2, scaleY: 1.2, translateX: 8, translateY: -4
+    });
+  });
+
+  it('memoizes host compositor poses, preserves anchorBox on mid-spring interrupt, and supports sub-vp drag steps & O(1) scroll blocking', () => {
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 412, winH: 915, topInset: 42, normalH: 232,
+      isFullscreen: false, isWideSplit: false, isBottomDual: false, isLive: false,
+      videoW: 1080, videoH: 1920, enabled: true, audioOnlyMode: false
+    });
+    const host = new PortraitExpandHostState();
+    const b1 = host.stableBounds(bounds);
+    const b2 = host.stableBounds({ ...bounds });
+    assert.equal(b1, b2);
+
+    const seq1 = host.captureCompositor(false, b1, 412, 915, 42, { w: 309, h: 549 });
+    assert.equal(seq1, 1);
+    const p1 = host.poseFor(true, 400, 1080, 1920, 'fit');
+    const p2 = host.poseFor(true, 400, 1080, 1920, 'fit');
+    assert.equal(p1, p2);
+    const p3 = host.poseFor(true, 395.5, 1080, 1920, 'fit');
+    assert.notEqual(p1, p3);
+
+    const seq2 = host.captureCompositor(true, b1, 412, 915, 42, { w: 131, h: 232 });
+    assert.equal(seq2, 2);
+    assert.deepEqual(host.compAnchorBox, { w: 309, h: 549 });
+
+    const subStep = resolvePortraitExpandDragStep(bounds, 232, 12.6);
+    assert.equal(subStep.stageH, 244.5);
+    assert.ok(resolvePortraitExpandSettleFallbackMs(true, 250) >= 650);
+    assert.ok(resolvePortraitExpandSettleFallbackMs(false, 250) >= 380);
+
+    const tracker = new PortraitExpandDragTracker();
+    assert.equal(tracker.shouldFastBlockListScroll(true, 1000), true);
+    assert.equal(tracker.shouldFastBlockListScroll(false, 1000), false);
+    assert.equal(shouldCapturePanelPullGesture({
+      eligible: true, videoCollapsed: false, isExpanded: false, activeListFromTop: 0,
+      deltaX: 1, deltaY: -18, anySheetOpen: false, heroActive: false,
+      commentTextSelecting: false, windowRotating: false, orientationTransitioning: false,
+      inVideoCollapseCooldown: false, allowBidirectionalWhileCompositing: true
+    }), 'collapse');
+  });
+
+  it('persists portraitVideoDefaultExpand in playback domain and guards zero-relayout PlayerPage wiring, #615 mutual exclusion & zero double-translate (#616)', () => {
+    assert.equal(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, 'portraitVideoDefaultExpand');
+    const def = defaultAppSettings();
+    assert.equal(def.portraitVideoDefaultExpand, true);
+    assert.equal(classifyPrefsFieldDomain('portraitVideoDefaultExpand'), 'playback');
+
+    const disabled = Object.assign({}, def, { portraitVideoDefaultExpand: false });
+    const diff = computeChangedPrefsDomains(def, disabled);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.general, false);
+
+    PrefsStore.syncRuntimeAppStorage(disabled);
+    assert.equal(AppStorage.get(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_portrait_video_default_expand');
+    assert.ok(regItem !== undefined, 'sr_portrait_video_default_expand must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.ok(matchSettingsSearchRank(regItem!, '竖屏视频 默认展开半屏', false, false) > 0);
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets'), 'utf8');
+    const handleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+
+    assert.equal(backupSrc.includes("'portraitVideoDefaultExpand'"), true);
+    assert.equal(settingsSrc.includes("id('settings_portrait_video_default_expand_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_portrait_video_default_expand_toggle_simple')"), true);
+    assert.equal(playerSrc.includes('portraitStageDragHeightVp: this.portraitExpandDragH'), false,
+      'layoutVp() must not read portraitExpandDragH to prevent 80+ node reactive cascade per drag frame');
+    assert.equal(playerSrc.includes('pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing'), true);
+    assert.equal(playerSrc.includes('this.tryAutoExpandPortraitForCurrentSession(false);'), true);
+    assert.equal(playerSrc.includes('this.tryAutoExpandPortraitForCurrentSession(true);'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandHost.poseFor('), true);
+    assert.equal(playerSrc.includes('private switchSeasonEpisode(ep: VideoSeasonEpisode, forceAutoPlay: boolean = false): void {'), true);
+    assert.equal(handleSrc.includes('@Prop compositing: boolean = false;'), true);
+    // Cross-ticket #615 x #616: center play orb translated once on outer wrapper (zero double-translate inside playerCenterPlayOrb)
+    assert.equal(playerSrc.includes('.translate({ y: inScope ? 0 : this.portraitCompCenterTy() })'), false);
+    // Cross-ticket #605 x #616: both bottom FABs preserve playlist clearance alongside portraitCompFabTy
+    assert.equal(playerSrc.includes('this.panelMetrics.bottomInset + this.playerBottomFabExtraBottomMargin()'), true);
+    assert.equal(playerSrc.includes('.translate({ y: this.portraitCompFabTy() })'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPortraitExpandRules.ets', rulesSrc],
+      ['PlayerPortraitExpandHandle.ets', handleSrc],
+      ['SettingsPlayerPages.ets', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// =========================================================================
+// Suite 234: Auto Background Listen-Video Mode on Leave & System BG (#617)
+// =========================================================================
+describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
+  it('playerResolveAutoBgListenOnLeave respects autoBgListenOnLeave, bgPlay, playback state, live/cast/error guards', () => {
+    const base = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: true,
+      isLive: false,
+      canHandoff: true,
+      remoteCastActive: false,
+      dataSaverOrCellularHold: false,
+      hasPlayError: false,
+      wasPlaying: true,
+      completedAtEnd: false,
+      hasLoadedProgressOrMedia: true
+    };
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, autoBgListenOnLeave: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave(base), 'handoff_playing');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, bgPlayEnabled: false }), 'handoff_paused');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, wasPlaying: false }), 'handoff_paused');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, wasPlaying: false, completedAtEnd: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, isLive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, remoteCastActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, dataSaverOrCellularHold: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, hasPlayError: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, hasLoadedProgressOrMedia: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...base, canHandoff: false }), 'none');
+  });
+
+  it('playerResolveAutoBgListenOnSystemBg arbitrates pure-audio switch vs low-power pause & protects manual audioOnly / PiP / cast', () => {
+    const base = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: true,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: true
+    };
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenOnLeave: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, wasPlaying: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, alreadyAudioOnly: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenSystemBgActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, pipActiveOrArmed: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, remoteCastActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, isLive: true }), 'none');
+  });
+
+  it('playerResolveAutoBgListenOnForeground restores video accurately across bgPlay, user-pause, completion & autoResumeOnForeground', () => {
+    const base = {
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: true,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: true,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    };
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({ ...base, autoBgListenSystemBgActive: false }), {
+      shouldRestoreVideo: false,
+      rebuildVideoStream: false,
+      wantAutoPlay: false
+    });
+    assert.deepEqual(playerResolveAutoBgListenOnForeground(base), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: true
+    });
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({ ...base, currentlyPlayingInBg: false, userPausedInBg: true }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: false
+    });
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({ ...base, currentlyPlayingInBg: false, completedInBg: true }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: false
+    });
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      ...base,
+      streamWasSwitchedToAudio: false,
+      bgPlayEnabled: false,
+      currentlyPlayingInBg: false,
+      autoResumeOnForeground: true
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: false,
+      wantAutoPlay: true
+    });
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      ...base,
+      streamWasSwitchedToAudio: false,
+      bgPlayEnabled: false,
+      currentlyPlayingInBg: false,
+      autoResumeOnForeground: false
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: false,
+      wantAutoPlay: false
+    });
+  });
+
+  it('enforces PlayerBgListenSessionState 1ms race suppression, playerShouldAllowBackgroundPlay, AudioMiniBar tap/subtitle rules & handoff card builder', () => {
+    const st = new PlayerBgListenSessionState();
+    st.systemBg = true;
+    st.streamSwitched = true;
+    st.wasPlayingBeforeBg = true;
+    st.restoringVideo = true;
+    assert.equal(st.consumeRestoreStateEvent('idle', true, true), true, 'stale idle during restore must be ignored');
+    assert.equal(st.restoringVideo, true);
+    assert.equal(st.consumeRestoreStateEvent('playing', true, true), true, 'stale pure-audio playing during restore must be ignored');
+    assert.equal(st.restoringVideo, true);
+    assert.equal(st.consumeRestoreStateEvent('prepared', false, true), false);
+    assert.equal(st.restoringVideo, true, 'prepared while playStartPending keeps restoringVideo armed until real playing/firstFrame');
+    assert.equal(st.consumeRestoreStateEvent('playing', false, true), false);
+    assert.equal(st.restoringVideo, false, 'real video playing clears restoringVideo');
+    st.reset();
+    assert.equal(st.systemBg, false);
+    assert.equal(st.streamSwitched, false);
+    assert.equal(st.wasPlayingBeforeBg, false);
+    assert.equal(st.restoringVideo, false);
+
+    assert.equal(playerShouldAllowBackgroundPlay(true, false, false, false), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false), false);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, true), true);
+    assert.equal(playerShouldAllowBackgroundPlay(false, false, true, false), true);
+
+    assert.equal(resolveAudioMiniBarTapAction(true), 'open_video');
+    assert.equal(resolveAudioMiniBarTapAction(false), 'open_music_sheet');
+    assert.equal(formatAudioMiniBarSubtitle('', false, 'UP测试', '音频', true, true), '听视频中 · 点此回视频 · UP测试');
+    assert.equal(formatAudioMiniBarSubtitle('', false, 'UP测试', '音频', true, false), '已暂停 · 点此回视频 · UP测试');
+    assert.equal(formatAudioMiniBarSubtitle('', false, 'UP测试', '192K', false, true), 'UP测试 · 192K');
+    assert.equal(formatAudioMiniBarSubtitle('网络错误', false, 'UP测试', '音频', true, false), '网络错误');
+    assert.equal(formatAudioMiniBarSubtitle('', true, 'UP测试', '音频', true, false), '正在缓冲音频...');
+
+    const card = playerBuildAudioHandoffCard({
+      bvid: 'BV1xx', aid: 123, cid: 456, title: '测试标题', cover: 'https://a', ownerName: 'UP',
+      ownerMid: 7, ownerFace: '', viewCount: 99, duration: 120, tname: '科技',
+      isLive: false, roomId: 0, localFilePath: '/tmp/v.mp4', offlineQualityLabel: '1080P'
+    });
+    assert.equal(card.id, 'pl_BV1xx_456');
+    assert.equal(card.preferOffline, true);
+    assert.equal(card.localFilePath, '/tmp/v.mp4');
+  });
+
+  it('wires PrefsStore, PrefsBackupHelper, PrefsDomains, SettingsRegistry, SettingsPlayerPages, AvPlayerController, AudioPlayerManager, AudioMiniBar, Index, Live, Story & PlayerPage with zero Emoji (#617)', () => {
+    assert.equal(classifyPrefsFieldDomain('autoBgListenOnLeave'), 'playback');
+    const reg = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_auto_bg_listen');
+    assert.ok(reg !== undefined, 'sr_player_auto_bg_listen must exist in SettingsRegistry');
+    assert.equal(reg!.route, 'settings_player');
+    assert.equal(reg!.anchorId, 'behavior');
+    assert.ok(matchSettingsSearchRank(reg!, '后台听视频', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(reg!, '低功耗', false, false) > 0);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const miniBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('autoBgListenOnLeave: false,'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.AUTO_BG_LISTEN_ON_LEAVE'), true);
+    assert.equal(backupSrc.includes("'autoBgListenOnLeave'"), true, 'WebDAV/JSON prefs backup must preserve autoBgListenOnLeave');
+    assert.equal(keysSrc.includes("AUTO_BG_LISTEN_ON_LEAVE: string = 'autoBgListenOnLeave'"), true);
+    assert.equal(keysSrc.includes("AUDIO_VIDEO_RETURN_MODE: string = 'audioVideoReturnMode'"), true);
+    assert.equal(keysSrc.includes("AUDIO_MINI_EXPAND_REQ: string = 'audioMiniExpandReq'"), true);
+    assert.equal(settingsSrc.includes(".id('settings_player_auto_bg_listen')"), true);
+    assert.equal(settingsSrc.includes("title: '后台听视频模式'"), true);
+    assert.equal(avSrc.includes('setBgPlayStrictlyFollowsPref(strict: boolean): void'), true);
+    assert.equal(audioMgrSrc.includes('consumeVideoReturnToPlayer(): PlayerRouteParam | null'), true);
+    assert.equal(audioMgrSrc.includes('pauseForVideoPlayerEntry(): void'), true);
+    assert.equal(audioMgrSrc.includes('suspendTracksInPausedStandby('), true);
+    assert.equal(miniBarSrc.includes(".id('audio_mini_bar_capsule')"), true);
+    assert.equal(miniBarSrc.includes('resolveAudioMiniBarTapAction(this.audioVideoReturnMode)'), true);
+    assert.equal(indexSrc.includes('AudioMiniBar({\n        onOpenVideo:') || indexSrc.includes('AudioMiniBar({\r\n        onOpenVideo:'), true);
+    assert.equal(playerSrc.includes('this.tryAutoBgListenOnLeave(false)'), true);
+    assert.equal(playerSrc.includes('this.tryAutoBgListenOnLeave(true)'), true);
+    assert.equal(playerSrc.includes('this.enterAutoBgListenOnSystemBg()'), true);
+    assert.equal(playerSrc.includes('this.restoreVideoFromAutoBgListenIfNeeded()'), true);
+    assert.equal(playerSrc.includes('if (this.bgListenState.restoringVideo) { return true; }'), true);
+    assert.equal(playerSrc.includes('this.bgListenState.consumeRestoreStateEvent('), true);
+    assert.equal(playerSrc.includes('AudioPlayerManager.shared().pauseForVideoPlayerEntry()'), true);
+    assert.equal(liveSrc.includes('AudioPlayerManager.shared().pauseForVideoPlayerEntry()'), true);
+    assert.equal(storySrc.includes('AudioPlayerManager.shared().pauseForVideoPlayerEntry()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAudioModeRules.ets', rulesSrc],
+      ['AudioPlayerManager.ets', audioMgrSrc],
+      ['AudioMiniBar.ets', miniBarSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 235: Live Self Danmaku Real Sender ID & Zero-Flicker WS Echo Merge (#619)
+// ============================================================================
+describe('Suite 235: Live Self Danmaku Real Sender ID & Zero-Flicker Echo Merge (#619)', () => {
+  it('parses authoritative sender uname/uid/medal from /msg/send mode_info.user when present', () => {
+    const withUser = parseLiveSendResponse(true, 0, '0', {
+      code: 0,
+      msg: '',
+      message: '0',
+      data: {
+        mode_info: {
+          extra: JSON.stringify({ id_str: 'srv_dm_99887766', dm_type: 0 }),
+          user: {
+            uid: 114514,
+            base: { name: 'Xun_Yan' },
+            medal: { name: '星光', level: 15 }
+          }
+        }
+      }
+    } as unknown as Record<string, Object>);
+    assert.equal(withUser.ok, true);
+    assert.equal(withUser.idStr, 'srv_dm_99887766');
+    assert.equal(withUser.senderUid, 114514);
+    assert.equal(withUser.senderUname, 'Xun_Yan');
+    assert.equal(withUser.medalName, '星光');
+    assert.equal(withUser.medalLevel, 15);
+
+    const withoutUser = parseLiveSendResponse(true, 0, '0', {
+      code: 0,
+      msg: '',
+      data: {
+        mode_info: {
+          extra: JSON.stringify({ id_str: 'srv_dm_00112233', dm_type: 0 })
+        }
+      }
+    } as unknown as Record<string, Object>);
+    assert.equal(withoutUser.ok, true);
+    assert.equal(withoutUser.senderUname, undefined);
+    assert.equal(withoutUser.medalName, undefined);
+  });
+
+  it('resolves self sender identity in strict authority order with cross-account isolation and safe fallback', () => {
+    const profileA = {
+      isLogin: true,
+      mid: 1001,
+      uname: 'AccountA',
+      face: '',
+      level: 5,
+      currentExp: 0,
+      nextExp: 1,
+      coins: 0,
+      vipStatus: 0,
+      vipLabel: '',
+      following: 0,
+      follower: 0,
+      dynamicCount: 0
+    };
+    const saved = [
+      { mid: 1001, uname: 'AccountA', face: '', cookieStr: 'mock_cookie_a', updatedAt: 1 },
+      { mid: 2002, uname: 'AccountB', face: '', cookieStr: 'mock_cookie_b', updatedAt: 2 }
+    ];
+
+    const fromServer = resolveLiveSelfSenderIdentity({
+      responseUname: 'FreshServerName',
+      responseUid: 1001,
+      responseMedalName: '灯牌',
+      responseMedalLevel: 8,
+      cookieMid: 1001,
+      cachedProfile: profileA,
+      savedAccounts: saved,
+      sessionUid: 1001,
+      sessionUname: 'SessionName',
+      sessionMedalName: '旧牌',
+      sessionMedalLevel: 5
+    });
+    assert.deepEqual(fromServer, { uname: 'FreshServerName', uid: 1001, medalName: '灯牌', medalLevel: 8 });
+
+    const fromSession = resolveLiveSelfSenderIdentity({
+      cookieMid: 1001,
+      cachedProfile: profileA,
+      savedAccounts: saved,
+      sessionUid: 1001,
+      sessionUname: 'RenamedToday',
+      sessionMedalName: '星光',
+      sessionMedalLevel: 12
+    });
+    assert.deepEqual(fromSession, { uname: 'RenamedToday', uid: 1001, medalName: '星光', medalLevel: 12 });
+
+    const fromCache = resolveLiveSelfSenderIdentity({
+      cookieMid: 1001,
+      cachedProfile: profileA,
+      savedAccounts: saved
+    });
+    assert.deepEqual(fromCache, { uname: 'AccountA', uid: 1001, medalName: '', medalLevel: 0 });
+
+    const switchedAccount = resolveLiveSelfSenderIdentity({
+      cookieMid: 2002,
+      cachedProfile: profileA,
+      savedAccounts: saved,
+      sessionUid: 1001,
+      sessionUname: 'AccountA',
+      sessionMedalName: '灯牌',
+      sessionMedalLevel: 9
+    });
+    assert.deepEqual(switchedAccount, { uname: 'AccountB', uid: 2002, medalName: '', medalLevel: 0 });
+
+    const fallback = resolveLiveSelfSenderIdentity({
+      responseUname: '观众',
+      cookieMid: 3003,
+      cachedProfile: { ...profileA, mid: 3003, uname: '点击登录 B 站账号' },
+      savedAccounts: saved,
+      sessionUid: 3003,
+      sessionUname: '我'
+    });
+    assert.deepEqual(fallback, { uname: '我', uid: 3003, medalName: '', medalLevel: 0 });
+  });
+
+  it('stabilizes LazyForEach row keys and eliminates ArrayDataSource reloads on WS self-echo merge', () => {
+    assert.equal(resolveLiveDanmakuRowKey('self_live_abc123456789'), 'ldm_abc123456789');
+    assert.equal(resolveLiveDanmakuRowKey('ldm_abc123456789'), 'ldm_abc123456789');
+    assert.equal(resolveLiveDanmakuRowKey('self_live_ts_1700000000123'), 'self_live_ts_1700000000123');
+
+    const optimistic = {
+      id: 'self_live_abc123456789',
+      uname: 'Xun_Yan',
+      uid: 42,
+      content: '主播好强',
+      colorHex: '#FFFFFF',
+      medalName: '星光',
+      medalLevel: 12,
+      timeSec: 100,
+      mode: 1,
+      fontSize: 25,
+      isSelf: true,
+      dmType: 0
+    };
+    const wsEchoIdentical = {
+      id: 'ldm_abc123456789',
+      uname: 'Xun_Yan',
+      uid: 42,
+      content: '主播好强',
+      colorHex: '#FFFFFF',
+      medalName: '星光',
+      medalLevel: 12,
+      timeSec: 101,
+      mode: 1,
+      fontSize: 25,
+      isSelf: true,
+      dmType: 0
+    };
+    assert.equal(isLiveDanmakuVisualEqual(optimistic, wsEchoIdentical), true);
+
+    const ds = new ArrayDataSource<{ dm: typeof optimistic; key: string }>();
+    let reloads = 0;
+    let changes = 0;
+    let adds = 0;
+    ds.registerDataChangeListener({
+      onDataReloaded: () => { reloads += 1; },
+      onDataAdd: () => { adds += 1; },
+      onDataAdded: () => { adds += 1; },
+      onDataChange: () => { changes += 1; },
+      onDataChanged: () => { changes += 1; },
+      onDataDelete: () => {},
+      onDataDeleted: () => {},
+      onDataMove: () => {},
+      onDataMoved: () => {},
+      onDatasetChange: () => {}
+    } as unknown as DataChangeListener);
+
+    const mapRows = (list: typeof optimistic[]) =>
+      list.map((dm) => ({ dm, key: resolveLiveDanmakuRowKey(dm.id) }));
+    const syncRows = (list: typeof optimistic[]) =>
+      ds.sync(
+        mapRows(list),
+        (r) => r.key,
+        (a, b) => a.key === b.key && isLiveDanmakuVisualEqual(a.dm, b.dm)
+      );
+
+    syncRows([optimistic]);
+    reloads = 0;
+    changes = 0;
+    adds = 0;
+
+    const mergedSame = mergeLiveDanmakusWithSelfDedup([optimistic], [wsEchoIdentical], 180);
+    assert.equal(mergedSame.length, 1);
+    assert.equal(mergedSame[0].id, 'ldm_abc123456789');
+    syncRows(mergedSame);
+    assert.equal(reloads, 0);
+    assert.equal(changes, 0);
+    assert.equal(adds, 0);
+
+    const wsEchoWithNewMedal = { ...wsEchoIdentical, medalName: '新牌', medalLevel: 18 };
+    syncRows([wsEchoWithNewMedal]);
+    assert.equal(reloads, 0);
+    assert.equal(changes, 1);
+  });
+
+  it('handles WS-before-HTTP race without duplicating and preserves real uname against generic echo fallback', () => {
+    const wsArrivedFirst = {
+      id: 'ldm_race_id_12345678',
+      uname: 'Xun_Yan',
+      uid: 42,
+      content: '先到了',
+      colorHex: '#FFFFFF',
+      medalName: '星光',
+      medalLevel: 10,
+      timeSec: 100,
+      mode: 1,
+      fontSize: 25,
+      isSelf: false,
+      dmType: 0
+    };
+    const lateOptimistic = {
+      id: 'self_live_race_id_12345678',
+      uname: 'Xun_Yan',
+      uid: 42,
+      content: '先到了',
+      colorHex: '#FFFFFF',
+      medalName: '',
+      medalLevel: 0,
+      timeSec: 100,
+      mode: 1,
+      fontSize: 25,
+      isSelf: true,
+      dmType: 0
+    };
+    assert.equal(hasConfirmedLiveDanmakuByIdStr([wsArrivedFirst], [], 'race_id_12345678'), true);
+    assert.equal(hasConfirmedLiveDanmakuByIdStr([], [wsArrivedFirst], 'race_id_12345678'), true);
+    assert.equal(hasConfirmedLiveDanmakuByIdStr([lateOptimistic], [], 'race_id_12345678'), false);
+
+    const mergedRace = mergeLiveDanmakusWithSelfDedup([wsArrivedFirst], [lateOptimistic], 180);
+    assert.equal(mergedRace.length, 1);
+    assert.equal(mergedRace[0].id, 'ldm_race_id_12345678');
+    assert.equal(mergedRace[0].isSelf, true);
+    assert.equal(mergedRace[0].medalName, '星光');
+
+    const genericEcho = { ...wsArrivedFirst, uname: '观众', isSelf: true };
+    const mergedProtected = mergeLiveDanmakusWithSelfDedup([lateOptimistic], [genericEcho], 180);
+    assert.equal(mergedProtected.length, 1);
+    assert.equal(mergedProtected[0].uname, 'Xun_Yan');
+  });
+
+  it('enforces #619 wiring in LivePlayerPage & PlayerLiveView with zero hardcoded self placeholder and zero Emoji', () => {
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const liveViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLiveView.ets'), 'utf8');
+    const liveHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerHelpers.ets'), 'utf8');
+    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveEmoteProtocol.ets'), 'utf8');
+
+    assert.equal(livePageSrc.includes("uname: '我'"), false, 'LivePlayerPage must not hardcode uname: 我');
+    assert.equal(livePageSrc.includes("senderName: '我'"), false, 'LivePlayerPage must not hardcode senderName: 我');
+    assert.equal(livePageSrc.includes('resolveLiveSelfSenderIdentity('), true);
+    assert.equal(livePageSrc.includes('hasConfirmedLiveDanmakuByIdStr('), true);
+    assert.equal(livePageSrc.includes('this.ensureSelfProfileWarm()'), true);
+    assert.equal(liveViewSrc.includes('resolveLiveDanmakuRowKey(dm.id)'), true);
+    assert.equal(liveViewSrc.includes('isLiveDanmakuVisualEqual(a.dm, b.dm)'), true);
+    assert.equal(liveViewSrc.includes('dmId: row.key'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(livePageSrc), false, 'LivePlayerPage must keep zero raw timers');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LivePlayerPage.ets', livePageSrc],
+      ['PlayerLiveView.ets', liveViewSrc],
+      ['LivePlayerHelpers.ets', liveHelperSrc],
+      ['LiveEmoteProtocol.ets', protoSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
   });
 });
