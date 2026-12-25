@@ -1,6 +1,6 @@
 import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { extractRedirectUrlFromHtml } from '../../common/BiliLinkParser';
+import { extractRedirectUrlFromHtml, isShortLinkHostUrl } from '../../common/BiliLinkParser';
 import { DiagLog } from '../../common/DiagLog';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { sharedSeasonSubscribeCache } from '../api/SeasonSubscribeHelper';
@@ -1369,7 +1369,7 @@ export class BiliHttp {
           }
         }
         resolved = nextLoc;
-        if (!/^https?:\/\/(?:b23\.tv|b22\.top|acg\.tv)\//i.test(nextLoc)) {
+        if (!isShortLinkHostUrl(nextLoc)) {
           break;
         }
         curUrl = nextLoc;

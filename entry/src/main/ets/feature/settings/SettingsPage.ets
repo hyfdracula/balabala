@@ -562,7 +562,7 @@ export struct SettingsPage {
         return;
       }
       if (parseBiliLink(candidate) === null) {
-        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bilibili.com）');
+        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bili2233.cn/bilibili.com）');
         return;
       }
       this.linkGuideSheetOpen = false;
@@ -616,7 +616,7 @@ export struct SettingsPage {
         .fontColor(this.pal.fg)
         .width('100%')
 
-      Text('BalaBala 已注册 bilibili://、bili:// 与鸿蒙系统分享接收通道。纯血鸿蒙的「默认应用」仅覆盖浏览器、视频文件等系统类别，且 b23.tv / bilibili.com 网页直达（App Linking）受 B 站官网域名校验限制仅授予官方客户端，因此系统「BalaBala 应用信息页」中不会显示「默认应用 / 默认打开」选项。从 QQ / 微信打开请使用以下方式：')
+      Text('BalaBala 已注册 bilibili://、bili:// 与鸿蒙系统分享接收通道。纯血鸿蒙的「默认应用」仅覆盖浏览器、视频文件等系统类别，且 b23.tv / bili2233.cn / bilibili.com 网页直达（App Linking）受 B 站官网域名校验限制仅授予官方客户端，因此系统「BalaBala 应用信息页」中不会显示「默认应用 / 默认打开」选项；同时 QQ 内直接点击 B 站链接或在 QQ 内置网页点「打开 App」也仅走官方 App Linking（不触发 bilibili://）。从 QQ / 微信打开请使用以下方式：')
         .fontSize(Tokens.fsCaption)
         .fontColor(this.pal.dim)
         .lineHeight(18)
@@ -626,12 +626,12 @@ export struct SettingsPage {
         this.linkGuideStepRow(
           '1',
           'QQ / 微信内点开 B 站卡片或链接',
-          '在内置页面点右上角「···」选「系统分享 / 分享到其他应用」→「BalaBala」；或选「在浏览器打开」后点网页「打开 App」通过 bilibili:// 协议拉起 BalaBala。'
+          '在内置页面点右上角「···」选「系统分享 / 分享到其他应用」→「BalaBala」；或选「在浏览器打开」转到华为浏览器后，再点网页「打开 App」通过 bilibili:// 协议拉起 BalaBala。'
         )
         this.linkGuideStepRow(
           '2',
           '复制分享链接或文案切回首页一键直达',
-          '在 QQ / 微信复制链接或含 b23.tv / BV / av 号的文本后切回 BalaBala，首页底部将自动弹出快捷粘贴条，点安全「粘贴」即可直达（搜索框也支持直接粘贴）。'
+          '在 QQ / 微信复制链接（支持 b23.tv / bili2233.cn / BV / av / QQ 跳转链接）后切回 BalaBala，首页底部将自动弹出快捷粘贴条，点安全「粘贴」即可直达（搜索框也支持直接粘贴）。'
         )
         this.linkGuideStepRow(
           '3',
@@ -1342,7 +1342,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.message_fill'),
                       title: '动态与评论',
-                      subtitle: '动态左右滑切 UP（含卡片跟手）、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、评论长按复制、评论信息框间距、楼中楼预览、评论详情楼主原评论、回复栏样式与排序、评论折叠与通用豁免',
+                      subtitle: '动态左右滑切 UP（含卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、评论长按复制、评论信息框间距、楼中楼预览、评论详情楼主原评论、回复栏样式与排序、评论折叠与通用豁免',
                       valueText: this.cfg.defaultCommentSort === 2 ? '按时间' : '按热度',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),

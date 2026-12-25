@@ -1,7 +1,7 @@
 import { BiliHttp } from '../core/net/BiliHttp';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { AppCtx } from './AppCtx';
-import { IncomingLinkPayload, ParsedBiliLink } from './BiliLinkParser';
+import { IncomingLinkPayload, mergeShortlinkModifiers, ParsedBiliLink } from './BiliLinkParser';
 import { isPlainHttpWebUrl, LinkOpenPlan, planLinkOpen } from './CommentLinkHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
@@ -31,7 +31,7 @@ export interface InAppLinkOpenOptions {
 /**
  * 评论区 / 站内链接统一跳转调度器：
  * - 支持视频（BV/av + 分P/空降时间）、番剧（ep/ss）、直播间、UP 空间、专栏（cv）、图文（opus）、动态（t.bilibili.com/dynamic）；
- * - 支持 b23.tv / b22.top / acg.tv 短链自动追踪重定向后再路由，若落到普通网页则交由系统默认浏览器打开；
+ * - 支持 b23.tv / b22.top / acg.tv / bili2233.cn 等官方短链自动追踪重定向后再路由，若落到普通网页则交由系统默认浏览器打开；
  * - 其余明文 http/https 链接（含 B 站非原生网页如 /toy/ 与第三方外链）统一用系统默认浏览器打开，不拉起内置浏览器；
  * - 在播放页/短视频页内跨模式跳转播放器时自动经由 Index 根路由接管，避免双播放器冲突。
  */
@@ -114,6 +114,7 @@ export class BiliLinkNavigator {
     if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
       Haptics.tap();
       Toast.info('正在解析链接...');
+      const outerShort: ParsedBiliLink = parsed;
       const firstShort: string = parsed.shortUrl;
       let resolved: string = await BiliHttp.resolveRedirectUrl(firstShort);
       if (seq !== BiliLinkNavigator.navSeq) {
@@ -145,6 +146,7 @@ export class BiliLinkNavigator {
         Toast.info('暂不支持跳转该外部链接');
         return;
       }
+      parsed = mergeShortlinkModifiers(parsed, outerShort);
     } else {
       Haptics.tap();
     }

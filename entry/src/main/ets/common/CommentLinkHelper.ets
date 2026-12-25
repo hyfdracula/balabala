@@ -1,5 +1,10 @@
 import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
-import { ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import {
+  isBiliShortHostName,
+  ParsedBiliLink,
+  parseBiliLink,
+  unwrapSocialBridgeBiliUrl
+} from './BiliLinkParser';
 import { CommentTimestampPoint, Format } from './Format';
 import { CommentJumpLink } from './Types';
 
@@ -115,7 +120,7 @@ export function isCommercialUrl(raw: string): boolean {
     const hostEnd: number = noProto.search(/[/?#]/);
     const host: string = (hostEnd >= 0 ? noProto.substring(0, hostEnd) : noProto).toLowerCase();
     const pathPart: string = hostEnd >= 0 ? noProto.substring(hostEnd) : '';
-    if (host === 'b23.tv' || host === 'b22.top' || host === 'acg.tv') {
+    if (isBiliShortHostName(host)) {
       return isCommercialShortPath(pathPart);
     }
     if (host === 'gaoneng.bilibili.com' || host === 'cm.bilibili.com' || host === 'mall.bilibili.com') {
@@ -139,7 +144,7 @@ export function hasCommercialUrlInText(text: string): boolean {
   if (text === '') {
     return false;
   }
-  if (/(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv)\/(?:cm|mall|goods|shop)-[0-9A-Za-z._~-]+/i.test(text)) {
+  if (/(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/(?:cm|mall|goods|shop)-[0-9A-Za-z._~-]+/i.test(text)) {
     return true;
   }
   if (/(?:https?:\/\/)?(?:gaoneng|cm)\.bilibili\.com\/tetris\b/i.test(text)) {
@@ -163,7 +168,7 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
     const hostEnd: number = noProto.search(/[/?#]/);
     const host: string = (hostEnd >= 0 ? noProto.substring(0, hostEnd) : noProto).toLowerCase();
     const pathPart: string = hostEnd >= 0 ? noProto.substring(hostEnd) : '';
-    if (host === 'b23.tv' || host === 'b22.top' || host === 'acg.tv') {
+    if (isBiliShortHostName(host)) {
       return pathPart.length > 1 && !isCommercialShortPath(pathPart);
     }
     if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
@@ -180,7 +185,7 @@ export function isBiliSiteUrlOrId(raw: string): boolean {
     }
     return false;
   }
-  if (/^(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i.test(s)) {
+  if (/^(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~-]+/i.test(s)) {
     const slashIdx: number = s.indexOf('/');
     const pathPart: string = slashIdx >= 0 ? s.substring(slashIdx) : '';
     return pathPart.length > 1 && !isCommercialShortPath(pathPart);
@@ -274,16 +279,15 @@ export function isBiliHostOrShortlinkUrl(raw: string): boolean {
   }
   return host === 'bilibili.com' ||
     host.endsWith('.bilibili.com') ||
-    host === 'b23.tv' ||
-    host === 'b22.top' ||
-    host === 'acg.tv';
+    isBiliShortHostName(host);
 }
 
 /**
  * 统一链接打开目标路由决策：
  * - B 站原生支持链接（视频/番剧/直播/UP空间/专栏/图文/动态/充电问答/音乐详情/短链）走站内调度；
+ * - 已知 QQ / 微信安全跳转中转链接（c.pc.qq.com / a.app.qq.com / urlsec.qq.com 等）仅在内层确为 B 站目标时解包进站内；
  * - 其余合法 http/https 明文链接（含 bilibili.com/toy 等非原生网页与第三方外链）统一交由系统默认浏览器打开；
- * - 非 B 站域名的 http/https 链接绝不进入 parseBiliLink，避免路径中的 /ep123 /cv123 /BV... 被误判为站内资源。
+ * - 非 B 站域名的 http/https 链接绝不直接进入 parseBiliLink，避免路径中的 /ep123 /cv123 /BV... 被误判为站内资源。
  */
 export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
   const normalized: string = normalizeHttpScheme(rawUrl);
@@ -297,6 +301,13 @@ export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
     return { mode: 'unsupported', url: '', parsed: null };
   }
   if (isPlainHttpWebUrl(normalized) && !isBiliHostOrShortlinkUrl(normalized)) {
+    const unwrapped: string = unwrapSocialBridgeBiliUrl(normalized);
+    if (unwrapped !== '') {
+      const bridgeParsed: ParsedBiliLink | null = parseBiliLink(unwrapped);
+      if (bridgeParsed !== null) {
+        return { mode: 'bili', url: unwrapped, parsed: bridgeParsed };
+      }
+    }
     return { mode: 'system_browser', url: normalized, parsed: null };
   }
   const parsed: ParsedBiliLink | null = parseBiliLink(normalized);
@@ -752,8 +763,8 @@ function scanPlainTextLinks(
     hm = httpUrlRe.exec(plainText);
   }
 
-  // 2b. B 站自定义协议与无协议头裸域名链接扫描（bilibili:// / bilibili.com/... / b23.tv/...）
-  const urlRe: RegExp = /(?:bilibili:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
+  // 2b. B 站自定义协议与无协议头裸域名链接扫描（bilibili:// / bilibili.com/... / b23.tv/... / bili2233.cn/...）
+  const urlRe: RegExp = /(?:bilibili:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:(?:www|m|space|live|t|bangumi|member)\.)?bilibili\.com\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2018-\u201f<>'"`()[\]{}]+|(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
   let m: RegExpExecArray | null = urlRe.exec(plainText);
   while (m !== null) {
     const cleaned: string = stripTrailingPunctuation(m[0]);

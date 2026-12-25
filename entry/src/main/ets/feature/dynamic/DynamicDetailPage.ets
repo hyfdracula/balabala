@@ -36,6 +36,15 @@ import {
   subReplyPopupCardShadow
 } from '../../common/SubReplyComposerUi';
 import { StorageKeys } from '../../common/StorageKeys';
+import {
+  resolveSubPageTopBarCollapsed,
+  resolveSubPageTopBarScrolled,
+  shouldForceRevealTopBarForLayout,
+  shouldSubPageTopBarStayVisibleOnStop,
+  SUB_PAGE_TOP_BAR_SUPPRESS_MS,
+  SubPageTopBarScrollAction,
+  SubPageTopBarScrollTracker
+} from '../../common/SubPageTopBarPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
@@ -186,6 +195,7 @@ export struct DynamicDetailPage {
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
+  @StorageLink(StorageKeys.DYN_DETAIL_TOP_BAR_AUTO_HIDE) @Watch('onDynDetailTopBarAutoHideChange') dynDetailTopBarAutoHide: boolean = PrefsStore.settings().dynDetailTopBarAutoHide;
   @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
@@ -275,8 +285,11 @@ export struct DynamicDetailPage {
   @State private subForceShowRoot: boolean = false;
   @State private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
+  @State private pageScrolled: boolean = false;
+  @State private topBarHidden: boolean = false;
   private pendingCommentJump: CommentJumpTarget | null = null;
   private pageScroller: Scroller = new Scroller();
+  private readonly topBarTracker: SubPageTopBarScrollTracker = new SubPageTopBarScrollTracker();
   private scrollViewH: number = 0;
   private scrollContentH: number = 0;
   private subListScroller: Scroller = new Scroller();
@@ -427,6 +440,73 @@ export struct DynamicDetailPage {
     resetCommentTapGuard(this.copyTapGuard);
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.threadCtrl.dispose();
+  }
+
+  private onDynDetailTopBarAutoHideChange(): void {
+    if (!this.dynDetailTopBarAutoHide && this.topBarHidden) {
+      this.topBarHidden = false;
+    }
+    this.topBarTracker.reset(this.currentPageScrollY());
+  }
+
+  private isTopBarCollapsed(): boolean {
+    return resolveSubPageTopBarCollapsed(this.dynDetailTopBarAutoHide, this.topBarHidden);
+  }
+
+  private currentPageScrollY(): number {
+    try {
+      const off = this.pageScroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
+        return off.yOffset;
+      }
+    } catch (_e) {
+    }
+    return 0;
+  }
+
+  private handlePageDidScroll(scrollState: ScrollState): void {
+    const y: number = this.currentPageScrollY();
+    const isSc: boolean = resolveSubPageTopBarScrolled(y);
+    if (isSc !== this.pageScrolled) {
+      this.pageScrolled = isSc;
+    }
+    if (!this.dynDetailTopBarAutoHide) {
+      this.topBarTracker.reset(y);
+      if (this.topBarHidden) {
+        this.topBarHidden = false;
+      }
+      return;
+    }
+    const act: SubPageTopBarScrollAction = this.topBarTracker.onScroll(
+      y, this.scrollViewH, this.scrollContentH, scrollState !== ScrollState.Idle
+    );
+    if (act === 'hide' && !this.topBarHidden) {
+      this.topBarHidden = true;
+    } else if (act === 'show' && this.topBarHidden) {
+      this.topBarHidden = false;
+    }
+  }
+
+  private handlePageScrollStop(): void {
+    const y: number = this.currentPageScrollY();
+    const isSc: boolean = resolveSubPageTopBarScrolled(y);
+    if (isSc !== this.pageScrolled) {
+      this.pageScrolled = isSc;
+    }
+    this.topBarTracker.resetAccum();
+    if (shouldSubPageTopBarStayVisibleOnStop(y) && this.topBarHidden) {
+      this.topBarHidden = false;
+    }
+  }
+
+  private handlePageScrollTopEdge(): void {
+    if (this.pageScrolled) {
+      this.pageScrolled = false;
+    }
+    this.topBarTracker.reset(0);
+    if (this.topBarHidden) {
+      this.topBarHidden = false;
+    }
   }
 
   private onDynStatRevChange(): void {
@@ -2372,6 +2452,10 @@ export struct DynamicDetailPage {
     SubPageHeader({
       title: '动态详情',
       subtitle: this.dyn.authorName !== '' ? ('@' + this.dyn.authorName) : '',
+      scrolled: this.pageScrolled,
+      collapsed: this.isTopBarCollapsed(),
+      backBtnId: 'dyn_detail_back_btn',
+      titlePillId: 'dyn_detail_title_pill',
       onBack: () => {
         this.stack.pop();
       }
@@ -3237,6 +3321,7 @@ export struct DynamicDetailPage {
                       .onClick(() => {
                         if (this.commentSortMode !== 3) {
                           Haptics.tick();
+                          this.topBarTracker.suppress(SUB_PAGE_TOP_BAR_SUPPRESS_MS);
                           this.commentSortMode = 3;
                           void this.loadComments();
                         }
@@ -3251,6 +3336,7 @@ export struct DynamicDetailPage {
                       .onClick(() => {
                         if (this.commentSortMode !== 2) {
                           Haptics.tick();
+                          this.topBarTracker.suppress(SUB_PAGE_TOP_BAR_SUPPRESS_MS);
                           this.commentSortMode = 2;
                           void this.loadComments();
                         }
@@ -3604,6 +3690,10 @@ export struct DynamicDetailPage {
               const h: number = Number(newArea.height);
               if (Number.isFinite(h) && h > 0) {
                 this.scrollContentH = h;
+                if (this.topBarHidden && shouldForceRevealTopBarForLayout(this.scrollViewH, h)) {
+                  this.topBarHidden = false;
+                  this.topBarTracker.reset(0);
+                }
               }
             })
           }
@@ -3615,17 +3705,28 @@ export struct DynamicDetailPage {
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const h: number = Number(newArea.height);
           if (Number.isFinite(h) && h > 0) {
+            if (this.scrollViewH > 0 && Math.abs(h - this.scrollViewH) > 24) {
+              this.topBarTracker.suppress(SUB_PAGE_TOP_BAR_SUPPRESS_MS);
+            }
             this.scrollViewH = h;
+            if (this.topBarHidden && shouldForceRevealTopBarForLayout(h, this.scrollContentH)) {
+              this.topBarHidden = false;
+              this.topBarTracker.reset(0);
+            }
           }
         })
-        .onDidScroll(() => {
+        .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
+          this.handlePageDidScroll(scrollState);
           this.checkCommentsAutoLoad(false);
         })
         .onScrollStop(() => {
+          this.handlePageScrollStop();
           this.checkCommentsAutoLoad(false);
         })
         .onScrollEdge((side: Edge) => {
-          if (side === Edge.Bottom) {
+          if (side === Edge.Top) {
+            this.handlePageScrollTopEdge();
+          } else if (side === Edge.Bottom) {
             this.checkCommentsAutoLoad(true);
           }
         })
@@ -3729,6 +3830,7 @@ export struct DynamicDetailPage {
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
       FloatingBarSpec.titleOpts()
     )
+    .hideTitleBar(this.isTopBarCollapsed(), true)
     .hideBackButton(true)
     .attributeModifier(this.pageTrans)
     .onReady((ctx: NavDestinationContext) => {

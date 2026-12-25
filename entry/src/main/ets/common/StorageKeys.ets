@@ -23,6 +23,8 @@ export class StorageKeys {
   static readonly APPEARANCE_SNAP: string = 'appearanceSnap';
   static readonly APPEARANCE_REV: string = 'appearanceRev';
   static readonly THEME_PALETTE: string = 'themePalette';
+  static readonly LAUNCH_SPLASH_ICON_MODE: string = 'launchSplashIconMode';
+  static readonly LAUNCH_SPLASH_PREVIEW_TICK: string = 'launchSplashPreviewTick';
 
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';
@@ -132,6 +134,7 @@ export class StorageKeys {
   static readonly SEEK_HAPTICS: string = 'seekHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
+  static readonly DYN_DETAIL_TOP_BAR_AUTO_HIDE: string = 'dynDetailTopBarAutoHide';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';
   static readonly PLAYER_SUBTITLE_BTN_TAP_MODE: string = 'playerSubtitleBtnTapMode';
   static readonly PLAYER_QUICK_AUDIO_BTN: string = 'playerQuickAudioBtn';

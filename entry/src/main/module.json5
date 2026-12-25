@@ -58,6 +58,7 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
+        "startWindow": "$profile:start_window",
         "startWindowBackground": "$color:start_window_background",
         "startWindowIcon": "$media:start_window_icon",
         "orientation": "auto_rotation_restricted",
@@ -129,6 +130,38 @@
               {
                 "scheme": "http",
                 "host": "acg.tv"
+              },
+              {
+                "scheme": "https",
+                "host": "bili2233.cn"
+              },
+              {
+                "scheme": "http",
+                "host": "bili2233.cn"
+              },
+              {
+                "scheme": "https",
+                "host": "bili22.cn"
+              },
+              {
+                "scheme": "http",
+                "host": "bili22.cn"
+              },
+              {
+                "scheme": "https",
+                "host": "bili23.cn"
+              },
+              {
+                "scheme": "http",
+                "host": "bili23.cn"
+              },
+              {
+                "scheme": "https",
+                "host": "bili33.cn"
+              },
+              {
+                "scheme": "http",
+                "host": "bili33.cn"
               },
               {
                 "scheme": "https",

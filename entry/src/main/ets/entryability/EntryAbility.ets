@@ -9,6 +9,7 @@ import {
   extractBiliUriFromShareRecords,
   extractIncomingUriFromWant,
   IncomingLinkPayload,
+  mergeShortlinkModifiers,
   parseBiliLink,
   ParsedBiliLink,
   ShareRecordLike
@@ -17,6 +18,11 @@ import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
+import {
+  armColdLaunchSplash,
+  disposePendingColdLaunchSplash,
+  reconcileAlternateIconStateAsync
+} from '../common/LaunchIconResolver';
 import { SafeArea } from '../common/SafeArea';
 import { StorageKeys } from '../common/StorageKeys';
 import { WechatShareHelper } from '../common/WechatShareHelper';
@@ -49,6 +55,7 @@ export default class EntryAbility extends UIAbility {
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
   private incomingLinkSeq: number = 0;
   private shortlinkRetryTimer: number = -1;
+  private coldLaunchIncomingPending: boolean = false;
 
   private clearShortlinkRetryTimer(): void {
     if (this.shortlinkRetryTimer >= 0) {
@@ -107,7 +114,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('sysDark',
         this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     }
-    this.handleIncomingLink(want);
+    reconcileAlternateIconStateAsync();
+    this.coldLaunchIncomingPending = this.handleIncomingLink(want);
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
@@ -246,7 +254,12 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('incomingLinkReq', JSON.stringify(payload));
   }
 
-  private resolveShortlinkAndDispatch(targetShort: string, seq: number, allowRetry: boolean): void {
+  private resolveShortlinkAndDispatch(
+    targetShort: string,
+    seq: number,
+    allowRetry: boolean,
+    outerLink: ParsedBiliLink | null = null
+  ): void {
     void BiliHttp.resolveRedirectUrl(targetShort).then((resolved: string) => {
       if (seq !== this.incomingLinkSeq) {
         return;
@@ -259,24 +272,31 @@ export default class EntryAbility extends UIAbility {
           this.shortlinkRetryTimer = setTimeout(() => {
             this.shortlinkRetryTimer = -1;
             if (seq === this.incomingLinkSeq) {
-              this.resolveShortlinkAndDispatch(targetShort, seq, false);
+              this.resolveShortlinkAndDispatch(targetShort, seq, false, outerLink);
             }
           }, 600);
           return;
         }
         hilog.warn(0x0000, TAG, 'shortlink resolve empty: %{public}s', targetShort);
         DiagLog.record('LINK', 'shortlink empty=' + targetShort);
+        AppCtx.showToast('短链解析失败，请复制链接后在首页粘贴打开');
         return;
       }
       const finalParsed: ParsedBiliLink | null = parseBiliLink(resolved);
       if (finalParsed !== null && finalParsed.kind !== 'shortlink') {
-        this.dispatchParsedIncomingLink(finalParsed, seq);
+        this.dispatchParsedIncomingLink(mergeShortlinkModifiers(finalParsed, outerLink), seq);
       } else if (finalParsed !== null && finalParsed.kind === 'shortlink' &&
         finalParsed.shortUrl !== '' && finalParsed.shortUrl !== targetShort && allowRetry) {
-        this.resolveShortlinkAndDispatch(finalParsed.shortUrl, seq, false);
+        this.resolveShortlinkAndDispatch(
+          finalParsed.shortUrl,
+          seq,
+          false,
+          mergeShortlinkModifiers(finalParsed, outerLink)
+        );
       } else {
         hilog.warn(0x0000, TAG, 'shortlink target unrecognized: %{public}s', resolved);
         DiagLog.record('LINK', 'shortlink unrecognized=' + resolved);
+        AppCtx.showToast('暂不支持在应用内打开该短链目标');
       }
     });
   }
@@ -305,7 +325,7 @@ export default class EntryAbility extends UIAbility {
     this.clearShortlinkRetryTimer();
     const seq: number = ++this.incomingLinkSeq;
     if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
-      this.resolveShortlinkAndDispatch(parsed.shortUrl, seq, true);
+      this.resolveShortlinkAndDispatch(parsed.shortUrl, seq, true, parsed);
       return true;
     }
 
@@ -347,6 +367,7 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         DiagLog.record('LINK', 'share records without bili link count=' + String(records.length));
+        AppCtx.showToast('未在分享内容中识别到 B 站链接');
       }).catch((err: BusinessError) => {
         hilog.warn(0x0000, TAG, 'getSharedData failed code=%{public}d msg=%{public}s', err.code, err.message);
         DiagLog.record('LINK', 'getSharedData err=' + String(err.code));
@@ -355,11 +376,11 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、微信 OpenSDK 分享回调与跨设备应用接续恢复 */
-  private handleIncomingLink(want: Want): void {
+  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、微信 OpenSDK 分享回调与跨设备应用接续恢复；返回是否承接了外部跳链/分享/接续意图 */
+  private handleIncomingLink(want: Want): boolean {
     // 0. 优先承接微信 OpenSDK 分享回调，避免误走 B 站链接解析
     if (WechatShareHelper.handleCallbackWant(want)) {
-      return;
+      return false;
     }
 
     // 1. 优先恢复跨设备接续播放
@@ -385,7 +406,7 @@ export default class EntryAbility extends UIAbility {
           sourceUri: 'continue://' + cBvid
         };
         this.dispatchParsedIncomingLink(contLink, seq);
-        return;
+        return true;
       }
     }
 
@@ -400,7 +421,7 @@ export default class EntryAbility extends UIAbility {
     if (uri !== '') {
       const handled: boolean = this.processIncomingUri(uri, action, isShareAction);
       if (handled) {
-        return;
+        return true;
       }
     }
 
@@ -408,7 +429,9 @@ export default class EntryAbility extends UIAbility {
     // 若 want.uri 仅为缩略图 file:// 或未识别的框架 URI，不能提前 return 截断 getSharedData 解析
     if (isShareAction || hasUdmfShareKey) {
       this.tryHandleSystemShareWant(want);
+      return true;
     }
+    return false;
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -466,6 +489,10 @@ export default class EntryAbility extends UIAbility {
       const cfg: AppSettings = PrefsStore.settings();
       applyAccentColor(cfg.accentId);
       applyTheme(cfg.themeMode, sysDark);
+      const pendingIncoming: string = AppStorage.get<string>('incomingLinkReq') ?? '';
+      const hasIncomingLaunch: boolean = pendingIncoming !== '' || this.coldLaunchIncomingPending;
+      this.coldLaunchIncomingPending = false;
+      armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch);
       try {
         win.setWindowBackgroundColor(Tokens.bg);
       } catch (_e) {
@@ -511,6 +538,7 @@ export default class EntryAbility extends UIAbility {
     this.clearShortlinkRetryTimer();
     PrefsStore.flushRecentSeenImmediate();
     this.detachWindowStageEvents();
+    disposePendingColdLaunchSplash();
     InAppPipManager.disposeAllHandoffs();
     AvPlayerController.teardownBackgroundTasks();
     DisplayScale.detach();

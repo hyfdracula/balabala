@@ -4,6 +4,14 @@ import { common, Configuration } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
+import { AppIconCatalog, ParsedIconCombo } from '../common/AppIconCatalog';
+import {
+  consumeColdLaunchSplash,
+  PreparedLaunchSplashIcon,
+  releaseLaunchSplashIcon,
+  resolveLaunchSplashIconSync
+} from '../common/LaunchIconResolver';
+import { ActiveAppIconView, LaunchIconSplashOverlay } from '../common/LaunchIconSplashOverlay';
 import { BigImageSizeEntry, shouldRetargetHeroImageBox } from '../common/BigImageSizeRules';
 import {
   BigImageDisappearStateSnapshot,
@@ -203,10 +211,13 @@ struct Index {
   @StorageLink('dockTopItemsKey') dockTopItemsKey: string = '';
   @StorageLink('videoPreviewOpenTick') @Watch('onVideoPreviewOpenTick') videoPreviewOpenTick: number = 0;
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
+  @StorageLink(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK) @Watch('onLaunchSplashPreviewTick') launchSplashPreviewTick: number = 0;
   @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptOn: boolean = CLIPBOARD_LINK_PROMPT_DEFAULT;
 
   @State private themeMode: string = THEME_AUTO;
   @State private privacyAccepted: boolean = PrefsStore.isPrivacyAccepted();
+  @State private launchSplashActive: boolean = false;
+  @State private launchSplashForceDismissTick: number = 0;
   @State private legalKind: LegalDocKind = 'privacy';
   @State private legalSheetOpen: boolean = false;
   @State private videoPreviewOpen: boolean = false;
@@ -293,7 +304,10 @@ struct Index {
   private clipboardProbeTimer: number = -1;
   private clipboardHideTimer: number = -1;
   private clipboardProbeSeq: number = 0;
+  private prevNavStackDepth: number = 0;
   private pageDisposed: boolean = false;
+  private launchSplashIcon: PreparedLaunchSplashIcon | null = null;
+  private lastLaunchSplashPreviewTick: number = 0;
   private exitConfirmOpen: boolean = false;
   private lastRootBackAt: number = 0;
   private lastRootBackTab: number = -1;
@@ -311,12 +325,18 @@ struct Index {
     this.resetDoubleBackExitState();
     try {
       const names: string[] = this.stack.getAllPathName();
+      const prevDepth: number = this.prevNavStackDepth;
+      this.prevNavStackDepth = names.length;
       AppStorage.setOrCreate('navStackDepth', names.length);
       AppStorage.setOrCreate('navTopRoute', names.length > 0 ? names[names.length - 1] : '');
       if (names.length > 0 && this.clipboardBannerChangeCount > 0) {
         this.dismissClipboardBanner();
+      } else if (prevDepth > 0 && names.length === 0) {
+        // 用户在播放页/设置页等子页切去 QQ 复制链接再退回首页时补探剪贴板，避免漏弹安全粘贴条
+        this.scheduleClipboardLinkProbe(220);
       }
     } catch (_e) {
+      this.prevNavStackDepth = 0;
       AppStorage.setOrCreate('navStackDepth', 0);
       AppStorage.setOrCreate('navTopRoute', '');
     }
@@ -326,6 +346,13 @@ struct Index {
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
     this.privacyAccepted = PrefsStore.isPrivacyAccepted();
+    const coldSplash: PreparedLaunchSplashIcon | null = consumeColdLaunchSplash();
+    if (coldSplash !== null && this.privacyAccepted && this.incomingLinkReq === '') {
+      this.launchSplashIcon = coldSplash;
+      this.launchSplashActive = true;
+    } else {
+      releaseLaunchSplashIcon(coldSplash);
+    }
     if (this.privacyAccepted) {
       SmartGrip.init(cfg.smartGripOn);
     }
@@ -348,6 +375,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.finishLaunchSplash();
     this.clearClipboardTimers();
     this.exitConfirmOpen = false;
     this.resetDoubleBackExitState();
@@ -1606,7 +1634,47 @@ struct Index {
     }
   }
 
+  private finishLaunchSplash(): void {
+    this.launchSplashActive = false;
+    releaseLaunchSplashIcon(this.launchSplashIcon);
+    this.launchSplashIcon = null;
+  }
+
+  private dismissLaunchSplashImmediately(): void {
+    if (this.launchSplashActive) {
+      this.launchSplashForceDismissTick += 1;
+      this.finishLaunchSplash();
+    }
+  }
+
+  private onLaunchSplashPreviewTick(): void {
+    if (this.launchSplashPreviewTick <= 0 || this.launchSplashPreviewTick === this.lastLaunchSplashPreviewTick) {
+      return;
+    }
+    this.lastLaunchSplashPreviewTick = this.launchSplashPreviewTick;
+    if (this.launchSplashActive) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const prepared: PreparedLaunchSplashIcon | null = resolveLaunchSplashIconSync(
+      AppCtx.abilityOrNull(),
+      cfg.launchSplashIconMode,
+      cfg.appIcon,
+      112,
+      true
+    );
+    if (prepared === null) {
+      return;
+    }
+    releaseLaunchSplashIcon(this.launchSplashIcon);
+    this.launchSplashIcon = prepared;
+    this.launchSplashActive = true;
+  }
+
   private onIncomingLink(): void {
+    if (this.incomingLinkReq !== '') {
+      this.dismissLaunchSplashImmediately();
+    }
     if (this.navMounted && this.incomingLinkReq !== '') {
       this.scheduleConsumeIncomingLink(0);
     }
@@ -3331,16 +3399,23 @@ struct Index {
     })
   }
 
+  private privacyGateIconCombo(): ParsedIconCombo {
+    return AppIconCatalog.parseIconName(PrefsStore.settings().appIcon);
+  }
+
   @Builder
   privacyGateView() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
         Column({ space: 14 }) {
-          Image($r('app.media.layered_image'))
-            .width(64)
-            .height(64)
-            .borderRadius(16)
-            .border({ width: 0.5, color: Tokens.line })
+          ActiveAppIconView({
+            fallbackStyleId: this.privacyGateIconCombo().styleId,
+            fallbackBgId: this.privacyGateIconCombo().bgId,
+            isLightBg: this.privacyGateIconCombo().bgId === 'white',
+            sizeVp: 64,
+            radiusVp: 16,
+            isDarkSurface: this.themeDark
+          })
           Text('欢迎使用 BalaBala')
             .fontSize(21)
             .fontWeight(FontWeight.Bold)
@@ -3645,6 +3720,17 @@ struct Index {
         }
       })
 
+      // 冷启动与设置页启动预览：居中展示与桌面一致的应用图标并柔和融出（不阻塞首页渲染）
+      if (this.launchSplashActive && this.launchSplashIcon !== null) {
+        LaunchIconSplashOverlay({
+          splashIcon: this.launchSplashIcon,
+          forceDismissTick: this.launchSplashForceDismissTick,
+          onFinished: () => {
+            this.finishLaunchSplash();
+          }
+        })
+      }
+
       // 顶层液态玻璃弹簧 Toast 宿主
       Row() {
         GlassToastHost()
@@ -3654,7 +3740,7 @@ struct Index {
       .hitTestBehavior(HitTestMode.None)
 
       // 首页零权限外部剪贴板链接快捷直达悬浮条：必须置于全屏 GlassToastHost 之后，避免鸿蒙 AceSecurityComponent 判定 PasteButton 被上层透明容器覆盖
-      if (this.clipboardBannerChangeCount > 0 && this.privacyAccepted && !this.bigImgOpen &&
+      if (this.clipboardBannerChangeCount > 0 && this.privacyAccepted && !this.launchSplashActive && !this.bigImgOpen &&
         !this.audioPlayerSheetOpen && !this.videoPreviewOpen) {
         ClipboardLinkBanner({
           changeCount: this.clipboardBannerChangeCount,

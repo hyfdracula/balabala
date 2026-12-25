@@ -639,11 +639,16 @@ import {
   shouldScheduleBigImageDisappearCleanup
 } from '../entry/src/main/ets/common/BigImageViewerRules.ets';
 import {
+  BILI_SHORT_LINK_HOSTS,
   extractBiliUriFromShareRecords,
   extractIncomingUriFromWant,
   extractRedirectUrlFromHtml,
+  isBiliShortHostName,
   isShortLinkHostUrl,
-  parseBiliLink
+  isSocialBridgeHostName,
+  mergeShortlinkModifiers,
+  parseBiliLink,
+  unwrapSocialBridgeBiliUrl
 } from '../entry/src/main/ets/common/BiliLinkParser.ets';
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
@@ -1090,6 +1095,26 @@ import {
   resolveThemePalette,
   themePaletteEqual
 } from '../entry/src/main/ets/common/Tokens.ets';
+import {
+  AppIconCatalog,
+  ICON_BGS,
+  ICON_STYLES
+} from '../entry/src/main/ets/common/AppIconCatalog.ets';
+import {
+  LAUNCH_SPLASH_BG_DARK,
+  LAUNCH_SPLASH_BG_LIGHT,
+  LAUNCH_SPLASH_BG_PURE_BLACK,
+  LAUNCH_SPLASH_ICON_DEFAULT,
+  LAUNCH_SPLASH_ICON_FOLLOW,
+  LAUNCH_SPLASH_ICON_NONE,
+  computeLaunchSplashGeometry,
+  computeLaunchSplashTiming,
+  launchSplashIconModeLabel,
+  normalizeLaunchSplashIconMode,
+  resolveLaunchIconSourcePlan,
+  resolveLaunchSplashBgHex,
+  shouldShowColdLaunchSplash
+} from '../entry/src/main/ets/common/LaunchSplashPolicy.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { ALL_SIMPLE_SETTINGS_ITEMS, defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
@@ -1436,6 +1461,17 @@ import {
 } from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
 import { DEFAULT_SIMPLE_SETTINGS_ITEMS, defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import {
+  DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT,
+  SUB_PAGE_TOP_BAR_SUPPRESS_MS,
+  SubPageTopBarScrollTracker,
+  dynDetailTopBarAutoHideSubtitle,
+  dynDetailTopBarAutoHideToast,
+  resolveSubPageTopBarCollapsed,
+  resolveSubPageTopBarScrolled,
+  shouldForceRevealTopBarForLayout,
+  shouldSubPageTopBarStayVisibleOnStop
+} from '../entry/src/main/ets/common/SubPageTopBarPolicy.ets';
 import {
   buildPlayerPanelTabs,
   buildStubDetailForCard,
@@ -46144,6 +46180,514 @@ describe('Suite 243: Live Emote Frequently-Used Memory & Front-Placement (#624)'
       ['LivePlayerPage', livePageSrc]
     ] as const) {
       assert.equal(emojiRe.test(src), false, `${name} must not contain literal emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 244: QQ Bilibili Shortlinks (bili2233/22/23/33.cn), QQ Security Bridge Unwrapping & Clipboard Return-to-Home Probe (#626)
+// ============================================================================
+describe('Suite 244: QQ Bilibili Shortlinks, Security Bridge Unwrapping & Return-to-Home Clipboard Probe (#626)', () => {
+  it('recognizes official Bilibili QQ shortlink hosts (bili2233.cn / bili22.cn / bili23.cn / bili33.cn), unicode JSON escapes, and preserves shortlink modifiers', () => {
+    const bvid = avToBv(170001);
+    for (const host of ['b23.tv', 'b22.top', 'acg.tv', 'bili2233.cn', 'bili22.cn', 'bili23.cn', 'bili33.cn']) {
+      assert.equal(BILI_SHORT_LINK_HOSTS.includes(host), true);
+      assert.equal(isBiliShortHostName(host), true);
+      assert.equal(isShortLinkHostUrl('https://' + host + '/AbCd123'), true);
+      assert.equal(isBiliHostOrShortlinkUrl('https://' + host + '/AbCd123'), true);
+      assert.equal(isBiliSiteUrlOrId('https://' + host + '/AbCd123'), true);
+      assert.equal(isBiliSiteUrlOrId(host + '/AbCd123'), true);
+      assert.equal(isBiliSiteUrlOrId('https://' + host + '/cm-ad-01'), false);
+      assert.equal(hasCommercialUrlInText('推荐 https://' + host + '/cm-ad-01'), true);
+
+      const parsed = parseBiliLink('【QQ分享】 https://' + host + '/QqShort99?p=2&t=1m15s 快看');
+      assert.ok(parsed !== null, host + ' must parse as shortlink');
+      assert.equal(parsed!.kind, 'shortlink');
+      assert.equal(parsed!.shortUrl, 'https://' + host + '/QqShort99');
+      assert.equal(parsed!.pageIndex, 2);
+      assert.equal(parsed!.startMs, 75000);
+
+      const bareParsed = parseBiliLink('看看这个 ' + host + '/BareQq88');
+      assert.ok(bareParsed !== null, 'bare ' + host + ' must parse');
+      assert.equal(bareParsed!.kind, 'shortlink');
+      assert.equal(bareParsed!.shortUrl, 'https://' + host + '/BareQq88');
+
+      const plan = planLinkOpen('https://' + host + '/QqShort99');
+      assert.equal(plan.mode, 'bili');
+      assert.equal(plan.parsed?.kind, 'shortlink');
+    }
+
+    // Unicode-escaped JSON (\u002F / \u003F / \u003D / \u0026) from Ark / SSR payloads
+    const unicodeArk = '{"meta":{"news":{"jumpUrl":"https:\\u002F\\u002Fbili2233.cn\\u002FUniQq77\\u003Fp\\u003D3\\u0026t\\u003D40"}}}';
+    const parsedUni = parseBiliLink(unicodeArk);
+    assert.ok(parsedUni !== null);
+    assert.equal(parsedUni!.kind, 'shortlink');
+    assert.equal(parsedUni!.shortUrl, 'https://bili2233.cn/UniQq77');
+    assert.equal(parsedUni!.pageIndex, 3);
+    assert.equal(parsedUni!.startMs, 40000);
+
+    // Query parameter qqdocurl / ark_url unwrapping
+    const fromQqDocParam = parseBiliLink('https://c.pc.qq.com/middlem.html?qqdocurl=' + encodeURIComponent('https://bili2233.cn/Doc77'));
+    assert.ok(fromQqDocParam !== null);
+    assert.equal(fromQqDocParam!.kind, 'shortlink');
+    assert.equal(fromQqDocParam!.shortUrl, 'https://bili2233.cn/Doc77');
+
+    // mergeShortlinkModifiers backfills missing p/t/cid without overwriting explicit inner target modifiers
+    const outerShort = parseBiliLink('https://bili2233.cn/Mod77?p=4&t=95&cid=55555');
+    const resolvedPlain = parseBiliLink('https://www.bilibili.com/video/' + bvid);
+    assert.ok(outerShort !== null && resolvedPlain !== null);
+    const mergedPlain = mergeShortlinkModifiers(resolvedPlain!, outerShort);
+    assert.equal(mergedPlain.pageIndex, 4);
+    assert.equal(mergedPlain.startMs, 95000);
+    assert.equal(mergedPlain.cid, 55555);
+
+    const resolvedExplicit = parseBiliLink('https://www.bilibili.com/video/' + bvid + '?p=2&t=12');
+    assert.ok(resolvedExplicit !== null);
+    const mergedExplicit = mergeShortlinkModifiers(resolvedExplicit!, outerShort);
+    assert.equal(mergedExplicit.pageIndex, 2);
+    assert.equal(mergedExplicit.startMs, 12000);
+    assert.equal(mergedExplicit.cid, 55555);
+  });
+
+  it('unwraps QQ/WeChat security bridge URLs in planLinkOpen only for verified Bilibili targets while keeping non-Bili URLs on system browser', () => {
+    const bvid = avToBv(170001);
+    assert.equal(isSocialBridgeHostName('c.pc.qq.com'), true);
+    assert.equal(isSocialBridgeHostName('a.app.qq.com'), true);
+    assert.equal(isSocialBridgeHostName('urlsec.qq.com'), true);
+    assert.equal(isSocialBridgeHostName('github.com'), false);
+
+    // 1. QQ security jump wrapping Bilibili video / shortlink / bilibili:// scheme MUST open in-app (mode === 'bili')
+    const qqPfurlVideo = 'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://www.bilibili.com/video/' + bvid + '?p=2&t=30');
+    const planVideo = planLinkOpen(qqPfurlVideo);
+    assert.equal(planVideo.mode, 'bili');
+    assert.equal(planVideo.parsed?.kind, 'video');
+    assert.equal(planVideo.parsed?.bvid, bvid);
+    assert.equal(planVideo.parsed?.pageIndex, 2);
+    assert.equal(planVideo.parsed?.startMs, 30000);
+
+    const qqPfurlShort = 'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://bili2233.cn/QqBridge1');
+    const planShort = planLinkOpen(qqPfurlShort);
+    assert.equal(planShort.mode, 'bili');
+    assert.equal(planShort.parsed?.kind, 'shortlink');
+    assert.equal(planShort.parsed?.shortUrl, 'https://bili2233.cn/QqBridge1');
+
+    const qqYybSchema = 'https://a.app.qq.com/o/simple.jsp?pkgname=tv.danmaku.bili&android_schema=' + encodeURIComponent('bilibili://video/170001?t=15');
+    const planYyb = planLinkOpen(qqYybSchema);
+    assert.equal(planYyb.mode, 'bili');
+    assert.equal(planYyb.parsed?.kind, 'video');
+    assert.equal(planYyb.parsed?.aid, 170001);
+    assert.equal(planYyb.parsed?.startMs, 15000);
+
+    const qqBarePfurl = 'https://urlsec.qq.com/check.html?url=' + encodeURIComponent('b23.tv/BareBridge2');
+    assert.equal(unwrapSocialBridgeBiliUrl(qqBarePfurl), 'b23.tv/BareBridge2');
+    const planBare = planLinkOpen(qqBarePfurl);
+    assert.equal(planBare.mode, 'bili');
+    assert.equal(planBare.parsed?.kind, 'shortlink');
+    assert.equal(planBare.parsed?.shortUrl, 'https://b23.tv/BareBridge2');
+
+    // 2. Non-Bilibili URL wrapped inside QQ security jump MUST NOT false-positive (even if path contains /cv or /ep or /BV)
+    for (const nonBiliWrapped of [
+      'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://github.com/owner/cv98765'),
+      'https://c.pc.qq.com/ios.html?url=' + encodeURIComponent('https://example.com/ep12345'),
+      'https://urlsec.qq.com/check.html?url=' + encodeURIComponent('https://notbilibili.com/video/' + bvid),
+      'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://example.org/plain')
+    ]) {
+      assert.equal(unwrapSocialBridgeBiliUrl(nonBiliWrapped), '');
+      const planNonBili = planLinkOpen(nonBiliWrapped);
+      assert.equal(planNonBili.mode, 'system_browser', nonBiliWrapped + ' must remain system_browser');
+      assert.equal(planNonBili.parsed, null);
+    }
+
+    // 3. Explicit linkKind === 'web' continues to force system_browser
+    const forcedWeb = planLinkOpen(qqPfurlVideo, 'web');
+    assert.equal(forcedWeb.mode, 'system_browser');
+  });
+
+  it('guards module.json5 shortlink hosts (zero qq.com hijacking, zero browser spoofing), EntryAbility feedback, Index pop-to-home clipboard probe, Settings honest QQ guide & zero Emoji (#626)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    const entryAb = (modJson.module.abilities ?? []).find((a: any) => a.name === 'EntryAbility');
+    assert.ok(entryAb);
+    const viewSkills = (entryAb.skills ?? []).filter((s: any) => (s.actions ?? []).includes('ohos.want.action.viewData'));
+    const allViewUris = viewSkills.flatMap((s: any) => s.uris ?? []);
+
+    for (const host of ['bili2233.cn', 'bili22.cn', 'bili23.cn', 'bili33.cn']) {
+      assert.ok(
+        allViewUris.some((u: any) => u.scheme === 'https' && u.host === host),
+        'module.json5 must register https://' + host
+      );
+      assert.ok(
+        allViewUris.some((u: any) => u.scheme === 'http' && u.host === host),
+        'module.json5 must register http://' + host
+      );
+    }
+    // Never hijack qq.com domains in module.json5 skills
+    assert.equal(
+      allViewUris.some((u: any) => typeof u.host === 'string' && u.host.endsWith('qq.com')),
+      false,
+      'module.json5 must NOT register qq.com hosts'
+    );
+
+    const files: Array<[string, string]> = [
+      ['BiliLinkParser.ets', 'entry/src/main/ets/common/BiliLinkParser.ets'],
+      ['BiliHttp.ets', 'entry/src/main/ets/core/net/BiliHttp.ets'],
+      ['CommentLinkHelper.ets', 'entry/src/main/ets/common/CommentLinkHelper.ets'],
+      ['BiliLinkNavigator.ets', 'entry/src/main/ets/common/BiliLinkNavigator.ets'],
+      ['EntryAbility.ets', 'entry/src/main/ets/entryability/EntryAbility.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets'],
+      ['ClipboardLinkBanner.ets', 'entry/src/main/ets/common/ClipboardLinkBanner.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('BiliHttp.ets')!.includes('isShortLinkHostUrl(nextLoc)'), true);
+    assert.equal(srcMap.get('BiliLinkNavigator.ets')!.includes('mergeShortlinkModifiers(parsed, outerShort)'), true);
+    assert.equal(srcMap.get('EntryAbility.ets')!.includes('mergeShortlinkModifiers(finalParsed, outerLink)'), true);
+    assert.equal(srcMap.get('EntryAbility.ets')!.includes("AppCtx.showToast('短链解析失败"), true);
+    assert.equal(srcMap.get('EntryAbility.ets')!.includes("AppCtx.showToast('未在分享内容中识别到 B 站链接')"), true);
+    assert.equal(srcMap.get('Index.ets')!.includes('prevDepth > 0 && names.length === 0'), true);
+    assert.equal(srcMap.get('Index.ets')!.includes('this.scheduleClipboardLinkProbe(220)'), true);
+    assert.equal(srcMap.get('SettingsPage.ets')!.includes('不触发 bilibili://'), true);
+    assert.equal(srcMap.get('SettingsPage.ets')!.includes('bili2233.cn'), true);
+    assert.equal(srcMap.get('SettingsRegistry.ets')!.includes('bili2233.cn'), true);
+  });
+});
+
+// ============================================================================
+// Suite 245: Dynamic Detail Top-Bar Scroll Auto-Hide & Shell TopBarScrollTracker Unification (#628)
+// ============================================================================
+describe('Suite 245: Dynamic Detail Top-Bar Scroll Auto-Hide & Shared Scroll Tracker (#628)', () => {
+  it('preserves default always-visible behavior and resolves collapse/scroll/layout helpers cleanly', () => {
+    assert.equal(DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT, false);
+    assert.equal(resolveSubPageTopBarCollapsed(false, false), false);
+    assert.equal(resolveSubPageTopBarCollapsed(false, true), false);
+    assert.equal(resolveSubPageTopBarCollapsed(true, false), false);
+    assert.equal(resolveSubPageTopBarCollapsed(true, true), true);
+
+    assert.equal(resolveSubPageTopBarScrolled(0), false);
+    assert.equal(resolveSubPageTopBarScrolled(10), false);
+    assert.equal(resolveSubPageTopBarScrolled(11), true);
+    assert.equal(resolveSubPageTopBarScrolled(Number.NaN), false);
+
+    assert.equal(shouldSubPageTopBarStayVisibleOnStop(0), true);
+    assert.equal(shouldSubPageTopBarStayVisibleOnStop(20), true);
+    assert.equal(shouldSubPageTopBarStayVisibleOnStop(21), false);
+    assert.equal(shouldSubPageTopBarStayVisibleOnStop(Number.NaN), true);
+
+    assert.equal(shouldForceRevealTopBarForLayout(800, 840), true);
+    assert.equal(shouldForceRevealTopBarForLayout(800, 900), false);
+    assert.equal(shouldForceRevealTopBarForLayout(0, 0), false);
+
+    assert.ok(dynDetailTopBarAutoHideSubtitle(false).includes('左上角'));
+    assert.ok(dynDetailTopBarAutoHideSubtitle(true).includes('已开启'));
+    assert.ok(dynDetailTopBarAutoHideToast(true).includes('自动隐藏'));
+    assert.ok(dynDetailTopBarAutoHideToast(false).includes('常驻'));
+  });
+
+  it('tracks cumulative scroll direction, 120Hz slow drags, short pages, overscroll bounce, and suppress windows (#628)', () => {
+    const tracker = new SubPageTopBarScrollTracker();
+    const viewH = 800;
+    const contentH = 2200;
+
+    // 1. Top reveal zone never hides
+    assert.equal(tracker.onScroll(18, viewH, contentH, true, 1000), 'show');
+
+    // 2. Non-user/programmatic scroll keeps current state
+    assert.equal(tracker.onScroll(120, viewH, contentH, false, 1010), 'keep');
+
+    // 3. Finger-up scroll (y increases) accumulates >= 24vp past y=56 -> hides
+    assert.equal(tracker.onScroll(135, viewH, contentH, true, 1020), 'keep');
+    assert.equal(tracker.onScroll(144, viewH, contentH, true, 1030), 'hide');
+
+    // 4. Slow 120Hz sub-0.5vp steps accumulate without dropping progress
+    let revealedOnSlowDrag = false;
+    let y = 144;
+    for (let i = 0; i < 70; i++) {
+      y -= 0.3;
+      const act = tracker.onScroll(y, viewH, contentH, true, 1100 + i * 8);
+      if (act === 'show') {
+        revealedOnSlowDrag = true;
+        break;
+      }
+    }
+    assert.equal(revealedOnSlowDrag, true, '120Hz slow downward drag must reveal top bar');
+
+    // 5. Slow 120Hz finger-up drag also hides cleanly
+    let hiddenOnSlowDrag = false;
+    for (let i = 0; i < 95; i++) {
+      y += 0.3;
+      const act = tracker.onScroll(y, viewH, contentH, true, 2000 + i * 8);
+      if (act === 'hide') {
+        hiddenOnSlowDrag = true;
+        break;
+      }
+    }
+    assert.equal(hiddenOnSlowDrag, true, '120Hz slow upward drag must hide top bar');
+
+    // 6. Short page (< 72vp scrollable) always reveals and never hides
+    tracker.reset(30);
+    assert.equal(tracker.onScroll(65, 800, 850, true, 3000), 'show');
+
+    // 7. Bottom overscroll bounce does not flicker
+    tracker.reset(1380);
+    assert.equal(tracker.onScroll(1430, viewH, contentH, true, 3100), 'keep');
+    assert.equal(tracker.onScroll(1395, viewH, contentH, true, 3120), 'keep');
+
+    // 8. Suppress window ignores resize/sort jitter until expiry
+    tracker.reset(200);
+    tracker.suppress(SUB_PAGE_TOP_BAR_SUPPRESS_MS, 4000);
+    assert.equal(tracker.onScroll(260, viewH, contentH, true, 4200), 'keep');
+    assert.equal(tracker.onScroll(290, viewH, contentH, true, 4600), 'hide');
+
+    // 9. Returning to top always shows
+    assert.equal(tracker.onScroll(12, viewH, contentH, true, 4700), 'show');
+  });
+
+  it('guards #628 full persistence, SubPageHeader/DynamicDetailPage/ShellTopBar shared-tracker wiring, Settings UI/search, and zero literal Emoji', () => {
+    const files: Array<[string, string]> = [
+      ['SubPageTopBarPolicy.ets', 'entry/src/main/ets/common/SubPageTopBarPolicy.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['Chrome.ets', 'entry/src/main/ets/common/Chrome.ets'],
+      ['ShellTopBar.ets', 'entry/src/main/ets/feature/shell/ShellTopBar.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['SettingsDynCommentPage.ets', 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'],
+      ['SettingsAppearancePages.ets', 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    // Persistence & backup closure
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("DYN_DETAIL_TOP_BAR_AUTO_HIDE: string = 'dynDetailTopBarAutoHide'"), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('dynDetailTopBarAutoHide: boolean;'), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('dynDetailTopBarAutoHide: DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT'), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes("mergeBool('dynDetailTopBarAutoHide'"), true);
+    assert.equal(srcMap.get('PrefsStore.ets')!.includes('AppStorage.setOrCreate(StorageKeys.DYN_DETAIL_TOP_BAR_AUTO_HIDE, cfg.dynDetailTopBarAutoHide)'), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'dynDetailTopBarAutoHide'"), true);
+    assert.equal(classifyPrefsFieldDomain('dynDetailTopBarAutoHide'), 'general');
+
+    // ShellTopBar delegates TopBarScrollTracker to shared pure-logic SubPageTopBarScrollTracker
+    assert.equal(srcMap.get('ShellTopBar.ets')!.includes('private readonly inner: SubPageTopBarScrollTracker = new SubPageTopBarScrollTracker();'), true);
+
+    // SubPageHeader & DynamicDetailPage wiring
+    assert.equal(srcMap.get('Chrome.ets')!.includes('@Prop collapsed: boolean = false;'), true);
+    assert.equal(srcMap.get('Chrome.ets')!.includes('.hitTestBehavior(this.collapsed ? HitTestMode.None : HitTestMode.Transparent)'), true);
+    assert.equal(srcMap.get('Chrome.ets')!.includes('.enabled(!this.collapsed)'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('StorageKeys.DYN_DETAIL_TOP_BAR_AUTO_HIDE'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('collapsed: this.isTopBarCollapsed()'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('.hideTitleBar(this.isTopBarCollapsed(), true)'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes("backBtnId: 'dyn_detail_back_btn'"), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes("titlePillId: 'dyn_detail_title_pill'"), true);
+
+    // Distinct stable .id(...) anchors across settings pages
+    assert.equal(srcMap.get('SettingsDynCommentPage.ets')!.includes(".id('settings_dyn_detail_topbar_autohide_toggle')"), true);
+    assert.equal(srcMap.get('SettingsAppearancePages.ets')!.includes(".id('settings_appearance_dyn_detail_topbar_autohide_toggle')"), true);
+
+    // Settings search discoverability
+    const searchItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_dyn_detail_topbar_autohide');
+    assert.ok(searchItem !== undefined, 'sr_dyn_detail_topbar_autohide must exist in SettingsRegistry');
+    assert.equal(searchItem.route, 'settings_dyn_comment');
+    assert.equal(searchItem.anchorId, 'dyn_filter');
+    assert.ok(matchSettingsSearchRank(searchItem, '动态详情 左上角', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem, '上滑隐藏 顶栏', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 246: Launch Icon Follow Desktop Custom Icon, System Theme Sync & Deep-Link Fusion (#629 x #626)
+// ============================================================================
+describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync (#629 x #626)', () => {
+  it('maps all 50 layered icon combinations to real AppScope layered JSON files and app.json5 alternateIcons', () => {
+    const appJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'AppScope/app.json5'), 'utf8'));
+    const altMap = new Map<string, string>();
+    for (const entry of appJson.app.alternateIcons) {
+      altMap.set(entry.name, entry.icon);
+    }
+    assert.equal(AppIconCatalog.layeredResourceNameOf(''), 'layered_image');
+    assert.equal(AppIconCatalog.layeredResourceNameOf('invalid_unknown_icon'), 'layered_image');
+    assert.equal(AppIconCatalog.normalizeIconName('dark_bala'), 'dark_bala');
+    assert.equal(AppIconCatalog.normalizeIconName('corrupted_name'), '');
+
+    let checkedCount = 0;
+    for (const st of ICON_STYLES) {
+      for (const bg of ICON_BGS) {
+        const iconName = AppIconCatalog.iconNameOf(st.id, bg.id);
+        const layeredRes = AppIconCatalog.layeredResourceNameOf(iconName);
+        const mediaPath = path.join(REPO_ROOT, 'AppScope/resources/base/media', `${layeredRes}.json`);
+        assert.equal(fs.existsSync(mediaPath), true, `missing layered icon JSON: ${layeredRes}.json`);
+        if (iconName !== '') {
+          assert.equal(altMap.get(iconName), `$media:${layeredRes}`, `app.json5 alternateIcons mismatch for ${iconName}`);
+        }
+        checkedCount += 1;
+      }
+    }
+    assert.equal(checkedCount, 50);
+  });
+
+  it('arbitrates cold-launch splash visibility, icon source plans, multi-device geometry & timing (#629)', () => {
+    assert.equal(normalizeLaunchSplashIconMode('follow'), LAUNCH_SPLASH_ICON_FOLLOW);
+    assert.equal(normalizeLaunchSplashIconMode('default'), LAUNCH_SPLASH_ICON_DEFAULT);
+    assert.equal(normalizeLaunchSplashIconMode('none'), LAUNCH_SPLASH_ICON_NONE);
+    assert.equal(normalizeLaunchSplashIconMode('unknown_val'), LAUNCH_SPLASH_ICON_FOLLOW);
+    assert.equal(launchSplashIconModeLabel('follow'), '跟随桌面图标');
+    assert.equal(launchSplashIconModeLabel('default'), '经典默认');
+    assert.equal(launchSplashIconModeLabel('none'), '不显示图标');
+
+    assert.equal(shouldShowColdLaunchSplash({
+      mode: 'follow', alreadyConsumed: false, privacyAccepted: true, hasIncomingLink: false
+    }), true);
+    assert.equal(shouldShowColdLaunchSplash({
+      mode: 'follow', alreadyConsumed: true, privacyAccepted: true, hasIncomingLink: false
+    }), false, 'hot resume / second call must never replay splash');
+    assert.equal(shouldShowColdLaunchSplash({
+      mode: 'follow', alreadyConsumed: false, privacyAccepted: false, hasIncomingLink: false
+    }), false, 'privacy gate must not be obscured');
+    assert.equal(shouldShowColdLaunchSplash({
+      mode: 'follow', alreadyConsumed: false, privacyAccepted: true, hasIncomingLink: true
+    }), false, 'external deep-link / share launch must skip splash');
+    assert.equal(shouldShowColdLaunchSplash({
+      mode: 'none', alreadyConsumed: false, privacyAccepted: true, hasIncomingLink: false
+    }), false);
+
+    const pFollowDefault = resolveLaunchIconSourcePlan('follow', '');
+    assert.equal(pFollowDefault.kind, 'system_or_default');
+    assert.equal(pFollowDefault.preferSystemTheme, true);
+    assert.equal(pFollowDefault.layeredResName, 'layered_image');
+
+    const pFollowAlt = resolveLaunchIconSourcePlan('follow', 'dark_bala');
+    assert.equal(pFollowAlt.kind, 'alternate');
+    assert.equal(pFollowAlt.preferSystemTheme, false);
+    assert.equal(pFollowAlt.layeredResName, 'layered_dark_bala');
+    assert.equal(pFollowAlt.styleId, 'bala_word');
+    assert.equal(pFollowAlt.bgId, 'dark');
+
+    const pFollowLight = resolveLaunchIconSourcePlan('follow', 'ico_play_tv_white');
+    assert.equal(pFollowLight.kind, 'alternate');
+    assert.equal(pFollowLight.isLightBg, true);
+    assert.equal(pFollowLight.layeredResName, 'layered_ico_play_tv_white');
+
+    const pDefault = resolveLaunchIconSourcePlan('default', 'dark_bala');
+    assert.equal(pDefault.kind, 'default');
+    assert.equal(pDefault.preferSystemTheme, false);
+    assert.equal(pDefault.layeredResName, 'layered_image');
+
+    const pNone = resolveLaunchIconSourcePlan('none', 'dark_bala');
+    assert.equal(pNone.kind, 'none');
+
+    // Multi-device geometry
+    const outerG = computeLaunchSplashGeometry(326, 326);
+    assert.equal(outerG.formFactor, 'compact_outer');
+    assert.equal(outerG.iconSizeVp, 76);
+    const phoneG = computeLaunchSplashGeometry(390, 844);
+    assert.equal(phoneG.formFactor, 'phone');
+    assert.equal(phoneG.iconSizeVp, 96);
+    const phoneLandG = computeLaunchSplashGeometry(844, 390);
+    assert.equal(phoneLandG.formFactor, 'phone');
+    const tabletG = computeLaunchSplashGeometry(1200, 800);
+    assert.equal(tabletG.formFactor, 'large_screen');
+    assert.equal(tabletG.iconSizeVp, 112);
+
+    // Theme background color parity with color.json
+    const baseColors = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/element/color.json'), 'utf8'));
+    const darkColors = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/dark/element/color.json'), 'utf8'));
+    assert.equal(resolveLaunchSplashBgHex(false, false), LAUNCH_SPLASH_BG_LIGHT);
+    assert.equal(resolveLaunchSplashBgHex(false, true), baseColors.color[0].value);
+    assert.equal(resolveLaunchSplashBgHex(true, false), LAUNCH_SPLASH_BG_DARK);
+    assert.equal(resolveLaunchSplashBgHex(true, false), darkColors.color[0].value);
+    assert.equal(resolveLaunchSplashBgHex(true, true), LAUNCH_SPLASH_BG_PURE_BLACK);
+
+    // Motion speed scaling & reduceMotion safety
+    const tFast = computeLaunchSplashTiming('vivid', 'fast', false);
+    const tBal = computeLaunchSplashTiming('vivid', 'balanced', false);
+    const tEleg = computeLaunchSplashTiming('vivid', 'elegant', false);
+    const tRed = computeLaunchSplashTiming('vivid', 'balanced', true);
+    assert.ok(tFast.holdMs < tBal.holdMs && tBal.holdMs < tEleg.holdMs);
+    assert.ok(tFast.fadeMs < tBal.fadeMs && tBal.fadeMs < tEleg.fadeMs);
+    assert.equal(tRed.exitScale, 1.0);
+    assert.ok(tBal.hardTimeoutMs > tBal.holdMs + tBal.fadeMs);
+  });
+
+  it('guards start_window.json, module.json5, PrefsStore/PrefsDomains/PrefsBackupHelper closed-loop, #626 x #629 cold-launch fusion, UI wiring & zero Emoji (#629)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    const entryAbility = modJson.module.abilities.find((a: { name?: string }) => a.name === 'EntryAbility');
+    assert.ok(entryAbility, 'EntryAbility must exist');
+    assert.equal(entryAbility.startWindow, '$profile:start_window', 'EntryAbility must enable enhanced startWindow');
+    assert.ok(entryAbility.startWindowBackground, 'module.json5 schema requires startWindowBackground');
+    assert.ok(entryAbility.startWindowIcon, 'module.json5 schema requires startWindowIcon');
+
+    const startWinJson = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/profile/start_window.json'), 'utf8')
+    );
+    assert.equal(startWinJson.startWindowBackgroundColor, '$color:start_window_background');
+    assert.equal(startWinJson.startWindowAppIcon, undefined, 'enhanced start_window.json must omit fixed startWindowAppIcon to prevent default-icon flash');
+
+    assert.equal(classifyPrefsFieldDomain('launchSplashIconMode'), 'appearance');
+    assert.equal(defaultAppSettings().launchSplashIconMode, LAUNCH_SPLASH_ICON_FOLLOW);
+    const prev = defaultAppSettings();
+    const next = { ...prev, launchSplashIconMode: LAUNCH_SPLASH_ICON_NONE };
+    const diff = computeChangedPrefsDomains(prev, next);
+    assert.equal(diff.appearance, true);
+    assert.equal(diff.playback, false);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const abilitySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const iconPageSrc = read('entry/src/main/ets/feature/settings/SettingsAppIconPage.ets');
+    const resolverSrc = read('entry/src/main/ets/common/LaunchIconResolver.ets');
+    const overlaySrc = read('entry/src/main/ets/common/LaunchIconSplashOverlay.ets');
+    const policySrc = read('entry/src/main/ets/common/LaunchSplashPolicy.ets');
+
+    assert.equal(prefsSrc.includes('launchSplashIconMode'), true);
+    assert.equal(prefsSrc.includes('next.launchSplashIconMode = normalizeLaunchSplashIconMode(next.launchSplashIconMode);'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.LAUNCH_SPLASH_ICON_MODE'), true);
+    assert.equal(backupSrc.includes("'appIcon'"), true);
+    assert.equal(backupSrc.includes("'launchSplashIconMode'"), true);
+    assert.equal(regSrc.includes('启动画面图标'), true);
+    assert.equal(abilitySrc.includes('armColdLaunchSplash('), true);
+    assert.equal(abilitySrc.includes('this.coldLaunchIncomingPending = this.handleIncomingLink(want);'), true, '#626 x #629 async shortlink/share cold launch must suppress splash');
+    assert.equal(abilitySrc.includes('pendingIncoming !== \'\' || this.coldLaunchIncomingPending'), true);
+    assert.equal(abilitySrc.includes('reconcileAlternateIconStateAsync()'), true);
+    assert.equal(abilitySrc.includes('disposePendingColdLaunchSplash()'), true);
+    assert.equal(abilitySrc.includes('PROBE629'), false, 'temporary probe logs must be removed');
+    assert.equal(indexSrc.includes('consumeColdLaunchSplash()'), true);
+    assert.equal(indexSrc.includes('LaunchIconSplashOverlay('), true);
+    assert.equal(indexSrc.includes('!this.launchSplashActive'), true, '#626 x #629 clipboard banner must wait until splash finishes');
+    assert.equal(indexSrc.includes("Image($r('app.media.layered_image'))"), false, 'Index privacy gate must follow active app icon instead of hardcoded layered_image');
+    assert.equal(iconPageSrc.includes("id('icon_launch_splash_card')"), true);
+    assert.equal(iconPageSrc.includes("id('icon_launch_preview_btn')"), true);
+    assert.equal(iconPageSrc.includes("id('icon_launch_mode_' + opt.id)"), true);
+    assert.equal(iconPageSrc.includes('暂不支持随换标动态更换'), false, 'stale limitation note must be updated');
+    assert.equal(resolverSrc.includes('getDrawableDescriptor(appIconId, 0, 1)'), true, 'must probe theme package layered icon (type=1)');
+    assert.equal(resolverSrc.includes('hdsDrawable.getHdsLayeredIcon'), true);
+    assert.equal(overlaySrc.includes('scheduleHoldAfterFirstLayout()'), true, 'splash hold timer must wait for first-frame onAreaChange so cold-start build time never eats the icon reveal');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LaunchSplashPolicy.ets', policySrc],
+      ['LaunchIconResolver.ets', resolverSrc],
+      ['LaunchIconSplashOverlay.ets', overlaySrc],
+      ['SettingsAppIconPage.ets', iconPageSrc],
+      ['EntryAbility.ets', abilitySrc],
+      ['Index.ets', indexSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
     }
   });
 });

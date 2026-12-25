@@ -47,7 +47,8 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'immersiveCoverOn',
   'immersiveCoverAutoPlay',
   'showVipBadge',
-  'appIcon'
+  'appIcon',
+  'launchSplashIconMode'
 ]);
 
 const DANMAKU_FIELDS: Set<string> = new Set<string>([

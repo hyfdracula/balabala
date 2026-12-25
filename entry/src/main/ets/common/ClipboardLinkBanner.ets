@@ -68,7 +68,7 @@ export struct ClipboardLinkBanner {
         return;
       }
       if (parseBiliLink(candidate) === null) {
-        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bilibili.com）');
+        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bili2233.cn/bilibili.com）');
         return;
       }
       Haptics.success();

@@ -955,6 +955,9 @@ export struct SubPageHeader {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop scrolled: boolean = true;
+  @Prop collapsed: boolean = false;
+  @Prop backBtnId: string = '';
+  @Prop titlePillId: string = '';
   @Prop rightSymbol: Resource | undefined = undefined;
   @Prop rightLabel: string = '';
   @Prop rightLeadingSymbol: Resource | undefined = undefined;
@@ -999,6 +1002,17 @@ export struct SubPageHeader {
     return Motion.isFlagship(this.motionMode);
   }
 
+  private collapseAnim(): AnimateParam {
+    if (this.collapsed) {
+      return Motion.isFlagship(this.motionMode)
+        ? Motion.flagshipSpring(0, this.animationSpeed)
+        : Motion.readingOpts(this.animationSpeed);
+    }
+    return Motion.isFlagship(this.motionMode)
+      ? Motion.baseElastic(0, this.animationSpeed)
+      : Motion.flagshipSnappy(0, this.animationSpeed);
+  }
+
   private titlePillMaxW(): number {
     const rightReserve: number = this.rightLabel !== ''
       ? (this.rightLeadingSymbol !== undefined ? 114 : 96)
@@ -1018,20 +1032,36 @@ export struct SubPageHeader {
           stickyScrolled: this.scrolled
         })
           .zIndex(0)
+          .animation(null)
+          .opacity(this.collapsed ? 0 : 1)
+          .animation(this.collapseAnim())
       }
 
       Row({ space: 10 }) {
       // 返回圆钮（横扫最晚落位：-64vp, 160ms）
       Row() {
-        GlassSymbolButton({
-          symbol: $r('sys.symbol.chevron_left'),
-          label: '返回',
-          btnSize: 40,
-          iconSize: 20,
-          onTap: () => {
-            this.onBack();
-          }
-        })
+        if (this.backBtnId !== '') {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.chevron_left'),
+            label: '返回',
+            btnSize: 40,
+            iconSize: 20,
+            onTap: () => {
+              this.onBack();
+            }
+          })
+            .id(this.backBtnId)
+        } else {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.chevron_left'),
+            label: '返回',
+            btnSize: 40,
+            iconSize: 20,
+            onTap: () => {
+              this.onBack();
+            }
+          })
+        }
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
       .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode, this.animationSpeed) : null)
@@ -1040,11 +1070,20 @@ export struct SubPageHeader {
 
       // 独立悬浮标题胶囊（中拍横扫：-110vp, 78ms）
       Row() {
-        FloatingTitlePill({
-          title: this.title,
-          subtitle: this.subtitle,
-          maxWidthVp: this.titlePillMaxW()
-        })
+        if (this.titlePillId !== '') {
+          FloatingTitlePill({
+            title: this.title,
+            subtitle: this.subtitle,
+            maxWidthVp: this.titlePillMaxW()
+          })
+            .id(this.titlePillId)
+        } else {
+          FloatingTitlePill({
+            title: this.title,
+            subtitle: this.subtitle,
+            maxWidthVp: this.titlePillMaxW()
+          })
+        }
       }
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
       .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode, this.animationSpeed) : null)
@@ -1097,11 +1136,16 @@ export struct SubPageHeader {
       })
       .backgroundColor(Color.Transparent)
       .zIndex(1)
-      .hitTestBehavior(HitTestMode.Transparent)
+      .hitTestBehavior(this.collapsed ? HitTestMode.None : HitTestMode.Transparent)
+      .enabled(!this.collapsed)
       .alignItems(VerticalAlign.Center)
+      .animation(null)
+      .translate({ y: this.collapsed ? -20 : 0 })
+      .opacity(this.collapsed ? 0 : 1)
+      .animation(this.collapseAnim())
     }
     .width('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    .hitTestBehavior(this.collapsed ? HitTestMode.None : HitTestMode.Transparent)
   }
 }
 

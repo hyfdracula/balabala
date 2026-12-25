@@ -23,6 +23,10 @@ import {
 } from '../../common/DisplayScale';
 import { normalizeDualSplitRatio, normalizeWideSplitRatio } from '../../common/Adaptive';
 import { CLIPBOARD_LINK_PROMPT_DEFAULT } from '../../common/ClipboardLinkRules';
+import {
+  LAUNCH_SPLASH_ICON_FOLLOW,
+  normalizeLaunchSplashIconMode
+} from '../../common/LaunchSplashPolicy';
 import { normalizeAiSummaryItem } from '../api/AiSummaryParser';
 import {
   PlayerControlLayoutConfig,
@@ -156,6 +160,7 @@ import {
   DynamicSwipeMode,
   normalizeDynamicSwipeMode
 } from '../../feature/dynamic/DynamicSwipePolicy';
+import { DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT } from '../../common/SubPageTopBarPolicy';
 import {
   DYN_LOTTERY_FILTER_DEFAULT,
   DynLotteryFilterMode,
@@ -554,6 +559,7 @@ export interface AppSettings extends DockCustomSnapshot {
   brightnessHaptics: boolean;
   seekHaptics: boolean;
   appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
+  launchSplashIconMode: string; // 'follow' (默认跟随桌面图标) | 'default' (经典默认) | 'none' (不显示图标)
 
   // 播放行为与窗口接续
   bgPlay: boolean;
@@ -733,6 +739,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dynShowUpBar: boolean;
   dynSwipeDirectSwitch: boolean; // 兼容旧版字段（与 dynSwipeMode === 'direct' 同步）
   dynSwipeMode: DynamicSwipeMode; // 'direct' 去阻尼直接切换（默认）| 'damped' 阻尼预览浮标与松手切换 | 'follow' 卡片跟手接续滑动
+  dynDetailTopBarAutoHide: boolean; // 动态详情页上滑浏览时自动隐藏左上角返回与标题按钮（默认关闭，保持原有常驻交互）
   blockGoodsDyn: boolean;
   blockSoftAdDyn: boolean; // 屏蔽纯文本淘口令、外卖/闪购密令与电商推广短链动态（默认关闭）
   blockChargeDyn: boolean;
@@ -962,6 +969,7 @@ export function defaultAppSettings(): AppSettings {
     brightnessHaptics: true,
     seekHaptics: true,
     appIcon: '',
+    launchSplashIconMode: LAUNCH_SPLASH_ICON_FOLLOW,
 
     bgPlay: true,
     autoResumeOnForeground: true,
@@ -1135,6 +1143,7 @@ export function defaultAppSettings(): AppSettings {
     dynShowUpBar: true,
     dynSwipeDirectSwitch: true,
     dynSwipeMode: DYN_SWIPE_DIRECT,
+    dynDetailTopBarAutoHide: DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT,
     blockGoodsDyn: false,
     blockSoftAdDyn: false,
     blockChargeDyn: false,
@@ -1680,6 +1689,9 @@ export class PrefsStore {
         out.brightnessHaptics = mergeBool('brightnessHaptics', def.brightnessHaptics);
         out.seekHaptics = mergeBool('seekHaptics', def.seekHaptics);
         out.appIcon = mergeStr('appIcon', def.appIcon);
+        out.launchSplashIconMode = normalizeLaunchSplashIconMode(
+          mergeStr('launchSplashIconMode', def.launchSplashIconMode)
+        );
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
         out.autoResumeOnForeground = mergeBool('autoResumeOnForeground', def.autoResumeOnForeground);
@@ -2106,6 +2118,7 @@ export class PrefsStore {
         const rawDynSwipeModeStr: string = typeof rawDynSwipeMode === 'string' ? rawDynSwipeMode : '';
         out.dynSwipeMode = normalizeDynamicSwipeMode(rawDynSwipeModeStr, out.dynSwipeDirectSwitch);
         out.dynSwipeDirectSwitch = out.dynSwipeMode === DYN_SWIPE_DIRECT;
+        out.dynDetailTopBarAutoHide = mergeBool('dynDetailTopBarAutoHide', def.dynDetailTopBarAutoHide);
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
         out.blockSoftAdDyn = mergeBool('blockSoftAdDyn', def.blockSoftAdDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
@@ -2658,6 +2671,7 @@ export class PrefsStore {
     next.exitConfirmDialog = next.exitConfirmMode === EXIT_CONFIRM_DIALOG;
     next.dynSwipeMode = normalizeDynamicSwipeMode(next.dynSwipeMode, next.dynSwipeDirectSwitch);
     next.dynSwipeDirectSwitch = next.dynSwipeMode === DYN_SWIPE_DIRECT;
+    next.launchSplashIconMode = normalizeLaunchSplashIconMode(next.launchSplashIconMode);
     next.homeRefreshRows = normalizeHomeRefreshRows(next.homeRefreshRows);
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
@@ -2885,11 +2899,16 @@ export class PrefsStore {
     const resolvedDynSwipeMode: DynamicSwipeMode = normalizeDynamicSwipeMode(cfg.dynSwipeMode, cfg.dynSwipeDirectSwitch);
     AppStorage.setOrCreate(StorageKeys.DYN_SWIPE_MODE, resolvedDynSwipeMode);
     AppStorage.setOrCreate('dynSwipeDirectSwitch', resolvedDynSwipeMode === DYN_SWIPE_DIRECT);
+    AppStorage.setOrCreate(StorageKeys.DYN_DETAIL_TOP_BAR_AUTO_HIDE, cfg.dynDetailTopBarAutoHide);
     AppStorage.setOrCreate(StorageKeys.BLOCK_DYN_LIVE, cfg.blockDynLive);
     AppStorage.setOrCreate(StorageKeys.DYN_LOTTERY_FILTER_MODE, normalizeDynLotteryFilterMode(cfg.dynLotteryFilterMode));
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_DYN, cfg.blockSoftAdDyn);
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_COMMENT, cfg.blockSoftAdComment);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
+    AppStorage.setOrCreate(
+      StorageKeys.LAUNCH_SPLASH_ICON_MODE,
+      normalizeLaunchSplashIconMode(cfg.launchSplashIconMode)
+    );
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate(StorageKeys.MINE_SHORTCUTS_KEY, normalizeMineShortcuts(cfg.mineShortcuts).join(','));

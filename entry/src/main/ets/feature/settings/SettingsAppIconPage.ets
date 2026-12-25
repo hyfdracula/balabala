@@ -13,6 +13,17 @@ import {
 } from '../../common/AppIconCatalog';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
+import {
+  LAUNCH_SPLASH_ICON_DEFAULT,
+  LAUNCH_SPLASH_ICON_FOLLOW,
+  LAUNCH_SPLASH_ICON_NONE,
+  LAUNCH_SPLASH_MODE_OPTIONS,
+  LaunchSplashIconMode,
+  LaunchSplashModeOption,
+  launchSplashIconModeDesc,
+  launchSplashIconModeLabel,
+  normalizeLaunchSplashIconMode
+} from '../../common/LaunchSplashPolicy';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
@@ -99,6 +110,7 @@ export struct SettingsAppIconPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private selectedIcon: string = PrefsStore.settings().appIcon;
+  @State private launchSplashMode: LaunchSplashIconMode = normalizeLaunchSplashIconMode(PrefsStore.settings().launchSplashIconMode);
   @State private activeTab: string = 'presets';
   @State private draftStyle: string = 'play_tv';
   @State private draftBg: string = 'pink';
@@ -153,6 +165,7 @@ export struct SettingsAppIconPage {
   private syncFromStore(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.selectedIcon = cfg.appIcon;
+    this.launchSplashMode = normalizeLaunchSplashIconMode(cfg.launchSplashIconMode);
     this.currentAccentId = cfg.accentId;
     this.syncDraftFromIconName(cfg.appIcon);
   }
@@ -160,6 +173,7 @@ export struct SettingsAppIconPage {
   private onSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.currentAccentId = cfg.accentId;
+    this.launchSplashMode = normalizeLaunchSplashIconMode(cfg.launchSplashIconMode);
     if (!this.switching && cfg.appIcon !== this.selectedIcon) {
       this.selectedIcon = cfg.appIcon;
     }
@@ -278,6 +292,36 @@ export struct SettingsAppIconPage {
       }
     }
     this.switching = false;
+  }
+
+  private selectLaunchSplashMode(mode: LaunchSplashIconMode): void {
+    if (this.launchSplashMode === mode) {
+      Haptics.tick();
+      return;
+    }
+    Haptics.confirm();
+    this.launchSplashMode = mode;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.launchSplashIconMode = mode;
+    PrefsStore.saveSettings(cfg);
+    Toast.ok('启动画面图标已切换为「' + launchSplashIconModeLabel(mode) + '」');
+  }
+
+  private previewLaunchSplash(): void {
+    Haptics.tick();
+    if (this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE) {
+      Toast.info('当前已设为不显示启动图标，冷启动仅展示同色纯净背景');
+      return;
+    }
+    const prevTick: number = AppStorage.get<number>(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK) ?? 0;
+    AppStorage.setOrCreate(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK, Math.max(Date.now(), prevTick + 1));
+  }
+
+  private launchPreviewCombo(): ParsedIconCombo {
+    if (this.launchSplashMode === LAUNCH_SPLASH_ICON_DEFAULT) {
+      return { styleId: 'play_tv', bgId: 'pink' };
+    }
+    return AppIconCatalog.parseIconName(this.selectedIcon);
   }
 
   private heroSubtitle(): string {
@@ -506,6 +550,7 @@ export struct SettingsAppIconPage {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('31.5%')
+    .id('icon_preset_' + (preset.iconName === '' ? 'default' : preset.iconName))
     .margin({ bottom: 10 })
     .padding({ left: 6, right: 6, top: 12, bottom: 11 })
     .borderRadius(Tokens.rCard)
@@ -744,6 +789,135 @@ export struct SettingsAppIconPage {
   }
 
   @Builder
+  launchSplashCard() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        VividSpinIcon({
+          symbol: $r('sys.symbol.bolt_circle'),
+          entered: this.entered,
+          cardDelay: this.cardDelayOf('ic_c_launch', 460),
+          glyphSize: 20,
+          slotSize: 22
+        })
+        Text('启动画面图标')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.bolt'))
+            .fontSize(12)
+            .fontColor([this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE ? Tokens.dim2 : Tokens.accent])
+          Text('预览效果')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE ? Tokens.dim2 : Tokens.accent)
+        }
+        .id('icon_launch_preview_btn')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE ? Tokens.surface2 : Tokens.accentSoft)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+        .onClick(() => {
+          this.previewLaunchSplash();
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 12 }) {
+        if (this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.circle'))
+              .fontSize(18)
+              .fontColor([Tokens.dim2])
+          }
+          .width(44)
+          .height(44)
+          .borderRadius(12)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.8, color: Tokens.line })
+        } else {
+          LayeredAppIconBadge({
+            styleId: this.launchPreviewCombo().styleId,
+            bgId: this.launchPreviewCombo().bgId,
+            sizeVp: 44,
+            radiusVp: 11,
+            elevated: false,
+            previewDark: this.themeDark
+          })
+        }
+
+        Column({ space: 3 }) {
+          Text(this.launchSplashMode === LAUNCH_SPLASH_ICON_FOLLOW
+            ? ('当前跟随：' + AppIconCatalog.displayNameOf(this.selectedIcon))
+            : launchSplashIconModeLabel(this.launchSplashMode))
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(launchSplashIconModeDesc(this.launchSplashMode))
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .lineHeight(16)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.surface2)
+
+      Row({ space: 8 }) {
+        ForEach(LAUNCH_SPLASH_MODE_OPTIONS, (opt: LaunchSplashModeOption) => {
+          Text(opt.label)
+            .id('icon_launch_mode_' + opt.id)
+            .fontSize(12)
+            .fontWeight(this.launchSplashMode === opt.id ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.launchSplashMode === opt.id ? Tokens.accentInk : Tokens.fg)
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .layoutWeight(1)
+            .padding({ top: 9, bottom: 9, left: 6, right: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.launchSplashMode === opt.id ? Tokens.accent : Tokens.surface2)
+            .border({
+              width: this.launchSplashMode === opt.id ? 0 : 0.5,
+              color: Tokens.lineSoft
+            })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              this.selectLaunchSplashMode(opt.id);
+            })
+        }, (opt: LaunchSplashModeOption) => 'launch_mode_' + opt.id)
+      }
+      .width('100%')
+    }
+    .id('icon_launch_splash_card')
+    .width('100%')
+    .padding(14)
+    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+    .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_launch', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .scale({
+      x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+      centerY: this.wave.scaleCenterY('ic_c_launch')
+    })
+    .animation(this.useBloom() && this.entered
+      ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_launch', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+      : null)
+    .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_launch', n); })
+  }
+
+  @Builder
   pageTopBar() {
     SettingsHeader({
       title: '应用图标',
@@ -831,6 +1005,8 @@ export struct SettingsAppIconPage {
               this.customStudioPanel()
             }
 
+            this.launchSplashCard()
+
             Column({ space: 6 }) {
               Row({ space: 8 }) {
                 VividSpinIcon({
@@ -854,7 +1030,7 @@ export struct SettingsAppIconPage {
                 .lineHeight(18)
                 .width('100%')
 
-              Text('支持 5 款图标样式与 10 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。注：受鸿蒙系统冷启动页机制限制，自定义图标仅作用于桌面与应用列表，冷启动页中心图标暂不支持随换标动态更换。')
+              Text('支持 5 款图标样式与 10 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。启动画面默认自动跟随你在应用内或系统主题中设置的桌面图标：冷启动窗口已去除固定默认图标并以当前主题纯色无缝过渡，首帧即居中呈现与桌面一致的图标并柔和融出；也可在上方切换为经典默认或极速无图标启动。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)

@@ -2,6 +2,10 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
+  dynDetailTopBarAutoHideSubtitle,
+  dynDetailTopBarAutoHideToast
+} from '../../common/SubPageTopBarPolicy';
+import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_BOTTOM_OFFSET_MAX,
   DOCK_BOTTOM_OFFSET_MIN,
@@ -2339,6 +2343,20 @@ export struct SettingsAppearancePage {
                       }
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.chevron_up'),
+                    title: '动态详情页上滑隐藏顶栏',
+                    subtitle: dynDetailTopBarAutoHideSubtitle(this.cfg.dynDetailTopBarAutoHide),
+                    isOn: this.cfg.dynDetailTopBarAutoHide,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.dynDetailTopBarAutoHide = v; });
+                      Toast.info(dynDetailTopBarAutoHideToast(v));
+                    }
+                  })
+                    .id('settings_appearance_dyn_detail_topbar_autohide_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_down'),

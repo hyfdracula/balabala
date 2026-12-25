@@ -134,6 +134,21 @@ export class AppIconCatalog {
     return { styleId: 'play_tv', bgId: 'pink' };
   }
 
+  /** 将任意持久化或外部传入的图标 ID 归一化为合法标准名（非法值回落经典默认 ''） */
+  static normalizeIconName(iconName: string): string {
+    const combo: ParsedIconCombo = AppIconCatalog.parseIconName(iconName);
+    return AppIconCatalog.iconNameOf(combo.styleId, combo.bgId);
+  }
+
+  /** 解析与 AppScope/resources/base/media/layered_*.json 严格一一对应的分层图标资源名 */
+  static layeredResourceNameOf(iconName: string): string {
+    const normalized: string = AppIconCatalog.normalizeIconName(iconName);
+    if (normalized === '') {
+      return 'layered_image';
+    }
+    return 'layered_' + normalized;
+  }
+
   static styleNameOf(styleId: string): string {
     for (let i = 0; i < ICON_STYLES.length; i++) {
       if (ICON_STYLES[i].id === styleId) {

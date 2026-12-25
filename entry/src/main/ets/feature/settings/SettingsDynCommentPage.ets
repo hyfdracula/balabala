@@ -1,5 +1,9 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  dynDetailTopBarAutoHideSubtitle,
+  dynDetailTopBarAutoHideToast
+} from '../../common/SubPageTopBarPolicy';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -718,6 +722,20 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('dynSwipeMode'); }
                 })
                   .id('settings_dyn_swipe_mode_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.chevron_up'),
+                  title: '动态详情页上滑隐藏顶栏',
+                  subtitle: dynDetailTopBarAutoHideSubtitle(this.cfg.dynDetailTopBarAutoHide),
+                  isOn: this.cfg.dynDetailTopBarAutoHide,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dyn', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.dynDetailTopBarAutoHide = v; });
+                    Toast.info(dynDetailTopBarAutoHideToast(v));
+                  }
+                })
+                  .id('settings_dyn_detail_topbar_autohide_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.bag'),

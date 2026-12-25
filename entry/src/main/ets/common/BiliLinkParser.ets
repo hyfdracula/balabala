@@ -34,6 +34,25 @@ export interface ShareRecordLike {
   extraData?: Record<string, Object>;
 }
 
+export const BILI_SHORT_LINK_HOSTS: string[] = [
+  'b23.tv',
+  'b22.top',
+  'acg.tv',
+  'bili2233.cn',
+  'bili22.cn',
+  'bili23.cn',
+  'bili33.cn'
+];
+
+const SOCIAL_BRIDGE_HOSTS: string[] = [
+  'c.pc.qq.com',
+  'a.app.qq.com',
+  'urlsec.qq.com',
+  'ti.qq.com',
+  'cgi.connect.qq.com',
+  'weixin110.qq.com'
+];
+
 const WRAPPER_QUERY_KEYS: string[] = [
   'url',
   'target',
@@ -41,6 +60,8 @@ const WRAPPER_QUERY_KEYS: string[] = [
   'link',
   'jump_url',
   'jumpurl',
+  'qqdocurl',
+  'ark_url',
   'bili_ref',
   'schema',
   'preurl',
@@ -224,8 +245,123 @@ function extractVideoModifiers(uri: string, params: Record<string, string>): num
   return [cid, pageIndex, startMs];
 }
 
+export function isBiliShortHostName(host: string): boolean {
+  const low: string = host.trim().toLowerCase();
+  for (let i = 0; i < BILI_SHORT_LINK_HOSTS.length; i++) {
+    if (low === BILI_SHORT_LINK_HOSTS[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSocialBridgeHostName(host: string): boolean {
+  const low: string = host.trim().toLowerCase();
+  for (let i = 0; i < SOCIAL_BRIDGE_HOSTS.length; i++) {
+    if (low === SOCIAL_BRIDGE_HOSTS[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractUrlHostLower(raw: string): string {
+  const s: string = raw.trim();
+  let rest: string = '';
+  if (/^https?:\/\//i.test(s)) {
+    rest = s.replace(/^https?:\/\//i, '');
+  } else if (s.startsWith('//')) {
+    rest = s.substring(2);
+  } else {
+    return '';
+  }
+  const hostEnd: number = rest.search(/[/?#]/);
+  const authority: string = hostEnd >= 0 ? rest.substring(0, hostEnd) : rest;
+  if (authority === '' || authority.indexOf('@') >= 0) {
+    return '';
+  }
+  const colonIdx: number = authority.lastIndexOf(':');
+  return (colonIdx > 0 ? authority.substring(0, colonIdx) : authority).toLowerCase();
+}
+
+function isBiliScopedTargetUrl(raw: string): boolean {
+  const clean: string = raw.trim();
+  if (/^(?:bilibili|bili|balabala):\/\//i.test(clean)) {
+    return true;
+  }
+  const host: string = extractUrlHostLower(clean);
+  if (host !== '') {
+    return host === 'bilibili.com' || host.endsWith('.bilibili.com') || isBiliShortHostName(host);
+  }
+  return /^(?:(?:www|m|live|space|t|d|mall|music|member)\.)?bilibili\.com\//i.test(clean) ||
+    isShortBiliHost(clean);
+}
+
+/**
+ * 从 QQ / 微信等已知中转跳板域名（如 c.pc.qq.com/middlem.html?pfurl=...、a.app.qq.com/...&android_schema=...）
+ * 的查询参数中解包出被包裹的 B 站目标链接；仅当内层目标本身属于 B 站域名/官方短链/自定义协议时返回，
+ * 严禁把跳板内包裹的第三方普通网页误判为站内资源。
+ */
+export function unwrapSocialBridgeBiliUrl(rawUrl: string, depth: number = 0): string {
+  if (depth > 3) {
+    return '';
+  }
+  const clean: string = unescapeShareTextUrl(rawUrl.trim());
+  const host: string = extractUrlHostLower(clean);
+  if (!isSocialBridgeHostName(host)) {
+    return '';
+  }
+  const params: Record<string, string> = parseQueryParams(clean);
+  for (let i = 0; i < WRAPPER_QUERY_KEYS.length; i++) {
+    const rawVal: string | undefined = params[WRAPPER_QUERY_KEYS[i]];
+    if (rawVal === undefined || rawVal === '') {
+      continue;
+    }
+    const candidates: string[] = [];
+    const once: string = unescapeShareTextUrl(safeDecode(rawVal).trim());
+    const twice: string = unescapeShareTextUrl(safeDecode(once).trim());
+    if (twice !== '' && twice !== once && /^(?:https?|bilibili|bili|balabala):\/\//i.test(twice)) {
+      candidates.push(twice);
+    }
+    if (once !== '') {
+      candidates.push(once);
+    }
+    if (twice !== '' && twice !== once && candidates.indexOf(twice) < 0) {
+      candidates.push(twice);
+    }
+    for (let j = 0; j < candidates.length; j++) {
+      const cand: string = candidates[j];
+      if (isBiliScopedTargetUrl(cand) && parseBiliLink(cand) !== null) {
+        return cand;
+      }
+      const nestedBridge: string = unwrapSocialBridgeBiliUrl(cand, depth + 1);
+      if (nestedBridge !== '') {
+        return nestedBridge;
+      }
+    }
+  }
+  return '';
+}
+
+/** 合并外层短链携带的分 P / cid / 空降时间修饰参数到重定向解析后的最终链接 */
+export function mergeShortlinkModifiers(resolved: ParsedBiliLink, outer: ParsedBiliLink | null): ParsedBiliLink {
+  if (outer === null) {
+    return resolved;
+  }
+  if (resolved.cid <= 0 && outer.cid > 0) {
+    resolved.cid = outer.cid;
+  }
+  if (resolved.pageIndex <= 0 && outer.pageIndex > 0) {
+    resolved.pageIndex = outer.pageIndex;
+  }
+  if (resolved.startMs <= 0 && outer.startMs > 0) {
+    resolved.startMs = outer.startMs;
+  }
+  return resolved;
+}
+
 function isShortBiliHost(uri: string): boolean {
-  return /^(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv)\//i.test(uri.trim());
+  return /^(?:https?:\/\/)?(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\//i.test(uri.trim());
 }
 
 function normalizeCustomScheme(raw: string): string {
@@ -246,6 +382,15 @@ function unescapeShareTextUrl(raw: string): string {
   let out: string = raw;
   if (out.indexOf('\\/') >= 0) {
     out = out.replace(/\\\//g, '/');
+  }
+  if (out.indexOf('\\u002f') >= 0 || out.indexOf('\\u002F') >= 0 || out.indexOf('\\U002F') >= 0) {
+    out = out.replace(/\\u002f/gi, '/');
+  }
+  if (out.indexOf('\\u003f') >= 0 || out.indexOf('\\u003F') >= 0 || out.indexOf('\\U003F') >= 0) {
+    out = out.replace(/\\u003f/gi, '?');
+  }
+  if (out.indexOf('\\u003d') >= 0 || out.indexOf('\\u003D') >= 0 || out.indexOf('\\U003D') >= 0) {
+    out = out.replace(/\\u003d/gi, '=');
   }
   if (out.indexOf('\\u0026') >= 0 || out.indexOf('\\u0026'.toUpperCase()) >= 0) {
     out = out.replace(/\\u0026/gi, '&');
@@ -268,7 +413,7 @@ function extractEmbeddedUrlCandidates(raw: string): string[] {
     }
     m = schemeRe.exec(normalized);
   }
-  const bareRe: RegExp = /(?:^|[\s"'<>（(【\[，。；！？、：:])((?:(?:www|m|live|space|t|d|mall)\.)?bilibili\.com\/[^\s"'<>，。；！？、】）》」』”’]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+(?:\?[^\s"'<>，。；！？、】）》」』”’]+)?)/gi;
+  const bareRe: RegExp = /(?:^|[\s"'<>（(【\[，。；！？、：:])((?:(?:www|m|live|space|t|d|mall)\.)?bilibili\.com\/[^\s"'<>，。；！？、】）》」』”’]+|(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~-]+(?:\?[^\s"'<>，。；！？、】）》」』”’]+)?)/gi;
   let bm: RegExpExecArray | null = bareRe.exec(normalized);
   while (bm !== null) {
     if (bm.length > 1 && bm[1] !== undefined) {
@@ -298,6 +443,15 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
   if (clean.indexOf('\\/') >= 0 && /(?:https?|bilibili|bili|balabala):\\\/\\\//i.test(clean)) {
     clean = clean.replace(/\\\//g, '/');
+  }
+  if (clean.indexOf('\\u002f') >= 0 || clean.indexOf('\\u002F') >= 0 || clean.indexOf('\\U002F') >= 0) {
+    clean = clean.replace(/\\u002f/gi, '/');
+  }
+  if (clean.indexOf('\\u003f') >= 0 || clean.indexOf('\\u003F') >= 0 || clean.indexOf('\\U003F') >= 0) {
+    clean = clean.replace(/\\u003f/gi, '?');
+  }
+  if (clean.indexOf('\\u003d') >= 0 || clean.indexOf('\\u003D') >= 0 || clean.indexOf('\\U003D') >= 0) {
+    clean = clean.replace(/\\u003d/gi, '=');
   }
   if (clean.indexOf('\\u0026') >= 0 || clean.indexOf('\\U0026') >= 0) {
     clean = clean.replace(/\\u0026/gi, '&');
@@ -625,16 +779,19 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     return out;
   }
 
-  // 9. 短链（b23.tv / b22.top / acg.tv）交由调用方异步追踪重定向后再解析
+  // 9. 短链（b23.tv / b22.top / acg.tv / bili2233.cn / bili22.cn / bili23.cn / bili33.cn）交由调用方异步追踪重定向后再解析
   const shortMatch: RegExpMatchArray | null =
-    clean.match(/https?:\/\/(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i) ??
-    (isShortBiliHost(clean) ? clean.match(/(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i) : null) ??
-    clean.match(/(?:^|[\s"'<>（(【\[，。；！？、：:])((?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+)/i);
+    clean.match(/https?:\/\/(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~-]+/i) ??
+    (isShortBiliHost(clean) ? clean.match(/(?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~-]+/i) : null) ??
+    clean.match(/(?:^|[\s"'<>（(【\[，。；！？、：:])((?:b23\.tv|b22\.top|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)\/[0-9A-Za-z._~-]+)/i);
   if (shortMatch !== null && shortMatch.length > 0) {
     const rawShort: string = (shortMatch.length > 1 && shortMatch[1] !== undefined) ? shortMatch[1] : shortMatch[0];
     const urlStr: string = /^https?:\/\//i.test(rawShort) ? rawShort : ('https://' + rawShort);
     const out: ParsedBiliLink = makeEmptyLink('shortlink', clean);
     out.shortUrl = urlStr;
+    out.cid = cid;
+    out.pageIndex = pageIndex;
+    out.startMs = startMs;
     return out;
   }
 
@@ -650,6 +807,10 @@ function looksLikeBiliLink(s: string): boolean {
     low.indexOf('b23.tv') >= 0 ||
     low.indexOf('b22.top') >= 0 ||
     low.indexOf('acg.tv') >= 0 ||
+    low.indexOf('bili2233.cn') >= 0 ||
+    low.indexOf('bili22.cn') >= 0 ||
+    low.indexOf('bili23.cn') >= 0 ||
+    low.indexOf('bili33.cn') >= 0 ||
     /BV1[0-9A-Za-z]{9}/.test(s);
 }
 
