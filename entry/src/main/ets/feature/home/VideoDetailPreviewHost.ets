@@ -1,7 +1,6 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
-import { ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
 import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
@@ -42,20 +41,6 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { applyVideoNotInterested, VideoNotInterestedReason } from './VideoCardView';
-import {
-  createIntroDescCopyGuardState,
-  INTRO_DESC_COPY_ALL_MENU_ID,
-  INTRO_DESC_COPY_ALL_MENU_LABEL,
-  IntroDescCopyGuardState,
-  markIntroDescCopied,
-  markIntroDescSelectionChange,
-  markIntroDescTouchDown,
-  resetIntroDescCopyGuard,
-  resolveIntroDescCopyAllText,
-  resolveIntroDescCopyAllToast,
-  resolveIntroDescPartialCopyToast,
-  shouldAllowIntroDescBodyTapExpand
-} from '../player/PlayerIntroDescCopyRules';
 
 export interface VideoPreviewRequest {
   item: VideoCardItem;
@@ -167,44 +152,6 @@ export struct VideoDetailPreviewModal {
   private closeTimer: number = -1;
   private fetchSeq: number = 0;
   private readonly cardShellModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
-  private readonly descTextCtrl: TextController = new TextController();
-  private readonly descCopyGuard: IntroDescCopyGuardState = createIntroDescCopyGuardState();
-  private readonly descMenuOptions: EditMenuOptions = {
-    onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
-      if (resolveIntroDescCopyAllText(this.detailDesc) === '') {
-        return menuItems;
-      }
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(INTRO_DESC_COPY_ALL_MENU_ID);
-      const out: Array<TextMenuItem> = [];
-      let inserted: boolean = false;
-      for (let i = 0; i < menuItems.length; i++) {
-        const item: TextMenuItem = menuItems[i];
-        out.push(item);
-        if (!inserted && item.id.equals(TextMenuItemId.COPY)) {
-          out.push({
-            content: INTRO_DESC_COPY_ALL_MENU_LABEL,
-            id: copyAllId
-          });
-          inserted = true;
-        }
-      }
-      if (!inserted) {
-        out.push({
-          content: INTRO_DESC_COPY_ALL_MENU_LABEL,
-          id: copyAllId
-        });
-      }
-      return out;
-    },
-    onMenuItemClick: (menuItem: TextMenuItem, _range: TextRange): boolean => {
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(INTRO_DESC_COPY_ALL_MENU_ID);
-      if (menuItem.id.equals(copyAllId)) {
-        this.copyPreviewDescAll();
-        return true;
-      }
-      return false;
-    }
-  };
 
   aboutToAppear(): void {
     const req: VideoPreviewRequest | null = VideoDetailPreview.current();
@@ -292,40 +239,10 @@ export struct VideoDetailPreviewModal {
     });
   }
 
-  private clearPreviewDescSelectionVisual(): void {
-    try {
-      this.descTextCtrl.setTextSelection(-1, -1);
-    } catch (_e) {
-    }
-    try {
-      this.descTextCtrl.closeSelectionMenu();
-    } catch (_e) {
-    }
-  }
-
-  private closePreviewDescSelection(): void {
-    resetIntroDescCopyGuard(this.descCopyGuard);
-    this.clearPreviewDescSelectionVisual();
-  }
-
-  private copyPreviewDescAll(): void {
-    const fullText: string = resolveIntroDescCopyAllText(this.detailDesc);
-    if (fullText === '') {
-      return;
-    }
-    if (Format.copyText(fullText)) {
-      Haptics.success();
-      Toast.ok(resolveIntroDescCopyAllToast());
-    }
-    markIntroDescCopied(this.descCopyGuard, Date.now());
-    this.clearPreviewDescSelectionVisual();
-  }
-
   private dismissAnimated(afterClose?: () => void): void {
     if (this.closing) {
       return;
     }
-    this.closePreviewDescSelection();
     this.closing = true;
     this.entered = false;
     if (this.closeTimer >= 0) {
@@ -1097,101 +1014,34 @@ export struct VideoDetailPreviewModal {
               .width('100%')
             }
 
-            // 视频简介（异步无感补全，支持长按自由选字与一键复制全文）
+            // 视频简介（异步无感补全）
             if (this.detailDesc !== '') {
-              Column({ space: 5 }) {
-                Column() {
-                  Text(this.detailDesc, { controller: this.descTextCtrl })
-                    .id('video_detail_preview_desc_text')
-                    .fontSize(12)
-                    .fontColor(Tokens.dim)
-                    .lineHeight(17.5)
-                    .maxLines(this.descExpanded ? 99 : 3)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
-                    .copyOption(CopyOptions.LocalDevice)
-                    .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
-                    .caretColor(this.pal.accent)
-                    .selectedBackgroundColor(this.pal.accentGlow)
-                    .editMenuOptions(this.descMenuOptions)
-                    .draggable(false)
-                    .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                      const active: boolean = selectionStart >= 0 && selectionEnd > selectionStart;
-                      markIntroDescSelectionChange(this.descCopyGuard, active, Date.now());
-                    })
-                    .onCopy((copied: string) => {
-                      ClipboardLinkDetector.markSelfCopied();
-                      Haptics.soft();
-                      this.clearPreviewDescSelectionVisual();
-                      markIntroDescCopied(this.descCopyGuard, Date.now());
-                      const tip: string = resolveIntroDescPartialCopyToast(copied, this.detailDesc);
-                      if (tip !== '') {
-                        Toast.ok(tip);
-                      }
-                    })
+              Column({ space: 3 }) {
+                Text(this.detailDesc)
+                  .fontSize(12)
+                  .fontColor(Tokens.dim)
+                  .lineHeight(17.5)
+                  .maxLines(this.descExpanded ? 12 : 3)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
+                  Text(this.descExpanded ? '收起简介' : '展开简介')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
                 }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-                .onTouch((ev: TouchEvent) => {
-                  if (ev.type === TouchType.Down) {
-                    markIntroDescTouchDown(this.descCopyGuard);
-                  }
-                })
-                .parallelGesture(
-                  TapGesture({ count: 1, distanceThreshold: 12 })
-                    .onAction(() => {
-                      if ((this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) &&
-                        shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
-                        Haptics.tick();
-                        this.descExpanded = true;
-                      }
-                    })
-                )
-
-                Row({ space: 8 }) {
-                  if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
-                    Text(this.descExpanded ? '收起简介' : '展开简介')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ top: 2, bottom: 2 })
-                      .onClick(() => {
-                        Haptics.tick();
-                        if (this.descExpanded) {
-                          this.closePreviewDescSelection();
-                        }
-                        this.descExpanded = !this.descExpanded;
-                      })
-                  }
-                  Blank()
-                  Row({ space: 3 }) {
-                    SymbolGlyph($r('sys.symbol.doc_text'))
-                      .fontSize(11)
-                      .fontColor([this.pal.accent])
-                    Text('复制简介')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                  }
-                  .id('video_detail_preview_copy_desc_btn')
-                  .accessibilityText('复制完整视频简介')
-                  .padding({ left: 7, right: 8, top: 2.5, bottom: 2.5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accentSoft)
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.copyPreviewDescAll();
-                  })
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
               }
               .width('100%')
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })
               .borderRadius(Tokens.rMd)
               .backgroundColor(this.cardInnerSurfaceBg())
               .alignItems(HorizontalAlign.Start)
+              .onClick(() => {
+                if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
+                  Haptics.tick();
+                  this.descExpanded = !this.descExpanded;
+                }
+              })
             } else if (this.detailLoading) {
               Row({ space: 6 }) {
                 LoadingProgress().width(13).height(13).color(Tokens.dim2)

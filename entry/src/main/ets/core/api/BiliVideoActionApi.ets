@@ -4,13 +4,7 @@ import { AiOutlinePart, AiOutlinePoint, AiSummaryItem } from '../../common/Types
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { avToBv, bvToAv, md5Hex } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
-import { WatchProgressSync } from '../storage/WatchProgressSync';
-import {
-  sanitizeHistoryReportProgress,
-  shouldSkipHeartbeatFallbackAfterReportError
-} from '../../feature/home/HomeRcmdQualityRules';
 import { BiliAuthApi } from './BiliAuthApi';
-import { BiliFeedApi } from './BiliFeedApi';
 import {
   BILI_APP_KEY,
   BILI_APP_SEC,
@@ -784,13 +778,8 @@ export class BiliVideoActionApi {
     const cleanBv: string = bvid.trim();
     const incognito: boolean = PrefsStore.settings().incognitoMode;
     if (cleanBv !== '') {
-      // 同步记入本地已看去重表（无痕模式仅驻留当次内存不落盘），并立即从首页预缓存池摘除，防止刚看过的视频在 Story / 首页推荐中立即复现
+      // 同步记入本地已看去重表（无痕模式仅驻留当次内存不落盘），防止刚看过的视频在 Story / 首页推荐中立即复现
       PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), cleanBv, !incognito);
-      WatchProgressSync.notifyWatchedKey(cleanBv);
-    }
-    const aid: number = BiliVideoActionApi.resolveVideoAid(cleanBv);
-    if (aid > 0) {
-      BiliFeedApi.rememberWatchedAid(aid);
     }
     if (incognito) {
       return;
@@ -804,16 +793,15 @@ export class BiliVideoActionApi {
     const safePlayed: number = Math.max(0, Math.floor(playedSec));
     const isFinished: boolean = playedSec < 0 || (durationSec > 0 && (safePlayed + 5) >= Math.floor(durationSec));
     const progressVal: number = isFinished ? -1 : safePlayed;
+    const aid: number = BiliVideoActionApi.resolveVideoAid(cleanBv);
     if (aid > 0) {
-      // 优先走 B 站官方观看进度接口 /x/v2/history/report（服务端推荐系统依赖该接口过滤已看视频；
-      // 该接口要求 progress >= 0，完播时传真实时长秒数避免部分网关返回 -400 请求错误）
-      const reportProgress: number = sanitizeHistoryReportProgress(playedSec, durationSec);
+      // 优先走 B 站官方观看进度接口 /x/v2/history/report（服务端推荐系统依赖该接口过滤已看视频）
       const histRes: HttpJsonResult = await BiliHttp.postFormJson(
         BILI_API_BASE + '/x/v2/history/report',
         {
           'aid': String(aid),
           'cid': String(cid),
-          'progress': String(reportProgress),
+          'progress': String(progressVal),
           'platform': 'android',
           'csrf': csrf
         },
@@ -821,10 +809,6 @@ export class BiliVideoActionApi {
         webHeaders
       );
       if (histRes.ok) {
-        return;
-      }
-      if (shouldSkipHeartbeatFallbackAfterReportError(histRes.code)) {
-        DiagLog.record('HIST', 'report_auth_expired bv=' + cleanBv + ' code=' + String(histRes.code));
         return;
       }
     }

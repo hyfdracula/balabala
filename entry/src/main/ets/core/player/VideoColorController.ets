@@ -3,9 +3,6 @@ import { DiagLog } from '../../common/DiagLog';
 import { SafeArea } from '../../common/SafeArea';
 import { AvPlayerController } from './AvPlayerController';
 import {
-  AI_HDR_PROBE_TIER_COMPAT_FALLBACK,
-  AI_HDR_PROBE_TIER_EXACT,
-  AI_HDR_PROBE_TIER_UNSUPPORTED,
   ColorHdrKind,
   ColorSurfaceKind,
   extractDisplayColorSpaceLabels,
@@ -15,13 +12,9 @@ import {
   hasDisplayBt2020ColorSpace,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
-  NativeHdrBoostDecisionInput,
   normalizeSdrFullColorMode,
   PureColorPlan,
   pureColorPlanEqual,
-  resolveAiHdrHardwareSupport,
-  resolveAiHdrProbeTier,
-  resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   resolveVpeHardwareSupport,
@@ -30,17 +23,14 @@ import {
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
-  sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
-  sdrColorSysAiHdrStatusText,
   sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
-  shouldProbeSystemAiHdr,
   shouldShowPlayerToolboxSdrColor,
   VPE_PROBE_TIER_ENGINE_FALLBACK,
   VPE_PROBE_TIER_EXACT,
@@ -50,9 +40,6 @@ import {
 } from './VideoColorRules';
 
 export {
-  AI_HDR_PROBE_TIER_COMPAT_FALLBACK,
-  AI_HDR_PROBE_TIER_EXACT,
-  AI_HDR_PROBE_TIER_UNSUPPORTED,
   ColorHdrKind,
   ColorSurfaceKind,
   extractDisplayColorSpaceLabels,
@@ -62,13 +49,9 @@ export {
   hasDisplayBt2020ColorSpace,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
-  NativeHdrBoostDecisionInput,
   normalizeSdrFullColorMode,
   PureColorPlan,
   pureColorPlanEqual,
-  resolveAiHdrHardwareSupport,
-  resolveAiHdrProbeTier,
-  resolveNativeHdrBoostActive,
   resolvePureColorPlan,
   resolveScopedSdrColorMode,
   resolveVpeHardwareSupport,
@@ -77,17 +60,14 @@ export {
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
-  sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
-  sdrColorSysAiHdrStatusText,
   sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
-  shouldProbeSystemAiHdr,
   shouldShowPlayerToolboxSdrColor,
   VPE_PROBE_TIER_ENGINE_FALLBACK,
   VPE_PROBE_TIER_EXACT,
@@ -226,58 +206,6 @@ function readNativeVpeProbeState(forceRefresh: boolean = false): VpeProbeState {
   return state;
 }
 
-let cachedSysAiHdrEnabled: boolean | null = null;
-let sysAiHdrProbeStarted: boolean = false;
-let sysAiHdrProbeInFlight: Promise<boolean | null> | null = null;
-
-export function getCachedSystemAiHdrEnabled(): boolean | null {
-  return cachedSysAiHdrEnabled;
-}
-
-export function syncCachedSystemAiHdrEnabled(enabled: boolean | null): void {
-  cachedSysAiHdrEnabled = enabled;
-}
-
-export async function probeSystemAiHdrEnabled(forceRefresh: boolean = false): Promise<boolean | null> {
-  const dispAiHdr: boolean = SafeArea.isDisplayAiHdrSupported();
-  const dispHdr: boolean = SafeArea.isDisplayHdrSupported();
-  const dispBt2020: boolean = SafeArea.isDisplayBt2020Supported();
-  const vpeTier: number = getVpeSdr2HdrProbeTier(false);
-  if (!shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier)) {
-    cachedSysAiHdrEnabled = null;
-    return null;
-  }
-  if (!forceRefresh && sysAiHdrProbeInFlight !== null) {
-    return await sysAiHdrProbeInFlight;
-  }
-  sysAiHdrProbeStarted = true;
-  const task: Promise<boolean | null> = SafeArea.querySystemAiHdrEnabled(true).then((enabled: boolean | null) => {
-    cachedSysAiHdrEnabled = enabled;
-    const rawFmts: number[] = SafeArea.getRawHdrFormatCodes();
-    const resolvedTier: number = resolveAiHdrProbeTier(dispAiHdr, enabled, vpeTier, dispHdr, dispBt2020);
-    DiagLog.record(
-      'COLOR',
-      'probe AIHDR tier=' + String(resolvedTier) +
-        ' dispAiHdr=' + (dispAiHdr ? '1' : '0') +
-        ' sysAiHdr=' + (enabled === null ? 'null' : (enabled ? '1' : '0')) +
-        ' vpeTier=' + String(vpeTier) +
-        ' dispHdr=' + (dispHdr ? '1' : '0') +
-        ' dispBt2020=' + (dispBt2020 ? '1' : '0') +
-        ' rawHdr=' + rawFmts.join(',') +
-        (forceRefresh ? ' refresh=1' : '')
-    );
-    return enabled;
-  });
-  sysAiHdrProbeInFlight = task;
-  try {
-    return await task;
-  } finally {
-    if (sysAiHdrProbeInFlight === task) {
-      sysAiHdrProbeInFlight = null;
-    }
-  }
-}
-
 export function getVpeSdr2HdrProbeTier(forceRefresh: boolean = false): number {
   return readNativeVpeProbeState(forceRefresh).tier;
 }
@@ -291,26 +219,10 @@ export function isVpeSdr2HdrHardwareSupported(forceRefresh: boolean = false): bo
   );
 }
 
-export function getAiHdrProbeTier(forceRefreshVpe: boolean = false): number {
-  const dispAiHdr: boolean = SafeArea.isDisplayAiHdrSupported();
-  const dispHdr: boolean = SafeArea.isDisplayHdrSupported();
-  const dispBt2020: boolean = SafeArea.isDisplayBt2020Supported();
-  const vpeTier: number = getVpeSdr2HdrProbeTier(forceRefreshVpe);
-  if (!sysAiHdrProbeStarted && shouldProbeSystemAiHdr(dispAiHdr, dispHdr, dispBt2020, vpeTier)) {
-    void probeSystemAiHdrEnabled(false);
-  }
-  return resolveAiHdrProbeTier(dispAiHdr, cachedSysAiHdrEnabled, vpeTier, dispHdr, dispBt2020);
-}
-
-export function isAiHdrHardwareSupported(forceRefreshVpe: boolean = false): boolean {
-  return getAiHdrProbeTier(forceRefreshVpe) >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
-}
-
 export function getSdrColorCapabilities(forceRefreshVpe: boolean = false): SdrColorCapabilities {
-  const aiHdrOk: boolean = isAiHdrHardwareSupported(forceRefreshVpe);
   return {
-    aiHdrSupported: aiHdrOk,
-    vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(false)
+    aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
+    vpeHardwareSupported: isVpeSdr2HdrHardwareSupported(forceRefreshVpe)
   };
 }
 
@@ -324,11 +236,8 @@ export function resolveEffectiveColorPlan(
   vpeRuntimeFailed: boolean
 ): EffectiveColorPlan {
   const normalized: string = normalizeSdrFullColorMode(rawMode);
-  const needSdrProbe: boolean = !audioOnly && !vrActive && !nativeHdrActive &&
-    (normalized === SDR_FULL_COLOR_AI_HDR || normalized === SDR_FULL_COLOR_VPE_BT2020);
-  const aiHdrSupported: boolean = needSdrProbe ? isAiHdrHardwareSupported(false) : false;
-  const vpeSupported: boolean = needSdrProbe && normalized === SDR_FULL_COLOR_VPE_BT2020
-    ? isVpeSdr2HdrHardwareSupported(false)
+  const vpeSupported: boolean = normalized === SDR_FULL_COLOR_VPE_BT2020
+    ? isVpeSdr2HdrHardwareSupported()
     : false;
   const plan: PureColorPlan = resolvePureColorPlan({
     rawMode: normalized,
@@ -337,7 +246,7 @@ export function resolveEffectiveColorPlan(
     audioOnly: audioOnly,
     videoW: videoW,
     videoH: videoH,
-    aiHdrSupported: aiHdrSupported,
+    aiHdrSupported: SafeArea.isDisplayAiHdrSupported(),
     vpeHardwareSupported: vpeSupported,
     vpeRuntimeFailed: vpeRuntimeFailed
   });

@@ -1,4 +1,3 @@
-import { ComponentContent } from '@kit.ArkUI';
 import {
   columnsTemplateOf,
   resolveFolderColumns,
@@ -18,13 +17,6 @@ import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { StorageKeys } from '../../common/StorageKeys';
-import {
-  FloatingRefreshController,
-  FloatingRefreshTopSpacer,
-  createHiddenRefreshContent,
-  disposeHiddenRefreshContent
-} from '../../common/FloatingRefreshIndicator';
-import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -148,8 +140,6 @@ export struct ListenTabPage {
   @State private menuTrack: AudioTrackItem | null = null;
 
   private mainScroller: Scroller = new Scroller();
-  private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
-  private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private topTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private scrollViewportH: number = 0;
   private scrollContentH: number = 0;
@@ -186,7 +176,6 @@ export struct ListenTabPage {
   }
 
   aboutToAppear(): void {
-    this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.appliedWinWidthVp = this.winWidthVp;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
@@ -198,12 +187,6 @@ export struct ListenTabPage {
     if (this.shellTab === 3) {
       this.ensureActiveSubLoaded(false);
     }
-  }
-
-  aboutToDisappear(): void {
-    this.pullRefreshCtrl.reset();
-    disposeHiddenRefreshContent(this.hiddenRefreshContent);
-    this.hiddenRefreshContent = undefined;
   }
 
   private onShellTabChanged(): void {
@@ -2075,16 +2058,9 @@ export struct ListenTabPage {
 
   build() {
     Stack() {
-      Refresh({ refreshing: $$this.musicRefreshing, refreshingContent: this.hiddenRefreshContent }) {
+      Refresh({ refreshing: $$this.musicRefreshing }) {
         Scroll(this.mainScroller) {
           Column({ space: 12 }) {
-            FloatingRefreshTopSpacer({
-              topPadVp: Math.max(0, FloatingBarSpec.contentTopPad(this.topInset, false) - 12),
-              refreshing: this.musicRefreshing,
-              triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
-              indicatorId: 'listen_pull_refresh_indicator',
-              controller: this.pullRefreshCtrl
-            })
             if (this.listenActiveSub === 'music') {
               this.discoverPane()
             } else if (this.listenActiveSub === 'playlist') {
@@ -2099,7 +2075,7 @@ export struct ListenTabPage {
           .padding({
             left: resolvePagePad(this.appliedWinWidthVp),
             right: resolvePagePad(this.appliedWinWidthVp),
-            top: 0,
+            top: FloatingBarSpec.contentTopPad(this.topInset, false),
             bottom: this.bottomSafePadding()
           })
           .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
@@ -2171,14 +2147,6 @@ export struct ListenTabPage {
       }
       .width('100%')
       .height('100%')
-      .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
-      .pullToRefresh(true)
-      .onOffsetChange((offset: number) => {
-        this.pullRefreshCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
-      })
-      .onStateChange((state: RefreshStatus) => {
-        this.pullRefreshCtrl.notifyState(state);
-      })
       .onRefreshing(() => {
         this.topTracker.reset(0);
         setTopBarHidden(false);

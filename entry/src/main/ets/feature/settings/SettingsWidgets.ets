@@ -1,4 +1,4 @@
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { resolvePagePad } from '../../common/Adaptive';
 import {
   FloatingBarSpec,
   FloatingTitlePill,
@@ -20,12 +20,6 @@ import { VividSpinIcon } from '../../common/MotionWidgets';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
-import { PrefsStore } from '../../core/storage/PrefsStore';
-import {
-  SettingsBoxLayout,
-  isContinuousPlayerInfoBox,
-  resolveSettingsBoxLayout
-} from '../player/PlayerInfoBoxStylePolicy';
 
 export { VividSpinIcon };
 
@@ -297,18 +291,12 @@ export struct SettingsGroupTitle {
   @Prop entered: boolean = true;
   @Prop distanceVp: number = -1;
   @Prop baseDelay: number = Motion.BASE_DELAY_SECONDARY;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private useBloom(): boolean {
     return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
-  }
-
-  private titleBox(): SettingsBoxLayout {
-    return settingsBoxLayout(this.playerInfoBoxStyle, this.winWidthVp);
   }
 
   build() {
@@ -317,12 +305,7 @@ export struct SettingsGroupTitle {
       .fontWeight(FontWeight.Medium)
       .fontColor(this.pal.dim2)
       .width('100%')
-      .padding({
-        left: this.titleBox().groupTitlePadLeft,
-        right: this.titleBox().groupTitlePadRight,
-        top: this.titleBox().continuous ? 10 : 6,
-        bottom: this.titleBox().continuous ? 4 : 2
-      })
+      .padding({ left: 6, top: 6, bottom: 2 })
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay, this.animationSpeed)
@@ -748,12 +731,9 @@ export struct SettingsBannerCard {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private useBloom(): boolean {
     return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
@@ -817,14 +797,10 @@ export struct SettingsBannerCard {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-    .border(this.warn
-      ? (settingsBoxLayout(this.playerInfoBoxStyle, this.winWidthVp).fullBleedHairline
-        ? { width: { top: 0.75, bottom: 0.75 }, color: this.pal.warn }
-        : { width: 1, color: this.pal.warn })
-      : settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+    .border(this.warn ? { width: 1, color: this.pal.warn } : Mat.cardBorder(this.hdsOn, this.pal))
+    .shadow(Mat.cardShadow(this.hdsOn, this.pal))
     .alignItems(VerticalAlign.Center)
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
@@ -1259,93 +1235,4 @@ export function settingsCardBorder(hdsOn: boolean, highlighted: boolean, pal?: T
     return { width: 1.5, color: pal !== undefined ? pal.accent : Tokens.accent };
   }
   return Mat.cardBorder(hdsOn, pal);
-}
-
-/** 全站设置页容器排版规格（统一适配默认圆角卡片式与全局官方接续式） */
-export function settingsBoxLayout(style: string, winWidthVp: number): SettingsBoxLayout {
-  return resolveSettingsBoxLayout(
-    style,
-    winWidthVp,
-    resolvePagePad(winWidthVp),
-    resolveReadingMaxWidth(winWidthVp)
-  );
-}
-
-export function settingsPageOuterPadH(style: string, winWidthVp: number): number {
-  return settingsBoxLayout(style, winWidthVp).outerPadH;
-}
-
-export function settingsGroupRadius(style: string, winWidthVp: number): number {
-  return settingsBoxLayout(style, winWidthVp).groupRadius;
-}
-
-export function settingsInnerCardRadius(style: string, winWidthVp: number): number {
-  return settingsBoxLayout(style, winWidthVp).innerCardRadius;
-}
-
-export function settingsFootnotePadH(style: string, winWidthVp: number): number {
-  return settingsBoxLayout(style, winWidthVp).footnotePadH;
-}
-
-/** 独立行（如 SlidingSegment / 独立操作条）在通栏无外边距态下的水平补齐内边距 */
-export function settingsInsetRowPadH(style: string, winWidthVp: number): number {
-  return settingsBoxLayout(style, winWidthVp).fullBleedHairline ? resolvePagePad(winWidthVp) : 0;
-}
-
-export function settingsGroupGap(style: string, cardGap: number = 9): number {
-  return isContinuousPlayerInfoBox(style) ? 8 : cardGap;
-}
-
-export function settingsGroupBg(
-  style: string,
-  hdsOn: boolean,
-  themeDark: boolean,
-  pureBlackDark?: boolean,
-  pal?: ThemePalette
-): ResourceColor {
-  if (!isContinuousPlayerInfoBox(style)) {
-    return Mat.cardBg(hdsOn, pal);
-  }
-  if (!themeDark) {
-    return pal !== undefined ? pal.surface : Tokens.surface;
-  }
-  const pure: boolean = pureBlackDark !== undefined
-    ? pureBlackDark
-    : (pal !== undefined ? pal.pureBlackDark : Tokens.pureBlackDark);
-  if (pure) {
-    return '#000000';
-  }
-  return pal !== undefined ? pal.surface : Tokens.surface;
-}
-
-export function settingsGroupBorder(
-  style: string,
-  hdsOn: boolean,
-  highlighted: boolean,
-  winWidthVp: number,
-  pal?: ThemePalette
-): BorderOptions {
-  if (highlighted) {
-    return { width: 1.5, color: pal !== undefined ? pal.accent : Tokens.accent };
-  }
-  const box: SettingsBoxLayout = settingsBoxLayout(style, winWidthVp);
-  if (!box.continuous) {
-    return Mat.cardBorder(hdsOn, pal);
-  }
-  const lineColor: string = pal !== undefined ? pal.lineSoft : Tokens.lineSoft;
-  if (box.fullBleedHairline) {
-    return { width: { top: 0.5, bottom: 0.5 }, color: lineColor };
-  }
-  return { width: 0.5, color: lineColor };
-}
-
-export function settingsGroupShadow(
-  style: string,
-  hdsOn: boolean,
-  pal?: ThemePalette
-): ShadowOptions | undefined {
-  if (isContinuousPlayerInfoBox(style)) {
-    return undefined;
-  }
-  return Mat.cardShadow(hdsOn, pal);
 }

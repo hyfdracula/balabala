@@ -13,8 +13,6 @@ export interface CommentJumpTarget {
   hintUserAvatar?: string;
 }
 
-export type PlayerPlaylistKind = 'watch_later' | 'favorite' | 'collection' | 'offline' | 'custom';
-
 export interface PlayerRouteParam {
   bvid: string;
   aid: number;
@@ -38,8 +36,6 @@ export interface PlayerRouteParam {
   bangumiFollowed?: boolean;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
-  playlistTitle?: string;
-  playlistKind?: PlayerPlaylistKind;
   videoWidth?: number;
   videoHeight?: number;
   is360?: boolean;
@@ -51,8 +47,6 @@ export interface PlayerRouteParam {
   routeToken?: number;
   forcePlayerPage?: boolean;
   fromInAppPip?: boolean;
-  fromBgListen?: boolean;
-  bgListenWasPlaying?: boolean;
   forceVideoMode?: boolean;
   startLandscapeFullscreen?: boolean;
   fromStoryLandscapeFs?: boolean;
@@ -398,14 +392,6 @@ export interface SubtitleTrackMeta {
   lan: string;
   lanDoc: string;
   url: string;
-  /** B 站字幕轨道来源类型：0 = 人工 CC，1 = 官方 AI 生成 */
-  subtitleType?: number;
-  /** B 站 AI 字幕子类型：0 = 语音识别，1 = AI 翻译 */
-  aiType?: number;
-  /** B 站 AI 字幕状态：0 = 非 AI，1 = Exposure，2 = Assist */
-  aiStatus?: number;
-  /** 是否为 AI 生成字幕轨（官方 AI 字幕或本地 AI 语音转写） */
-  isAi?: boolean;
 }
 
 export interface VideoShotInfo {
@@ -551,7 +537,6 @@ export interface DanmakuItem {
   weight: number;
   senderHash?: string;
   senderName?: string;
-  replyUname?: string;
   isSelf?: boolean;
   likeCount?: number;
   isLiked?: boolean;
@@ -764,8 +749,6 @@ export interface InAppPipPayload {
   seasonTitle?: string;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
-  playlistTitle?: string;
-  playlistKind?: PlayerPlaylistKind;
   related?: VideoCardItem[];
   history?: VideoCardItem[];
   playLoopMode?: string;
@@ -827,15 +810,6 @@ export interface LiveEmotePackage {
   emoticons: LiveEmoteItem[];
 }
 
-export interface LiveReplyTarget {
-  mid: number;
-  uname: string;
-  dmid: string;
-  face?: string;
-  isAnchor?: boolean;
-  isSuperChat?: boolean;
-}
-
 export interface LiveDanmakuMsg {
   id: string;
   uname: string;
@@ -851,11 +825,6 @@ export interface LiveDanmakuMsg {
   dmType?: number;
   sticker?: LiveDanmakuEmote;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
-  dmid?: string;
-  replyMid?: number;
-  replyUname?: string;
-  replyUnameColor?: string;
-  showReply?: boolean;
 }
 
 export interface LiveSuperChatMsg {
@@ -1022,9 +991,6 @@ export interface AudioTrackItem {
   partLabel?: string;
   isLive?: boolean;
   roomId?: number;
-  isBangumi?: boolean;
-  seasonId?: number;
-  epId?: number;
   localFilePath?: string;
   sourceTag?: string;
 }

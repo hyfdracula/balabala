@@ -1,13 +1,11 @@
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCoverMoreButton';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
-import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import {
   formatMineHistoryDurationBadge,
   mineHistoryBangumiTag,
@@ -106,11 +104,6 @@ export struct MineHistoryCard {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
-
-  private coverCornerRadius(): number {
-    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle) ? 6 : Tokens.rMd;
-  }
 
   private lastLongPressAt: number = 0;
 
@@ -138,7 +131,7 @@ export struct MineHistoryCard {
           .id(this.heroNodeId())
           .width(156)
           .height(90)
-          .borderRadius(this.coverCornerRadius())
+          .borderRadius(Tokens.rMd)
           .objectFit(ImageFit.Cover)
           .backgroundColor(Tokens.surface2)
 
@@ -197,13 +190,13 @@ export struct MineHistoryCard {
           }
           .width(156)
           .height(3.5)
-          .borderRadius({ bottomLeft: this.coverCornerRadius(), bottomRight: this.coverCornerRadius() })
+          .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
           .clip(true)
         }
       }
       .width(156)
       .height(90)
-      .borderRadius(this.coverCornerRadius())
+      .borderRadius(Tokens.rMd)
       .clip(true)
 
       Text(this.entry.title)

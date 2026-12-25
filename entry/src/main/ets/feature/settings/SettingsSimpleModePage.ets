@@ -6,7 +6,6 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import {
   ALL_SIMPLE_MINE_ITEMS,
@@ -29,13 +28,7 @@ import {
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
-  SettingsToggleRow,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsInsetRowPadH
+  SettingsToggleRow
 } from './SettingsWidgets';
 
 const SIMPLE_CONFIG_TABS: SegmentOption[] = [
@@ -60,7 +53,6 @@ export struct SettingsSimpleModePage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
@@ -137,7 +129,6 @@ export struct SettingsSimpleModePage {
     if (id === 'mine_modules') { return $r('sys.symbol.slider_horizontal_2'); }
     if (id === 'incognito') { return $r('sys.symbol.eye_slash'); }
     if (id === 'open_bili_links') { return $r('sys.symbol.link'); }
-    if (id === 'wechat_share_card') { return $r('sys.symbol.message_on_message'); }
     if (id === 'qq_share_ark') { return $r('sys.symbol.paperplane_fill'); }
     if (id === 'wifi_download') { return $r('sys.symbol.arrow_down_circle'); }
     if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
@@ -332,10 +323,6 @@ export struct SettingsSimpleModePage {
                 })
             }
             .width('100%')
-            .padding({
-              left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)
-            })
             .alignItems(VerticalAlign.Center)
 
             Text(this.simpleSettingsMode
@@ -349,10 +336,7 @@ export struct SettingsSimpleModePage {
               .fontColor(Tokens.dim2)
               .lineHeight(17)
               .width('100%')
-              .padding({
-                left: Math.max(4, settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)),
-                right: Math.max(4, settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp))
-              })
+              .padding({ left: 4, right: 4 })
 
             if (this.activeTab === 'mine') {
               SettingsBannerCard({
@@ -397,10 +381,10 @@ export struct SettingsSimpleModePage {
                     }, (item: SimpleItemSpec) => 'ss_' + item.id)
                   }
                   .width('100%')
-                  .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                  .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-                  .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-                  .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+                  .borderRadius(Tokens.rLg)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
                   .clip(true)
                   .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                   .animation(this.useBloom() && this.entered
@@ -446,10 +430,10 @@ export struct SettingsSimpleModePage {
                     }, (item: SimpleItemSpec) => 'sm_' + item.id)
                   }
                   .width('100%')
-                  .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                  .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-                  .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-                  .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+                  .borderRadius(Tokens.rLg)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
                   .clip(true)
                   .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                   .animation(this.useBloom() && this.entered
@@ -473,7 +457,7 @@ export struct SettingsSimpleModePage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

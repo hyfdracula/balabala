@@ -28,13 +28,6 @@ import {
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds
 } from './PlayerPortraitExpandRules';
-import {
-  VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
-  VideoCollapseBounds,
-  clampVideoCollapseProgress,
-  resolveVideoCollapseBounds,
-  resolveVideoCollapseStageHeight
-} from './PlayerVideoCollapseRules';
 
 export {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -115,11 +108,9 @@ export interface PlayerViewport {
   audioOnlyMode?: boolean;
   /** 是否处于下方双栏信息面板模式（双栏模式自动关闭单栏下拉放大） */
   bottomDualPanel?: boolean;
-  /** 暂停态评论区上滑收起视频的连续过渡进度 [0, 1]（0 = 完整展开，1 = 48vp 紧凑顶栏；未传时按 videoCollapsed 布尔回落） */
-  videoCollapseProgress?: number;
 }
 
-export const COLLAPSED_STAGE_HEIGHT_VP: number = VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
+export const COLLAPSED_STAGE_HEIGHT_VP: number = 48;
 
 function safeWinW(vp: PlayerViewport, fallback: number): number {
   return vp.winW > 100 ? vp.winW : fallback;
@@ -361,31 +352,10 @@ export function geoIsVideoCollapsedActive(vp: PlayerViewport, videoCollapsed: bo
   return videoCollapsed && !vp.isFullscreen && !geoIsWideSplitLayout(vp) && !vp.isLive;
 }
 
-/** 计算当前视口下评论区暂停态收起视频的安全高度边界（纯函数，复用于几何与手势解算）。 */
-export function geoVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds {
-  return resolveVideoCollapseBounds({
-    normalH: geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset),
-    isFullscreen: vp.isFullscreen,
-    isWideSplit: geoIsWideSplitLayout(vp),
-    isLive: vp.isLive
-  });
-}
-
 export function geoActivePortraitStageHeight(vp: PlayerViewport, videoCollapsed: boolean): number {
-  const normalH: number = geoResolvedPortraitStageHeight(vp);
-  if (vp.isFullscreen || geoIsWideSplitLayout(vp) || vp.isLive) {
-    return normalH;
-  }
-  if (vp.videoCollapseProgress !== undefined && Number.isFinite(vp.videoCollapseProgress)) {
-    const p: number = clampVideoCollapseProgress(vp.videoCollapseProgress);
-    if (p > 0) {
-      return resolveVideoCollapseStageHeight(normalH, p, COLLAPSED_STAGE_HEIGHT_VP);
-    }
-    return normalH;
-  }
   return geoIsVideoCollapsedActive(vp, videoCollapsed)
     ? COLLAPSED_STAGE_HEIGHT_VP
-    : normalH;
+    : geoResolvedPortraitStageHeight(vp);
 }
 
 /** 折叠屏/大屏展开态视频下方双栏（左简介推荐 / 右评论）是否满足开启条件（不含全屏期间的状态保持）。 */
@@ -1249,10 +1219,7 @@ export function geoPlayerControlVerticalMetrics(input: PlayerControlVerticalInpu
   const bottomPadBottom: number = (!input.isFullscreen && tightStage)
     ? Math.min(safeBotPad, 4)
     : safeBotPad;
-  const baseChapterHostHeight: number = input.useNativeGlass ? (tightStage ? 28 : 34) : 26;
-  const chapterHostHeight: number = customSizing
-    ? scaleControlDim(baseChapterHostHeight, scale * (minimal ? 0.88 : 1.0), 22, 46)
-    : baseChapterHostHeight;
+  const chapterHostHeight: number = input.useNativeGlass ? (tightStage ? 28 : 34) : 26;
   const chapterBottomGap: number = input.useNativeGlass ? (tightStage ? 1 : 2) : (tightStage ? 2 : 4);
 
   let baseSliderRowHeight: number;
@@ -1639,119 +1606,12 @@ export function geoPlayerBottomRow2Layout(input: PlayerBottomRow2Input): PlayerB
     return t2b;
   }
 
-  // Tier 2c: 全屏且含选集时优先精简「选集」文案并收起冗余上/下一集圆钮（相邻「选集」可直达），保留用户自定义大号按键缩放而不骤降尺寸
-  if (input.isFullscreen && input.canSwitchEpisode) {
-    const t2c: PlayerBottomRow2Layout = build(
-      2, Math.min(t1Space, 5), Math.min(t1PadH, customSizing ? scaleControlDim(7, padHFactor, 3.5, 9.5) : 7),
-      basePillPadV, basePillFont, basePillIcon,
-      basePlaySize, basePlayIcon, baseEpSize, baseEpIcon, baseFsW, baseFsH, baseFsIcon,
-      false, true, t1MergedLeft, t1MergedRight, t1MergedGear, baseMergedGearH,
-      customSizing ? scaleControlDim(wideBar ? 8 : 6, padHFactor, 3.5, 10) : (wideBar ? 8 : 6),
-      customSizing ? scaleControlDim(wideBar ? 9 : 7, padHFactor, 4, 11) : (wideBar ? 9 : 7),
-      true, true, false, false
-    );
-    if (t2c.estimatedWidth <= usableW - 4) {
-      return t2c;
-    }
-  }
-
-  // Tier 2d: 用户调大按键（scale > 1.0）在竖屏全屏或阔折叠屏触顶时，先尝试收纳弹幕设置齿轮（长按「弹」仍直达）并沿 [1.0, scale] 平滑求最大不溢出倍率，杜绝「放大反而骤缩」
-  if (scale > 1.001) {
-    const stepCandidates: number[] = [];
-    for (let s: number = scale; s >= 0.999; s -= 0.05) {
-      stepCandidates.push(Math.max(1.0, Math.round(s * 100) / 100));
-    }
-    if (stepCandidates[stepCandidates.length - 1] > 1.001) {
-      stepCandidates.push(1.0);
-    }
-    const hidePrevNext: boolean = input.isFullscreen && input.canSwitchEpisode;
-    for (let gearPass: number = 0; gearPass < 2; gearPass++) {
-      const keepGear: boolean = gearPass === 0;
-      for (let i: number = 0; i < stepCandidates.length; i++) {
-        const fs: number = stepCandidates[i];
-        const bf: number = fs * (minimal ? 0.86 : 1.0);
-        const phf: number = fs * (minimal ? 0.72 : 1.0);
-        const pvf: number = fs * (minimal ? 0.62 : 1.0);
-        const cand: PlayerBottomRow2Layout = build(
-          2,
-          4,
-          scaleControlDim(6.5, phf, 3.5, 9),
-          scaleControlDim(rawPillPadV, pvf, 2.5, 11),
-          scaleControlDim(rawPillFont, fs, 9.5, 17.5),
-          scaleControlDim(rawPillIcon, fs, 10.5, 20),
-          scaleControlDim(rawPlaySize, bf, 24, 54),
-          scaleControlDim(rawPlayIcon, fs, 15, 31),
-          scaleControlDim(rawEpSize, bf, 22, 50),
-          scaleControlDim(rawEpIcon, fs, 13, 25),
-          scaleControlDim(rawFsW, bf, 26, 54),
-          scaleControlDim(rawFsH, bf, 26, 52),
-          scaleControlDim(rawFsIcon, fs, 14, 29),
-          false,
-          keepGear,
-          scaleControlDim(wideBar ? 8 : 6.5, phf, 3.5, 10),
-          scaleControlDim(wideBar ? 5.5 : 4.5, phf, 2.5, 7.5),
-          keepGear ? scaleControlDim(wideBar ? 26 : 22, bf, 16, 34) : 0,
-          scaleControlDim(rawMergedGearH, bf, 18, 42),
-          scaleControlDim(wideBar ? 7 : 5.5, phf, 3.5, 9),
-          scaleControlDim(wideBar ? 8 : 6, phf, 3.5, 10),
-          true,
-          input.canSwitchEpisode,
-          !hidePrevNext,
-          false
-        );
-        if (cand.estimatedWidth <= usableW - 2) {
-          return cand;
-        }
-      }
-    }
-  }
-
-  // Tier 3a: 极限窄屏紧缩（小字号 + 紧凑按钮 + 选集精简文案；先在极限紧凑骨架内尝试按当前倍率求最大安全缩放，杜绝窄屏 100%->125% 纹丝不动）
-  const t3MaxScale: number = Math.min(scale, 1.15);
+  // Tier 3a: 极限窄屏紧缩（小字号 + 紧凑按钮 + 选集精简文案；高缩放放大档若仍超宽自动收敛至 <= 1.0 保全屏键不裁切）
   const t3Scale: number = Math.min(scale, 1.0);
   const t3BtnFactor: number = t3Scale * (minimal ? 0.88 : 1.0);
   const t3PadHFactor: number = t3Scale * (minimal ? 0.78 : 1.0);
   const t3PadVFactor: number = t3Scale * (minimal ? 0.72 : 1.0);
   const t3Custom: boolean = Math.abs(t3Scale - 1.0) >= 0.001 || minimal;
-
-  if (scale > 1.001) {
-    const hidePrevNext3: boolean = input.isFullscreen && input.canSwitchEpisode;
-    for (let s3: number = t3MaxScale; s3 >= 1.02; s3 -= 0.04) {
-      const bf3: number = s3 * (minimal ? 0.88 : 1.0);
-      const phf3: number = s3 * (minimal ? 0.78 : 1.0);
-      const pvf3: number = s3 * (minimal ? 0.72 : 1.0);
-      const t3Boost: PlayerBottomRow2Layout = build(
-        3,
-        3.5,
-        scaleControlDim(5.5, phf3, 3.5, 7),
-        scaleControlDim(input.isFullscreen ? 5 : 4, pvf3, 2.5, 7),
-        scaleControlDim(input.isFullscreen ? 11.5 : 10.5, s3, 9, 14),
-        scaleControlDim(input.isFullscreen ? 13 : 11.5, s3, 10, 16),
-        scaleControlDim(input.isFullscreen ? 34 : 30, bf3, 24, 42),
-        scaleControlDim(input.isFullscreen ? 19 : 17, s3, 14, 24),
-        scaleControlDim(input.isFullscreen ? 30 : 28, bf3, 22, 36),
-        scaleControlDim(input.isFullscreen ? 16 : 14, s3, 12, 20),
-        scaleControlDim(input.isFullscreen ? 36 : 34, bf3, 26, 44),
-        scaleControlDim(input.isFullscreen ? 36 : 32, bf3, 26, 44),
-        scaleControlDim(input.isFullscreen ? 19 : 17, s3, 14, 24),
-        false,
-        false,
-        6,
-        4.5,
-        0,
-        scaleControlDim(24, bf3, 18, 30),
-        5.5,
-        6,
-        true,
-        true,
-        !hidePrevNext3,
-        false
-      );
-      if (t3Boost.estimatedWidth <= usableW - 2) {
-        return t3Boost;
-      }
-    }
-  }
 
   const t3Font: number = t3Custom ? scaleControlDim(input.isFullscreen ? 11.5 : 10.5, t3Scale, 9, 12) : (input.isFullscreen ? 11.5 : 10.5);
   const t3Icon: number = t3Custom ? scaleControlDim(input.isFullscreen ? 13 : 11.5, t3Scale, 10, 14) : (input.isFullscreen ? 13 : 11.5);

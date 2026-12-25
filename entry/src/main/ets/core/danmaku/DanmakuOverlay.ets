@@ -1,4 +1,4 @@
-import { display, UIContext } from '@kit.ArkUI';
+import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import displaySync from '@ohos.graphics.displaySync';
 import { AppCtx } from '../../common/AppCtx';
@@ -8,7 +8,6 @@ import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
 import {
   computeLiveOverlayStickerSize,
-  formatLiveOverlayDanmakuText,
   LiveStickerDisplaySize,
   LiveTextSegment,
   tokenizeLiveDanmakuText
@@ -22,14 +21,6 @@ import {
   shouldRunDanmakuDisplaySync,
   stepDanmakuMotion
 } from './DanmakuPinRules';
-import {
-  computeDanmakuSpriteMetrics,
-  DANMAKU_SPRITE_CACHE_MAX_ENTRIES,
-  DanmakuFrameRateRangeSpec,
-  DanmakuSpriteMetrics,
-  resolveDanmakuDisplaySyncFrameRate,
-  shouldCacheDanmakuSprite
-} from './DanmakuRenderCacheRules';
 import {
   DanmakuSyncWatchdogAction,
   DanmakuTimeJumpAction,
@@ -59,12 +50,6 @@ interface ActiveDanmaku {
   stickerH: number;
   stickerPrefix: string;
   inlineSegments: LiveTextSegment[] | null;
-  sprite?: ImageBitmap | null;
-  spritePadX?: number;
-  spritePadY?: number;
-  spriteW?: number;
-  spriteH?: number;
-  spriteForSelf?: boolean;
 }
 
 interface DensitySpec {
@@ -233,14 +218,7 @@ export function isDarkDanmakuColor(hexRaw: string): boolean {
 }
 
 /** 通用圆角矩形路径绘制（零 API 版本依赖） */
-function traceRoundedRect(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
+function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const rad: number = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
   ctx.beginPath();
   ctx.moveTo(x + rad, y);
@@ -262,7 +240,7 @@ function traceRoundedRect(
  * - 暗色文字自动切换浅色描边，自己发送的弹幕绘制柔和胶囊边框标识。
  */
 export function renderStyledDanmakuText(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
   y: number,
@@ -320,19 +298,12 @@ export function renderStyledDanmakuText(
     ctx.lineWidth = strokeStyle === 'both' ? Math.max(0.7, scaledStroke * 0.8) : scaledStroke;
     ctx.strokeStyle = darkInk ? 'rgba(255,255,255,0.78)' : 'rgba(0,0,0,0.82)';
     ctx.strokeText(text, x, y);
-    // 描边+阴影模式下阴影已在 strokeText 阶段完成单次模糊，fillText 前清零避免同帧双次高斯模糊
-    if (useShadow) {
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 0;
-      ctx.shadowColor = 'rgba(0,0,0,0)';
-    }
   }
 
   ctx.fillStyle = drawColor;
   ctx.fillText(text, x, y);
 
-  if (useShadow && !useOutline) {
+  if (useShadow) {
     ctx.shadowBlur = 0;
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
@@ -421,98 +392,6 @@ export struct DanmakuOverlay {
   private emoteLoading: Set<string> = new Set<string>();
   private emoteFailed: Set<string> = new Set<string>();
   private emoteReleaseTimers: Set<number> = new Set<number>();
-  private spriteCount: number = 0;
-
-  private releaseActiveSprite(a: ActiveDanmaku): void {
-    const bmp: ImageBitmap | null | undefined = a.sprite;
-    if (bmp !== undefined && bmp !== null) {
-      a.sprite = null;
-      this.spriteCount = Math.max(0, this.spriteCount - 1);
-      try {
-        bmp.close();
-      } catch (_ce) {
-      }
-    }
-  }
-
-  private releaseAllActiveSprites(): void {
-    for (let i = 0; i < this.active.length; i++) {
-      this.releaseActiveSprite(this.active[i]);
-    }
-    this.spriteCount = 0;
-  }
-
-  /** 将纯文本弹幕在生成/重排期一次性离屏预栅格化为 ImageBitmap，消除每帧 60~120Hz 重复描边与阴影开销 */
-  private buildDanmakuSprite(a: ActiveDanmaku): void {
-    this.releaseActiveSprite(a);
-    const isSelfFlag: boolean = a.item.isSelf === true;
-    const metrics: DanmakuSpriteMetrics = computeDanmakuSpriteMetrics(
-      a.width,
-      a.fontPx,
-      this.strokeWidth,
-      this.strokeStyle,
-      isSelfFlag
-    );
-    if (!shouldCacheDanmakuSprite({
-      isSticker: a.isSticker,
-      hasInlineSegments: a.inlineSegments !== null,
-      textLength: a.displayText.length,
-      widthVp: metrics.widthVp,
-      heightVp: metrics.heightVp,
-      currentCachedCount: this.spriteCount,
-      maxCacheEntries: DANMAKU_SPRITE_CACHE_MAX_ENTRIES
-    })) {
-      return;
-    }
-    try {
-      const off: OffscreenCanvas = new OffscreenCanvas(metrics.widthVp, metrics.heightVp);
-      const offCtx: OffscreenCanvasRenderingContext2D = off.getContext('2d', this.settings);
-      renderStyledDanmakuText(
-        offCtx,
-        a.displayText,
-        metrics.padX,
-        metrics.padY,
-        a.fontPx,
-        a.item.colorHex,
-        this.strokeStyle,
-        this.strokeWidth,
-        this.fontWeightMode,
-        this.uniformWhite,
-        isSelfFlag,
-        a.width,
-        this.fontFamily
-      );
-      const bmp: ImageBitmap = off.transferToImageBitmap();
-      a.sprite = bmp;
-      a.spritePadX = metrics.padX;
-      a.spritePadY = metrics.padY;
-      a.spriteW = metrics.widthVp;
-      a.spriteH = metrics.heightVp;
-      a.spriteForSelf = isSelfFlag;
-      this.spriteCount += 1;
-    } catch (_se) {
-      a.sprite = null;
-    }
-  }
-
-  private queryDisplayMaxRefreshHz(): number {
-    try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      let maxHz: number = (d !== undefined && Number.isFinite(d.refreshRate) && d.refreshRate > 0) ? d.refreshRate : 60;
-      const supported: Array<number> | undefined = d.supportedRefreshRates;
-      if (Array.isArray(supported)) {
-        for (let i = 0; i < supported.length; i++) {
-          const hz: number = supported[i];
-          if (Number.isFinite(hz) && hz > maxHz) {
-            maxHz = hz;
-          }
-        }
-      }
-      return maxHz;
-    } catch (_e) {
-      return 60;
-    }
-  }
 
   private schedulePixelMapRelease(pm: image.PixelMap): void {
     const tid: number = setTimeout(() => {
@@ -632,13 +511,6 @@ export struct DanmakuOverlay {
     if (!hasAnyEmote) {
       return null;
     }
-    if (this.isLive && item.replyUname !== undefined && item.replyUname.trim() !== '') {
-      const cleanReply: string = item.replyUname.trim();
-      if (!item.content.startsWith('@' + cleanReply)) {
-        const shortReply: string = cleanReply.length > 10 ? (cleanReply.substring(0, 10) + '\u2026') : cleanReply;
-        segs.unshift({ isEmote: false, text: '@' + shortReply + ' ', url: '' });
-      }
-    }
     if (this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
       const rawName: string = item.senderName.trim();
       const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '\u2026') : rawName;
@@ -755,7 +627,6 @@ export struct DanmakuOverlay {
       };
       this.hitBridge.clearLive = (): void => {
         this.pendingLive = [];
-        this.releaseAllActiveSprites();
         this.active = [];
         this.clearPinnedState();
         this.recentTexts.clear();
@@ -798,7 +669,6 @@ export struct DanmakuOverlay {
     }
     this.boundHitTest = null;
     this.boundHitTestMatch = null;
-    this.releaseAllActiveSprites();
     this.active = [];
     this.pendingLive = [];
     this.clearPinnedState();
@@ -837,8 +707,7 @@ export struct DanmakuOverlay {
     this.disposeDisplaySync();
     const ds: displaySync.DisplaySync = displaySync.create();
     try {
-      const fpsSpec: DanmakuFrameRateRangeSpec = resolveDanmakuDisplaySyncFrameRate(this.queryDisplayMaxRefreshHz());
-      ds.setExpectedFrameRateRange({ expected: fpsSpec.expected, min: fpsSpec.min, max: fpsSpec.max });
+      ds.setExpectedFrameRateRange({ expected: 60, min: 30, max: 60 });
     } catch (_e) {
     }
     ds.on('frame', (info: displaySync.IntervalInfo) => {
@@ -950,13 +819,12 @@ export struct DanmakuOverlay {
   }
 
   private formatBaseText(item: DanmakuItem): string {
-    return formatLiveOverlayDanmakuText(
-      item.content,
-      this.isLive,
-      this.liveShowUser,
-      item.senderName,
-      item.replyUname
-    );
+    if (this.isLive && this.liveShowUser && item.senderName !== undefined && item.senderName.trim() !== '') {
+      const rawName: string = item.senderName.trim();
+      const shortName: string = rawName.length > 8 ? (rawName.substring(0, 8) + '…') : rawName;
+      return shortName + ': ' + item.content;
+    }
+    return item.content;
   }
 
   private effectiveCurrentMs(): number {
@@ -1172,7 +1040,6 @@ export struct DanmakuOverlay {
 
   private onEnabledChange(): void {
     if (!this.dmEnabled) {
-      this.releaseAllActiveSprites();
       this.active = [];
       this.pendingLive = [];
       this.clearPinnedState();
@@ -1184,7 +1051,6 @@ export struct DanmakuOverlay {
 
   private onSeekRevision(): void {
     const curMs: number = this.effectiveCurrentMs();
-    this.releaseAllActiveSprites();
     this.active = [];
     this.clearPinnedState();
     this.recentTexts.clear();
@@ -1224,15 +1090,12 @@ export struct DanmakuOverlay {
     for (let i = 0; i < this.active.length; i++) {
       const a: ActiveDanmaku = this.active[i];
       if (!a.item.isSelf && this.isBlocked(a.item)) {
-        this.releaseActiveSprite(a);
         continue;
       }
       if (a.item.mode !== 4 && a.lane >= maxLanes) {
-        this.releaseActiveSprite(a);
         continue;
       }
       if (a.item.mode === 4 && a.lane >= Math.min(maxLanes, 4)) {
-        this.releaseActiveSprite(a);
         continue;
       }
       const nextBaseFont: number = a.item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
@@ -1268,7 +1131,6 @@ export struct DanmakuOverlay {
       } else {
         a.x = Math.max(8, (this.canvasW - a.width) * 0.5);
       }
-      this.buildDanmakuSprite(a);
       kept.push(a);
     }
     this.active = kept;
@@ -1441,7 +1303,6 @@ export struct DanmakuOverlay {
     const curMs: number = this.effectiveCurrentMs();
     const jumpAct: DanmakuTimeJumpAction = decideDanmakuTimeJump(curMs, this.lastVideoMs, this.livePlaybackSpeed);
     if (jumpAct === 'clear_all') {
-      this.releaseAllActiveSprites();
       this.active = [];
       this.clearPinnedState();
       this.recentTexts.clear();
@@ -1550,7 +1411,6 @@ export struct DanmakuOverlay {
             } else {
               this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont, this.fontFamily);
               this.active[j].width = Math.max(28, this.ctx.measureText(this.active[j].displayText).width + 10);
-              this.buildDanmakuSprite(this.active[j]);
             }
             break;
           }
@@ -1613,7 +1473,7 @@ export struct DanmakuOverlay {
       }
       const y: number = this.computeLaneY(item.mode, lane, lineHeight, fontPx);
       const uid: number = this.nextActiveUid++;
-      const fixedEntry: ActiveDanmaku = {
+      this.active.push({
         activeUid: uid,
         item: item,
         normKey: normKey,
@@ -1635,9 +1495,7 @@ export struct DanmakuOverlay {
         stickerH: stickerH,
         stickerPrefix: stickerPrefix,
         inlineSegments: inlineSegments
-      };
-      this.buildDanmakuSprite(fixedEntry);
-      this.active.push(fixedEntry);
+      });
       return true;
     }
     const speed: number = this.computeScrollSpeed(measuredW);
@@ -1649,7 +1507,7 @@ export struct DanmakuOverlay {
       lane = 0;
     }
     const uid: number = this.nextActiveUid++;
-    const scrollEntry: ActiveDanmaku = {
+    this.active.push({
       activeUid: uid,
       item: item,
       normKey: normKey,
@@ -1671,9 +1529,7 @@ export struct DanmakuOverlay {
       stickerH: stickerH,
       stickerPrefix: stickerPrefix,
       inlineSegments: inlineSegments
-    };
-    this.buildDanmakuSprite(scrollEntry);
-    this.active.push(scrollEntry);
+    });
     return true;
   }
 
@@ -1915,17 +1771,6 @@ export struct DanmakuOverlay {
       const pillW: number = Math.max(28, a.width + padX * 2 - 6);
       const pillH: number = a.fontPx + padY * 2 + 2;
       this.drawPinnedDanmakuBackdrop(a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
-    } else if (a.sprite !== undefined && a.sprite !== null && a.spriteForSelf === (a.item.isSelf === true)) {
-      const spX: number = a.x - (a.spritePadX ?? 0);
-      const spY: number = a.y - (a.spritePadY ?? 0);
-      const spW: number = a.spriteW ?? a.width;
-      const spH: number = a.spriteH ?? (a.fontPx + 8);
-      try {
-        this.ctx.drawImage(a.sprite, spX, spY, spW, spH);
-        return;
-      } catch (_be) {
-        this.releaseActiveSprite(a);
-      }
     }
 
     renderStyledDanmakuText(
@@ -1977,7 +1822,7 @@ export struct DanmakuOverlay {
   }
 
   private stepAndRender(dtSec: number, clockMs: number): void {
-    let writeIdx: number = 0;
+    const survivors: ActiveDanmaku[] = [];
     for (let i = 0; i < this.active.length; i++) {
       const a: ActiveDanmaku = this.active[i];
       const step: DanmakuMotionStepResult = stepDanmakuMotion({
@@ -1992,19 +1837,13 @@ export struct DanmakuOverlay {
         pinnedFixedElapsedMs: this.pinnedFixedElapsedMs
       });
       if (!step.alive) {
-        this.releaseActiveSprite(a);
         continue;
       }
       a.x = step.nextX;
       a.spawnedAtMs = step.nextSpawnedAtMs;
-      if (writeIdx !== i) {
-        this.active[writeIdx] = a;
-      }
-      writeIdx += 1;
+      survivors.push(a);
     }
-    if (writeIdx !== this.active.length) {
-      this.active.length = writeIdx;
-    }
+    this.active = survivors;
     this.renderCurrentFrame();
   }
 

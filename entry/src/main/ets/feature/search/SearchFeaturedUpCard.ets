@@ -5,7 +5,6 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { SearchUpItem } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import { resolveFeaturedUpSubtitle } from './SearchFeaturedUpRules';
 
 const EMPTY_SEARCH_UP: SearchUpItem = {
@@ -39,11 +38,6 @@ export struct SearchFeaturedUpCard {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
-
-  private isContinuous(): boolean {
-    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
-  }
 
   private accentColor(): string {
     return this.pal.accent;
@@ -251,12 +245,10 @@ export struct SearchFeaturedUpCard {
         }
         .id('search_featured_up_card')
         .width('100%')
-        .padding(this.isContinuous() ? { left: 0, right: 0, top: 8, bottom: 12 } : 12)
-        .borderRadius(this.isContinuous() ? 0 : Tokens.rCard)
-        .backgroundColor(this.isContinuous() ? Color.Transparent : this.cardBgColor())
-        .border(this.isContinuous()
-          ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-          : { width: 1, color: this.cardBorderColor() })
+        .padding(12)
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(this.cardBgColor())
+        .border({ width: 1, color: this.cardBorderColor() })
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onClick(() => {

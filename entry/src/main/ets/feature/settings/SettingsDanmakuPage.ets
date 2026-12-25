@@ -60,13 +60,7 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsFootnotePadH
+  settingsCardBorder
 } from './SettingsWidgets';
 import {
   UnifiedRuleRowItem,
@@ -202,7 +196,6 @@ export struct SettingsDanmakuPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -971,9 +964,9 @@ export struct SettingsDanmakuPage {
             }
             .width('100%')
             .padding(12)
-            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
               ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dm_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1259,9 +1252,9 @@ export struct SettingsDanmakuPage {
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
             }
             .width('100%')
-            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dm_display', this.winWidthVp, this.pal))
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dm_display'))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1353,9 +1346,9 @@ export struct SettingsDanmakuPage {
                 .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1529,9 +1522,9 @@ export struct SettingsDanmakuPage {
                 }
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dm_pakku', this.winWidthVp, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dm_pakku'))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2073,9 +2066,9 @@ export struct SettingsDanmakuPage {
               })
             }
             .width('100%')
-            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'subtitle', this.winWidthVp, this.pal))
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'subtitle'))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -2100,14 +2093,14 @@ export struct SettingsDanmakuPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+                .padding({ left: 6, right: 6, top: 2 })
             }
 
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

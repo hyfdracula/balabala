@@ -2,12 +2,6 @@ import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
-import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
-import {
-  isAiGeneratedSubtitleTrack,
-  subtitleTrackA11yLabel,
-  subtitleTrackDisplayBaseLabel
-} from '../../common/SubtitleTrackRules';
 import { Tokens } from '../../common/Tokens';
 import { LiveQualityOption, SubtitleTrackMeta } from '../../common/Types';
 import { isHdrQuality, liveQualityLabelOf, qualityLabelOf } from '../../core/api/BiliVideoApi';
@@ -112,7 +106,7 @@ export struct PlayerFsFloatingPanel {
       return 146 + asrExtraH;
     }
     let h: number = 45 + this.subtitleTracks.length * 45.5 + 98 + asrExtraH;
-    if (this.subtitleTracks.length > 1 && this.subtitleOn && this.activeSubIdx >= 0) {
+    if (this.subtitleTracks.length > 1 && this.subtitleOn) {
       h += 28 + 42 + Math.max(0, this.subtitleTracks.length - 1) * 42.5;
     }
     return h;
@@ -505,21 +499,20 @@ export struct PlayerFsFloatingPanel {
         Row({ space: 6 }) {
           Text('关闭字幕')
             .fontSize(15)
-            .fontWeight((!this.subtitleOn || this.activeSubIdx < 0) ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.itemFg(!this.subtitleOn || this.activeSubIdx < 0))
-          if (!this.subtitleOn || this.activeSubIdx < 0) {
+            .fontWeight(!this.subtitleOn ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.itemFg(!this.subtitleOn))
+          if (!this.subtitleOn) {
             SymbolGlyph($r('sys.symbol.checkmark'))
               .fontSize(15)
               .fontColor([this.themeDark ? Tokens.accent : '#18191C'])
           }
           Blank()
         }
-        .id('player_fs_subtitle_close_row')
         .width('100%')
         .height(45)
         .padding({ left: 18, right: 16 })
         .alignItems(VerticalAlign.Center)
-        .backgroundColor((!this.subtitleOn || this.activeSubIdx < 0)
+        .backgroundColor(!this.subtitleOn
           ? (this.themeDark ? '#1AFFFFFF' : '#14000000')
           : Color.Transparent)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
@@ -537,20 +530,13 @@ export struct PlayerFsFloatingPanel {
               .backgroundColor(this.dividerColor())
               .margin({ left: 16, right: 16 })
             Row({ space: 6 }) {
-              Text(subtitleTrackDisplayBaseLabel(tr))
+              Text(tr.lanDoc)
                 .fontSize(15)
                 .fontWeight(this.subtitleOn && this.activeSubIdx === idx ? FontWeight.Bold : FontWeight.Medium)
                 .fontColor(this.itemFg(this.subtitleOn && this.activeSubIdx === idx))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
-              if (isAiGeneratedSubtitleTrack(tr)) {
-                SubtitleAiBadge({
-                  onAccentBg: false,
-                  compact: false,
-                  badgeId: 'player_fs_sub1_ai_badge_' + idx
-                })
-              }
               if (this.subtitleOn && this.activeSubIdx === idx) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(15)
@@ -559,8 +545,6 @@ export struct PlayerFsFloatingPanel {
               }
               Blank()
             }
-            .id('player_fs_subtitle_track_row_' + String(idx))
-            .accessibilityText(subtitleTrackA11yLabel(tr, '', this.subtitleOn && this.activeSubIdx === idx))
             .width('100%')
             .height(45)
             .padding({ left: 18, right: 16 })
@@ -576,12 +560,9 @@ export struct PlayerFsFloatingPanel {
             })
           }
           .width('100%')
-        }, (tr: SubtitleTrackMeta, idx: number) =>
-          'fsp_sub1_' + tr.id + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
-          idx + '_' + (this.subtitleOn && this.activeSubIdx === idx ? '1' : '0')
-        )
+        }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub1_' + tr.id + '_' + tr.lanDoc + '_' + idx + '_' + (this.subtitleOn && this.activeSubIdx === idx ? '1' : '0'))
 
-        if (this.subtitleTracks.length > 1 && this.subtitleOn && this.activeSubIdx >= 0) {
+        if (this.subtitleTracks.length > 1 && this.subtitleOn) {
           Row() {
             Text('双语副字幕')
               .fontSize(11)
@@ -622,20 +603,13 @@ export struct PlayerFsFloatingPanel {
                   .backgroundColor(this.dividerColor())
                   .margin({ left: 16, right: 16 })
                 Row({ space: 6 }) {
-                  Text(subtitleTrackDisplayBaseLabel(tr))
+                  Text(tr.lanDoc)
                     .fontSize(14)
                     .fontWeight(this.secondarySubIdx === idx ? FontWeight.Bold : FontWeight.Medium)
                     .fontColor(this.itemFg(this.secondarySubIdx === idx))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .flexShrink(1)
-                  if (isAiGeneratedSubtitleTrack(tr)) {
-                    SubtitleAiBadge({
-                      onAccentBg: false,
-                      compact: true,
-                      badgeId: 'player_fs_sub2_ai_badge_' + idx
-                    })
-                  }
                   if (this.secondarySubIdx === idx) {
                     SymbolGlyph($r('sys.symbol.checkmark'))
                       .fontSize(14)
@@ -644,7 +618,6 @@ export struct PlayerFsFloatingPanel {
                   }
                   Blank()
                 }
-                .accessibilityText(subtitleTrackA11yLabel(tr, '副字幕 ', this.secondarySubIdx === idx))
                 .width('100%')
                 .height(42)
                 .padding({ left: 18, right: 16 })
@@ -657,10 +630,7 @@ export struct PlayerFsFloatingPanel {
               }
               .width('100%')
             }
-          }, (tr: SubtitleTrackMeta, idx: number) =>
-            'fsp_sub2_' + tr.id + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
-            idx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === idx ? '1' : '0')
-          )
+          }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub2_' + tr.id + '_' + tr.lanDoc + '_' + idx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === idx ? '1' : '0'))
         }
       }
 

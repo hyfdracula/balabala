@@ -27,12 +27,7 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   VividSpinIcon,
-  settingsCardBorder,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH
+  settingsCardBorder
 } from './SettingsWidgets';
 
 interface QqStyleOption {
@@ -75,7 +70,6 @@ export struct SettingsQqSharePage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -375,10 +369,10 @@ export struct SettingsQqSharePage {
                 }, (opt: QqStyleOption) => opt.id + '_' + (normalizeQqShareStyle(this.cfg.qqShareStyle) === opt.id ? '1' : '0'))
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'qq_style', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'qq_style'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -581,10 +575,10 @@ export struct SettingsQqSharePage {
                 }
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'qq_creds', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'qq_creds'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -630,10 +624,10 @@ export struct SettingsQqSharePage {
               }
               .width('100%')
               .padding(14)
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'qq_guide', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'qq_guide'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -656,7 +650,7 @@ export struct SettingsQqSharePage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

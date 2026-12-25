@@ -6,9 +6,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppCtx } from './AppCtx';
 import { Mat } from './Mat';
 import { SafeArea } from './SafeArea';
-import { StorageKeys } from './StorageKeys';
-import { isThemePaletteSynced, publishThemeAppearancePatch } from './ThemeAppearance';
-import { ThemePalette, Tokens } from './Tokens';
+import { publishThemeAppearancePatch } from './ThemeAppearance';
+import { Tokens } from './Tokens';
 
 export const THEME_AUTO: string = 'auto';
 export const THEME_DARK: string = 'dark';
@@ -246,16 +245,7 @@ export function applyTheme(
 
   const prevDark: boolean | undefined = AppStorage.get<boolean>('themeDark');
   const dark: boolean = resolveDark(mode, effectiveSysDark);
-  const pureCfg: boolean | undefined = AppStorage.get<boolean>('pureBlackDark');
-  const effectivePureBlack: boolean = pureCfg !== undefined ? pureCfg : Tokens.pureBlackDark;
-  const storedPalette: ThemePalette | undefined = AppStorage.get<ThemePalette>(StorageKeys.THEME_PALETTE);
-  if (
-    hasAppliedTheme &&
-    mode === lastAppliedMode &&
-    dark === lastAppliedDark &&
-    prevDark === dark &&
-    isThemePaletteSynced(storedPalette, dark, effectivePureBlack, Tokens.accentId)
-  ) {
+  if (hasAppliedTheme && mode === lastAppliedMode && dark === lastAppliedDark && prevDark === dark) {
     return false;
   }
   const darkChanged: boolean = prevDark !== undefined && prevDark !== dark;
@@ -263,6 +253,7 @@ export function applyTheme(
   lastAppliedMode = mode;
   lastAppliedDark = dark;
 
+  const pureCfg: boolean | undefined = AppStorage.get<boolean>('pureBlackDark');
   if (pureCfg !== undefined) {
     Tokens.pureBlackDark = pureCfg;
   }

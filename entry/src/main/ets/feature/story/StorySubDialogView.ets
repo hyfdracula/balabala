@@ -6,9 +6,8 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
-import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { ThemePalette, Tokens } from '../../common/Tokens';
+import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import {
@@ -66,7 +65,6 @@ export struct StorySubDialogView {
   onConfirmDelete: (c: CommentItem) => void = () => {};
   onLoadMore: () => void = () => {};
 
-  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -80,28 +78,28 @@ export struct StorySubDialogView {
 
   private dimColor(): string {
     if (!this.hdsOn) {
-      return this.pal.dim;
+      return Tokens.dim;
     }
     return this.themeDark ? '#C8D0DE' : '#454C59';
   }
 
   private dim2Color(): string {
     if (!this.hdsOn) {
-      return this.pal.dim2;
+      return Tokens.dim2;
     }
     return this.themeDark ? '#B0BCCE' : '#555D6C';
   }
 
   private ctrlBg(): ResourceColor {
     if (!this.hdsOn) {
-      return this.pal.surface2;
+      return Tokens.surface2;
     }
     return this.themeDark ? '#24FFFFFF' : '#9EFFFFFF';
   }
 
   private dividerColor(): ResourceColor {
     if (!this.hdsOn) {
-      return this.pal.lineSoft;
+      return Tokens.lineSoft;
     }
     return this.themeDark ? '#26FFFFFF' : '#240F172A';
   }
@@ -145,7 +143,7 @@ export struct StorySubDialogView {
     Column() {
       if (this.subDialogLoading && this.subDialogReplies.length === 0) {
         Column() {
-          LoadingProgress().width(28).height(28).color(this.pal.accent)
+          LoadingProgress().width(28).height(28).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
@@ -167,7 +165,7 @@ export struct StorySubDialogView {
                 Row({ space: 6 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(12)
-                    .fontColor([this.pal.accent])
+                    .fontColor([Tokens.accent])
                   Text('所属楼层：@' + PrefsStore.formatUpName(this.subRootMid, this.subRootUname))
                     .fontSize(11.5)
                     .fontColor(this.dimColor())
@@ -175,7 +173,7 @@ export struct StorySubDialogView {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
                   if (this.subDialogLoading) {
-                    LoadingProgress().width(14).height(14).color(this.pal.accent)
+                    LoadingProgress().width(14).height(14).color(Tokens.accent)
                   }
                 }
                 .width('100%')
@@ -244,10 +242,10 @@ export struct StorySubDialogView {
                           Text('楼主')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Bold)
-                            .fontColor(this.pal.accent)
+                            .fontColor(Tokens.accent)
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
+                            .backgroundColor(Tokens.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -258,7 +256,7 @@ export struct StorySubDialogView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                             .borderRadius(4)
-                            .backgroundColor(this.pal.accent)
+                            .backgroundColor(Tokens.accent)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -268,17 +266,17 @@ export struct StorySubDialogView {
                             .fontColor('#FFFFFF')
                             .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(this.pal.levelBg)
+                            .backgroundColor(Tokens.levelBg)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
                         if (dc.upLiked === true) {
                           Text('UP赞过')
                             .fontSize(9.5)
-                            .fontColor(this.pal.accent)
+                            .fontColor(Tokens.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
+                            .backgroundColor(Tokens.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -293,10 +291,10 @@ export struct StorySubDialogView {
                           Text('当前')
                             .fontSize(9.5)
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.pal.accent)
+                            .fontColor(Tokens.accent)
                             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                             .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
+                            .backgroundColor(Tokens.accentSoft)
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
@@ -314,7 +312,7 @@ export struct StorySubDialogView {
                     RichEmoteText({
                       content: dc.content,
                       fontSizeVal: Tokens.fsBody,
-                      fontColorVal: this.pal.fg,
+                      fontColorVal: Tokens.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content) && !this.isExpanded('sdlg_' + dc.rpid)
                         ? PrefsStore.settings().commentFoldLines : 0,
@@ -335,7 +333,7 @@ export struct StorySubDialogView {
                       Text(this.isExpanded('sdlg_' + dc.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.pal.accent)
+                        .fontColor(Tokens.accent)
                         .padding({ top: 2, bottom: 2 })
                         .onClick(() => {
                           this.onToggleExpanded('sdlg_' + dc.rpid);
@@ -366,11 +364,11 @@ export struct StorySubDialogView {
                       Row({ space: 4 }) {
                         SymbolGlyph(dc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(15)
-                          .fontColor([dc.isLiked ? this.pal.accent : this.dim2Color()])
+                          .fontColor([dc.isLiked ? Tokens.accent : this.dim2Color()])
                         Text(dc.likeCount > 0 ? Format.count(dc.likeCount) : '赞')
                           .fontSize(12)
                           .fontWeight(dc.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                          .fontColor(dc.isLiked ? this.pal.accent : this.dim2Color())
+                          .fontColor(dc.isLiked ? Tokens.accent : this.dim2Color())
                       }
                       .id('story_dlg_like_btn_' + dc.rpid)
                       .accessibilityText(dc.isLiked ? '取消点赞' : '点赞对话')
@@ -463,7 +461,7 @@ export struct StorySubDialogView {
                   top: this.dialogSpacing().padTop,
                   bottom: this.dialogSpacing().padBottom
                 })
-                .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? this.pal.accentSoft : Color.Transparent)
+                .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? Tokens.accentSoft : Color.Transparent)
                 .alignItems(VerticalAlign.Top)
                 .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                   if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -492,7 +490,7 @@ export struct StorySubDialogView {
           ListItem() {
             Row() {
               if (this.subDialogLoadingMore) {
-                LoadingProgress().width(18).height(18).color(this.pal.accent)
+                LoadingProgress().width(18).height(18).color(Tokens.accent)
               } else if (!this.subDialogHasMore) {
                 Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
                   ? '登录后可加载更多历史对话'

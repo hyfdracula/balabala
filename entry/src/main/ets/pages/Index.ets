@@ -68,7 +68,7 @@ import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, normalizeThemeMode, resolveDark, THEME_AUTO } from '../common/Theme';
-import { decideThemeSwitchAction, shouldFlushDeferredThemeRev, ThemeSwitchAction } from '../common/ThemeAppearance';
+import { decideThemeSwitchAction, ThemeSwitchAction } from '../common/ThemeAppearance';
 import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
 import {
@@ -120,15 +120,8 @@ import {
   SettingsHomeFilterPage
 } from '../feature/settings/SettingsFilterAiPages';
 import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
-import { SettingsWechatSharePage } from '../feature/settings/SettingsWechatSharePage';
 import { SettingsQqSharePage } from '../feature/settings/SettingsQqSharePage';
 import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
-import { XiaoXingAssistantPage } from '../feature/settings/XiaoXingAssistantPage';
-import {
-  extractFeedbackDraftBody,
-  extractFeedbackDraftKind,
-  extractXiaoXingInitialQuestion
-} from '../core/api/XiaoXingHelpers';
 import { SettingsSimpleModePage } from '../feature/settings/SettingsSimpleModePage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
@@ -260,7 +253,6 @@ struct Index {
   private themeSwapPending: boolean = false;
   private themeSwapTargetMode: string = '';
   private themeSwapTargetDark: boolean = false;
-  private themeSwapRevPending: boolean = false;
   private bigImgSource: BigImageOpenSnapshot | null = null;
   private bigImgSwiperCtrl: SwiperController = new SwiperController();
   private bigImgNatSizes: Map<number, BigImgNaturalSize> = new Map<number, BigImgNaturalSize>();
@@ -1382,28 +1374,20 @@ struct Index {
       return;
     }
     if (action === 'noop_apply' || action === 'apply_immediate') {
-      const hadPendingRev: boolean = this.themeSwapRevPending;
-      this.themeSwapRevPending = false;
       if (this.themeSwapPending || this.themeVeilOn || this.themeSwapTimers.length > 0) {
         this.themeSwapSeq += 1;
         this.clearThemeSwapTimers();
-        this.themeSwapPending = false;
         this.themeVeilOn = false;
         this.themeVeilOpacity = 0;
         this.releaseThemeSnap();
       }
-      const changed: boolean = applyTheme(mode, sysDark, trustSysDark, false);
-      if (shouldFlushDeferredThemeRev(hadPendingRev, changed)) {
-        bumpThemeRevNow();
-        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
-      }
+      applyTheme(mode, sysDark, trustSysDark, false);
       return;
     }
     this.themeSwapSeq += 1;
     const seq: number = this.themeSwapSeq;
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
-    this.themeSwapRevPending = false;
     this.themeSwapPending = true;
     this.themeSwapTargetMode = mode;
     this.themeSwapTargetDark = nextDark;
@@ -1423,9 +1407,7 @@ struct Index {
       if (seq !== this.themeSwapSeq) {
         return;
       }
-      if (applyTheme(mode, sysDark, trustSysDark, true)) {
-        this.themeSwapRevPending = true;
-      }
+      applyTheme(mode, sysDark, trustSysDark, true);
     }, 16);
     this.themeSwapTimers.push(t1);
 
@@ -1433,7 +1415,6 @@ struct Index {
       if (seq !== this.themeSwapSeq) {
         return;
       }
-      this.themeSwapRevPending = false;
       bumpThemeRevNow();
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     }, 76);
@@ -3227,17 +3208,10 @@ struct Index {
       SettingsBlacklistPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_webdav') {
       SettingsWebDavPage({ anchorId: extractSettingsAnchor(param) })
-    } else if (name === 'settings_wechat_share') {
-      SettingsWechatSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_qq_share') {
       SettingsQqSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_feedback') {
-      SettingsFeedbackPage({
-        draftKind: extractFeedbackDraftKind(param),
-        draftBody: extractFeedbackDraftBody(param)
-      })
-    } else if (name === 'xiaoxing_assistant') {
-      XiaoXingAssistantPage({ initialQuestion: extractXiaoXingInitialQuestion(param) })
+      SettingsFeedbackPage()
     } else if (name === 'settings_simple_mode') {
       SettingsSimpleModePage({ initialTab: extractSettingsInitialTab(param) })
     } else if (name === 'story') {
@@ -3633,20 +3607,8 @@ struct Index {
         }
       })
 
-      // 全局悬浮迷你音频播放条（独立「听」模式跨页常驻；视频后台听模式下点击直返详情页恢复画面）
-      AudioMiniBar({
-        onOpenVideo: (p: PlayerRouteParam) => {
-          HeroTransition.clearPendingPlayerSource();
-          if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
-            PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
-          } else if (p.isLive !== true && p.bvid !== '') {
-            PlayPreloadCache.warmVideo(p.bvid, p.cid);
-          }
-          p.forcePlayerPage = true;
-          p.forceVideoMode = true;
-          pushFreshPlayerRoute(this.stack, p);
-        }
-      })
+      // 全局悬浮迷你音频播放条（独立「听」模式跨页常驻）
+      AudioMiniBar()
 
       // 顶层液态玻璃弹簧 Toast 宿主
       Row() {

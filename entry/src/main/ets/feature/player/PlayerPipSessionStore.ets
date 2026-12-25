@@ -6,7 +6,6 @@ import {
   LiveQualityOption,
   LiveSuperChatMsg,
   SponsorSegment,
-  PlayerPlaylistKind,
   SubtitleCue,
   SubtitleTrackMeta,
   VideoBgmTrack,
@@ -99,8 +98,6 @@ export interface PlayerPipSessionSnapshot {
   descExpanded: boolean;
   playlistItems: VideoCardItem[];
   playlistIdx: number;
-  playlistTitle?: string;
-  playlistKind?: PlayerPlaylistKind;
   videoHistoryStack: PlayerHistoryEntry[];
   switchedInPlace: boolean;
   isVrVideo: boolean;
@@ -125,8 +122,6 @@ export interface LivePipSessionSnapshot {
   liveRoomTitle: string;
   liveRoomCover: string;
   liveAreaName: string;
-  liveAreaId?: number;
-  liveParentAreaId?: number;
   ownerFans: number;
   ownerFollowed: boolean;
   ownerHasLiveReplay: boolean;

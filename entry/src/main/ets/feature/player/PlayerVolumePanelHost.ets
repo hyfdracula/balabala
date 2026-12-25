@@ -3,10 +3,8 @@ import { AVVolumePanel } from '@kit.AudioKit';
 /**
  * 隔离在独立 `@Observed` + `@Component` 内的系统音量面板状态与宿主：
  * - 高频更新 `level` 仅局部刷新本 0x0 组件，避免触发 2 万行 `PlayerPage` 整树重排；
- * - 鸿蒙 `AVVolumePanel({ volumeParameter: { position: { x: -1, y: -1 } } })` 挂载期间，
- *   系统 `AVVolumeExtension` 会经 `KeySubscriberHandler` 接管物理音量键并以 `updateUi=0` 下发，
- *   导致系统原生侧边音量条（`SCBVolumePanel`）完全不出现；因此仅在右滑调音量或键盘调音量期间按需挂载，
- *   同步确认后即卸载归还物理音量键原生面板，配合中段自愈推齐与单调流内增益保证滑动跟手。
+ * - 跟随播放页前台可见生命周期预热常驻，彻底消除 `AVVolumePanel` 跨进程 `UIExtension` 约 400~550ms 冷启动丢包窗；
+ * - 离页/退后台时立刻卸载释放远端扩展会话。
  */
 @Observed
 export class PlayerVolumePanelModel {

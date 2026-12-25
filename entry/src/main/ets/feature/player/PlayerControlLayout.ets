@@ -22,8 +22,6 @@ export type PlayerLayoutPresetId = 'default' | 'minimal' | 'compact_top' | 'one_
 export interface PlayerControlLayoutConfig {
   /** 播放页功能按键与文字大小缩放百分比（65..125，默认 100） */
   controlScalePct: number;
-  /** 全屏播放页独立按键大小缩放百分比（-1 表示跟随播放页全局缩放，65..125 为全屏/竖屏连刷/直播全屏独立缩放） */
-  fsControlScalePct: number;
   /** 播放页功能按键外观样式：pill（默认圆钮/胶囊底框）| minimal（极简无底框） */
   controlChromeStyle: ControlChromeStyle;
   /** 横屏全屏顶栏距顶（-1 表示自动避让系统状态栏，4..72 为自定义 vp） */
@@ -77,7 +75,6 @@ export interface PlayerControlLayoutConfig {
 export const CTRL_SCALE_PCT_DEFAULT: number = 100;
 export const CTRL_SCALE_PCT_MIN: number = 65;
 export const CTRL_SCALE_PCT_MAX: number = 125;
-export const FS_CTRL_SCALE_FOLLOW: number = -1;
 export const CTRL_SCALE_QUICK_STEPS: number[] = [75, 85, 100, 115];
 export const FS_TOP_PAD_AUTO: number = -1;
 export const FS_TOP_PAD_MIN: number = 4;
@@ -107,7 +104,6 @@ export const SPONSOR_POS_Y_MAX: number = 82;
 export function defaultPlayerControlLayout(): PlayerControlLayoutConfig {
   return {
     controlScalePct: CTRL_SCALE_PCT_DEFAULT,
-    fsControlScalePct: FS_CTRL_SCALE_FOLLOW,
     controlChromeStyle: 'pill',
     fsTopBarPadVp: FS_TOP_PAD_AUTO,
     portraitFsTopOffsetVp: 0,
@@ -138,7 +134,6 @@ export function defaultPlayerControlLayout(): PlayerControlLayoutConfig {
 export function clonePlayerControlLayout(src: PlayerControlLayoutConfig): PlayerControlLayoutConfig {
   return {
     controlScalePct: src.controlScalePct,
-    fsControlScalePct: src.fsControlScalePct,
     controlChromeStyle: src.controlChromeStyle,
     fsTopBarPadVp: src.fsTopBarPadVp,
     portraitFsTopOffsetVp: src.portraitFsTopOffsetVp,
@@ -199,21 +194,6 @@ function clampAutoOrInt(val: number, min: number, max: number, fallback: number)
 
 export function normalizeControlScalePct(raw: number): number {
   return clampInt(raw, CTRL_SCALE_PCT_MIN, CTRL_SCALE_PCT_MAX, CTRL_SCALE_PCT_DEFAULT);
-}
-
-export function normalizeFsControlScalePct(raw: number): number {
-  return clampAutoOrInt(raw, CTRL_SCALE_PCT_MIN, CTRL_SCALE_PCT_MAX, FS_CTRL_SCALE_FOLLOW);
-}
-
-/** 解析当前播放面（半屏/分栏 vs 全屏/Story/直播全屏）最终生效的按键缩放百分比。 */
-export function resolveEffectiveControlScalePct(
-  layout: PlayerControlLayoutConfig,
-  isFullscreenSurface: boolean
-): number {
-  if (isFullscreenSurface && layout.fsControlScalePct >= 0) {
-    return normalizeControlScalePct(layout.fsControlScalePct);
-  }
-  return normalizeControlScalePct(layout.controlScalePct);
 }
 
 export function normalizeControlChromeStyle(raw: string | undefined): ControlChromeStyle {
@@ -290,7 +270,6 @@ export function normalizePlayerControlLayout(raw: Object | null | undefined): Pl
   };
   return {
     controlScalePct: normalizeControlScalePct(readNum('controlScalePct', def.controlScalePct)),
-    fsControlScalePct: normalizeFsControlScalePct(readNum('fsControlScalePct', def.fsControlScalePct)),
     controlChromeStyle: normalizeControlChromeStyle(readStr('controlChromeStyle')),
     fsTopBarPadVp: clampAutoOrInt(readNum('fsTopBarPadVp', def.fsTopBarPadVp), FS_TOP_PAD_MIN, FS_TOP_PAD_MAX, def.fsTopBarPadVp),
     portraitFsTopOffsetVp: clampInt(readNum('portraitFsTopOffsetVp', def.portraitFsTopOffsetVp), PORTRAIT_FS_TOP_OFFSET_MIN, PORTRAIT_FS_TOP_OFFSET_MAX, def.portraitFsTopOffsetVp),
@@ -425,7 +404,6 @@ export function buildPlayerLayoutPreset(id: PlayerLayoutPresetId): PlayerLayoutP
 
 export function playerLayoutsEqual(a: PlayerControlLayoutConfig, b: PlayerControlLayoutConfig): boolean {
   return a.controlScalePct === b.controlScalePct &&
-    a.fsControlScalePct === b.fsControlScalePct &&
     a.controlChromeStyle === b.controlChromeStyle &&
     a.fsTopBarPadVp === b.fsTopBarPadVp &&
     a.portraitFsTopOffsetVp === b.portraitFsTopOffsetVp &&
@@ -491,9 +469,6 @@ export function playerLayoutSummaryText(layout: PlayerControlLayoutConfig, contr
   const parts: string[] = [];
   if (layout.controlScalePct !== CTRL_SCALE_PCT_DEFAULT) {
     parts.push('按键 ' + layout.controlScalePct + '%');
-  }
-  if (layout.fsControlScalePct >= 0) {
-    parts.push('全屏 ' + layout.fsControlScalePct + '%');
   }
   if (layout.controlChromeStyle === 'minimal') {
     parts.push('无底框');
@@ -1099,22 +1074,6 @@ export interface PlayerControlMetrics {
   chapterPadH: number;
   chapterPadV: number;
   chapterNavSize: number;
-  dmDividerH: number;
-  vrPillFont: number;
-  vrPillPadH: number;
-  vrPillPadV: number;
-  vrDotSize: number;
-  zoomResetIcon: number;
-  zoomResetFont: number;
-  zoomResetPadH: number;
-  zoomResetPadV: number;
-  zoomResetTabsW: number;
-  zoomResetTabsH: number;
-  sponsorFont: number;
-  sponsorIcon: number;
-  sponsorPadH: number;
-  sponsorPadV: number;
-  fsClockFloatTranslateH: number;
 }
 
 /**
@@ -1212,23 +1171,7 @@ export function resolvePlayerControlMetrics(input: PlayerControlMetricsInput): P
     chapterIcon: scaleControlDim(11.5, scale, 9.5, 15),
     chapterPadH: scaleControlDim(9, padHFactor, 4, 12),
     chapterPadV: scaleControlDim(4, padVFactor, 2, 6),
-    chapterNavSize: scaleControlDim(24, btnFactor, 18, 30),
-    dmDividerH: scaleControlDim(wide ? 15 : 12, scale, 9, 20),
-    vrPillFont: scaleControlDim(fs ? 13.5 : 11, scale, 9.5, 17),
-    vrPillPadH: scaleControlDim(fs ? 12 : 9, padHFactor, 5, 16),
-    vrPillPadV: scaleControlDim(fs ? 6 : 4, padVFactor, 2.5, 9),
-    vrDotSize: scaleControlDim(fs ? 7 : 6, scale, 5, 9.5),
-    zoomResetIcon: scaleControlDim(12, scale, 9.5, 16),
-    zoomResetFont: scaleControlDim(11.5, scale, 9, 15.5),
-    zoomResetPadH: scaleControlDim(11, padHFactor, 5, 15),
-    zoomResetPadV: scaleControlDim(6, padVFactor, 3, 9),
-    zoomResetTabsW: scaleControlDim(136, scale, 104, 174),
-    zoomResetTabsH: scaleControlDim(40, scale, 30, 52),
-    sponsorFont: scaleControlDim(12, scale, 9.5, 15.5),
-    sponsorIcon: scaleControlDim(13, scale, 10, 17),
-    sponsorPadH: scaleControlDim(14, padHFactor, 7, 18),
-    sponsorPadV: scaleControlDim(8, padVFactor, 4, 11),
-    fsClockFloatTranslateH: scaleControlDim(26, scale, 20, 34)
+    chapterNavSize: scaleControlDim(24, btnFactor, 18, 30)
   };
 }
 
@@ -1243,8 +1186,6 @@ export interface LiveControlMetrics {
   fsIcon: number;
   lockIcon: number;
   refreshIcon: number;
-  lockOrbSize: number;
-  lockOrbIcon: number;
   titleFont: number;
   pillFont: number;
   liveBadgeFont: number;
@@ -1253,24 +1194,13 @@ export interface LiveControlMetrics {
   dmGearSize: number;
   dmGearIcon: number;
   dmInputHeight: number;
-  dmDividerH: number;
-  anchorAvatarSize: number;
-  liveDotSize: number;
-  chevronIcon: number;
-  zoomResetIcon: number;
-  zoomResetFont: number;
-  zoomResetPadH: number;
-  zoomResetPadV: number;
   topRowSpace: number;
   botRowSpace: number;
 }
 
-/** 直播间播放页（兄弟页面）同步消费播放页按键大小（支持全屏独立大小）与极简无底框配置。 */
-export function resolveLiveControlMetrics(
-  layout: PlayerControlLayoutConfig,
-  isFullscreen: boolean = false
-): LiveControlMetrics {
-  const scale: number = resolveEffectiveControlScalePct(layout, isFullscreen) / 100;
+/** 直播间播放页（兄弟页面）同步消费播放页按键大小与极简无底框配置。 */
+export function resolveLiveControlMetrics(layout: PlayerControlLayoutConfig): LiveControlMetrics {
+  const scale: number = normalizeControlScalePct(layout.controlScalePct) / 100;
   const minimal: boolean = normalizeControlChromeStyle(layout.controlChromeStyle) === 'minimal';
   const btnFactor: number = scale * (minimal ? 0.88 : 1.0);
   const padHFactor: number = scale * (minimal ? 0.72 : 1.0);
@@ -1286,8 +1216,6 @@ export function resolveLiveControlMetrics(
     fsIcon: scaleControlDim(17, scale, 12.5, 22),
     lockIcon: scaleControlDim(16, scale, 12, 21),
     refreshIcon: scaleControlDim(16, scale, 12, 21),
-    lockOrbSize: scaleControlDim(40, btnFactor, 28, 52),
-    lockOrbIcon: scaleControlDim(18, scale, 13, 24),
     titleFont: scaleControlDim(14, scale, 11, 18),
     pillFont: scaleControlDim(12, scale, 9.5, 15.5),
     liveBadgeFont: scaleControlDim(11.5, scale, 9.5, 15),
@@ -1296,188 +1224,7 @@ export function resolveLiveControlMetrics(
     dmGearSize: scaleControlDim(26, btnFactor, 20, 34),
     dmGearIcon: scaleControlDim(13, scale, 10, 17),
     dmInputHeight: scaleControlDim(32, scale, 24, 40),
-    dmDividerH: scaleControlDim(12, scale, 9, 16),
-    anchorAvatarSize: scaleControlDim(18, scale, 14, 24),
-    liveDotSize: scaleControlDim(6, scale, 4.5, 8),
-    chevronIcon: scaleControlDim(11, scale, 8.5, 14),
-    zoomResetIcon: scaleControlDim(12, scale, 9.5, 15.5),
-    zoomResetFont: scaleControlDim(11.5, scale, 9, 15),
-    zoomResetPadH: scaleControlDim(11, padHFactor, 5, 15),
-    zoomResetPadV: scaleControlDim(6, padVFactor, 3, 9),
     topRowSpace: scaleControlDim(8, scale * (minimal ? 0.85 : 1), 4, 12),
     botRowSpace: scaleControlDim(10, scale * (minimal ? 0.85 : 1), 5, 14)
   };
-}
-
-export interface StoryControlMetricsInput {
-  ultraShortViewport: boolean;
-  compactViewport: boolean;
-  stageW: number;
-  controlScalePct: number;
-  controlChromeStyle: ControlChromeStyle;
-}
-
-export interface StoryControlMetrics {
-  scale: number;
-  minimalChrome: boolean;
-  topRowSpace: number;
-  topBackSize: number;
-  topBackIcon: number;
-  topPillHeight: number;
-  topPillFont: number;
-  topDmFont: number;
-  topDmPadLeft: number;
-  topDmPadRight: number;
-  topDmGearWidth: number;
-  topDmGearIcon: number;
-  topDmDividerH: number;
-  topQualityPadLeft: number;
-  topQualityPadRight: number;
-  topChevronIcon: number;
-  topSubPadH: number;
-  topActionSize: number;
-  topActionIcon: number;
-  topMoreIcon: number;
-  topVrPadH: number;
-  topVrPadV: number;
-  topVrFont: number;
-  topVrDotSize: number;
-  orbSize: number;
-  orbLikeIcon: number;
-  orbMsgIcon: number;
-  orbDetailIcon: number;
-  orbLabelFont: number;
-  railItemSpace: number;
-  centerPlaySize: number;
-  centerPlayOrbIcon: number;
-  centerPlayMinimalIcon: number;
-  sendDmHeight: number;
-  sendDmIcon: number;
-  sendDmFont: number;
-  sendDmPadLeft: number;
-  sendDmPadRight: number;
-  sendDmTabsW: number;
-  sendDmTabsH: number;
-  botRowHeight: number;
-  botTimeFont: number;
-  sliderTrackThickness: number;
-  sliderBlockSize: number;
-  lockOrbSize: number;
-  lockOrbIcon: number;
-}
-
-/**
- * Story 竖屏全屏连刷控制按键与互动栏统一尺寸解析：
- * - `controlScalePct === 100` 且 `controlChromeStyle === 'pill'` 时，所有维度与历史 Story 视觉逐像素一致；
- * - 同步响应播放页按键缩放（及全屏独立缩放）与无底框极简外观，彻底打通竖屏全屏播放按键尺寸自定义。
- */
-export function resolveStoryControlMetrics(input: StoryControlMetricsInput): StoryControlMetrics {
-  const scale: number = normalizeControlScalePct(input.controlScalePct) / 100;
-  const minimal: boolean = normalizeControlChromeStyle(input.controlChromeStyle) === 'minimal';
-  const ultra: boolean = input.ultraShortViewport;
-  const compact: boolean = input.compactViewport;
-  const narrowW: boolean = Number.isFinite(input.stageW) && input.stageW > 0 && input.stageW < 360;
-
-  const btnFactor: number = scale * (minimal ? 0.88 : 1.0);
-  const padHFactor: number = scale * (minimal ? 0.75 : 1.0);
-  const padVFactor: number = scale * (minimal ? 0.72 : 1.0);
-  const spaceFactor: number = scale * (minimal ? 0.85 : 1.0);
-
-  // Story 顶栏在窄屏直板（360~390vp）大档放大时按可用宽度自适应封顶，防止最右侧「更多」按钮被裁切出屏
-  const usableTopW: number = (Number.isFinite(input.stageW) && input.stageW > 120) ? (input.stageW - 28) : 390;
-  const maxTopScale: number = Math.max(0.85, Math.min(scale, usableTopW / 318));
-  const topScale: number = scale > 1.0 ? Math.min(scale, maxTopScale) : scale;
-  const topBtnFactor: number = topScale * (minimal ? 0.88 : 1.0);
-  const topPadHFactor: number = topScale * (minimal ? 0.75 : 1.0);
-  const topSpaceFactor: number = (scale > 1.0 && usableTopW < 380)
-    ? Math.min(0.75, topScale)
-    : topScale * (minimal ? 0.85 : 1.0);
-
-  const baseOrbSize: number = ultra ? 32 : (compact ? 36 : 40);
-  const baseOrbLikeIcon: number = ultra ? 16 : (compact ? 18 : 20);
-  const baseOrbMsgIcon: number = ultra ? 15.5 : (compact ? 17 : 18.5);
-  const baseOrbDetailIcon: number = ultra ? 16 : (compact ? 17.5 : 19.5);
-  const baseOrbLabelFont: number = compact ? 9.5 : 11;
-  const baseRailSpace: number = ultra ? 5 : (compact ? 7 : 10);
-  const baseTopSubPadH: number = narrowW ? 7 : 9;
-
-  const sendDmHeight: number = scaleControlDim(28, btnFactor, 22, 36);
-  return {
-    scale: scale,
-    minimalChrome: minimal,
-    topRowSpace: scaleControlDim(6, topSpaceFactor, 3, 9),
-    topBackSize: scaleControlDim(34, topBtnFactor, 24, 44),
-    topBackIcon: scaleControlDim(19, topScale, 13.5, 24),
-    topPillHeight: scaleControlDim(30, topBtnFactor, 22, 38),
-    topPillFont: scaleControlDim(11.5, topScale, 9, 14.5),
-    topDmFont: scaleControlDim(11, topScale, 9, 14),
-    topDmPadLeft: scaleControlDim(9, topPadHFactor, 4.5, 12),
-    topDmPadRight: scaleControlDim(6, topPadHFactor, 3.5, 9),
-    topDmGearWidth: scaleControlDim(26, topBtnFactor, 19, 34),
-    topDmGearIcon: scaleControlDim(12.5, topScale, 9.5, 16),
-    topDmDividerH: scaleControlDim(12, topScale, 9, 16),
-    topQualityPadLeft: scaleControlDim(10, topPadHFactor, 5, 13),
-    topQualityPadRight: scaleControlDim(8, topPadHFactor, 4, 11),
-    topChevronIcon: scaleControlDim(10.5, topScale, 8, 13.5),
-    topSubPadH: scaleControlDim(baseTopSubPadH, topPadHFactor, 4, 12),
-    topActionSize: scaleControlDim(30, topBtnFactor, 22, 38),
-    topActionIcon: scaleControlDim(14, topScale, 10.5, 18),
-    topMoreIcon: scaleControlDim(15, topScale, 11, 19),
-    topVrPadH: scaleControlDim(9, topPadHFactor, 5, 12),
-    topVrPadV: scaleControlDim(4, padVFactor, 2, 6),
-    topVrFont: scaleControlDim(11, topScale, 9, 14),
-    topVrDotSize: scaleControlDim(6, topScale, 4.5, 8),
-    orbSize: scaleControlDim(baseOrbSize, btnFactor, 24, 50),
-    orbLikeIcon: scaleControlDim(baseOrbLikeIcon, scale, 12, 25),
-    orbMsgIcon: scaleControlDim(baseOrbMsgIcon, scale, 11.5, 23.5),
-    orbDetailIcon: scaleControlDim(baseOrbDetailIcon, scale, 12, 24.5),
-    orbLabelFont: scaleControlDim(baseOrbLabelFont, scale, 8, 14),
-    railItemSpace: scaleControlDim(baseRailSpace, spaceFactor, 3, 13),
-    centerPlaySize: scaleControlDim(72, scale, 48, 90),
-    centerPlayOrbIcon: scaleControlDim(38, scale, 25, 48),
-    centerPlayMinimalIcon: scaleControlDim(48, scale, 32, 60),
-    sendDmHeight: sendDmHeight,
-    sendDmIcon: scaleControlDim(12, scale, 9.5, 15.5),
-    sendDmFont: scaleControlDim(11, scale, 9, 14),
-    sendDmPadLeft: scaleControlDim(9, padHFactor, 4.5, 12),
-    sendDmPadRight: scaleControlDim(10, padHFactor, 5, 13),
-    sendDmTabsW: scaleControlDim(76, scale, 58, 98),
-    sendDmTabsH: Math.max(32, sendDmHeight + 10),
-    botRowHeight: Math.max(28, sendDmHeight + 4),
-    botTimeFont: scaleControlDim(10.5, scale, 8.5, 13.5),
-    sliderTrackThickness: scaleControlDim(2.5, scale, 2, 4),
-    sliderBlockSize: scaleControlDim(12, scale, 9, 16),
-    lockOrbSize: scaleControlDim(46, btnFactor, 32, 58),
-    lockOrbIcon: scaleControlDim(22, scale, 15, 28)
-  };
-}
-
-/** 计算 Story 缩放后顶栏 Tabs 宿主高度，防止大档缩放（115%~125%）顶栏被裁切。 */
-export function storyScaledTopBarHostHeight(
-  baseHostH: number,
-  topBackSize: number,
-  topPillHeight: number,
-  scale: number,
-  hasOnlineSecondRow: boolean,
-  hasVrRow: boolean
-): number {
-  const row1Need: number = Math.max(topBackSize, topPillHeight) + 24;
-  const onlineNeed: number = hasOnlineSecondRow ? Math.ceil(28 * Math.max(1, scale)) : 0;
-  const vrNeed: number = hasVrRow ? Math.ceil(36 * Math.max(1, scale)) : 0;
-  return Math.max(baseHostH, Math.ceil(row1Need + onlineNeed + vrNeed));
-}
-
-/** 计算 Story 缩放后右侧互动栏估算高度，保证 65%~125% 全档位零裁切且不与底栏重叠。 */
-export function storyScaledRailEstimatedHeight(
-  baseEstimatedH: number,
-  ultraShortViewport: boolean,
-  orbSize: number,
-  orbLabelFont: number,
-  railItemSpace: number
-): number {
-  const labelH: number = Math.ceil(orbLabelFont * 1.45);
-  const gapInItem: number = ultraShortViewport ? 1.5 : 2.5;
-  const itemCountWithLabel: number = ultraShortViewport ? 3 : 4;
-  const est: number = orbSize * 4 + (gapInItem + labelH) * itemCountWithLabel + railItemSpace * 3 + 10;
-  return Math.max(Math.round(baseEstimatedH * 0.72), Math.ceil(est));
 }

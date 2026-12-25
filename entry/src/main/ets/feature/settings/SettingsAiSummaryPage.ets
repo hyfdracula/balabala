@@ -5,7 +5,6 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import {
   AI_PROVIDER_PRESETS,
@@ -26,13 +25,7 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsFootnotePadH
+  settingsCardBorder
 } from './SettingsWidgets';
 
 const AI_EFFORT_OPTS: PickOption[] = [
@@ -69,7 +62,6 @@ export struct SettingsAiSummaryPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -433,10 +425,10 @@ export struct SettingsAiSummaryPage {
                 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'ai_master', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'ai_master'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -505,10 +497,10 @@ export struct SettingsAiSummaryPage {
                 }, (p: AiProviderPreset) => p.id + '_' + (this.cfg.aiProvider === p.id ? '1' : '0'))
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'ai_provider', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'ai_provider'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .enabled(this.cfg.aiSummaryOn)
               .clip(true)
               .opacity(this.useBloom()
@@ -535,7 +527,7 @@ export struct SettingsAiSummaryPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp) })
+                .padding({ left: 6, right: 6 })
 
               // 3. 接口与密钥
               SettingsGroupTitle({
@@ -700,10 +692,10 @@ export struct SettingsAiSummaryPage {
                 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'ai_api', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'ai_api'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -821,10 +813,10 @@ export struct SettingsAiSummaryPage {
                 .enabled(this.cfg.aiSummaryOn)
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'ai_prompt', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'ai_prompt'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1022,10 +1014,10 @@ export struct SettingsAiSummaryPage {
                 .enabled(this.isAsrControlsEnabled())
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'asr_section', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'asr_section'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1050,13 +1042,13 @@ export struct SettingsAiSummaryPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp) })
+                .padding({ left: 6, right: 6 })
 
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

@@ -346,7 +346,7 @@ export struct PlayerInfoBoxStyleSheet {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
 
-                Text('首页、动态、我的、设置、播放页简介（三连/选集/分段/章节/合集）、评论与推荐同步生效。')
+                Text('首页推荐、播放页评论、相关推荐、搜索列表、直播弹幕及动态/专栏评论同步生效。')
                   .fontSize(12.5)
                   .lineHeight(18)
                   .fontColor(this.pal.fg)

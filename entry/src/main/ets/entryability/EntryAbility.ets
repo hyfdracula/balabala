@@ -20,7 +20,6 @@ import { InAppPipManager } from '../common/InAppPip';
 import { QqShareHelper } from '../common/QqShareHelper';
 import { SafeArea } from '../common/SafeArea';
 import { StorageKeys } from '../common/StorageKeys';
-import { WechatShareHelper } from '../common/WechatShareHelper';
 import {
   applyAccentColor,
   applyTheme,
@@ -196,7 +195,7 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     DisplayScale.onConfigurationUpdate(newConfig);
-    Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress());
+    Adaptive.refreshFromWindow(false);
     const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (isApplyingColorMode()) {
       return;
@@ -356,13 +355,10 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、QQ/微信 OpenSDK 分享回调与跨设备应用接续恢复 */
+  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、QQ 互联 Ark 分享回调与跨设备应用接续恢复 */
   private handleIncomingLink(want: Want): void {
-    // 0. 优先承接 QQ 互联 Ark 与微信 OpenSDK 分享回调，避免误走 B 站链接解析
+    // 0. 优先承接 QQ 互联 Ark 分享回调（qqopenapi://<appId>/share + qqShareRsp），避免误走 B 站链接解析
     if (QqShareHelper.handleCallbackWant(want)) {
-      return;
-    }
-    if (WechatShareHelper.handleCallbackWant(want)) {
       return;
     }
 

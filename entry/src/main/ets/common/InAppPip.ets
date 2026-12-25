@@ -60,13 +60,11 @@ import {
   VideoCidResolution
 } from '../core/player/VideoCidRules';
 import { ColorSurfaceView } from '../core/player/ColorSurfaceView';
-import { canBundlePlayDolbyVision } from '../core/player/DolbyVisionPolicy';
 import {
   applyOpaqueVideoSurfaceConfig,
   ColorStageSyncOutcome,
   createDefaultColorPlan,
   EffectiveColorPlan,
-  resolveNativeHdrBoostActive,
   resolveScopedSdrColorMode,
   shouldBypassVideoStageBlurForHdr,
   VideoColorStageHost
@@ -760,24 +758,6 @@ export struct InAppPipOverlay {
     this.syncKeepScreenOnState(true);
   }
 
-  private resolvePipHdrBoost(controllerHdr: boolean, ctrl: AvPlayerController | null): boolean {
-    const cfg: AppSettings = PrefsStore.settings();
-    const bundle: PlayStreamBundle | null = ctrl !== null ? ctrl.getActiveStreamBundle() : this.handoffBundle;
-    const bundleCanDv: boolean = bundle === null || canBundlePlayDolbyVision(
-      bundle,
-      SafeArea.isDisplayDolbyVisionSupported(),
-      cfg.dolbyVisionMode
-    );
-    const reqQn: number = this.payload !== undefined ? this.payload.quality : 0;
-    return resolveNativeHdrBoostActive({
-      controllerHdrActive: controllerHdr,
-      activeQualityId: ctrl !== null ? ctrl.getActiveQualityId() : 0,
-      requestedQualityId: reqQn,
-      bundleCanPlayDolbyVision: bundleCanDv,
-      hdrPlayEnabled: cfg.hdrPlayEnabled
-    });
-  }
-
   private onSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
@@ -785,7 +765,6 @@ export struct InAppPipOverlay {
     this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
     this.showTimeInfo = cfg.inAppPipShowTimeInfo;
     this.colorHost.resetFailures();
-    this.isHdrActive = this.resolvePipHdrBoost(this.avCtrl !== null && this.avCtrl.isHdrActive(), this.avCtrl);
     this.syncColorDisplayState();
     this.syncAutoSystemPiP();
     this.syncKeepScreenOnState(true);
@@ -1050,9 +1029,6 @@ export struct InAppPipOverlay {
   private applySwitchedPayload(nextPayload: InAppPipPayload, toastText: string): void {
     if (this.avCtrl !== null) {
       this.avCtrl.abortCurrentLoad();
-      if (PrefsStore.settings().speedResetPerVideo && this.avCtrl.getCurrentSpeed() !== 1.0) {
-        this.avCtrl.setSpeed(1.0);
-      }
     }
     const prevPayload: InAppPipPayload | undefined = this.payload;
     if (prevPayload !== undefined) {
@@ -1279,7 +1255,8 @@ export struct InAppPipOverlay {
         if (seq !== this.playSeq) {
           return;
         }
-        this.isHdrActive = this.resolvePipHdrBoost(isHdr, this.avCtrl);
+        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
+        this.isHdrActive = allow;
         this.syncColorDisplayState();
       },
       onRefreshStream: async (resumeMs: number): Promise<boolean> => {
@@ -1488,7 +1465,8 @@ export struct InAppPipOverlay {
       this.currentMs = livePos > 0 ? livePos : p.startMs;
       const liveDur: number = ctrl.getCurrentDurationMs();
       this.durationMs = liveDur > 0 ? liveDur : (p.duration * 1000);
-      this.isHdrActive = this.resolvePipHdrBoost(adopted.isHdr || ctrl.isHdrActive(), ctrl);
+      const allowHdr: boolean = (adopted.isHdr || ctrl.isHdrActive()) && PrefsStore.settings().hdrPlayEnabled;
+      this.isHdrActive = allowHdr;
       this.syncColorDisplayState();
       if (this.isPlaying) {
         this.scheduleHideControls();
@@ -1757,8 +1735,6 @@ export struct InAppPipOverlay {
         epId: p.epId,
         playlist: p.playlist !== undefined && p.playlist.length > 0 ? p.playlist.slice() : undefined,
         playlistIndex: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistIndex : undefined,
-        playlistTitle: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistTitle : undefined,
-        playlistKind: p.playlist !== undefined && p.playlist.length > 0 ? p.playlistKind : undefined,
         videoWidth: this.videoW,
         videoHeight: this.videoH,
         is360: p.is360,

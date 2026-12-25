@@ -16,9 +16,7 @@ import {
 } from './EmoteInputCodec';
 import { Format } from './Format';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
-import { StorageKeys } from './StorageKeys';
-import { currentThemePalette } from './ThemeAppearance';
-import { ThemePalette, Tokens } from './Tokens';
+import { Tokens } from './Tokens';
 
 interface PendingEmoteInsert {
   token: string;
@@ -155,7 +153,6 @@ export struct EmoteRichInput {
   onInputBlur?: () => void;
 
   @StorageLink('themeDark') @Watch('onThemeOrStyleChange') themeDark: boolean = false;
-  @StorageLink(StorageKeys.THEME_PALETTE) @Watch('onThemeOrStyleChange') pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') @Watch('onThemeOrStyleChange') accentRev: number = 0;
   @StorageLink('emoteMapRev') @Watch('onEmoteMapRevChange') emoteMapRev: number = 0;
 
@@ -209,15 +206,30 @@ export struct EmoteRichInput {
   }
 
   private resolvedFontColor(): ResourceColor {
-    return this.fontColorVal !== '' ? this.fontColorVal : this.pal.fg;
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_d && _a < 0) {
+      return Tokens.fg;
+    }
+    return this.fontColorVal !== '' ? this.fontColorVal : Tokens.fg;
   }
 
   private resolvedPlaceholderColor(): ResourceColor {
-    return this.placeholderColorVal !== '' ? this.placeholderColorVal : this.pal.dim2;
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_d && _a < 0) {
+      return Tokens.dim2;
+    }
+    return this.placeholderColorVal !== '' ? this.placeholderColorVal : Tokens.dim2;
   }
 
   private resolvedBgColor(): ResourceColor {
-    return this.bgColorVal !== '' ? this.bgColorVal : this.pal.surface2;
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_d && _a < 0) {
+      return Tokens.surface2;
+    }
+    return this.bgColorVal !== '' ? this.bgColorVal : Tokens.surface2;
   }
 
   private resolvedLineHeight(): number {
@@ -758,8 +770,8 @@ export struct EmoteRichInput {
         fontColor: this.resolvedPlaceholderColor(),
         font: { size: this.fontSizeVal }
       })
-      .caretColor(this.pal.accent)
-      .selectedBackgroundColor(this.pal.accentSoft)
+      .caretColor(Tokens.accent)
+      .selectedBackgroundColor(Tokens.accentSoft)
       .enableDataDetector(false)
       .enablePreviewText(true)
       .enterKeyType(this.enterKey)

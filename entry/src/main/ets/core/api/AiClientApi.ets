@@ -3,7 +3,6 @@ import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import vrRender, { AudioTranscodeResult } from 'libvr_render.so';
 import { AppCtx } from '../../common/AppCtx';
-import { parseBiliSubtitleTrackMeta } from '../../common/SubtitleTrackRules';
 import { AiChatMessage, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
@@ -838,9 +837,20 @@ export class AiClientApi {
     const tracks: SubtitleTrackMeta[] = [];
     for (let i = 0; i < subs.length; i++) {
       const item: Record<string, Object> | null = asObj(subs[i] as Object);
-      const parsedSub: SubtitleTrackMeta | null = parseBiliSubtitleTrackMeta(item);
-      if (parsedSub !== null) {
-        tracks.push(parsedSub);
+      if (item === null) {
+        continue;
+      }
+      let u: string = asStr(item['subtitle_url']);
+      if (u.startsWith('//')) {
+        u = 'https:' + u;
+      }
+      if (u !== '') {
+        tracks.push({
+          id: asStr(item['id_str'] ?? item['id']),
+          lan: asStr(item['lan']),
+          lanDoc: asStr(item['lan_doc']) !== '' ? asStr(item['lan_doc']) : asStr(item['lan']),
+          url: u
+        });
       }
     }
     if (tracks.length === 0) {

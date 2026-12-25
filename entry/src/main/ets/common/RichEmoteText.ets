@@ -1,4 +1,3 @@
-import { ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
@@ -21,7 +20,7 @@ export struct RichEmoteText {
   @Prop prefixBold: boolean = false;
   @Prop prefixStrongBold: boolean = false;
   @Prop fontSizeVal: number = Tokens.fsBody;
-  @Prop fontColorVal: string = '';
+  @Prop fontColorVal: string = Tokens.fg;
   @Prop lineHeightVal: number = 21;
   @Prop halfLeadingVal: boolean = false;
   @Prop maxLinesVal: number = 0;
@@ -35,84 +34,17 @@ export struct RichEmoteText {
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
   @Prop copyable: boolean = false;
-  @Prop copyAllMenuLabel: string = '';
-  @Prop copyAllMenuId: string = 'balabala_rich_copy_all';
-  @Prop @Watch('onCloseSelectionRevChange') closeSelectionRev: number = 0;
   onLinkClick?: (link: CommentJumpLink) => void;
   onTimestampClick?: (sec: number, label: string) => void;
   onSelectionActiveChange?: (active: boolean) => void;
   onCopyText?: (copied: string) => void;
-  onCopyAllText?: () => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
-  private readonly textController: TextController = new TextController();
-  private readonly copyEditMenuOptions: EditMenuOptions = {
-    onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
-      if (!this.copyable || this.copyAllMenuLabel === '' || this.onCopyAllText === undefined) {
-        return menuItems;
-      }
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(
-        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
-      );
-      const out: Array<TextMenuItem> = [];
-      let inserted: boolean = false;
-      for (let i = 0; i < menuItems.length; i++) {
-        const item: TextMenuItem = menuItems[i];
-        out.push(item);
-        if (!inserted && item.id.equals(TextMenuItemId.COPY)) {
-          out.push({
-            content: this.copyAllMenuLabel,
-            id: copyAllId
-          });
-          inserted = true;
-        }
-      }
-      if (!inserted) {
-        out.push({
-          content: this.copyAllMenuLabel,
-          id: copyAllId
-        });
-      }
-      return out;
-    },
-    onMenuItemClick: (menuItem: TextMenuItem, _range: TextRange): boolean => {
-      if (!this.copyable || this.onCopyAllText === undefined) {
-        return false;
-      }
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(
-        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
-      );
-      if (menuItem.id.equals(copyAllId)) {
-        this.clearSelectionAndMenu();
-        this.onCopyAllText();
-        return true;
-      }
-      return false;
-    }
-  };
 
   aboutToAppear(): void {
     void BiliEmoteApi.ensureRemoteLoaded();
-  }
-
-  private clearSelectionAndMenu(): void {
-    try {
-      this.textController.setTextSelection(-1, -1);
-    } catch (_e) {
-    }
-    try {
-      this.textController.closeSelectionMenu();
-    } catch (_e) {
-    }
-  }
-
-  private onCloseSelectionRevChange(): void {
-    if (this.closeSelectionRev <= 0) {
-      return;
-    }
-    this.clearSelectionAndMenu();
   }
 
   private segments(): RichTextSegment[] {
@@ -121,10 +53,6 @@ export struct RichEmoteText {
       return [];
     }
     return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec);
-  }
-
-  private resolvedTextColor(): string {
-    return this.fontColorVal !== '' ? this.fontColorVal : this.pal.fg;
   }
 
   private linkAccentColor(): string {
@@ -170,12 +98,12 @@ export struct RichEmoteText {
   }
 
   build() {
-    Text('', { controller: this.textController }) {
+    Text() {
       if (this.prefixText !== '') {
         Span(this.prefixText)
           .fontSize(this.fontSizeVal)
           .fontWeight(this.prefixStrongBold ? FontWeight.Bold : (this.prefixBold ? FontWeight.Medium : FontWeight.Normal))
-          .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.resolvedTextColor())
+          .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.fontColorVal)
       }
       ForEach(this.segments(), (seg: RichTextSegment) => {
         if (seg.segKind === 'emote' && seg.url !== '') {
@@ -227,7 +155,7 @@ export struct RichEmoteText {
         } else {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
-            .fontColor(this.resolvedTextColor())
+            .fontColor(this.fontColorVal)
         }
       }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
     }
@@ -241,9 +169,6 @@ export struct RichEmoteText {
     .constraintSize(this.maxWidthVal > 0 ? { maxWidth: this.maxWidthVal } : {})
     .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
     .textSelectable(this.copyable ? TextSelectableMode.SELECTABLE_UNFOCUSABLE : TextSelectableMode.UNSELECTABLE)
-    .caretColor(this.pal.accent)
-    .selectedBackgroundColor(this.pal.accentGlow)
-    .editMenuOptions(this.copyEditMenuOptions)
     .draggable(false)
     .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
       if (!this.copyable) {
@@ -258,9 +183,7 @@ export struct RichEmoteText {
       if (!this.copyable) {
         return;
       }
-      ClipboardLinkDetector.markSelfCopied();
       Haptics.soft();
-      this.clearSelectionAndMenu();
       if (this.onCopyText !== undefined) {
         this.onCopyText(copied);
       }
@@ -458,11 +381,21 @@ export struct CommentTimestampBar {
   }
 
   private accentColor(): string {
-    return this.pal.accent;
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accent;
+    }
+    return Tokens.accent;
   }
 
   private accentSoftColor(): string {
-    return this.pal.accentSoft;
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accentSoft;
+    }
+    return Tokens.accentSoft;
   }
 
   build() {
@@ -471,11 +404,11 @@ export struct CommentTimestampBar {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.play_circle'))
             .fontSize(this.compact ? 11 : 12)
-            .fontColor([this.lastJumpedSec === this.points()[0].sec ? this.pal.accentInk : this.accentColor()])
+            .fontColor([this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor()])
           Text('空降至 ' + Format.duration(this.points()[0].sec))
             .fontSize(this.compact ? 10.5 : 11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.lastJumpedSec === this.points()[0].sec ? this.pal.accentInk : this.accentColor())
+            .fontColor(this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor())
         }
         .id('comment_ts_single_pill')
         .padding({ left: 8, right: 9, top: 3.5, bottom: 3.5 })
@@ -510,7 +443,7 @@ export struct CommentTimestampBar {
                   Text(Format.duration(pt.sec))
                     .fontSize(this.compact ? 10.5 : 11)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor(this.lastJumpedSec === pt.sec ? this.pal.accentInk : this.accentColor())
+                    .fontColor(this.lastJumpedSec === pt.sec ? Tokens.accentInk : this.accentColor())
                     .maxLines(1)
                   if (pt.label !== '') {
                     Text(pt.label)

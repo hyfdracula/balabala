@@ -4,11 +4,6 @@ import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
-  isAiGeneratedSubtitleTrack,
-  normalizeSubtitleUrl,
-  parseBiliSubtitleTrackMeta
-} from '../../common/SubtitleTrackRules';
-import {
   AiSummaryItem,
   CommentItem,
   LivePlayInfo,
@@ -33,10 +28,6 @@ import { mergeCastPlayCdnOrder } from '../net/MediaDownloadRules';
 import { NetUtil } from '../net/NetUtil';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
-import {
-  findMatchingSubtitleTrack,
-  normalizeSubtitleCues
-} from '../../feature/player/PlayerSubtitleRules';
 import {
   asNum,
   asObj,
@@ -105,19 +96,6 @@ export interface PlayerV2Meta {
   lastPlayCid?: number;
   lastPlayCompleted?: boolean;
   is360?: boolean;
-}
-
-export interface SubtitleCueFetchResult {
-  ok: boolean;
-  statusCode: number;
-  cues: SubtitleCue[];
-  error: string;
-}
-
-export interface SubtitleCueRefreshFetchResult {
-  res: SubtitleCueFetchResult;
-  refreshedOfficialTracks: SubtitleTrackMeta[] | null;
-  usedUrl: string;
 }
 
 /**
@@ -873,9 +851,20 @@ export class BiliVideoApi {
     if (Array.isArray(rawSubs)) {
       for (let i = 0; i < rawSubs.length; i++) {
         const so: Record<string, Object> | null = asObj(rawSubs[i] as Object);
-        const parsedSub: SubtitleTrackMeta | null = parseBiliSubtitleTrackMeta(so);
-        if (parsedSub !== null) {
-          subs.push(parsedSub);
+        if (so === null) {
+          continue;
+        }
+        let u: string = asStr(so['subtitle_url']);
+        if (u.startsWith('//')) {
+          u = 'https:' + u;
+        }
+        if (u !== '') {
+          subs.push({
+            id: asStr(so['id_str'] ?? so['id']),
+            lan: asStr(so['lan']),
+            lanDoc: asStr(so['lan_doc']) !== '' ? asStr(so['lan_doc']) : asStr(so['lan']),
+            url: u
+          });
         }
       }
     }
@@ -934,14 +923,7 @@ export class BiliVideoApi {
     const parsedBgm: VideoBgmTrack | null = parseBgmTrackFromPlayerV2(d['bgm_info'], asNum(d['aid']), cid);
     const subLans: string[] = [];
     for (let i = 0; i < subs.length; i++) {
-      const tr: SubtitleTrackMeta = subs[i];
-      subLans.push(
-        tr.lan + '(' + tr.lanDoc +
-        (isAiGeneratedSubtitleTrack(tr) ? ',AI' : ',CC') +
-        ',t=' + String(tr.subtitleType ?? 0) +
-        ',at=' + String(tr.aiType ?? 0) +
-        ',as=' + String(tr.aiStatus ?? 0) + ')'
-      );
+      subLans.push(subs[i].lan + '(' + subs[i].lanDoc + ')');
     }
     DiagLog.record('PLAYER', 'v2 meta bvid=' + bvid + ' cid=' + String(cid) + ' subs=' + String(subs.length) +
       (subLans.length > 0 ? ('[' + subLans.join(',') + ']') : '') + ' vps=' + String(vps.length) +
@@ -961,7 +943,7 @@ export class BiliVideoApi {
   static chineseSubtitlePriority(track: SubtitleTrackMeta): number {
     const lan: string = track.lan.trim().toLowerCase();
     const doc: string = track.lanDoc.trim().toLowerCase();
-    const isAi: boolean = isAiGeneratedSubtitleTrack(track);
+    const isAi: boolean = lan.startsWith('ai-') || doc.indexOf('自动') >= 0 || doc.indexOf('ai') >= 0;
     const isForeignLan: boolean =
       lan === 'ja' || lan === 'jp' || lan.startsWith('ja-') || lan.startsWith('ai-ja') ||
       lan === 'en' || lan.startsWith('en-') || lan.startsWith('ai-en') ||
@@ -1114,29 +1096,20 @@ export class BiliVideoApi {
     return parsed;
   }
 
-  /** 拉取指定 CC / AI 字幕轨道的时间轴文本（含请求成功/失败状态，用于签名过期刷新重拉与诚实提示） */
-  static async fetchSubtitleCuesDetailed(url: string): Promise<SubtitleCueFetchResult> {
-    const normalizedUrl: string = normalizeSubtitleUrl(url);
-    if (normalizedUrl === '') {
-      return { ok: false, statusCode: 0, cues: [], error: '字幕链接为空' };
+  /** 拉取指定 CC / AI 字幕轨道的时间轴文本 */
+  static async fetchSubtitleCuesByUrl(url: string): Promise<SubtitleCue[]> {
+    if (url === '') {
+      return [];
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(normalizedUrl, {});
-    if (!res.ok || res.raw === null) {
-      const errMsg: string = res.message !== '' ? res.message : '字幕加载失败';
-      DiagLog.record('PLAYER', 'subtitle fetch fail status=' + String(res.statusCode) +
-        ' err=' + errMsg + ' url=' + DiagLog.cleanUrl(normalizedUrl));
-      return {
-        ok: false,
-        statusCode: res.statusCode,
-        cues: [],
-        error: errMsg
-      };
+    const res: HttpJsonResult = await BiliHttp.getJson(url, {});
+    if (res.raw === null) {
+      return [];
     }
     const body = res.raw['body'];
     if (!Array.isArray(body)) {
-      return { ok: true, statusCode: res.statusCode, cues: [], error: '' };
+      return [];
     }
-    const rawCues: SubtitleCue[] = [];
+    const cues: SubtitleCue[] = [];
     for (let i = 0; i < body.length; i++) {
       const co: Record<string, Object> | null = asObj(body[i] as Object);
       if (co === null) {
@@ -1144,53 +1117,14 @@ export class BiliVideoApi {
       }
       const text: string = asStr(co['content']).trim();
       if (text !== '') {
-        rawCues.push({
+        cues.push({
           fromSec: asNum(co['from']),
           toSec: asNum(co['to']),
           content: text
         });
       }
     }
-    return {
-      ok: true,
-      statusCode: res.statusCode,
-      cues: normalizeSubtitleCues(rawCues),
-      error: ''
-    };
-  }
-
-  /** 拉取指定 CC / AI 字幕轨道的时间轴文本（失败时自动刷新一次 player/wbi/v2 获取新鲜签名 URL 重试） */
-  static async fetchSubtitleCuesWithRefresh(
-    bvid: string,
-    cid: number,
-    track: SubtitleTrackMeta
-  ): Promise<SubtitleCueRefreshFetchResult> {
-    const firstUrl: string = normalizeSubtitleUrl(track.url);
-    const firstRes: SubtitleCueFetchResult = await BiliVideoApi.fetchSubtitleCuesDetailed(firstUrl);
-    if (firstRes.ok || bvid === '' || cid <= 0) {
-      return { res: firstRes, refreshedOfficialTracks: null, usedUrl: firstUrl };
-    }
-    const freshMeta: PlayerV2Meta = await BiliVideoApi.fetchPlayerV2Meta(bvid, cid);
-    if (freshMeta.subtitles.length === 0) {
-      return { res: firstRes, refreshedOfficialTracks: null, usedUrl: firstUrl };
-    }
-    const matched: SubtitleTrackMeta | null = findMatchingSubtitleTrack(freshMeta.subtitles, track);
-    if (matched === null || matched.url === '') {
-      return { res: firstRes, refreshedOfficialTracks: freshMeta.subtitles, usedUrl: firstUrl };
-    }
-    const retryUrl: string = normalizeSubtitleUrl(matched.url);
-    const retryRes: SubtitleCueFetchResult = await BiliVideoApi.fetchSubtitleCuesDetailed(retryUrl);
-    return {
-      res: retryRes,
-      refreshedOfficialTracks: freshMeta.subtitles,
-      usedUrl: retryUrl
-    };
-  }
-
-  /** 拉取指定 CC / AI 字幕轨道的时间轴文本 */
-  static async fetchSubtitleCuesByUrl(url: string): Promise<SubtitleCue[]> {
-    const res: SubtitleCueFetchResult = await BiliVideoApi.fetchSubtitleCuesDetailed(url);
-    return res.cues;
+    return cues;
   }
 
   /** 拉取 B 站官方高能进度条曲线（PBP，兼容新版 r=loader 封装与旧版直出结构） */

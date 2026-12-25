@@ -521,9 +521,6 @@ export class PlayPreloadCache {
     } else {
       entry.detailTask = BiliVideoApi.fetchDetail(cleanBv);
       entry.streamTask = entry.detailTask.then((d: VideoDetailModel | null) => {
-        if (entry.touchCancelled) {
-          return null;
-        }
         if (d !== null && d.cid > 0) {
           entry.cid = d.cid;
           return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
@@ -537,9 +534,6 @@ export class PlayPreloadCache {
       });
       if (cfg.playerEngine === 'direct_mp4') {
         entry.mp4Task = entry.detailTask.then((d: VideoDetailModel | null) => {
-          if (entry.touchCancelled) {
-            return '';
-          }
           if (d !== null && d.cid > 0) {
             return BiliVideoApi.fetchDirectMp4Url(cleanBv, d.cid, Math.min(qn, 64));
           }
@@ -550,24 +544,6 @@ export class PlayPreloadCache {
     PlayPreloadCache.storeVideoEntry(key, entry);
   }
 
-  private static abortUnconfirmedVideoEntry(entry: WarmVideoEntry): void {
-    entry.touchCancelled = true;
-    const urls: string[] = entry.prewarmUrls;
-    entry.prewarmUrls = [];
-    for (let i = 0; i < urls.length; i++) {
-      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
-    }
-  }
-
-  private static abortUnconfirmedBangumiEntry(entry: WarmBangumiEntry): void {
-    entry.touchCancelled = true;
-    const urls: string[] = entry.prewarmUrls;
-    entry.prewarmUrls = [];
-    for (let i = 0; i < urls.length; i++) {
-      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
-    }
-  }
-
   /** 用户手指按下后发生列表滑动（非点击）时，中止未确认的触屏字节下载，避免滚动浪费流量 */
   static cancelTouchPrewarm(bvid: string, cid: number): void {
     const cleanBv: string = bvid.trim();
@@ -576,52 +552,16 @@ export class PlayPreloadCache {
     }
     const effectiveCid: number = PlayPreloadCache.resolveKnownCid(cleanBv, cid);
     const key: string = PlayPreloadCache.makeKey(cleanBv, effectiveCid);
-    const directHit: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key);
-    const hitKey: string = directHit !== undefined ? key : cleanBv;
-    const entry: WarmVideoEntry | undefined = directHit ??
+    const entry: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
       (effectiveCid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
     if (entry === undefined || entry.confirmed) {
       return;
     }
-    PlayPreloadCache.abortUnconfirmedVideoEntry(entry);
-    PlayPreloadCache.entries.delete(hitKey);
-    const oIdx: number = PlayPreloadCache.order.indexOf(hitKey);
-    if (oIdx >= 0) {
-      PlayPreloadCache.order.splice(oIdx, 1);
-    }
-  }
-
-  /** 横向切页手势接管瞬间统一中止全部未确认触屏预热（防视频/番剧大字节 206 预拉取抢占网络池与主线程） */
-  static cancelAllUnconfirmedTouchPrewarms(): void {
-    const videoDropKeys: string[] = [];
-    PlayPreloadCache.entries.forEach((entry: WarmVideoEntry, k: string) => {
-      if (!entry.confirmed) {
-        PlayPreloadCache.abortUnconfirmedVideoEntry(entry);
-        videoDropKeys.push(k);
-      }
-    });
-    for (let i = 0; i < videoDropKeys.length; i++) {
-      const k: string = videoDropKeys[i];
-      PlayPreloadCache.entries.delete(k);
-      const oIdx: number = PlayPreloadCache.order.indexOf(k);
-      if (oIdx >= 0) {
-        PlayPreloadCache.order.splice(oIdx, 1);
-      }
-    }
-    const bgmDropKeys: string[] = [];
-    PlayPreloadCache.bangumiEntries.forEach((entry: WarmBangumiEntry, k: string) => {
-      if (!entry.confirmed) {
-        PlayPreloadCache.abortUnconfirmedBangumiEntry(entry);
-        bgmDropKeys.push(k);
-      }
-    });
-    for (let i = 0; i < bgmDropKeys.length; i++) {
-      const k: string = bgmDropKeys[i];
-      PlayPreloadCache.bangumiEntries.delete(k);
-      const oIdx: number = PlayPreloadCache.bangumiOrder.indexOf(k);
-      if (oIdx >= 0) {
-        PlayPreloadCache.bangumiOrder.splice(oIdx, 1);
-      }
+    entry.touchCancelled = true;
+    const urls: string[] = entry.prewarmUrls;
+    entry.prewarmUrls = [];
+    for (let i = 0; i < urls.length; i++) {
+      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
     }
   }
 
@@ -709,9 +649,6 @@ export class PlayPreloadCache {
       });
       if (cfg.playerEngine === 'direct_mp4') {
         entry.mp4Task = entry.detailTask.then((d: VideoDetailModel | null) => {
-          if (entry.touchCancelled) {
-            return '';
-          }
           if (d !== null && d.cid > 0) {
             return BiliVideoApi.fetchDirectMp4Url(cleanBv, d.cid, Math.min(qn, 64));
           }
@@ -778,7 +715,7 @@ export class PlayPreloadCache {
       streamTask: Promise.resolve(null)
     };
     entry.streamTask = detailTask.then((d: VideoDetailModel | null) => {
-      if (d === null || entry.touchCancelled) {
+      if (d === null) {
         return null;
       }
       let activeEpId: number = epId;
@@ -815,11 +752,11 @@ export class PlayPreloadCache {
     if (entry === undefined || entry.confirmed) {
       return;
     }
-    PlayPreloadCache.abortUnconfirmedBangumiEntry(entry);
-    PlayPreloadCache.bangumiEntries.delete(key);
-    const oIdx: number = PlayPreloadCache.bangumiOrder.indexOf(key);
-    if (oIdx >= 0) {
-      PlayPreloadCache.bangumiOrder.splice(oIdx, 1);
+    entry.touchCancelled = true;
+    const urls: string[] = entry.prewarmUrls;
+    entry.prewarmUrls = [];
+    for (let i = 0; i < urls.length; i++) {
+      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
     }
   }
 

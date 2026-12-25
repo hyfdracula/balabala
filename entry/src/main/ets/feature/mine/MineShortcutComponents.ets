@@ -1,11 +1,9 @@
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, DEFAULT_MINE_SHORTCUTS, PrefsStore } from '../../core/storage/PrefsStore';
-import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import { SettingsDivider, SettingsReorderToggleRow } from '../settings/SettingsWidgets';
 import {
   ALL_MINE_SHORTCUTS,
@@ -79,18 +77,11 @@ export struct MineShortcutTile {
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   @Prop hdsOn: boolean = true;
-  @Prop flatContinuous: boolean = false;
-  @Prop showRightHairline: boolean = false;
   onTap: () => void = () => {};
   onLongPressCustomize: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
-
-  private isFlatGridCell(): boolean {
-    return this.flatContinuous || isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
-  }
 
   private lastLongPressAt: number = 0;
 
@@ -214,25 +205,17 @@ export struct MineShortcutTile {
     }
     .id('mine_bento_' + this.tileId)
     .width('100%')
-    .padding(this.isFlatGridCell()
-      ? (this.wide
-        ? { left: 14, right: 12, top: 13, bottom: 13 }
-        : (this.stacked
-          ? { left: 14, right: 12, top: 12, bottom: 12 }
-          : { left: 14, right: 14, top: 14, bottom: 14 }))
-      : (this.wide
-        ? { left: 12, right: 10, top: 13, bottom: 13 }
-        : (this.stacked
-          ? { left: 11, right: 10, top: 12, bottom: 12 }
-          : { left: 13, right: 12, top: 15, bottom: 15 })))
-    .borderRadius(this.isFlatGridCell() ? 0 : Tokens.rCard)
-    .backgroundColor(this.isFlatGridCell() ? Color.Transparent : Mat.cardBg(this.hdsOn))
-    .border(this.isFlatGridCell()
-      ? { width: { bottom: 0.5, right: this.showRightHairline ? 0.5 : 0 }, color: Tokens.lineSoft }
-      : Mat.cardBorder(this.hdsOn))
-    .shadow(this.isFlatGridCell() ? undefined : Mat.cardShadow(this.hdsOn))
+    .padding(this.wide
+      ? { left: 12, right: 10, top: 13, bottom: 13 }
+      : (this.stacked
+        ? { left: 11, right: 10, top: 12, bottom: 12 }
+        : { left: 13, right: 12, top: 15, bottom: 15 }))
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
     .clip(true)
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.isFlatGridCell() ? 0.98 : 0.96 })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .gesture(
       LongPressGesture({ repeat: false, duration: 420 })
         .onAction(() => {

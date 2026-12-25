@@ -18,17 +18,9 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { SettingsHeader, VividSpinIcon,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsInsetRowPadH
-} from './SettingsWidgets';
+import { SettingsHeader, VividSpinIcon } from './SettingsWidgets';
 
 const ICON_PAGE_TABS: SegmentOption[] = [
   { id: 'presets', label: '精选预设' },
@@ -93,7 +85,6 @@ export struct SettingsAppIconPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
@@ -442,10 +433,10 @@ export struct SettingsAppIconPage {
       .padding({ left: 14, right: 14, top: 12, bottom: 14 })
     }
     .width('100%')
-    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
     .clip(true)
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
@@ -602,10 +593,10 @@ export struct SettingsAppIconPage {
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 14, bottom: 10 })
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_styles', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -722,10 +713,10 @@ export struct SettingsAppIconPage {
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_bgs', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -763,20 +754,13 @@ export struct SettingsAppIconPage {
 
             this.heroPreviewCard()
 
-            Row() {
-              SlidingSegment({
-                options: ICON_PAGE_TABS,
-                selected: this.activeTab,
-                equalWidth: true,
-                onSelect: (id: string) => {
-                  this.activeTab = id;
-                }
-              })
-            }
-            .width('100%')
-            .padding({
-              left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)
+            SlidingSegment({
+              options: ICON_PAGE_TABS,
+              selected: this.activeTab,
+              equalWidth: true,
+              onSelect: (id: string) => {
+                this.activeTab = id;
+              }
             })
 
             if (this.activeTab === 'presets') {
@@ -810,10 +794,10 @@ export struct SettingsAppIconPage {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 14, bottom: 6 })
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_presets', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -862,10 +846,10 @@ export struct SettingsAppIconPage {
             }
             .width('100%')
             .padding(14)
-            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
               ? Motion.bloomOpacityAnimByDist(this.cardDist('ic_c_note', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -884,7 +868,7 @@ export struct SettingsAppIconPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

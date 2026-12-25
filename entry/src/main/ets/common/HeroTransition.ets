@@ -628,8 +628,6 @@ export class HeroTransition {
     const labelMode: string = AppStorage.get<string>('dockLabelMode') ?? 'icon_text';
     const customGrip: boolean = AppStorage.get<boolean>('dockCustomSmartGrip') === true;
     const bottomOffset: number = AppStorage.get<number>(StorageKeys.DOCK_BOTTOM_OFFSET_VP) ?? 0;
-    const followSysScale: boolean = AppStorage.get<boolean>(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) === true;
-    const effUiScale: number = AppStorage.get<number>(StorageKeys.EFFECTIVE_UI_SCALE) ?? 1.0;
     const tabletNavMode: string = AppStorage.get<string>(StorageKeys.TABLET_NAV_MODE) ?? 'bottom';
     const tabletNavCollapsed: boolean = AppStorage.get<boolean>(StorageKeys.TABLET_NAV_COLLAPSED) === true;
     const shellTab: number = AppStorage.get<number>('shellTab') ?? 0;
@@ -638,7 +636,6 @@ export class HeroTransition {
       (customOn ? '1' : '0') + '|' + searchPos + '|' + storyPos + '|' + barAlign + '|' +
       capKey + '|' + slotKey + '|' + bottomSlotsKey + '|' + topItemsKey + '|' + labelMode + '|' +
       (customGrip ? '1' : '0') + '|' + String(bottomOffset) + '|' +
-      (followSysScale ? '1' : '0') + '|' + String(Math.round(effUiScale * 100)) + '|' +
       tabletNavMode + '|' + (tabletNavCollapsed ? '1' : '0') + '|' + String(shellTab);
   }
 

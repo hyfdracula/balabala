@@ -9,9 +9,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
-import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   FEEDBACK_KIND_OPTIONS,
   FeedbackClient,
@@ -31,13 +29,7 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsToggleRow,
-  VividSpinIcon,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsInsetRowPadH
+  VividSpinIcon
 } from './SettingsWidgets';
 
 interface PendingFeedbackFile {
@@ -57,15 +49,11 @@ const MAX_FEEDBACK_BODY: number = 10000;
 @Component
 export struct SettingsFeedbackPage {
   @Consume('stack') stack: NavPathStack;
-  @Prop draftKind: string = '';
-  @Prop draftBody: string = '';
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_feedback');
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
@@ -102,13 +90,6 @@ export struct SettingsFeedbackPage {
   private enterTimer: number = -1;
 
   aboutToAppear(): void {
-    if (this.draftKind === 'bug' || this.draftKind === 'feature' || this.draftKind === 'ux' || this.draftKind === 'other') {
-      this.kind = this.draftKind;
-    }
-    if (this.draftBody.trim() !== '' && this.bodyText === '') {
-      this.bodyText = this.draftBody.trim().slice(0, MAX_FEEDBACK_BODY);
-      this.tab = 'submit';
-    }
     this.contact = FeedbackClient.contactPref();
     this.autoAttachLog = FeedbackClient.autoLogPref();
     this.envPreview = FeedbackClient.envLine();
@@ -773,10 +754,10 @@ export struct SettingsFeedbackPage {
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 12, bottom: 10 })
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_kind', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -846,10 +827,10 @@ export struct SettingsFeedbackPage {
       }
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_body', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -994,10 +975,10 @@ export struct SettingsFeedbackPage {
       }
       .width('100%')
       .padding(14)
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
         ? Motion.bloomOpacityAnimByDist(this.cardDist('c_fb_media', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
@@ -1104,10 +1085,10 @@ export struct SettingsFeedbackPage {
         .padding({ left: 14, right: 14, top: 10, bottom: 12 })
       }
       .width('100%')
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
@@ -1158,10 +1139,10 @@ export struct SettingsFeedbackPage {
       }
       .width('100%')
       .padding({ left: 14, right: 12, top: 6, bottom: 6 })
-      .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-      .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-      .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-      .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
       .alignItems(VerticalAlign.Center)
       .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.useBloom() && this.entered
@@ -1322,10 +1303,10 @@ export struct SettingsFeedbackPage {
         }
         .width('100%')
         .padding({ top: 44, bottom: 44 })
-        .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-        .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-        .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-        .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(Mat.cardBg(this.hdsOn))
+        .border(Mat.cardBorder(this.hdsOn))
+        .shadow(Mat.cardShadow(this.hdsOn))
         .alignItems(HorizontalAlign.Center)
         .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
         .animation(this.useBloom() && this.entered
@@ -1398,10 +1379,10 @@ export struct SettingsFeedbackPage {
           .width('100%')
           .alignItems(HorizontalAlign.Start)
           .padding(14)
-          .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-          .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-          .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-          .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+          .shadow(Mat.cardShadow(this.hdsOn))
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
           .animation(this.useBloom() && this.entered
@@ -1446,10 +1427,6 @@ export struct SettingsFeedbackPage {
               })
             }
             .width('100%')
-            .padding({
-              left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)
-            })
             .justifyContent(FlexAlign.Center)
 
             if (this.tab === 'submit') {
@@ -1461,7 +1438,7 @@ export struct SettingsFeedbackPage {
             Blank().height(this.bottomInset + 32)
           }
           .width('100%')
-          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
         }
         .width('100%')
         .height('100%')

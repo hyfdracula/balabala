@@ -258,32 +258,6 @@ export function decideThemeSwitchAction(
   return 'dissolve';
 }
 
-export function isThemePaletteSynced(
-  stored: ThemePalette | null | undefined,
-  dark: boolean,
-  pureBlackDark: boolean,
-  accentId: string
-): boolean {
-  if (stored === null || stored === undefined) {
-    return false;
-  }
-  const expected: ThemePalette = resolveThemePalette(dark, pureBlackDark, accentId);
-  return themePaletteEqual(stored, expected);
-}
-
-/**
- * 判断被中断的前台主题溶解切换是否仍欠一次延后的 themeRev 刷新：
- * 若 t1 已执行 applyTheme(..., deferRevBump=true) 但 t2 尚未触发就被 noop_apply / apply_immediate 取消，
- * 且立即补跑 applyTheme(..., false) 命中幂等早退（返回 false），则必须补发 bumpThemeRevNow()，
- * 避免 ShellPage 及下属页签失去重建通知而滞留旧主题底色。
- */
-export function shouldFlushDeferredThemeRev(
-  deferredRevPending: boolean,
-  immediateApplyChanged: boolean
-): boolean {
-  return deferredRevPending && !immediateApplyChanged;
-}
-
 export function resetThemeAppearanceCacheForTest(): void {
   cachedAppearanceSnap = null;
   cachedThemePalette = null;

@@ -2,20 +2,13 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
-import { StorageKeys } from '../../common/StorageKeys';
-import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { ThemePalette, Tokens } from '../../common/Tokens';
-import { DanmakuItem, LiveEmoteItem, LiveEmotePackage, LiveReplyTarget } from '../../common/Types';
+import { Tokens } from '../../common/Tokens';
+import { DanmakuItem, LiveEmoteItem, LiveEmotePackage } from '../../common/Types';
 import { DANMAKU_SEND_COLORS, DanmakuSendColor } from '../../core/danmaku/DanmakuSettingsPanel';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
-import {
-  extractTrailingLiveMentionQuery,
-  filterLiveMentionCandidates
-} from '../../core/live/LiveEmoteProtocol';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { LiveEmotePickerBar } from '../live/LiveEmotePickerBar';
-import { LiveMentionPickerBar } from '../live/LiveMentionPickerBar';
 import { dmDotColor } from './PlayerModels';
 
 /** 播放页发射弹幕浮层（支持直播 / 点播弹幕位置、字号、色板与快捷跳转列表/设置，并支持高级视觉与光感玻璃材质适配） */
@@ -28,9 +21,6 @@ export struct PlayerDanmakuComposeSheetView {
   @Prop dmSendFontSize: number = 25;
   @Prop dmSendColorDec: number = 16777215;
   @Prop dmDraft: string = '';
-  @Prop liveReplyMid: number = 0;
-  @Prop liveReplyUname: string = '';
-  @Prop liveMentionCandidates: LiveReplyTarget[] = [];
 
   onOpenList: () => void = () => {};
   onOpenSettings: () => void = () => {};
@@ -42,17 +32,12 @@ export struct PlayerDanmakuComposeSheetView {
   onSend: () => void = () => {};
   onSendLiveSticker: (item: LiveEmoteItem, pkg: LiveEmotePackage) => void = () => {};
   onLiveEmotesLoaded: () => void = () => {};
-  onSelectLiveReply: (target: LiveReplyTarget, fromInlineQuery: boolean) => void = () => {};
-  onClearLiveReply: () => void = () => {};
-  onOpenLiveUserSpace: (target: LiveReplyTarget) => void = () => {};
 
   @State private liveEmotePickerOpen: boolean = false;
-  @State private liveMentionPickerOpen: boolean = false;
   @State private liveEmoteLoadedRev: number = 0;
   private readonly dmInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -156,25 +141,7 @@ export struct PlayerDanmakuComposeSheetView {
     if (this.isGlassActive()) {
       return this.themeDark ? '#B0BAC9' : '#4B5260';
     }
-    return this.pal.dim2;
-  }
-
-  private inlineLiveMentionCandidates(): LiveReplyTarget[] {
-    if (!this.isLive || this.liveReplyMid > 0 || this.liveMentionPickerOpen || this.dmDraft.indexOf('@') < 0) {
-      return [];
-    }
-    const q: string | null = extractTrailingLiveMentionQuery(this.dmDraft);
-    if (q === null) {
-      return [];
-    }
-    return filterLiveMentionCandidates(this.liveMentionCandidates, q, 8);
-  }
-
-  private resolvedPlaceholder(): string {
-    if (this.isLive && this.liveReplyMid > 0 && this.liveReplyUname.trim() !== '') {
-      return '回复 @' + this.liveReplyUname.trim() + '...';
-    }
-    return this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...';
+    return Tokens.dim2;
   }
 
   private colorDotBorder(selected: boolean): BorderOptions {
@@ -313,84 +280,6 @@ export struct PlayerDanmakuComposeSheetView {
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
 
-      if (this.isLive && this.liveReplyMid > 0 && this.liveReplyUname !== '') {
-        Row({ space: 6 }) {
-          Row({ space: 4 }) {
-            Text('回复')
-              .fontSize(11)
-              .fontColor(this.inputPlaceholderFg())
-            Text('@' + this.liveReplyUname)
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.accent)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 220 })
-          }
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            Haptics.tap();
-            this.onOpenLiveUserSpace({ mid: this.liveReplyMid, uname: this.liveReplyUname, dmid: '' });
-          })
-
-          Blank()
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(11.5)
-              .fontColor([this.inputPlaceholderFg()])
-          }
-          .id('live_fs_reply_target_clear_btn')
-          .accessibilityText('取消 @ 回复')
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .onClick(() => {
-            Haptics.soft();
-            this.onClearLiveReply();
-          })
-        }
-        .id('live_fs_reply_target_bar')
-        .width('100%')
-        .padding({ left: 10, right: 6, top: 4.5, bottom: 4.5 })
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(this.inputBg())
-        .border(this.inputBorder())
-        .alignItems(VerticalAlign.Center)
-      } else if (this.inlineLiveMentionCandidates().length > 0) {
-        LiveMentionPickerBar({
-          candidates: this.inlineLiveMentionCandidates(),
-          activeReplyMid: this.liveReplyMid,
-          compact: this.isCompactHeight(),
-          glassActive: this.isGlassActive(),
-          mode: 'inline',
-          onSelectMention: (target: LiveReplyTarget) => {
-            this.onSelectLiveReply(target, true);
-          }
-        })
-      }
-
-      if (this.isLive && this.liveMentionPickerOpen) {
-        LiveMentionPickerBar({
-          candidates: this.liveMentionCandidates,
-          activeReplyMid: this.liveReplyMid,
-          compact: this.isCompactHeight(),
-          glassActive: this.isGlassActive(),
-          mode: 'panel',
-          onSelectMention: (target: LiveReplyTarget) => {
-            this.liveMentionPickerOpen = false;
-            this.onSelectLiveReply(target, false);
-          },
-          onOpenUserSpace: (target: LiveReplyTarget) => {
-            this.liveMentionPickerOpen = false;
-            this.onOpenLiveUserSpace(target);
-          },
-          onClose: () => {
-            this.liveMentionPickerOpen = false;
-          }
-        })
-      }
-
       if (this.isLive && this.liveRoomId > 0 && this.liveEmotePickerOpen) {
         LiveEmotePickerBar({
           roomId: this.liveRoomId,
@@ -428,37 +317,13 @@ export struct PlayerDanmakuComposeSheetView {
             Haptics.tick();
             if (!this.liveEmotePickerOpen) {
               this.dmInputCtrl.stopEditing();
-              this.liveMentionPickerOpen = false;
             }
             this.liveEmotePickerOpen = !this.liveEmotePickerOpen;
-          })
-
-          Stack({ alignContent: Alignment.Center }) {
-            Text('@')
-              .fontSize(16)
-              .fontWeight(FontWeight.Bold)
-              .fontColor((this.liveMentionPickerOpen || this.liveReplyMid > 0) ? this.pal.accent : this.chipFg(false))
-          }
-          .id('live_fs_compose_at_btn')
-          .accessibilityText('@ 直播间用户')
-          .width(this.isCompactHeight() ? 36 : 40)
-          .height(this.isCompactHeight() ? 36 : 40)
-          .borderRadius(20)
-          .backgroundColor(this.inputBg())
-          .border(this.inputBorder())
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tick();
-            if (!this.liveMentionPickerOpen) {
-              this.dmInputCtrl.stopEditing();
-              this.liveEmotePickerOpen = false;
-            }
-            this.liveMentionPickerOpen = !this.liveMentionPickerOpen;
           })
         }
         EmoteRichInput({
           text: this.dmDraft,
-          placeholder: this.resolvedPlaceholder(),
+          placeholder: this.isLive ? '发条实时直播弹幕互动...' : '发条友善的弹幕见证当下...',
           inputId: this.isLive ? 'live_fs_dm_input' : 'vod_dm_compose_input',
           singleLineMode: true,
           fixedHeightVal: this.isCompactHeight() ? 36 : 40,

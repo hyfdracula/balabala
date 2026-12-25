@@ -1,4 +1,4 @@
-import { CommonModifier, ComponentContent } from '@kit.ArkUI';
+import { CommonModifier } from '@kit.ArkUI';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import {
   dynLayoutLabel,
@@ -14,13 +14,6 @@ import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
-import {
-  FloatingRefreshController,
-  FloatingRefreshTopSpacer,
-  createHiddenRefreshContent,
-  disposeHiddenRefreshContent
-} from '../../common/FloatingRefreshIndicator';
-import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -38,9 +31,8 @@ import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
-import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
-import { ThemePalette, Tokens } from '../../common/Tokens';
+import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
@@ -86,38 +78,26 @@ import {
   shouldTriggerFrameBeginLoadMore
 } from '../home/HomeFeedLoadMoreRules';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
-import {
-  DynamicFeedBoxLayout,
-  resolveDynamicFeedBoxLayout,
-  resolvePlayerPanelUsesSurfaceBg
-} from '../player/PlayerInfoBoxStylePolicy';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 import { DynamicUnreadCoordinator } from './DynamicUnreadCoordinator';
 import {
   computeFollowNeighborOffsetX,
   computeFollowNeighborTopY,
-  DYN_FOLLOW_LOADING_WATCHDOG_MS,
+  computeFollowPreviewItemLimit,
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
-  DynamicSlotViewPhase,
   DynamicSwipeDragEval,
   DynamicSwipeMode,
   DynamicSwipeReleaseDecision,
-  DynamicViewportWindowPolicy,
   evaluateDynamicSwipeDrag,
   evaluateDynamicSwipeRelease,
   FollowCommitCacheAction,
-  isDynamicEmptyCacheFresh,
   normalizeDynamicSwipeMode,
-  resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
-  resolveDynamicViewportWindowPolicy,
   resolveFollowCommitCacheAction,
   resolveFollowPageStrideVp,
-  resolveOtherFollowSlot,
-  shouldDeferFollowNeighborUiUpdate,
-  shouldReusePreparedFollowNeighbor
+  resolveOtherFollowSlot
 } from './DynamicSwipePolicy';
 
 interface DynFeedCacheEntry {
@@ -126,8 +106,6 @@ interface DynFeedCacheEntry {
   hasMore: boolean;
   pageNum: number;
   savedAt: number;
-  confirmedEmpty?: boolean;
-  emptyHint?: string;
 }
 
 /**
@@ -154,7 +132,6 @@ export struct DynamicTabPage {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
@@ -181,30 +158,6 @@ export struct DynamicTabPage {
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
-    PrefsStore.settings().playerInfoBoxStyle;
-
-  private dynBoxLayout(): DynamicFeedBoxLayout {
-    return resolveDynamicFeedBoxLayout(
-      this.playerInfoBoxStyle,
-      this.layoutMode,
-      this.winWidthVp,
-      resolvePagePad(this.winWidthVp),
-      this.resolvedCols,
-      this.cardWidthVp
-    );
-  }
-
-  private dynPageBg(): string {
-    if (this.dynBoxLayout().usesSurfaceBg && resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark)) {
-      return this.pal.surface;
-    }
-    return this.pal.bg;
-  }
-
-  private onInfoBoxStyleChange(): void {
-    this.recomputeLayout(true, false);
-  }
 
   @Provide('dynLayoutMode') layoutMode: string = 'large';
   @Provide('dynCardWidthVp') cardWidthVp: number = 362;
@@ -289,8 +242,6 @@ export struct DynamicTabPage {
   @State private composeEmoteOpen: boolean = false;
 
   private scroller: Scroller = new Scroller();
-  private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
-  private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private upListScroller: ListScroller = new ListScroller();
   private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private scrollViewportH: number = 0;
@@ -302,8 +253,6 @@ export struct DynamicTabPage {
   private lastHorizBarTouchAt: number = 0;
   private lastHorizSwipeEndAt: number = 0;
   private lastRawDragX: number = 0;
-  private curDragOffsetX: number = 0;
-  private curDragDirection: number = 0;
   private dragCommittedInGesture: boolean = false;
   private estMaxColH: number = 0;
   private nextOffset: string = '';
@@ -318,8 +267,6 @@ export struct DynamicTabPage {
   private layoutScrollTimer: number = -1;
   private upCenterTimer: number = -1;
   private followSnapTimer: number = -1;
-  private followLoadingWatchdogTimer: number = -1;
-  private postCommitExpandTimer: number = -1;
   private followAnimGen: number = 0;
   private followSnapTargetIdx: number = -1;
   private followCenteredTargetIdx: number = -1;
@@ -365,22 +312,16 @@ export struct DynamicTabPage {
   private buildMasonryWindowsForBuckets(
     buckets: DynBucketEntry[][],
     scrollY: number,
-    previewTightOverscan: boolean,
-    zeroBottomSpacer: boolean = previewTightOverscan
+    previewTightOverscan: boolean
   ): ViewportWindowSlice[] {
     const cols: number = buckets.length;
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
-    const policy: DynamicViewportWindowPolicy = resolveDynamicViewportWindowPolicy(cols, previewTightOverscan, vh);
-    const overscan: number = policy.overscanVp;
+    const overscan: number = previewTightOverscan ? Math.max(vh * 0.4, 240) : Math.max(vh * 1.15, 760);
     const localY: number = previewTightOverscan ? 0 : Math.max(0, scrollY - this.estimateHeaderOffsetVp());
-    const rowGap: number = DynamicLayoutCalc.rowGap(
-      this.layoutMode,
-      this.cardWidthVp,
-      this.playerInfoBoxStyle,
-      this.winWidthVp,
-      cols
-    );
-    const minVirtualize: number = policy.minVirtualizeCount;
+    const rowGap: number = DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp);
+    const minVirtualize: number = previewTightOverscan
+      ? Math.max(2, Math.ceil(computeFollowPreviewItemLimit(cols) / Math.max(1, cols)))
+      : 14;
     const nextWins: ViewportWindowSlice[] = [];
     for (let c = 0; c < cols; c++) {
       const bucket: DynBucketEntry[] = buckets[c];
@@ -391,7 +332,7 @@ export struct DynamicTabPage {
         hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
       }
       const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, vh, overscan, minVirtualize);
-      if (zeroBottomSpacer && slice.bottomSpacerVp > 0) {
+      if (previewTightOverscan && slice.bottomSpacerVp > 0) {
         nextWins.push({
           startIdx: slice.startIdx,
           endIdx: slice.endIdx,
@@ -479,62 +420,35 @@ export struct DynamicTabPage {
   }
 
   private slotUpIdx(slotId: number): number {
-    const activeVal: number = this.selectedUpIdx;
-    const neighborVal: number = this.followNeighborIdx;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.selectedUpIdx : this.followNeighborIdx;
   }
 
   private slotMid(slotId: number): number {
-    const activeVal: number = this.selectedMid;
-    const neighborVal: number = this.followNeighborMid;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.selectedMid : this.followNeighborMid;
   }
 
   private slotItemsLen(slotId: number): number {
-    const activeLen: number = this.items.length;
-    const neighborLen: number = this.followNeighborItems.length;
-    return this.isSlotActive(slotId) ? activeLen : neighborLen;
+    return this.isSlotActive(slotId) ? this.items.length : this.followNeighborItems.length;
   }
 
   private slotLoading(slotId: number): boolean {
-    const activeVal: boolean = this.loading;
-    const neighborVal: boolean = this.followNeighborLoading;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
-  }
-
-  private slotViewPhase(slotId: number): DynamicSlotViewPhase {
-    return resolveDynamicSlotViewPhase(
-      this.isSlotActive(slotId),
-      this.loading,
-      this.items.length,
-      this.followNeighborLoading,
-      this.followNeighborItems.length,
-      this.followLoadingSkeletonOn
-    );
+    return this.isSlotActive(slotId) ? this.loading : this.followNeighborLoading;
   }
 
   private slotError(slotId: number): string {
-    const activeVal: string = this.errorMsg;
-    const neighborVal: string = this.followNeighborError;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.errorMsg : this.followNeighborError;
   }
 
   private slotHasMore(slotId: number): boolean {
-    const activeVal: boolean = this.hasMore;
-    const neighborVal: boolean = this.followNeighborHasMore;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.hasMore : this.followNeighborHasMore;
   }
 
   private slotBucketsOf(slotId: number): DynBucketEntry[][] {
-    const activeVal: DynBucketEntry[][] = this.columnBuckets;
-    const neighborVal: DynBucketEntry[][] = this.followNeighborBuckets;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.columnBuckets : this.followNeighborBuckets;
   }
 
   private slotWindowsOf(slotId: number): ViewportWindowSlice[] {
-    const activeVal: ViewportWindowSlice[] = this.colWindows;
-    const neighborVal: ViewportWindowSlice[] = this.followNeighborWindows;
-    return this.isSlotActive(slotId) ? activeVal : neighborVal;
+    return this.isSlotActive(slotId) ? this.colWindows : this.followNeighborWindows;
   }
 
   private lookupSlotItemById(slotId: number, id: string): DynamicFeedItem | null {
@@ -579,7 +493,6 @@ export struct DynamicTabPage {
   }
 
   aboutToAppear(): void {
-    this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.loggedIn = BiliHttp.hasLoginCookie();
     DynamicStatStore.syncAccountMid(BiliHttp.cookieMid());
     this.lastDynFilterSig = this.computeDynFilterSig(PrefsStore.settings());
@@ -676,14 +589,6 @@ export struct DynamicTabPage {
         } else {
           this.selectedUpIdx = 0;
           this.selectedMid = 0;
-          this.clearFollowLoadingWatchdog();
-          if (this.loading || this.followLoadingSkeletonOn) {
-            this.loading = false;
-            this.followLoadingSkeletonOn = false;
-            if (this.items.length === 0 && this.loggedIn) {
-              void this.loadFeed(true);
-            }
-          }
         }
       } else {
         this.upList = nextUps;
@@ -769,12 +674,7 @@ export struct DynamicTabPage {
     return h;
   }
 
-  private setDynamicItems(
-    next: DynamicFeedItem[],
-    forceScrollZero: boolean = false,
-    compactInitialWindow: boolean = false
-  ): void {
-    this.clearPostCommitExpandTimer();
+  private setDynamicItems(next: DynamicFeedItem[]): void {
     this.itemById.clear();
     this.indexById.clear();
     for (let i = 0; i < next.length; i++) {
@@ -786,27 +686,18 @@ export struct DynamicTabPage {
       next,
       this.resolvedCols,
       this.layoutMode,
-      this.cardWidthVp,
-      this.playerInfoBoxStyle,
-      this.winWidthVp
+      this.cardWidthVp
     );
     this.columnBuckets = masonry.buckets;
     this.estMaxColH = masonry.maxColHeight;
     this.dynItemRev += 1;
     let curY: number = 0;
-    if (!forceScrollZero) {
-      try {
-        const off = this.scroller.currentOffset();
-        curY = off !== undefined ? off.yOffset : 0;
-      } catch (_e) {
-      }
+    try {
+      const off = this.scroller.currentOffset();
+      curY = off !== undefined ? off.yOffset : 0;
+    } catch (_e) {
     }
-    if (compactInitialWindow && next.length > 0) {
-      this.lastWindowScrollY = 0;
-      this.colWindows = this.buildMasonryWindowsForBuckets(this.columnBuckets, 0, true, false);
-    } else {
-      this.syncMasonryWindows(curY, true);
-    }
+    this.syncMasonryWindows(curY, true);
   }
 
   private recomputeLayout(preserveScroll: boolean, animateSwitch: boolean, layoutOverride?: string): void {
@@ -814,9 +705,9 @@ export struct DynamicTabPage {
       ? layoutOverride
       : resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
     const nextCols: number = resolveDynamicColumns(this.winWidthVp, effLayout);
-    const feedW: number = DynamicLayoutCalc.effectiveFeedWidth(this.winWidthVp, effLayout, this.playerInfoBoxStyle, nextCols);
-    const nextCardW: number = DynamicLayoutCalc.cardWidthOf(feedW, nextCols, effLayout, this.playerInfoBoxStyle, this.winWidthVp);
-    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(this.items, nextCols, effLayout, nextCardW, this.playerInfoBoxStyle, this.winWidthVp);
+    const feedW: number = DynamicLayoutCalc.effectiveFeedWidth(this.winWidthVp, effLayout);
+    const nextCardW: number = DynamicLayoutCalc.cardWidthOf(feedW, nextCols, effLayout);
+    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(this.items, nextCols, effLayout, nextCardW);
 
     let targetScrollY: number = -1;
     if (preserveScroll && this.estMaxColH > 120 && masonry.maxColHeight > 0 && this.items.length > 0) {
@@ -986,18 +877,9 @@ export struct DynamicTabPage {
     return mid > 0 ? (String(mid) + '_all') : ('0_' + fType);
   }
 
-  private saveFeedToCache(
-    mid: number,
-    fType: string,
-    list: DynamicFeedItem[],
-    offset: string,
-    hasMore: boolean,
-    pageNum: number,
-    confirmedEmpty: boolean = false,
-    emptyHint: string = ''
-  ): void {
+  private saveFeedToCache(mid: number, fType: string, list: DynamicFeedItem[], offset: string, hasMore: boolean, pageNum: number): void {
     const key: string = this.feedCacheKey(mid, fType);
-    if (list.length === 0 && !confirmedEmpty) {
+    if (list.length === 0) {
       this.feedCache.delete(key);
       return;
     }
@@ -1019,9 +901,7 @@ export struct DynamicTabPage {
       offset: offset,
       hasMore: hasMore,
       pageNum: pageNum,
-      savedAt: Date.now(),
-      confirmedEmpty: list.length === 0 ? true : undefined,
-      emptyHint: list.length === 0 && emptyHint !== '' ? emptyHint : undefined
+      savedAt: Date.now()
     });
   }
 
@@ -1050,53 +930,6 @@ export struct DynamicTabPage {
       clearTimeout(this.followSnapTimer);
       this.followSnapTimer = -1;
     }
-  }
-
-  private clearFollowLoadingWatchdog(): void {
-    if (this.followLoadingWatchdogTimer >= 0) {
-      clearTimeout(this.followLoadingWatchdogTimer);
-      this.followLoadingWatchdogTimer = -1;
-    }
-  }
-
-  private clearPostCommitExpandTimer(): void {
-    if (this.postCommitExpandTimer >= 0) {
-      clearTimeout(this.postCommitExpandTimer);
-      this.postCommitExpandTimer = -1;
-    }
-  }
-
-  private armFollowLoadingWatchdog(reqSeq: number, targetMid: number, targetType: string): void {
-    this.clearFollowLoadingWatchdog();
-    this.followLoadingWatchdogTimer = setTimeout(() => {
-      this.followLoadingWatchdogTimer = -1;
-      if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid ||
-        (targetMid === 0 && this.filterType !== targetType)) {
-        return;
-      }
-      if (this.loading && this.items.length === 0) {
-        this.loading = false;
-        this.followLoadingSkeletonOn = false;
-        this.refreshing = false;
-        this.loadingMore = false;
-        if (this.errorMsg === '') {
-          this.errorMsg = '加载超时，请点击重新加载';
-        }
-      }
-    }, DYN_FOLLOW_LOADING_WATCHDOG_MS);
-  }
-
-  private schedulePostCommitWindowExpand(reqSeq: number): void {
-    this.clearPostCommitExpandTimer();
-    this.postCommitExpandTimer = setTimeout(() => {
-      this.postCommitExpandTimer = -1;
-      if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.dragActive || this.followSnapping) {
-        return;
-      }
-      if (this.items.length > 0) {
-        this.syncMasonryWindows(this.lastWindowScrollY, true);
-      }
-    }, 64);
   }
 
   private clearFollowNeighborState(): void {
@@ -1128,7 +961,6 @@ export struct DynamicTabPage {
 
   private resetDragVisualState(): void {
     this.followAnimGen += 1;
-    this.clearPostCommitExpandTimer();
     this.clearFollowNeighborState();
     this.setSlotMounted(this.activeSlot, true);
     this.setSlotX(this.activeSlot, 0);
@@ -1138,9 +970,7 @@ export struct DynamicTabPage {
     this.dragArmed = false;
     this.dragCommittedInGesture = false;
     this.dragDirection = 0;
-    this.curDragDirection = 0;
     this.dragOffsetX = 0;
-    this.curDragOffsetX = 0;
     this.exitingDragX = 0;
     this.horizBarTouchActive = false;
   }
@@ -1204,9 +1034,7 @@ export struct DynamicTabPage {
       next,
       this.resolvedCols,
       this.layoutMode,
-      this.cardWidthVp,
-      this.playerInfoBoxStyle,
-      this.winWidthVp
+      this.cardWidthVp
     );
     this.followNeighborBuckets = masonry.buckets;
     this.followNeighborEstMaxColH = masonry.maxColHeight;
@@ -1243,40 +1071,19 @@ export struct DynamicTabPage {
         DynamicStatStore.recordServerItems(page.items);
       }
       if (page.error === '' || page.filteredAll === true) {
-        this.saveFeedToCache(
-          targetMid,
-          targetType,
-          page.items,
-          page.offset,
-          page.hasMore,
-          resolvedPageNum,
-          page.items.length === 0,
-          page.filteredAll === true ? '' : page.error
-        );
+        this.saveFeedToCache(targetMid, targetType, page.items, page.offset, page.hasMore, resolvedPageNum);
       }
-      const matchesNeighbor: boolean = this.followNeighborMid === targetMid &&
-        (targetMid > 0 || this.followNeighborIdx === 0);
-      if (matchesNeighbor) {
+      if (this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
+        this.followNeighborLoading = false;
         this.followNeighborFetchedReady = true;
         this.followNeighborError = page.filteredAll === true ? '' : page.error;
-        this.followNeighborOffset = page.offset;
-        this.followNeighborHasMore = page.hasMore;
-        this.followNeighborPageNum = resolvedPageNum;
-        if (!shouldDeferFollowNeighborUiUpdate(this.followSnapping, this.dragActive)) {
-          this.followNeighborLoading = false;
-          this.setFollowNeighborPreviewItems(page.items, page.offset, page.hasMore, resolvedPageNum);
-        }
+        this.setFollowNeighborPreviewItems(page.items, page.offset, page.hasMore, resolvedPageNum);
       }
       return page;
     }).catch(() => {
-      const matchesNeighbor: boolean = !this.pageDisposed &&
-        this.followNeighborMid === targetMid &&
-        (targetMid > 0 || this.followNeighborIdx === 0);
-      if (matchesNeighbor) {
+      if (!this.pageDisposed && this.followNeighborIdx === targetIdx && this.followNeighborMid === targetMid) {
+        this.followNeighborLoading = false;
         this.followNeighborFetchedReady = true;
-        if (!shouldDeferFollowNeighborUiUpdate(this.followSnapping, this.dragActive)) {
-          this.followNeighborLoading = false;
-        }
       }
       return null;
     }).finally(() => {
@@ -1298,24 +1105,9 @@ export struct DynamicTabPage {
     const targetType: string = targetMid > 0 ? 'all' : this.filterType;
     const cacheKey: string = this.feedCacheKey(targetMid, targetType);
     const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
-    const nowMs: number = Date.now();
-    const hasCachedItems: boolean = cached !== undefined && cached.items.length > 0;
-    const cacheFresh: boolean = hasCachedItems && cached !== undefined && (nowMs - cached.savedAt) < 120000;
-    const emptyCacheFresh: boolean = cached !== undefined &&
-      isDynamicEmptyCacheFresh(cached.confirmedEmpty, cached.savedAt, nowMs);
-    const hasInFlight: boolean = this.prefetchInFlight.has(cacheKey);
     const sameNeighbor: boolean = this.followNeighborIdx === targetIdx &&
       this.followNeighborDir === dir &&
       this.followNeighborMid === targetMid;
-
-    if (shouldReusePreparedFollowNeighbor(
-      sameNeighbor,
-      this.followNeighborFetchedReady,
-      hasInFlight,
-      cacheFresh || emptyCacheFresh
-    )) {
-      return;
-    }
 
     if (!sameNeighbor) {
       this.followNeighborIdx = targetIdx;
@@ -1323,22 +1115,9 @@ export struct DynamicTabPage {
       this.followNeighborMid = targetMid;
       this.followNeighborError = '';
       this.followNeighborFetchedReady = false;
-      if (hasCachedItems && cached !== undefined) {
+      if (cached !== undefined && cached.items.length > 0) {
         this.followNeighborLoading = false;
         this.setFollowNeighborPreviewItems(cached.items, cached.offset, cached.hasMore, cached.pageNum);
-      } else if (emptyCacheFresh && cached !== undefined) {
-        this.followNeighborItemById = new Map<string, DynamicFeedItem>();
-        this.followNeighborIndexById = new Map<string, number>();
-        this.followNeighborItems = [];
-        this.followNeighborBuckets = [];
-        this.followNeighborWindows = [];
-        this.followNeighborEstMaxColH = 0;
-        this.followNeighborOffset = cached.offset;
-        this.followNeighborHasMore = cached.hasMore;
-        this.followNeighborPageNum = cached.pageNum;
-        this.followNeighborError = cached.emptyHint ?? '';
-        this.followNeighborFetchedReady = true;
-        this.followNeighborLoading = false;
       } else {
         this.followNeighborItemById = new Map<string, DynamicFeedItem>();
         this.followNeighborIndexById = new Map<string, number>();
@@ -1353,7 +1132,8 @@ export struct DynamicTabPage {
       }
     }
 
-    if (shouldPrefetch && !cacheFresh && !emptyCacheFresh && !this.followNeighborFetchedReady && BiliHttp.hasLoginCookie()) {
+    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+    if (shouldPrefetch && !cacheFresh && BiliHttp.hasLoginCookie()) {
       void this.prefetchUpFeedForKey(targetIdx, targetMid, targetType);
     }
   }
@@ -1369,7 +1149,6 @@ export struct DynamicTabPage {
       (nextMid === 0 && this.filterType !== nextType)) {
       return;
     }
-    this.clearFollowLoadingWatchdog();
     if (page !== null) {
       this.loading = false;
       this.followLoadingSkeletonOn = false;
@@ -1380,22 +1159,17 @@ export struct DynamicTabPage {
       this.hasMore = page.hasMore;
       this.pageNum = resolvedPageNum;
       this.errorMsg = page.filteredAll === true ? '' : page.error;
-      this.setDynamicItems(page.items, true, true);
-      this.schedulePostCommitWindowExpand(reqSeq);
+      this.setDynamicItems(page.items);
     } else if (!keepExistingOnNull) {
       void this.loadFeed(true);
     }
   }
 
   private commitFollowSwitch(nextIdx: number, forceSyncPos: boolean = false): void {
-    this.clearFollowLoadingWatchdog();
-    this.clearPostCommitExpandTimer();
     const total: number = this.upList.length + 1;
     if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx) {
       this.dragOffsetX = 0;
-      this.curDragOffsetX = 0;
       this.dragDirection = 0;
-      this.curDragDirection = 0;
       this.setSlotX(this.activeSlot, 0);
       this.setSlotY(this.activeSlot, 0);
       this.clearFollowNeighborState();
@@ -1409,38 +1183,33 @@ export struct DynamicTabPage {
     const nextType: string = nextMid > 0 ? 'all' : this.filterType;
     const cacheKey: string = this.feedCacheKey(nextMid, nextType);
     const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
-    const nowMs: number = Date.now();
     const hasCachedItems: boolean = cached !== undefined && cached.items.length > 0;
-    const cacheFresh: boolean = hasCachedItems && cached !== undefined && (nowMs - cached.savedAt) < 120000;
-    const emptyCacheFresh: boolean = cached !== undefined &&
-      isDynamicEmptyCacheFresh(cached.confirmedEmpty, cached.savedAt, nowMs);
+    const cacheFresh: boolean = hasCachedItems && cached !== undefined && (Date.now() - cached.savedAt) < 120000;
     const reqSeq: number = ++this.feedReqSeq;
 
     const oldSlot: number = this.activeSlot;
     const promotedSlot: number = resolveOtherFollowSlot(oldSlot);
     const sameNeighborSlot: boolean = this.isSlotMounted(promotedSlot) &&
-      this.followNeighborMid === nextMid &&
-      (nextMid > 0 || this.followNeighborIdx === 0);
+      this.followNeighborIdx === nextIdx &&
+      this.followNeighborMid === nextMid;
 
     // 抢在 clearFollowNeighborState 之前捕获已渲染的相邻槽位数据，供原地晋升零重建复用
     const prevNeighborItems: DynamicFeedItem[] = this.followNeighborItems;
     const prevNeighborBuckets: DynBucketEntry[][] = this.followNeighborBuckets;
-    const prevNeighborWindows: ViewportWindowSlice[] = this.followNeighborWindows;
     const prevNeighborItemMap: Map<string, DynamicFeedItem> = this.followNeighborItemById;
     const prevNeighborIdxMap: Map<string, number> = this.followNeighborIndexById;
     const prevNeighborMaxH: number = this.followNeighborEstMaxColH;
-    const prevNeighborReady: boolean = sameNeighborSlot && this.followNeighborFetchedReady;
+    const prevNeighborReady: boolean = sameNeighborSlot && this.followNeighborFetchedReady && !this.followNeighborLoading;
     const prevNeighborError: string = this.followNeighborError;
     const prevNeighborOffset: string = this.followNeighborOffset;
     const prevNeighborHasMore: boolean = this.followNeighborHasMore;
     const prevNeighborPageNum: number = this.followNeighborPageNum;
-    const prevNeighborHasItems: boolean = sameNeighborSlot && prevNeighborItems.length > 0;
     const alreadyCenteredTarget: boolean = this.followCenteredTargetIdx === nextIdx;
 
     const cacheAction: FollowCommitCacheAction = resolveFollowCommitCacheAction(
-      hasCachedItems || prevNeighborHasItems,
-      cacheFresh || (!hasCachedItems && prevNeighborHasItems),
-      (prevNeighborReady && prevNeighborItems.length === 0) || emptyCacheFresh
+      hasCachedItems,
+      cacheFresh,
+      prevNeighborReady && prevNeighborItems.length === 0
     );
 
     // 双槽原地晋升：滑入到位的相邻槽位直接成为活跃槽位，旧槽位已在屏外静默卸载，卡片与图片零重建零闪烁
@@ -1448,9 +1217,7 @@ export struct DynamicTabPage {
     this.dragActive = false;
     this.dragArmed = false;
     this.dragDirection = 0;
-    this.curDragDirection = 0;
     this.dragOffsetX = 0;
-    this.curDragOffsetX = 0;
     this.exitingDragX = 0;
 
     if (sameNeighborSlot) {
@@ -1471,51 +1238,45 @@ export struct DynamicTabPage {
     this.errorMsg = '';
     this.refreshing = false;
     this.loadingMore = false;
-    this.lastWindowScrollY = 0;
 
-    if (cacheAction === 'use_cache' || cacheAction === 'use_stale_and_refresh') {
-      const adoptedItems: DynamicFeedItem[] = (cached !== undefined && cached.items.length > 0)
-        ? cached.items
-        : prevNeighborItems;
+    if ((cacheAction === 'use_cache' || cacheAction === 'use_stale_and_refresh') && cached !== undefined) {
       this.loading = false;
       this.followLoadingSkeletonOn = false;
-      this.nextOffset = cached !== undefined ? cached.offset : prevNeighborOffset;
-      this.hasMore = cached !== undefined ? cached.hasMore : prevNeighborHasMore;
-      this.pageNum = cached !== undefined ? cached.pageNum : prevNeighborPageNum;
+      this.nextOffset = cached.offset;
+      this.hasMore = cached.hasMore;
+      this.pageNum = cached.pageNum;
       const canAdoptBuckets: boolean = sameNeighborSlot &&
         prevNeighborBuckets.length === this.resolvedCols &&
-        prevNeighborItems.length === adoptedItems.length &&
+        prevNeighborItems.length === cached.items.length &&
         prevNeighborItems.length > 0 &&
-        prevNeighborItems[0].id === adoptedItems[0].id;
+        prevNeighborItems[0].id === cached.items[0].id;
       if (canAdoptBuckets) {
         this.itemById = prevNeighborItemMap;
         this.indexById = prevNeighborIdxMap;
         this.items = prevNeighborItems;
         this.columnBuckets = prevNeighborBuckets;
         this.estMaxColH = prevNeighborMaxH;
-        this.colWindows = prevNeighborWindows.length === this.resolvedCols
-          ? prevNeighborWindows
-          : this.buildMasonryWindowsForBuckets(this.columnBuckets, 0, true, false);
-        this.schedulePostCommitWindowExpand(reqSeq);
+        this.dynItemRev += 1;
+        this.lastWindowScrollY = 0;
+        this.colWindows = this.buildMasonryWindowsForBuckets(this.columnBuckets, 0, false);
       } else {
-        this.setDynamicItems(adoptedItems.slice(), true, true);
-        this.schedulePostCommitWindowExpand(reqSeq);
+        this.setDynamicItems(cached.items.slice());
       }
     } else if (cacheAction === 'keep_empty') {
       this.loading = false;
       this.followLoadingSkeletonOn = false;
-      this.nextOffset = cached !== undefined ? cached.offset : prevNeighborOffset;
-      this.hasMore = cached !== undefined ? cached.hasMore : prevNeighborHasMore;
-      this.pageNum = cached !== undefined ? cached.pageNum : prevNeighborPageNum;
-      this.errorMsg = prevNeighborError !== '' ? prevNeighborError : (cached?.emptyHint ?? '');
-      this.setDynamicItems([], true);
+      this.nextOffset = prevNeighborOffset;
+      this.hasMore = prevNeighborHasMore;
+      this.pageNum = prevNeighborPageNum;
+      this.errorMsg = prevNeighborError;
+      this.setDynamicItems([]);
     } else {
       this.loading = true;
       this.followLoadingSkeletonOn = true;
       this.nextOffset = '';
       this.hasMore = false;
       this.pageNum = 1;
-      this.setDynamicItems([], true);
+      this.setDynamicItems([]);
     }
 
     // clearFollowNeighborState 会卸载非活跃槽位（即刚才移出屏外的 oldSlot）并重置临时状态
@@ -1541,6 +1302,7 @@ export struct DynamicTabPage {
       } catch (_e) {
         this.scroller.scrollEdge(Edge.Top);
       }
+      this.syncMasonryWindows(0, true);
     }
 
     if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
@@ -1548,7 +1310,6 @@ export struct DynamicTabPage {
     }
 
     if (cacheAction === 'fetch_loading') {
-      this.armFollowLoadingWatchdog(reqSeq, nextMid, nextType);
       const inflight: Promise<DynamicFeedPage | null> | undefined = this.prefetchInFlight.get(cacheKey);
       if (inflight !== undefined) {
         void inflight.then((page: DynamicFeedPage | null) => {
@@ -1574,7 +1335,6 @@ export struct DynamicTabPage {
   ): void {
     this.clearFollowSnapTimer();
     const gen: number = ++this.followAnimGen;
-    let settled: boolean = false;
     this.followSnapping = true;
     this.followSnapTargetIdx = commitTargetIdx;
     const activeS: number = this.activeSlot;
@@ -1590,11 +1350,9 @@ export struct DynamicTabPage {
     }
 
     const finalize = (forceFlush: boolean): void => {
-      if (settled || this.pageDisposed || gen !== this.followAnimGen) {
+      if (this.pageDisposed || gen !== this.followAnimGen) {
         return;
       }
-      settled = true;
-      this.followAnimGen += 1;
       this.clearFollowSnapTimer();
       if (commitTargetIdx >= 0) {
         if (forceFlush) {
@@ -1607,9 +1365,7 @@ export struct DynamicTabPage {
       } else {
         const applyCancel = (): void => {
           this.dragOffsetX = 0;
-          this.curDragOffsetX = 0;
           this.dragDirection = 0;
-          this.curDragDirection = 0;
           this.setSlotX(activeS, 0);
           this.setSlotY(activeS, 0);
           this.clearFollowNeighborState();
@@ -1624,7 +1380,7 @@ export struct DynamicTabPage {
 
     const curActiveX: number = this.slotXOf(activeS);
     if (baseSnapDurMs <= 0 || Math.abs(curActiveX - targetOffsetX) < 0.5) {
-      this.curDragOffsetX = targetOffsetX;
+      this.dragOffsetX = targetOffsetX;
       this.setSlotX(activeS, targetOffsetX);
       if (this.isSlotMounted(neighborS)) {
         this.setSlotX(neighborS, neighborTargetX);
@@ -1643,7 +1399,7 @@ export struct DynamicTabPage {
           finalize(false);
         }
       }, () => {
-        this.curDragOffsetX = targetOffsetX;
+        this.dragOffsetX = targetOffsetX;
         this.setSlotX(activeS, targetOffsetX);
         if (this.isSlotMounted(neighborS)) {
           this.setSlotX(neighborS, neighborTargetX);
@@ -1691,8 +1447,6 @@ export struct DynamicTabPage {
     if (!this.loggedIn || this.upList.length === 0 || this.horizBarTouchActive || this.commentSheetOpen || this.composeSheetOpen) {
       return;
     }
-    PlayPreloadCache.cancelAllUnconfirmedTouchPrewarms();
-    this.clearPostCommitExpandTimer();
     if (this.followSnapping) {
       // 连续快滑中断上一轮平滑滑入：立即 0ms 落盘目标槽位，确保连滑不丢手势且零跳闪
       const pendingTarget: number = this.followSnapTargetIdx;
@@ -1703,24 +1457,17 @@ export struct DynamicTabPage {
           this.commitFollowSwitch(pendingTarget, true);
         } else {
           this.dragOffsetX = 0;
-          this.curDragOffsetX = 0;
           this.dragDirection = 0;
-          this.curDragDirection = 0;
           this.setSlotX(this.activeSlot, 0);
           this.setSlotY(this.activeSlot, 0);
           this.clearFollowNeighborState();
         }
       });
-    } else {
-      // 无条件推进动画代次，拦截上一轮已由定时器兜底落盘的晚到 onFinish 回调
-      this.followAnimGen += 1;
     }
     this.paneSlideTransitionOn = false;
     this.dragCommittedInGesture = false;
     this.dragActive = true;
     this.dragArmed = false;
-    this.curDragOffsetX = 0;
-    this.curDragDirection = 0;
     if (this.activeDynSwipeMode() === DYN_SWIPE_FOLLOW) {
       let curScrollY: number = 0;
       try {
@@ -1758,46 +1505,31 @@ export struct DynamicTabPage {
     if (evalRes.shouldLoadMoreUps) {
       void this.loadMoreUps();
     }
-    this.curDragDirection = evalRes.dragDirection;
-    this.curDragOffsetX = evalRes.dragOffsetX;
-    if (Math.abs(this.slotXOf(this.activeSlot) - evalRes.dragOffsetX) >= 0.25) {
-      this.setSlotX(this.activeSlot, evalRes.dragOffsetX);
-    }
-
-    if (mode === DYN_SWIPE_FOLLOW) {
-      const neighborSlot: number = resolveOtherFollowSlot(this.activeSlot);
-      if (evalRes.showNeighborPane && evalRes.targetIdx >= 0 && evalRes.dragDirection !== 0) {
-        this.prepareFollowNeighbor(evalRes.targetIdx, evalRes.dragDirection, evalRes.shouldPrefetchTarget);
-        if (this.slotYOf(neighborSlot) !== this.followNeighborTopY) {
-          this.setSlotY(neighborSlot, this.followNeighborTopY);
-        }
-        if (Math.abs(this.slotXOf(neighborSlot) - evalRes.neighborOffsetX) >= 0.25) {
-          this.setSlotX(neighborSlot, evalRes.neighborOffsetX);
-        }
-        if (!this.isSlotMounted(neighborSlot)) {
-          this.setSlotMounted(neighborSlot, true);
-        }
-      } else if (this.followNeighborIdx >= 0 || this.isSlotMounted(neighborSlot)) {
-        this.clearFollowNeighborState();
-      }
-      return;
-    }
-
-    if (this.dragDirection !== evalRes.dragDirection) {
-      this.dragDirection = evalRes.dragDirection;
-    }
-    if (Math.abs(this.dragOffsetX - evalRes.dragOffsetX) >= 0.25) {
-      this.dragOffsetX = evalRes.dragOffsetX;
-    }
+    this.dragDirection = evalRes.dragDirection;
+    this.dragOffsetX = evalRes.dragOffsetX;
+    this.setSlotX(this.activeSlot, evalRes.dragOffsetX);
 
     if (evalRes.shouldCommitImmediately && evalRes.targetIdx >= 0) {
       this.dragArmed = false;
       this.dragCommittedInGesture = true;
       this.dragActive = false;
       this.dragDirection = 0;
-      this.curDragDirection = 0;
       this.lastHorizSwipeEndAt = Date.now();
       this.selectUpIndex(evalRes.targetIdx, evalRes.commitFromDragX);
+      return;
+    }
+
+    if (mode === DYN_SWIPE_FOLLOW) {
+      this.dragArmed = false;
+      const neighborSlot: number = resolveOtherFollowSlot(this.activeSlot);
+      if (evalRes.showNeighborPane && evalRes.targetIdx >= 0 && evalRes.dragDirection !== 0) {
+        this.prepareFollowNeighbor(evalRes.targetIdx, evalRes.dragDirection, evalRes.shouldPrefetchTarget);
+        this.setSlotY(neighborSlot, this.followNeighborTopY);
+        this.setSlotX(neighborSlot, evalRes.neighborOffsetX);
+        this.setSlotMounted(neighborSlot, true);
+      } else if (this.followNeighborIdx >= 0 || this.isSlotMounted(neighborSlot)) {
+        this.clearFollowNeighborState();
+      }
       return;
     }
 
@@ -1820,13 +1552,13 @@ export struct DynamicTabPage {
     }
     const rawX: number = ev !== null && Number.isFinite(ev.offsetX) ? ev.offsetX : this.lastRawDragX;
     const vx: number = ev !== null && Number.isFinite(ev.velocityX) ? ev.velocityX : 0;
-    const mode: DynamicSwipeMode = this.activeDynSwipeMode();
-    const curDragX: number = mode === DYN_SWIPE_FOLLOW ? this.curDragOffsetX : this.dragOffsetX;
-    const prevDir: number = mode === DYN_SWIPE_FOLLOW ? this.curDragDirection : this.dragDirection;
+    const curDragX: number = this.dragOffsetX;
+    const prevDir: number = this.dragDirection;
     this.dragActive = false;
     this.dragArmed = false;
     this.lastHorizSwipeEndAt = Date.now();
 
+    const mode: DynamicSwipeMode = this.activeDynSwipeMode();
     const decision: DynamicSwipeReleaseDecision = evaluateDynamicSwipeRelease(
       mode,
       rawX,
@@ -1860,7 +1592,6 @@ export struct DynamicTabPage {
 
     if (decision.commit && decision.targetIdx >= 0) {
       this.dragDirection = 0;
-      this.curDragDirection = 0;
       this.selectUpIndex(decision.targetIdx, decision.legacyFromDragX);
       return;
     }
@@ -1868,17 +1599,13 @@ export struct DynamicTabPage {
     try {
       this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
         this.dragOffsetX = 0;
-        this.curDragOffsetX = 0;
         this.setSlotX(this.activeSlot, 0);
         this.dragDirection = 0;
-        this.curDragDirection = 0;
       });
     } catch (_e) {
       this.dragOffsetX = 0;
-      this.curDragOffsetX = 0;
       this.setSlotX(this.activeSlot, 0);
       this.dragDirection = 0;
-      this.curDragDirection = 0;
     }
   }
 
@@ -1894,7 +1621,6 @@ export struct DynamicTabPage {
       const cached: DynFeedCacheEntry | undefined = this.feedCache.get(nextKey);
       const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
       this.feedReqSeq += 1;
-      this.clearFollowLoadingWatchdog();
       this.followLoadingSkeletonOn = false;
       if (cacheFresh && cached !== undefined) {
         this.loading = false;
@@ -1904,10 +1630,9 @@ export struct DynamicTabPage {
         this.nextOffset = cached.offset;
         this.hasMore = cached.hasMore;
         this.pageNum = cached.pageNum;
-        this.setDynamicItems(cached.items.slice(), true, true);
-        this.schedulePostCommitWindowExpand(this.feedReqSeq);
+        this.setDynamicItems(cached.items.slice());
       } else {
-        this.setDynamicItems([], true);
+        this.setDynamicItems([]);
       }
       this.exitingDragX = 0;
       this.dragOffsetX = 0;
@@ -1934,11 +1659,6 @@ export struct DynamicTabPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.likingDynIds.clear();
-    this.clearFollowLoadingWatchdog();
-    this.clearPostCommitExpandTimer();
-    this.pullRefreshCtrl.reset();
-    disposeHiddenRefreshContent(this.hiddenRefreshContent);
-    this.hiddenRefreshContent = undefined;
     this.resetDragVisualState();
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     if (this.hdrTimer >= 0) {
@@ -2177,9 +1897,6 @@ export struct DynamicTabPage {
     const targetMid: number = this.selectedMid;
     const targetType: string = targetMid > 0 ? 'all' : this.filterType;
     const curUp: DynamicUpItem | null = targetMid > 0 ? this.selectedUpItem() : null;
-    if (reset && this.loading) {
-      this.armFollowLoadingWatchdog(reqSeq, targetMid, targetType);
-    }
     try {
       const page: DynamicFeedPage = await BiliUserApi.fetchDynamicFeed(
         targetMid,
@@ -2208,19 +1925,9 @@ export struct DynamicTabPage {
         DynamicStatStore.recordServerItems(page.items);
       }
       if (reset) {
-        this.setDynamicItems(page.items, true, true);
-        this.schedulePostCommitWindowExpand(reqSeq);
-        if (page.error === '' || page.filteredAll === true) {
-          this.saveFeedToCache(
-            targetMid,
-            targetType,
-            page.items,
-            this.nextOffset,
-            this.hasMore,
-            this.pageNum,
-            page.items.length === 0,
-            page.filteredAll === true ? '' : page.error
-          );
+        this.setDynamicItems(page.items);
+        if (page.error === '') {
+          this.saveFeedToCache(targetMid, targetType, page.items, this.nextOffset, this.hasMore, this.pageNum);
         }
         if (targetMid === 0 && targetType === 'all' && (page.error === '' || page.filteredAll === true)) {
           const topBaseline: string = (page.updateBaseline !== undefined && page.updateBaseline !== '')
@@ -2247,7 +1954,6 @@ export struct DynamicTabPage {
       }
     } finally {
       if (!this.pageDisposed && reqSeq === this.feedReqSeq && this.selectedMid === targetMid && (targetMid !== 0 || this.filterType === targetType)) {
-        this.clearFollowLoadingWatchdog();
         this.loading = false;
         this.followLoadingSkeletonOn = false;
         this.refreshing = false;
@@ -2301,27 +2007,20 @@ export struct DynamicTabPage {
     const nextType: string = nextMid > 0 ? 'all' : this.filterType;
     const cacheKey: string = this.feedCacheKey(nextMid, nextType);
     const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
-    const nowMs: number = Date.now();
-    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (nowMs - cached.savedAt) < 120000;
-    const emptyCacheFresh: boolean = cached !== undefined &&
-      isDynamicEmptyCacheFresh(cached.confirmedEmpty, cached.savedAt, nowMs);
+    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
 
     this.followAnimGen += 1;
-    this.clearFollowLoadingWatchdog();
-    this.clearPostCommitExpandTimer();
     this.clearFollowNeighborState();
     this.paneSlideTransitionOn = true;
     this.followLoadingSkeletonOn = false;
     this.dragActive = false;
     this.dragArmed = false;
     this.dragDirection = 0;
-    this.curDragDirection = 0;
     this.exitingDragX = fromDragX;
-    const switchSeq: number = ++this.feedReqSeq;
+    this.feedReqSeq += 1;
 
     const applySwitch = (): void => {
       this.dragOffsetX = 0;
-      this.curDragOffsetX = 0;
       this.setSlotX(this.activeSlot, 0);
       this.setSlotY(this.activeSlot, 0);
       this.slideForward = forward;
@@ -2330,27 +2029,18 @@ export struct DynamicTabPage {
       this.errorMsg = '';
       this.refreshing = false;
       this.loadingMore = false;
-      this.lastWindowScrollY = 0;
       if (cacheFresh && cached !== undefined) {
         this.loading = false;
         this.nextOffset = cached.offset;
         this.hasMore = cached.hasMore;
         this.pageNum = cached.pageNum;
-        this.setDynamicItems(cached.items.slice(), true, true);
-        this.schedulePostCommitWindowExpand(switchSeq);
-      } else if (emptyCacheFresh && cached !== undefined) {
-        this.loading = false;
-        this.nextOffset = cached.offset;
-        this.hasMore = cached.hasMore;
-        this.pageNum = cached.pageNum;
-        this.errorMsg = cached.emptyHint ?? '';
-        this.setDynamicItems([], true);
+        this.setDynamicItems(cached.items.slice());
       } else {
         this.loading = true;
         this.nextOffset = '';
         this.hasMore = false;
         this.pageNum = 1;
-        this.setDynamicItems([], true);
+        this.setDynamicItems([]);
       }
       this.setSlotPaneKey(this.activeSlot, 'dyn_' + nextMid + '_' + nextType + '_' + Date.now());
     };
@@ -2371,7 +2061,7 @@ export struct DynamicTabPage {
     if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
       void this.loadMoreUps();
     }
-    if (!cacheFresh && !emptyCacheFresh) {
+    if (!cacheFresh) {
       void this.loadFeed(true);
     }
   }
@@ -2902,15 +2592,15 @@ export struct DynamicTabPage {
         Text(this.composeRepostTarget !== null ? '转发动态' : '发布新动态')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.pal.fg)
+          .fontColor(Tokens.fg)
         Blank()
         Text(this.composeSending ? '发送中...' : '发布')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
+          .fontColor(Tokens.accentInk)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
+          .backgroundColor(Tokens.accent)
           .opacity(this.composeSending ? 0.6 : 1)
           .onClick(() => {
             this.submitCompose();
@@ -2923,17 +2613,17 @@ export struct DynamicTabPage {
           Text('@' + this.composeRepostTarget.authorName)
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.accent)
+            .fontColor(Tokens.accent)
           Text(this.composeRepostTarget.text !== '' ? this.composeRepostTarget.text : this.composeRepostTarget.videoTitle)
             .fontSize(Tokens.fsFoot)
-            .fontColor(this.pal.dim)
+            .fontColor(Tokens.dim)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .width('100%')
         .padding(10)
         .borderRadius(Tokens.rMd)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(Tokens.surface2)
         .alignItems(HorizontalAlign.Start)
       }
 
@@ -2967,7 +2657,7 @@ export struct DynamicTabPage {
                   .height(68)
                   .borderRadius(8)
                   .objectFit(ImageFit.Cover)
-                  .backgroundColor(this.pal.surface2)
+                  .backgroundColor(Tokens.surface2)
                 Stack({ alignContent: Alignment.Center }) {
                   SymbolGlyph($r('sys.symbol.xmark')).fontSize(10).fontColor(['#FFFFFF'])
                 }
@@ -2997,29 +2687,29 @@ export struct DynamicTabPage {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
               .fontSize(15)
-              .fontColor([this.pal.accent])
+              .fontColor([Tokens.accent])
             Text(this.composeUploading ? '上传中...' : ('加图片 (' + this.composePics.length + '/9)'))
               .fontSize(12)
-              .fontColor(this.pal.accent)
+              .fontColor(Tokens.accent)
           }
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accentSoft)
+          .backgroundColor(Tokens.accentSoft)
           .onClick(() => { void this.pickComposeImages(); })
         }
 
         Row({ space: 5 }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(15)
-            .fontColor([this.composeEmoteOpen ? this.pal.accent : this.pal.dim])
+            .fontColor([this.composeEmoteOpen ? Tokens.accent : Tokens.dim])
           Text('表情')
             .fontSize(12)
-            .fontColor(this.composeEmoteOpen ? this.pal.accent : this.pal.dim)
+            .fontColor(this.composeEmoteOpen ? Tokens.accent : Tokens.dim)
         }
         .id('dyn_tab_compose_emote_btn')
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(this.composeEmoteOpen ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.composeEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
         .onClick(() => {
           Haptics.tick();
           if (!this.composeEmoteOpen) {
@@ -3049,16 +2739,16 @@ export struct DynamicTabPage {
         Text('动态评论')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.pal.fg)
+          .fontColor(Tokens.fg)
         Blank()
         Row({ space: 6 }) {
           Text('按热度')
             .fontSize(Tokens.fsCaption)
             .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
+            .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
+            .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
             .onClick(() => {
               if (this.commentSortMode !== 3 && this.commentTarget !== null) {
                 Haptics.tick();
@@ -3069,10 +2759,10 @@ export struct DynamicTabPage {
           Text('按时间')
             .fontSize(Tokens.fsCaption)
             .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
+            .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
+            .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
             .onClick(() => {
               if (this.commentSortMode !== 2 && this.commentTarget !== null) {
                 Haptics.tick();
@@ -3104,7 +2794,7 @@ export struct DynamicTabPage {
 
       if (this.commentsLoading) {
         Column() {
-          LoadingProgress().width(28).height(28).color(this.pal.accent)
+          LoadingProgress().width(28).height(28).color(Tokens.accent)
         }
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
@@ -3112,7 +2802,7 @@ export struct DynamicTabPage {
         Column() {
           Text('暂无评论，来抢个沙发')
             .fontSize(Tokens.fsFoot)
-            .fontColor(this.pal.dim2)
+            .fontColor(Tokens.dim2)
         }
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
@@ -3151,7 +2841,7 @@ export struct DynamicTabPage {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.pal.dim)
+                        .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .flexShrink(1)
@@ -3165,7 +2855,7 @@ export struct DynamicTabPage {
                           .fontColor('#FFFFFF')
                           .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                           .borderRadius(4)
-                          .backgroundColor(this.pal.accent)
+                          .backgroundColor(Tokens.accent)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -3176,27 +2866,27 @@ export struct DynamicTabPage {
                           .fontColor('#FFFFFF')
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(this.pal.levelBg)
+                          .backgroundColor(Tokens.levelBg)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
                       if (c.isTop) {
                         Text('置顶')
                           .fontSize(9.5)
-                          .fontColor(this.pal.accent)
+                          .fontColor(Tokens.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(this.pal.accentSoft)
+                          .backgroundColor(Tokens.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
                       if (c.upLiked === true) {
                         Text('UP赞过')
                           .fontSize(9.5)
-                          .fontColor(this.pal.accent)
+                          .fontColor(Tokens.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
-                          .backgroundColor(this.pal.accentSoft)
+                          .backgroundColor(Tokens.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
@@ -3211,7 +2901,7 @@ export struct DynamicTabPage {
                     .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(11)
-                      .fontColor(this.pal.dim2)
+                      .fontColor(Tokens.dim2)
                       .maxLines(1)
                       .flexShrink(0)
                   }
@@ -3220,7 +2910,7 @@ export struct DynamicTabPage {
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
-                    fontColorVal: this.pal.fg,
+                    fontColorVal: Tokens.fg,
                     lineHeightVal: 20,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
@@ -3252,10 +2942,10 @@ export struct DynamicTabPage {
                         Row({ space: 2 }) {
                           SymbolGlyph($r('sys.symbol.nosign'))
                             .fontSize(12)
-                            .fontColor([this.pal.dim2])
+                            .fontColor([Tokens.dim2])
                           Text('拉黑')
                             .fontSize(11)
-                            .fontColor(this.pal.dim2)
+                            .fontColor(Tokens.dim2)
                         }
                         .id('dyntab_comment_block_btn_' + c.rpid)
                         .padding({ top: 3, bottom: 2, left: 6, right: 2 })
@@ -3269,10 +2959,10 @@ export struct DynamicTabPage {
                         Row({ space: 2 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
                             .fontSize(12)
-                            .fontColor([this.pal.dim2])
+                            .fontColor([Tokens.dim2])
                           Text('删除')
                             .fontSize(11)
-                            .fontColor(this.pal.dim2)
+                            .fontColor(Tokens.dim2)
                         }
                         .padding({ top: 3, bottom: 2, left: 6, right: 2 })
                         .alignItems(VerticalAlign.Center)
@@ -3356,12 +3046,12 @@ export struct DynamicTabPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
               .fontSize(17)
-              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
+              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
           }
           .width(36)
           .height(36)
           .borderRadius(18)
-          .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+          .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
           .onClick(() => {
             Haptics.tap();
             void this.pickDynCommentPics();
@@ -3371,10 +3061,10 @@ export struct DynamicTabPage {
             .layoutWeight(1)
             .constraintSize({ minHeight: 38, maxHeight: 108 })
             .fontSize(Tokens.fsBody)
-            .fontColor(this.pal.fg)
-            .placeholderColor(this.pal.dim2)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
             .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(Tokens.surface2)
             .borderRadius(19)
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
             .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
@@ -3390,10 +3080,10 @@ export struct DynamicTabPage {
           Text('发送')
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.accentInk)
+            .fontColor(Tokens.accentInk)
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.pal.accent)
+            .backgroundColor(Tokens.accent)
             .onClick(() => {
               this.submitDynComment();
             })
@@ -3447,7 +3137,7 @@ export struct DynamicTabPage {
 
   @Builder
   slotMasonryColumn(slotId: number, colIdx: number) {
-    Column({ space: this.dynBoxLayout().rowGap }) {
+    Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
       if (this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp > 0) {
         Blank()
           .height(this.resolveSlotColumnWindow(slotId, colIdx, this.slotColLen(slotId, colIdx)).topSpacerVp)
@@ -3580,33 +3270,27 @@ export struct DynamicTabPage {
           .width(7)
           .height(7)
           .borderRadius(3.5)
-          .backgroundColor(this.pal.accent)
+          .backgroundColor(Tokens.accent)
         Text('正在直播')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.pal.accent)
+          .fontColor(Tokens.accent)
         Text(this.liveBannerTitleForSlot(slotId))
           .fontSize(Tokens.fsCaption)
-          .fontColor(this.pal.fg)
+          .fontColor(Tokens.fg)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Text('进入 >')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accent)
+          .fontColor(Tokens.accent)
       }
       .width('100%')
-      .padding(this.dynBoxLayout().liveBannerFlat
-        ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 9, bottom: 9 }
-        : { left: 12, right: 12, top: 9, bottom: 9 })
-      .borderRadius(this.dynBoxLayout().liveBannerFlat ? 0 : (this.dynBoxLayout().continuous ? 6 : Tokens.rMd))
-      .backgroundColor(this.dynBoxLayout().liveBannerFlat
-        ? (!this.themeDark ? this.pal.surface : Color.Transparent)
-        : (this.dynBoxLayout().continuous ? this.pal.surface : Mat.cardBg(this.hdsOn, this.pal)))
-      .border(this.dynBoxLayout().liveBannerFlat
-        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-        : (this.dynBoxLayout().continuous ? { width: 0.5, color: this.pal.lineSoft } : Mat.cardBorder(this.hdsOn, this.pal)))
+      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
         if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
@@ -3632,15 +3316,15 @@ export struct DynamicTabPage {
           .width(7)
           .height(7)
           .borderRadius(3.5)
-          .backgroundColor(this.pal.accent)
+          .backgroundColor(Tokens.accent)
         Text('正在直播 (' + this.liveUps.length + ')')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.pal.fg)
+          .fontColor(Tokens.fg)
         Blank()
         Text('全部关注直播 >')
           .fontSize(11.5)
-          .fontColor(this.pal.accent)
+          .fontColor(Tokens.accent)
           .onClick(() => {
             if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
               return;
@@ -3664,8 +3348,8 @@ export struct DynamicTabPage {
                   .height(42)
                   .borderRadius(21)
                   .objectFit(ImageFit.Cover)
-                  .backgroundColor(this.pal.surface2)
-                  .border({ width: 2, color: this.pal.accent })
+                  .backgroundColor(Tokens.surface2)
+                  .border({ width: 2, color: Tokens.accent })
                 Text('直播')
                   .fontSize(8.5)
                   .maxFontScale(1.15)
@@ -3674,7 +3358,7 @@ export struct DynamicTabPage {
                   .fontColor('#FFFFFF')
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accent)
+                  .backgroundColor(Tokens.accent)
                   .offset({ y: 3 })
               }
               .width(42)
@@ -3684,13 +3368,13 @@ export struct DynamicTabPage {
                 Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(lu.mid, lu.uname) : lu.uname)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.pal.fg)
+                  .fontColor(Tokens.fg)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (lu.title !== '') {
                   Text(lu.title)
                     .fontSize(11)
-                    .fontColor(this.pal.dim)
+                    .fontColor(Tokens.dim)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
@@ -3699,9 +3383,9 @@ export struct DynamicTabPage {
               .constraintSize({ maxWidth: 132 })
             }
             .padding({ left: 10, right: 12, top: 7, bottom: 7 })
-            .borderRadius(this.dynBoxLayout().liveStripCardRadius)
-            .backgroundColor(this.dynBoxLayout().continuous ? this.pal.surface2 : Mat.cardBg(this.hdsOn, this.pal))
-            .border(this.dynBoxLayout().continuous ? { width: 0.5, color: this.pal.lineSoft } : Mat.cardBorder(this.hdsOn, this.pal))
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
@@ -3735,18 +3419,18 @@ export struct DynamicTabPage {
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(this.pal.surface2)
+          .backgroundColor(Tokens.surface2)
         Column({ space: 6 }) {
           Row()
             .width('42%')
             .height(12)
             .borderRadius(6)
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(Tokens.surface2)
           Row()
             .width('26%')
             .height(9)
             .borderRadius(4.5)
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(Tokens.surface2)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -3758,29 +3442,23 @@ export struct DynamicTabPage {
         .width('92%')
         .height(12)
         .borderRadius(6)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(Tokens.surface2)
       Row()
         .width('68%')
         .height(12)
         .borderRadius(6)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(Tokens.surface2)
       Row()
         .width('100%')
         .aspectRatio(1.77)
-        .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().mediaRadius : Tokens.rMd)
-        .backgroundColor(this.pal.surface2)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
     }
     .width('100%')
-    .padding(this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12)
-    .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().cardRadius : Tokens.rLg)
-    .backgroundColor(this.dynBoxLayout().continuous
-      ? (this.dynBoxLayout().showCardChrome ? this.pal.surface : (!this.themeDark ? this.pal.surface : Color.Transparent))
-      : Mat.cardBg(this.hdsOn, this.pal))
-    .border(this.dynBoxLayout().continuous
-      ? (this.dynBoxLayout().showCardChrome
-        ? { width: 0.5, color: this.pal.lineSoft }
-        : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
-      : Mat.cardBorder(this.hdsOn, this.pal))
+    .padding(12)
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
   }
 
   @Builder
@@ -3791,19 +3469,19 @@ export struct DynamicTabPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.wand_and_stars'))
               .fontSize(16)
-              .fontColor([this.pal.accent])
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
           }
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(this.pal.accentSoft)
+          .backgroundColor(Tokens.accentSoft)
         } else if (this.slotUpIdx(slotId) > 0 && (this.slotUpIdx(slotId) - 1) < this.upList.length) {
           Image(this.upList[this.slotUpIdx(slotId) - 1].face)
             .width(34)
             .height(34)
             .borderRadius(17)
             .objectFit(ImageFit.Cover)
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(Tokens.surface2)
         }
 
         Column({ space: 2 }) {
@@ -3819,12 +3497,12 @@ export struct DynamicTabPage {
               : '动态'))
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
-            .fontColor(this.pal.fg)
+            .fontColor(Tokens.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text('正在加载动态...')
             .fontSize(11)
-            .fontColor(this.pal.dim2)
+            .fontColor(Tokens.dim2)
             .maxLines(1)
         }
         .layoutWeight(1)
@@ -3833,34 +3511,17 @@ export struct DynamicTabPage {
         LoadingProgress()
           .width(18)
           .height(18)
-          .color(this.pal.accent)
+          .color(Tokens.accent)
       }
       .width('100%')
-      .padding({
-        left: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12,
-        right: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? resolvePagePad(this.winWidthVp) : 12,
-        top: 10,
-        bottom: 10
-      })
-      .borderRadius(this.dynBoxLayout().continuous ? this.dynBoxLayout().cardRadius : Tokens.rLg)
-      .backgroundColor(this.dynBoxLayout().continuous
-        ? (this.dynBoxLayout().showCardChrome ? this.pal.surface : (!this.themeDark ? this.pal.surface : Color.Transparent))
-        : Mat.cardBg(this.hdsOn, this.pal))
-      .border(this.dynBoxLayout().continuous
-        ? (this.dynBoxLayout().showCardChrome
-          ? { width: 0.5, color: this.pal.lineSoft }
-          : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
-        : Mat.cardBorder(this.hdsOn, this.pal))
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
       .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
-          return;
-        }
-        void this.loadFeed(true);
-      })
 
       if (this.resolvedCols >= 2) {
-        Row({ space: this.dynBoxLayout().colGap }) {
+        Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
           Column({ space: 10 }) {
             this.followNeighborSkeletonCard()
           }
@@ -3903,20 +3564,22 @@ export struct DynamicTabPage {
               this.liveUpsStripView(slotId)
             }
 
-            Column({ space: this.dynBoxLayout().continuous && !this.dynBoxLayout().showCardChrome ? 0 : 10 }) {
+            Column({ space: 10 }) {
               this.upLiveBannerFor(slotId)
 
-              if (this.slotViewPhase(slotId) === 'skeleton') {
-                this.followNeighborSkeleton(slotId)
-              } else if (this.slotViewPhase(slotId) === 'spinner') {
-                Column({ space: 10 }) {
-                  LoadingProgress().width(30).height(30).color(this.pal.accent)
-                  Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(this.pal.dim2)
+              if (this.slotLoading(slotId) && this.slotItemsLen(slotId) === 0) {
+                if (!this.isSlotActive(slotId) || this.followLoadingSkeletonOn) {
+                  this.followNeighborSkeleton(slotId)
+                } else {
+                  Column({ space: 10 }) {
+                    LoadingProgress().width(30).height(30).color(Tokens.accent)
+                    Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .padding({ top: 80, bottom: 80 })
+                  .alignItems(HorizontalAlign.Center)
                 }
-                .width('100%')
-                .padding({ top: 80, bottom: 80 })
-                .alignItems(HorizontalAlign.Center)
-              } else if (this.slotViewPhase(slotId) === 'empty') {
+              } else if (this.slotItemsLen(slotId) === 0) {
                 EmptyStateView({
                   symbol: $r('sys.symbol.bolt'),
                   title: this.slotMid(slotId) > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
@@ -3931,7 +3594,7 @@ export struct DynamicTabPage {
                 })
               } else {
                 Column() {
-                  Row({ space: this.dynBoxLayout().colGap }) {
+                  Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
                     this.slotMasonryColumn(slotId, 0)
                     if (this.resolvedCols >= 2) {
                       this.slotMasonryColumn(slotId, 1)
@@ -3959,15 +3622,15 @@ export struct DynamicTabPage {
                 if (this.slotHasMore(slotId)) {
                   Row({ space: 8 }) {
                     if (this.isSlotActive(slotId) && this.loadingMore) {
-                      LoadingProgress().width(18).height(18).color(this.pal.accent)
-                      Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(this.pal.dim2)
+                      LoadingProgress().width(18).height(18).color(Tokens.accent)
+                      Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
                     } else {
                       Text('加载更多动态')
                         .fontSize(Tokens.fsCaption)
-                        .fontColor(this.pal.dim2)
+                        .fontColor(Tokens.dim2)
                         .padding({ left: 16, right: 16, top: 8, bottom: 8 })
                         .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.pal.surface2)
+                        .backgroundColor(Tokens.surface2)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                         .onClick(() => {
                           if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
@@ -3980,13 +3643,13 @@ export struct DynamicTabPage {
                   }
                   .width('100%')
                   .justifyContent(FlexAlign.Center)
-                  .padding({ top: this.dynBoxLayout().continuous ? 12 : 6, bottom: this.dynBoxLayout().continuous ? 6 : 0 })
+                  .padding({ top: 6 })
                 }
               }
             }
             .width('100%')
             .alignItems(HorizontalAlign.Center)
-            .padding({ left: this.dynBoxLayout().outerPadH, right: this.dynBoxLayout().outerPadH })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)
@@ -4012,7 +3675,7 @@ export struct DynamicTabPage {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(13)
             .fontColor([this.dragArmed
-              ? this.pal.accent
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
 
@@ -4020,14 +3683,14 @@ export struct DynamicTabPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.wand_and_stars'))
               .fontSize(14)
-              .fontColor([this.dragArmed ? this.pal.accentInk : this.pal.accent])
+              .fontColor([this.dragArmed ? Tokens.accentInk : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
           }
           .width(30)
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.dragArmed
-            ? this.pal.accent
-            : this.pal.accentSoft)
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Tokens.accentSoft)
 
           Column({ space: 1 }) {
             Text('全部动态')
@@ -4038,7 +3701,7 @@ export struct DynamicTabPage {
             Text(this.dragArmed ? '松手切换' : '继续右滑')
               .fontSize(10)
               .fontColor(this.dragArmed
-                ? this.pal.accent
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                 : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
           }
@@ -4050,12 +3713,12 @@ export struct DynamicTabPage {
             .height(30)
             .borderRadius(15)
             .objectFit(ImageFit.Cover)
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(Tokens.surface2)
             .border({
               width: this.dragArmed ? 1.5 : 1,
               color: this.dragArmed
-                ? this.pal.accent
-                : this.pal.lineSoft
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Tokens.lineSoft
             })
 
           Column({ space: 1 }) {
@@ -4074,7 +3737,7 @@ export struct DynamicTabPage {
             Text(this.dragArmed ? '松手切换' : (this.dragDirection > 0 ? '下一位 UP' : '上一位 UP'))
               .fontSize(10)
               .fontColor(this.dragArmed
-                ? this.pal.accent
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                 : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
           }
@@ -4093,7 +3756,7 @@ export struct DynamicTabPage {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
             .fontColor([this.dragArmed
-              ? this.pal.accent
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
       }
@@ -4102,7 +3765,7 @@ export struct DynamicTabPage {
       .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
       .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
       .border(this.dragArmed
-        ? { width: 1.5, color: this.pal.accent }
+        ? { width: 1.5, color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent }
         : Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
       .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
       .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
@@ -4157,15 +3820,6 @@ export struct DynamicTabPage {
     }
   }
 
-  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
-    const _dark: boolean = this.themeDark;
-    const _qual: string = this.materialQuality;
-    if (_dark && _qual === '__unused__') {
-      return {};
-    }
-    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
-  }
-
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (!this.loggedIn) {
@@ -4185,16 +3839,10 @@ export struct DynamicTabPage {
         .height('100%')
       } else {
         Stack({ alignContent: Alignment.Center }) {
-          Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
+          Refresh({ refreshing: $$this.refreshing }) {
           Scroll(this.scroller) {
             Column({ space: 10 }) {
-              FloatingRefreshTopSpacer({
-                topPadVp: FloatingBarSpec.contentTopPad(this.topInset, false),
-                refreshing: this.refreshing,
-                triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
-                indicatorId: 'dynamic_pull_refresh_indicator',
-                controller: this.pullRefreshCtrl
-              })
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 顶部关注 UP 主横滑筛选栏（置于最顶层，点击任意 UP 自动平滑居中并在下方展示其动态）
               if (this.dynShowUpBar && this.upList.length > 0) {
@@ -4207,22 +3855,22 @@ export struct DynamicTabPage {
                           SymbolGlyph($r('sys.symbol.wand_and_stars'))
                             .fontSize(20)
                             .fontColor([this.selectedUpIdx === 0
-                              ? this.pal.accentInk
-                              : this.pal.accent])
+                              ? Tokens.accentInk
+                              : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
                         }
                         .width(46)
                         .height(46)
                         .borderRadius(23)
                         .backgroundColor(this.selectedUpIdx === 0
-                          ? this.pal.accent
-                          : this.pal.accentSoft)
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : Tokens.accentSoft)
                       }
                       .width(54)
                       .height(54)
                       .borderRadius(27)
                       .border({
                         width: this.selectedUpIdx === 0 ? 2 : 0,
-                        color: this.pal.accent
+                        color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
                       })
                       .scale({
                         x: this.selectedUpIdx === 0 ? 1.04 : 1,
@@ -4234,8 +3882,8 @@ export struct DynamicTabPage {
                         .fontSize(11.5)
                         .fontWeight(this.selectedUpIdx === 0 ? FontWeight.Bold : FontWeight.Normal)
                         .fontColor(this.selectedUpIdx === 0
-                          ? this.pal.accent
-                          : this.pal.dim)
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : (this.themeDark ? Tokens.dim : Tokens.dim))
                         .maxLines(1)
                         .width(60)
                         .textAlign(TextAlign.Center)
@@ -4244,7 +3892,7 @@ export struct DynamicTabPage {
                         .width(this.selectedUpIdx === 0 ? 16 : 0)
                         .height(3)
                         .borderRadius(1.5)
-                        .backgroundColor(this.pal.accent)
+                        .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                         .animation(this.upBarHighlightAnim())
                     }
                     .width(64)
@@ -4268,10 +3916,10 @@ export struct DynamicTabPage {
                               .height(46)
                               .borderRadius(23)
                               .objectFit(ImageFit.Cover)
-                              .backgroundColor(this.pal.surface2)
+                              .backgroundColor(Tokens.surface2)
                               .border({
                                 width: this.selectedMid === upEntry.up.mid ? 0 : 1,
-                                color: this.pal.lineSoft
+                                color: Tokens.lineSoft
                               })
                           }
                           .width(54)
@@ -4279,7 +3927,7 @@ export struct DynamicTabPage {
                           .borderRadius(27)
                           .border({
                             width: this.selectedMid === upEntry.up.mid ? 2.2 : 0,
-                            color: this.pal.accent
+                            color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
                           })
                           .scale({
                             x: this.selectedMid === upEntry.up.mid ? 1.04 : 1,
@@ -4297,8 +3945,8 @@ export struct DynamicTabPage {
                                 .fontColor('#FFFFFF')
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                 .borderRadius(Tokens.rPill)
-                                .backgroundColor(this.pal.accent)
-                                .border({ width: 1.2, color: this.pal.bg })
+                                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                                .border({ width: 1.2, color: Tokens.bg })
                             }
                             .width('100%')
                             .height('100%')
@@ -4311,8 +3959,8 @@ export struct DynamicTabPage {
                                 .width(9.5)
                                 .height(9.5)
                                 .borderRadius(5)
-                                .backgroundColor(this.pal.accent)
-                                .border({ width: 1.5, color: this.pal.bg })
+                                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                                .border({ width: 1.5, color: Tokens.bg })
                             }
                             .width('100%')
                             .height('100%')
@@ -4329,8 +3977,8 @@ export struct DynamicTabPage {
                           .fontSize(11.5)
                           .fontWeight(this.selectedMid === upEntry.up.mid ? FontWeight.Bold : FontWeight.Normal)
                           .fontColor(this.selectedMid === upEntry.up.mid
-                            ? this.pal.accent
-                            : this.pal.dim)
+                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                            : (this.themeDark ? Tokens.dim : Tokens.dim))
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .width(60)
@@ -4340,7 +3988,7 @@ export struct DynamicTabPage {
                           .width(this.selectedMid === upEntry.up.mid ? 16 : 0)
                           .height(3)
                           .borderRadius(1.5)
-                          .backgroundColor(this.pal.accent)
+                          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                           .animation(this.upBarHighlightAnim())
                       }
                       .width(64)
@@ -4357,7 +4005,7 @@ export struct DynamicTabPage {
                   if (this.loadingMoreUps) {
                     ListItem() {
                       Stack({ alignContent: Alignment.Center }) {
-                        LoadingProgress().width(20).height(20).color(this.pal.accent)
+                        LoadingProgress().width(20).height(20).color(Tokens.accent)
                       }
                       .width(40)
                       .height(54)
@@ -4373,9 +4021,6 @@ export struct DynamicTabPage {
                 .alignListItem(ListItemAlign.Center)
                 .width('100%')
                 .height(Math.round(94 + Math.max(0, Math.min(1.75, this.effectiveFontScale) - 1.0) * 20))
-                .border(this.dynBoxLayout().continuous && this.dynBoxLayout().usesSurfaceBg
-                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-                  : { width: 0, color: Color.Transparent })
                 .onTouch((ev: TouchEvent) => {
                   this.markHorizBarTouch(ev);
                 })
@@ -4511,14 +4156,6 @@ export struct DynamicTabPage {
             }
           })
         }
-        .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
-        .pullToRefresh(true)
-        .onOffsetChange((offset: number) => {
-          this.pullRefreshCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
-        })
-        .onStateChange((state: RefreshStatus) => {
-          this.pullRefreshCtrl.notifyState(state);
-        })
         .onRefreshing(() => {
           Haptics.soft();
           this.topBarTracker.reset(0);
@@ -4562,9 +4199,9 @@ export struct DynamicTabPage {
         .bindSheet(
           $$this.commentSheetOpen,
           this.commentSheetBuilder(),
-          this.buildSheetOpts('68%', () => {
+          Mat.sheetOpts(this.hdsOn, '68%', () => {
             this.commentSheetOpen = false;
-          })
+          }, false, true, false, this.glassStrength)
         )
 
       // 独立 0x0 锚点挂载发动态 / 转发半模态
@@ -4574,13 +4211,13 @@ export struct DynamicTabPage {
         .bindSheet(
           $$this.composeSheetOpen,
           this.composeSheetBuilder(),
-          this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
+          Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.composeSheetOpen = false;
-          })
+          }, false, true, false, this.glassStrength)
         )
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.dynPageBg())
+    .backgroundColor(Tokens.bg)
   }
 }

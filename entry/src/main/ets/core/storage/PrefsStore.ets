@@ -132,7 +132,6 @@ import {
   DOCK_ALIGN_DEFAULT,
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_CUSTOM_VERSION_CURRENT,
-  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
@@ -200,12 +199,6 @@ import {
   QQ_SHARE_STYLE_DEFAULT,
   normalizeQqShareStyle
 } from '../../common/QqShareProtocol';
-import {
-  WECHAT_SHARE_SCENE_DEFAULT,
-  WECHAT_SHARE_STYLE_DEFAULT,
-  normalizeWechatShareScene,
-  normalizeWechatShareStyle
-} from '../../common/WechatShareProtocol';
 import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   normalizeAutoSaveCacheToGallery
@@ -304,7 +297,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'home_feed', 'dyn_comment', 'search_prefs',
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
-  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download',
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download',
   'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
@@ -513,7 +506,6 @@ export interface AppSettings extends DockCustomSnapshot {
   dockAutoHide: boolean;
   dockActiveBg: boolean; // 底部导航栏选中项主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮）
   dockBottomOffsetVp: number; // 底部导航栏纵向位置偏移（vp：-28..+24，0 为原版默认高度，负值下移贴底，正值上移抬高）
-  dockFollowSystemScale: boolean; // 底部导航栏完全跟随系统界面缩放（默认关闭保持原有紧凑阈值；开启后底栏大小、高度与间距随系统界面缩放等比变化）
   dockDynamicBadgeMode: DockDynamicBadgeMode; // 导航栏动态标签新动态角标模式：'off' 关闭（默认） | 'count' 数字角标 | 'dot' 精简红点
   tabletNavMode: TabletNavMode; // 平板/大屏导航栏形态：'bottom' 底部悬浮（默认，不强制左侧栏） | 'side_left' 可收起左栏 | 'side_right' 可收起右栏
   dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
@@ -572,7 +564,6 @@ export interface AppSettings extends DockCustomSnapshot {
   playerSplitDragResizeOn: boolean; // 左右分栏与下方双栏交界处显示可拖拽分割手柄，按住左右滑动实时调节评论区大小（默认关闭，保持原有静态分栏）
   playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
   portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
-  portraitVideoDefaultExpand: boolean; // 竖屏视频进入普通播放页时默认展开半屏舞台（默认开启，对齐官方体验；关闭后保持原 16:9 初始态）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -679,7 +670,6 @@ export interface AppSettings extends DockCustomSnapshot {
   playerQuickAudioBtn: boolean; // 播放页与竖屏顶栏展示听音乐快捷圆钮（默认关闭，保留简洁顶栏）
   playerAudioQuickTarget: string; // 'in_player' | 'music_page'（顶栏听音乐快键单击默认行为：页内听视频 / 直达全屏听音乐页）
   rememberAudioOnlyMode: boolean; // 记住「听视频」纯音频状态并在新点播视频自动延续（默认关闭，保留每次恢复画面）
-  autoBgListenOnLeave: boolean; // 后台听视频模式：离开详情页或切系统后台自动切音频，返回应用拉起播控，切回前台/点播控恢复视频（默认关闭）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -823,9 +813,6 @@ export interface AppSettings extends DockCustomSnapshot {
   qqShareAppId: string; // QQ 互联开放平台移动应用 AppID（纯数字，留空则走内置或回退封面图卡）
   qqShareAppKey: string; // QQ 互联 AppKey（用于本地 HMAC-SHA1 计算 Ark 分享签名；加密备份时走 AES-256-GCM 保护）
   qqShareStyle: string; // 'ark_card' (msg_style=0 Ark 图文卡片，默认) | 'big_image' (msg_style=6 QQ 大图海报)
-  wechatShareAppId: string; // 微信开放平台移动应用 AppID（wx 开头 18 位十六进制，留空则走内置或引导使用封面图卡）
-  wechatShareStyle: string; // 'webpage_card' (WXWebpageObject 原生带封面链接卡片，默认) | 'poster_image' (WXImageObject 封面海报直发)
-  wechatShareScene: string; // 'session' (微信好友会话，默认) | 'timeline' (朋友圈)
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
@@ -924,7 +911,6 @@ export function defaultAppSettings(): AppSettings {
     dockAutoHide: false,
     dockActiveBg: DOCK_ACTIVE_BG_DEFAULT,
     dockBottomOffsetVp: DOCK_BOTTOM_OFFSET_DEFAULT,
-    dockFollowSystemScale: DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
     dockDynamicBadgeMode: DOCK_DYNAMIC_BADGE_DEFAULT,
     tabletNavMode: TABLET_NAV_MODE_DEFAULT,
     dockCustomOn: false,
@@ -982,7 +968,6 @@ export function defaultAppSettings(): AppSettings {
     playerSplitDragResizeOn: false,
     playerDualSplitRatio: 0,
     portraitVideoPullExpand: true,
-    portraitVideoDefaultExpand: true,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1087,7 +1072,6 @@ export function defaultAppSettings(): AppSettings {
     playerQuickAudioBtn: false,
     playerAudioQuickTarget: PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
     rememberAudioOnlyMode: false,
-    autoBgListenOnLeave: false,
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -1222,9 +1206,6 @@ export function defaultAppSettings(): AppSettings {
     qqShareAppId: '',
     qqShareAppKey: '',
     qqShareStyle: QQ_SHARE_STYLE_DEFAULT,
-    wechatShareAppId: '',
-    wechatShareStyle: WECHAT_SHARE_STYLE_DEFAULT,
-    wechatShareScene: WECHAT_SHARE_SCENE_DEFAULT,
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
@@ -1640,7 +1621,6 @@ export class PrefsStore {
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
         out.dockActiveBg = mergeBool('dockActiveBg', def.dockActiveBg);
         out.dockBottomOffsetVp = normalizeDockBottomOffset(mergeNum('dockBottomOffsetVp', def.dockBottomOffsetVp));
-        out.dockFollowSystemScale = mergeBool('dockFollowSystemScale', def.dockFollowSystemScale);
         out.dockDynamicBadgeMode = normalizeDockDynamicBadgeMode(
           mergeStr('dockDynamicBadgeMode', def.dockDynamicBadgeMode)
         );
@@ -1722,7 +1702,6 @@ export class PrefsStore {
         out.playerSplitDragResizeOn = mergeBool('playerSplitDragResizeOn', def.playerSplitDragResizeOn);
         out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
         out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
-        out.portraitVideoDefaultExpand = mergeBool('portraitVideoDefaultExpand', def.portraitVideoDefaultExpand);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -1885,7 +1864,6 @@ export class PrefsStore {
           mergeStr('playerAudioQuickTarget', def.playerAudioQuickTarget)
         );
         out.rememberAudioOnlyMode = mergeBool('rememberAudioOnlyMode', def.rememberAudioOnlyMode);
-        out.autoBgListenOnLeave = mergeBool('autoBgListenOnLeave', def.autoBgListenOnLeave);
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -2309,9 +2287,6 @@ export class PrefsStore {
         out.qqShareAppId = mergeStr('qqShareAppId', def.qqShareAppId).trim();
         out.qqShareAppKey = mergeStr('qqShareAppKey', def.qqShareAppKey).trim();
         out.qqShareStyle = normalizeQqShareStyle(mergeStr('qqShareStyle', def.qqShareStyle));
-        out.wechatShareAppId = mergeStr('wechatShareAppId', def.wechatShareAppId).trim();
-        out.wechatShareStyle = normalizeWechatShareStyle(mergeStr('wechatShareStyle', def.wechatShareStyle));
-        out.wechatShareScene = normalizeWechatShareScene(mergeStr('wechatShareScene', def.wechatShareScene));
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
         const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';
@@ -2848,7 +2823,6 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
     AppStorage.setOrCreate(StorageKeys.DOCK_ACTIVE_BG, cfg.dockActiveBg);
     AppStorage.setOrCreate(StorageKeys.DOCK_BOTTOM_OFFSET_VP, normalizeDockBottomOffset(cfg.dockBottomOffsetVp));
-    AppStorage.setOrCreate(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE, cfg.dockFollowSystemScale);
     AppStorage.setOrCreate(
       StorageKeys.DOCK_DYNAMIC_BADGE_MODE,
       normalizeDockDynamicBadgeMode(cfg.dockDynamicBadgeMode)
@@ -2920,7 +2894,6 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
-    AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
@@ -2956,7 +2929,6 @@ export class PrefsStore {
       normalizePlayerAudioQuickTarget(cfg.playerAudioQuickTarget)
     );
     AppStorage.setOrCreate(StorageKeys.REMEMBER_AUDIO_ONLY_MODE, cfg.rememberAudioOnlyMode);
-    AppStorage.setOrCreate(StorageKeys.AUTO_BG_LISTEN_ON_LEAVE, cfg.autoBgListenOnLeave);
     AppStorage.setOrCreate(
       StorageKeys.PLAYER_ACTION_BAR_KEY,
       playerActionBarConfigSignature(normalizePlayerActionBarConfig(cfg.playerActionBar))

@@ -1690,28 +1690,25 @@ export class Mat {
     onStateChange: (visible: boolean) => void,
     radius: number = 20,
     transition?: TransitionEffect,
-    strength?: number,
-    pal?: ThemePalette
+    strength?: number
   ): CustomPopupOptions {
-    const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
-    const surfaceBg: string = pal !== undefined ? pal.surface : Tokens.surface;
     const native: boolean = Mat.useNativeGlass(glass, true);
     const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
     const s: number = Mat.resolveGlassStrength(strength);
     const t: number = s / 100;
-    const fallbackPopupBg: string = dark
+    const fallbackPopupBg: string = Tokens.isDark
       ? ('#' + Mat.hexAlpha(0xEB - t * (0xEB - 0xBA)) + '141A26')
       : ('#' + Mat.hexAlpha(0xF5 - t * (0xF5 - 0xCC)) + 'FFFFFF');
     const opts: CustomPopupOptions = {
       builder: builder,
       placement: placement,
       popupColor: (!glass || smoothOff)
-        ? surfaceBg
+        ? Tokens.surface
         : (native ? Color.Transparent : fallbackPopupBg),
       backgroundBlurStyle: (!glass || native || smoothOff)
         ? BlurStyle.NONE
         : (s >= 85 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK),
-      systemMaterial: native ? Mat.sheetMaterial(true, dark, '', false, s) : uiMaterial.Material.empty,
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', false, s) : uiMaterial.Material.empty,
       enableArrow: false,
       radius: radius,
       offset: offset,
@@ -1732,22 +1729,18 @@ export class Mat {
     showClose: boolean = false,
     dragBar: boolean = true,
     overVideo: boolean = false,
-    strength?: number,
-    pal?: ThemePalette
+    strength?: number
   ): SheetOptions {
-    const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
-    const surfaceBg: string = pal !== undefined ? pal.surface : Tokens.surface;
-    const lineColor: string = pal !== undefined ? pal.line : Tokens.line;
     const native: boolean = Mat.useNativeGlass(glass, true);
     const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
     const s: number = Mat.resolveGlassStrength(strength);
     const t: number = s / 100;
     const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
     const fallbackGlassBg: ResourceColor = overVideo
-      ? (dark
+      ? (Tokens.isDark
         ? ('#' + Mat.hexAlpha(0xF5 - t * (0xF5 - 0xDB)) + '171B24')
         : ('#' + Mat.hexAlpha(0xFA - t * (0xFA - 0xE6)) + 'FFFFFF'))
-      : (dark
+      : (Tokens.isDark
         ? ('#' + Mat.hexAlpha(0xF0 - t * (0xF0 - 0xC2)) + '171B24')
         : ('#' + Mat.hexAlpha(0xF7 - t * (0xF7 - 0xD1)) + 'FFFFFF'));
     const opts: SheetOptions = {
@@ -1757,7 +1750,7 @@ export class Mat {
       showClose: showClose,
       enableOutsideInteractive: false,
       backgroundColor: (!glass || smoothOff)
-        ? surfaceBg
+        ? Tokens.surface
         : (native ? Color.Transparent : fallbackGlassBg),
       blurStyle: (!glass || native || smoothOff)
         ? BlurStyle.NONE
@@ -1765,11 +1758,11 @@ export class Mat {
           ? (s >= 90 ? BlurStyle.COMPONENT_THICK : BlurStyle.COMPONENT_ULTRA_THICK)
           : (s >= 90 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK)),
       maskColor: glass
-        ? (dark ? '#2B000000' : (overVideo ? '#24000000' : '#140F172A'))
-        : (dark ? '#73000000' : '#400F172A'),
+        ? (Tokens.isDark ? '#2B000000' : (overVideo ? '#24000000' : '#140F172A'))
+        : (Tokens.isDark ? '#73000000' : '#400F172A'),
       borderWidth: 1,
-      borderColor: glass ? Mat.floatBorderColor(true, pal) : lineColor,
-      systemMaterial: native ? Mat.sheetMaterial(true, dark, '', overVideo, s) : uiMaterial.Material.empty,
+      borderColor: glass ? Mat.floatBorderColor(true) : Tokens.line,
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', overVideo, s) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
     if (winW >= BREAKPOINT_SM_END) {
@@ -1785,13 +1778,11 @@ export class Mat {
     onDisappear?: () => void,
     overVideo: boolean = false,
     dragBar: boolean = true,
-    strength?: number,
-    pal?: ThemePalette
+    strength?: number
   ): SheetOptions {
-    const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
     const smoothOff: boolean = Mat.resolveQuality('') === 'smooth';
     if (!glassOn || !hdsOn || smoothOff) {
-      const fallbackOpts: SheetOptions = Mat.sheetOpts(hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, dragBar, overVideo, strength, pal);
+      const fallbackOpts: SheetOptions = Mat.sheetOpts(hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, dragBar, overVideo, strength);
       fallbackOpts.preferType = SheetType.BOTTOM;
       fallbackOpts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
       return fallbackOpts;
@@ -1800,7 +1791,7 @@ export class Mat {
     const s: number = Mat.resolveGlassStrength(strength);
     const t: number = s / 100;
     const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
-    const maskClr: ResourceColor = dark
+    const maskClr: ResourceColor = Tokens.isDark
       ? '#24000000'
       : (overVideo ? '#1A000000' : '#120F172A');
     let opts: SheetOptions;
@@ -1815,14 +1806,14 @@ export class Mat {
         blurStyle: BlurStyle.NONE,
         maskColor: maskClr,
         keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
-        systemMaterial: Mat.danmakuComposeMaterial(true, dark, '', overVideo, s),
+        systemMaterial: Mat.danmakuComposeMaterial(true, Tokens.isDark, '', overVideo, s),
         onDisappear: onDisappear
       };
     } else {
-      const bgAlpha: number = dark
+      const bgAlpha: number = Tokens.isDark
         ? Math.round((overVideo ? 0xC2 : 0xB8) - t * ((overVideo ? 0xC2 : 0xB8) - (overVideo ? 0x6B : 0x5E)))
         : Math.round((overVideo ? 0xC8 : 0xBE) - t * ((overVideo ? 0xC8 : 0xBE) - (overVideo ? 0x78 : 0x6B)));
-      const fallbackGlassBg: ResourceColor = '#' + Mat.hexAlpha(bgAlpha) + (dark ? '121722' : 'FFFFFF');
+      const fallbackGlassBg: ResourceColor = '#' + Mat.hexAlpha(bgAlpha) + (Tokens.isDark ? '121722' : 'FFFFFF');
       opts = {
         height: SheetSize.FIT_CONTENT,
         preferType: SheetType.BOTTOM,
@@ -1835,7 +1826,7 @@ export class Mat {
           : (s >= 30 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK),
         maskColor: maskClr,
         borderWidth: 1,
-        borderColor: Mat.glassRimBorder(true, dark, s).color,
+        borderColor: Mat.glassRimBorder(true, Tokens.isDark, s).color,
         keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
         systemMaterial: uiMaterial.Material.empty,
         onDisappear: onDisappear

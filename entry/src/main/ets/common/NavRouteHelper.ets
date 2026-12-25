@@ -43,9 +43,6 @@ function shouldRedirectPlayerParamToStory(param: PlayerRouteParam): boolean {
   if (param.forcePlayerPage === true || param.forceVideoMode === true) {
     return false;
   }
-  if (param.playlist !== undefined && param.playlist.length > 0) {
-    return false;
-  }
   if (param.isLive === true || (param.roomId !== undefined && param.roomId > 0)) {
     return false;
   }

@@ -9,16 +9,8 @@ import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
-import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveReplyTarget, LiveSuperChatMsg } from '../../common/Types';
+import { LiveDanmakuMsg, LiveEmoteItem, LiveEmotePackage, LiveSuperChatMsg } from '../../common/Types';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
-import {
-  collectLiveMentionCandidates,
-  extractTrailingLiveMentionQuery,
-  filterLiveMentionCandidates,
-  isLiveDanmakuVisualEqual,
-  resolveLiveDanmakuRowKey
-} from '../../core/live/LiveEmoteProtocol';
-import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   DANMAKU_SEND_COLORS,
@@ -27,9 +19,6 @@ import {
 } from '../../core/danmaku/DanmakuSettingsPanel';
 import {
   LiveChatMessageContent,
-  liveMsgReplyMid,
-  liveMsgReplyUname,
-  liveMsgShowReply,
   liveMsgStickerEmoji,
   liveMsgStickerHeight,
   liveMsgStickerUnique,
@@ -37,7 +26,6 @@ import {
   liveMsgStickerWidth
 } from '../live/LiveChatMessageContent';
 import { LiveEmotePickerBar } from '../live/LiveEmotePickerBar';
-import { LiveMentionPickerBar } from '../live/LiveMentionPickerBar';
 import {
   formatLiveMedalBadge,
   formatLiveSenderPrefix,
@@ -59,7 +47,6 @@ interface LiveDanmakuRow {
 /** 直播全屏醒目留言（SuperChat）悬浮横幅 */
 @Component
 export struct PlayerLiveSuperChatBanner {
-  @Prop uid: number = 0;
   @Prop face: string = '';
   @Prop uname: string = '';
   @Prop price: number = 0;
@@ -67,7 +54,6 @@ export struct PlayerLiveSuperChatBanner {
   @Prop bgColor: string = '';
 
   onDismiss: () => void = () => {};
-  onOpenUserSpace?: () => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -160,44 +146,33 @@ export struct PlayerLiveSuperChatBanner {
 
   build() {
     Row({ space: 8 }) {
-      Row({ space: 8 }) {
-        if (this.face !== '') {
-          Image(this.face)
-            .width(22)
-            .height(22)
-            .borderRadius(11)
-            .objectFit(ImageFit.Cover)
-        }
-        Column({ space: 1 }) {
-          Row({ space: 6 }) {
-            Text(this.uname)
-              .fontSize(11)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#FFFFFF')
-              .maxLines(1)
-            Text('SC ¥' + this.price)
-              .fontSize(10.5)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#FEF08A')
-          }
-          Text(this.message)
-            .fontSize(11.5)
-            .fontColor('#FFFFFF')
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .constraintSize({ maxWidth: 230 })
-        .alignItems(HorizontalAlign.Start)
+      if (this.face !== '') {
+        Image(this.face)
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .objectFit(ImageFit.Cover)
       }
-      .id('live_fs_sc_banner_user')
-      .accessibilityText(this.uid > 0 ? ('查看 ' + this.uname + ' 个人主页') : this.uname)
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        if (this.onOpenUserSpace !== undefined) {
-          Haptics.tap();
-          this.onOpenUserSpace();
+      Column({ space: 1 }) {
+        Row({ space: 6 }) {
+          Text(this.uname)
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FFFFFF')
+            .maxLines(1)
+          Text('SC ¥' + this.price)
+            .fontSize(10.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FEF08A')
         }
-      })
+        Text(this.message)
+          .fontSize(11.5)
+          .fontColor('#FFFFFF')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .constraintSize({ maxWidth: 230 })
+      .alignItems(HorizontalAlign.Start)
 
       if (this.useNativeLiveCtrlGlass()) {
         WithTheme({ colorMode: ThemeColorMode.DARK }) {
@@ -249,7 +224,6 @@ export struct PlayerLivePanelView {
   @Prop anchorMid: number = 0;
   @Prop anchorFace: string = '';
   @Prop anchorOfficialVerify: number = -1;
-  @Prop anchorRawName: string = '';
   @Prop anchorDisplayName: string = '';
   @Prop anchorSubtitle: string = '';
   @Prop ownerFollowed: boolean = false;
@@ -270,18 +244,12 @@ export struct PlayerLivePanelView {
   @Prop pickedMsgUid: number = 0;
   @Prop pickedMsgUname: string = '';
   @Prop pickedMsgContent: string = '';
-  @Prop pickedMsgReplyMid: number = 0;
-  @Prop pickedMsgReplyUname: string = '';
 
   @Prop liveChatAutoScroll: boolean = true;
   @Prop liveChatUnread: number = 0;
 
   @Prop liveColorBarOpen: boolean = false;
   @Prop liveEmoteOpen: boolean = false;
-  @Prop liveMentionOpen: boolean = false;
-  @Prop replyTargetMid: number = 0;
-  @Prop replyTargetUname: string = '';
-  @Prop @Watch('onFocusInputTickChange') focusInputTick: number = 0;
   @Prop liveRoomId: number = 0;
   @Prop liveEmoteRev: number = 0;
   @Prop dmSendMode: number = 1;
@@ -291,26 +259,20 @@ export struct PlayerLivePanelView {
   liveData: LivePanelDataStore = new LivePanelDataStore();
   liveChatScroller: Scroller = new Scroller();
   private readonly liveInputCtrl: EmoteRichInputController = new EmoteRichInputController();
-  private lastInlineSpanTapAt: number = 0;
 
   onOpenAnchorSpace: () => void = () => {};
   onOpenAnchorReplay: () => void = () => {};
-  onOpenUserSpace: (mid: number, uname: string, face: string) => void = () => {};
   onToggleFollow: () => void = () => {};
   onDismissSuperChat: (scId: string) => void = () => {};
   onReconnectWs: () => void = () => {};
   onOpenDmSettings: () => void = () => {};
   onOpenFansMedal: () => void = () => {};
   onOpenMiniWindow: () => void = () => {};
-  onReplyPickedMsg: () => void = () => {};
   onCopyPickedMsg: () => void = () => {};
   onBlockPickedWord: () => void = () => {};
   onBlockPickedUser: () => void = () => {};
   onClearPickedMsg: () => void = () => {};
   onTogglePickMsg: (dm: LiveDanmakuMsg) => void = () => {};
-  onSelectMention: (target: LiveReplyTarget, fromInlineQuery: boolean) => void = () => {};
-  onClearReplyTarget: () => void = () => {};
-  onToggleMentionBar: () => void = () => {};
   onListAreaChange: (oldH: number, newH: number) => void = () => {};
   onListScrollIndex: (end: number) => void = () => {};
   onListWillScroll: (scrollOffset: number, scrollState: ScrollState, scrollSource: ScrollSource) => void = () => {};
@@ -325,7 +287,6 @@ export struct PlayerLivePanelView {
   onEmotesLoaded: () => void = () => {};
   onToggleColorBar: () => void = () => {};
   onToggleEmoteBar: () => void = () => {};
-  onOpenGiftSheet: () => void = () => {};
   onDraftChange: (v: string) => void = () => {};
   onSendDanmaku: () => void = () => {};
 
@@ -349,51 +310,6 @@ export struct PlayerLivePanelView {
 
   aboutToDisappear(): void {
     KeyboardShortcuts.setTextInputFocused(this.liveInputFocusToken, false);
-  }
-
-  private onFocusInputTickChange(): void {
-    if (this.focusInputTick <= 0) {
-      return;
-    }
-    try {
-      this.getUIContext().getFocusController().requestFocus('live_chat_input');
-    } catch (_e) {
-    }
-  }
-
-  private liveMentionCandidates(): LiveReplyTarget[] {
-    const _rev: number = this.liveDanmakuRev + this.liveScRev;
-    if (_rev < 0) {
-      return [];
-    }
-    const rawAnchor: string = this.anchorRawName.trim() !== '' ? this.anchorRawName.trim() : this.anchorDisplayName.trim();
-    return collectLiveMentionCandidates(
-      this.liveData.liveDanmakus,
-      this.liveData.liveSuperChats,
-      this.anchorMid,
-      rawAnchor,
-      this.anchorFace,
-      BiliHttp.cookieMid(),
-      24
-    );
-  }
-
-  private inlineMentionCandidates(): LiveReplyTarget[] {
-    if (this.replyTargetMid > 0 || this.liveMentionOpen || this.liveChatDraft.indexOf('@') < 0) {
-      return [];
-    }
-    const q: string | null = extractTrailingLiveMentionQuery(this.liveChatDraft);
-    if (q === null) {
-      return [];
-    }
-    return filterLiveMentionCandidates(this.liveMentionCandidates(), q, 8);
-  }
-
-  private liveComposePlaceholder(): string {
-    if (this.replyTargetMid > 0 && this.replyTargetUname.trim() !== '') {
-      return '回复 @' + this.replyTargetUname.trim() + '...';
-    }
-    return this.isCompactSplit ? '发条弹幕...' : '发条实时直播弹幕互动...';
   }
 
   private liveDanmakuList(): LiveDanmakuMsg[] {
@@ -430,13 +346,13 @@ export struct PlayerLivePanelView {
       const dm: LiveDanmakuMsg = src[i];
       rows.push({
         dm: dm,
-        key: resolveLiveDanmakuRowKey(dm.id)
+        key: dm.id
       });
     }
     this.liveDanmakuSource.sync(
       rows,
       (row: LiveDanmakuRow) => row.key,
-      (a: LiveDanmakuRow, b: LiveDanmakuRow) => a.key === b.key && isLiveDanmakuVisualEqual(a.dm, b.dm)
+      (a: LiveDanmakuRow, b: LiveDanmakuRow) => a.key === b.key && a.dm === b.dm
     );
   }
 
@@ -572,7 +488,7 @@ export struct PlayerLivePanelView {
                 }
                 Column() {
                   LiveChatMessageContent({
-                    dmId: row.key,
+                    dmId: row.dm.id,
                     senderPrefix: formatLiveSenderPrefix(row.dm.uname),
                     isSelf: row.dm.isSelf === true,
                     content: row.dm.content,
@@ -586,15 +502,7 @@ export struct PlayerLivePanelView {
                     lineHeightVal: this.liveChatMetrics().lineHeight,
                     roomId: this.liveRoomId,
                     liveEmoteRev: this.liveEmoteRev,
-                    replyMid: liveMsgReplyMid(row.dm),
-                    replyUname: liveMsgReplyUname(row.dm),
-                    showReply: liveMsgShowReply(row.dm),
-                    inlineEmotes: row.dm.inlineEmotes,
-                    onOpenReplyUser: (mid: number, uname: string) => {
-                      this.lastInlineSpanTapAt = Date.now();
-                      Haptics.tap();
-                      this.onOpenUserSpace(mid, uname, '');
-                    }
+                    inlineEmotes: row.dm.inlineEmotes
                   })
                 }
                 .layoutWeight(1)
@@ -608,7 +516,7 @@ export struct PlayerLivePanelView {
                 bottom: this.liveBoxLayout().rowPadV
               })
               .borderRadius(this.liveBoxLayout().rowRadius)
-              .backgroundColor(this.hasPickedMsg && resolveLiveDanmakuRowKey(this.pickedMsgId) === row.key
+              .backgroundColor(this.hasPickedMsg && this.pickedMsgId === row.dm.id
                 ? this.pal.accentSoft
                 : (this.liveBoxLayout().showCardBg ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent))
               .border(this.liveBoxLayout().showBottomDivider
@@ -616,9 +524,6 @@ export struct PlayerLivePanelView {
                 : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onClick(() => {
-                if (Date.now() - this.lastInlineSpanTapAt < 260) {
-                  return;
-                }
                 Haptics.tick();
                 this.onTogglePickMsg(row.dm);
               })
@@ -736,80 +641,6 @@ export struct PlayerLivePanelView {
         .width('100%')
         .alignItems(VerticalAlign.Center)
       }
-      if (this.replyTargetMid > 0 && this.replyTargetUname !== '') {
-        Row({ space: 6 }) {
-          Row({ space: 4 }) {
-            Text('回复')
-              .fontSize(11)
-              .fontColor(this.liveComposePlaceholderFg())
-            Text('@' + this.replyTargetUname)
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.accent)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: this.isCompactSplit ? 150 : 210 })
-          }
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            Haptics.tap();
-            this.onOpenUserSpace(this.replyTargetMid, this.replyTargetUname, '');
-          })
-
-          Blank()
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(11)
-              .fontColor([this.liveComposePlaceholderFg()])
-          }
-          .id('live_reply_target_clear_btn')
-          .accessibilityText('取消 @ 回复')
-          .width(22)
-          .height(22)
-          .borderRadius(11)
-          .onClick(() => {
-            Haptics.soft();
-            this.onClearReplyTarget();
-          })
-        }
-        .id('live_reply_target_bar')
-        .width('100%')
-        .padding({ left: 10, right: 6, top: 4, bottom: 4 })
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(this.liveComposeFieldBg())
-        .border(this.liveComposeFieldBorder())
-        .alignItems(VerticalAlign.Center)
-      } else if (this.inlineMentionCandidates().length > 0) {
-        LiveMentionPickerBar({
-          candidates: this.inlineMentionCandidates(),
-          activeReplyMid: this.replyTargetMid,
-          compact: this.isCompactHeight,
-          glassActive: this.isLiveComposeGlassActive(),
-          mode: 'inline',
-          onSelectMention: (target: LiveReplyTarget) => {
-            this.onSelectMention(target, true);
-          }
-        })
-      }
-      if (this.liveMentionOpen) {
-        LiveMentionPickerBar({
-          candidates: this.liveMentionCandidates(),
-          activeReplyMid: this.replyTargetMid,
-          compact: this.isCompactHeight,
-          glassActive: this.isLiveComposeGlassActive(),
-          mode: 'panel',
-          onSelectMention: (target: LiveReplyTarget) => {
-            this.onSelectMention(target, false);
-          },
-          onOpenUserSpace: (target: LiveReplyTarget) => {
-            this.onOpenUserSpace(target.mid, target.uname, target.face ?? '');
-          },
-          onClose: () => {
-            this.onToggleMentionBar();
-          }
-        })
-      }
       if (this.liveEmoteOpen) {
         LiveEmotePickerBar({
           roomId: this.liveRoomId,
@@ -826,17 +657,17 @@ export struct PlayerLivePanelView {
           }
         })
       }
-      Row({ space: this.isCompactSplit ? 5 : 6 }) {
+      Row({ space: 7 }) {
         Stack({ alignContent: Alignment.Center }) {
           Row()
-            .width(15)
-            .height(15)
-            .borderRadius(7.5)
+            .width(16)
+            .height(16)
+            .borderRadius(8)
             .backgroundColor(danmakuColorHexOf(this.dmSendColorDec))
             .border({ width: 1.5, color: this.liveColorBarOpen ? this.pal.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#B0BAC9' : '#4B5260') : this.pal.dim2) })
         }
-        .width(this.isCompactSplit ? 30 : 32)
-        .height(this.isCompactSplit ? 30 : 32)
+        .width(32)
+        .height(32)
         .borderRadius(16)
         .backgroundColor(this.liveComposeFieldBg())
         .border(this.liveComposeFieldBorder())
@@ -847,13 +678,13 @@ export struct PlayerLivePanelView {
 
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
-            .fontSize(16.5)
+            .fontSize(17)
             .fontColor([this.liveEmoteOpen ? this.pal.accent : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#D8E0EC' : '#3A404D') : this.pal.dim)])
         }
         .id('live_chat_emote_btn')
         .accessibilityText('直播间表情')
-        .width(this.isCompactSplit ? 30 : 32)
-        .height(this.isCompactSplit ? 30 : 32)
+        .width(32)
+        .height(32)
         .borderRadius(16)
         .backgroundColor(this.liveComposeFieldBg())
         .border(this.liveComposeFieldBorder())
@@ -865,32 +696,9 @@ export struct PlayerLivePanelView {
           this.onToggleEmoteBar();
         })
 
-        Stack({ alignContent: Alignment.Center }) {
-          Text('@')
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor((this.liveMentionOpen || this.replyTargetMid > 0)
-              ? this.pal.accent
-              : (this.isLiveComposeGlassActive() ? (this.themeDark ? '#D8E0EC' : '#3A404D') : this.pal.dim))
-        }
-        .id('live_chat_at_btn')
-        .accessibilityText('@ 直播间用户')
-        .width(this.isCompactSplit ? 30 : 32)
-        .height(this.isCompactSplit ? 30 : 32)
-        .borderRadius(16)
-        .backgroundColor(this.liveComposeFieldBg())
-        .border(this.liveComposeFieldBorder())
-        .onClick(() => {
-          Haptics.tick();
-          if (!this.liveMentionOpen) {
-            this.liveInputCtrl.stopEditing();
-          }
-          this.onToggleMentionBar();
-        })
-
         EmoteRichInput({
           text: this.liveChatDraft,
-          placeholder: this.liveComposePlaceholder(),
+          placeholder: '发条实时直播弹幕互动...',
           inputId: 'live_chat_input',
           singleLineMode: true,
           fixedHeightVal: 36,
@@ -922,31 +730,12 @@ export struct PlayerLivePanelView {
         })
           .layoutWeight(1)
 
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.gift_fill'))
-            .fontSize(16)
-            .fontColor([this.pal.accent])
-        }
-        .id('live_chat_gift_btn')
-        .accessibilityText('投喂直播礼物')
-        .width(this.isCompactSplit ? 30 : 32)
-        .height(this.isCompactSplit ? 30 : 32)
-        .borderRadius(16)
-        .backgroundColor(this.liveComposeFieldBg())
-        .border(this.liveComposeFieldBorder())
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .onClick(() => {
-          Haptics.tap();
-          this.liveInputCtrl.stopEditing();
-          this.onOpenGiftSheet();
-        })
-
         Text('发射')
           .id('live_chat_send_btn')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal.accentInk)
-          .padding({ left: this.isCompactSplit ? 10 : 13, right: this.isCompactSplit ? 10 : 13, top: 8, bottom: 8 })
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
@@ -955,7 +744,6 @@ export struct PlayerLivePanelView {
           })
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding({
@@ -1179,33 +967,22 @@ export struct PlayerLivePanelView {
               ForEach(this.liveSuperChatList(), (sc: LiveSuperChatMsg) => {
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    Row({ space: 6 }) {
-                      if (sc.face !== '') {
-                        Image(sc.face)
-                          .width(20)
-                          .height(20)
-                          .borderRadius(10)
-                          .objectFit(ImageFit.Cover)
-                          .flexShrink(0)
-                      }
-                      Text(sc.uname)
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ minWidth: 0 })
-                        .layoutWeight(1)
+                    if (sc.face !== '') {
+                      Image(sc.face)
+                        .width(20)
+                        .height(20)
+                        .borderRadius(10)
+                        .objectFit(ImageFit.Cover)
+                        .flexShrink(0)
                     }
-                    .id('live_sc_user_entry_' + sc.id)
-                    .accessibilityText('查看 ' + sc.uname + ' 主页')
-                    .layoutWeight(1)
-                    .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.onOpenUserSpace(sc.uid, sc.uname, sc.face);
-                    })
-
+                    Text(sc.uname)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#FFFFFF')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ minWidth: 0 })
+                      .layoutWeight(1)
                     Text('¥' + sc.price)
                       .fontSize(10.5)
                       .fontWeight(FontWeight.Bold)
@@ -1234,26 +1011,12 @@ export struct PlayerLivePanelView {
                   .alignItems(VerticalAlign.Center)
 
                   Text(sc.message)
-                    .id('live_sc_msg_entry_' + sc.id)
                     .fontSize(11.5)
                     .lineHeight(this.isCompactHeight ? 15 : 16)
                     .fontColor('#FFFFFF')
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
-                    .onClick(() => {
-                      Haptics.tick();
-                      this.onTogglePickMsg({
-                        id: sc.id,
-                        uname: sc.uname,
-                        uid: sc.uid,
-                        content: sc.message,
-                        colorHex: '#FFFFFF',
-                        medalName: '',
-                        medalLevel: 0,
-                        timeSec: sc.timeSec
-                      });
-                    })
                 }
                 .width(this.isCompactSplit ? 204 : 236)
                 .height(this.isCompactHeight ? 70 : 76)
@@ -1284,175 +1047,63 @@ export struct PlayerLivePanelView {
         .flexShrink(0)
       }
 
-      // 点选聊天流弹幕 / 醒目留言快捷操作栏（@TA / TA的主页 / 复制 / 屏蔽词 / 屏蔽TA）
+      // 点选聊天流弹幕快捷操作栏（复制 / 屏蔽词 / 屏蔽TA）
       if (this.hasPickedMsg) {
-        Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.person'))
-                .fontSize(12.5)
-                .fontColor([this.pickedMsgUid > 0 ? this.pal.accent : this.pal.dim2])
-                .flexShrink(0)
-              Text(this.pickedMsgUname !== '' ? this.pickedMsgUname : '观众')
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.pickedMsgUid > 0 ? this.pal.accent : this.pal.fg)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: this.isCompactSplit ? 108 : 148 })
-              if (this.pickedMsgUid > 0) {
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(10.5)
-                  .fontColor([this.pal.accent])
-                  .flexShrink(0)
-              }
-            }
-            .id('live_picked_user_header')
-            .accessibilityText('进入 ' + this.pickedMsgUname + ' 个人主页')
-            .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+        Row({ space: 6 }) {
+          Text(this.pickedMsgUname + ': ' + this.pickedMsgContent)
+            .fontSize(11.5)
+            .fontColor(this.pal.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('复制')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.fg)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.pickedMsgUid > 0 ? this.pal.accentSoft : this.pal.surface2)
-            .alignItems(VerticalAlign.Center)
-            .flexShrink(0)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .backgroundColor(this.pal.surface2)
             .onClick(() => {
-              Haptics.tap();
-              this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, '');
+              this.onCopyPickedMsg();
             })
-
-            Text(this.pickedMsgContent)
-              .fontSize(11.5)
-              .fontColor(this.pal.dim)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(12)
-                .fontColor([this.pal.dim2])
-            }
-            .id('live_picked_close_btn')
-            .accessibilityText('关闭操作栏')
-            .width(24)
-            .height(24)
-            .flexShrink(0)
+          Text('屏蔽词')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#E53945')
             .onClick(() => {
-              this.onClearPickedMsg();
+              this.onBlockPickedWord();
             })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          Scroll() {
-            Row({ space: 6 }) {
-              Text('@TA')
-                .id('live_picked_at_btn')
-                .fontSize(11)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.pickedMsgUid > 0 ? this.pal.accentInk : this.pal.dim)
-                .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.pickedMsgUid > 0 ? this.pal.accent : this.pal.surface2)
-                .flexShrink(0)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  Haptics.tick();
-                  this.onReplyPickedMsg();
-                })
-
-              Row({ space: 3 }) {
-                SymbolGlyph($r('sys.symbol.person'))
-                  .fontSize(11)
-                  .fontColor([this.pickedMsgUid > 0 ? this.pal.accent : this.pal.dim])
-                Text('主页')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.pickedMsgUid > 0 ? this.pal.accent : this.pal.dim)
-              }
-              .id('live_picked_profile_btn')
-              .accessibilityText('进入用户个人主页')
-              .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+          if (this.pickedMsgUid > 0) {
+            Text('屏蔽TA')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pickedMsgUid > 0 ? this.pal.accentSoft : this.pal.surface2)
-              .alignItems(VerticalAlign.Center)
-              .flexShrink(0)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .backgroundColor('#B91C1C')
               .onClick(() => {
-                Haptics.tap();
-                this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, '');
+                this.onBlockPickedUser();
               })
-
-              if (this.pickedMsgReplyMid > 0 && this.pickedMsgReplyUname !== '' && this.pickedMsgReplyMid !== this.pickedMsgUid) {
-                Text('@' + (this.pickedMsgReplyUname.length > 6 ? (this.pickedMsgReplyUname.substring(0, 6) + '\u2026') : this.pickedMsgReplyUname) + ' 主页')
-                  .id('live_picked_reply_profile_btn')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.pal.accent)
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accentSoft)
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.onOpenUserSpace(this.pickedMsgReplyMid, this.pickedMsgReplyUname, '');
-                  })
-              }
-
-              Text('复制')
-                .id('live_picked_copy_btn')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.pal.fg)
-                .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.pal.surface2)
-                .flexShrink(0)
-                .onClick(() => {
-                  this.onCopyPickedMsg();
-                })
-
-              Text('屏蔽词')
-                .id('live_picked_block_word_btn')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#E53945')
-                .flexShrink(0)
-                .onClick(() => {
-                  this.onBlockPickedWord();
-                })
-
-              if (this.pickedMsgUid > 0) {
-                Text('屏蔽TA')
-                  .id('live_picked_block_user_btn')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#B91C1C')
-                  .flexShrink(0)
-                  .onClick(() => {
-                    this.onBlockPickedUser();
-                  })
-              }
-            }
-            .alignItems(VerticalAlign.Center)
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .align(Alignment.Start)
-          .scrollBar(BarState.Off)
-          .width('100%')
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(12)
+              .fontColor([this.pal.dim2])
+          }
+          .width(24)
+          .height(24)
+          .onClick(() => {
+            this.onClearPickedMsg();
+          })
         }
-        .id('live_picked_msg_bar')
         .width('100%')
-        .padding({ left: this.isCompactSplit ? 10 : Tokens.pagePad, right: this.isCompactSplit ? 10 : Tokens.pagePad, top: 7, bottom: 7 })
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 6 })
         .backgroundColor(this.pal.surface)
         .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
+        .alignItems(VerticalAlign.Center)
       }
 
       // 实时弹幕互动流 + 底部直播弹幕输入栏（开启发弹幕玻璃材质时叠放悬浮折射，关闭时保持实底紧贴布局）

@@ -11,7 +11,6 @@ import {
   DOCK_BOTTOM_OFFSET_MIN,
   DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_CUSTOM_VERSION_CURRENT,
-  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_BOTTOM_ORBS,
@@ -71,7 +70,6 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -88,12 +86,7 @@ import {
   settingsReactiveChipBg,
   settingsReactiveChipFg,
   settingsReactiveOptionLabelColor,
-  settingsReactiveToken,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH
+  settingsReactiveToken
 } from './SettingsWidgets';
 
 interface DockPresetItem {
@@ -192,10 +185,8 @@ export struct SettingsDockCustomPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
-  @StorageLink('effectiveUiScale') effectiveUiScale: number = 1.0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -662,8 +653,7 @@ export struct SettingsDockCustomPage {
       this.cfg.dockCustomSmartGrip,
       this.cfg.dockActiveBg,
       this.cfg.dockBottomOffsetVp,
-      this.cfg.dockDynamicBadgeMode,
-      this.cfg.dockFollowSystemScale
+      this.cfg.dockDynamicBadgeMode
     ) && normalizeTabletNavMode(this.cfg.tabletNavMode) === TABLET_NAV_MODE_DEFAULT;
   }
 
@@ -685,7 +675,6 @@ export struct SettingsDockCustomPage {
       c.dockCustomSmartGrip = false;
       c.dockActiveBg = DOCK_ACTIVE_BG_DEFAULT;
       c.dockBottomOffsetVp = DOCK_BOTTOM_OFFSET_DEFAULT;
-      c.dockFollowSystemScale = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
       c.dockDynamicBadgeMode = DOCK_DYNAMIC_BADGE_DEFAULT;
       c.tabletNavMode = TABLET_NAV_MODE_DEFAULT;
     });
@@ -2323,10 +2312,10 @@ export struct SettingsDockCustomPage {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
-    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock_custom', this.winWidthVp))
-    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock_custom'))
+    .shadow(Mat.cardShadow(this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
       ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
@@ -2604,10 +2593,10 @@ export struct SettingsDockCustomPage {
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-    .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
-    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-    .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
       ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_c_tray', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
@@ -2850,10 +2839,10 @@ export struct SettingsDockCustomPage {
               }
               .id('dock_custom_master_card')
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -3106,23 +3095,6 @@ export struct SettingsDockCustomPage {
                   .padding({ left: 14, right: 14, top: 11, bottom: 6 })
                   SettingsDivider()
                   SettingsToggleRow({
-                    icon: $r('sys.symbol.aspectratio'),
-                    title: '底栏完全跟随系统界面缩放',
-                    subtitle: this.cfg.dockFollowSystemScale
-                      ? '已开启：底栏高度、宽度、距底间距与图标严格按当前界面缩放（' + Math.round(this.effectiveUiScale * 100) + '%）等比联动'
-                      : '开启后调大/调小系统界面缩放时底栏不再误触紧凑收缩，与其他应用保持统一',
-                    isOn: this.cfg.dockFollowSystemScale,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('dc_c_tweaks', 460),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => {
-                        c.dockFollowSystemScale = v;
-                      });
-                    }
-                  })
-                    .id('dock_custom_follow_sys_scale_toggle')
-                  SettingsDivider()
-                  SettingsToggleRow({
                     icon: $r('sys.symbol.paintpalette'),
                     title: '底部导航栏选中底色',
                     subtitle: this.cfg.dockActiveBg
@@ -3210,10 +3182,10 @@ export struct SettingsDockCustomPage {
                 }
                 .id('dock_style_tweaks_card')
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -3237,7 +3209,7 @@ export struct SettingsDockCustomPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

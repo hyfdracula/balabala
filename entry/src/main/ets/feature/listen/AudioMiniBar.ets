@@ -1,24 +1,14 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
-import {
-  DOCK_BOTTOM_OFFSET_DEFAULT,
-  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
-  resolveDockBottomMarginVp,
-  resolveDockCompactViewport
-} from '../../common/DockConfig';
+import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockBottomMarginVp } from '../../common/DockConfig';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
-import { PlayerRouteParam } from '../../common/Types';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import {
-  formatAudioMiniBarSubtitle,
-  resolveAudioMiniBarTapAction
-} from '../player/PlayerAudioModeRules';
 import {
   AudioMiniOrbBounds,
   AudioMiniOrbCommitResult,
@@ -55,8 +45,6 @@ export struct AudioMiniBar {
   @StorageLink('audioDurMs') audioDurMs: number = 0;
   @StorageLink('audioQualityLabel') audioQualityLabel: string = '音频';
   @StorageLink('audioPlayerSheetOpen') @Watch('onMiniContextChanged') audioPlayerSheetOpen: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_VIDEO_RETURN_MODE) audioVideoReturnMode: boolean = false;
-  @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_REQ) @Watch('onExpandReqChanged') audioMiniExpandReq: number = 0;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) @Watch('onMiniContextChanged') audioMiniRightMode: boolean =
     PrefsStore.settings().audioMiniRightMode;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO) @Watch('onMiniRatioChanged') audioMiniRightYRatio: number =
@@ -70,8 +58,6 @@ export struct AudioMiniBar {
   @StorageLink('dockAutoHide') @Watch('onDockLayoutChanged') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') @Watch('onDockLayoutChanged') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) @Watch('onDockLayoutChanged') dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
-  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) @Watch('onDockLayoutChanged') dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
-  @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) @Watch('onViewportMetricsChanged') effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) @Watch('onDockLayoutChanged') tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
 
   @StorageLink('topInset') @Watch('onViewportMetricsChanged') topInset: number = 40;
@@ -86,8 +72,6 @@ export struct AudioMiniBar {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-
-  onOpenVideo: (p: PlayerRouteParam) => void = () => {};
 
   @State private miniExpanded: boolean = false;
   @State private draggingMini: boolean = false;
@@ -104,8 +88,6 @@ export struct AudioMiniBar {
   private dragSession: AudioMiniOrbDragSession = createIdleAudioMiniOrbDragSession();
   private touchDownGlobalY: number = Number.NaN;
   private dockAnimUntilMs: number = 0;
-  private pendingAutoExpand: boolean = false;
-  private lastHandledExpandReq: number = 0;
 
   aboutToAppear(): void {
     this.orbRestingBottomVp = this.miniRestingBottom();
@@ -141,33 +123,6 @@ export struct AudioMiniBar {
     this.touchDownGlobalY = Number.NaN;
   }
 
-  private onExpandReqChanged(): void {
-    if (this.audioMiniExpandReq <= 0 || this.audioMiniExpandReq === this.lastHandledExpandReq) {
-      return;
-    }
-    this.lastHandledExpandReq = this.audioMiniExpandReq;
-    if (!this.audioMiniRightMode) {
-      return;
-    }
-    if (this.shouldShow()) {
-      this.pendingAutoExpand = false;
-      this.openMiniExpanded();
-    } else {
-      this.pendingAutoExpand = true;
-    }
-  }
-
-  private openMiniPrimaryTarget(): void {
-    if (resolveAudioMiniBarTapAction(this.audioVideoReturnMode) === 'open_video') {
-      const param: PlayerRouteParam | null = AudioPlayerManager.shared().consumeVideoReturnToPlayer();
-      if (param !== null) {
-        this.onOpenVideo(param);
-        return;
-      }
-    }
-    AppStorage.setOrCreate('audioPlayerSheetOpen', true);
-  }
-
   private onMiniContextChanged(): void {
     if (this.miniExpanded) {
       this.miniExpanded = false;
@@ -176,12 +131,6 @@ export struct AudioMiniBar {
     this.clearCollapseTimer();
     this.dockAnimUntilMs = 0;
     this.orbRestingBottomVp = this.miniRestingBottom();
-    if (this.pendingAutoExpand && this.audioMiniRightMode && this.shouldShow()) {
-      this.pendingAutoExpand = false;
-      this.openMiniExpanded();
-    } else if (!this.audioActive) {
-      this.pendingAutoExpand = false;
-    }
   }
 
   private onMiniRatioChanged(): void {
@@ -258,12 +207,7 @@ export struct AudioMiniBar {
   }
 
   private resolvedBottomOffset(): number {
-    const compact: boolean = resolveDockCompactViewport(
-      this.winWidthVp,
-      this.winHeightVp,
-      this.effectiveUiScale,
-      this.dockFollowSystemScale
-    );
+    const compact: boolean = isCompactWidth(this.winWidthVp) || (this.winHeightVp > 100 && this.winHeightVp < 460);
     if (this.navStackDepth > 0 || (this.dockAutoHide && this.dockHidden) ||
       isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
       return Math.max(10, this.bottomInset + 10);
@@ -281,14 +225,14 @@ export struct AudioMiniBar {
   }
 
   private subtitleText(): string {
-    return formatAudioMiniBarSubtitle(
-      this.audioError,
-      this.audioBuffering,
-      this.audioArtist,
-      this.audioQualityLabel,
-      this.audioVideoReturnMode,
-      this.audioPlaying
-    );
+    if (this.audioError !== '') {
+      return this.audioError;
+    }
+    if (this.audioBuffering) {
+      return '正在缓冲音频...';
+    }
+    const artist: string = this.audioArtist !== '' ? this.audioArtist : 'BalaBala 音频';
+    return artist + ' · ' + this.audioQualityLabel;
   }
 
   private barWidth(): number {
@@ -575,13 +519,11 @@ export struct AudioMiniBar {
                 .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
             }
           }
-          .id('audio_mini_play_pause_btn')
           .width(34)
           .height(34)
           .borderRadius(17)
           .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText(this.audioPlaying ? '暂停播放' : '继续播放')
           .onClick(() => {
             Haptics.tap();
             AudioPlayerManager.shared().togglePlayPause();
@@ -593,7 +535,6 @@ export struct AudioMiniBar {
               .maxFontScale(1.15)
               .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
-          .id('audio_mini_next_btn')
           .width(32)
           .height(32)
           .borderRadius(16)
@@ -609,7 +550,6 @@ export struct AudioMiniBar {
               .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
-          .id('audio_mini_close_btn')
           .width(28)
           .height(28)
           .borderRadius(14)
@@ -652,7 +592,6 @@ export struct AudioMiniBar {
         .hitTestBehavior(HitTestMode.None)
       }
     }
-    .id('audio_mini_bar_capsule')
     .width('100%')
     .height('100%')
     .borderRadius(Tokens.rPill)
@@ -663,7 +602,7 @@ export struct AudioMiniBar {
     .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
     .onClick(() => {
       Haptics.tap();
-      this.openMiniPrimaryTarget();
+      AppStorage.setOrCreate('audioPlayerSheetOpen', true);
     })
   }
 
@@ -860,7 +799,6 @@ export struct AudioMiniBar {
           .constraintSize({ minWidth: 0 })
           .alignItems(HorizontalAlign.Start)
         }
-        .id('audio_mini_right_open_btn')
         .layoutWeight(1)
         .constraintSize({ minWidth: 0 })
         .height('100%')
@@ -868,7 +806,7 @@ export struct AudioMiniBar {
         .onClick(() => {
           Haptics.tap();
           this.closeMiniExpanded();
-          this.openMiniPrimaryTarget();
+          AppStorage.setOrCreate('audioPlayerSheetOpen', true);
         })
 
         // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭 · 收起至右侧）
@@ -887,7 +825,6 @@ export struct AudioMiniBar {
                 .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
             }
           }
-          .id('audio_mini_right_play_pause_btn')
           .width(32)
           .height(32)
           .borderRadius(16)
@@ -923,7 +860,6 @@ export struct AudioMiniBar {
               .maxFontScale(1.14)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
-          .id('audio_mini_right_close_btn')
           .width(26)
           .height(26)
           .borderRadius(13)

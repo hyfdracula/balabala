@@ -27,16 +27,11 @@ import {
   formatQqSettingsStatusText,
   resolveEffectiveQqShareConfig
 } from '../../common/QqShareProtocol';
-import {
-  formatWechatSettingsStatusText,
-  resolveEffectiveWechatShareConfig
-} from '../../common/WechatShareProtocol';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
-import { XiaoXingRouteParam } from '../../core/api/XiaoXingHelpers';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
@@ -76,14 +71,7 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsSplitToggleRow,
-  SettingsToggleRow,
-  settingsFootnotePadH,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupGap,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH
+  SettingsToggleRow
 } from './SettingsWidgets';
 
 const CACHE_QUALITY_OPTIONS: PickOption[] = [
@@ -126,14 +114,12 @@ export struct SettingsPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private isLoggedIn: boolean = false;
@@ -743,7 +729,7 @@ export struct SettingsPage {
         .fontColor(this.pal.fg)
         .width('100%')
 
-      Text('BalaBala v1.8.7')
+      Text('BalaBala v1.8.6')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.pal.fg)
@@ -988,9 +974,9 @@ export struct SettingsPage {
                   }, (it: SearchableSettingItem) => it.id + '_' + (this.simpleSettingsMode ? '1' : '0'))
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .clip(true)
               } else if (this.hasHiddenAdvancedSearchMatches()) {
                 Column({ space: 10 }) {
@@ -1015,130 +1001,27 @@ export struct SettingsPage {
                 }
                 .width('100%')
                 .padding({ left: 18, right: 18, top: 20, bottom: 20 })
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
                 .alignItems(HorizontalAlign.Center)
               } else {
-                Column({ space: 12 }) {
-                  Text('未找到匹配的设置项')
-                    .fontSize(Tokens.fsFoot)
-                    .fontColor(this.pal.dim2)
-                    .textAlign(TextAlign.Center)
-                    .width('100%')
-                  Row({ space: 6 }) {
-                    SymbolGlyph($r('sys.symbol.AI_message'))
-                      .fontSize(15)
-                      .fontColor([this.pal.accentInk])
-                    Text('问问小行「' + this.searchQuery.trim().slice(0, 14) + '」')
-                      .fontSize(Tokens.fsBody)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accentInk)
-                      .maxLines(1)
-                  }
-                  .padding({ left: 16, right: 16, top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accent)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                  .id('settings_search_ask_xiaoxing_btn')
-                  .onClick(() => {
-                    Haptics.tap();
-                    const q: string = this.searchQuery.trim();
-                    const param: XiaoXingRouteParam = { initialQuestion: q };
-                    this.stack.pushPathByName('xiaoxing_assistant', param);
-                  })
-                }
-                .width('100%')
-                .padding({ top: 24, bottom: 24 })
-                .alignItems(HorizontalAlign.Center)
+                Text('未找到匹配的设置项')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(this.pal.dim2)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
+                  .padding({ top: 28, bottom: 28 })
               }
 
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({
-              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp)
-            })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           } else {
-            Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
+            Column({ space: 9 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-
-              // 0. 置顶醒目入口：问小行 AI 助手（实时查设置入口 / 故障排查 / 修单进度）
-              Row({ space: 12 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.AI_message'))
-                    .fontSize(21)
-                    .fontColor([this.pal.accentInk])
-                }
-                .width(40)
-                .height(40)
-                .borderRadius(12)
-                .backgroundColor(this.pal.accent)
-
-                Column({ space: 2 }) {
-                  Row({ space: 6 }) {
-                    Text('问小行 · AI 助手')
-                      .fontSize(Tokens.fsBody)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.pal.fg)
-                      .maxLines(1)
-                    Text('免费')
-                      .fontSize(10.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.pal.accentSoft)
-                  }
-                  Text('查设置入口、排查播放卡顿、查已知问题修复进度')
-                    .fontSize(Tokens.fsFoot)
-                    .fontColor(this.pal.dim)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Row({ space: 3 }) {
-                  Text('提问')
-                    .fontSize(Tokens.fsFoot)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.pal.accent)
-                  SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(13)
-                    .fontColor([this.pal.accent])
-                }
-                .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.pal.accentSoft)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 12, top: 13, bottom: 13 })
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, true, this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
-              .id('settings_top_xiaoxing_card')
-              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .scale({
-                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                centerY: this.wave.scaleCenterY('sg_xiaoxing')
-              })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_xiaoxing', n); })
-              .onClick(() => {
-                Haptics.tap();
-                this.stack.pushPathByName('xiaoxing_assistant', null);
-              })
 
               // 1. 外观与显示
               if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {
@@ -1199,10 +1082,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1296,10 +1179,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1373,10 +1256,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1440,10 +1323,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1516,10 +1399,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1538,7 +1421,7 @@ export struct SettingsPage {
 
               // 6. 同步与通用
               if (this.anyRowVis([
-                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark',
+                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark',
                 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
                 SettingsGroupTitle({
@@ -1623,31 +1506,8 @@ export struct SettingsPage {
                     })
                       .id('settings_open_bili_links_row')
                   }
-                  if (this.isRowVis('wechat_share_card')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links'])) {
-                      SettingsDivider()
-                    }
-                    SettingsLinkRow({
-                      icon: $r('sys.symbol.message_on_message'),
-                      title: '微信链接分享卡片',
-                      subtitle: '配置微信开放平台 AppID、缩略图链接卡片与系统分享限制说明',
-                      valueText: formatWechatSettingsStatusText(
-                        resolveEffectiveWechatShareConfig(
-                          this.cfg.wechatShareAppId,
-                          this.cfg.wechatShareStyle,
-                          this.cfg.wechatShareScene
-                        )
-                      ),
-                      entered: this.entered,
-                      cardDelay: this.cardDelayOf('sc_general', 1040),
-                      onTap: () => {
-                        this.stack.pushPathByName('settings_wechat_share', null);
-                      }
-                    })
-                      .id('settings_wechat_share_row')
-                  }
                   if (this.isRowVis('qq_share_ark')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1666,7 +1526,7 @@ export struct SettingsPage {
                       .id('settings_qq_share_row')
                   }
                   if (this.isRowVis('wifi_download')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1681,7 +1541,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_quality')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1697,7 +1557,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_save_gallery')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1717,7 +1577,7 @@ export struct SettingsPage {
                       .id('settings_cache_save_gallery_row')
                   }
                   if (this.isRowVis('quick_fav')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1733,7 +1593,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1751,7 +1611,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1771,10 +1631,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1805,7 +1665,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.info_circle'),
                       title: '关于项目',
-                      valueText: 'v1.8.7',
+                      valueText: 'v1.8.6',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_about', 1360),
                       onTap: () => {
@@ -1864,10 +1724,10 @@ export struct SettingsPage {
                   }
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -1911,10 +1771,10 @@ export struct SettingsPage {
                 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1935,11 +1795,7 @@ export struct SettingsPage {
                 .fontColor(this.pal.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({
-                  left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
-                  right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
-                  top: 2
-                })
+                .padding({ left: 6, right: 6, top: 2 })
 
               if (this.isLoggedIn) {
                 Text('退出登录')
@@ -1971,11 +1827,7 @@ export struct SettingsPage {
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({
-              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
-              top: 2
-            })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
         }
         .width('100%')

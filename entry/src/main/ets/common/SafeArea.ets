@@ -575,38 +575,6 @@ export class SafeArea {
     return SafeArea.getSupportedColorSpaceLabels().indexOf('BT.2020') >= 0;
   }
 
-  /** 读取当前屏幕原始 HDRFormat 枚举数值列表（用于诊断日志，兼容折叠屏内外屏） */
-  static getRawHdrFormatCodes(): number[] {
-    const rawCodes: number[] = [];
-    try {
-      const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
-      const collectFrom = (d: display.Display): void => {
-        const formats: Array<hdrCapability.HDRFormat> = d.hdrFormats;
-        if (!Array.isArray(formats)) {
-          return;
-        }
-        for (let i = 0; i < formats.length; i++) {
-          const code: number = Number(formats[i]);
-          if (Number.isFinite(code) && rawCodes.indexOf(code) < 0) {
-            rawCodes.push(code);
-          }
-        }
-      };
-      collectFrom(disp);
-      if (rawCodes.length === 0) {
-        try {
-          const defDisp: display.Display = display.getDefaultDisplaySync();
-          if (defDisp.id !== disp.id) {
-            collectFrom(defDisp);
-          }
-        } catch (_defErr) {
-        }
-      }
-    } catch (_e) {
-    }
-    return rawCodes;
-  }
-
   /** 检测当前屏幕是否支持鸿蒙系统视频 AI-HDR（对应 HDRFormat.VIDEO_AIHDR，用于 XComponent HdrType.AIHDR） */
   static isDisplayAiHdrSupported(): boolean {
     return SafeArea.getSupportedHdrFormatLabels().indexOf('AIHDR') >= 0;
@@ -614,16 +582,12 @@ export class SafeArea {
 
   /**
    * 通过鸿蒙 API 26.0.0 MediaKit videoProcessing 只读探测系统级 AI-HDR 开关状态：
-   * 返回 true/false；默认仅在屏幕上报 VIDEO_AIHDR 时探测，调用方通过 `allowCompatProbe=true`
-   * （已确认具备硬件 HDR / BT.2020 或 VPE 引擎，如 Mate 90 Pro Max 7.0 ROM 未在 display.hdrFormats 上报 VIDEO_AIHDR 场景）
-   * 可直接查询 MediaKit 实况；不支持该能力（错误码 801）或异常时安全返回 null，
-   * 避免无 HDR / 无 VPE 的虚拟屏设备因底层返回 aiHdrEnabled=0 误报为「系统侧未开启」及产生无效 VPE 错误日志。
+   * 返回 true/false；屏幕不支持 VIDEO_AIHDR、设备不支持该能力（错误码 801）或异常时安全返回 null，
+   * 避免不支持 AI-HDR 的设备因底层返回 aiHdrEnabled=0 误报为「系统侧未开启」及产生无效 VPE 错误日志。
    */
-  static async querySystemAiHdrEnabled(allowCompatProbe: boolean = false): Promise<boolean | null> {
-    if (!allowCompatProbe) {
-      if (!SafeArea.isDisplayAiHdrSupported()) {
-        return null;
-      }
+  static async querySystemAiHdrEnabled(): Promise<boolean | null> {
+    if (!SafeArea.isDisplayAiHdrSupported()) {
+      return null;
     }
     try {
       const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
@@ -634,18 +598,15 @@ export class SafeArea {
       if (status !== undefined && status.aiHdr !== undefined && typeof status.aiHdr.enabled === 'boolean') {
         return status.aiHdr.enabled;
       }
-    } catch (err) {
-      DiagLog.record('COLOR', 'querySystemAiHdrEnabled err=' + String(err));
+    } catch (_e) {
     }
     return null;
   }
 
-  /** 订阅系统级 AI-HDR 状态变更（默认需屏幕上报 VIDEO_AIHDR，兼容探测场景传入 allowCompatProbe=true；系统不支持时静默返回空注销函数） */
-  static subscribeSystemAiHdrStatus(cb: (enabled: boolean) => void, allowCompatProbe: boolean = false): () => void {
-    if (!allowCompatProbe) {
-      if (!SafeArea.isDisplayAiHdrSupported()) {
-        return () => {};
-      }
+  /** 订阅系统级 AI-HDR 状态变更（屏幕不支持 VIDEO_AIHDR 或系统不支持时静默返回空注销函数） */
+  static subscribeSystemAiHdrStatus(cb: (enabled: boolean) => void): () => void {
+    if (!SafeArea.isDisplayAiHdrSupported()) {
+      return () => {};
     }
     try {
       const proc: videoProcessing.VideoProcessor = videoProcessing.createVideoProcessor();
@@ -664,8 +625,7 @@ export class SafeArea {
         } catch (_offErr) {
         }
       };
-    } catch (err) {
-      DiagLog.record('COLOR', 'subscribeSystemAiHdrStatus err=' + String(err));
+    } catch (_e) {
       return () => {};
     }
   }
@@ -1891,44 +1851,6 @@ export class SafeArea {
         await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
       }
     }
-  }
-
-  /**
-   * 离开播放页/直播间时退出全屏但保留当前屏幕朝向（不发 `USER_ROTATION_PORTRAIT` 强行旋竖）：
-   * - 专用于直板机横放桌面/鼠标操作等自然横屏进入或自动旋转未锁定场景，恢复系统栏、主题底色并还原
-   *   `AUTO_ROTATION_UNSPECIFIED` 受控自动旋转，彻底消除退视频瞬间强制竖屏且受系统惯性卡在竖屏的问题。
-   */
-  static async exitFullscreenPreserveOrientation(): Promise<void> {
-    SafeArea.playerPortraitLocked = false;
-    SafeArea.playerScreenLocked = false;
-    SafeArea.forcedLandscapeFromLargePortrait = false;
-    SafeArea.fullscreenActive = false;
-    SafeArea.clearPostRotateOrientTimer();
-    SafeArea.pendingPostRotateOrient = null;
-    SafeArea.pendingPostRotateExitRestore = false;
-    if (AppStorage.get<boolean>('playerFullscreenActive') !== false) {
-      AppStorage.setOrCreate('playerFullscreenActive', false);
-    }
-    if (SafeArea.mainWin === null) {
-      SafeArea.landscapeMultiWinCoord.setDesired(false);
-      return;
-    }
-    const win: window.Window = SafeArea.mainWin;
-    const reqSeq: number = ++SafeArea.fullscreenReqSeq;
-    const hideBarsNow: boolean = SafeArea.immersiveBarTokens.size > 0;
-    const tasks: Array<Promise<void>> = [
-      SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), false).catch(() => {}),
-      SafeArea.syncLandscapeMultiWindow(false).catch(() => {}),
-      SafeArea.setFullscreenSystemBars(win, hideBarsNow, true).catch(() => {})
-    ];
-    await Promise.all(tasks);
-    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
-      return;
-    }
-    await SafeArea.syncKeepScreenOnAsync(true);
-    SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-    SafeArea.refreshInsets(win, true);
-    await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
   }
 
   /** 离开播放页时释放手机端竖屏锁与外屏临时方向策略，恢复系统默认受控自动旋转 */

@@ -156,47 +156,35 @@ export struct StoryOnlineWatchingPill {
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
   @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
-  @Prop controlScale: number = 1.0;
-  @Prop minimalChrome: boolean = false;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   private displayLabel(): string {
     return formatOnlineWatchingPillText(this.onlineText);
   }
 
-  private scaledDim(base: number, minVal: number, maxVal: number): number {
-    if (!Number.isFinite(this.controlScale) || Math.abs(this.controlScale - 1.0) < 0.001) {
-      return base;
-    }
-    const v: number = Math.round(base * this.controlScale * 2) / 2;
-    return Math.max(minVal, Math.min(maxVal, v));
-  }
-
   build() {
     if (this.displayLabel() !== '') {
-      Row({ space: this.scaledDim(4, 2.5, 6) }) {
+      Row({ space: 4 }) {
         Row()
-          .width(this.scaledDim(5, 4, 7))
-          .height(this.scaledDim(5, 4, 7))
-          .borderRadius(this.scaledDim(5, 4, 7) / 2)
+          .width(5)
+          .height(5)
+          .borderRadius(2.5)
           .backgroundColor('#34D399')
           .flexShrink(0)
         Text(this.displayLabel())
-          .fontSize(this.scaledDim(this.inlineMode ? 11 : (this.compact ? 10 : 10.5), 8.5, 14))
+          .fontSize(this.inlineMode ? 11 : (this.compact ? 10 : 10.5))
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.minimalChrome
-            ? '#E6FFFFFF'
-            : Mat.videoCtrlFg(
-              this.immersiveActive,
-              this.inScope,
-              this.materialQuality,
-              '#E6FFFFFF',
-              this.glassStrength,
-              this.playerGlassTier,
-              true
-            ))
-          .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : STORY_ONLINE_TEXT_SHADOW)
+          .fontColor(Mat.videoCtrlFg(
+            this.immersiveActive,
+            this.inScope,
+            this.materialQuality,
+            '#E6FFFFFF',
+            this.glassStrength,
+            this.playerGlassTier,
+            true
+          ))
+          .textShadow(STORY_ONLINE_TEXT_SHADOW)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ minWidth: 0 })
@@ -205,48 +193,40 @@ export struct StoryOnlineWatchingPill {
       .id('story_online_watching_pill')
       .accessibilityText('当前' + this.displayLabel())
       .padding({
-        left: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.compact ? 6.5 : 8, 4.5, 11),
-        right: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.compact ? 7 : 8.5, 4.5, 12),
-        top: this.minimalChrome ? this.scaledDim(2, 1, 3.5) : this.scaledDim(this.inlineMode ? 4.5 : (this.compact ? 2.5 : 3), 2, 6.5),
-        bottom: this.minimalChrome ? this.scaledDim(2, 1, 3.5) : this.scaledDim(this.inlineMode ? 4.5 : (this.compact ? 2.5 : 3), 2, 6.5)
+        left: this.compact ? 6.5 : 8,
+        right: this.compact ? 7 : 8.5,
+        top: this.inlineMode ? 4.5 : (this.compact ? 2.5 : 3),
+        bottom: this.inlineMode ? 4.5 : (this.compact ? 2.5 : 3)
       })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(this.minimalChrome
-        ? Color.Transparent
-        : Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#59000000'))
-      .backgroundEffect(this.minimalChrome
-        ? undefined
-        : Mat.videoCtrlEffect(
-          this.immersiveActive,
-          this.inScope,
-          this.materialQuality,
-          this.glassStrength,
-          true,
-          this.playerGlassTier
-        ))
-      .border(this.minimalChrome
-        ? { width: 0, color: Color.Transparent }
-        : Mat.videoCtrlBorder(
-          this.immersiveActive,
-          this.inScope,
-          this.materialQuality,
-          { width: 0.5, color: '#29FFFFFF' },
-          this.glassStrength
-        ))
-      .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
-      .systemMaterial(this.minimalChrome
-        ? Mat.empty()
-        : Mat.videoCtrl(
-          this.immersiveActive,
-          false,
-          this.inScope,
-          this.themeDark,
-          this.materialQuality,
-          this.glassStrength,
-          this.playerGlassTier
-        ))
+      .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, this.inScope, this.materialQuality, '#59000000'))
+      .backgroundEffect(Mat.videoCtrlEffect(
+        this.immersiveActive,
+        this.inScope,
+        this.materialQuality,
+        this.glassStrength,
+        true,
+        this.playerGlassTier
+      ))
+      .border(Mat.videoCtrlBorder(
+        this.immersiveActive,
+        this.inScope,
+        this.materialQuality,
+        { width: 0.5, color: '#29FFFFFF' },
+        this.glassStrength
+      ))
+      .shadow(Mat.videoCtrlShadow(this.immersiveActive, this.inScope, this.materialQuality))
+      .systemMaterial(Mat.videoCtrl(
+        this.immersiveActive,
+        false,
+        this.inScope,
+        this.themeDark,
+        this.materialQuality,
+        this.glassStrength,
+        this.playerGlassTier
+      ))
       .alignItems(VerticalAlign.Center)
-      .constraintSize({ minWidth: 0, maxWidth: this.scaledDim(this.inlineMode ? 118 : 132, 92, 170) })
+      .constraintSize({ minWidth: 0, maxWidth: this.inlineMode ? 118 : 132 })
       .flexShrink(this.inlineMode ? 1 : 0)
       .hitTestBehavior(HitTestMode.None)
     }

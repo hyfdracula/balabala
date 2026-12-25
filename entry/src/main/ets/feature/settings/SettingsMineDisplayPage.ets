@@ -5,7 +5,6 @@ import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { Toast } from '../../common/Toast';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import {
   AppSettings,
@@ -37,12 +36,7 @@ import {
   SettingsHeader,
   SettingsReorderToggleRow,
   SettingsToggleRow,
-  settingsCardBorder,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH
+  settingsCardBorder
 } from './SettingsWidgets';
 
 /**
@@ -61,7 +55,6 @@ export struct SettingsMineDisplayPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
@@ -345,10 +338,10 @@ export struct SettingsMineDisplayPage {
                 }, (scId: string) => 'sms_stable_' + scId)
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'mine_shortcuts', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_shortcuts'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -431,10 +424,10 @@ export struct SettingsMineDisplayPage {
                 }, (modId: string) => 'smm_stable_' + modId)
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'mine_modules', this.winWidthVp))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_modules'))
+              .shadow(Mat.cardShadow(this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -518,10 +511,10 @@ export struct SettingsMineDisplayPage {
               })
             }
             .width('100%')
-            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'mine_detail', this.winWidthVp))
-            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'mine_detail'))
+            .shadow(Mat.cardShadow(this.hdsOn))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -544,7 +537,7 @@ export struct SettingsMineDisplayPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

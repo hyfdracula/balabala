@@ -9,7 +9,6 @@ import {
   FavFolderItem,
   FollowGroupItem,
   LiveDanmakuMsg,
-  LiveReplyTarget,
   MessageFeedItem,
   MessageFeedPageResult,
   MessageUnreadCounts,
@@ -133,8 +132,6 @@ export interface LiveRoomBrief {
   ownerFace: string;
   ownerOfficialVerify?: number;
   areaName: string;
-  areaId?: number;
-  parentAreaId?: number;
   liveStatus: number;
   shortId?: number;
   online?: number;
@@ -212,8 +209,6 @@ export class BiliUserApi {
       ? asStr(roomInfo['cover'])
       : asStr(roomInfo['keyframe']);
     const anchorOfficialVerify: number = extractOfficialVerifyFromUserRaw(baseInfo).type;
-    const areaId: number = Math.floor(asNum(roomInfo['area_id'], 0));
-    const parentAreaId: number = Math.floor(asNum(roomInfo['parent_area_id'], 0));
     return {
       roomId: realId > 0 ? realId : roomId,
       title: asStr(roomInfo['title']),
@@ -223,8 +218,6 @@ export class BiliUserApi {
       ownerFace: baseInfo !== null ? Format.imgUrl(asStr(baseInfo['face']), 100) : '',
       ownerOfficialVerify: anchorOfficialVerify >= 0 ? anchorOfficialVerify : undefined,
       areaName: asStr(roomInfo['area_name']) !== '' ? asStr(roomInfo['area_name']) : asStr(roomInfo['parent_area_name']),
-      areaId: areaId > 0 ? areaId : undefined,
-      parentAreaId: parentAreaId > 0 ? parentAreaId : undefined,
       liveStatus: asNum(roomInfo['live_status'], 0)
     };
   }
@@ -417,8 +410,7 @@ export class BiliUserApi {
     color: number = 16777215,
     mode: number = 1,
     dmType: number = 0,
-    emoticonOptions?: string,
-    reply?: LiveReplyTarget | null
+    emoticonOptions?: string
   ): Promise<boolean> {
     const out: LiveSendDanmakuOutcome = await LiveEmoteApi.sendLiveDanmakuDetailed(
       roomId,
@@ -426,8 +418,7 @@ export class BiliUserApi {
       color,
       mode,
       dmType,
-      emoticonOptions,
-      reply
+      emoticonOptions
     );
     return out.ok;
   }
@@ -439,10 +430,9 @@ export class BiliUserApi {
     color: number = 16777215,
     mode: number = 1,
     dmType: number = 0,
-    emoticonOptions?: string,
-    reply?: LiveReplyTarget | null
+    emoticonOptions?: string
   ): Promise<LiveSendDanmakuOutcome> {
-    return await LiveEmoteApi.sendLiveDanmakuDetailed(roomId, msg, color, mode, dmType, emoticonOptions, reply);
+    return await LiveEmoteApi.sendLiveDanmakuDetailed(roomId, msg, color, mode, dmType, emoticonOptions);
   }
 
   /** 拉取直播间近期历史弹幕（进房即刻填充聊天流，完整解析贴纸 emoticon 与行内 emots 表情） */
@@ -514,12 +504,7 @@ export class BiliUserApi {
           fontSize: 25,
           dmType: emoteParsed.dmType,
           sticker: emoteParsed.sticker,
-          inlineEmotes: emoteParsed.inlineEmotes,
-          dmid: emoteParsed.idStr !== '' ? emoteParsed.idStr : undefined,
-          replyMid: emoteParsed.replyMid > 0 ? emoteParsed.replyMid : undefined,
-          replyUname: emoteParsed.replyUname !== '' ? emoteParsed.replyUname : undefined,
-          replyUnameColor: emoteParsed.replyUnameColor !== '' ? emoteParsed.replyUnameColor : undefined,
-          showReply: emoteParsed.showReply ? true : undefined
+          inlineEmotes: emoteParsed.inlineEmotes
         });
       }
       return out;

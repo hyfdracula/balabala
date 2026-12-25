@@ -46,63 +46,34 @@ export struct VerticalFsLandscapePill {
   @Prop immersive: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
-  @Prop controlScale: number = 1.0;
-  @Prop minimalChrome: boolean = false;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onTap: () => void = () => {};
   onTouchActive: (active: boolean) => void = () => {};
 
-  private scaledDim(base: number, minVal: number, maxVal: number): number {
-    if (!Number.isFinite(this.controlScale) || Math.abs(this.controlScale - 1.0) < 0.001) {
-      return base;
-    }
-    const v: number = Math.round(base * this.controlScale * 2) / 2;
-    return Math.max(minVal, Math.min(maxVal, v));
-  }
-
-  private pillHeightVp(): number {
-    return this.scaledDim(VERTICAL_FS_PILL_HEIGHT_VP * (this.minimalChrome ? 0.88 : 1.0), 24, 46);
-  }
-
   build() {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
-      Row({ space: this.scaledDim(6, 4, 8) }) {
+      Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-          .fontSize(this.scaledDim(13.5, 10, 17.5))
+          .fontSize(13.5)
           .maxFontScale(1.15)
-          .fontColor([this.minimalChrome
-            ? '#F2FFFFFF'
-            : Mat.videoCtrlIcon(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier)])
-          .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
+          .fontColor([Mat.videoCtrlIcon(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier)])
         Text(this.label)
-          .fontSize(this.scaledDim(13, 10, 16.5))
+          .fontSize(13)
           .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.minimalChrome
-            ? '#F2FFFFFF'
-            : Mat.videoCtrlFg(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier))
-          .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
+          .fontColor(Mat.videoCtrlFg(this.immersive, false, this.materialQuality, '#F2FFFFFF', undefined, this.playerGlassTier))
           .maxLines(1)
       }
       .id(this.btnId)
       .accessibilityText(this.accessLabel)
-      .height(this.pillHeightVp())
-      .padding({
-        left: this.minimalChrome ? this.scaledDim(10, 6, 14) : this.scaledDim(15, 10, 20),
-        right: this.minimalChrome ? this.scaledDim(11, 6, 15) : this.scaledDim(16, 10, 21)
-      })
-      .borderRadius(this.pillHeightVp() / 2)
-      .backgroundColor(this.minimalChrome
-        ? Color.Transparent
-        : Mat.videoCtrlBg(this.immersive, false, this.materialQuality, '#CC202124'))
-      .backgroundEffect(this.minimalChrome
-        ? undefined
-        : Mat.videoCtrlEffect(this.immersive, false, this.materialQuality, undefined, false, this.playerGlassTier))
-      .border(this.minimalChrome
-        ? { width: 0, color: Color.Transparent }
-        : Mat.videoCtrlBorder(this.immersive, false, this.materialQuality, { width: 0.6, color: '#3DFFFFFF' }))
-      .shadow(this.minimalChrome ? undefined : Mat.videoCtrlShadow(this.immersive, false, this.materialQuality))
+      .height(VERTICAL_FS_PILL_HEIGHT_VP)
+      .padding({ left: 15, right: 16 })
+      .borderRadius(VERTICAL_FS_PILL_HEIGHT_VP / 2)
+      .backgroundColor(Mat.videoCtrlBg(this.immersive, false, this.materialQuality, '#CC202124'))
+      .backgroundEffect(Mat.videoCtrlEffect(this.immersive, false, this.materialQuality, undefined, false, this.playerGlassTier))
+      .border(Mat.videoCtrlBorder(this.immersive, false, this.materialQuality, { width: 0.6, color: '#3DFFFFFF' }))
+      .shadow(Mat.videoCtrlShadow(this.immersive, false, this.materialQuality))
       .alignItems(VerticalAlign.Center)
       .justifyContent(FlexAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
@@ -133,8 +104,6 @@ export struct PlayerPortraitToLandscapeOverlay {
   @Prop immersive: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
-  @Prop controlScale: number = 1.0;
-  @Prop minimalChrome: boolean = false;
 
   onTap: () => void = () => {};
   onTouchActive: (active: boolean) => void = () => {};
@@ -148,8 +117,6 @@ export struct PlayerPortraitToLandscapeOverlay {
         immersive: this.immersive,
         themeDark: this.themeDark,
         materialQuality: this.materialQuality,
-        controlScale: this.controlScale,
-        minimalChrome: this.minimalChrome,
         onTap: () => {
           this.onTap();
         },

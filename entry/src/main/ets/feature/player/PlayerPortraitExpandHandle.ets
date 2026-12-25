@@ -23,7 +23,6 @@ export struct PlayerPortraitExpandHandle {
   @Prop handleId: string = 'player_portrait_expand_handle';
   @Prop expanded: boolean = false;
   @Prop dragging: boolean = false;
-  @Prop compositing: boolean = false;
   @Prop expandProgress: number = 0;
   @Prop currentStageH: number = 220;
   @Prop bounds: PortraitStageExpandBounds = { eligible: false, normalH: 220, expandedH: 220, spanVp: 0 };
@@ -63,7 +62,7 @@ export struct PlayerPortraitExpandHandle {
   }
 
   private chevronAngle(): number {
-    const p: number = (this.localDragging || this.dragging || this.compositing)
+    const p: number = (this.localDragging || this.dragging)
       ? Math.max(0, Math.min(1, this.expandProgress))
       : (this.expanded ? 1 : 0);
     return Math.round(p * 180);
@@ -81,7 +80,7 @@ export struct PlayerPortraitExpandHandle {
           x: this.isActiveVisual() ? 1.12 : 1.0,
           y: this.isActiveVisual() ? 1.12 : 1.0
         })
-        .animation((this.localDragging || this.dragging || this.compositing)
+        .animation((this.localDragging || this.dragging)
           ? null
           : { duration: Motion.scaleDuration(180, this.animationSpeed, 70), curve: Curve.EaseOut })
     }
@@ -125,10 +124,8 @@ export struct PlayerPortraitExpandHandle {
             }
             this.lastHitMin = step.hitMinBound;
             this.lastHitMax = step.hitMaxBound;
-            if (Math.abs(step.stageH - this.lastStageH) >= 0.25) {
-              this.lastStageH = step.stageH;
-              this.onExpandDragUpdate(step.stageH);
-            }
+            this.lastStageH = step.stageH;
+            this.onExpandDragUpdate(step.stageH);
           })
           .onActionEnd((e: GestureEvent) => {
             const velY: number = Number.isFinite(e.velocityY) ? e.velocityY : 0;

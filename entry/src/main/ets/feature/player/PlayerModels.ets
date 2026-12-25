@@ -11,7 +11,6 @@ import {
 import { bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind } from '../../core/net/NetUtil';
 import { AppSettings } from '../../core/storage/PrefsStore';
-import { findSubtitleCueTextAtSec } from './PlayerSubtitleRules';
 
 export interface CompactBatteryStatus {
   available: boolean;
@@ -365,7 +364,23 @@ export function dmDotColor(hex: string): string {
 }
 
 export function findCueTextAtSec(cues: SubtitleCue[], sec: number): string {
-  return findSubtitleCueTextAtSec(cues, sec);
+  if (cues.length === 0) {
+    return '';
+  }
+  let lo: number = 0;
+  let hi: number = cues.length - 1;
+  while (lo <= hi) {
+    const mid: number = (lo + hi) >>> 1;
+    const cue: SubtitleCue = cues[mid];
+    if (sec < cue.fromSec) {
+      hi = mid - 1;
+    } else if (sec > cue.toSec) {
+      lo = mid + 1;
+    } else {
+      return cue.content;
+    }
+  }
+  return '';
 }
 
 export function formatSubStamp(sec: number, comma: boolean): string {

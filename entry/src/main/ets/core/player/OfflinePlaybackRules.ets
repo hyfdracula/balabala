@@ -327,18 +327,6 @@ export function buildPlayerRouteFromOfflineCache(
   const validResume: number | undefined = resumeStartMs !== undefined && Number.isFinite(resumeStartMs) && resumeStartMs > 0
     ? Math.floor(resumeStartMs)
     : undefined;
-  const targetGt: string | undefined = target.groupTitle;
-  let sharedGroupTitle: string = targetGt !== undefined ? targetGt.trim() : '';
-  if (sharedGroupTitle !== '' && list.length > 1) {
-    for (let i = 0; i < list.length; i++) {
-      const rawGt: string | undefined = list[i].groupTitle;
-      const gt: string = rawGt !== undefined ? rawGt.trim() : '';
-      if (gt !== sharedGroupTitle) {
-        sharedGroupTitle = '';
-        break;
-      }
-    }
-  }
   return {
     bvid: card.bvid,
     aid: card.aid,
@@ -356,8 +344,6 @@ export function buildPlayerRouteFromOfflineCache(
     epId: (target.epId ?? 0) > 0 ? target.epId : undefined,
     playlist: cards,
     playlistIndex: idx,
-    playlistTitle: sharedGroupTitle !== '' ? sharedGroupTitle : '离线缓存',
-    playlistKind: 'offline',
     forcePlayerPage: true,
     localFilePath: target.filePath,
     preferOffline: true,

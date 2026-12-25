@@ -22,10 +22,6 @@ export const VPE_PROBE_TIER_UNSUPPORTED: number = 0;
 export const VPE_PROBE_TIER_ENGINE_FALLBACK: number = 1;
 export const VPE_PROBE_TIER_EXACT: number = 2;
 
-export const AI_HDR_PROBE_TIER_UNSUPPORTED: number = 0;
-export const AI_HDR_PROBE_TIER_COMPAT_FALLBACK: number = 1;
-export const AI_HDR_PROBE_TIER_EXACT: number = 2;
-
 export type ColorSurfaceKind = 'direct' | 'vpe';
 export type ColorHdrKind = 'default' | 'aihdr';
 
@@ -100,105 +96,6 @@ export function sdrColorVpeProbeStatusText(vpeSupported: boolean, probeTier: num
   return '支持（已就绪 VPE 硬件转换引擎，\u22643000\u00D73000 生效，异常自动回退）';
 }
 
-/**
- * 判断是否应当调用 MediaKit `videoProcessing.createVideoProcessor().getStatus()` 探测系统级 AI-HDR 状态：
- * - 屏幕显式上报 `VIDEO_AIHDR` 时必须探测；
- * - 屏幕具备硬件 HDR 或 BT.2020 广色域、或系统具备厂商 VPE 引擎（Tier >= 1）时允许兼容探测，
- *   避免 Mate 90 Pro Max（HarmonyOS 7.0）等机型因 `display.hdrFormats` 未上报 `VIDEO_AIHDR(8)` 被误拦；
- * - 纯 SDR 且无 VPE 引擎的虚拟屏 / 模拟器返回 false，杜绝底层返回 `aiHdrEnabled=0` 引发误报与无效 VPE 错误日志。
- */
-export function shouldProbeSystemAiHdr(
-  displayAiHdrReported: boolean,
-  displayHdrSupported: boolean,
-  displayBt2020Supported: boolean,
-  vpeProbeTier: number
-): boolean {
-  return displayAiHdrReported ||
-    displayHdrSupported ||
-    displayBt2020Supported ||
-    vpeProbeTier >= VPE_PROBE_TIER_ENGINE_FALLBACK;
-}
-
-/**
- * 两级系统 AI-HDR（`XComponent.hdrBrightness(1.0, HdrType.AIHDR)`）能力探测决策：
- * - Tier 2（`AI_HDR_PROBE_TIER_EXACT`）：屏幕 `display.hdrFormats` 上报 `VIDEO_AIHDR(8)`，
- *   或 MediaKit `videoProcessing.getStatus().aiHdr.enabled === true`（底层 `VpeVideo::IsSupported(VIDEO_TYPE_AIHDR_ENHANCER)` 直接确认）；
- * - Tier 1（`AI_HDR_PROBE_TIER_COMPAT_FALLBACK`）：屏幕未上报 `VIDEO_AIHDR(8)`，但同时满足
- *   厂商 VPE 硬件引擎就绪（`vpeProbeTier >= 1`）+ 硬件 HDR 屏幕 + BT.2020 广色域（Mate 90 Pro Max 7.0 ROM 实测画像）；
- *   放行 `HdrType.AIHDR` 调用（底层 `RSVpeManager::EnableVpeVideo` 与 RenderService 在无插件时自动安全回退 `HdrType.DEFAULT`，零崩溃零额外开销）；
- * - Tier 0（`AI_HDR_PROBE_TIER_UNSUPPORTED`）：无上述条件（模拟器 / 纯 SDR / 缺 BT.2020 或缺 VPE），判定不支持。
- */
-export function resolveAiHdrProbeTier(
-  displayAiHdrReported: boolean,
-  sysAiHdrEnabled: boolean | null,
-  vpeProbeTier: number,
-  displayHdrSupported: boolean,
-  displayBt2020Supported: boolean
-): number {
-  if (displayAiHdrReported) {
-    return AI_HDR_PROBE_TIER_EXACT;
-  }
-  if (sysAiHdrEnabled === true && (displayHdrSupported || displayBt2020Supported)) {
-    return AI_HDR_PROBE_TIER_EXACT;
-  }
-  if (vpeProbeTier >= VPE_PROBE_TIER_ENGINE_FALLBACK && displayHdrSupported && displayBt2020Supported) {
-    return AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
-  }
-  return AI_HDR_PROBE_TIER_UNSUPPORTED;
-}
-
-export function resolveAiHdrHardwareSupport(
-  displayAiHdrReported: boolean,
-  sysAiHdrEnabled: boolean | null,
-  vpeProbeTier: number,
-  displayHdrSupported: boolean,
-  displayBt2020Supported: boolean
-): boolean {
-  return resolveAiHdrProbeTier(
-    displayAiHdrReported,
-    sysAiHdrEnabled,
-    vpeProbeTier,
-    displayHdrSupported,
-    displayBt2020Supported
-  ) >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
-}
-
-export function sdrColorAiHdrProbeStatusText(
-  displayAiHdrReported: boolean,
-  sysAiHdrEnabled: boolean | null,
-  aiHdrProbeTier: number
-): string {
-  if (displayAiHdrReported) {
-    return '支持（屏幕已上报 VIDEO_AIHDR，可触发原生 HdrType.AIHDR 提亮）';
-  }
-  if (sysAiHdrEnabled === true) {
-    return '支持（系统 MediaKit 已确认 AI-HDR 就绪，将启用原生 HdrType.AIHDR 提亮）';
-  }
-  if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK) {
-    return '兼容放行（屏幕未上报 VIDEO_AIHDR，已按 VPE + HDR / BT.2020 硬件开放 HdrType.AIHDR，最终效果由系统管线接管）';
-  }
-  return '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）';
-}
-
-export function sdrColorSysAiHdrStatusText(
-  aiHdrSupported: boolean,
-  displayAiHdrReported: boolean,
-  sysAiHdrEnabled: boolean | null
-): string {
-  if (!aiHdrSupported) {
-    return '当前设备不支持 AI-HDR 硬件管线';
-  }
-  if (sysAiHdrEnabled === true) {
-    return '系统侧已开启';
-  }
-  if (sysAiHdrEnabled === false) {
-    return displayAiHdrReported
-      ? '系统侧未开启（需在系统显示设置中开启）'
-      : '系统侧返回未开启（请检查系统「显示和亮度」全彩/画质增强开关，或由系统按应用策略生效）';
-  }
-  return '当前系统未开放该只读状态';
-}
-
 export interface PureColorPlanInput {
   rawMode: string;
   nativeHdrActive: boolean;
@@ -217,37 +114,6 @@ export interface PureColorPlan {
   hdrKind: ColorHdrKind;
   wantWideGamut: boolean;
   effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
-}
-
-export interface NativeHdrBoostDecisionInput {
-  controllerHdrActive: boolean;
-  activeQualityId: number;
-  requestedQualityId: number;
-  bundleCanPlayDolbyVision: boolean;
-  hdrPlayEnabled: boolean;
-}
-
-/**
- * 统一判定当前播放舞台是否应开启原生 HDR 峰值亮度提亮（`hdrBrightness(1.0, HdrType.DEFAULT)`）：
- * - 优先以控制器已落定的真实在播轨清晰度 `activeQualityId` 作为权威依据，避免首播/切集/降级期间
- *   宿主 UI 尚停留在预请求的 `126`（杜比视界）而误将已落点至 `125`（HDR 真彩）的 HDR10/HLG 片源
- *   判定为「不支持的杜比视界」，导致 `AVPlayer` 已以 BT.2020 色域解码送显但 `XComponent.hdrBrightness`
- *   被锁死在 `0.0`（表现为仅色域匹配、亮度停留在 SDR 参考白，须手动重切 HDR 才恢复提亮）；
- * - 仅当真实在播轨本身确为 `126`（杜比视界）且当前片源/策略不可直出时抑制提亮；
- * - 用户在全局关闭 `hdrPlayEnabled` 时，若真实在播轨本身为显式 HDR 档位（`125` / 可播 `126`），仍保留提亮。
- */
-export function resolveNativeHdrBoostActive(input: NativeHdrBoostDecisionInput): boolean {
-  if (!input.controllerHdrActive) {
-    return false;
-  }
-  const effectiveQn: number = input.activeQualityId > 0
-    ? input.activeQualityId
-    : input.requestedQualityId;
-  if (effectiveQn === 126 && !input.bundleCanPlayDolbyVision) {
-    return false;
-  }
-  const effectiveIsExplicitHdr: boolean = effectiveQn === 125 || effectiveQn === 126;
-  return input.hdrPlayEnabled || effectiveIsExplicitHdr;
 }
 
 export interface SdrColorCapabilities {

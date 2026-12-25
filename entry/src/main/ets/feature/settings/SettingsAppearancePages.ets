@@ -92,13 +92,7 @@ import {
   SettingsToggleRow,
   settingsCardBorder,
   settingsReactiveChipBg,
-  settingsReactiveChipFg,
-  settingsGroupBg,
-  settingsGroupBorder,
-  settingsGroupRadius,
-  settingsGroupShadow,
-  settingsPageOuterPadH,
-  settingsFootnotePadH
+  settingsReactiveChipFg
 } from './SettingsWidgets';
 
 export {
@@ -212,7 +206,6 @@ export struct SettingsAppearancePage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -649,40 +642,6 @@ export struct SettingsAppearancePage {
               }
             })
           }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(this.pal.surface2)
-          .alignItems(VerticalAlign.Center)
-
-          // 底栏完全跟随系统界面缩放开关（同步直达，简洁模式也可调节）
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text('底栏完全跟随系统界面缩放')
-                .fontSize(Tokens.fsBody)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.pal.fg)
-                .maxFontScale(1.15)
-              Text(this.cfg.dockFollowSystemScale
-                ? '已开启：底栏大小、高度与距底间距严格按系统界面缩放等比变化，与其他应用保持统一'
-                : '开启后调整系统界面缩放时底栏不再误触紧凑收缩，完整随缩放比例同步变化')
-                .fontSize(11.5)
-                .lineHeight(16.5)
-                .fontColor(this.pal.dim2)
-                .maxFontScale(1.15)
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            SettingsSwitch({
-              isOn: this.cfg.dockFollowSystemScale,
-              onChanged: (val: boolean) => {
-                this.save((c: AppSettings) => { c.dockFollowSystemScale = val; });
-                Toast.ok(val ? '已开启底栏完全跟随系统界面缩放' : '已恢复底栏默认紧凑适配策略');
-              }
-            })
-          }
-          .id('ui_scale_sheet_dock_follow_toggle')
           .width('100%')
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(Tokens.rMd)
@@ -2018,10 +1977,10 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'theme', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'theme', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2071,10 +2030,10 @@ export struct SettingsAppearancePage {
                 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'scale', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'scale', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2114,10 +2073,10 @@ export struct SettingsAppearancePage {
                 })
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2155,7 +2114,7 @@ export struct SettingsAppearancePage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '圆角卡片式（默认）或全局官方方形接续式（首页、动态、我的、设置与播放页同步生效）',
+                  subtitle: '圆角卡片式（默认）或官方方形接续式（首页推荐、评论区、相关推荐与搜索同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -2178,10 +2137,14 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'layout' || this.highlightAnchor === 'info_box_style', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(
+                this.hdsOn,
+                this.highlightAnchor === 'layout' || this.highlightAnchor === 'info_box_style',
+                this.pal
+              ))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2255,22 +2218,6 @@ export struct SettingsAppearancePage {
                     onTap: () => { this.openSheet('dockHeight'); }
                   })
                     .id('settings_appearance_dock_bottom_offset_row')
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.aspectratio'),
-                    title: '底栏完全跟随系统界面缩放',
-                    subtitle: this.cfg.dockFollowSystemScale
-                      ? '已开启：底栏高度、胶囊宽度、距底间距与图标严格按当前界面缩放（' + Math.round(this.effectiveUiScale * 100) + '%）等比联动，与其他应用保持统一'
-                      : '关闭时调大系统界面缩放易触发底栏紧凑收缩；开启后底栏大小与高度完整跟随系统界面缩放变化',
-                    isOn: this.cfg.dockFollowSystemScale,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.dockFollowSystemScale = v; });
-                      Toast.ok(v ? '已开启底栏完全跟随系统界面缩放' : '已恢复底栏默认紧凑适配策略');
-                    }
-                  })
-                    .id('settings_appearance_dock_follow_sys_scale_toggle')
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.uiwindow_split_1x2'),
@@ -2427,10 +2374,10 @@ export struct SettingsAppearancePage {
                   })
                 }
                 .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock', this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+                .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dock', this.pal))
+                .shadow(Mat.cardShadow(this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
                 .animation(this.useBloom() && this.entered
@@ -2535,10 +2482,10 @@ export struct SettingsAppearancePage {
                 }
               }
               .width('100%')
-              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'haptics', this.winWidthVp, this.pal))
-              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'haptics', this.pal))
+              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -2563,14 +2510,14 @@ export struct SettingsAppearancePage {
                   .fontColor(this.pal.dim2)
                   .lineHeight(17)
                   .width('100%')
-                  .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+                  .padding({ left: 6, right: 6, top: 2 })
               }
 
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
         .width('100%')
         .height('100%')

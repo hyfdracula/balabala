@@ -1,13 +1,7 @@
 import { Haptics } from './Haptics';
-import { StorageKeys } from './StorageKeys';
-import { currentThemePalette } from './ThemeAppearance';
 import { Toast } from './Toast';
-import { ThemePalette, Tokens } from './Tokens';
+import { Tokens } from './Tokens';
 import { VideoCardItem } from './Types';
-import {
-  isContinuousPlayerInfoBox,
-  PLAYER_INFO_BOX_STYLE_DEFAULT
-} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 export type ContentNoticeKind = 'none' | 'ai_declared' | 'ai_suspected' | 'notice';
 
@@ -223,74 +217,74 @@ export class AiContentLabel {
 
   // ===================== 语义调色（自动适配浅色 / 深色 / AMOLED 纯黑与全部主题强调色） =====================
 
-  static surfaceBg(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static surfaceBg(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#1D243B' : '#EEF2FF';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#2B2214' : '#FFF7E6';
     }
-    return pal !== undefined ? pal.surface2 : Tokens.surface2;
+    return Tokens.surface2;
   }
 
-  static surfaceBorder(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static surfaceBorder(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#364675' : '#D3DEFF';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#54401C' : '#FDE0AA';
     }
-    return pal !== undefined ? pal.lineSoft : Tokens.lineSoft;
+    return Tokens.lineSoft;
   }
 
-  static badgeBg(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static badgeBg(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#5B67F5' : '#4F46E5';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#F59E0B' : '#D97706';
     }
-    return pal !== undefined ? pal.surface3 : Tokens.surface3;
+    return Tokens.surface3;
   }
 
-  static badgeInk(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static badgeInk(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return '#FFFFFF';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#18191C' : '#FFFFFF';
     }
-    return pal !== undefined ? pal.dim : Tokens.dim;
+    return Tokens.dim;
   }
 
-  static textInk(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static textInk(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#CBD5FF' : '#3730A3';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#FDE68A' : '#92400E';
     }
-    return pal !== undefined ? pal.dim : Tokens.dim;
+    return Tokens.dim;
   }
 
-  static softPillBg(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static softPillBg(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#2A3459' : '#E7ECFF';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#3B2E16' : '#FEF0D4';
     }
-    return pal !== undefined ? pal.surface2 : Tokens.surface2;
+    return Tokens.surface2;
   }
 
-  static softPillInk(kind: ContentNoticeKind, dark: boolean, pal?: ThemePalette): string {
+  static softPillInk(kind: ContentNoticeKind, dark: boolean): string {
     if (kind === 'ai_declared') {
       return dark ? '#A5B4FC' : '#4338CA';
     }
     if (kind === 'ai_suspected') {
       return dark ? '#FBBF24' : '#B45309';
     }
-    return pal !== undefined ? pal.dim : Tokens.dim;
+    return Tokens.dim;
   }
 }
 
@@ -309,9 +303,7 @@ export struct AiContentNoticeBanner {
   onOpenLink: (url: string) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PLAYER_INFO_BOX_STYLE_DEFAULT;
 
   private resolvedMsg(): string {
     return AiContentLabel.effectiveMessage(this.message, this.isAigc);
@@ -352,16 +344,16 @@ export struct AiContentNoticeBanner {
               : $r('sys.symbol.info_circle')
           )
             .fontSize(this.compact ? 10 : 10.5)
-            .fontColor([AiContentLabel.badgeInk(this.kind(), this.themeDark, this.pal)])
+            .fontColor([AiContentLabel.badgeInk(this.kind(), this.themeDark)])
           Text(this.badgeLabel(this.kind()))
             .fontSize(this.compact ? 9.5 : 10)
             .fontWeight(FontWeight.Bold)
-            .fontColor(AiContentLabel.badgeInk(this.kind(), this.themeDark, this.pal))
+            .fontColor(AiContentLabel.badgeInk(this.kind(), this.themeDark))
             .maxLines(1)
         }
         .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
-        .borderRadius(isContinuousPlayerInfoBox(this.playerInfoBoxStyle) ? 4 : Tokens.rPill)
-        .backgroundColor(AiContentLabel.badgeBg(this.kind(), this.themeDark, this.pal))
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(AiContentLabel.badgeBg(this.kind(), this.themeDark))
         .alignItems(VerticalAlign.Center)
         .flexShrink(0)
 
@@ -372,7 +364,7 @@ export struct AiContentNoticeBanner {
               ? FontWeight.Medium
               : FontWeight.Normal
           )
-          .fontColor(AiContentLabel.textInk(this.kind(), this.themeDark, this.pal))
+          .fontColor(AiContentLabel.textInk(this.kind(), this.themeDark))
           .lineHeight(this.compact ? 16 : 17)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -381,7 +373,7 @@ export struct AiContentNoticeBanner {
         if (this.link.trim() !== '') {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(12)
-            .fontColor([AiContentLabel.textInk(this.kind(), this.themeDark, this.pal)])
+            .fontColor([AiContentLabel.textInk(this.kind(), this.themeDark)])
             .flexShrink(0)
         }
       }
@@ -392,9 +384,9 @@ export struct AiContentNoticeBanner {
         top: this.compact ? 6 : 7,
         bottom: this.compact ? 6 : 7
       })
-      .borderRadius(isContinuousPlayerInfoBox(this.playerInfoBoxStyle) ? 6 : Tokens.rMd)
-      .backgroundColor(AiContentLabel.surfaceBg(this.kind(), this.themeDark, this.pal))
-      .border({ width: 0.6, color: AiContentLabel.surfaceBorder(this.kind(), this.themeDark, this.pal) })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(AiContentLabel.surfaceBg(this.kind(), this.themeDark))
+      .border({ width: 0.6, color: AiContentLabel.surfaceBorder(this.kind(), this.themeDark) })
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
       .onClick(() => {

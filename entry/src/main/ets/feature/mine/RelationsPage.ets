@@ -25,11 +25,6 @@ import {
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import {
-  VideoListBoxLayout,
-  resolvePlayerPanelUsesSurfaceBg,
-  resolveVideoListBoxLayout
-} from '../player/PlayerInfoBoxStylePolicy';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import {
   filterRelationUsersLocal,
@@ -66,19 +61,6 @@ export struct RelationsPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
-
-  private listBox(): VideoListBoxLayout {
-    return resolveVideoListBoxLayout(
-      this.playerInfoBoxStyle,
-      resolveListColumns(this.winWidthVp),
-      resolvePagePad(this.winWidthVp)
-    );
-  }
-
-  private pageRootBg(): string {
-    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
-  }
 
   @State private mode: string = 'following';
   @State private list: RelationUserItem[] = [];
@@ -1165,8 +1147,8 @@ export struct RelationsPage {
             }
           })
         } else {
-          List({ space: this.listBox().listSpace }) {
-            ListItemGroup({ space: this.listBox().listSpace, footer: () => { this.relationsLoadMoreFooter(); } }) {
+          List({ space: 10 }) {
+            ListItemGroup({ space: 10, footer: () => { this.relationsLoadMoreFooter(); } }) {
               ForEach(this.displayedList(), (u: RelationUserItem) => {
                 ListItem() {
                   Row({ space: 10 }) {
@@ -1271,16 +1253,10 @@ export struct RelationsPage {
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
-                  .padding(this.listBox().flatContinuous
-                    ? { left: this.listBox().flatPadH, right: this.listBox().flatPadH, top: 11, bottom: 11 }
-                    : 12)
-                  .borderRadius(this.listBox().flatContinuous ? 0 : Tokens.rCard)
-                  .backgroundColor(this.listBox().flatContinuous
-                    ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-                    : Mat.cardBg(this.hdsOn))
-                  .border(this.listBox().flatContinuous
-                    ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
-                    : Mat.cardBorder(this.hdsOn))
+                  .padding(12)
+                  .borderRadius(Tokens.rCard)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
                   .onClick(() => {
                     Haptics.tap();
                     const p: UpSpaceRouteParam = { mid: u.mid, name: u.uname, face: u.face };
@@ -1290,10 +1266,10 @@ export struct RelationsPage {
               }, (u: RelationUserItem) => this.mode + '_' + this.activeTagId + '_' + this.upRemarkRev + '_' + u.mid + '_' + (u.isFollowed ? '1' : '0') + '_' + (u.isMutual ? 'm' : 'n') + '_' + (this.actionBusyMid === u.mid ? 'b' : 'i'))
             }
           }
-          .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
+          .lanes(resolveListColumns(this.winWidthVp), 10)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           .scrollBar(BarState.Off)
           .onReachEnd(() => {
             if (this.hasMore && !this.loading && !this.loadingMore && !this.loadError) {
@@ -1317,7 +1293,7 @@ export struct RelationsPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.pageRootBg())
+      .backgroundColor(Tokens.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1329,6 +1305,6 @@ export struct RelationsPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pageRootBg())
+    .backgroundColor(Tokens.bg)
   }
 }

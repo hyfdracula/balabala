@@ -1062,22 +1062,6 @@ export struct ShellTopBar {
         .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
       }
 
-      Row() {
-        FloatingTextPill({
-          label: '问小行',
-          leadingSymbol: $r('sys.symbol.AI_message'),
-          accentText: true,
-          onTap: () => {
-            this.stack.pushPathByName('xiaoxing_assistant', null);
-          }
-        })
-      }
-      .id('shell_mine_xiaoxing_btn')
-      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
-      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode, this.animationSpeed) : null)
-
       if (!this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage)) {
         Row() {
           GlassSymbolButton({

@@ -1,13 +1,6 @@
-import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
-import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
-import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
-import {
-  VideoListBoxLayout,
-  resolveVideoListBoxLayout
-} from '../player/PlayerInfoBoxStylePolicy';
 import { sameHistoryCardRenderFields } from './HistoryHelpers';
 
 /**
@@ -46,17 +39,8 @@ export struct HistoryCardRow {
   @Prop allowCoverPubTime: boolean = false;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   onOpen: (v: VideoCardItem) => void = () => {};
   onDelete: (v: VideoCardItem) => void = () => {};
-
-  private listBox(): VideoListBoxLayout {
-    return resolveVideoListBoxLayout(
-      this.playerInfoBoxStyle,
-      resolveListColumns(this.winWidthVp, 720),
-      resolvePagePad(this.winWidthVp)
-    );
-  }
 
   build() {
     Row({ space: 8 }) {
@@ -66,10 +50,6 @@ export struct HistoryCardRow {
           columns: 1,
           compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
           narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
-          flatContinuous: this.listBox().flatContinuous,
-          flatPadH: 0,
-          flatPadV: this.listBox().flatPadV,
-          flatHideDivider: true,
           entered: true,
           allowCoverPubTime: this.allowCoverPubTime,
           onOpen: (v: VideoCardItem) => {
@@ -87,7 +67,7 @@ export struct HistoryCardRow {
       .width(32)
       .height(32)
       .borderRadius(16)
-      .backgroundColor(this.listBox().flatContinuous ? Color.Transparent : (this.themeDark ? Tokens.surface2 : Tokens.surface2))
+      .backgroundColor(this.themeDark ? Tokens.surface2 : Tokens.surface2)
       .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
@@ -95,13 +75,6 @@ export struct HistoryCardRow {
       })
     }
     .width('100%')
-    .padding(this.listBox().flatContinuous ? { left: this.listBox().flatPadH, right: Math.max(4, this.listBox().flatPadH - 6) } : 0)
-    .backgroundColor(this.listBox().flatContinuous
-      ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-      : Color.Transparent)
-    .border(this.listBox().flatContinuous
-      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
-      : { width: 0, color: Color.Transparent })
     .alignItems(VerticalAlign.Center)
   }
 }

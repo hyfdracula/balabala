@@ -52,14 +52,6 @@ import {
   encodeSeasonFavChange
 } from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { PrefsStore } from '../../core/storage/PrefsStore';
-import {
-  CompactGridCardBoxLayout,
-  VideoListBoxLayout,
-  resolveCompactGridCardBoxLayout,
-  resolvePlayerPanelUsesSurfaceBg,
-  resolveVideoListBoxLayout
-} from '../player/PlayerInfoBoxStylePolicy';
 import {
   FAV_SWIPE_DRAG_EPSILON,
   computeFavDragProgress,
@@ -93,27 +85,6 @@ export struct FavoritesPage {
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
-  @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
-  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
-
-  private folderGridBox(): CompactGridCardBoxLayout {
-    return resolveCompactGridCardBoxLayout(this.playerInfoBoxStyle, this.winWidthVp, resolvePagePad(this.winWidthVp));
-  }
-
-  private listBox(): VideoListBoxLayout {
-    return resolveVideoListBoxLayout(
-      this.playerInfoBoxStyle,
-      resolveListColumns(this.winWidthVp),
-      resolvePagePad(this.winWidthVp)
-    );
-  }
-
-  private paneSurfaceBg(isGrid: boolean): string {
-    if (!isGrid && resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark)) {
-      return Tokens.surface;
-    }
-    return Tokens.bg;
-  }
 
   @State private activeTab: string = 'folder';
   @State private dragProgress: number = -1;
@@ -1104,7 +1075,7 @@ export struct FavoritesPage {
         .padding({ top: this.favContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.folderGridBox().listSpace }) {
+        List({ space: 10 }) {
           ForEach(this.folders, (f: FavFolderItem) => {
             ListItem() {
               Column({ space: 6 }) {
@@ -1113,7 +1084,7 @@ export struct FavoritesPage {
                     Image(this.liveFolderById(f.id, f).cover)
                       .width('100%')
                       .aspectRatio(1.65)
-                      .borderRadius(this.folderGridBox().coverRadius)
+                      .borderRadius(Tokens.rMd)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
                       .onError(() => {
@@ -1127,7 +1098,7 @@ export struct FavoritesPage {
                     }
                     .width('100%')
                     .aspectRatio(1.65)
-                    .borderRadius(this.folderGridBox().coverRadius)
+                    .borderRadius(Tokens.rMd)
                     .backgroundColor(Tokens.surface2)
                   }
                   Text(this.liveFolderById(f.id, f).mediaCount + ' 个视频')
@@ -1187,14 +1158,10 @@ export struct FavoritesPage {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
-              .padding(this.folderGridBox().continuous ? 5 : 6)
-              .borderRadius(this.folderGridBox().cardRadius)
-              .backgroundColor(this.folderGridBox().continuous ? Tokens.surface : Mat.cardBg(this.hdsOn))
-              .border(this.folderGridBox().continuous
-                ? ((this.themeDark && this.pureBlackDark)
-                  ? { width: 0.5, color: Tokens.lineSoft }
-                  : { width: 0, color: Color.Transparent })
-                : Mat.cardBorder(this.hdsOn))
+              .padding(6)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .gesture(
                 LongPressGesture({ repeat: false, duration: 420 })
@@ -1223,13 +1190,13 @@ export struct FavoritesPage {
           }, (f: FavFolderItem) => 'fav_folder_' + String(f.id))
         }
         .id('fav_folder_list')
-        .lanes(resolveFolderColumns(this.winWidthVp), this.folderGridBox().gutter)
+        .lanes(resolveFolderColumns(this.winWidthVp), 10)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
         .contentEndOffset(this.bottomInset + 24)
         .width('100%')
         .height('100%')
-        .padding({ left: this.folderGridBox().outerPadH, right: this.folderGridBox().outerPadH })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
       }
@@ -1254,9 +1221,9 @@ export struct FavoritesPage {
         .padding({ top: this.favContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.listBox().listSpace }) {
+        List({ space: 10 }) {
           ListItemGroup({
-            space: this.listBox().listSpace,
+            space: 10,
             footer: () => {
               this.collectedListFooter();
             }
@@ -1366,18 +1333,12 @@ export struct FavoritesPage {
                   .alignItems(HorizontalAlign.Start)
                 }
                 .width('100%')
-                .padding(this.listBox().flatContinuous
-                  ? { left: this.listBox().flatPadH, right: this.listBox().flatPadH, top: 10, bottom: 10 }
-                  : 10)
-                .borderRadius(this.listBox().flatContinuous ? 0 : Tokens.rCard)
-                .backgroundColor(this.listBox().flatContinuous
-                  ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-                  : Mat.cardBg(this.hdsOn))
-                .border(this.listBox().flatContinuous
-                  ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
-                  : Mat.cardBorder(this.hdsOn))
+                .padding(10)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
                 .alignItems(VerticalAlign.Center)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.listBox().flatContinuous ? 0.985 : 0.97 })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
                     return;
@@ -1389,13 +1350,13 @@ export struct FavoritesPage {
           }
         }
         .id('fav_collected_list')
-        .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
+        .lanes(resolveListColumns(this.winWidthVp), 10)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
         .contentEndOffset(this.bottomInset + 20)
         .width('100%')
         .height('100%')
-        .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
@@ -1416,7 +1377,6 @@ export struct FavoritesPage {
     .id('fav_pane_collected')
     .width('100%')
     .height('100%')
-    .backgroundColor(this.paneSurfaceBg(false))
   }
 
   @Builder
@@ -1426,7 +1386,7 @@ export struct FavoritesPage {
         .id((isCinema ? 'hl_fav_cin_' : 'hl_fav_bgm_') + item.id)
         .width(74)
         .height(100)
-        .borderRadius(this.listBox().flatContinuous ? 6 : Tokens.rMd)
+        .borderRadius(Tokens.rMd)
         .objectFit(ImageFit.Cover)
         .backgroundColor(Tokens.surface2)
       Column({ space: 6 }) {
@@ -1453,17 +1413,11 @@ export struct FavoritesPage {
       .layoutWeight(1)
     }
     .width('100%')
-    .padding(this.listBox().flatContinuous
-      ? { left: this.listBox().flatPadH, right: this.listBox().flatPadH, top: 10, bottom: 10 }
-      : 10)
-    .borderRadius(this.listBox().flatContinuous ? 0 : Tokens.rCard)
-    .backgroundColor(this.listBox().flatContinuous
-      ? (!this.themeDark ? Tokens.surface : Color.Transparent)
-      : Mat.cardBg(this.hdsOn))
-    .border(this.listBox().flatContinuous
-      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
-      : Mat.cardBorder(this.hdsOn))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.listBox().flatContinuous ? 0.985 : 0.97 })
+    .padding(10)
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .onClick(() => {
       if (this.isSwipeClickBlocked()) {
         return;
@@ -1512,9 +1466,9 @@ export struct FavoritesPage {
         .padding({ top: this.favContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.listBox().listSpace }) {
+        List({ space: 10 }) {
           ListItemGroup({
-            space: this.listBox().listSpace,
+            space: 10,
             footer: () => {
               this.bangumiListFooter();
             }
@@ -1527,13 +1481,13 @@ export struct FavoritesPage {
           }
         }
         .id('fav_bangumi_list')
-        .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
+        .lanes(resolveListColumns(this.winWidthVp), 10)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
         .contentEndOffset(this.bottomInset + 20)
         .width('100%')
         .height('100%')
-        .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
@@ -1554,7 +1508,6 @@ export struct FavoritesPage {
     .id('fav_pane_bangumi')
     .width('100%')
     .height('100%')
-    .backgroundColor(this.paneSurfaceBg(false))
   }
 
   @Builder
@@ -1572,9 +1525,9 @@ export struct FavoritesPage {
         .padding({ top: this.favContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.listBox().listSpace }) {
+        List({ space: 10 }) {
           ListItemGroup({
-            space: this.listBox().listSpace,
+            space: 10,
             footer: () => {
               this.cinemaListFooter();
             }
@@ -1587,13 +1540,13 @@ export struct FavoritesPage {
           }
         }
         .id('fav_cinema_list')
-        .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
+        .lanes(resolveListColumns(this.winWidthVp), 10)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
         .contentEndOffset(this.bottomInset + 20)
         .width('100%')
         .height('100%')
-        .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {

@@ -39,7 +39,6 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import { BiliVideoActionApi, VideoActionResult } from './BiliVideoActionApi';
-import { shouldSkipDynamicFeedFallbackOnError } from '../../feature/dynamic/DynamicSwipePolicy';
 
 const DYN_FEED_FEATURES: string =
   'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,' +
@@ -1563,17 +1562,6 @@ export class BiliDynamicApi {
       params,
       dynHeaders
     );
-    if (!res.ok && shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode)) {
-      DiagLog.record('DYN', 'feed/all rate_limited type=' + resolvedType + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
-      return {
-        items: [],
-        rawCount: 0,
-        offset: '',
-        hasMore: false,
-        error: res.message !== '' ? res.message : '请求过于频繁，请稍后重试',
-        noData: false
-      };
-    }
     if ((!res.ok || res.raw === null) && hostMid > 0 && res.code !== 4101132) {
       const fb: DynamicFeedPage = await BiliDynamicApi.fetchUpDynamics(
         hostMid,
@@ -1592,44 +1580,40 @@ export class BiliDynamicApi {
     }
 
     // 失败或首页遭遇静默空包（非 4101132 无数据）时，依次降级为精简参数（对齐 PiliPlus）与 WBI 签名重试
-    const cleanEmptyHostResp: boolean = hostMid > 0 && res.ok && res.raw !== null && res.code === 0 && !hasRawDynamicItems(res);
     const shouldRetry: boolean = !res.ok || res.raw === null ||
       (offset === '' && !hasRawDynamicItems(res) && res.code !== 4101132);
     if (shouldRetry && res.code !== 4101132) {
-      if (!cleanEmptyHostResp) {
-        const minParams: Record<string, string> = {
-          'type': resolvedType,
-          'features': DYN_FEED_FEATURES
-        };
-        if (hostMid > 0) {
-          minParams['host_mid'] = String(hostMid);
-        }
-        if (offset !== '') {
-          minParams['offset'] = offset;
-        }
-        const minRes: HttpJsonResult = await BiliHttp.getJson(
+      const minParams: Record<string, string> = {
+        'type': resolvedType,
+        'features': DYN_FEED_FEATURES
+      };
+      if (hostMid > 0) {
+        minParams['host_mid'] = String(hostMid);
+      }
+      if (offset !== '') {
+        minParams['offset'] = offset;
+      }
+      const minRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
+        minParams,
+        { 'referer': 'https://www.bilibili.com/' }
+      );
+      if (hasRawDynamicItems(minRes) || (!res.ok && minRes.ok)) {
+        res = minRes;
+      } else if (minRes.code === 4101132) {
+        res = minRes;
+      }
+      if (!hasRawDynamicItems(res) && res.code !== 4101132) {
+        const wbiRes: HttpJsonResult = await BiliHttp.getWbiJson(
           BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
-          minParams,
-          { 'referer': 'https://www.bilibili.com/' }
+          params,
+          dynHeaders
         );
-        if (hasRawDynamicItems(minRes) || (!res.ok && minRes.ok)) {
-          res = minRes;
-        } else if (minRes.code === 4101132) {
-          res = minRes;
-        }
-        if (!hasRawDynamicItems(res) && res.code !== 4101132 && !shouldSkipDynamicFeedFallbackOnError(minRes.code, minRes.statusCode)) {
-          const wbiRes: HttpJsonResult = await BiliHttp.getWbiJson(
-            BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
-            params,
-            dynHeaders
-          );
-          if (hasRawDynamicItems(wbiRes) || (!res.ok && wbiRes.ok) || wbiRes.code === 4101132) {
-            res = wbiRes;
-          }
+        if (hasRawDynamicItems(wbiRes) || (!res.ok && wbiRes.ok) || wbiRes.code === 4101132) {
+          res = wbiRes;
         }
       }
-      if ((!res.ok || res.raw === null || !hasRawDynamicItems(res)) && hostMid > 0 && res.code !== 4101132 &&
-        !shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode)) {
+      if ((!res.ok || res.raw === null || !hasRawDynamicItems(res)) && hostMid > 0 && res.code !== 4101132) {
         const fb: DynamicFeedPage = await BiliDynamicApi.fetchUpDynamics(
           hostMid,
           offset,
