@@ -33,6 +33,15 @@ export function playerToggleLandscapeStoryBtnSetting(): void {
   Toast.playerInfo(cfg.playerLandscapeStoryBtn ? '已开启横屏视频顶栏「竖屏刷」按钮' : '已隐藏横屏视频顶栏「竖屏刷」按钮');
 }
 
+/** 播放工具箱/设置快捷切换「半屏下拉进入竖屏观看」持久化开关（立即热同步横屏信息区顶缘下拉按钮与画面中区下拉手势）。 */
+export function playerToggleSwipeDownStorySetting(): void {
+  const cfg: AppSettings = PrefsStore.settings();
+  cfg.playerSwipeDownStory = !cfg.playerSwipeDownStory;
+  PrefsStore.saveSettings(cfg);
+  Haptics.tick();
+  Toast.playerInfo(cfg.playerSwipeDownStory ? '已开启半屏下拉进入竖屏观看' : '已关闭半屏下拉进入竖屏观看');
+}
+
 /**
  * 竖屏容器（Story 竖屏连刷 / PlayerPage 竖屏全屏）横屏视频正下方「全屏播放 / 横屏全屏」胶囊按钮：
  * - 统一外层 `WithTheme(DARK)` 暗色光学作用域，兼顾浅色/深色/纯黑 OLED 及三档材质在纯黑背景上的高可读性；

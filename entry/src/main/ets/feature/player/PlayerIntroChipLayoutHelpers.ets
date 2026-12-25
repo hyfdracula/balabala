@@ -9,6 +9,8 @@
 
 export const PLAYER_INTRO_WRAP_CHIPS_DEFAULT: boolean = true;
 
+export const PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT: boolean = true;
+
 /** 一次性升级迁移标记：将 v1.8.4 默认关闭（false）遗留配置温和迁至默认开启（true），之后永久尊重用户手动切换。 */
 export const PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY: string = 'migrated_player_intro_wrap_chips_v1';
 
@@ -142,4 +144,41 @@ export function formatIntroWrapChipsToast(wrapChips: boolean): string {
   return wrapChips
     ? '已开启详情页合集·系列与标签换行显示'
     : '已切回合集·系列与标签单行横向滑动';
+}
+
+/** 判断详情页是否应拉取视频标签接口（关闭「详情页显示视频标签」或直播间时直接跳过多余请求） */
+export function shouldFetchIntroVideoTags(
+  showVideoTags: boolean,
+  isLive: boolean,
+  bvid: string
+): boolean {
+  return showVideoTags && !isLive && bvid.trim() !== '';
+}
+
+/** 判断详情页是否应渲染视频标签区（受设置开关、非直播态及有效去重标签列表共同约束） */
+export function shouldShowIntroVideoTags(
+  showVideoTags: boolean,
+  isLive: boolean,
+  rawTags: string[]
+): boolean {
+  return showVideoTags && !isLive && normalizeIntroVideoTags(rawTags).length > 0;
+}
+
+/** 格式化设置页「详情页显示视频标签」动态副标题 */
+export function formatIntroShowVideoTagsSubtitle(showVideoTags: boolean, compact: boolean = false): string {
+  if (showVideoTags) {
+    return compact
+      ? '默认在简介页展示视频标签，点击可按标签搜索；关闭后隐藏标签区'
+      : '默认在简介页展示视频 # 标签胶囊，点击可按标签搜索；关闭后隐藏视频标签区并减少多余请求';
+  }
+  return compact
+    ? '当前已隐藏简介页视频标签区；开启后恢复显示'
+    : '当前已隐藏简介页视频 # 标签区，保留更简洁的详情排版；开启后恢复展示';
+}
+
+/** 格式化「详情页显示视频标签」切换后的轻提示文案 */
+export function formatIntroShowVideoTagsToast(showVideoTags: boolean): string {
+  return showVideoTags
+    ? '已开启详情页显示视频标签'
+    : '已隐藏详情页视频标签';
 }

@@ -117,6 +117,8 @@ import {
   storyCompleteModeSummary
 } from '../story/StoryFeedRules';
 import {
+  formatIntroShowVideoTagsSubtitle,
+  formatIntroShowVideoTagsToast,
   formatIntroWrapChipsSubtitle,
   formatIntroWrapChipsToast
 } from '../player/PlayerIntroChipLayoutHelpers';
@@ -3490,6 +3492,20 @@ export struct SettingsPlayerPage {
                 .id('settings_player_intro_wrap_chips_toggle_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bookmark'),
+                  title: '详情页显示视频标签',
+                  subtitle: formatIntroShowVideoTagsSubtitle(this.cfg.showVideoTags, true),
+                  isOn: this.cfg.showVideoTags,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showVideoTags = v; });
+                    Toast.ok(formatIntroShowVideoTagsToast(v));
+                  }
+                })
+                .id('settings_show_video_tags_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
                   subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9 高度（默认开启）',
@@ -4189,6 +4205,20 @@ export struct SettingsPlayerPage {
                   .id('settings_player_intro_wrap_chips_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.bookmark'),
+                  title: '详情页显示视频标签',
+                  subtitle: formatIntroShowVideoTagsSubtitle(this.cfg.showVideoTags, false),
+                  isOn: this.cfg.showVideoTags,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.showVideoTags = v; });
+                    Toast.ok(formatIntroShowVideoTagsToast(v));
+                  }
+                })
+                  .id('settings_show_video_tags_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_grid_2x2'),
                   title: '视频页显示相关推荐',
                   subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
@@ -4218,7 +4248,8 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
-                  this.highlightAnchor === 'intro_wrap_chips',
+                  this.highlightAnchor === 'intro_wrap_chips' ||
+                  this.highlightAnchor === 'show_video_tags',
                 this.winWidthVp
               ))
               .clip(true)
@@ -4242,6 +4273,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
                 this.recordAnchor('intro_wrap_chips', n);
+                this.recordAnchor('show_video_tags', n);
               })
             }
 

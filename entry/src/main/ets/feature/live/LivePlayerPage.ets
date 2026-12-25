@@ -235,6 +235,7 @@ import {
   buildLiveSelfGiftChatMsg,
   buildLiveSelfStickerDanmakuBundle,
   buildLiveSelfTextDanmakuBundle,
+  buildLiveUserSpaceRoute,
   buildLiveWatchHistoryCard,
   buildLiveWsOverlayDanmakuItem,
   computeLiveAnchorSubtitle,
@@ -247,7 +248,8 @@ import {
   pruneExpiredLiveSuperChats,
   resolveLiveQualityBadge,
   resolveLiveQualityOptions,
-  resolveLiveSelfSenderIdentity
+  resolveLiveSelfSenderIdentity,
+  resolveLiveUserProfileUnavailableHint
 } from './LivePlayerHelpers';
 
 /**
@@ -3120,9 +3122,10 @@ export struct LivePlayerPage {
     face: string = '',
     preferLiveReplay: boolean = false
   ): void {
-    const cleanMid: number = Number.isFinite(mid) ? Math.floor(mid) : 0;
-    if (cleanMid <= 0) {
-      Toast.info(BiliHttp.hasLoginCookie() ? '该用户暂不支持查看个人主页' : '登录后即可查看其他用户主页');
+    const upParam: UpSpaceRouteParam | null = buildLiveUserSpaceRoute(mid, name, face, preferLiveReplay);
+    if (upParam === null) {
+      Haptics.soft();
+      Toast.info(resolveLiveUserProfileUnavailableHint(BiliHttp.hasLoginCookie()));
       return;
     }
     Haptics.tap();
@@ -3136,13 +3139,6 @@ export struct LivePlayerPage {
     this.pickedLiveMsg = null;
     this.liveMentionOpen = false;
     this.exitFullscreenBeforeSubRoute();
-    const upParam: UpSpaceRouteParam = {
-      mid: cleanMid,
-      name: name.trim(),
-      face: face,
-      initialTab: preferLiveReplay ? 'collection' : undefined,
-      preferLiveReplay: preferLiveReplay ? true : undefined
-    };
     this.stack.pushPathByName('up_space', upParam);
   }
 
@@ -4980,6 +4976,7 @@ export struct LivePlayerPage {
           pickedMsgId: this.pickedLiveMsg !== null ? this.pickedLiveMsg.id : '',
           pickedMsgUid: this.pickedLiveMsg !== null ? this.pickedLiveMsg.uid : 0,
           pickedMsgUname: this.pickedLiveMsg !== null ? this.pickedLiveMsg.uname : '',
+          pickedMsgFace: this.pickedLiveMsg !== null ? (this.pickedLiveMsg.face ?? '') : '',
           pickedMsgContent: this.pickedLiveMsg !== null ? this.pickedLiveMsg.content : '',
           pickedMsgReplyMid: this.pickedLiveMsg !== null && this.pickedLiveMsg.replyMid !== undefined ? this.pickedLiveMsg.replyMid : 0,
           pickedMsgReplyUname: this.pickedLiveMsg !== null && this.pickedLiveMsg.replyUname !== undefined ? this.pickedLiveMsg.replyUname : '',

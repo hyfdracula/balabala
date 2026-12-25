@@ -20,7 +20,11 @@ import {
 } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { LiveEmoteApi } from '../live/LiveEmoteApi';
-import { LiveSendDanmakuOutcome, parseLiveHistoryEmotePayload } from '../live/LiveEmoteProtocol';
+import {
+  LiveSendDanmakuOutcome,
+  parseLiveHistoryEmotePayload,
+  resolveLiveSenderUid
+} from '../live/LiveEmoteProtocol';
 import { PrefsStore } from '../storage/PrefsStore';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import {
@@ -483,7 +487,12 @@ export class BiliUserApi {
         const rawNick: string = asStr(it['nickname']).trim();
         const baseNick: string = userBase !== null ? asStr(userBase['name']).trim() : '';
         const uname: string = rawNick !== '' ? rawNick : (baseNick !== '' ? baseNick : '观众');
-        const uid: number = asNum(it['uid'], userObj !== null ? asNum(userObj['uid'], 0) : 0);
+        const uid: number = resolveLiveSenderUid(
+          asNum(it['uid'], 0),
+          userObj !== null ? asNum(userObj['uid'], 0) : 0
+        );
+        const rawFace: string = userBase !== null ? asStr(userBase['face']).trim() : asStr(it['face']).trim();
+        const faceUrl: string = rawFace !== '' ? Format.imgUrl(rawFace, 100) : '';
         let medalLevel: number = 0;
         let medalName: string = '';
         const medalRaw = it['medal'];
@@ -505,6 +514,7 @@ export class BiliUserApi {
           id: msgId,
           uname: uname,
           uid: uid,
+          face: faceUrl !== '' ? faceUrl : undefined,
           content: text !== '' ? text : (emoteParsed.sticker !== undefined ? emoteParsed.sticker.emoji : ''),
           colorHex: '#FFFFFF',
           medalName: medalName,

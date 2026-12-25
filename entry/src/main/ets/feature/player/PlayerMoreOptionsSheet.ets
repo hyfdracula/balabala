@@ -96,6 +96,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop verticalLandscapeFsBtn: boolean = true;
   @Prop playerFsOrientSwitchBtn: boolean = false;
   @Prop canEnterStory: boolean = false;
+  @Prop playerSwipeDownStory: boolean = true;
   @Prop playerLandscapeStoryBtn: boolean = true;
   @Prop currentQualityLabel: string = '1080P';
   @Prop isHdrActive: boolean = false;
@@ -205,6 +206,7 @@ export struct PlayerMoreOptionsSheetView {
   onToggleVerticalLandscapeFsBtn: () => void = () => {};
   onTogglePlayerFsOrientSwitchBtn: () => void = () => {};
   onOpenStory: () => void = () => {};
+  onToggleSwipeDownStory: () => void = () => {};
   onToggleLandscapeStoryBtn: () => void = () => {};
   onOpenActionBarCustom: () => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
@@ -1443,6 +1445,27 @@ export struct PlayerMoreOptionsSheetView {
         .alignItems(VerticalAlign.Center)
 
         if (!this.isLive) {
+          Row({ space: 8 }) {
+            Text('半屏下拉进入竖屏')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.playerSwipeDownStory ? '已开启（默认）' : '已关闭')
+              .id('player_more_swipe_down_story_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.playerSwipeDownStory ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playerSwipeDownStory ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleSwipeDownStory();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
           Row({ space: 8 }) {
             Text('横屏视频「竖屏刷」按钮')
               .fontSize(12)

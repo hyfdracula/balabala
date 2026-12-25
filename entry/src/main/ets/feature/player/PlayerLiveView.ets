@@ -42,7 +42,8 @@ import {
   formatLiveMedalBadge,
   formatLiveSenderPrefix,
   LiveChatRowMetrics,
-  resolveLiveChatRowMetrics
+  resolveLiveChatRowMetrics,
+  shouldSuppressLiveRowTapAfterSenderTap
 } from '../live/LivePlayerHelpers';
 import { LivePanelDataStore } from './PlayerPanelDataStore';
 import {
@@ -269,6 +270,7 @@ export struct PlayerLivePanelView {
   @Prop pickedMsgId: string = '';
   @Prop pickedMsgUid: number = 0;
   @Prop pickedMsgUname: string = '';
+  @Prop pickedMsgFace: string = '';
   @Prop pickedMsgContent: string = '';
   @Prop pickedMsgReplyMid: number = 0;
   @Prop pickedMsgReplyUname: string = '';
@@ -590,6 +592,11 @@ export struct PlayerLivePanelView {
                     replyUname: liveMsgReplyUname(row.dm),
                     showReply: liveMsgShowReply(row.dm),
                     inlineEmotes: row.dm.inlineEmotes,
+                    onClickSender: () => {
+                      this.lastInlineSpanTapAt = Date.now();
+                      Haptics.tap();
+                      this.onOpenUserSpace(row.dm.uid, row.dm.uname, row.dm.face ?? '');
+                    },
                     onOpenReplyUser: (mid: number, uname: string) => {
                       this.lastInlineSpanTapAt = Date.now();
                       Haptics.tap();
@@ -616,7 +623,7 @@ export struct PlayerLivePanelView {
                 : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onClick(() => {
-                if (Date.now() - this.lastInlineSpanTapAt < 260) {
+                if (shouldSuppressLiveRowTapAfterSenderTap(this.lastInlineSpanTapAt, Date.now())) {
                   return;
                 }
                 Haptics.tick();
@@ -1247,6 +1254,7 @@ export struct PlayerLivePanelView {
                         id: sc.id,
                         uname: sc.uname,
                         uid: sc.uid,
+                        face: sc.face !== '' ? sc.face : undefined,
                         content: sc.message,
                         colorHex: '#FFFFFF',
                         medalName: '',
@@ -1289,10 +1297,19 @@ export struct PlayerLivePanelView {
         Column({ space: 6 }) {
           Row({ space: 6 }) {
             Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.person'))
-                .fontSize(12.5)
-                .fontColor([this.pickedMsgUid > 0 ? this.pal.accent : this.pal.dim2])
-                .flexShrink(0)
+              if (this.pickedMsgFace !== '') {
+                Image(this.pickedMsgFace)
+                  .width(18)
+                  .height(18)
+                  .borderRadius(9)
+                  .objectFit(ImageFit.Cover)
+                  .flexShrink(0)
+              } else {
+                SymbolGlyph($r('sys.symbol.person'))
+                  .fontSize(12.5)
+                  .fontColor([this.pickedMsgUid > 0 ? this.pal.accent : this.pal.dim2])
+                  .flexShrink(0)
+              }
               Text(this.pickedMsgUname !== '' ? this.pickedMsgUname : '观众')
                 .fontSize(12)
                 .fontWeight(FontWeight.Bold)
@@ -1317,7 +1334,7 @@ export struct PlayerLivePanelView {
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => {
               Haptics.tap();
-              this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, '');
+              this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, this.pickedMsgFace);
             })
 
             Text(this.pickedMsgContent)
@@ -1380,7 +1397,7 @@ export struct PlayerLivePanelView {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 Haptics.tap();
-                this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, '');
+                this.onOpenUserSpace(this.pickedMsgUid, this.pickedMsgUname, this.pickedMsgFace);
               })
 
               if (this.pickedMsgReplyMid > 0 && this.pickedMsgReplyUname !== '' && this.pickedMsgReplyMid !== this.pickedMsgUid) {

@@ -40,6 +40,7 @@ export struct LiveChatMessageContent {
   @Prop replyUname: string = '';
   @Prop showReply: boolean = false;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  onClickSender?: () => void;
   onOpenReplyUser?: (mid: number, uname: string) => void;
 
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
@@ -124,6 +125,12 @@ export struct LiveChatMessageContent {
     );
   }
 
+  private triggerSenderClick(): void {
+    if (this.onClickSender !== undefined) {
+      this.onClickSender();
+    }
+  }
+
   build() {
     Column({ space: 4 }) {
       if (this.stickerUrl !== '' && !this.stickerLoadFailed) {
@@ -136,7 +143,10 @@ export struct LiveChatMessageContent {
             .fontColor(this.senderColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+            .constraintSize({ maxWidth: '100%' })
+            .onClick(() => {
+              this.triggerSenderClick();
+            })
         }
         Image(this.stickerUrl)
           .width(this.stickerDisplaySize().widthVp)
@@ -156,7 +166,10 @@ export struct LiveChatMessageContent {
             .fontColor(this.senderColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+            .constraintSize({ maxWidth: '100%' })
+            .onClick(() => {
+              this.triggerSenderClick();
+            })
         }
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
@@ -179,6 +192,9 @@ export struct LiveChatMessageContent {
               .fontSize(this.fontSizeVal)
               .fontWeight(this.isSelf ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.senderColor())
+              .onClick(() => {
+                this.triggerSenderClick();
+              })
           }
           if (this.shouldPrependReplyMention()) {
             Span('@' + this.resolvedReplyUname() + ' ')
@@ -218,6 +234,9 @@ export struct LiveChatMessageContent {
               .fontSize(this.fontSizeVal)
               .fontWeight(this.isSelf ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.senderColor())
+              .onClick(() => {
+                this.triggerSenderClick();
+              })
           }
           if (this.shouldPrependReplyMention()) {
             Span('@' + this.resolvedReplyUname() + ' ')

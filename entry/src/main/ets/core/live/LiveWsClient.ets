@@ -11,7 +11,7 @@ import {
   shouldLiveWsRefreshTokenOnReconnect
 } from '../danmaku/DanmakuResilienceRules';
 import { LiveEmoteApi } from './LiveEmoteApi';
-import { parseLiveWsDanmakuPayload, ParsedLiveWsEmoteData } from './LiveEmoteProtocol';
+import { parseLiveWsDanmakuPayload, ParsedLiveWsEmoteData, resolveLiveSenderUid } from './LiveEmoteProtocol';
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
@@ -1044,12 +1044,11 @@ export class LiveWsClient {
             uname = parsedName;
           }
         }
-        if (uid <= 0 && emoteData.fallbackUid > 0) {
-          uid = emoteData.fallbackUid;
-        }
+        uid = resolveLiveSenderUid(uid, emoteData.fallbackUid);
         if ((uname === '观众' || uname === '') && emoteData.fallbackUname !== '') {
           uname = emoteData.fallbackUname;
         }
+        const faceUrl: string = emoteData.fallbackFace !== '' ? Format.imgUrl(emoteData.fallbackFace, 100) : '';
         let medalLevel: number = 0;
         let medalName: string = '';
         const medalRaw: Object = info[3];
@@ -1070,6 +1069,7 @@ export class LiveWsClient {
           id: msgId,
           uname: uname,
           uid: uid,
+          face: faceUrl !== '' ? faceUrl : undefined,
           content: content,
           colorHex: colorHex,
           medalName: medalName,
@@ -1097,10 +1097,14 @@ export class LiveWsClient {
           return;
         }
         this.seqCounter += 1;
+        const scUid: number = resolveLiveSenderUid(
+          asNum(d['uid'], 0),
+          userInfo !== null ? asNum(userInfo['uid'], 0) : 0
+        );
         this.cb.onSuperChat({
           id: 'sc_' + asStr(d['id'] ?? this.seqCounter),
           uname: userInfo !== null ? asStr(userInfo['uname']) : '老板',
-          uid: asNum(d['uid']),
+          uid: scUid,
           face: userInfo !== null ? Format.imgUrl(asStr(userInfo['face']), 100) : '',
           price: asNum(d['price'], 30),
           message: msg,

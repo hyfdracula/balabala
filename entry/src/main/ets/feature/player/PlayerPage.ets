@@ -531,6 +531,7 @@ import {
   PlayerPortraitToLandscapeOverlay,
   playerToggleFsOrientSwitchSetting,
   playerToggleLandscapeStoryBtnSetting,
+  playerToggleSwipeDownStorySetting,
   playerToggleVerticalLandscapeFsSetting
 } from './PlayerFsOrientPill';
 import {
@@ -539,7 +540,8 @@ import {
   playerCanSwitchFsOrientation, PlayerCenterFsSwipeAction, PlayerCenterFsSwipeOutcome,
   playerComputePortraitFsLandscapeBtnTopY, playerCountBottomExtraPills, PlayerFsOrientationOverride,
   playerResolveCenterFsSwipeIntent, playerResolveEffectivePortraitFs, playerResolveStoryHandoffResumeMs,
-  playerShouldShowOrientBtnLabel, PlayerStoryReturnBridge, StoryFsReturnBridge, StoryFsReturnPayload
+  playerShouldShowLandscapeStoryHandle, playerShouldShowOrientBtnLabel, PlayerStoryReturnBridge,
+  StoryFsReturnBridge, StoryFsReturnPayload
 } from './PlayerFsOrientSwitchRules';
 import { PlayerSplitResizeHandle, persistDualSplitRatioPref } from './PlayerSplitDivider';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -654,6 +656,7 @@ import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerScreenshotCtrlBtn } from './PlayerScreenshotBtn';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
+import { shouldFetchIntroVideoTags } from './PlayerIntroChipLayoutHelpers';
 import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
@@ -665,6 +668,7 @@ import {
 import { PlayerStaffSheetHost } from './PlayerStaffStrip';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { PlayerPortraitExpandHandle } from './PlayerPortraitExpandHandle';
+import { PlayerLandscapeStoryHandle } from './PlayerLandscapeStoryHandle';
 import {
   canCenterVideoSwipeExpandPortraitStage,
   ComposedPortraitVideoTransform,
@@ -792,6 +796,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND) portraitVideoDefaultExpand: boolean = PrefsStore.settings().portraitVideoDefaultExpand;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
+  @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) @Watch('onShowVideoTagsChange') showVideoTags: boolean = PrefsStore.settings().showVideoTags;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
@@ -809,6 +814,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_AUDIO_QUICK_TARGET) playerAudioQuickTarget: string = PrefsStore.settings().playerAudioQuickTarget;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = PrefsStore.settings().verticalLandscapeFsBtn;
   @StorageLink(StorageKeys.PLAYER_FS_ORIENT_SWITCH_BTN) playerFsOrientSwitchBtn: boolean = PrefsStore.settings().playerFsOrientSwitchBtn;
+  @StorageLink(StorageKeys.PLAYER_SWIPE_DOWN_STORY) playerSwipeDownStory: boolean = PrefsStore.settings().playerSwipeDownStory;
   @StorageLink(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN) playerLandscapeStoryBtn: boolean = PrefsStore.settings().playerLandscapeStoryBtn;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
@@ -1258,6 +1264,7 @@ export struct PlayerPage {
   @State private bgmSheetOpen: boolean = false;
   private bgmSheetInitialId: string = '';
   private bgmLoadedCid: number = 0;
+  private tagsLoadedBvid: string = '';
   @State private staffSheetOpen: boolean = false;
   @State private staffFollowPendingRev: number = 0;
   private staffFollowPendingMids: Set<number> = new Set<number>();
@@ -4489,6 +4496,7 @@ export struct PlayerPage {
     this.shareCount = 0;
     this.onlineTotal = '';
     this.videoTags = [];
+    this.tagsLoadedBvid = '';
     this.videoBgmTracks = [];
     this.bgmLoadedCid = 0;
     this.bgmSheetOpen = false;
@@ -5712,6 +5720,29 @@ export struct PlayerPage {
       eligible: this.canExpandPortraitStage(), videoCollapsed: this.isVideoCollapsedActive(),
       heroActive: this.heroActive, windowRotating: this.windowRotating, orientationTransitioning: this.isOrientationTransitioning
     });
+  }
+  private shouldShowLandscapeStoryHandle(): boolean {
+    return playerShouldShowLandscapeStoryHandle({
+      swipeDownStoryOn: this.playerSwipeDownStory, canEnterStory: this.canEnterStoryNow(true),
+      isFullscreen: this.isFullscreen, isWideSplit: this.panelMetrics.wideSplit, isBottomDual: this.isBottomDualColumnPanel(),
+      isCompactPanelHeight: this.panelMetrics.compactHeight, isPortraitExpandEligible: this.canExpandPortraitStage(),
+      videoW: this.videoW, videoH: this.videoH,
+      videoCollapsed: this.isVideoCollapsedActive(), videoCollapseTransitionActive: this.isVideoCollapseTransitionActive(),
+      audioOnlyMode: this.audioOnlyMode, heroActive: this.heroActive,
+      windowRotating: this.windowRotating, orientationTransitioning: this.isOrientationTransitioning
+    });
+  }
+  private shouldShowPanelTopHandle(): boolean {
+    return this.shouldShowPortraitExpandHandle() || this.shouldShowLandscapeStoryHandle();
+  }
+  private updateLandscapeStoryHandlePull(hudText: string, armed: boolean): void {
+    this.gestureHud.fsSwipeHudIsDown = true;
+    this.gestureHud.fsSwipeArmed = armed;
+    this.gestureHud.fsSwipeHudText = hudText;
+  }
+  private finishLandscapeStoryHandlePull(armed: boolean): void {
+    this.gestureHud.clearFsSwipeHud();
+    if (armed) { this.openCurrentInStory(); }
   }
   private canCenterVideoSwipeExpandPortraitStage(): boolean {
     return canCenterVideoSwipeExpandPortraitStage({
@@ -12095,6 +12126,30 @@ export struct PlayerPage {
     }
   }
 
+  private fetchCurrentVideoTagsIfEnabled(bvid: string, sessionSeq: number): void {
+    if (!shouldFetchIntroVideoTags(this.showVideoTags, this.param.isLive === true, bvid)) {
+      return;
+    }
+    this.tagsLoadedBvid = bvid;
+    void BiliVideoApi.fetchVideoTags(bvid).then((tags: string[]) => {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && bvid === this.currentBvid) {
+        this.videoTags = tags;
+      }
+    });
+  }
+
+  private onShowVideoTagsChange(): void {
+    if (!this.showVideoTags) {
+      return;
+    }
+    if (this.pageDisposed || this.param.isLive === true || this.currentBvid === '') {
+      return;
+    }
+    if (this.tagsLoadedBvid !== this.currentBvid) {
+      this.fetchCurrentVideoTagsIfEnabled(this.currentBvid, this.videoSessionSeq);
+    }
+  }
+
   private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0, sessionSeq: number = this.videoSessionSeq): Promise<void> {
     this.syncVideoRelation(bvid, aid, sessionSeq);
     if (this.detail !== null && this.detail.isBangumi !== true && this.detail.ownerMid > 0) {
@@ -12107,11 +12162,7 @@ export struct PlayerPage {
         this.onlineTotal = normalizeOnlineWatchingText(cnt);
       }
     });
-    void BiliVideoApi.fetchVideoTags(bvid).then((tags: string[]) => {
-      if (bvid === this.currentBvid) {
-        this.videoTags = tags;
-      }
-    });
+    this.fetchCurrentVideoTagsIfEnabled(bvid, sessionSeq);
     const bgmAid: number = aid > 0 ? aid : (this.currentAid > 0 ? this.currentAid : bvToAv(bvid));
     this.fetchCurrentVideoBgmIfEnabled(bvid, cid, bgmAid, sessionSeq);
     const heMode: string = PrefsStore.settings().danmakuHighEnergyMode;
@@ -12561,7 +12612,10 @@ export struct PlayerPage {
     this.ownerCollections = snap.ownerCollections.slice(); this.ownerHasLiveReplay = snap.ownerHasLiveReplay;
     this.ownerCollectionsMid = snap.ownerCollectionsMid; this.matchedSeriesTitle = snap.matchedSeriesTitle;
     this.matchedSeriesEpisodes = snap.matchedSeriesEpisodes.slice(); this.matchedSeriesCollection = snap.matchedSeriesCollection;
-    this.videoTags = snap.videoTags.slice(); this.videoBgmTracks = snap.videoBgmTracks !== undefined ? snap.videoBgmTracks.slice() : []; this.bgmLoadedCid = this.videoBgmTracks.length > 0 ? snap.cid : 0; this.onlineTotal = snap.onlineTotal;
+    this.videoTags = snap.videoTags.slice(); this.tagsLoadedBvid = this.videoTags.length > 0 ? snap.bvid : ''; this.videoBgmTracks = snap.videoBgmTracks !== undefined ? snap.videoBgmTracks.slice() : []; this.bgmLoadedCid = this.videoBgmTracks.length > 0 ? snap.cid : 0; this.onlineTotal = snap.onlineTotal;
+    if (this.showVideoTags && this.tagsLoadedBvid !== snap.bvid && snap.bvid !== '') {
+      this.fetchCurrentVideoTagsIfEnabled(snap.bvid, this.videoSessionSeq);
+    }
     this.viewPoints = snap.viewPoints.slice(); this.hasOfficialViewPoints = snap.hasOfficialViewPoints;
     if (this.viewPoints.length > 0) { this.rebuildChapterMarkerRatios(); }
     this.highEnergy = snap.highEnergy;
@@ -12894,6 +12948,7 @@ export struct PlayerPage {
       this.resetPreviewShotState(false);
       this.onlineTotal = '';
       this.videoTags = [];
+      this.tagsLoadedBvid = '';
       this.videoBgmTracks = [];
       this.bgmLoadedCid = 0;
       this.bgmSheetOpen = false;
@@ -20246,6 +20301,7 @@ export struct PlayerPage {
       verticalLandscapeFsBtn: this.verticalLandscapeFsBtn,
       playerFsOrientSwitchBtn: this.playerFsOrientSwitchBtn,
       canEnterStory: this.canEnterStoryNow(false),
+      playerSwipeDownStory: this.playerSwipeDownStory,
       playerLandscapeStoryBtn: this.playerLandscapeStoryBtn,
       currentQualityLabel: this.resolvedQualityBadgeText(),
       isHdrActive: this.isHdrActive,
@@ -20454,6 +20510,7 @@ export struct PlayerPage {
         this.moreSheetOpen = false;
         this.openCurrentInStory();
       },
+      onToggleSwipeDownStory: () => { playerToggleSwipeDownStorySetting(); },
       onToggleLandscapeStoryBtn: () => { playerToggleLandscapeStoryBtnSetting(); },
       onOpenActionBarCustom: () => {
         this.moreSheetOpen = false;
@@ -22226,7 +22283,7 @@ export struct PlayerPage {
     if (this.panelMetrics.wideSplit) {
       return this.panelMetrics.topInset + 8;
     }
-    if (this.shouldShowPortraitExpandHandle()) {
+    if (this.shouldShowPanelTopHandle()) {
       return 4;
     }
     return this.panelMetrics.shortPanel ? 6 : 8;
@@ -25523,6 +25580,15 @@ export struct PlayerPage {
                     onExpandDragCancel: () => { this.cancelPortraitExpandDrag(); },
                     onToggle: () => { this.setPortraitStageExpanded(!this.portraitStageExpanded, true); }
                   })
+                } else if (this.shouldShowLandscapeStoryHandle()) {
+                  PlayerLandscapeStoryHandle({
+                    handleId: 'player_landscape_story_handle',
+                    onPullStart: () => { this.dismissPickedDanmaku(); this.gestureHud.clearFsSwipeHud(); },
+                    onPullUpdate: (hudText: string, armed: boolean) => { this.updateLandscapeStoryHandlePull(hudText, armed); },
+                    onPullEnd: (armed: boolean) => { this.finishLandscapeStoryHandlePull(armed); },
+                    onPullCancel: () => { this.gestureHud.clearFsSwipeHud(); },
+                    onTapEnterStory: () => { this.gestureHud.clearFsSwipeHud(); this.openCurrentInStory(); }
+                  })
                 }
                 Stack({ alignContent: Alignment.Top }) {
                   if (this.isBottomDualColumnPanel()) {
@@ -25580,7 +25646,7 @@ export struct PlayerPage {
               .width('100%')
               .height('100%')
               .backgroundColor(this.playerPanelSurfaceBg())
-              .borderRadius(this.shouldShowPortraitExpandHandle() ? { topLeft: 14, topRight: 14 } : 0)
+              .borderRadius(this.shouldShowPanelTopHandle() ? { topLeft: 14, topRight: 14 } : 0)
               .clip(true)
 
               // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，
@@ -25621,7 +25687,7 @@ export struct PlayerPage {
             .height(this.panelMetrics.wideSplit ? '100%' : (this.portraitExpandCompositing ? this.portraitCompPanelHeight() : undefined))
             .margin({ top: this.portraitExpandCompositing ? this.portraitCompPanelMarginTop() : 0 })
             .zIndex(this.portraitExpandCompositing ? 2 : 0)
-            .backgroundColor((this.shouldShowPortraitExpandHandle() && !this.portraitExpandCompositing) ? '#000000' : Color.Transparent)
+            .backgroundColor((this.shouldShowPanelTopHandle() && !this.portraitExpandCompositing) ? '#000000' : Color.Transparent)
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy + this.portraitCompPanelTy() })
@@ -25649,6 +25715,15 @@ export struct PlayerPage {
                     onExpandDragEnd: (targetExp: boolean, changed: boolean) => { this.finishPortraitExpandDrag(targetExp, changed); },
                     onExpandDragCancel: () => { this.cancelPortraitExpandDrag(); },
                     onToggle: () => { this.setPortraitStageExpanded(!this.portraitStageExpanded, true); }
+                  })
+                } else if (this.shouldShowLandscapeStoryHandle()) {
+                  PlayerLandscapeStoryHandle({
+                    handleId: 'player_landscape_story_handle_classic',
+                    onPullStart: () => { this.dismissPickedDanmaku(); this.gestureHud.clearFsSwipeHud(); },
+                    onPullUpdate: (hudText: string, armed: boolean) => { this.updateLandscapeStoryHandlePull(hudText, armed); },
+                    onPullEnd: (armed: boolean) => { this.finishLandscapeStoryHandlePull(armed); },
+                    onPullCancel: () => { this.gestureHud.clearFsSwipeHud(); },
+                    onTapEnterStory: () => { this.gestureHud.clearFsSwipeHud(); this.openCurrentInStory(); }
                   })
                 }
                 Column() {
@@ -25734,7 +25809,7 @@ export struct PlayerPage {
                     .padding({
                       left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
                       right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                      top: this.shouldShowPortraitExpandHandle() ? 4 : ((this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10),
+                      top: this.shouldShowPanelTopHandle() ? 4 : ((this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10),
                       bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
                     })
                     .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
@@ -25751,7 +25826,7 @@ export struct PlayerPage {
               .width('100%')
               .height('100%')
               .backgroundColor(this.playerPanelSurfaceBg())
-              .borderRadius(this.shouldShowPortraitExpandHandle() ? { topLeft: 14, topRight: 14 } : 0)
+              .borderRadius(this.shouldShowPanelTopHandle() ? { topLeft: 14, topRight: 14 } : 0)
               .clip(true)
 
               // 评论页：悬浮液态玻璃圆形发评论键（固定锚点容器 + 原位淡入缩放，彻底杜绝切页退场塌缩或漂移至左上角）
@@ -25776,7 +25851,7 @@ export struct PlayerPage {
             .height(this.panelMetrics.wideSplit ? '100%' : (this.portraitExpandCompositing ? this.portraitCompPanelHeight() : undefined))
             .margin({ top: this.portraitExpandCompositing ? this.portraitCompPanelMarginTop() : 0 })
             .zIndex(this.portraitExpandCompositing ? 2 : 0)
-            .backgroundColor((this.shouldShowPortraitExpandHandle() && !this.portraitExpandCompositing) ? '#000000' : Color.Transparent)
+            .backgroundColor((this.shouldShowPanelTopHandle() && !this.portraitExpandCompositing) ? '#000000' : Color.Transparent)
             .border({ width: { left: this.panelMetrics.wideSplit ? 0.5 : 0 }, color: this.pal.lineSoft })
             .opacity(this.switchPanelOpacity * this.panelFsOpacity)
             .translate({ x: this.switchPanelTx, y: this.switchPanelTy + this.portraitCompPanelTy() })

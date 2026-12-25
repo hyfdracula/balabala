@@ -840,6 +840,7 @@ export interface LiveDanmakuMsg {
   id: string;
   uname: string;
   uid: number;
+  face?: string;
   content: string;
   colorHex: string;
   medalName: string;

@@ -47,6 +47,7 @@ export interface ParsedLiveWsEmoteData {
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
   fallbackUid: number;
   fallbackUname: string;
+  fallbackFace: string;
   fallbackMedalName: string;
   fallbackMedalLevel: number;
   replyMid: number;
@@ -134,6 +135,15 @@ function parseJsonObjectSafe(raw: Object | undefined | null): Record<string, Obj
   } catch (_e) {
     return null;
   }
+}
+
+export function resolveLiveSenderUid(primaryUid: number, fallbackUid: number = 0): number {
+  const p: number = Number.isFinite(primaryUid) ? Math.floor(primaryUid) : 0;
+  if (p > 0) {
+    return p;
+  }
+  const f: number = Number.isFinite(fallbackUid) ? Math.floor(fallbackUid) : 0;
+  return f > 0 ? f : 0;
 }
 
 export function normalizeLiveEmoteUrl(raw: string): string {
@@ -561,6 +571,7 @@ export function parseLiveWsDanmakuPayload(
   let inlineEmotes: Record<string, LiveDanmakuEmote> | undefined = undefined;
   let fallbackUid: number = 0;
   let fallbackUname: string = '';
+  let fallbackFace: string = '';
   let fallbackMedalName: string = '';
   let fallbackMedalLevel: number = 0;
   let replyMid: number = 0;
@@ -628,6 +639,7 @@ export function parseLiveWsDanmakuPayload(
           const baseObj: Record<string, Object> | null = asObj(userObj['base']);
           if (baseObj !== null) {
             fallbackUname = asStr(baseObj['name']).trim();
+            fallbackFace = normalizeLiveEmoteUrl(asStr(baseObj['face']));
           }
           const medalObj: Record<string, Object> | null = asObj(userObj['medal']);
           if (medalObj !== null) {
@@ -646,6 +658,7 @@ export function parseLiveWsDanmakuPayload(
     inlineEmotes: inlineEmotes,
     fallbackUid: fallbackUid,
     fallbackUname: fallbackUname,
+    fallbackFace: fallbackFace,
     fallbackMedalName: fallbackMedalName,
     fallbackMedalLevel: fallbackMedalLevel,
     replyMid: replyMid,

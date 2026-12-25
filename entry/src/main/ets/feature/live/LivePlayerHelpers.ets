@@ -8,6 +8,7 @@ import {
   LiveReplyTarget,
   LiveSuperChatMsg,
   SavedAccountEntry,
+  UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
 import {
@@ -227,6 +228,62 @@ export function formatLiveMedalBadge(medalName: string, medalLevel: number): str
 export function formatLiveSenderPrefix(uname: string): string {
   const clean: string = uname.trim();
   return (clean !== '' ? clean : '观众') + '：';
+}
+
+export const LIVE_SENDER_TAP_SUPPRESS_ROW_MS: number = 320;
+
+/**
+ * 防止在直播聊天行内点击昵称 Span / Text 或 @提及 直达对方主页时，事件冒泡同时误触发父行点选操作栏。
+ */
+export function shouldSuppressLiveRowTapAfterSenderTap(
+  lastSenderTapMs: number,
+  nowMs: number
+): boolean {
+  if (!Number.isFinite(lastSenderTapMs) || lastSenderTapMs <= 0 || !Number.isFinite(nowMs)) {
+    return false;
+  }
+  const delta: number = nowMs - lastSenderTapMs;
+  return delta >= 0 && delta <= LIVE_SENDER_TAP_SUPPRESS_ROW_MS;
+}
+
+/**
+ * 构建直播间观众 / SC 用户 / 主播跳转个人主页的统一路由参数：
+ * - 严格校验 uid 为正整数，拦截未登录脱敏/匿名弹幕（uid <= 0）；
+ * - 过滤「观众 / 我 / 老板」等本地占位昵称，避免目标主页首帧短暂闪烁占位文案。
+ */
+export function buildLiveUserSpaceRoute(
+  uid: number,
+  uname: string,
+  face: string = '',
+  preferLiveReplay: boolean = false
+): UpSpaceRouteParam | null {
+  if (!Number.isFinite(uid) || uid <= 0) {
+    return null;
+  }
+  const safeMid: number = Math.floor(uid);
+  if (safeMid <= 0) {
+    return null;
+  }
+  const trimmedName: string = uname.trim();
+  const cleanName: string = (trimmedName === '观众' || trimmedName === '我' || trimmedName === '老板')
+    ? ''
+    : trimmedName;
+  return {
+    mid: safeMid,
+    name: cleanName,
+    face: face.trim(),
+    initialTab: preferLiveReplay ? 'collection' : undefined,
+    preferLiveReplay: preferLiveReplay ? true : undefined
+  };
+}
+
+/**
+ * 直播间内用户缺少有效 UID 时的轻提示文案（区分未登录游客脱敏与匿名/无 UID 消息）。
+ */
+export function resolveLiveUserProfileUnavailableHint(isLoggedIn: boolean): string {
+  return isLoggedIn
+    ? '该消息未携带用户ID，暂无法查看个人主页'
+    : '登录后即可查看其他用户个人主页';
 }
 
 export interface LiveSelfSenderInput {

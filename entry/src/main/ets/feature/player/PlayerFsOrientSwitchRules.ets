@@ -1,6 +1,7 @@
 import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
 import { ResolvedPlayerControlSlots } from './PlayerControlLayout';
 import { geoIsPortraitVideo } from './PlayerLayoutGeometry';
+import { isPortraitExpandableVideo } from './PlayerPortraitExpandRules';
 
 /**
  * 横竖屏全屏双向切换规则与定位纯函数（零鸿蒙 SDK 依赖，可直接在 Node 回归单测）：
@@ -133,6 +134,31 @@ export interface PlayerTopStoryPillInput {
   audioOnlyMode: boolean;
 }
 
+export interface PlayerLandscapeStoryHandleInput {
+  swipeDownStoryOn: boolean;
+  canEnterStory: boolean;
+  isFullscreen: boolean;
+  isWideSplit: boolean;
+  isBottomDual: boolean;
+  isCompactPanelHeight: boolean;
+  isPortraitExpandEligible: boolean;
+  videoW: number;
+  videoH: number;
+  videoCollapsed: boolean;
+  videoCollapseTransitionActive: boolean;
+  audioOnlyMode: boolean;
+  heroActive: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+}
+
+export interface PlayerLandscapeStoryHandlePullOutcome {
+  armed: boolean;
+  pullShiftVp: number;
+  hudText: string;
+  shouldShowHud: boolean;
+}
+
 export interface PlayerCenterFsSwipeOutcome {
   action: PlayerCenterFsSwipeAction;
   isDown: boolean;
@@ -153,6 +179,7 @@ export const VERTICAL_FS_PILL_HEIGHT_VP: number = 34;
 export const VERTICAL_LANDSCAPE_FS_BTN_DEFAULT: boolean = true;
 export const PLAYER_SWIPE_DOWN_STORY_DEFAULT: boolean = true;
 export const PLAYER_LANDSCAPE_STORY_BTN_DEFAULT: boolean = true;
+export const PLAYER_LANDSCAPE_STORY_HANDLE_THRESHOLD_VP: number = 36;
 
 /** 判定视频是否为横向画面（与 `geoIsPortraitVideo` 的 1.05 比例阈值严格对称）。 */
 export function playerIsLandscapeVideo(videoW: number, videoH: number): boolean {
@@ -389,6 +416,80 @@ export function playerCanShowTopStoryPill(input: PlayerTopStoryPillInput): boole
 }
 
 /**
+ * 判断普通播放横屏视频时，信息区顶缘是否展示轻量化「下拉进入竖屏观看」拉手按钮（#631 x #582）：
+ * - 与「竖屏视频下拉放大拉手」（#563 / #616）按画幅严格互斥分区：竖屏/方形视频归放大拉手，横屏视频归进 Story 下拉按钮；
+ * - 仅受「半屏下拉进入竖屏观看」开关（`playerSwipeDownStory`）与会话能力边界（非直播/番剧/离线）控制，
+ *   完全不依赖是否开启 Story 自动模式，也不与顶栏「竖屏刷」按钮互斥，同时不受中区全屏手势预设阻断；
+ * - 全屏、平板/三折左右分栏、折叠屏下方双栏、Pura X 1:1 极矮外屏、视频收起态、听视频及转场旋转期自动隐藏。
+ */
+export function playerShouldShowLandscapeStoryHandle(input: PlayerLandscapeStoryHandleInput): boolean {
+  if (!input.swipeDownStoryOn || !input.canEnterStory) {
+    return false;
+  }
+  if (input.isFullscreen || input.isWideSplit || input.isBottomDual || input.isCompactPanelHeight) {
+    return false;
+  }
+  if (input.isPortraitExpandEligible || isPortraitExpandableVideo(input.videoW, input.videoH)) {
+    return false;
+  }
+  if (input.videoCollapsed || input.videoCollapseTransitionActive || input.audioOnlyMode) {
+    return false;
+  }
+  if (input.heroActive || input.windowRotating || input.orientationTransitioning) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 计算横屏信息区顶缘「下拉进入竖屏」拉手按钮的拖拽反馈态（零 SDK 依赖，供单测验证）：
+ * - 向下拖动超过 4vp 开始联动反馈，达到阈值（默认 36vp）进入松手触发态并给触感确认；
+ * - 拉回起点以内时显示取消文案，松手自动复原不误跳转。
+ */
+export function playerResolveLandscapeStoryHandlePull(
+  deltaY: number,
+  hadPullProgress: boolean,
+  thresholdVp?: number
+): PlayerLandscapeStoryHandlePullOutcome {
+  const threshold: number = thresholdVp !== undefined && Number.isFinite(thresholdVp) && thresholdVp > 0
+    ? thresholdVp
+    : PLAYER_LANDSCAPE_STORY_HANDLE_THRESHOLD_VP;
+  const dy: number = Number.isFinite(deltaY) ? deltaY : 0;
+  if (dy >= threshold) {
+    return {
+      armed: true,
+      pullShiftVp: 4,
+      hudText: '松手进入竖屏观看（拉回取消）',
+      shouldShowHud: true
+    };
+  }
+  if (dy > 4) {
+    const ratio: number = Math.min(1, (dy - 4) / Math.max(1, threshold - 4));
+    const shift: number = Math.round(ratio * 3.5 * 2) / 2;
+    return {
+      armed: false,
+      pullShiftVp: shift,
+      hudText: '继续下滑进入竖屏观看',
+      shouldShowHud: true
+    };
+  }
+  if (hadPullProgress) {
+    return {
+      armed: false,
+      pullShiftVp: 0,
+      hudText: '已取消进入竖屏观看',
+      shouldShowHud: true
+    };
+  }
+  return {
+    armed: false,
+    pullShiftVp: 0,
+    hudText: '',
+    shouldShowHud: false
+  };
+}
+
+/**
  * 计算普通播放页移交 Story 竖屏观看时的续播毫秒位置（#582）：
  * - 不足 1 秒或临近片尾（距结尾 <= 2.5 秒）返回 0 从头起播；其余精确保留毫秒进度无缝衔接。
  */
@@ -422,16 +523,19 @@ export function playerResolveCenterFsSwipeIntent(input: PlayerCenterFsSwipeInput
     if (mode === 'off') {
       return { action: 'none', isDown: false, armed: false, hudText: '' };
     }
-    if (mode === 'up_enter' && input.swipeDownStoryOn === true && input.canEnterStory === true && dy > 0) {
-      const armedStory: boolean = dy >= threshold;
-      return {
-        action: armedStory ? 'enter_story' : 'none',
-        isDown: true,
-        armed: armedStory,
-        hudText: armedStory
-          ? '松手进入竖屏观看（拉回取消）'
-          : (dy > 8 ? '继续下滑进入竖屏观看' : '已取消进入竖屏观看')
-      };
+    if (mode === 'up_enter' && dy > 0) {
+      if (input.swipeDownStoryOn === true && input.canEnterStory === true) {
+        const armedStory: boolean = dy >= threshold;
+        return {
+          action: armedStory ? 'enter_story' : 'none',
+          isDown: true,
+          armed: armedStory,
+          hudText: armedStory
+            ? '松手进入竖屏观看（拉回取消）'
+            : (dy > 8 ? '继续下滑进入竖屏观看' : '已取消进入竖屏观看')
+        };
+      }
+      return { action: 'none', isDown: true, armed: false, hudText: '' };
     }
     const expectDown: boolean = mode === 'down_enter' || mode === 'down_enter_up_exit';
     const dist: number = expectDown ? dy : -dy;

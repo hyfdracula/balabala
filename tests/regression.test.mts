@@ -587,6 +587,7 @@ import {
   prepareLiveSendWithMention,
   resolveLiveDanmakuRowKey,
   resolveLiveEmoteLockHint,
+  resolveLiveSenderUid,
   sanitizeLiveReplayDmid,
   stripTrailingLiveMentionQuery,
   tokenizeLiveDanmakuText
@@ -977,18 +978,22 @@ import {
   buildLiveSelfTextDanmakuBundle,
   buildLiveWatchHistoryCard,
   buildLiveWsOverlayDanmakuItem,
+  buildLiveUserSpaceRoute,
   computeLiveAnchorSubtitle,
   DEFAULT_LIVE_QUALITIES,
   formatLiveMedalBadge,
   formatLiveSenderPrefix,
   isLiveDanmakuBlocked,
+  LIVE_SENDER_TAP_SUPPRESS_ROW_MS,
   mergeLiveSuperChat,
   normalizeLiveReplyTargetInput,
   pruneExpiredLiveSuperChats,
   resolveLiveChatRowMetrics,
   resolveLiveQualityBadge,
   resolveLiveQualityOptions,
-  resolveLiveSelfSenderIdentity
+  resolveLiveSelfSenderIdentity,
+  resolveLiveUserProfileUnavailableHint,
+  shouldSuppressLiveRowTapAfterSenderTap
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import {
   PLAYER_INFO_BOX_CARD,
@@ -1551,9 +1556,12 @@ import {
   playerComputePortraitFsLandscapeBtnTopY,
   playerCountBottomExtraPills,
   playerIsLandscapeVideo,
+  PLAYER_LANDSCAPE_STORY_HANDLE_THRESHOLD_VP,
   playerResolveCenterFsSwipeIntent,
   playerResolveEffectivePortraitFs,
+  playerResolveLandscapeStoryHandlePull,
   playerResolveStoryHandoffResumeMs,
+  playerShouldShowLandscapeStoryHandle,
   playerShouldShowOrientBtnLabel,
   PlayerStoryReturnBridge,
   STORY_FS_RETURN_TTL_MS,
@@ -2398,9 +2406,12 @@ import {
 import {
   PLAYER_INTRO_COLLECTIONS_SCROLL_LIMIT,
   PLAYER_INTRO_COLLECTIONS_WRAP_LIMIT,
+  PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY,
   formatIntroCollectionsMoreLabel,
+  formatIntroShowVideoTagsSubtitle,
+  formatIntroShowVideoTagsToast,
   formatIntroWrapChipsSubtitle,
   formatIntroWrapChipsToast,
   isIntroCollectionLiveReplay,
@@ -2409,7 +2420,9 @@ import {
   resolveIntroTagChipMaxWidth,
   resolveIntroVisibleCollections,
   resolvePlayerIntroChipLayoutMode,
-  resolvePlayerIntroWrapChipsMigration
+  resolvePlayerIntroWrapChipsMigration,
+  shouldFetchIntroVideoTags,
+  shouldShowIntroVideoTags
 } from '../entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets';
 import {
   PAGE_MOTION_CLASSIC,
@@ -46688,6 +46701,373 @@ describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync 
       ['Index.ets', indexSrc]
     ] as const) {
       assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 247: Live Room Direct Sender Profile Tap, UID/Face Fallback & #623 Coexistence (#627 x #623)
+// ============================================================================
+describe('Suite 247: Live Room User Profile Navigation, UID/Face Fallback & #623 Coexistence (#627 x #623)', () => {
+  it('resolves live sender UID with zero/invalid fallback and extracts WS user face (#627)', () => {
+    assert.equal(resolveLiveSenderUid(123456, 999999), 123456);
+    assert.equal(resolveLiveSenderUid(0, 987654), 987654);
+    assert.equal(resolveLiveSenderUid(-1, 556677.9), 556677);
+    assert.equal(resolveLiveSenderUid(Number.NaN, 42), 42);
+    assert.equal(resolveLiveSenderUid(0, 0), 0);
+    assert.equal(resolveLiveSenderUid(0, Number.POSITIVE_INFINITY), 0);
+
+    const extMeta: Object[] = new Array(16).fill(0);
+    extMeta[15] = {
+      extra: JSON.stringify({ id_str: 'dm_627_1', dm_type: 0 }),
+      user: {
+        uid: 33445566,
+        base: {
+          name: '热心观众A',
+          face: 'http://i0.hdslb.com/bfs/face/test_627.jpg'
+        },
+        medal: { name: '舰队', level: 12 }
+      }
+    };
+    const parsed = parseLiveWsDanmakuPayload([extMeta, '主播好强', [0, ''], []]);
+    assert.equal(parsed.fallbackUid, 33445566);
+    assert.equal(parsed.fallbackUname, '热心观众A');
+    assert.equal(parsed.fallbackFace, 'https://i0.hdslb.com/bfs/face/test_627.jpg');
+    assert.equal(resolveLiveSenderUid(0, parsed.fallbackUid), 33445566);
+  });
+
+  it('builds UpSpaceRouteParam safely, strips placeholder names, and guards invalid UIDs & tap bubbling (#627)', () => {
+    const valid = buildLiveUserSpaceRoute(8888123.7, '  路人甲  ', ' https://i0.hdslb.com/a.jpg ');
+    assert.deepEqual(valid, {
+      mid: 8888123,
+      name: '路人甲',
+      face: 'https://i0.hdslb.com/a.jpg',
+      initialTab: undefined,
+      preferLiveReplay: undefined
+    });
+
+    const selfRoute = buildLiveUserSpaceRoute(10086, '我', '');
+    assert.equal(selfRoute?.mid, 10086);
+    assert.equal(selfRoute?.name, '');
+
+    const guestPlaceholder = buildLiveUserSpaceRoute(10087, '观众', '');
+    assert.equal(guestPlaceholder?.name, '');
+
+    const bossPlaceholder = buildLiveUserSpaceRoute(10088, '老板', '');
+    assert.equal(bossPlaceholder?.name, '');
+
+    const replayAnchor = buildLiveUserSpaceRoute(20001, '主播B', 'https://i0.hdslb.com/b.jpg', true);
+    assert.equal(replayAnchor?.initialTab, 'collection');
+    assert.equal(replayAnchor?.preferLiveReplay, true);
+
+    assert.equal(buildLiveUserSpaceRoute(0, '匿名', ''), null);
+    assert.equal(buildLiveUserSpaceRoute(-10, '匿名', ''), null);
+    assert.equal(buildLiveUserSpaceRoute(Number.NaN, '匿名', ''), null);
+
+    assert.equal(resolveLiveUserProfileUnavailableHint(false), '登录后即可查看其他用户个人主页');
+    assert.equal(resolveLiveUserProfileUnavailableHint(true), '该消息未携带用户ID，暂无法查看个人主页');
+
+    assert.equal(shouldSuppressLiveRowTapAfterSenderTap(0, 1000), false);
+    assert.equal(shouldSuppressLiveRowTapAfterSenderTap(1000, 1000), true);
+    assert.equal(shouldSuppressLiveRowTapAfterSenderTap(1000, 1000 + LIVE_SENDER_TAP_SUPPRESS_ROW_MS), true);
+    assert.equal(shouldSuppressLiveRowTapAfterSenderTap(1000, 1000 + LIVE_SENDER_TAP_SUPPRESS_ROW_MS + 1), false);
+    assert.equal(shouldSuppressLiveRowTapAfterSenderTap(2000, 1500), false);
+  });
+
+  it('locks down fused #627 x #623 live chat sender tap, avatar picked header, SuperChat, history/WS UID fallback wiring and zero Emoji', () => {
+    const files: Array<[string, string]> = [
+      ['Types.ets', 'entry/src/main/ets/common/Types.ets'],
+      ['LiveEmoteProtocol.ets', 'entry/src/main/ets/core/live/LiveEmoteProtocol.ets'],
+      ['LiveWsClient.ets', 'entry/src/main/ets/core/live/LiveWsClient.ets'],
+      ['BiliUserApi.ets', 'entry/src/main/ets/core/api/BiliUserApi.ets'],
+      ['LivePlayerHelpers.ets', 'entry/src/main/ets/feature/live/LivePlayerHelpers.ets'],
+      ['LiveChatMessageContent.ets', 'entry/src/main/ets/feature/live/LiveChatMessageContent.ets'],
+      ['PlayerLiveView.ets', 'entry/src/main/ets/feature/player/PlayerLiveView.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('BiliUserApi.ets')!.includes('resolveLiveSenderUid('), true);
+    assert.equal(srcMap.get('LiveWsClient.ets')!.includes('resolveLiveSenderUid(uid, emoteData.fallbackUid)'), true);
+    assert.equal(srcMap.get('LiveWsClient.ets')!.includes('const scUid: number = resolveLiveSenderUid('), true);
+
+    const contentSrc = srcMap.get('LiveChatMessageContent.ets')!;
+    assert.equal(contentSrc.includes('onClickSender?: () => void;'), true);
+    assert.equal(contentSrc.includes('onOpenReplyUser?: (mid: number, uname: string) => void;'), true);
+    assert.equal((contentSrc.match(/this\.triggerSenderClick\(\)/g) ?? []).length >= 4, true);
+
+    const viewSrc = srcMap.get('PlayerLiveView.ets')!;
+    assert.equal(viewSrc.includes("id('live_fs_sc_banner_user')"), true);
+    assert.equal(viewSrc.includes("id('live_sc_user_entry_' + sc.id)"), true);
+    assert.equal(viewSrc.includes("id('live_picked_user_header')"), true);
+    assert.equal(viewSrc.includes("id('live_picked_profile_btn')"), true);
+    assert.equal(viewSrc.includes("id('live_picked_at_btn')"), true);
+    assert.equal(viewSrc.includes('@Prop pickedMsgFace: string = \'\';'), true);
+    assert.equal(viewSrc.includes('shouldSuppressLiveRowTapAfterSenderTap('), true);
+    assert.equal(viewSrc.includes('onClickSender: () => {'), true);
+
+    const pageSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal(pageSrc.includes('buildLiveUserSpaceRoute(mid, name, face, preferLiveReplay)'), true);
+    assert.equal(pageSrc.includes('resolveLiveUserProfileUnavailableHint(BiliHttp.hasLoginCookie())'), true);
+    assert.equal(pageSrc.includes('pickedMsgFace: this.pickedLiveMsg !== null ? (this.pickedLiveMsg.face ?? \'\') : \'\','), true);
+  });
+});
+
+// ============================================================================
+// Suite 248: Landscape Pull-Down Story Handle & Non-Mutually-Exclusive Entry (#631)
+// ============================================================================
+describe('Suite 248: Landscape Pull-Down Story Handle & Non-Mutually-Exclusive Entry (#631)', () => {
+  it('shows landscape pull-down Story handle on normal landscape videos independent of Story auto mode & top Story pill, and strictly partitions portrait/split/collapse states', () => {
+    const base = {
+      swipeDownStoryOn: true,
+      canEnterStory: true,
+      isFullscreen: false,
+      isWideSplit: false,
+      isBottomDual: false,
+      isCompactPanelHeight: false,
+      isPortraitExpandEligible: false,
+      videoW: 1920,
+      videoH: 1080,
+      videoCollapsed: false,
+      videoCollapseTransitionActive: false,
+      audioOnlyMode: false,
+      heroActive: false,
+      windowRotating: false,
+      orientationTransitioning: false
+    };
+
+    assert.equal(playerShouldShowLandscapeStoryHandle(base), true);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoW: 16, videoH: 9 }), true);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, swipeDownStoryOn: false }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, canEnterStory: false }), false);
+
+    // Strictly partitioned from #563/#616 portrait/square expand handle even when portrait expand setting is off
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoW: 1080, videoH: 1920 }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoW: 1080, videoH: 1080 }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isPortraitExpandEligible: true }), false);
+
+    // Multi-device & transient guards
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isFullscreen: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isWideSplit: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isBottomDual: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isCompactPanelHeight: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoCollapsed: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoCollapseTransitionActive: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, audioOnlyMode: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, heroActive: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, windowRotating: true }), false);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, orientationTransitioning: true }), false);
+
+    // Non-mutually-exclusive coexistence with top bar 「竖屏刷」 pill (both can be true or either can be toggled off independently)
+    const topPillOn = playerCanShowTopStoryPill({
+      isFullscreen: false, isPortraitVideo: false, landscapeStoryBtnOn: true,
+      canEnterStory: true, stageW: 390, hasHomeBtn: false, audioOnlyMode: false
+    });
+    const topPillOff = playerCanShowTopStoryPill({
+      isFullscreen: false, isPortraitVideo: false, landscapeStoryBtnOn: false,
+      canEnterStory: true, stageW: 390, hasHomeBtn: false, audioOnlyMode: false
+    });
+    assert.equal(topPillOn && playerShouldShowLandscapeStoryHandle(base), true);
+    assert.equal(!topPillOff && playerShouldShowLandscapeStoryHandle(base), true);
+  });
+
+  it('resolves pull-down handle drag progression, threshold arming, pull-back cancel, and suppresses bogus fullscreen-cancel HUD on disabled video downward swipe', () => {
+    assert.equal(PLAYER_LANDSCAPE_STORY_HANDLE_THRESHOLD_VP, 36);
+
+    const idle = playerResolveLandscapeStoryHandlePull(2, false);
+    assert.equal(idle.armed, false);
+    assert.equal(idle.shouldShowHud, false);
+    assert.equal(idle.hudText, '');
+    assert.equal(idle.pullShiftVp, 0);
+
+    const dragging = playerResolveLandscapeStoryHandlePull(20, true);
+    assert.equal(dragging.armed, false);
+    assert.equal(dragging.shouldShowHud, true);
+    assert.equal(dragging.hudText, '继续下滑进入竖屏观看');
+    assert.ok(dragging.pullShiftVp > 0 && dragging.pullShiftVp < 4);
+
+    const armed = playerResolveLandscapeStoryHandlePull(36, true);
+    assert.equal(armed.armed, true);
+    assert.equal(armed.shouldShowHud, true);
+    assert.equal(armed.hudText, '松手进入竖屏观看（拉回取消）');
+    assert.equal(armed.pullShiftVp, 4);
+
+    const cancelled = playerResolveLandscapeStoryHandlePull(1, true);
+    assert.equal(cancelled.armed, false);
+    assert.equal(cancelled.shouldShowHud, true);
+    assert.equal(cancelled.hudText, '已取消进入竖屏观看');
+    assert.equal(cancelled.pullShiftVp, 0);
+
+    const badInput = playerResolveLandscapeStoryHandlePull(Number.NaN, false);
+    assert.equal(badInput.armed, false);
+    assert.equal(badInput.shouldShowHud, false);
+
+    // Regression guard: downward center swipe on video with swipeDownStoryOn=false or canEnterStory=false never flashes '已取消进入全屏'
+    const disabledDown = playerResolveCenterFsSwipeIntent({
+      isFullscreen: false, isLandscapeFullscreen: false, isPortraitFullscreen: false,
+      isPortraitVideo: false, canSwitchOrientation: false,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: false,
+      swipeDownStoryOn: false, canEnterStory: true, offsetY: 42
+    });
+    assert.equal(disabledDown.action, 'none');
+    assert.equal(disabledDown.hudText, '');
+
+    const blockedDown = playerResolveCenterFsSwipeIntent({
+      isFullscreen: false, isLandscapeFullscreen: false, isPortraitFullscreen: false,
+      isPortraitVideo: false, canSwitchOrientation: false,
+      centerSwipeMode: 'up_enter', swipeDownPortraitOn: false,
+      swipeDownStoryOn: true, canEnterStory: false, offsetY: 42
+    });
+    assert.equal(blockedDown.action, 'none');
+    assert.equal(blockedDown.hudText, '');
+  });
+
+  it('guards PlayerLandscapeStoryHandle, PlayerPage reactive StorageLink, toolbox coexistence, unlocked gesture toggle, search keywords & zero Emoji (#631)', () => {
+    const handleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLandscapeStoryHandle.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets'), 'utf8');
+    const pillSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientPill.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const setGestureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(handleSrc.includes('@StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();'), true);
+    assert.equal(handleSrc.includes('playerResolveLandscapeStoryHandlePull('), true);
+    assert.equal(pillSrc.includes('export function playerToggleSwipeDownStorySetting(): void'), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.PLAYER_SWIPE_DOWN_STORY) playerSwipeDownStory: boolean'), true);
+    assert.equal(playerSrc.includes("handleId: 'player_landscape_story_handle'"), true);
+    assert.equal(playerSrc.includes("handleId: 'player_landscape_story_handle_classic'"), true);
+    assert.equal(playerSrc.includes('this.shouldShowPanelTopHandle()'), true);
+    assert.equal(moreSrc.includes(".id('player_more_swipe_down_story_toggle')"), true);
+    assert.equal(moreSrc.includes(".id('player_more_landscape_story_btn_toggle')"), true);
+    assert.equal(setGestureSrc.includes("disabled: this.cfg.centerSwipeFullscreen !== 'up_enter'"), false, 'SettingsGesturePage must allow toggling playerSwipeDownStory regardless of centerSwipeFullscreen preset');
+
+    const swipeItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_swipe_down_story');
+    assert.ok(swipeItem !== undefined);
+    assert.ok(matchSettingsSearchRank(swipeItem!, '下拉按钮', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerLandscapeStoryHandle.ets', handleSrc],
+      ['PlayerFsOrientSwitchRules.ets', rulesSrc],
+      ['PlayerFsOrientPill.ets', pillSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsGesturePage.ets', setGestureSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 249: Hide Video Tags Setting Closed-Loop & Intro Description Copy Parity (#634 x #613)
+// ============================================================================
+describe('Suite 249: Hide Video Tags Setting Closed-Loop & Intro Description Copy Parity (#634 x #613)', () => {
+  it('gates video tag fetching/rendering cleanly and formats subtitles & toasts (#634)', () => {
+    assert.equal(PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT, true);
+
+    assert.equal(shouldFetchIntroVideoTags(true, false, 'BV1xx411c7mD'), true);
+    assert.equal(shouldFetchIntroVideoTags(false, false, 'BV1xx411c7mD'), false);
+    assert.equal(shouldFetchIntroVideoTags(true, true, 'BV1xx411c7mD'), false);
+    assert.equal(shouldFetchIntroVideoTags(true, false, '   '), false);
+
+    assert.equal(shouldShowIntroVideoTags(true, false, ['游戏', ' 模组 ', '游戏']), true);
+    assert.equal(shouldShowIntroVideoTags(false, false, ['游戏', '模组']), false);
+    assert.equal(shouldShowIntroVideoTags(true, true, ['游戏']), false);
+    assert.equal(shouldShowIntroVideoTags(true, false, []), false);
+    assert.equal(shouldShowIntroVideoTags(true, false, [' ', '\t']), false);
+
+    assert.ok(formatIntroShowVideoTagsSubtitle(true, false).includes('隐藏'));
+    assert.ok(formatIntroShowVideoTagsSubtitle(false, false).includes('已隐藏'));
+    assert.ok(formatIntroShowVideoTagsSubtitle(true, true).includes('关闭后隐藏'));
+    assert.ok(formatIntroShowVideoTagsSubtitle(false, true).includes('已隐藏'));
+    assert.equal(formatIntroShowVideoTagsToast(true), '已开启详情页显示视频标签');
+    assert.equal(formatIntroShowVideoTagsToast(false), '已隐藏详情页视频标签');
+  });
+
+  it('persists showVideoTags in narrow playback domain, syncs AppStorage, wires Settings/Search/Player, and preserves #613 intro desc copy (#634 x #613)', () => {
+    assert.equal(StorageKeys.SHOW_VIDEO_TAGS, 'showVideoTags');
+    const def = defaultAppSettings();
+    assert.equal(def.showVideoTags, true);
+    assert.equal(classifyPrefsFieldDomain('showVideoTags'), 'playback');
+
+    const hiddenCfg = Object.assign({}, def, { showVideoTags: false });
+    const diff = computeChangedPrefsDomains(def, hiddenCfg);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.SHOW_VIDEO_TAGS), true);
+    PrefsStore.syncRuntimeAppStorage(hiddenCfg);
+    assert.equal(AppStorage.get(StorageKeys.SHOW_VIDEO_TAGS), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.SHOW_VIDEO_TAGS), true);
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('showVideoTags: boolean;'), true);
+    assert.equal(prefsSrc.includes('showVideoTags: PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.showVideoTags = mergeBool('showVideoTags', def.showVideoTags);"), true);
+    assert.equal(prefsSrc.includes('static setShowVideoTags(showTags: boolean): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_TAGS, cfg.showVideoTags);'), true);
+    assert.equal(backupSrc.includes("'showVideoTags'"), true);
+
+    assert.equal(introSrc.includes('@StorageLink(StorageKeys.SHOW_VIDEO_TAGS) showVideoTags: boolean ='), true);
+    assert.equal(introSrc.includes('shouldShowIntroVideoTags(this.showVideoTags, this.isLive, this.introVideoTags())'), true);
+    assert.equal(playerSrc.includes("@StorageLink(StorageKeys.SHOW_VIDEO_TAGS) @Watch('onShowVideoTagsChange') showVideoTags: boolean"), true);
+    assert.equal(playerSrc.includes('shouldFetchIntroVideoTags(this.showVideoTags, this.param.isLive === true, bvid)'), true);
+    assert.equal(playerSrc.includes('this.fetchCurrentVideoTagsIfEnabled(bvid, sessionSeq);'), true);
+    assert.equal(playerSrc.includes('private onShowVideoTagsChange(): void'), true);
+
+    assert.equal(settingsSrc.includes("id('settings_show_video_tags_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_show_video_tags_toggle_simple')"), true);
+    assert.equal(settingsSrc.includes('formatIntroShowVideoTagsSubtitle(this.cfg.showVideoTags, true)'), true);
+    assert.equal(settingsSrc.includes('formatIntroShowVideoTagsSubtitle(this.cfg.showVideoTags, false)'), true);
+    assert.equal(settingsSrc.includes("this.recordAnchor('show_video_tags', n);"), true);
+
+    // Parity guard: restored #613 intro desc copy remains intact across all surfaces
+    assert.equal(richSrc.includes('.editMenuOptions(this.copyEditMenuOptions)'), true);
+    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), true);
+    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), true);
+    assert.equal(upSrc.includes("id('up_space_sign_text')"), true);
+    assert.equal(upSrc.includes("id('up_space_collection_desc_text')"), true);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_video_tags');
+    assert.ok(regItem !== undefined, 'sr_player_video_tags must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'show_video_tags');
+    assert.ok(matchSettingsSearchRank(regItem!, '隐藏标签', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '视频标签', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroChipLayoutHelpers.ets', helperSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
 });

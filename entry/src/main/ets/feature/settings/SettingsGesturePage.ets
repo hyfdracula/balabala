@@ -574,12 +574,11 @@ export struct SettingsGesturePage {
                 icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
                 title: '半屏下拉进入竖屏观看',
                 subtitle: this.cfg.centerSwipeFullscreen === 'up_enter'
-                  ? '普通播放横屏或竖屏视频时，画面中区下拉直接进入 Story 竖屏观看（上滑仍进横屏全屏）'
+                  ? '普通播放横屏视频时，可轻点/下拉信息区顶缘下拉按钮或于画面中区下拉直接进入 Story 竖屏观看（无需开启 Story 自动模式，与「竖屏刷」按钮共存）'
                   : (this.cfg.centerSwipeFullscreen === 'off'
-                    ? '需先在上方开启「中区竖滑进退全屏 → 上滑进入全屏」'
-                    : '当前中区下滑已用于进入全屏，切为「上滑进入全屏」后可用'),
+                    ? '当前已关闭画面中区竖滑全屏，横屏视频仍可通过信息区顶缘下拉按钮轻点或下拉进入 Story 竖屏观看'
+                    : '当前画面中区下滑已用于进入全屏，横屏视频仍可通过信息区顶缘下拉按钮轻点或下拉进入 Story 竖屏观看'),
                 isOn: this.cfg.playerSwipeDownStory,
-                disabled: this.cfg.centerSwipeFullscreen !== 'up_enter',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_slide', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.playerSwipeDownStory = v; }, false); }

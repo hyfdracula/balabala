@@ -66,7 +66,8 @@ import {
   normalizeIntroVideoTags,
   resolveIntroCollectionTitleMaxWidth,
   resolveIntroTagChipMaxWidth,
-  resolveIntroVisibleCollections
+  resolveIntroVisibleCollections,
+  shouldShowIntroVideoTags
 } from './PlayerIntroChipLayoutHelpers';
 import {
   createIntroDescCopyGuardState,
@@ -379,6 +380,8 @@ export struct PlayerIntroTabView {
     PrefsStore.settings().showVideoBgmEntry;
   @StorageLink(StorageKeys.PLAYER_INTRO_WRAP_CHIPS) playerIntroWrapChips: boolean =
     PrefsStore.settings().playerIntroWrapChips;
+  @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) showVideoTags: boolean =
+    PrefsStore.settings().showVideoTags;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
   private seasonEpSource: ArrayDataSource<SeasonEpCarouselItem> = new ArrayDataSource<SeasonEpCarouselItem>();
@@ -2858,8 +2861,8 @@ export struct PlayerIntroTabView {
           })
         }
 
-        // 视频标签（独立中性灰描边胶囊；默认多行自动换行完整展示；关闭「合集·系列与标签换行显示」可切回单行横向滑动）
-        if (this.introNormalizedVideoTags().length > 0) {
+        // 视频标签（独立中性灰描边胶囊；受「详情页显示视频标签」控制，默认开启；开启换行时自动换行完整展示，关闭换行切回单行横滑）
+        if (shouldShowIntroVideoTags(this.showVideoTags, this.isLive, this.introVideoTags())) {
           if (this.playerIntroWrapChips) {
             Flex({
               wrap: FlexWrap.Wrap,
