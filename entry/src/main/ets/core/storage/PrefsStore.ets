@@ -217,6 +217,7 @@ import {
   normalizeStoryCompleteMode,
   storyNormalizeVideoKey
 } from '../../feature/story/StoryFeedRules';
+import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
 import { StoryContinuationStore } from '../../feature/story/StoryProtocolHelpers';
 import {
   DOLBY_VISION_MODE_COMPAT,
@@ -731,6 +732,7 @@ export interface AppSettings extends DockCustomSnapshot {
   storySubtitleOn: boolean; // Story 竖屏连刷默认开启 CC / AI 字幕（默认跟随 subtitleOn）
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
+  storySideVerticalGesture: boolean; // Story 模式左/右侧边缘上下滑动调节亮度与音量（中间区保持上下滑切视频，默认开启）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   storyReportQuickSwipe: boolean; // Story 模式 1 秒内快划时向 B 站上报轻量观看进度（默认关闭，不污染观看历史）
   storyCompleteMode: string; // 'follow' | 'next' | 'single' | 'pause'（Story 播完行为，默认 follow 跟随播放设置）
@@ -1137,6 +1139,7 @@ export function defaultAppSettings(): AppSettings {
     storySubtitleOn: true,
     storyTwoFingerImmersive: false,
     storyHideImmersiveBtn: false,
+    storySideVerticalGesture: STORY_SIDE_VERT_GESTURE_DEFAULT,
     storyCommentExpandMode: 'auto',
     storyReportQuickSwipe: false,
     storyCompleteMode: STORY_COMPLETE_MODE_DEFAULT,
@@ -2050,6 +2053,7 @@ export class PrefsStore {
         out.storyHideImmersiveBtn = out.storyTwoFingerImmersive
           ? mergeBool('storyHideImmersiveBtn', def.storyHideImmersiveBtn)
           : false;
+        out.storySideVerticalGesture = mergeBool('storySideVerticalGesture', def.storySideVerticalGesture);
         const rawStoryCmtExp: string = mergeStr('storyCommentExpandMode', def.storyCommentExpandMode);
         out.storyCommentExpandMode = (rawStoryCmtExp === 'full' || rawStoryCmtExp === 'half')
           ? rawStoryCmtExp
@@ -3016,6 +3020,7 @@ export class PrefsStore {
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
+    AppStorage.setOrCreate(StorageKeys.STORY_SIDE_VERT_GESTURE, cfg.storySideVerticalGesture);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
     AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, cfg.storyPureShowDanmaku);
     AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);

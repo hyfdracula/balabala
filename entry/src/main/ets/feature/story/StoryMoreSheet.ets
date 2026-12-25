@@ -5,6 +5,7 @@ import {
   formatPlayerToastHintsStatusLabel,
   PLAYER_TOAST_HINTS_DEFAULT
 } from '../../common/PlaybackToastPolicy';
+import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -33,6 +34,11 @@ import {
 } from '../player/PlayerControlLayout';
 import { VERTICAL_LANDSCAPE_FS_BTN_DEFAULT } from '../player/PlayerFsOrientSwitchRules';
 import {
+  isStoryAutoModeActive,
+  resolveStoryAutoModeToggleUpdate,
+  StoryAutoModeToggleUpdate
+} from '../settings/SettingsSearchRules';
+import {
   STORY_COMPLETE_MODES,
   STORY_COMPLETE_MODE_DEFAULT,
   StoryCompleteMode,
@@ -40,6 +46,8 @@ import {
   storyCompleteModeLabel,
   storyCompleteModeSummary
 } from './StoryFeedRules';
+import { storyBuildSideGestureHintText } from './StoryGestureRules';
+import { StoryMediaQuickModel } from './StoryMediaControlController';
 
 /** Story 抽屉快捷「加入稍后再看」（向后兼容导出） */
 export function storyRunWatchLaterAction(bvid: string, aid: number = 0): void {
@@ -98,6 +106,7 @@ export function storyCopyVideoLink(bvid: string): void {
  */
 @Component
 export struct StoryMoreSheetView {
+  @ObjectLink mediaModel: StoryMediaQuickModel;
   @Prop videoBvid: string = '';
   @Prop videoAid: number = 0;
   @Prop videoTitle: string = '';
@@ -116,6 +125,10 @@ export struct StoryMoreSheetView {
   @Prop screenLocked: boolean = false;
   @Prop bottomInset: number = 0;
 
+  onBrightnessChange: (pctValue: number, mode: SliderChangeMode) => void = () => {};
+  onResetAutoBrightness: () => void = () => {};
+  onVolumeChange: (pctValue: number, mode: SliderChangeMode) => void = () => {};
+  onToggleMute: () => void = () => {};
   onWatchLater: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenDetail: () => void = () => {};
@@ -131,11 +144,15 @@ export struct StoryMoreSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink(StorageKeys.PLAYBACK_REV) playbackRev: number = 0;
   @StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode: string = STORY_COMPLETE_MODE_DEFAULT;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
+  @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
+  @StorageLink(StorageKeys.STORY_AUTO_ALL_VIDEOS) storyAutoAllVideos: boolean = false;
 
   aboutToAppear(): void {
     if (BiliHttp.hasLoginCookie()) {
@@ -157,6 +174,22 @@ export struct StoryMoreSheetView {
     }
     const cfg: AppSettings = PrefsStore.settings();
     return storyCompleteModeSummary(this.storyCompleteMode, cfg.playLoopMode, cfg.autoPlayNext);
+  }
+
+  private sideGestureHintText(): string {
+    const revGuard: number = this.playbackRev;
+    if (revGuard < 0) {
+      return '';
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return storyBuildSideGestureHintText(
+      cfg.storySideVerticalGesture,
+      cfg.verticalGestureMode,
+      cfg.leftSlideBrightness,
+      cfg.rightSlideVolume,
+      cfg.smartGripOn && cfg.smartGripInvertVert,
+      SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
+    );
   }
 
   private currentStoryLayout(): PlayerControlLayoutConfig {
@@ -275,6 +308,123 @@ export struct StoryMoreSheetView {
             })
           }
           .width('100%')
+
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.sun_max'))
+                  .fontSize(17)
+                  .fontColor([Tokens.accent])
+              }
+              .width(24)
+              .height(24)
+              .flexShrink(0)
+              Text('亮度')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .flexShrink(0)
+              Slider({
+                value: this.mediaModel.brightnessPct,
+                min: 2,
+                max: 100,
+                step: 1,
+                style: SliderStyle.OutSet
+              })
+                .id('story_more_brightness_slider')
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .trackColor(Tokens.lineSoft)
+                .onChange((value: number, mode: SliderChangeMode) => {
+                  this.onBrightnessChange(value, mode);
+                })
+              Text(this.mediaModel.brightnessPct + '%')
+                .id('story_more_brightness_pct')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+                .width(38)
+                .textAlign(TextAlign.End)
+                .flexShrink(0)
+              if (this.mediaModel.hasCustomBrightness) {
+                Text('自动')
+                  .id('story_more_brightness_auto_btn')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.onResetAutoBrightness();
+                  })
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph(this.mediaModel.isMuted ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2'))
+                  .fontSize(17)
+                  .fontColor([this.mediaModel.isMuted ? Tokens.dim : Tokens.accent])
+              }
+              .id('story_more_volume_mute_btn')
+              .accessibilityText(this.mediaModel.isMuted ? '取消静音' : '静音')
+              .width(24)
+              .height(24)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+              .onClick(() => {
+                Haptics.tap();
+                this.onToggleMute();
+              })
+              Text('音量')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .flexShrink(0)
+              Slider({
+                value: this.mediaModel.volumePct,
+                min: 0,
+                max: 100,
+                step: 1,
+                style: SliderStyle.OutSet
+              })
+                .id('story_more_volume_slider')
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .trackColor(Tokens.lineSoft)
+                .onChange((value: number, mode: SliderChangeMode) => {
+                  this.onVolumeChange(value, mode);
+                })
+              Text(this.mediaModel.volumePct + '%')
+                .id('story_more_volume_pct')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+                .width(38)
+                .textAlign(TextAlign.End)
+                .flexShrink(0)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Text(this.sideGestureHintText())
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+              .maxLines(2)
+          }
+          .id('story_more_media_controls')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(HorizontalAlign.Start)
 
           if (this.isLandscapeVideo) {
             Row({ space: 10 }) {
@@ -733,6 +883,53 @@ export struct StoryMoreSheetView {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
             playerToggleVerticalLandscapeFsSetting();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_portrait_on_rectangle_portrait'))
+              .fontSize(17)
+              .fontColor([isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos) ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('自动进入竖屏模式')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos)
+                ? '关闭后打开竖屏视频默认进入普通播放页（点上方「进入详情」可立即切换）'
+                : '已关闭，后续打开竖屏视频将默认进入普通播放页')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos) ? '已开启' : '已关闭')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos) ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos) ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_auto_vertical_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !isStoryAutoModeActive(this.storyAutoVertical, this.storyAutoAllVideos);
+            const upd: StoryAutoModeToggleUpdate = resolveStoryAutoModeToggleUpdate(
+              this.storyAutoVertical,
+              this.storyAutoAllVideos,
+              nextOn
+            );
+            const nextCfg: AppSettings = PrefsStore.settings();
+            nextCfg.storyAutoVertical = upd.storyAutoVertical;
+            nextCfg.storyAutoAllVideos = upd.storyAutoAllVideos;
+            PrefsStore.saveSettings(nextCfg);
+            Haptics.toggle(nextOn);
+            Toast.ok(upd.toastText);
           })
 
           Divider()

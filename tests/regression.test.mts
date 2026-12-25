@@ -1102,6 +1102,7 @@ import {
 } from '../entry/src/main/ets/common/Tokens.ets';
 import {
   AppIconCatalog,
+  CURATED_ICON_PRESETS,
   ICON_BGS,
   ICON_STYLES
 } from '../entry/src/main/ets/common/AppIconCatalog.ets';
@@ -1778,13 +1779,23 @@ import {
 import {
   STORY_SPEED_HYSTERESIS_VP,
   STORY_SPEED_STEP_VP,
+  STORY_SIDE_EDGE_DEADZONE_MAX_VP,
+  STORY_SIDE_VERT_GESTURE_DEFAULT,
+  storyBuildSideGestureHintText,
+  storyClassifySideVerticalZone,
+  storyClassifyStagePanIntent,
+  storyComputeSideZoneWidthVp,
   storyFindSpeedIdx,
   storyLongPressStartSpeed,
   storyPanSeekCancelArmed,
   storyPanSeekDeltaMs,
   storyPanSeekSpanMs,
   storyPanSeekTargetMs,
+  storyResolveBrightnessRestoreAction,
+  storyShouldChildPanAccept,
   storyShouldKeepScreenOn,
+  storyShouldSwiperYieldToSideGesture,
+  storySideEdgeDeadzoneVp,
   storyTwoFingerHoldBroken
 } from '../entry/src/main/ets/feature/story/StoryGestureRules.ets';
 import {
@@ -2024,9 +2035,17 @@ import {
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX, SIMPLE_SETTINGS_GROUPS } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 import {
+  CENTER_SWIPE_FS_MODES,
+  SETTINGS_QUICK_GUIDE_CHIPS,
+  formatCenterSwipeFsPillLabel,
+  formatCenterSwipeFsShortLabel,
+  formatCenterSwipeFsToast,
+  isStoryAutoModeActive,
   resolveSettingsPageBackAction,
   resolveSettingsSearchCloseBtnAction,
   resolveSettingsSearchHitPlan,
+  resolveSettingsSearchViewMode,
+  resolveStoryAutoModeToggleUpdate,
   shouldConsumeSettingsPageBackAction
 } from '../entry/src/main/ets/feature/settings/SettingsSearchRules.ets';
 import {
@@ -46524,7 +46543,7 @@ describe('Suite 245: Dynamic Detail Top-Bar Scroll Auto-Hide & Shared Scroll Tra
 // Suite 246: Launch Icon Follow Desktop Custom Icon, System Theme Sync & Deep-Link Fusion (#629 x #626)
 // ============================================================================
 describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync (#629 x #626)', () => {
-  it('maps all 50 layered icon combinations to real AppScope layered JSON files and app.json5 alternateIcons', () => {
+  it('maps all 60 layered icon combinations to real AppScope layered JSON files and app.json5 alternateIcons', () => {
     const appJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'AppScope/app.json5'), 'utf8'));
     const altMap = new Map<string, string>();
     for (const entry of appJson.app.alternateIcons) {
@@ -46548,7 +46567,8 @@ describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync 
         checkedCount += 1;
       }
     }
-    assert.equal(checkedCount, 50);
+    assert.equal(checkedCount, AppIconCatalog.TOTAL_COMBINATIONS);
+    assert.equal(checkedCount, 60);
   });
 
   it('arbitrates cold-launch splash visibility, icon source plans, multi-device geometry & timing (#629)', () => {
@@ -47066,6 +47086,521 @@ describe('Suite 249: Hide Video Tags Setting Closed-Loop & Intro Description Cop
       ['PlayerPage.ets', playerSrc],
       ['SettingsPlayerPages.ets', settingsSrc],
       ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 250: Story Vertical Video Brightness & Volume Side-Zone Arbitration, Unified System Volume Controller & MoreSheet Sliders (#635)
+// ============================================================================
+describe('Suite 250: Story Vertical Video Brightness & Volume Side-Zone Arbitration, MoreSheet Sliders & Settings Chain (#635)', () => {
+  const baseZone = {
+    startX: 45,
+    startY: 360,
+    stageW: 390,
+    stageH: 844,
+    topInset: 44,
+    bottomInset: 28,
+    storySideVerticalGesture: true,
+    verticalGestureMode: 'left_bright_right_vol',
+    leftSlideBrightness: true,
+    rightSlideVolume: true,
+    smartGripInvertActive: false,
+    smartGripThumbLeft: false,
+    screenLocked: false,
+    vrDragLocked: false,
+    actionRailTouchActive: false,
+    anySheetOpen: false,
+    twoFingerBlocked: false,
+    heroBlocked: false
+  };
+
+  it('bounds side gesture zones & edge deadzone across phone, Pura X outer screen, foldable & tablet', () => {
+    assert.equal(STORY_SIDE_VERT_GESTURE_DEFAULT, true);
+    assert.ok(STORY_SIDE_EDGE_DEADZONE_MAX_VP <= 20);
+
+    for (const stageW of [220, 326, 390, 412, 700, 1280]) {
+      const sideW = storyComputeSideZoneWidthVp(stageW);
+      const edgeX = storySideEdgeDeadzoneVp(stageW);
+      assert.ok(edgeX <= 20, 'edge deadzone must stay <= 20vp for width ' + stageW);
+      assert.ok(sideW > edgeX, 'side zone must exceed edge deadzone for width ' + stageW);
+      const centerRatio = (stageW - sideW * 2) / stageW;
+      assert.ok(centerRatio >= 0.44 - 1e-6, 'center Swiper zone must remain >= 44% for width ' + stageW);
+    }
+    assert.ok(Math.abs(storyComputeSideZoneWidthVp(390) - 85.8) < 0.1);
+    assert.equal(storyComputeSideZoneWidthVp(1280), 124);
+  });
+
+  it('classifies left brightness, right volume, center Swiper preservation, guards, SmartGrip & lock gates', () => {
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 45 }), 'brightness');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 345 }), 'volume');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 195 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 100 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 290 }), '');
+
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 6 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startX: 384 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startY: 50 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, startY: 790 }), '');
+
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, stageW: 326, stageH: 326, topInset: 24, bottomInset: 12, startX: 36, startY: 163 }), 'brightness');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, stageW: 326, stageH: 326, topInset: 24, bottomInset: 12, startX: 290, startY: 163 }), 'volume');
+
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, verticalGestureMode: 'left_vol_right_bright', startX: 45 }), 'volume');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, verticalGestureMode: 'left_vol_right_bright', startX: 345 }), 'brightness');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, smartGripInvertActive: true, smartGripThumbLeft: true, startX: 45 }), 'volume');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, smartGripInvertActive: true, smartGripThumbLeft: true, startX: 345 }), 'brightness');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, smartGripInvertActive: true, smartGripThumbLeft: false, startX: 345 }), 'volume');
+
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, storySideVerticalGesture: false }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, verticalGestureMode: 'off' }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, leftSlideBrightness: false, startX: 45 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, leftSlideBrightness: false, startX: 345 }), 'volume');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, rightSlideVolume: false, startX: 345 }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, screenLocked: true }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, vrDragLocked: true }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, actionRailTouchActive: true }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, anySheetOpen: true }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, twoFingerBlocked: true }), '');
+    assert.equal(storyClassifySideVerticalZone({ ...baseZone, heroBlocked: true }), '');
+  });
+
+  it('arbitrates Swiper yield vs child PanGesture cleanly for center swipe, side brightness/volume & horizontal seek', () => {
+    assert.equal(storyShouldSwiperYieldToSideGesture('', 2, -24, false), false);
+    assert.equal(storyShouldChildPanAccept('', 2, -24, true), false);
+
+    assert.equal(storyShouldSwiperYieldToSideGesture('brightness', 1, -18, false), true);
+    assert.equal(storyShouldChildPanAccept('brightness', 1, -18, true), true);
+    assert.equal(storyClassifyStagePanIntent({
+      offsetX: 1, offsetY: -18, sideKind: 'brightness', activeSlideVrOn: false, slideSeekOn: true, durationMs: 60000
+    }), 'brightness');
+    assert.equal(storyClassifyStagePanIntent({
+      offsetX: -2, offsetY: 22, sideKind: 'volume', activeSlideVrOn: false, slideSeekOn: true, durationMs: 60000
+    }), 'volume');
+
+    assert.equal(storyShouldSwiperYieldToSideGesture('', 24, 3, false), true);
+    assert.equal(storyShouldChildPanAccept('', 24, 3, true), true);
+    assert.equal(storyClassifyStagePanIntent({
+      offsetX: 24, offsetY: 3, sideKind: 'brightness', activeSlideVrOn: false, slideSeekOn: true, durationMs: 60000
+    }), 'seek');
+    assert.equal(storyClassifyStagePanIntent({
+      offsetX: 24, offsetY: 3, sideKind: 'volume', activeSlideVrOn: true, slideSeekOn: true, durationMs: 60000
+    }), 'vr');
+
+    assert.equal(storyShouldSwiperYieldToSideGesture('', 0, -20, true), true);
+  });
+
+  it('restores system brightness safely without clobbering parent PlayerPage and formats dynamic hint text', () => {
+    assert.deepEqual(storyResolveBrightnessRestoreAction(false, 'disappear'), { restoreSystem: false, clearCustomFlag: false });
+    assert.deepEqual(storyResolveBrightnessRestoreAction(false, 'background'), { restoreSystem: false, clearCustomFlag: false });
+    assert.deepEqual(storyResolveBrightnessRestoreAction(true, 'disappear'), { restoreSystem: true, clearCustomFlag: true });
+    assert.deepEqual(storyResolveBrightnessRestoreAction(true, 'background'), { restoreSystem: true, clearCustomFlag: true });
+    assert.deepEqual(storyResolveBrightnessRestoreAction(true, 'nav_hide'), { restoreSystem: true, clearCustomFlag: false });
+
+    assert.equal(
+      storyBuildSideGestureHintText(true, 'left_bright_right_vol', true, true, false, false),
+      '左侧竖滑调亮度 · 右侧竖滑调音量 · 中间上下滑切视频'
+    );
+    assert.equal(
+      storyBuildSideGestureHintText(true, 'left_vol_right_bright', true, true, false, false),
+      '左侧竖滑调音量 · 右侧竖滑调亮度 · 中间上下滑切视频'
+    );
+    assert.equal(
+      storyBuildSideGestureHintText(true, 'left_bright_right_vol', true, true, true, true),
+      '左侧竖滑调音量 · 右侧竖滑调亮度 · 中间上下滑切视频'
+    );
+    assert.equal(
+      storyBuildSideGestureHintText(false, 'left_bright_right_vol', true, true, false, false),
+      '可在「设置 → 手势操控」开启 Story 两侧竖滑手势'
+    );
+  });
+
+  it('guards StoryMediaControlController unified PlayerSystemVolumeController composition, StoryPage/Overlay/MoreSheet/Settings closed-loop & zero Emoji (#635)', () => {
+    assert.equal(classifyPrefsFieldDomain('storySideVerticalGesture'), 'playback');
+    assert.equal(defaultAppSettings().storySideVerticalGesture, STORY_SIDE_VERT_GESTURE_DEFAULT);
+
+    const files: Array<[string, string]> = [
+      ['StoryGestureRules.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureRules.ets'), 'utf8')],
+      ['StoryMediaControlController.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMediaControlController.ets'), 'utf8')],
+      ['PlayerSystemVolumeController.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8')],
+      ['StoryGestureOverlay.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8')],
+      ['StoryMoreSheet.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8')],
+      ['StoryPage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8')],
+      ['PrefsStore.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8')],
+      ['PrefsDomains.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8')],
+      ['PrefsBackupHelper.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8')],
+      ['StorageKeys.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8')],
+      ['SettingsGesturePage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8')],
+      ['SettingsRegistry.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8')]
+    ];
+
+    const byName = new Map(files);
+    const storySrc = byName.get('StoryPage.ets')!;
+    const ctrlSrc = byName.get('StoryMediaControlController.ets')!;
+    const sysVolSrc = byName.get('PlayerSystemVolumeController.ets')!;
+    const overlaySrc = byName.get('StoryGestureOverlay.ets')!;
+    const moreSrc = byName.get('StoryMoreSheet.ets')!;
+    const prefsSrc = byName.get('PrefsStore.ets')!;
+    const domainsSrc = byName.get('PrefsDomains.ets')!;
+    const backupSrc = byName.get('PrefsBackupHelper.ets')!;
+    const keysSrc = byName.get('StorageKeys.ets')!;
+    const gesturePageSrc = byName.get('SettingsGesturePage.ets')!;
+    const registrySrc = byName.get('SettingsRegistry.ets')!;
+
+    assert.equal(storySrc.includes('PlayerVolumePanelHost({ model: this.volPanel })'), true);
+    assert.equal(storySrc.includes('this.judgeStorySwiperGesture(event, current)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.beginBrightnessDrag(e.offsetY)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.beginVolumeDrag(e.offsetY)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.syncActiveSlotVolume(slot.ctrl)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.syncActiveSlotVolume(existingSlot.ctrl)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.refreshQuickModel(true)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.onMoreSheetClosed()'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.onShown()'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.onHidden(true)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.onHidden(false)'), true);
+    assert.equal(storySrc.includes('this.mediaCtrl.release()'), true);
+
+    // Unified architectural upgrade: StoryMediaControlController composes PlayerSystemVolumeController + PlayerSessionScope
+    assert.equal(ctrlSrc.includes('new PlayerSystemVolumeController('), true);
+    assert.equal(ctrlSrc.includes('new PlayerSessionScope()'), true);
+    assert.equal(ctrlSrc.includes('setTimeout('), false, 'StoryMediaControlController must not own bare setTimeout handles');
+    assert.equal(ctrlSrc.includes('this.volCtrl.release()'), true);
+    assert.equal(ctrlSrc.includes('this.volScope.dispose()'), true);
+    assert.equal(ctrlSrc.includes('SafeArea.setScreenBrightness(-1)'), true);
+    assert.equal(sysVolSrc.includes('onVolumeRatioSync?: (ratio: number) => void;'), true);
+    assert.equal(sysVolSrc.includes("vm.on('streamVolumeChange'"), true);
+    assert.equal(sysVolSrc.includes("this.volManager.off('streamVolumeChange'"), true);
+
+    assert.equal(overlaySrc.includes(".id('story_gesture_hud')"), true);
+    assert.equal(overlaySrc.includes(".id('story_gesture_hud_pct')"), true);
+    assert.equal(overlaySrc.includes('WithTheme({ colorMode: ThemeColorMode.DARK })'), true);
+
+    assert.equal(moreSrc.includes(".id('story_more_media_controls')"), true);
+    assert.equal(moreSrc.includes(".id('story_more_brightness_slider')"), true);
+    assert.equal(moreSrc.includes(".id('story_more_brightness_auto_btn')"), true);
+    assert.equal(moreSrc.includes(".id('story_more_volume_mute_btn')"), true);
+    assert.equal(moreSrc.includes(".id('story_more_volume_slider')"), true);
+
+    assert.equal(keysSrc.includes("STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture'"), true);
+    assert.equal(domainsSrc.includes("'storySideVerticalGesture'"), true);
+    assert.equal(backupSrc.includes("'storySideVerticalGesture'"), true);
+    assert.equal(prefsSrc.includes('storySideVerticalGesture: boolean;'), true);
+    assert.equal(prefsSrc.includes('storySideVerticalGesture: STORY_SIDE_VERT_GESTURE_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("mergeBool('storySideVerticalGesture'"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.STORY_SIDE_VERT_GESTURE'), true);
+    assert.equal(gesturePageSrc.includes(".id('settings_story_side_vertical_gesture')"), true);
+    assert.equal(registrySrc.includes("id: 'sr_story_side_vertical_gesture'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 251: Vertical Mode & Swipe-Down Fullscreen Discoverability, Natural Chinese Search & Quick Guide (#636)
+// ============================================================================
+describe('Suite 251: Vertical Mode & Swipe-Down Fullscreen Discoverability, Natural Chinese Search & Quick Guide (#636)', () => {
+  const rankSearch = (query: string) => {
+    const prefix: typeof SETTINGS_SEARCH_INDEX = [];
+    const exact: typeof SETTINGS_SEARCH_INDEX = [];
+    const title: typeof SETTINGS_SEARCH_INDEX = [];
+    const kw: typeof SETTINGS_SEARCH_INDEX = [];
+    for (const it of SETTINGS_SEARCH_INDEX) {
+      const r = matchSettingsSearchRank(it, query, false, true);
+      if (r >= 4) prefix.push(it);
+      else if (r === 3) exact.push(it);
+      else if (r === 2) title.push(it);
+      else if (r === 1) kw.push(it);
+    }
+    return prefix.concat(exact).concat(title).concat(kw);
+  };
+
+  it('matches natural Chinese queries for closing vertical mode and setting swipe-down fullscreen with top-1 precision (#636)', () => {
+    const verticalItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_story_auto_vertical');
+    const allVerticalItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_story_auto_all_videos');
+    const swipeFsItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_center_swipe_fullscreen');
+
+    assert.ok(verticalItem !== undefined, 'sr_story_auto_vertical must exist');
+    assert.equal(verticalItem!.route, 'settings_player');
+    assert.equal(verticalItem!.anchorId, 'story_auto_vertical');
+
+    assert.ok(allVerticalItem !== undefined, 'sr_story_auto_all_videos must exist');
+    assert.equal(allVerticalItem!.route, 'settings_player');
+    assert.equal(allVerticalItem!.anchorId, 'story_auto_all');
+
+    assert.ok(swipeFsItem !== undefined, 'sr_center_swipe_fullscreen must exist');
+    assert.equal(swipeFsItem!.route, 'settings_gesture');
+    assert.equal(swipeFsItem!.anchorId, 'center_swipe_fs');
+
+    for (const q of [
+      '关闭竖屏模式',
+      '如何关闭竖屏模式',
+      '怎么关闭竖屏模式？',
+      '怎么关掉竖屏模式',
+      '竖屏模式怎么关',
+      '不想进竖屏',
+      '关闭竖屏',
+      '竖屏模式'
+    ]) {
+      const hits = rankSearch(q);
+      assert.ok(hits.length > 0, `query "${q}" must return results`);
+      assert.equal(hits[0].id, 'sr_story_auto_vertical', `query "${q}" must rank sr_story_auto_vertical #1, got ${hits[0].id}`);
+    }
+
+    for (const q of [
+      '下拉全屏',
+      '如何设置下拉全屏',
+      '怎么设置下拉全屏？',
+      '下拉全屏怎么设置',
+      '下拉进入全屏',
+      '下滑进全屏',
+      '下滑进入全屏',
+      '上滑全屏',
+      '中区竖滑进退全屏'
+    ]) {
+      const hits = rankSearch(q);
+      assert.ok(hits.length > 0, `query "${q}" must return results`);
+      assert.equal(hits[0].id, 'sr_center_swipe_fullscreen', `query "${q}" must rank sr_center_swipe_fullscreen #1, got ${hits[0].id}`);
+    }
+
+    // Cross-ticket colloquial Chinese search also resolves #635 & #637 naturally
+    assert.ok(rankSearch('竖屏怎么调亮度').some((x) => x.id === 'sr_story_side_vertical_gesture'));
+    assert.ok(rankSearch('怎么换纯线条图标').some((x) => x.id === 'sr_app_icon'));
+
+    // Anti-false-positive guard for unknown nonsense queries
+    assert.equal(rankSearch('下拉全屏随便乱打不存在').length, 0);
+    assert.equal(rankSearch('completely_unknown_setting_xyz').length, 0);
+  });
+
+  it('verifies SettingsSearchRules view mode, quick chips, story auto-mode toggle & center swipe labels (#636 x #631)', () => {
+    assert.equal(resolveSettingsSearchViewMode(false, ''), 'main');
+    assert.equal(resolveSettingsSearchViewMode(false, '下拉全屏'), 'main');
+    assert.equal(resolveSettingsSearchViewMode(true, ''), 'guide');
+    assert.equal(resolveSettingsSearchViewMode(true, '   '), 'guide');
+    assert.equal(resolveSettingsSearchViewMode(true, '下拉全屏'), 'results');
+
+    assert.equal(SETTINGS_QUICK_GUIDE_CHIPS[0], '关闭竖屏模式');
+    assert.equal(SETTINGS_QUICK_GUIDE_CHIPS[1], '下拉全屏');
+    for (const chip of SETTINGS_QUICK_GUIDE_CHIPS) {
+      assert.ok(rankSearch(chip).length > 0, `quick chip "${chip}" must match at least one setting`);
+    }
+
+    assert.equal(isStoryAutoModeActive(true, false), true);
+    assert.equal(isStoryAutoModeActive(false, true), true);
+    assert.equal(isStoryAutoModeActive(false, false), false);
+
+    const offUpd = resolveStoryAutoModeToggleUpdate(true, true, false);
+    assert.equal(offUpd.storyAutoVertical, false);
+    assert.equal(offUpd.storyAutoAllVideos, false);
+    assert.ok(offUpd.toastText.includes('已关闭'));
+
+    const onUpd = resolveStoryAutoModeToggleUpdate(false, false, true);
+    assert.equal(onUpd.storyAutoVertical, true);
+    assert.equal(onUpd.storyAutoAllVideos, false);
+
+    assert.deepEqual(CENTER_SWIPE_FS_MODES, ['up_enter', 'down_enter_up_exit', 'down_enter', 'off']);
+    assert.equal(formatCenterSwipeFsShortLabel('up_enter'), '上滑进 · 下滑退');
+    assert.equal(formatCenterSwipeFsShortLabel('down_enter_up_exit'), '下滑进 · 上滑退');
+    assert.equal(formatCenterSwipeFsShortLabel('down_enter'), '下滑进退全屏');
+    assert.equal(formatCenterSwipeFsShortLabel('off'), '已关闭');
+    assert.equal(formatCenterSwipeFsPillLabel('down_enter_up_exit'), '下滑进·上滑退');
+    assert.ok(formatCenterSwipeFsToast('down_enter_up_exit').includes('下滑进入全屏'));
+  });
+
+  it('guards SettingsPage search guide, SettingsPlayerPages/SettingsGesturePage row anchors, in-context sheets & zero Emoji (#636)', () => {
+    const files: Array<[string, string]> = [
+      ['SettingsSearchRules.ets', 'entry/src/main/ets/feature/settings/SettingsSearchRules.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['SettingsWidgets.ets', 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsGesturePage.ets', 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'],
+      ['StoryMoreSheet.ets', 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['XiaoXingHelpers.ets', 'entry/src/main/ets/core/api/XiaoXingHelpers.ets']
+    ];
+    const srcMap = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const pageSrc = srcMap.get('SettingsPage.ets')!;
+    assert.equal(pageSrc.includes("id('settings_inline_search_bar')"), true);
+    assert.equal(pageSrc.includes("id('settings_quick_chip_' + idx)"), true);
+    assert.equal(pageSrc.includes("id('settings_search_guide_card')"), true);
+    assert.equal(pageSrc.includes("id('settings_guide_story_auto_row')"), true);
+    assert.equal(pageSrc.includes("id('settings_guide_center_swipe_fs_row')"), true);
+    assert.equal(pageSrc.includes("it.id === 'sr_story_auto_vertical'"), true);
+    assert.equal(pageSrc.includes("it.id === 'sr_center_swipe_fullscreen'"), true);
+
+    const playerSetSrc = srcMap.get('SettingsPlayerPages.ets')!;
+    assert.equal(playerSetSrc.includes("id('settings_story_auto_vertical')"), true);
+    assert.equal(playerSetSrc.includes("id('settings_story_auto_all_videos')"), true);
+    assert.equal(playerSetSrc.includes("id('settings_player_center_swipe_fs_link')"), true);
+    assert.equal(playerSetSrc.includes("this.anchorId === 'story_auto_vertical'"), true);
+    assert.equal(playerSetSrc.includes("this.anchorId === 'story_auto_all'"), true);
+
+    const gestureSetSrc = srcMap.get('SettingsGesturePage.ets')!;
+    assert.equal(gestureSetSrc.includes("id('settings_gesture_center_swipe_fs')"), true);
+    assert.equal(gestureSetSrc.includes("id('settings_gesture_center_fs_sheet')"), true);
+    assert.equal(gestureSetSrc.includes("this.anchorId === 'center_swipe_fs'"), true);
+
+    const storyMoreSrc = srcMap.get('StoryMoreSheet.ets')!;
+    assert.equal(storyMoreSrc.includes("id('story_more_auto_vertical_toggle')"), true);
+    assert.equal(storyMoreSrc.includes('Scroll('), false, 'StoryMoreSheet must stay free of nested Scroll');
+
+    const playerMoreSrc = srcMap.get('PlayerMoreOptionsSheet.ets')!;
+    assert.equal(playerMoreSrc.includes("id('player_more_story_auto_vertical_toggle')"), true);
+    assert.equal(playerMoreSrc.includes("id('player_more_center_swipe_fs_row')"), true);
+    assert.equal(playerMoreSrc.includes("id('player_more_center_swipe_fs_' + mode)"), true);
+  });
+});
+
+// ============================================================================
+// Suite 252: Pure Line-Art Monochrome App Icon Style (line_mono), 60 Combos, 12 Presets & #629 Coexistence (#637)
+// ============================================================================
+describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets & #629 Launch-Splash Coexistence (#637)', () => {
+  it('registers line_mono style across 10 backgrounds (60 total combos) and 12 curated presets with symmetric round-trip parsing', () => {
+    assert.equal(ICON_STYLES.length, 6);
+    assert.equal(ICON_BGS.length, 10);
+    assert.equal(AppIconCatalog.TOTAL_COMBINATIONS, 60);
+    assert.equal(CURATED_ICON_PRESETS.length, 12);
+
+    assert.equal(AppIconCatalog.isValidStyle('line_mono'), true);
+    assert.equal(AppIconCatalog.styleNameOf('line_mono'), '纯线单色');
+    assert.equal(AppIconCatalog.iconNameOf('line_mono', 'white'), 'ico_line_mono_white');
+    assert.equal(AppIconCatalog.iconNameOf('line_mono', 'dark'), 'ico_line_mono_dark');
+    assert.equal(AppIconCatalog.iconNameOf('line_mono', 'pink'), 'ico_line_mono_pink');
+
+    const seenNames = new Set<string>();
+    for (const st of ICON_STYLES) {
+      for (const bg of ICON_BGS) {
+        const iconName = AppIconCatalog.iconNameOf(st.id, bg.id);
+        assert.equal(seenNames.has(iconName), false, 'duplicate iconName: ' + iconName);
+        seenNames.add(iconName);
+        const parsed = AppIconCatalog.parseIconName(iconName);
+        assert.equal(parsed.styleId, st.id, 'round-trip style mismatch for ' + iconName);
+        assert.equal(parsed.bgId, bg.id, 'round-trip bg mismatch for ' + iconName);
+      }
+    }
+    assert.equal(seenNames.size, 60);
+
+    const monoPresets = CURATED_ICON_PRESETS.filter((p) => p.styleId === 'line_mono');
+    assert.equal(monoPresets.length, 3);
+    assert.deepEqual(
+      monoPresets.map((p) => p.iconName),
+      ['ico_line_mono_white', 'ico_line_mono_dark', 'ico_line_mono_slate']
+    );
+    assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_white'), '素白线稿');
+    assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_dark'), '暗夜线稿');
+    assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_slate'), '石墨线稿');
+    assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_blue'), '纯线单色 · 晴空蓝');
+  });
+
+  it('verifies all 59 alternateIcons in app.json5, 10 line_mono layered JSON manifests & 512x512 RGBA monochrome PNGs', () => {
+    const appJsonPath = path.join(REPO_ROOT, 'AppScope/app.json5');
+    const appJson = JSON.parse(fs.readFileSync(appJsonPath, 'utf8'));
+    const alts: Array<{ name: string; icon: string }> = appJson.app.alternateIcons;
+    assert.equal(alts.length, AppIconCatalog.TOTAL_COMBINATIONS - 1);
+
+    const altMap = new Map<string, string>();
+    for (const item of alts) {
+      assert.equal(altMap.has(item.name), false, 'duplicate alternateIcon in app.json5: ' + item.name);
+      altMap.set(item.name, item.icon);
+    }
+
+    const mediaDir = path.join(REPO_ROOT, 'AppScope/resources/base/media');
+    const expectedBgMedia: Record<string, string> = {
+      pink: '$media:background',
+      dark: '$media:ico_bg_dark',
+      white: '$media:ico_bg_white',
+      blue: '$media:ico_bg_blue',
+      emerald: '$media:ico_bg_emerald',
+      amber: '$media:ico_bg_amber',
+      violet: '$media:ico_bg_violet',
+      crimson: '$media:ico_bg_crimson',
+      cyan: '$media:ico_bg_cyan',
+      slate: '$media:ico_bg_slate'
+    };
+
+    for (const bg of ICON_BGS) {
+      const iconName = AppIconCatalog.iconNameOf('line_mono', bg.id);
+      const layeredName = 'layered_' + iconName;
+      assert.equal(altMap.get(iconName), '$media:' + layeredName, 'missing app.json5 entry for ' + iconName);
+
+      const jsonPath = path.join(mediaDir, layeredName + '.json');
+      assert.equal(fs.existsSync(jsonPath), true, 'missing layered JSON: ' + layeredName + '.json');
+      const layered = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      const body = layered['layered-image'];
+      assert.ok(body, 'invalid layered-image object in ' + layeredName);
+      assert.equal(body.background, expectedBgMedia[bg.id], 'wrong background in ' + layeredName);
+      assert.equal(
+        body.foreground,
+        bg.id === 'white' ? '$media:ico_fg_line_mono_onlight' : '$media:ico_fg_line_mono_white',
+        'wrong foreground in ' + layeredName
+      );
+    }
+
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const fgFile of ['ico_fg_line_mono_onlight.png', 'ico_fg_line_mono_white.png']) {
+      const p = path.join(mediaDir, fgFile);
+      assert.equal(fs.existsSync(p), true, 'missing foreground PNG: ' + fgFile);
+      const buf = fs.readFileSync(p);
+      assert.equal(buf.subarray(0, 8).equals(pngSig), true, 'invalid PNG signature: ' + fgFile);
+      assert.equal(buf.readUInt32BE(16), 512, 'PNG width must be 512: ' + fgFile);
+      assert.equal(buf.readUInt32BE(20), 512, 'PNG height must be 512: ' + fgFile);
+      assert.equal(buf[25], 6, 'PNG must be RGBA (colorType 6): ' + fgFile);
+    }
+  });
+
+  it('guards dynamic icon counts, #629 launch-splash coexistence, search keywords, semantic IDs & zero Emoji (#637)', () => {
+    const iconCatalogSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppIconCatalog.ets'), 'utf8');
+    const iconPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppIconPage.ets'), 'utf8');
+    const appearSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(iconCatalogSrc.includes("id: 'line_mono'"), true);
+    assert.equal(iconCatalogSrc.includes('ico_fg_line_mono_onlight'), true);
+    assert.equal(iconCatalogSrc.includes('ico_fg_line_mono_white'), true);
+
+    assert.equal(iconPageSrc.includes("ICON_STYLES.length + ' 款分层图案'"), true);
+    assert.equal(iconPageSrc.includes("ICON_STYLES.length + ' 款图标样式与 ' + ICON_BGS.length + ' 款背景配色共 '"), true);
+    assert.equal(iconPageSrc.includes(".id('app_icon_tab_segment')"), true);
+    assert.equal(iconPageSrc.includes(".id('app_icon_preset_'"), true);
+    assert.equal(iconPageSrc.includes(".id('app_icon_style_'"), true);
+    assert.equal(iconPageSrc.includes(".id('app_icon_bg_'"), true);
+    assert.equal(iconPageSrc.includes(".id('app_icon_apply_btn')"), true);
+    // Coexistence with #629 launch splash card
+    assert.equal(iconPageSrc.includes(".id('icon_launch_splash_card')"), true);
+    assert.equal(iconPageSrc.includes('暂不支持随换标动态更换'), false);
+
+    assert.equal(appearSrc.includes("AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制'"), true);
+    assert.equal(settingsSrc.includes("AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制'"), true);
+    assert.equal(regSrc.includes('60 款'), true);
+    assert.equal(regSrc.includes('启动画面图标'), true);
+
+    const iconEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_app_icon');
+    assert.ok(iconEntry, 'sr_app_icon must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(iconEntry!, '纯线条', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(iconEntry!, '单色', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(iconEntry!, '线稿', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(iconEntry!, '启动画面图标', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AppIconCatalog.ets', iconCatalogSrc],
+      ['SettingsAppIconPage.ets', iconPageSrc],
+      ['SettingsAppearancePages.ets', appearSrc],
+      ['SettingsPage.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

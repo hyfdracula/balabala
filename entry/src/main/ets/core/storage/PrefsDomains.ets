@@ -286,6 +286,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'autoStoryForPortraitVideo',
   'storyTwoFingerImmersive',
   'storyHideImmersiveBtn',
+  'storySideVerticalGesture',
   'storyCommentExpandMode',
   'storyReportQuickSwipe',
   'storyCompleteMode',

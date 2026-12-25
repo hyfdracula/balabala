@@ -50,6 +50,116 @@ export type SettingsSearchCloseBtnAction =
   | 'clear_query'
   | 'close_search';
 
+export type SettingsSearchViewMode =
+  | 'main'
+  | 'guide'
+  | 'results';
+
+export interface StoryAutoModeToggleUpdate {
+  storyAutoVertical: boolean;
+  storyAutoAllVideos: boolean;
+  toastText: string;
+}
+
+/** 设置页顶部与空搜索态「大家常搜」高频引导词（按新用户最常卡壳的高频诉求排序） */
+export const SETTINGS_QUICK_GUIDE_CHIPS: string[] = [
+  '关闭竖屏模式',
+  '下拉全屏',
+  '手势方案',
+  '后台播放',
+  '默认画质',
+  '弹幕设置',
+  'AI 字幕',
+  '简洁模式'
+];
+
+/** 中区竖滑进退全屏四态顺序（与 SettingsGesturePage / PlayerMoreOptionsSheet 共用单一真相源） */
+export const CENTER_SWIPE_FS_MODES: string[] = [
+  'up_enter',
+  'down_enter_up_exit',
+  'down_enter',
+  'off'
+];
+
+/** 解析设置页当前内容视图：主列表 / 空搜索新手引导 / 实时搜索结果 */
+export function resolveSettingsSearchViewMode(searchOpen: boolean, searchQuery: string): SettingsSearchViewMode {
+  if (!searchOpen) {
+    return 'main';
+  }
+  return searchQuery.trim() !== '' ? 'results' : 'guide';
+}
+
+/** 判定自动竖屏模式（竖屏视频自动进 Story 或所有视频默认进 Story）是否处于开启状态 */
+export function isStoryAutoModeActive(storyAutoVertical: boolean, storyAutoAllVideos: boolean): boolean {
+  return storyAutoVertical || storyAutoAllVideos;
+}
+
+/**
+ * 统一解析「自动竖屏模式」快捷开关的状态迁移：
+ * - 关闭时同步关闭 `storyAutoVertical` 与 `storyAutoAllVideos`，避免后者仍强制拉进竖屏模式导致“关不掉”；
+ * - 开启时启用 `storyAutoVertical`，保留既有 `storyAutoAllVideos` 选择不强行扩大到横屏视频。
+ */
+export function resolveStoryAutoModeToggleUpdate(
+  _currentAutoVertical: boolean,
+  currentAutoAll: boolean,
+  nextEnabled: boolean
+): StoryAutoModeToggleUpdate {
+  if (!nextEnabled) {
+    return {
+      storyAutoVertical: false,
+      storyAutoAllVideos: false,
+      toastText: '已关闭自动竖屏模式，后续打开视频将进入普通播放页'
+    };
+  }
+  return {
+    storyAutoVertical: true,
+    storyAutoAllVideos: currentAutoAll,
+    toastText: '已开启竖屏视频自动进竖屏模式（Story 连刷）'
+  };
+}
+
+/** 中区竖滑进退全屏状态简短标签（供设置列表、搜索结果与联动入口复用） */
+export function formatCenterSwipeFsShortLabel(mode: string): string {
+  if (mode === 'down_enter_up_exit') {
+    return '下滑进 · 上滑退';
+  }
+  if (mode === 'down_enter') {
+    return '下滑进退全屏';
+  }
+  if (mode === 'off') {
+    return '已关闭';
+  }
+  return '上滑进 · 下滑退';
+}
+
+/** 播放工具箱四态快选胶囊文案 */
+export function formatCenterSwipeFsPillLabel(mode: string): string {
+  if (mode === 'down_enter_up_exit') {
+    return '下滑进·上滑退';
+  }
+  if (mode === 'down_enter') {
+    return '下滑进退';
+  }
+  if (mode === 'off') {
+    return '关闭';
+  }
+  return '上滑进全屏';
+}
+
+/** 切换中区竖滑进退全屏模式后的明确轻提示（与 #631 信息区顶缘下拉拉手共存语义保持一致） */
+export function formatCenterSwipeFsToast(mode: string): string {
+  if (mode === 'down_enter_up_exit') {
+    return '已设为画面中区下滑进入全屏 / 上滑退出全屏（仍可由信息区下拉按钮进入竖屏）';
+  }
+  if (mode === 'down_enter') {
+    return '已设为画面中区下滑进入全屏 / 下滑退出全屏（PiliPlus 风格）';
+  }
+  if (mode === 'off') {
+    return '已关闭中区竖滑进退全屏';
+  }
+  return '已设为上滑进入全屏 / 下滑退出全屏';
+}
+
 /**
  * 解析点击设置搜索命中项后的状态迁移与跳转方案：
  * - 跳转到二级子页或在本页打开半模态弹窗时，始终保留 searchOpen 与 searchQuery，并关闭自动获焦与软键盘；

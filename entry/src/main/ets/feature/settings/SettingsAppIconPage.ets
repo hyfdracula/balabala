@@ -92,7 +92,7 @@ struct LayeredAppIconBadge {
 /**
  * 应用图标自定义与样式切换页：
  * - 基于 HarmonyOS API 26 bundleManager.setAlternateIcon，全量采用规范分层图标（不透明背景层 + 透明前景层）；
- * - 提供桌面实时壁纸预览台（浅色/深色壁纸切换）、9 款精选预设一键切换，以及 5 款图标样式 × 10 款背景配色共 50 种自由组合定制；
+ * - 提供桌面实时壁纸预览台（浅色/深色壁纸切换）、12 款精选预设一键切换，以及 6 款图标样式 × 10 款背景配色共 60 种自由组合定制（含纯线单色风格）；
  * - 支持一键匹配当前应用主题色，并在切换后反查系统 BMS 核验真实生效状态；同步监听 settingsRev 与 onShown。
  */
 @Component
@@ -550,7 +550,7 @@ export struct SettingsAppIconPage {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('31.5%')
-    .id('icon_preset_' + (preset.iconName === '' ? 'default' : preset.iconName))
+    .id('app_icon_preset_' + (preset.iconName === '' ? 'default' : preset.iconName))
     .margin({ bottom: 10 })
     .padding({ left: 6, right: 6, top: 12, bottom: 11 })
     .borderRadius(Tokens.rCard)
@@ -583,7 +583,7 @@ export struct SettingsAppIconPage {
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.fg)
           Blank()
-          Text('5 款分层图案')
+          Text(ICON_STYLES.length + ' 款分层图案')
             .fontSize(11)
             .fontColor(Tokens.dim2)
         }
@@ -632,6 +632,7 @@ export struct SettingsAppIconPage {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .width('33.3%')
+            .id('app_icon_style_' + st.id)
             .padding({ left: 4, right: 4, top: 8, bottom: 8 })
             .borderRadius(Tokens.rMd)
             .backgroundColor(this.draftStyle === st.id ? Tokens.accentSoft : Color.Transparent)
@@ -733,6 +734,7 @@ export struct SettingsAppIconPage {
                 .maxLines(1)
             }
             .width('20%')
+            .id('app_icon_bg_' + bg.id)
             .padding({ top: 4, bottom: 8 })
             .alignItems(HorizontalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -753,6 +755,7 @@ export struct SettingsAppIconPage {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.isDraftApplied() ? Tokens.dim : Tokens.accentInk)
           .textAlign(TextAlign.Center)
+          .id('app_icon_apply_btn')
           .width('100%')
           .padding({ top: 11, bottom: 11 })
           .borderRadius(Tokens.rPill)
@@ -947,6 +950,7 @@ export struct SettingsAppIconPage {
                 }
               })
             }
+            .id('app_icon_tab_segment')
             .width('100%')
             .padding({
               left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
@@ -1030,7 +1034,7 @@ export struct SettingsAppIconPage {
                 .lineHeight(18)
                 .width('100%')
 
-              Text('支持 5 款图标样式与 10 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。启动画面默认自动跟随你在应用内或系统主题中设置的桌面图标：冷启动窗口已去除固定默认图标并以当前主题纯色无缝过渡，首帧即居中呈现与桌面一致的图标并柔和融出；也可在上方切换为经典默认或极速无图标启动。')
+              Text('支持 ' + ICON_STYLES.length + ' 款图标样式与 ' + ICON_BGS.length + ' 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。启动画面默认自动跟随你在应用内或系统主题中设置的桌面图标：冷启动窗口已去除固定默认图标并以当前主题纯色无缝过渡，首帧即居中呈现与桌面一致的图标并柔和融出；也可在上方切换为经典默认或极速无图标启动。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)

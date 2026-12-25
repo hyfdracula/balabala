@@ -36,6 +36,7 @@ export interface PlayerSystemVolumeHost {
   getStageH: () => number;
   isFullscreen: () => boolean;
   onVolumeHudRatio: (ratio: number) => void;
+  onVolumeRatioSync?: (ratio: number) => void;
 }
 
 /**
@@ -56,6 +57,12 @@ export class PlayerSystemVolumeController {
 
   constructor(host: PlayerSystemVolumeHost) {
     this.host = host;
+  }
+
+  private notifyVolumeRatioSync(ratio: number): void {
+    if (this.host.onVolumeRatioSync !== undefined) {
+      this.host.onVolumeRatioSync(ratio);
+    }
   }
 
   clearSyncTimers(): void {
@@ -134,9 +141,11 @@ export class PlayerSystemVolumeController {
       if (idleNow && this.host.getPanelModel().mounted) {
         this.unmountPanel();
       }
+      this.notifyVolumeRatioSync(this.state.currentRatio());
       return;
     }
     this.mountPanelAt(cur);
+    this.notifyVolumeRatioSync(this.state.currentRatio());
   }
 
   scheduleWarmup(delayMs: number): void {
@@ -170,6 +179,7 @@ export class PlayerSystemVolumeController {
       const cur: number = vm.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
       const clampedCur: number = this.state.initSystem(minStep, maxStep, cur);
       this.host.getPanelModel().setLevel(clampedCur);
+      this.notifyVolumeRatioSync(this.state.currentRatio());
       this.sysVolCb = (ev: audio.StreamVolumeEvent) => {
         if (this.host.isPageDisposed()) {
           return;
@@ -193,6 +203,7 @@ export class PlayerSystemVolumeController {
         if (out.applyPlayerGain && ctrl !== null) {
           ctrl.setVolume(out.playerGain);
         }
+        this.notifyVolumeRatioSync(this.state.currentRatio());
       };
       vm.on('streamVolumeChange', audio.StreamUsage.STREAM_USAGE_MUSIC, this.sysVolCb);
     } catch (_e) {
@@ -291,6 +302,7 @@ export class PlayerSystemVolumeController {
       }
     }
     this.host.onVolumeHudRatio(this.state.volStartRatio);
+    this.notifyVolumeRatioSync(this.state.volStartRatio);
     return this.state.volStartRatio;
   }
 
@@ -330,6 +342,7 @@ export class PlayerSystemVolumeController {
     if (notifyHud) {
       this.host.onVolumeHudRatio(out.clampedRatio);
     }
+    this.notifyVolumeRatioSync(out.clampedRatio);
     const ctrl: AvPlayerController | null = this.host.getAvCtrl();
     if (out.applyPlayerGain && ctrl !== null) {
       ctrl.setVolume(out.playerGain);

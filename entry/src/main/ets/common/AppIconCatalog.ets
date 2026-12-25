@@ -1,7 +1,7 @@
 /**
  * 应用桌面图标目录与组合解析器（单一真源）：
  * - 基于 HarmonyOS API 26 原生分层图标（app.json5 alternateIcons + bundleManager.setAlternateIcon）；
- * - 完整保留历史图标 ID（'' / 'dark_bala' / 'tv_pink'），并扩展 5 款前景样式 × 10 款背景配色共 50 种原生分层桌面图标；
+ * - 完整保留历史图标 ID（'' / 'dark_bala' / 'tv_pink'），并扩展 6 款前景样式 × 10 款背景配色共 60 种原生分层桌面图标（含纯线条单色风格）；
  * - 预览直接复用真实分层背景图 + 透明前景图叠加渲染，确保应用内预览与系统桌面呈现严格一致。
  */
 
@@ -45,7 +45,8 @@ export const ICON_STYLES: IconStyleSpec[] = [
   { id: 'cute_tv', name: '颜文字', desc: '呆萌开心表情电视' },
   { id: 'bala_tv', name: '萌趣 Bala', desc: '双框柔光电视字标' },
   { id: 'bala_word', name: '潮酷字标', desc: '双行几何潮牌排版' },
-  { id: 'minimal_play', name: '极简播片', desc: '无天线极简方框标' }
+  { id: 'minimal_play', name: '极简播片', desc: '无天线极简方框标' },
+  { id: 'line_mono', name: '纯线单色', desc: '极简空心细线电视' }
 ];
 
 export const ICON_BGS: IconBgSpec[] = [
@@ -70,7 +71,10 @@ export const CURATED_ICON_PRESETS: IconPresetSpec[] = [
   { iconName: 'ico_cute_tv_pink', styleId: 'cute_tv', bgId: 'pink', title: '呆萌颜文字', subtitle: '经典开心小电视', tag: '趣味' },
   { iconName: 'ico_play_tv_blue', styleId: 'play_tv', bgId: 'blue', title: '晴空电视', subtitle: '清爽蓝白小电视', tag: '主题' },
   { iconName: 'ico_bala_word_white', styleId: 'bala_word', bgId: 'white', title: '纯白字标', subtitle: '极简浅色双色标', tag: '浅色' },
-  { iconName: 'ico_minimal_play_slate', styleId: 'minimal_play', bgId: 'slate', title: '钛灰极简', subtitle: '低调办公播片标', tag: '低调' }
+  { iconName: 'ico_minimal_play_slate', styleId: 'minimal_play', bgId: 'slate', title: '钛灰极简', subtitle: '低调办公播片标', tag: '低调' },
+  { iconName: 'ico_line_mono_white', styleId: 'line_mono', bgId: 'white', title: '素白线稿', subtitle: '纯黑细线极简单色', tag: '单色' },
+  { iconName: 'ico_line_mono_dark', styleId: 'line_mono', bgId: 'dark', title: '暗夜线稿', subtitle: '曜石黑纯白细线标', tag: '线稿' },
+  { iconName: 'ico_line_mono_slate', styleId: 'line_mono', bgId: 'slate', title: '石墨线稿', subtitle: '石墨灰纯白单线标', tag: '素雅' }
 ];
 
 export class AppIconCatalog {
@@ -275,6 +279,12 @@ export class AppIconCatalog {
         return $r('app.media.ico_fg_bala_word_onlight');
       }
       return $r('app.media.ico_fg_bala_word_white');
+    }
+    if (styleId === 'line_mono') {
+      if (bgId === 'white') {
+        return $r('app.media.ico_fg_line_mono_onlight');
+      }
+      return $r('app.media.ico_fg_line_mono_white');
     }
     // minimal_play
     if (bgId === 'white') {

@@ -175,7 +175,7 @@ export struct SettingsHeader {
             .fontColor([this.pal.accent])
           TextInput({
             text: this.searchQuery,
-            placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...',
+            placeholder: '搜索设置，如 关闭竖屏模式、下拉全屏、画质、弹幕...',
             controller: this.searchInputCtrl
           })
             .id(this.searchGeoId !== '' ? this.searchGeoId + '_input' : 'settings_header_search_input')

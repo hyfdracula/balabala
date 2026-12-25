@@ -9,6 +9,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
+import { formatCenterSwipeFsToast } from './SettingsSearchRules';
 import {
   OptionSheetContent,
   PickOption,
@@ -147,6 +148,8 @@ export struct SettingsGesturePage {
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
   private anchorScrolled: boolean = false;
+  private slideCardY: number = -1;
+  private centerSwipeFsRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
 
@@ -236,6 +239,18 @@ export struct SettingsGesturePage {
     }
   }
 
+  private tryScrollSlideRowAnchor(): void {
+    if (this.anchorScrolled || this.slideCardY < 0) {
+      return;
+    }
+    if (this.anchorId === 'center_swipe_fs' && this.centerSwipeFsRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.slideCardY + this.centerSwipeFsRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
+  }
+
   private openSheet(k: string): void {
     this.sheetKind = k;
     this.sheetOpen = true;
@@ -273,14 +288,16 @@ export struct SettingsGesturePage {
       })
     } else if (this.sheetKind === 'centerFs') {
       OptionSheetContent({
-        title: '中区竖滑进退全屏',
+        title: '下拉 / 上滑进退全屏（中区竖滑）',
         options: CENTER_SWIPE_FS_OPTS,
         selectedId: this.cfg.centerSwipeFullscreen,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.centerSwipeFullscreen = id; });
           this.sheetOpen = false;
+          Toast.ok(formatCenterSwipeFsToast(id));
         }
       })
+        .id('settings_gesture_center_fs_sheet')
     } else if (this.sheetKind === 'dblTap') {
       OptionSheetContent({
         title: '双击屏幕',
@@ -539,14 +556,23 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
-                title: '中区竖滑进退全屏',
-                subtitle: '画面中间 1/3 区域上下滑动快速进入/退出全屏',
+                title: '下拉 / 上滑进退全屏（中区竖滑）',
+                subtitle: '画面中间 1/3 区域上下滑快速进退全屏；选择「下滑进入全屏」即可下拉全屏',
                 valueText: optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen),
                 showArrow: false,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_slide', 200),
                 onTap: () => { this.openSheet('centerFs'); }
               })
+                .id('settings_gesture_center_swipe_fs')
+                .backgroundColor(this.highlightAnchor === 'center_swipe_fs' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.centerSwipeFsRowY = rowY;
+                    this.tryScrollSlideRowAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_point_up_tap'),
@@ -674,7 +700,7 @@ export struct SettingsGesturePage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide' || this.highlightAnchor === 'center_swipe_fs', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -691,6 +717,11 @@ export struct SettingsGesturePage {
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('c_slide', n);
               this.recordAnchor('slide', n);
+              const cardY: number = Number(n.position.y);
+              if (Number.isFinite(cardY) && cardY >= 0) {
+                this.slideCardY = cardY;
+                this.tryScrollSlideRowAnchor();
+              }
             })
 
             SettingsGroupTitle({
@@ -832,6 +863,24 @@ export struct SettingsGesturePage {
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_story', n); })
 
             Column() {
+              SettingsToggleRow({
+                icon: $r('sys.symbol.slider_horizontal_2'),
+                title: 'Story 两侧竖滑调亮度/音量',
+                subtitle: this.cfg.verticalGestureMode === 'off'
+                  ? '需先在上方开启「竖向滑动手势」；关闭时仍可在 Story 更多操作中拖动滑条调节'
+                  : '在 Story 画面左/右侧边缘上下滑直接调节亮度与音量，中间主体区保持上下滑切换视频（跟随上方竖向手势与智感握姿配置）',
+                isOn: this.cfg.storySideVerticalGesture,
+                disabled: this.cfg.verticalGestureMode === 'off',
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_story', 520),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.storySideVerticalGesture = v;
+                  }, false);
+                }
+              })
+                .id('settings_story_side_vertical_gesture')
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_raised_fingers_spread'),
                 title: 'Story 双指长按切换纯净沉浸',
@@ -999,6 +1048,9 @@ export struct SettingsGesturePage {
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'
+                ? '画面左/右侧边缘上下滑调亮度与音量，中间上下滑切视频（更多操作内亦提供滑条）'
+                : '侧滑手势已关闭（可在 Story 更多操作内使用亮度与音量滑条）')).fontSize(12).fontColor(Tokens.dim)
               Text('Story 沉浸：' + (this.cfg.storyTwoFingerImmersive
                 ? (this.cfg.storyHideImmersiveBtn
                   ? '双指长按 0.45 秒切换纯净沉浸（已隐藏顶部眼睛按钮，暂停/返回键仍可退出）'

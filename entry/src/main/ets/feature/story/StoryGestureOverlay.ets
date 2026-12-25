@@ -266,8 +266,9 @@ export struct StorySpeedHudOverlay {
 }
 
 /**
- * 竖屏连刷 Story 居中手势反馈浮层（横滑进度/上滑取消预览 + 360° 全景视场角 HUD）：
- * - 通过 `@ObjectLink hud` 与 `StoryPage` 隔离高频手势态更新，全程 `HitTestMode.None` 不抢占触控。
+ * 竖屏连刷 Story 居中手势反馈浮层（亮度/音量胶囊 + 横滑进度/上滑取消预览 + 360° 全景视场角 HUD）：
+ * - 通过 `@ObjectLink hud` 与 `StoryPage` 隔离高频手势态更新，全程 `HitTestMode.None` 不抢占触控；
+ * - 统一暗底视频光学作用域 `WithTheme(DARK)`，保证浅色与深色模式下文字图标零色偏。
  */
 @Component
 export struct StoryCenterGestureHudOverlay {
@@ -287,6 +288,67 @@ export struct StoryCenterGestureHudOverlay {
   @Prop materialQuality: string = '';
   @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
+
+  @Builder
+  private brightVolHudInner(inScope: boolean) {
+    Row({ space: 10 }) {
+      SymbolGlyph(this.hud.gestureHudKind === 'brightness'
+        ? $r('sys.symbol.sun_max')
+        : (this.hud.gestureHudPct <= 0 ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2')))
+        .fontSize(19)
+        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width(116)
+          .height(4.5)
+          .borderRadius(2.25)
+          .backgroundColor('#6BFFFFFF')
+          .border({ width: 0.5, color: '#33000000' })
+        Row()
+          .width(Math.max(0, Math.min(116, Math.round(116 * this.hud.gestureHudRatio))))
+          .height(4.5)
+          .borderRadius(2.25)
+          .backgroundColor(Tokens.accent)
+      }
+      .width(116)
+      .height(4.5)
+
+      Text(this.hud.gestureHudPct + '%')
+        .id('story_gesture_hud_pct')
+        .fontSize(14)
+        .maxFontScale(1.15)
+        .maxLines(1)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+        .textShadow(STORY_HUD_TEXT_SHADOW)
+        .width(48)
+        .textAlign(TextAlign.End)
+    }
+    .id('story_gesture_hud')
+    .padding({ left: 16, right: 16, top: 11, bottom: 11 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#D4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }, this.glassStrength))
+    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  private brightVolHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.brightVolHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
 
   @Builder
   private panSeekHudInner(inScope: boolean) {
@@ -406,6 +468,45 @@ export struct StoryCenterGestureHudOverlay {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
+      // 亮度 / 音量中心胶囊 HUD（与横屏/普通播放页一致的高对比暗底样式，不与进度预览双弹）
+      if (this.hud.gestureHudText !== '' && !this.seekingVisible) {
+        Column() {
+          if (this.useNativeGlass) {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              Tabs({ barPosition: BarPosition.End }) {
+                TabContent() {
+                  Column()
+                    .width('100%')
+                    .height('100%')
+                    .backgroundColor(Color.Transparent)
+                    .hitTestBehavior(HitTestMode.None)
+                }
+                .tabBar(this.brightVolHudTabBar())
+              }
+              .vertical(false)
+              .scrollable(false)
+              .barOverlap(true)
+              .barBackgroundColor(Color.Transparent)
+              .barBackgroundBlurStyle(BlurStyle.NONE)
+              .barWidth('100%')
+              .barHeight('100%')
+              .divider(null)
+              .width(248)
+              .height(52)
+              .clip(false)
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
+            }
+          } else {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              this.brightVolHudInner(false)
+            }
+          }
+        }
+        .translate({ y: -this.shiftUpVp })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
       if (this.seekingVisible) {
         Column() {
           if (this.useNativeGlass && !this.hud.seekCancelArmed) {
@@ -444,7 +545,7 @@ export struct StoryCenterGestureHudOverlay {
         .hitTestBehavior(HitTestMode.None)
       }
 
-      if (this.activeSlideVrOn && this.hud.vrFovHudVisible && !this.seekingVisible) {
+      if (this.activeSlideVrOn && this.hud.vrFovHudVisible && !this.seekingVisible && this.hud.gestureHudText === '') {
         if (this.useNativeGlass) {
           WithTheme({ colorMode: ThemeColorMode.DARK }) {
             Tabs({ barPosition: BarPosition.End }) {

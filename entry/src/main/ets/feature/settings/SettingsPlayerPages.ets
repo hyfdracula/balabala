@@ -124,6 +124,7 @@ import {
 } from '../player/PlayerIntroChipLayoutHelpers';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
+import { formatCenterSwipeFsShortLabel } from './SettingsSearchRules';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
 import {
   OptionSheetContent,
@@ -532,6 +533,8 @@ export struct SettingsPlayerPage {
   private opWallSeq: number = 0;
   private anchorScrolled: boolean = false;
   private behaviorCardY: number = -1;
+  private storyAutoVerticalRowY: number = -1;
+  private storyAutoAllRowY: number = -1;
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
   private highlightTimer: number = -1;
@@ -734,7 +737,11 @@ export struct SettingsPlayerPage {
       return;
     }
     let rowY: number = -1;
-    if (this.anchorId === 'story_quick_swipe' && this.storyQuickSwipeRowY >= 0) {
+    if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
+      rowY = this.storyAutoVerticalRowY;
+    } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
+      rowY = this.storyAutoAllRowY;
+    } else if (this.anchorId === 'story_quick_swipe' && this.storyQuickSwipeRowY >= 0) {
       rowY = this.storyQuickSwipeRowY;
     } else if (this.anchorId === 'story_complete_mode' && this.storyCompleteModeRowY >= 0) {
       rowY = this.storyCompleteModeRowY;
@@ -3174,26 +3181,44 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
-                title: '竖屏视频自动进 Story 连刷',
+                title: '竖屏模式（竖屏视频自动进 Story 连刷）',
                 subtitle: this.cfg.storyAutoAllVideos
-                  ? '已开启「所有视频默认进 Story 连刷」，横竖屏普通视频均直接进入'
-                  : '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
+                  ? '已开启下方「所有视频默认进竖屏模式」，横竖屏普通视频均直接进入'
+                  : '关闭后打开竖屏视频将保持普通播放页；开启则自动进入上下滑沉浸连刷（平板/折叠展开态自动分栏）',
                 isOn: this.cfg.storyAutoVertical,
                 disabled: this.cfg.storyAutoAllVideos,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
               })
+                .id('settings_story_auto_vertical')
+                .backgroundColor(this.highlightAnchor === 'story_auto_vertical' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyAutoVerticalRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_round_rectangle_fill'),
-                title: '所有视频默认进 Story 连刷（不限比例）',
+                title: '所有视频默认进竖屏模式（不限比例 Story 连刷）',
                 subtitle: '开启后点击普通视频无论横屏或竖屏比例均默认进入竖屏连刷 Story 模式；直播、番剧、离线缓存与点选「详情」不受影响',
                 isOn: this.cfg.storyAutoAllVideos,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoAllVideos = v; }); }
               })
+                .id('settings_story_auto_all_videos')
+                .backgroundColor(this.highlightAnchor === 'story_auto_all' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyAutoAllRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               if (this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
@@ -3601,7 +3626,10 @@ export struct SettingsPlayerPage {
               this.playerInfoBoxStyle,
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
+                this.highlightAnchor === 'story_auto_vertical' ||
+                this.highlightAnchor === 'story_auto_all' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
+                this.highlightAnchor === 'story_complete_mode' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
@@ -3669,6 +3697,19 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('fsOrient'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '中区上滑 / 下拉进退全屏',
+                  subtitle: '前往「手势操控」切换下拉进全屏、上滑进全屏或关闭中区竖滑手势',
+                  valueText: formatCenterSwipeFsShortLabel(this.cfg.centerSwipeFullscreen),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_gesture', makeSettingsAnchorParam('center_swipe_fs'));
+                  }
+                })
+                .id('settings_player_center_swipe_fs_link')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),

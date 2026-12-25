@@ -2,7 +2,7 @@
  * 鸿蒙 API 26 运行期桌面图标实时解析器与冷启动一次消费状态机：
  * - 优先在 EntryAbility 加载 pages/Index 前同步解析当前桌面图标位图，确保首帧零闪烁呈现；
  * - 支持两种桌面自定义来源：
- *   1) 应用内「设置 -> 应用图标」通过 bundleManager.setAlternateIcon 切换的 50 款原生分层图标；
+ *   1) 应用内「设置 -> 应用图标」通过 bundleManager.setAlternateIcon 切换的 60 款原生分层图标；
  *   2) 系统「主题」或桌面自定义图标包覆盖后的主题分层/单层图标（resourceManager.getDrawableDescriptor type=1 + hdsDrawable）；
  * - 同时在冷启动后台静默反查 BMS getAlternateIcons 校准本地持久化状态，并在动画结束后释放临时 PixelMap 零泄漏。
  */
@@ -190,7 +190,7 @@ export function resolveLaunchSplashIconSync(
       }
     }
 
-    // 2. 应用内 API 26 备用分层图标（50 款自定义桌面图标）
+    // 2. 应用内 API 26 备用分层图标（60 款自定义桌面图标）
     if (plan.kind === 'alternate' && plan.layeredResName !== '') {
       try {
         const altDesc: DrawableDescriptor = rm.getDrawableDescriptorByName(plan.layeredResName, 0, 0);

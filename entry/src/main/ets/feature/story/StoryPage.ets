@@ -147,14 +147,22 @@ import { StoryContinuationSnapshot, StoryContinuationStore } from './StoryProtoc
 import {
   STORY_SPEED_HYSTERESIS_VP,
   STORY_SPEED_STEP_VP,
+  StorySideVerticalKind,
+  StoryStagePanIntent,
+  storyClassifySideVerticalZone,
+  storyClassifyStagePanIntent,
   storyFindSpeedIdx,
   storyLongPressStartSpeed,
   storyPanSeekCancelArmed,
   storyPanSeekSpanMs,
   storyPanSeekTargetMs,
+  storyShouldChildPanAccept,
   storyShouldKeepScreenOn,
+  storyShouldSwiperYieldToSideGesture,
   storyTwoFingerHoldBroken
 } from './StoryGestureRules';
+import { StoryMediaControlController, StoryMediaQuickModel } from './StoryMediaControlController';
+import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
 import {
   STORY_HERO_MODE_CARD,
   STORY_HERO_MODE_NONE,
@@ -375,9 +383,11 @@ export struct StoryPage {
   @State private lockHintVisible: boolean = false;
   private lockHintTimer: number = -1;
 
-  // 竖屏长按倍速 / 上滑锁定 / 横滑取消 / 全景 FOV 浮层（复用 PlayerGestureHudModel 隔离高频刷新与定时器）
+  // 竖屏长按倍速 / 上滑锁定 / 横滑取消 / 全景 FOV / 亮度音量浮层（复用 PlayerGestureHudModel 隔离高频刷新与定时器）
   @State private playbackSpeed: number = 1.0;
   @State private gestureHud: PlayerGestureHudModel = new PlayerGestureHudModel();
+  @State private volPanel: PlayerVolumePanelModel = new PlayerVolumePanelModel();
+  @State private mediaQuickModel: StoryMediaQuickModel = new StoryMediaQuickModel();
 
   // 竖屏弹幕叠层（全量共享 DanmakuPrefsSnapshot 响应自定义样式）& 双击飘心动画
   @State private storyDanmakuOn: boolean = false;
@@ -495,6 +505,7 @@ export struct StoryPage {
     if (this.pageDisposed || this.windowRotating) {
       if (this.windowRotating) {
         this.resetTwoFingerImmersiveState();
+        this.resetStorySideMediaDrag();
       }
       return;
     }
@@ -561,6 +572,7 @@ export struct StoryPage {
       this.dmComposeOpen = false;
       this.clearSingleTapTimer();
       this.resetTwoFingerImmersiveState();
+      this.resetStorySideMediaDrag();
       this.isPanSeeking = false;
       this.isSeeking = false;
       this.seekHaptics.reset();
@@ -642,7 +654,24 @@ export struct StoryPage {
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
   private panSeekStartOffsetX: number = 0;
+  private storyPanMode: StoryStagePanIntent = '';
+  private stageTouchDownX: number = 0;
+  private stageTouchDownY: number = 0;
+  private stageTouchDownValid: boolean = false;
   private readonly seekHaptics: SeekHapticTracker = new SeekHapticTracker();
+  private readonly mediaCtrl: StoryMediaControlController = new StoryMediaControlController({
+    getPanelModel: (): PlayerVolumePanelModel => this.volPanel,
+    getHudModel: (): PlayerGestureHudModel => this.gestureHud,
+    getQuickModel: (): StoryMediaQuickModel => this.mediaQuickModel,
+    getActiveCtrl: (): AvPlayerController | null => this.activeCtrl(),
+    isPageDisposed: (): boolean => this.pageDisposed,
+    isPageActive: (): boolean => this.pageActive,
+    isAppBackgrounded: (): boolean => this.appBackgrounded,
+    isPopCommitted: (): boolean => this.popCommitted,
+    isTransitionBusy: (): boolean => this.heroActive || this.windowRotating,
+    isDraggingVolume: (): boolean => this.storyPanMode === 'volume',
+    getStageH: (): number => this.stageH
+  });
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
   private twoFingerHoldTimer: number = -1;
@@ -1168,6 +1197,7 @@ export struct StoryPage {
       () => this.pageActive && !this.isSeeking && !this.isPanSeeking && !this.heroActive
     );
     this.onlineCtrl.onPlaybackPrefsChanged();
+    this.mediaCtrl.onPlaybackSettingsChanged();
     this.syncKeepScreenOnState(true);
   }
 
@@ -1489,7 +1519,7 @@ export struct StoryPage {
     this.twoFingerActive = true;
     this.clearSingleTapTimer();
     if (this.twoFingerTriggered || this.storyPinching || this.vrPinching ||
-      this.isPanSeeking || this.vrPanning || this.playError !== '' ||
+      this.isPanSeeking || this.vrPanning || this.storyPanMode !== '' || this.playError !== '' ||
       this.heroActive || this.heroPopFrozen || this.isAnyStorySheetOpen()) {
       this.clearTwoFingerHoldTimer();
       return;
@@ -1515,7 +1545,7 @@ export struct StoryPage {
           return;
         }
         if (this.activeFingerCount !== 2 || this.twoFingerTriggered || this.storyPinching ||
-          this.vrPinching || this.gestureHud.longPressBoosting || this.isPanSeeking || this.vrPanning ||
+          this.vrPinching || this.gestureHud.longPressBoosting || this.isPanSeeking || this.vrPanning || this.storyPanMode !== '' ||
           this.playError !== '' || this.heroActive || this.heroPopFrozen || this.isAnyStorySheetOpen()) {
           return;
         }
@@ -1551,6 +1581,82 @@ export struct StoryPage {
     }
   }
 
+  private resolveStoryTouchPoint(event: BaseGestureEvent): number[] {
+    if (this.stageTouchDownValid && Number.isFinite(this.stageTouchDownX) && Number.isFinite(this.stageTouchDownY)) {
+      return [this.stageTouchDownX, this.stageTouchDownY];
+    }
+    if (event.fingerList !== undefined && event.fingerList.length > 0) {
+      const f: FingerInfo | undefined = event.fingerList[0];
+      if (f !== undefined && Number.isFinite(f.localX) && Number.isFinite(f.localY)) {
+        return [f.localX, f.localY];
+      }
+    }
+    return [this.stageW * 0.5, this.stageH * 0.5];
+  }
+
+  private resolveStorySideVerticalKind(event: BaseGestureEvent): StorySideVerticalKind {
+    const pt: number[] = this.resolveStoryTouchPoint(event);
+    const cfg: AppSettings = PrefsStore.settings();
+    return storyClassifySideVerticalZone({
+      startX: pt[0],
+      startY: pt[1],
+      stageW: this.stageW,
+      stageH: this.stageH,
+      topInset: this.topInset,
+      bottomInset: this.bottomInset,
+      storySideVerticalGesture: cfg.storySideVerticalGesture,
+      verticalGestureMode: cfg.verticalGestureMode,
+      leftSlideBrightness: cfg.leftSlideBrightness,
+      rightSlideVolume: cfg.rightSlideVolume,
+      smartGripInvertActive: cfg.smartGripOn && cfg.smartGripInvertVert,
+      smartGripThumbLeft: SmartGrip.isLeft(this.smartGripOn, this.smartGripSide),
+      screenLocked: this.screenLocked,
+      vrDragLocked: this.activeSlideVrOn && this.vrDragLocked,
+      actionRailTouchActive: this.actionRailTouchActive,
+      anySheetOpen: this.isAnyStorySheetOpen(),
+      twoFingerBlocked: this.shouldBlockSingleFingerForTwoFinger(),
+      heroBlocked: this.heroActive || this.heroPopFrozen
+    });
+  }
+
+  private resetStorySideMediaDrag(): void {
+    const prev: StoryStagePanIntent = this.storyPanMode;
+    this.storyPanMode = '';
+    this.stageTouchDownValid = false;
+    if (prev === 'brightness') {
+      this.mediaCtrl.endBrightnessDrag();
+    } else if (prev === 'volume') {
+      this.mediaCtrl.endVolumeDrag(true);
+    } else {
+      this.mediaCtrl.cancelTransient();
+    }
+  }
+
+  private resolveStoryPanOffsets(event: BaseGestureEvent): number[] {
+    const panEvt: PanGestureEvent = event as PanGestureEvent;
+    let ox: number = Number.isFinite(panEvt.offsetX) ? panEvt.offsetX : 0;
+    let oy: number = Number.isFinite(panEvt.offsetY) ? panEvt.offsetY : 0;
+    if (ox === 0 && oy === 0 && this.stageTouchDownValid) {
+      ox = this.lastTouchX - this.stageTouchDownX;
+      oy = this.lastTouchY - this.stageTouchDownY;
+    }
+    return [ox, oy];
+  }
+
+  private judgeStorySwiperGesture(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+      const off: number[] = this.resolveStoryPanOffsets(event);
+      const sideKind: StorySideVerticalKind = this.resolveStorySideVerticalKind(event);
+      const otherBusy: boolean = this.storyPanMode !== '' || this.isPanSeeking || this.vrPanning ||
+        this.gestureHud.longPressBoosting || this.storyPinching || this.vrPinching || this.twoFingerActive ||
+        (event.fingerList !== undefined && event.fingerList.length >= 2);
+      if (storyShouldSwiperYieldToSideGesture(sideKind, off[0], off[1], otherBusy)) {
+        return GestureJudgeResult.REJECT;
+      }
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
+
   private judgeStoryStageGesture(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
     const gType: GestureControl.GestureType = current.getType();
     if (this.screenLocked &&
@@ -1563,24 +1669,35 @@ export struct StoryPage {
       (gType === GestureControl.GestureType.LONG_PRESS_GESTURE || gType === GestureControl.GestureType.PAN_GESTURE)) {
       return GestureJudgeResult.REJECT;
     }
-    if (!this.storyTwoFingerImmersive) {
-      return GestureJudgeResult.CONTINUE;
+    if (this.storyTwoFingerImmersive) {
+      const fingerCount: number = Math.max(
+        this.activeFingerCount,
+        event.fingerList !== undefined ? event.fingerList.length : 0
+      );
+      const now: number = Date.now();
+      if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+        if (fingerCount >= 2 || this.twoFingerActive || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+          return GestureJudgeResult.REJECT;
+        }
+      } else if (gType === GestureControl.GestureType.PAN_GESTURE) {
+        if (fingerCount >= 2 || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+          return GestureJudgeResult.REJECT;
+        }
+      } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
+        if (this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+          return GestureJudgeResult.REJECT;
+        }
+      }
     }
-    const fingerCount: number = Math.max(
-      this.activeFingerCount,
-      event.fingerList !== undefined ? event.fingerList.length : 0
-    );
-    const now: number = Date.now();
-    if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
-      if (fingerCount >= 2 || this.twoFingerActive || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+    if (gType === GestureControl.GestureType.PAN_GESTURE && !current.isBuiltIn()) {
+      if (this.gestureHud.longPressBoosting || this.vrPinching || this.storyPinching ||
+        this.shouldBlockSingleFingerForTwoFinger() || (event.fingerList !== undefined && event.fingerList.length >= 2)) {
         return GestureJudgeResult.REJECT;
       }
-    } else if (gType === GestureControl.GestureType.PAN_GESTURE) {
-      if (fingerCount >= 2 || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
-        return GestureJudgeResult.REJECT;
-      }
-    } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
-      if (this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+      const off: number[] = this.resolveStoryPanOffsets(event);
+      const sideKind: StorySideVerticalKind = this.resolveStorySideVerticalKind(event);
+      const canHoriz: boolean = this.activeSlideVrOn || this.durationMs > 0;
+      if (!storyShouldChildPanAccept(sideKind, off[0], off[1], canHoriz)) {
         return GestureJudgeResult.REJECT;
       }
     }
@@ -3254,6 +3371,7 @@ export struct StoryPage {
     slot.ctrl.setMetadata(item.title, item.ownerName, item.cover, slot.durationMs);
     if (shouldPlayNow) {
       slot.ctrl.setSpeed(this.playbackSpeed);
+      this.mediaCtrl.syncActiveSlotVolume(slot.ctrl);
       this.playError = '';
       this.isBuffering = true;
       this.armStallWatchdog(isActiveNow ? this.sessionSeq : activeSessionSeq, slot.itemId, resolvedBvid, resolvedCid, storyQn);
@@ -3527,6 +3645,7 @@ export struct StoryPage {
     this.isSeeking = false;
     this.isPanSeeking = false;
     this.seekHaptics.reset();
+    this.resetStorySideMediaDrag();
     this.gestureHud.seekCancelArmed = false;
     this.vrDragLocked = false;
     this.vrPanning = false;
@@ -3597,6 +3716,7 @@ export struct StoryPage {
     existingSlot.idx = idx;
     existingSlot.ctrl.setAvSessionEnabled(true);
     existingSlot.ctrl.setSpeed(this.playbackSpeed);
+    this.mediaCtrl.syncActiveSlotVolume(existingSlot.ctrl);
     if (existingSlot.is360 && !existingSlot.vrUserDisabled && !existingSlot.vrActive) {
       this.enableVrForSlot(existingSlot, true);
     } else if (existingSlot.vrActive && existingSlot.vrCtrl !== null) {
@@ -4889,6 +5009,7 @@ export struct StoryPage {
     SafeArea.enterDarkSurface(this.darkBarToken);
     SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
+    this.mediaCtrl.scheduleWarmup(260);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.subCtrl.initFromPrefs();
     this.sponsorCtrl.initFromPrefs();
@@ -5081,6 +5202,7 @@ export struct StoryPage {
     this.gestureHud.disposeTimers();
     this.seekHaptics.reset();
     this.resetTwoFingerImmersiveState();
+    this.mediaCtrl.release();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.pendingAdvanceAfterDislikeIdx = -1;
@@ -6871,6 +6993,7 @@ export struct StoryPage {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
             Haptics.tap();
+            this.mediaCtrl.refreshQuickModel(true);
             this.moreSheetOpen = true;
           })
         }
@@ -7088,6 +7211,7 @@ export struct StoryPage {
   @Builder
   storyMoreSheet() {
     StoryMoreSheetView({
+      mediaModel: this.mediaQuickModel,
       videoBvid: this.itemMetaRev >= 0 && this.currentItem() !== null ? this.resolveItemBvid(this.currentItem() as VideoCardItem) : '',
       videoAid: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).aid : 0,
       videoTitle: this.itemMetaRev >= 0 && this.currentItem() !== null ? (this.currentItem() as VideoCardItem).title : '',
@@ -7108,6 +7232,19 @@ export struct StoryPage {
         ? this.sponsorCtrl.moreBadgeText() : '',
       screenLocked: this.screenLocked,
       bottomInset: this.bottomInset,
+      onBrightnessChange: (pct: number, mode: SliderChangeMode) => {
+        this.mediaCtrl.onBrightnessSliderChange(pct, mode);
+      },
+      onResetAutoBrightness: () => {
+        this.mediaCtrl.resetBrightnessToAuto();
+        Toast.playerInfo('已恢复系统自动亮度');
+      },
+      onVolumeChange: (pct: number, mode: SliderChangeMode) => {
+        this.mediaCtrl.onVolumeSliderChange(pct, mode);
+      },
+      onToggleMute: () => {
+        this.mediaCtrl.toggleMuteFromSheet();
+      },
       onWatchLater: () => {
         const it: VideoCardItem | null = this.currentItem();
         if (it !== null) { storyToggleWatchLaterAction(this.resolveItemBvid(it), it.aid); }
@@ -7455,6 +7592,17 @@ export struct StoryPage {
                       this.longPressStartX = tx;
                       this.longPressStartY = ty;
                       this.gestureHud.longPressLockArmed = false;
+                      if (ev.touches.length === 1) {
+                        this.stageTouchDownX = tx;
+                        this.stageTouchDownY = ty;
+                        this.stageTouchDownValid = true;
+                      } else {
+                        this.stageTouchDownValid = false;
+                      }
+                    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                      if (ev.touches.length <= 1) {
+                        this.stageTouchDownValid = false;
+                      }
                     } else if (ev.type === TouchType.Move) {
                       this.lastTouchX = tx;
                       this.lastTouchY = ty;
@@ -7510,7 +7658,8 @@ export struct StoryPage {
                     GestureGroup(GestureMode.Parallel,
                       LongPressGesture({ repeat: false, duration: 320 })
                         .onAction(() => {
-                          if (!this.isPlaying || this.playError !== '' || this.actionRailTouchActive || this.shouldBlockSingleFingerForTwoFinger()) {
+                          if (!this.isPlaying || this.playError !== '' || this.actionRailTouchActive ||
+                            this.storyPanMode !== '' || this.shouldBlockSingleFingerForTwoFinger()) {
                             return;
                           }
                           this.clearSingleTapTimer();
@@ -7615,15 +7764,38 @@ export struct StoryPage {
                             }
                           }
                         }),
-                      PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
+                      PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })
                         .onActionStart((e: GestureEvent) => {
-                          if (this.gestureHud.longPressBoosting || this.vrPinching || this.shouldBlockSingleFingerForTwoFinger()) {
+                          if (this.gestureHud.longPressBoosting || this.vrPinching || this.storyPinching || this.shouldBlockSingleFingerForTwoFinger()) {
+                            this.storyPanMode = '';
                             return;
                           }
-                          if (this.activeSlideVrOn && idx === this.currentIndex) {
+                          const sideKind: StorySideVerticalKind = this.resolveStorySideVerticalKind(e);
+                          const intent: StoryStagePanIntent = storyClassifyStagePanIntent({
+                            offsetX: e.offsetX,
+                            offsetY: e.offsetY,
+                            sideKind,
+                            activeSlideVrOn: this.activeSlideVrOn && idx === this.currentIndex,
+                            slideSeekOn: true,
+                            durationMs: this.durationMs
+                          });
+                          if (intent === 'brightness') {
+                            this.clearSingleTapTimer();
+                            this.storyPanMode = 'brightness';
+                            this.mediaCtrl.beginBrightnessDrag(e.offsetY);
+                            return;
+                          }
+                          if (intent === 'volume') {
+                            this.clearSingleTapTimer();
+                            this.storyPanMode = 'volume';
+                            this.mediaCtrl.beginVolumeDrag(e.offsetY);
+                            return;
+                          }
+                          if (intent === 'vr') {
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (slot !== null && slot.vrCtrl !== null) {
                               this.clearSingleTapTimer();
+                              this.storyPanMode = 'vr';
                               this.vrPanning = true;
                               this.vrPanLastX = 0;
                               this.vrPanLastY = 0;
@@ -7631,10 +7803,12 @@ export struct StoryPage {
                               return;
                             }
                           }
-                          if (this.durationMs <= 0) {
+                          if (intent !== 'seek' || this.durationMs <= 0) {
+                            this.storyPanMode = '';
                             return;
                           }
                           this.clearSingleTapTimer();
+                          this.storyPanMode = 'seek';
                           this.isPanSeeking = true;
                           this.gestureHud.seekCancelArmed = false;
                           const activeSlotNow: StoryPlayerSlot | null = this.activeSlot();
@@ -7647,6 +7821,14 @@ export struct StoryPage {
                           this.seekHaptics.begin(liveStartMs, this.durationMs, storyPanSeekSpanMs(this.durationMs));
                         })
                         .onActionUpdate((e: GestureEvent) => {
+                          if (this.storyPanMode === 'brightness') {
+                            this.mediaCtrl.updateBrightnessDrag(e.offsetY);
+                            return;
+                          }
+                          if (this.storyPanMode === 'volume') {
+                            this.mediaCtrl.updateVolumeDrag(e.offsetY);
+                            return;
+                          }
                           if (this.vrPanning) {
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (slot !== null && slot.vrCtrl !== null) {
@@ -7686,6 +7868,17 @@ export struct StoryPage {
                           }
                         })
                         .onActionEnd((e: GestureEvent) => {
+                          if (this.storyPanMode === 'brightness') {
+                            this.storyPanMode = '';
+                            this.mediaCtrl.endBrightnessDrag();
+                            return;
+                          }
+                          if (this.storyPanMode === 'volume') {
+                            this.storyPanMode = '';
+                            this.mediaCtrl.endVolumeDrag(true);
+                            return;
+                          }
+                          this.storyPanMode = '';
                           if (this.vrPanning) {
                             this.vrPanning = false;
                             const slot: StoryPlayerSlot | null = this.activeSlot();
@@ -7708,6 +7901,12 @@ export struct StoryPage {
                           }
                         })
                         .onActionCancel(() => {
+                          if (this.storyPanMode === 'brightness') {
+                            this.mediaCtrl.endBrightnessDrag();
+                          } else if (this.storyPanMode === 'volume') {
+                            this.mediaCtrl.endVolumeDrag(true);
+                          }
+                          this.storyPanMode = '';
                           if (this.vrPanning) {
                             this.vrPanning = false;
                             const slot: StoryPlayerSlot | null = this.activeSlot();
@@ -7724,6 +7923,7 @@ export struct StoryPage {
                           if (this.twoFingerTriggered) {
                             return;
                           }
+                          this.resetStorySideMediaDrag();
                           this.storyPinching = true;
                           this.clearTwoFingerHoldTimer();
                           if (this.activeSlideVrOn && idx === this.currentIndex) {
@@ -8250,6 +8450,9 @@ export struct StoryPage {
           .vertical(true)
           .loop(false)
           .disableSwipe(this.screenLocked || (this.activeSlideVrOn && this.vrDragLocked))
+          .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+            return this.judgeStorySwiperGesture(event, current);
+          })
           .cachedCount(1)
           .curve(Motion.swiperSpringFor(this.animationSpeed))
           .duration(Motion.swiperDuration(330, this.animationSpeed))
@@ -8446,7 +8649,9 @@ export struct StoryPage {
         Row().width(0).height(0)
           .bindSheet($$this.moreSheetOpen, this.storyMoreSheet(), this.storyToolSheetOpts(() => {
             this.moreSheetOpen = false;
+            this.mediaCtrl.onMoreSheetClosed();
           }, true, '', STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true))
+        PlayerVolumePanelHost({ model: this.volPanel })
         StorySubtitleSheetHost({
           open: $subtitleSheetOpen,
           subModel: this.subModel,
@@ -8618,6 +8823,7 @@ export struct StoryPage {
         SafeArea.enterImmersiveBars(this.immersiveBarToken);
       }
       this.syncKeepScreenOnState(true);
+      this.mediaCtrl.onShown();
       if (this.colorPlan.wantWideGamut) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
@@ -8700,6 +8906,7 @@ export struct StoryPage {
         }
         if (this.moreSheetOpen) {
           this.moreSheetOpen = false;
+          this.mediaCtrl.onMoreSheetClosed();
           return true;
         }
         if (this.dmSettingsSheetOpen) {
@@ -8785,6 +8992,8 @@ export struct StoryPage {
         this.clearSingleTapTimer();
         this.clearLockHintTimer();
         this.resetTwoFingerImmersiveState();
+        this.resetStorySideMediaDrag();
+        this.mediaCtrl.onHidden(true);
         this.clearStallWatchdog();
         this.clearPendingNextPrefetch();
         SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -8830,6 +9039,8 @@ export struct StoryPage {
       this.clearSingleTapTimer();
       this.seekHaptics.reset();
       this.resetTwoFingerImmersiveState();
+      this.resetStorySideMediaDrag();
+      this.mediaCtrl.onHidden(false);
       this.clearStallWatchdog();
       this.clearPendingNextPrefetch();
       this.pendingAdvanceAfterDislikeIdx = -1;
@@ -8864,6 +9075,7 @@ export struct StoryPage {
       }
       if (this.moreSheetOpen) {
         this.moreSheetOpen = false;
+        this.mediaCtrl.onMoreSheetClosed();
         return true;
       }
       if (this.dmSettingsSheetOpen) {

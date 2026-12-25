@@ -75,15 +75,15 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
-      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 50 款样式配色自由定制' }
+      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 60 款样式配色自由定制（含纯线单色）' }
     ]
   },
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、Story 连刷、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
-      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 两侧亮音与双指沉浸、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
     ]
   },
@@ -342,9 +342,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_app_icon',
-    title: '应用图标与启动画面图标（精选预设 / 50 款定制 / 启动图标跟随桌面）',
+    title: '应用图标与启动画面图标（精选预设 / 60 款定制 / 纯线单色 / 启动图标跟随桌面）',
     subtitle: '外观与显示 → 应用图标',
-    keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 图标 启动图标 启动页图标 启动画面 开屏图标 跟随桌面 跟随桌面图标 主题图标',
+    keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 纯线条 纯线 线条 单色 线稿 素白线稿 暗夜线稿 石墨线稿 黑白 极简线稿 60款 图标 启动图标 启动页图标 启动画面 开屏图标 跟随桌面 跟随桌面图标 主题图标',
     group: '外观与显示',
     route: 'settings_icon',
     basic: true,
@@ -353,11 +353,35 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
 
   // ===== 2. 播放与手势 =====
   {
-    id: 'sr_player_behavior',
-    title: '播放行为（后台播放 / 仅音频听音乐 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 不限比例 Story / 省流）',
-    simpleTitle: '播放设置（后台播放 / 仅音频听音乐 / 自动播放 / Story 连刷 / 倍速）',
+    id: 'sr_story_auto_vertical',
+    title: '竖屏模式（关闭即用普通播放页 · 自动进 Story）',
+    simpleTitle: '竖屏模式（关闭即用普通播放页 · 自动进 Story）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为（关闭后竖屏视频保持普通播放页）',
+    keywords: '竖屏模式 关闭竖屏模式 关闭竖屏 关掉竖屏 取消竖屏 禁用竖屏 停用竖屏 退出竖屏 不要竖屏 自动竖屏 竖屏自动 竖屏连刷 竖屏视频 竖屏 Story story 关闭Story 关掉Story 自动进Story 普通播放页 常规播放页 默认播放页 沉浸连刷',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'story_auto_vertical',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_story_auto_all_videos',
+    title: '所有视频默认进竖屏模式（不限横竖屏比例进 Story 连刷）',
+    simpleTitle: '所有视频默认进竖屏模式（Story 连刷）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
+    keywords: '竖屏模式 关闭竖屏模式 所有视频 横屏进竖屏 不限比例 无论比例 横屏进Story 默认进Story Story story 竖屏连刷 关闭竖屏 退出竖屏 普通播放页',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'story_auto_all',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_behavior',
+    title: '播放行为（后台播放 / 仅音频听音乐 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / 竖屏模式 Story 连刷 / 省流）',
+    simpleTitle: '播放设置（竖屏模式 / 后台播放 / 仅音频听音乐 / 自动播放 / 倍速）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 竖屏模式 关闭竖屏 关闭竖屏模式 竖屏连刷 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 普通播放页 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
@@ -690,7 +714,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_quality',
     title: '画质、音质、HDR Vivid、杜比视界解锁、SDR 全彩视频增强、编码格式与预缓冲',
     subtitle: '播放与手势 → 播放设置 → 画质',
-    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 杜比 Dolby Vision PiliPlus Profile 8 Profile 5 126 解锁 降级 偏色 广色域 全彩 全彩视频 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 GL 鲜艳 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    keywords: '画质 默认 默认画质 默认清晰度 默认分辨率 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 杜比 Dolby Vision PiliPlus Profile 8 Profile 5 126 解锁 降级 偏色 广色域 全彩 全彩视频 Mate90 SDR AI-HDR AIHDR VPE BT2020 BT.2020 GL 鲜艳 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'quality',
@@ -801,10 +825,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'danmaku'
   },
   {
+    id: 'sr_center_swipe_fullscreen',
+    title: '下拉全屏 / 上滑全屏（中区竖滑进退全屏）',
+    simpleTitle: '下拉全屏 / 上滑全屏（中区竖滑进退全屏）',
+    subtitle: '播放与手势 → 手势操控 → 滑动与点击（可选下滑进全屏 / 上滑进全屏 / 关闭）',
+    keywords: '下拉全屏 下拉进入全屏 下拉进全屏 下滑全屏 下滑进入全屏 下滑进全屏 上滑全屏 上滑进入全屏 上滑进全屏 上拉全屏 竖滑全屏 中区竖滑 中区下滑 中区上滑 滑动全屏 全屏手势 进退全屏 进入全屏 退出全屏 松手全屏 PiliPlus 下拉 下滑 方向 反向全屏 单手全屏',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'center_swipe_fs',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_gesture',
-    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动进度亮度音量与震感 / 长按调速 / 双指缩放 / 智感握姿）',
+    title: '手势操控（9 套预设 / 下拉与上滑全屏 / 双击静默暂停 / 滑动进度亮度音量与震感 / 长按调速 / 双指缩放 / 智感握姿）',
     subtitle: '播放与手势 → 手势操控',
-    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 进度震动 进度震感 进度调节震感 滑动进度震感 进度条震感 亮度 亮度震动 亮度震感 亮度调节震感 震感 震动 触感 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
+    keywords: '手势 手势方案 方案 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 进度震动 进度震感 进度调节震感 滑动进度震感 进度条震感 亮度 亮度震动 亮度震感 亮度调节震感 震感 震动 触感 音量 中区 全屏 下拉全屏 下拉进入全屏 下滑全屏 下滑进入全屏 上滑全屏 上滑进入全屏 中区竖滑 竖滑全屏 全屏手势 下拉 下滑 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'preset',
@@ -863,6 +899,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'long_zoom',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_story_side_vertical_gesture',
+    title: 'Story 两侧竖滑调亮度/音量（竖屏视频亮度与音量调节）',
+    subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',
+    keywords: 'Story story 竖屏 竖屏视频 亮度 音量 亮度调节 音量调节 侧滑 侧边 竖向滑动 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'story_gesture',
     basic: true,
     simpleId: 'gesture'
   },
@@ -1454,7 +1501,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
 ];
 
 export function normalizeSettingsSearchText(raw: string): string {
-  return raw.toLowerCase().replace(/[「」『』""''【】（）()\[\]\/·•→]/g, ' ').replace(/\s+/g, ' ').trim();
+  return raw.toLowerCase().replace(/[「」『』""''【】（）()\[\]\/·•→？?，,。.！!：:、]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export function displaySearchItemTitle(it: SearchableSettingItem, simpleMode: boolean): string {
@@ -1462,6 +1509,172 @@ export function displaySearchItemTitle(it: SearchableSettingItem, simpleMode: bo
     return it.simpleTitle;
   }
   return it.title;
+}
+
+/** 面向口语化中文设置提问的分词词表（按长度降序，用于无空格短语兜底切分，零外部依赖） */
+const SETTINGS_QUERY_LEXICON: string[] = [
+  '关闭竖屏模式', '下拉进入全屏', '下滑进入全屏', '上滑进入全屏', '中区竖滑进退全屏',
+  '竖屏模式', '竖屏连刷', '竖屏观看', '竖屏全屏', '横屏全屏', '普通播放页',
+  '下拉全屏', '下滑全屏', '上滑全屏', '上拉全屏', '下拉进全屏', '下滑进全屏', '上滑进全屏',
+  '进退全屏', '进入全屏', '退出全屏', '中区竖滑', '全屏手势', '竖滑全屏',
+  '自动连播', '单集循环', '播完暂停', '后台播放', '后台听视频', '仅音频',
+  '听视频', '听音乐', '画中画', '简洁模式', '无痕模式', '空降助手', '大肥鱼',
+  '黑名单', '白名单', '导航栏', '进度条', '分辨率', '清晰度', '楼中楼',
+  '纯线条', '启动图标', '视频标签', '局域网', '热搜', '小窗', '全屏', '竖屏', '横屏', '下拉', '下滑', '上滑', '上拉',
+  '关闭', '关掉', '取消', '禁用', '停用', '不要', '不想', '退出', '开启', '打开',
+  '隐藏', '显示', '切换', '调节', '自动', '默认', '手势', '预设', '方案',
+  '双击', '长按', '倍速', '缩放', '锁屏', '震动', '震感', '触感', '亮度', '音量', '画质',
+  '音质', '编码', '线路', '弹幕', '字幕', '评论', '动态', '首页', '推荐',
+  '搜索', '顶栏', '底栏', '按键', '按钮', '图标', '单色', '线条', '线稿', '主题', '深色', '浅色',
+  '纯黑', '动效', '动画', '光感', '模糊', '字体', '屏蔽', '过滤', '同步',
+  '备份', '导出', '导入', '微信', '分享', '缓存', '下载', '收藏', '三连',
+  '合集', '标签', '截图', '投屏', '旋转', '常亮', '提示', '模式', '播放',
+  '视频', '连刷', '小行', '反馈', '隐私'
+];
+
+const SETTINGS_QUERY_SYNONYMS: Record<string, string[]> = {
+  '关闭': ['关闭', '隐藏', '禁用', '取消', '退出'],
+  '关掉': ['关闭', '隐藏', '禁用', '取消', '退出'],
+  '取消': ['关闭', '取消', '隐藏', '禁用'],
+  '禁用': ['关闭', '禁用', '隐藏'],
+  '停用': ['关闭', '禁用', '隐藏'],
+  '不要': ['关闭', '隐藏', '取消', '禁用'],
+  '不想': ['关闭', '隐藏', '取消', '禁用'],
+  '下拉': ['下拉', '下滑'],
+  '下滑': ['下滑', '下拉'],
+  '上拉': ['上滑', '上拉'],
+  '上滑': ['上滑', '上拉'],
+  '下拉全屏': ['下拉全屏', '下滑全屏', '下拉进入全屏', '下滑进入全屏'],
+  '下滑全屏': ['下滑全屏', '下拉全屏', '下滑进入全屏', '下拉进入全屏'],
+  '下拉进全屏': ['下拉进全屏', '下拉全屏', '下滑进入全屏'],
+  '下滑进全屏': ['下滑进全屏', '下滑全屏', '下拉进入全屏'],
+  '进全屏': ['进全屏', '进入全屏', '全屏'],
+  '进入全屏': ['进入全屏', '进全屏', '全屏'],
+  '竖屏模式': ['竖屏模式', '竖屏连刷', 'story']
+};
+
+const SETTINGS_QUERY_CONNECTORS: string = '的了和与或进到为成把给用个去在里中开关';
+
+function stripSettingsQueryFillers(normQ: string): string {
+  let s: string = normQ
+    .replace(/请问|在哪里|在哪儿|在哪|哪里|怎么才能|怎样才能|怎么|怎样|如何|能不能|可以|我想|想要|帮我|入口|找不到|一下|吗|呢|啊|呀/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // 口语尾缀单字“关 / 开”（如 “竖屏模式怎么关” → “竖屏模式 关” → “竖屏模式 关闭”）
+  s = s.replace(/(^|\s)关(?=$|\s)/g, '$1关闭').replace(/(^|\s)开(?=$|\s)/g, '$1开启').replace(/\s+/g, ' ').trim();
+  const withoutSettingWord: string = s.replace(/设置/g, ' ').replace(/\s+/g, ' ').trim();
+  if (withoutSettingWord.length >= 2) {
+    s = withoutSettingWord;
+  }
+  return s;
+}
+
+function segmentSettingsQueryTerms(cleaned: string): string[] {
+  const parts: string[] = cleaned.split(' ').filter((tok: string) => tok !== '');
+  const out: string[] = [];
+  for (let p = 0; p < parts.length; p++) {
+    const part: string = parts[p];
+    let i: number = 0;
+    let leftover: string = '';
+    const flushLeftover = (): void => {
+      if (leftover === '') {
+        return;
+      }
+      if (leftover.length >= 2 || /^[a-z0-9]+$/.test(leftover)) {
+        out.push(leftover);
+      } else if (SETTINGS_QUERY_CONNECTORS.indexOf(leftover) < 0) {
+        out.push(leftover);
+      }
+      leftover = '';
+    };
+    while (i < part.length) {
+      let matched: string = '';
+      for (let k = 0; k < SETTINGS_QUERY_LEXICON.length; k++) {
+        const term: string = SETTINGS_QUERY_LEXICON[k];
+        if (term.length <= part.length - i && part.slice(i, i + term.length) === term) {
+          matched = term;
+          break;
+        }
+      }
+      if (matched !== '') {
+        flushLeftover();
+        out.push(matched);
+        i += matched.length;
+      } else {
+        const ch: string = part.charAt(i);
+        if (/[a-z0-9]/.test(ch)) {
+          flushLeftover();
+          let j: number = i + 1;
+          while (j < part.length && /[a-z0-9]/.test(part.charAt(j))) {
+            j++;
+          }
+          out.push(part.slice(i, j));
+          i = j;
+        } else if (SETTINGS_QUERY_CONNECTORS.indexOf(ch) >= 0) {
+          flushLeftover();
+          i++;
+        } else {
+          leftover += ch;
+          i++;
+        }
+      }
+    }
+    flushLeftover();
+  }
+  const dedup: string[] = [];
+  for (let idx = 0; idx < out.length; idx++) {
+    if (dedup.indexOf(out[idx]) < 0) {
+      dedup.push(out[idx]);
+    }
+  }
+  return dedup;
+}
+
+function matchTermInText(term: string, text: string, allowSynonym: boolean): boolean {
+  if (text.indexOf(term) >= 0) {
+    return true;
+  }
+  if (!allowSynonym) {
+    return false;
+  }
+  const alts: string[] | undefined = SETTINGS_QUERY_SYNONYMS[term];
+  if (alts === undefined) {
+    return false;
+  }
+  for (let i = 0; i < alts.length; i++) {
+    if (text.indexOf(alts[i]) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreTokenList(
+  tokens: string[],
+  titleNorm: string,
+  fullTitleNorm: string,
+  haystack: string,
+  allowSynonym: boolean
+): number {
+  if (tokens.length === 0) {
+    return 0;
+  }
+  let allInTitle: boolean = true;
+  let usedSynonym: boolean = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok: string = tokens[i];
+    if (haystack.indexOf(tok) >= 0) {
+      if (titleNorm.indexOf(tok) < 0 && fullTitleNorm.indexOf(tok) < 0) {
+        allInTitle = false;
+      }
+    } else if (allowSynonym && matchTermInText(tok, haystack, true)) {
+      usedSynonym = true;
+      allInTitle = false;
+    } else {
+      return 0;
+    }
+  }
+  return (allInTitle && !usedSynonym) ? 2 : 1;
 }
 
 export function matchSettingsSearchRank(
@@ -1484,15 +1697,44 @@ export function matchSettingsSearchRank(
   const subNorm: string = it.subtitle !== undefined ? normalizeSettingsSearchText(it.subtitle) : '';
   const haystack: string = titleNorm + ' ' + fullTitleNorm + ' ' + subNorm + ' ' +
     normalizeSettingsSearchText(it.keywords) + ' ' + normalizeSettingsSearchText(it.group);
-  let allInTitle: boolean = true;
-  for (let i = 0; i < tokens.length; i++) {
-    const tok: string = tokens[i];
-    if (haystack.indexOf(tok) < 0) {
-      return 0;
+
+  // Tier 1: 原生空格分词精确命中（标题前缀命中 rank=4，标题完整短语命中 rank=3）
+  const exactScore: number = scoreTokenList(tokens, titleNorm, fullTitleNorm, haystack, false);
+  if (exactScore > 0) {
+    if (exactScore === 2) {
+      if (titleNorm.startsWith(normQ) || fullTitleNorm.startsWith(normQ)) {
+        return 4;
+      }
+      if (titleNorm.indexOf(normQ) >= 0 || fullTitleNorm.indexOf(normQ) >= 0) {
+        return 3;
+      }
     }
-    if (titleNorm.indexOf(tok) < 0 && fullTitleNorm.indexOf(tok) < 0) {
-      allInTitle = false;
+    return exactScore;
+  }
+
+  // Tier 2: 剥离口语疑问词（“如何/怎么/在哪/设置”）后重试
+  const cleaned: string = stripSettingsQueryFillers(normQ);
+  if (cleaned !== '' && cleaned !== normQ) {
+    const cleanTokens: string[] = cleaned.split(' ').filter((tok: string) => tok !== '');
+    const cleanScore: number = scoreTokenList(cleanTokens, titleNorm, fullTitleNorm, haystack, false);
+    if (cleanScore > 0) {
+      if (cleanScore === 2) {
+        if (titleNorm.startsWith(cleaned) || fullTitleNorm.startsWith(cleaned)) {
+          return 4;
+        }
+        if (titleNorm.indexOf(cleaned) >= 0 || fullTitleNorm.indexOf(cleaned) >= 0) {
+          return 3;
+        }
+      }
+      return cleanScore;
     }
   }
-  return allInTitle ? 2 : 1;
+
+  // Tier 3: 无空格中文复合词切分 + 紧致同义词兜底（防止 “下拉全屏 / 怎么关掉竖屏模式” 等口语零结果）
+  const segSource: string = cleaned !== '' ? cleaned : normQ;
+  const segTerms: string[] = segmentSettingsQueryTerms(segSource);
+  if (segTerms.length >= 2 || (segTerms.length === 1 && segSource !== normQ && segTerms[0].length >= 2)) {
+    return scoreTokenList(segTerms, titleNorm, fullTitleNorm, haystack, true);
+  }
+  return 0;
 }

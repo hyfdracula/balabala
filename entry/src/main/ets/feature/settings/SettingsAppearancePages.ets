@@ -1979,7 +1979,7 @@ export struct SettingsAppearancePage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.paintbrush'),
                   title: '应用图标',
-                  subtitle: '精选预设与 50 款样式配色自由定制',
+                  subtitle: '精选预设与 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制',
                   valueText: AppIconCatalog.shortValueLabelOf(this.cfg.appIcon),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_theme', 40),

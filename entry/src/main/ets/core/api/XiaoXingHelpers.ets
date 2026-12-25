@@ -36,6 +36,7 @@ export const XIAOXING_VALID_SETTING_ROUTES: string[] = [
 ];
 
 export const DEFAULT_XIAOXING_QUICK_PROMPTS: string[] = [
+  '怎么关闭竖屏模式和设置下拉全屏？',
   '画中画和后台播放怎么开启？',
   '怎么屏蔽 UP 主和开启大肥鱼评论净化？',
   '播放卡顿怎么切换 CDN 线路和开启 BTR 加速？',

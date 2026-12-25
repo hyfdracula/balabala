@@ -56,12 +56,18 @@ import {
   SETTINGS_SEARCH_INDEX
 } from './SettingsRegistry';
 import {
+  formatCenterSwipeFsShortLabel,
+  isStoryAutoModeActive,
   resolveSettingsPageBackAction,
   resolveSettingsSearchCloseBtnAction,
   resolveSettingsSearchHitPlan,
+  resolveSettingsSearchViewMode,
+  resolveStoryAutoModeToggleUpdate,
+  SETTINGS_QUICK_GUIDE_CHIPS,
   SettingsPageBackAction,
   SettingsSearchHitPlan,
-  shouldConsumeSettingsPageBackAction
+  shouldConsumeSettingsPageBackAction,
+  StoryAutoModeToggleUpdate
 } from './SettingsSearchRules';
 import {
   OptionSheetContent,
@@ -301,6 +307,41 @@ export struct SettingsPage {
     this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
       this.searchOpen = true;
     });
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  private openSearchWithQuery(query: string): void {
+    Haptics.tap();
+    this.searchAutoFocus = false;
+    this.stopSearchEditing();
+    this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
+      this.searchOpen = true;
+      this.searchQuery = query;
+    });
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  private toggleStoryAutoModeQuick(nextEnabled: boolean): void {
+    const upd: StoryAutoModeToggleUpdate = resolveStoryAutoModeToggleUpdate(
+      this.cfg.storyAutoVertical,
+      this.cfg.storyAutoAllVideos,
+      nextEnabled
+    );
+    this.save((c: AppSettings) => {
+      c.storyAutoVertical = upd.storyAutoVertical;
+      c.storyAutoAllVideos = upd.storyAutoAllVideos;
+    });
+    Toast.ok(upd.toastText);
+  }
+
+  private storyAutoModeStatusSubtitle(): string {
+    if (this.cfg.storyAutoAllVideos) {
+      return '当前所有视频默认进竖屏模式 · 关闭右侧开关恢复普通播放页';
+    }
+    if (this.cfg.storyAutoVertical) {
+      return '当前竖屏视频自动进 Story · 关闭右侧开关恢复普通播放页';
+    }
+    return '已关闭自动竖屏模式 · 打开视频将保持普通播放页（点击定位设置）';
   }
 
   private closeSearchBar(animated: boolean = true): void {
@@ -419,6 +460,8 @@ export struct SettingsPage {
   }
 
   private filteredSearchItems(): SearchableSettingItem[] {
+    const prefixHits: SearchableSettingItem[] = [];
+    const exactHits: SearchableSettingItem[] = [];
     const titleHits: SearchableSettingItem[] = [];
     const kwHits: SearchableSettingItem[] = [];
     for (let i = 0; i < SETTINGS_SEARCH_INDEX.length; i++) {
@@ -427,13 +470,17 @@ export struct SettingsPage {
         continue;
       }
       const rank: number = matchSettingsSearchRank(it, this.searchQuery, this.simpleSettingsMode, true);
-      if (rank >= 2) {
+      if (rank >= 4) {
+        prefixHits.push(it);
+      } else if (rank === 3) {
+        exactHits.push(it);
+      } else if (rank === 2) {
         titleHits.push(it);
       } else if (rank === 1) {
         kwHits.push(it);
       }
     }
-    return titleHits.concat(kwHits);
+    return prefixHits.concat(exactHits).concat(titleHits).concat(kwHits);
   }
 
   private hasHiddenAdvancedSearchMatches(): boolean {
@@ -886,7 +933,7 @@ export struct SettingsPage {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
         Scroll(this.scroller) {
-          if (this.searchOpen && this.searchQuery.trim() !== '') {
+          if (resolveSettingsSearchViewMode(this.searchOpen, this.searchQuery) === 'results') {
             Column({ space: 8 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -896,7 +943,32 @@ export struct SettingsPage {
                     if (idx > 0) {
                       SettingsDivider()
                     }
-                    if (it.route === '__ai_content_label__') {
+                    if (it.id === 'sr_story_auto_vertical') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                        title: displaySearchItemTitle(it, this.simpleSettingsMode),
+                        subtitle: this.storyAutoModeStatusSubtitle(),
+                        isOn: isStoryAutoModeActive(this.cfg.storyAutoVertical, this.cfg.storyAutoAllVideos),
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.toggleStoryAutoModeQuick(v);
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
+                    } else if (it.id === 'sr_center_swipe_fullscreen') {
+                      SettingsLinkRow({
+                        icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                        title: displaySearchItemTitle(it, this.simpleSettingsMode),
+                        subtitle: it.subtitle ?? ('分组：' + it.group),
+                        valueText: formatCenterSwipeFsShortLabel(this.cfg.centerSwipeFullscreen),
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
+                    } else if (it.route === '__ai_content_label__') {
                       SettingsSplitToggleRow({
                         icon: $r('sys.symbol.wand_and_stars'),
                         title: '显示 AI 内容辨识标签',
@@ -1057,9 +1129,226 @@ export struct SettingsPage {
               left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
               right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp)
             })
+          } else if (resolveSettingsSearchViewMode(this.searchOpen, this.searchQuery) === 'guide') {
+            Column({ space: 10 }) {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              SettingsGroupTitle({ label: '大家常搜' })
+
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SETTINGS_QUICK_GUIDE_CHIPS, (chip: string, idx: number) => {
+                  Text(chip)
+                    .id('settings_search_guide_chip_' + idx)
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.fg)
+                    .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                    .margin({ right: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                    .onClick(() => {
+                      this.openSearchWithQuery(chip);
+                    })
+                }, (chip: string) => 'sgc_' + chip)
+              }
+              .width('100%')
+              .padding({
+                left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp)
+              })
+
+              SettingsGroupTitle({ label: '新手高频直达' })
+
+              Column() {
+                SettingsSplitToggleRow({
+                  icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                  title: '自动竖屏模式（关闭即用普通播放页）',
+                  subtitle: this.storyAutoModeStatusSubtitle(),
+                  isOn: isStoryAutoModeActive(this.cfg.storyAutoVertical, this.cfg.storyAutoAllVideos),
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('story_auto_vertical'));
+                  },
+                  onChanged: (v: boolean) => {
+                    this.toggleStoryAutoModeQuick(v);
+                  }
+                })
+                  .id('settings_guide_story_auto_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '下拉 / 上滑全屏（中区竖滑进退全屏）',
+                  subtitle: '可切下滑进入全屏、上滑进入全屏或关闭中区竖滑手势',
+                  valueText: formatCenterSwipeFsShortLabel(this.cfg.centerSwipeFullscreen),
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_gesture', makeSettingsAnchorParam('center_swipe_fs'));
+                  }
+                })
+                  .id('settings_guide_center_swipe_fs_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.hand_tap'),
+                  title: '手势方案（含 PiliPlus 下拉全屏等 9 套预设）',
+                  subtitle: '一键切换主流手势方案，无需逐项调整',
+                  valueText: this.gesturePresetLabel(),
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_gesture', makeSettingsAnchorParam('preset'));
+                  }
+                })
+                  .id('settings_guide_gesture_preset_row')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.play_video'),
+                  title: '默认画质与音质',
+                  subtitle: 'Wi-Fi / 流量默认分辨率、HDR 与编码格式',
+                  valueText: qualityShortName(this.cfg.wifiQuality),
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_player', makeSettingsAnchorParam('quality'));
+                  }
+                })
+                  .id('settings_guide_quality_row')
+                SettingsDivider()
+                SettingsSplitToggleRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
+                  title: '简洁模式（精简设置项）',
+                  subtitle: this.simpleSettingsMode
+                    ? '已隐藏进阶设置入口，原有参数继续生效 · 点击自定义'
+                    : '觉得设置项繁杂？一键精简入口，不影响已配置参数',
+                  isOn: this.simpleSettingsMode,
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_simple_mode', null);
+                  },
+                  onChanged: (v: boolean) => {
+                    this.setSimpleSettingsMode(v, true);
+                  }
+                })
+                  .id('settings_guide_simple_mode_row')
+              }
+              .id('settings_search_guide_card')
+              .width('100%')
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .clip(true)
+
+              Text('支持直接输入口语关键词（如「如何关闭竖屏模式」「怎么设置下拉全屏」），点击上方标签可直接定位。')
+                .fontSize(11.5)
+                .fontColor(this.pal.dim2)
+                .lineHeight(17)
+                .width('100%')
+                .padding({
+                  left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                  right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                  top: 2
+                })
+
+              Blank().height(this.bottomInset + 24)
+            }
+            .width('100%')
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({
+              left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+              right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp),
+              top: 2
+            })
           } else {
             Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              // 0.0 显式搜索引导条 + 常用设置直达标签（解决新用户找不到搜索入口、找不到关闭竖屏模式/下拉全屏的问题）
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                    .fontSize(15)
+                    .fontColor([this.pal.accent])
+                  Text('搜索设置，如 关闭竖屏模式、下拉全屏、画质...')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(this.pal.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  Text('搜索')
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.accent)
+                    .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.pal.accentSoft)
+                }
+                .id('settings_inline_search_bar')
+                .width('100%')
+                .height(42)
+                .padding({ left: 14, right: 10 })
+                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.openSearchBar();
+                })
+
+                Scroll() {
+                  Row({ space: 6 }) {
+                    Text('常用')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.dim2)
+                      .margin({ right: 2 })
+                    ForEach(SETTINGS_QUICK_GUIDE_CHIPS, (chip: string, idx: number) => {
+                      Text(chip)
+                        .id('settings_quick_chip_' + idx)
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(idx < 2 ? this.pal.accent : this.pal.fg)
+                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(idx < 2 ? this.pal.accentSoft : this.pal.surface2)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                        .onClick(() => {
+                          this.openSearchWithQuery(chip);
+                        })
+                    }, (chip: string) => 'sqc_' + chip)
+                  }
+                  .padding({
+                    left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
+                    right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp)
+                  })
+                  .alignItems(VerticalAlign.Center)
+                }
+                .width('100%')
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring)
+              }
+              .width('100%')
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('sg_search_guide')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_search_guide', n); })
 
               // 0. 置顶醒目入口：问小行 AI 助手（实时查设置入口 / 故障排查 / 修单进度）
               Row({ space: 12 }) {
@@ -1184,7 +1473,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.paintbrush'),
                       title: '应用图标',
-                      subtitle: '精选预设与 50 款样式配色自由定制',
+                      subtitle: '精选预设与 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制',
                       valueText: AppIconCatalog.shortValueLabelOf(this.cfg.appIcon),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
@@ -1230,8 +1519,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.play_fill'),
                       title: '播放设置',
                       subtitle: this.simpleSettingsMode
-                        ? '后台播放、仅音频/听音乐、自动播放、进度条、Story 连刷、小窗与清晰度'
-                        : '后台播放、仅音频/听音乐、进度条、Story 连刷、全屏与标签页、小窗、画质与线路',
+                        ? '竖屏模式开关、后台播放、仅音频/听音乐、自动播放、进度条、小窗与清晰度'
+                        : '竖屏模式（Story 连刷）、后台播放、仅音频/听音乐、进度条、全屏、小窗与画质',
                       valueText: qualityShortName(this.cfg.wifiQuality),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),
@@ -1265,7 +1554,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.hand_tap'),
                       title: '手势操控',
-                      subtitle: '9 套预设、双击/滑动/长按调速、双指缩放与智感握姿',
+                      subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/长按调速、双指缩放与智感握姿',
                       valueText: this.gesturePresetLabel(),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),

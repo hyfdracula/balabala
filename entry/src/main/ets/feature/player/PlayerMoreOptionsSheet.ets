@@ -85,6 +85,15 @@ import {
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleToastText
 } from './PlayerInfoBoxStylePolicy';
+import {
+  CENTER_SWIPE_FS_MODES,
+  formatCenterSwipeFsPillLabel,
+  formatCenterSwipeFsShortLabel,
+  formatCenterSwipeFsToast,
+  isStoryAutoModeActive,
+  resolveStoryAutoModeToggleUpdate,
+  StoryAutoModeToggleUpdate
+} from '../settings/SettingsSearchRules';
 
 /** 播放页更多工具箱浮层（画面比例/缩放、快捷磁贴、大肥鱼净化、VR、双语字幕、自动旋转、循环与定时关闭） */
 @Component
@@ -293,6 +302,41 @@ export struct PlayerMoreOptionsSheetView {
     next.playerLayout = clonePlayerControlLayout(next.playerLayout);
     mutator(next);
     PrefsStore.saveSettings(next);
+  }
+
+  private currentCenterSwipeFsMode(): string {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings().centerSwipeFullscreen : PrefsStore.settings().centerSwipeFullscreen;
+  }
+
+  private currentStoryAutoModeActive(): boolean {
+    const revGuard: number = this.playbackRev;
+    const cfg: AppSettings = revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return isStoryAutoModeActive(cfg.storyAutoVertical, cfg.storyAutoAllVideos);
+  }
+
+  private applyCenterSwipeFsMode(mode: string): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.centerSwipeFullscreen = mode;
+    next.gesturePreset = 'custom';
+    PrefsStore.saveSettings(next);
+    Haptics.tick();
+    Toast.playerInfo(formatCenterSwipeFsToast(mode));
+  }
+
+  private toggleStoryAutoMode(): void {
+    const cur: AppSettings = PrefsStore.settings();
+    const nextOn: boolean = !isStoryAutoModeActive(cur.storyAutoVertical, cur.storyAutoAllVideos);
+    const upd: StoryAutoModeToggleUpdate = resolveStoryAutoModeToggleUpdate(
+      cur.storyAutoVertical,
+      cur.storyAutoAllVideos,
+      nextOn
+    );
+    cur.storyAutoVertical = upd.storyAutoVertical;
+    cur.storyAutoAllVideos = upd.storyAutoAllVideos;
+    PrefsStore.saveSettings(cur);
+    Haptics.toggle(nextOn);
+    Toast.ok(upd.toastText);
   }
 
   private onCurrentVideoKeyChange(): void {
@@ -1528,8 +1572,61 @@ export struct PlayerMoreOptionsSheetView {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+
+          Row({ space: 8 }) {
+            Text('竖屏自动进竖屏模式')
+              .fontSize(12)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(this.currentStoryAutoModeActive() ? '已开启' : '已关闭')
+              .id('player_more_story_auto_vertical_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.currentStoryAutoModeActive() ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentStoryAutoModeActive() ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.toggleStoryAutoMode();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
       }.width('100%')
+
+      // 3.9 中区上滑 / 下拉进退全屏快捷切换（支持一键开启下拉全屏）
+      if (!this.isLive) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('下拉 / 上滑进退全屏').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(formatCenterSwipeFsShortLabel(this.currentCenterSwipeFsMode()))
+              .fontSize(11)
+              .fontColor(Tokens.dim)
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(CENTER_SWIPE_FS_MODES, (mode: string) => {
+              Text(formatCenterSwipeFsPillLabel(mode))
+                .id('player_more_center_swipe_fs_' + mode)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.currentCenterSwipeFsMode() === mode ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.currentCenterSwipeFsMode() === mode ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.currentCenterSwipeFsMode() === mode ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.applyCenterSwipeFsMode(mode);
+                })
+            }, (mode: string) => 'csfs_' + mode)
+          }.width('100%')
+        }
+        .id('player_more_center_swipe_fs_row')
+        .width('100%')
+      }
 
       // 4. 横屏视频/直播旋转自动全屏
       Column({ space: 8 }) {

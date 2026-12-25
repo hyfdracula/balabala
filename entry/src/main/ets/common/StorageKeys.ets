@@ -162,6 +162,7 @@ export class StorageKeys {
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
   static readonly STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku';
   static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
+  static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';

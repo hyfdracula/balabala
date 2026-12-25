@@ -204,6 +204,46 @@
       {
         "name": "ico_minimal_play_slate",
         "icon": "$media:layered_ico_minimal_play_slate"
+      },
+      {
+        "name": "ico_line_mono_pink",
+        "icon": "$media:layered_ico_line_mono_pink"
+      },
+      {
+        "name": "ico_line_mono_dark",
+        "icon": "$media:layered_ico_line_mono_dark"
+      },
+      {
+        "name": "ico_line_mono_white",
+        "icon": "$media:layered_ico_line_mono_white"
+      },
+      {
+        "name": "ico_line_mono_blue",
+        "icon": "$media:layered_ico_line_mono_blue"
+      },
+      {
+        "name": "ico_line_mono_emerald",
+        "icon": "$media:layered_ico_line_mono_emerald"
+      },
+      {
+        "name": "ico_line_mono_amber",
+        "icon": "$media:layered_ico_line_mono_amber"
+      },
+      {
+        "name": "ico_line_mono_violet",
+        "icon": "$media:layered_ico_line_mono_violet"
+      },
+      {
+        "name": "ico_line_mono_crimson",
+        "icon": "$media:layered_ico_line_mono_crimson"
+      },
+      {
+        "name": "ico_line_mono_cyan",
+        "icon": "$media:layered_ico_line_mono_cyan"
+      },
+      {
+        "name": "ico_line_mono_slate",
+        "icon": "$media:layered_ico_line_mono_slate"
       }
     ]
   }
