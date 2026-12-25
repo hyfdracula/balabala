@@ -19,6 +19,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  XIAOXING_VALID_SETTING_ROUTES,
   extractFeedbackDraftBody,
   extractFeedbackDraftKind,
   extractXiaoXingInitialQuestion,
@@ -187,6 +188,12 @@ import {
 } from '../entry/src/main/ets/common/OfficialVerifyRules.ets';
 import { encodeQrMatrix } from '../entry/src/main/ets/common/QrCodeMatrix.ets';
 import {
+  SHARE_POSTER_BADGE_MAX_TEXT_W,
+  SHARE_POSTER_COVER_HEIGHT,
+  SHARE_POSTER_FOOTER_CHIP_GAP,
+  SHARE_POSTER_HEIGHT,
+  SHARE_POSTER_SAFE_PAD_X,
+  SHARE_POSTER_WIDTH,
   SHARE_SQUARE_THUMB_FALLBACK_EDGE,
   SHARE_SQUARE_THUMB_FALLBACK_QUALITIES,
   SHARE_SQUARE_THUMB_PRIMARY_EDGE,
@@ -194,9 +201,11 @@ import {
   SHARE_SQUARE_THUMB_URI_MAX_EDGE,
   SHARE_THUMB_MAX_BYTES,
   buildShareCardCopy,
+  buildSharePosterFilename,
   buildShareThumbFilename,
   computeBoundedImageSize,
   computeCenterCropRect,
+  computeSharePosterLayout,
   computeSquareThumbnailPlan,
   extractShareMetaCode,
   formatShareDuration,
@@ -207,35 +216,9 @@ import {
   wrapCardTitleLines
 } from '../entry/src/main/ets/common/ShareCardRules.ets';
 import {
-  BUILTIN_QQ_CONNECT_APP_ID,
-  BUILTIN_QQ_CONNECT_APP_KEY,
-  QQ_MSG_STYLE_ARK_CARD,
-  QQ_MSG_STYLE_BIG_IMAGE,
-  QQ_OPEN_SDK_VER,
-  QQ_OPEN_SHARE_TYPE_CHAT,
-  QQ_RESULT_CANCEL,
-  QQ_RESULT_ERROR,
-  QQ_RESULT_SUCCESS,
-  QQ_SHARE_STYLE_ARK_CARD,
-  QQ_SHARE_STYLE_BIG_IMAGE,
-  buildQqArkCardShareJson,
-  buildQqBigImageShareJson,
-  buildQqShareReqParams,
-  buildQqShareSignCanonical,
-  formatQqConfigMissingHint,
-  formatQqSettingsStatusText,
-  formatQqShareErrorHint,
-  isQqShareCallbackUri,
-  maskQqSecret,
-  normalizeQqShareStyle,
-  parseQqShareCallback,
-  resolveEffectiveQqShareConfig,
-  resolveQqArkPictureUrl,
-  signQqSharePayload,
-  validateQqConnectAppId
-} from '../entry/src/main/ets/common/QqShareProtocol.ets';
-import {
   BUILTIN_WECHAT_OPEN_APP_ID,
+  encodeBase64Bytes,
+  encodeUtf8BytesPure,
   WECHAT_CMD_SEND_MESSAGE,
   WECHAT_DESC_MAX_BYTES,
   WECHAT_ERR_AUTH_DENIED,
@@ -608,6 +591,25 @@ import {
   stripTrailingLiveMentionQuery,
   tokenizeLiveDanmakuText
 } from '../entry/src/main/ets/core/live/LiveEmoteProtocol.ets';
+import {
+  buildLiveEmoteDisplayPackages,
+  computeEffectiveLiveEmoteScore,
+  extractLiveInlineUsageKeysFromMessage,
+  findOriginLiveEmotePackage,
+  isLiveRecentEmotePkg,
+  LIVE_EMOTE_HALF_LIFE_MS,
+  LIVE_RECENT_PKG_ID,
+  LIVE_RECENT_PKG_NAME,
+  LIVE_RECENT_PKG_TYPE,
+  liveEmotePkgTabKey,
+  makeLiveInlineUsageKey,
+  parseLiveEmoteUsageJson,
+  partitionLiveRecentEmotes,
+  recordLiveEmoteUsageEntries,
+  resolveLiveEmoteActivePkgIndex,
+  resolveLiveEmoteUsageKey,
+  serializeLiveEmoteUsage
+} from '../entry/src/main/ets/core/live/LiveEmoteUsageHelpers.ets';
 import {
   buildSponsorBarSegments,
   buildSponsorCanvasSpans,
@@ -1089,7 +1091,7 @@ import {
   themePaletteEqual
 } from '../entry/src/main/ets/common/Tokens.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
-import { defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import { ALL_SIMPLE_SETTINGS_ITEMS, defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   AVPLAYER_HDR_MODE_HDR,
   AVPLAYER_HDR_MODE_SDR,
@@ -1338,6 +1340,7 @@ import {
   buildFilterRulesBundleJson,
   FILTER_RULES_SCHEMA_V1,
   formatBackupExportTimeLabel,
+  hasAnyConfiguredApiKey,
   inspectCloudBackupJson,
   inspectFilterRulesJson,
   mergeBackupNumberLists,
@@ -1975,7 +1978,7 @@ import {
   exitConfirmModeToastFeedback,
   normalizeExitConfirmMode
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
-import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
+import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX, SIMPLE_SETTINGS_GROUPS } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 import {
   resolveSettingsPageBackAction,
   resolveSettingsSearchCloseBtnAction,
@@ -37047,10 +37050,10 @@ describe('Suite 196: Player Share Sheet Neutral External Cards & ThemePalette (#
     assert.equal(extSectionSrc.includes("id('player_share_system_btn')"), true);
     assert.equal(extSectionSrc.includes("id('player_share_poster_btn')"), true);
     assert.equal(extSectionSrc.includes("id('player_share_wechat_card_btn')"), true);
-    assert.equal(extSectionSrc.includes("id('player_share_qq_ark_btn')"), true);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 4);
-    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 4);
-    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 4);
+    assert.equal(extSectionSrc.includes("id('player_share_qq_ark_btn')"), false);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareCardBg\(\)\)/g) || []).length, 3);
+    assert.equal((extSectionSrc.match(/\.backgroundColor\(this\.externalShareIconBg\(\)\)/g) || []).length, 3);
+    assert.equal((extSectionSrc.match(/\.border\(\{ width: this\.externalShareCardBorderWidth\(\), color: this\.externalShareCardBorderColor\(\) \}\)/g) || []).length, 3);
 
     // Cross-ticket guard (#568 x #572): neither system share nor poster card may hardcode selected-state tokens
     assert.equal(extSectionSrc.includes('accentTintCard'), false, 'external share cards must not use accentTintCard');
@@ -37546,213 +37549,159 @@ describe('Suite 199: Clamped Long-Press Horizontal Speed Slide Boundary Re-Ancho
 });
 
 // ============================================================================
-// Suite 200: QQ Connect Ark Image Share Card Protocol, Signing & Wiring (#573 x #560 x #568 x #572)
+// Suite 200: Removal of Unsupported HarmonyOS QQ Connect Ark Share & Coexistence Guards (#597)
 // ============================================================================
-describe('Suite 200: QQ Connect Ark Image Share Card Protocol, Signing & Wiring (#573)', () => {
-  it('matches official QQ Connect Wiki (?p=6240) HMAC-SHA1 + Base64 vectors and >64-byte RFC 2104 keys', () => {
-    const wikiJson = '{"msg_style": 0, "title":"标题", "summary":"内容", "brief":"互联分享", "url":"https://www.qq.com", "picture_url":"https://www.qq.com/picture.png"}';
-    assert.equal(
-      buildQqShareSignCanonical(222222, 1234, 1618924373, wikiJson),
-      'POSTconnect.qq.com/share?appid=222222&nonce=1234&ts=1618924373&' + wikiJson
-    );
-    assert.equal(
-      signQqSharePayload(222222, 'fakeAppKey', 1234, 1618924373, wikiJson),
-      'Ngyk0JS5pQR8ffygeeMHFUNFQQA='
-    );
-
-    const goJson = '{"msg_style": 11, "brief":"互联ARK 大图分享", "picture_height":100, "picture_width":100, "picture_url":"https://tangram-1251316161.file.myqcloud.com/files/20200722/796170665c821b9a1982918094aa6ba7.png"}';
-    assert.equal(
-      signQqSharePayload(101579667, 'fakeAppKey', 123213231321, 1730948899, goJson),
-      'J3wC334uA18CAVScGlWVvilwYKU='
-    );
-
-    assert.equal(
-      signQqSharePayload(1, 'K'.repeat(80), 2, 3, '{"msg_style":0}'),
-      'y7Py85+9oHODgf5axVTRbcxdJuc='
-    );
-  });
-
-  it('validates QQ Connect AppID/AppKey resolution, keeps open-source repo secret-free, and masks AppKey safely', () => {
-    assert.equal(BUILTIN_QQ_CONNECT_APP_ID, '', 'open-source repo must not embed hardcoded QQ AppID');
-    assert.equal(BUILTIN_QQ_CONNECT_APP_KEY, '', 'open-source repo must not embed hardcoded QQ AppKey');
-
-    assert.equal(validateQqConnectAppId('102061317'), 102061317);
-    assert.equal(validateQqConnectAppId('  222222 '), 222222);
-    assert.equal(validateQqConnectAppId('0'), 0);
-    assert.equal(validateQqConnectAppId('abc123'), 0);
-    assert.equal(validateQqConnectAppId('9999999999'), 0);
-
-    const noneCfg = resolveEffectiveQqShareConfig('', '', '');
-    assert.equal(noneCfg.configured, false);
-    assert.equal(noneCfg.source, 'none');
-    assert.equal(noneCfg.missingReason, 'missing_both');
-    assert.equal(formatQqSettingsStatusText(noneCfg), '待配置 AppKey');
-    assert.ok(formatQqConfigMissingHint(noneCfg.missingReason).includes('AppID'));
-
-    const invalidId = resolveEffectiveQqShareConfig('bad_id', 'secretKey123', 'ark_card');
-    assert.equal(invalidId.configured, false);
-    assert.equal(invalidId.missingReason, 'invalid_app_id');
-
-    const missingKey = resolveEffectiveQqShareConfig('102061317', '   ', 'ark_card');
-    assert.equal(missingKey.configured, false);
-    assert.equal(missingKey.missingReason, 'missing_app_key');
-
-    const userCfg = resolveEffectiveQqShareConfig('102061317', 'myTestAppKey999', QQ_SHARE_STYLE_BIG_IMAGE);
-    assert.equal(userCfg.configured, true);
-    assert.equal(userCfg.source, 'user');
-    assert.equal(userCfg.appId, 102061317);
-    assert.equal(userCfg.style, QQ_SHARE_STYLE_BIG_IMAGE);
-    assert.equal(formatQqSettingsStatusText(userCfg), '已配置 · QQ 大图海报');
-
-    const builtinCfg = resolveEffectiveQqShareConfig('', '', undefined, '222222', 'officialKey');
-    assert.equal(builtinCfg.configured, true);
-    assert.equal(builtinCfg.source, 'builtin');
-    assert.equal(builtinCfg.style, QQ_SHARE_STYLE_ARK_CARD);
-
-    assert.equal(normalizeQqShareStyle('unknown'), QQ_SHARE_STYLE_ARK_CARD);
-    assert.equal(maskQqSecret(''), '未配置');
-    assert.equal(maskQqSecret('abcdef123456'), 'abc****456');
-  });
-
-  it('builds msg_style=0 Ark card JSON (stripping webp suffix), msg_style=6 big-image JSON, ShareReqParams & callback diagnostics', () => {
-    const copy = buildShareCardCopy({
-      title: '鸿蒙 NEXT 原生 B 站客户端体验',
-      ownerName: 'BalaUP',
-      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
-      coverUrl: 'http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp',
-      durationSec: 185,
-      bvid: 'BV1xx411c7mD'
-    });
-
-    assert.equal(
-      resolveQqArkPictureUrl('http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp'),
-      'https://i0.hdslb.com/bfs/archive/abc123.jpg@640w_400h_1c.jpg'
-    );
-    assert.equal(resolveQqArkPictureUrl('file://com.balabala.app/cache/cover.jpg'), '');
-
-    const ark = buildQqArkCardShareJson(copy, 'http://i0.hdslb.com/bfs/archive/abc123.jpg@960w_540h.webp');
-    assert.equal(ark.hasNetworkCover, true);
-    const parsedArk = JSON.parse(ark.shareJson) as Record<string, any>;
-    assert.equal(parsedArk.msg_style, QQ_MSG_STYLE_ARK_CARD);
-    assert.equal(parsedArk.url, 'https://www.bilibili.com/video/BV1xx411c7mD');
-    assert.equal(parsedArk.picture_url, 'https://i0.hdslb.com/bfs/archive/abc123.jpg@640w_400h_1c.jpg');
-    assert.ok(String(parsedArk.brief).startsWith('[BalaBala]'));
-
-    const localArk = buildQqArkCardShareJson(copy, 'file://com.balabala.app/cache/offline.jpg');
-    assert.equal(localArk.hasNetworkCover, false);
-    assert.equal(localArk.pictureUrl, '');
-
-    const bigJson = buildQqBigImageShareJson('file://com.balabala.app/data/storage/el2/base/cache/share_cards/card_1.jpg');
-    const parsedBig = JSON.parse(bigJson) as Record<string, any>;
-    assert.equal(parsedBig.msg_style, QQ_MSG_STYLE_BIG_IMAGE);
-    assert.deepEqual(parsedBig.share_uris, ['file://com.balabala.app/data/storage/el2/base/cache/share_cards/card_1.jpg']);
-
-    const req = buildQqShareReqParams(102061317, 'secret_key', ark.shareJson, 1730948899, 88888);
-    assert.equal(req.sdkVer, QQ_OPEN_SDK_VER);
-    assert.equal(req.appId, 102061317);
-    assert.equal(req.shareType, QQ_OPEN_SHARE_TYPE_CHAT);
-    assert.equal(req.shareData.shareJson, ark.shareJson);
-    assert.equal(req.shareData.timestamp, 1730948899);
-    assert.equal(req.shareData.nonce, 88888);
-    assert.equal(
-      req.shareData.shareJsonSign,
-      signQqSharePayload(102061317, 'secret_key', 88888, 1730948899, ark.shareJson)
-    );
-
-    assert.equal(isQqShareCallbackUri('qqopenapi://102061317/share', 102061317), true);
-    assert.equal(isQqShareCallbackUri('https://102061317/share?foo=1', 102061317), true);
-    assert.equal(isQqShareCallbackUri('https://www.bilibili.com/video/BV1xx411c7mD', 102061317), false);
-
-    const okCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_SUCCESS, code: 0 }, 102061317);
-    assert.ok(okCb !== null && okCb.resultType === QQ_RESULT_SUCCESS);
-    const cancelCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_CANCEL, message: '用户取消' }, 102061317);
-    assert.ok(cancelCb !== null && cancelCb.resultType === QQ_RESULT_CANCEL);
-    const errCb = parseQqShareCallback('qqopenapi://102061317/share', { resultType: QQ_RESULT_ERROR, code: 901310, message: 'sign error' }, 102061317);
-    assert.ok(errCb !== null && errCb.userHint.includes('901310'));
-    assert.ok(formatQqShareErrorHint(901310, '').includes('AppKey'));
-  });
-
-  it('routes qqShare* settings to narrow general domain, protects qqShareAppKey in backup, fuses #560/#568/#572 in PlayerShareSheetView, and keeps zero Emoji (#573)', () => {
-    assert.equal(classifyPrefsFieldDomain('qqShareAppId'), 'general');
-    assert.equal(classifyPrefsFieldDomain('qqShareAppKey'), 'general');
-    assert.equal(classifyPrefsFieldDomain('qqShareStyle'), 'general');
-
-    const base = { qqShareAppId: '', qqShareAppKey: '', qqShareStyle: 'ark_card' };
-    const next = { qqShareAppId: '102061317', qqShareAppKey: 'demoKey', qqShareStyle: 'big_image' };
-    const diff = computeChangedPrefsDomains(base, next);
-    assert.equal(diff.general, true);
-    assert.equal(diff.playback, false);
-    assert.equal(diff.appearance, false);
-    assert.equal(diff.danmaku, false);
-    assert.equal(diff.filter, false);
-
-    const moduleJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
-    assert.ok(Array.isArray(moduleJson.module.querySchemes), 'module.json5 must declare querySchemes');
-    assert.ok(moduleJson.module.querySchemes.includes('https'), 'querySchemes must include https');
-    assert.ok(moduleJson.module.querySchemes.includes('qqopenapi'), 'querySchemes must include qqopenapi');
-    for (const sk of moduleJson.module.abilities[0].skills ?? []) {
-      for (const u of sk.uris ?? []) {
-        if (u.scheme === 'qqopenapi') {
-          assert.ok(typeof u.host === 'string' && u.host.trim() !== '', 'qqopenapi skill must specify a concrete AppID host');
-        }
-      }
+describe('Suite 200: Removal of Unsupported HarmonyOS QQ Connect Ark Share & Coexistence Guards (#597)', () => {
+  it('deletes QQ Connect Ark share files, decouples WechatShareProtocol UTF-8/Base64 helpers, and cleans all wiring (#597)', () => {
+    for (const removedRel of [
+      'entry/src/main/ets/common/QqShareProtocol.ets',
+      'entry/src/main/ets/common/QqShareHelper.ets',
+      'entry/src/main/ets/feature/settings/SettingsQqSharePage.ets'
+    ]) {
+      assert.equal(
+        fs.existsSync(path.join(REPO_ROOT, removedRel)),
+        false,
+        `${removedRel} must be deleted`
+      );
     }
 
-    const protoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/QqShareProtocol.ets'), 'utf8');
-    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/QqShareHelper.ets'), 'utf8');
+    // Decoupled pure UTF-8 / Base64 helpers in WechatShareProtocol must work identically without QqShareProtocol
+    assert.deepEqual(Array.from(encodeUtf8BytesPure('B站')), [0x42, 0xe7, 0xab, 0x99]);
+    assert.equal(encodeBase64Bytes(encodeUtf8BytesPure('BalaBala')), 'QmFsYUJhbGE=');
+
+    const moduleJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    const querySchemes: string[] = Array.isArray(moduleJson.module.querySchemes) ? moduleJson.module.querySchemes : [];
+    assert.equal(querySchemes.includes('qqopenapi'), false, 'module.json5 must not declare qqopenapi queryScheme');
+    assert.equal(querySchemes.includes('weixin'), true, 'module.json5 must keep weixin queryScheme for WeChat OpenSDK');
+    assert.equal(querySchemes.includes('wxopensdk'), true, 'module.json5 must keep wxopensdk queryScheme for WeChat OpenSDK');
+
     const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const shareHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareHelper.ets'), 'utf8');
+    const wechatProtoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WechatShareProtocol.ets'), 'utf8');
+    const xiaoxingSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/XiaoXingHelpers.ets'), 'utf8');
     const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
     const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
     const shareSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
-    const settingsQqSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsQqSharePage.ets'), 'utf8');
     const settingsPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const simplePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'), 'utf8');
+    const backupSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsBackupSheet.ets'), 'utf8');
+    const webdavSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets'), 'utf8');
+    const lanSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsLanSyncSheet.ets'), 'utf8');
     const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
     const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
 
-    assert.equal(entryAbilitySrc.includes('QqShareHelper.handleCallbackWant(want)'), true);
-    assert.equal(prefsSrc.includes('qqShareAppId: string;'), true);
-    assert.equal(prefsSrc.includes('qqShareAppKey: string;'), true);
-    assert.equal(prefsSrc.includes('qqShareStyle: string;'), true);
-    assert.equal(prefsSrc.includes("cloned.qqShareAppKey = '';"), true);
-    assert.equal(backupSrc.includes("cloned.qqShareAppKey = '';"), true);
-    assert.equal(backupSrc.includes("'qqShareAppId', 'qqShareAppKey', 'qqShareStyle'"), true);
+    assert.equal(wechatProtoSrc.includes('QqShareProtocol'), false, 'WechatShareProtocol must not depend on deleted QqShareProtocol');
+    assert.equal(entryAbilitySrc.includes('QqShareHelper'), false);
+    assert.equal(entryAbilitySrc.includes('WechatShareHelper.handleCallbackWant(want)'), true, 'WeChat OpenSDK callback must remain intact');
+    assert.equal(shareHelperSrc.includes('preparePosterCardUri('), true, 'ShareHelper.preparePosterCardUri must remain for WechatShareHelper');
+    assert.equal(shareHelperSrc.includes('shareVideoPosterCard'), true, 'ShareKit cover poster card must stay intact');
+    assert.equal(XIAOXING_VALID_SETTING_ROUTES.includes('settings_qq_share'), false, 'XiaoXing route whitelist must drop settings_qq_share');
+    assert.equal(XIAOXING_VALID_SETTING_ROUTES.includes('settings_wechat_share'), true, 'XiaoXing route whitelist must keep settings_wechat_share');
 
-    assert.equal(shareSheetSrc.includes("id('player_share_qq_ark_btn')"), true);
-    assert.equal(shareSheetSrc.includes("id('player_share_qq_open_settings_btn')"), true);
-    assert.equal(shareSheetSrc.includes("id('player_share_qq_fallback_poster_btn')"), true);
+    assert.equal(prefsSrc.includes('qqShareAppId'), false);
+    assert.equal(prefsSrc.includes('qqShareAppKey'), false);
+    assert.equal(prefsSrc.includes('qqShareStyle'), false);
+    assert.equal(backupSrc.includes('qqShareAppKey'), false);
+    assert.equal(backupSrc.includes('qqShareAppId'), false);
+    assert.equal(backupSrc.includes('qqShareStyle'), false);
+
+    assert.equal(shareSheetSrc.includes('QqShareProtocol'), false);
+    assert.equal(shareSheetSrc.includes('player_share_qq_ark_btn'), false);
+    assert.equal(shareSheetSrc.includes('player_share_qq_open_settings_btn'), false);
+    assert.equal(shareSheetSrc.includes('player_share_qq_fallback_poster_btn'), false);
+    assert.equal(shareSheetSrc.includes('player_share_qq_guide_box'), false);
+    assert.equal(shareSheetSrc.includes('onShareQqArkCard'), false);
+    assert.equal(shareSheetSrc.includes('onOpenQqShareSettings'), false);
+    assert.equal(shareSheetSrc.includes("id('player_share_system_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_poster_btn')"), true);
+    assert.equal(shareSheetSrc.includes("id('player_share_wechat_card_btn')"), true);
     assert.equal(shareSheetSrc.includes("id('player_share_sheet_body')"), true, 'must keep #560 SheetScroll single-layer Column root');
     assert.equal(shareSheetSrc.includes('Scroll(this.sheetScroller)'), false, 'must not re-introduce outer Scroll regression against #560');
-    assert.equal(shareSheetSrc.includes('@StorageLink(StorageKeys.GENERAL_REV) generalRev: number = 0;'), true);
-    assert.equal(playerSrc.includes('private triggerShareQqArkCard(): void'), true);
-    assert.equal(playerSrc.includes("this.stack.pushPathByName('settings_qq_share', null);"), true);
+    assert.equal(shareSheetSrc.includes('Ark 卡片'), false, 'footer tip must not reference removed QQ Ark card');
 
-    assert.equal(indexSrc.includes("name === 'settings_qq_share'"), true);
-    assert.equal(settingsPageSrc.includes("id('settings_qq_share_row')"), true);
-    assert.equal(settingsQqSrc.includes('this.wave.armEnter('), true);
-    assert.equal(settingsQqSrc.includes('VividSpinIcon'), true);
-    assert.equal(settingsQqSrc.includes("id('settings_qq_share_appid_input')"), true);
-    assert.equal(settingsQqSrc.includes("id('settings_qq_share_appkey_input')"), true);
-    assert.equal(settingsQqSrc.includes("id('settings_qq_share_save_btn')"), true);
-    assert.equal(settingsQqSrc.includes("id('settings_qq_share_test_btn')"), true);
+    assert.equal(playerSrc.includes('QqShareHelper'), false);
+    assert.equal(playerSrc.includes('triggerShareQqArkCard'), false);
+    assert.equal(playerSrc.includes('openQqShareSettingsPage'), false);
+    assert.equal(playerSrc.includes('settings_qq_share'), false);
 
-    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_qq_share_ark');
-    assert.ok(regItem !== undefined, 'sr_qq_share_ark must be registered in SettingsRegistry');
-    assert.equal(regItem!.route, 'settings_qq_share');
-    assert.ok(matchSettingsSearchRank(regItem!, 'QQ ark 卡片', false, false) > 0);
-    assert.ok(matchSettingsSearchRank(regItem!, 'QQ互联 AppKey', false, false) > 0);
+    assert.equal(indexSrc.includes('SettingsQqSharePage'), false);
+    assert.equal(indexSrc.includes('settings_qq_share'), false);
+    assert.equal(settingsPageSrc.includes('settings_qq_share'), false);
+    assert.equal(settingsPageSrc.includes('qq_share_ark'), false);
+    assert.equal(simplePageSrc.includes('qq_share_ark'), false);
+    assert.equal(backupSheetSrc.includes('qqShareAppKey'), false);
+    assert.equal(webdavSrc.includes('qqShareAppKey'), false);
+    assert.equal(lanSheetSrc.includes('qqShareAppKey'), false);
+
+    assert.equal(ALL_SIMPLE_SETTINGS_ITEMS.includes('qq_share_ark'), false);
+    assert.equal(SETTINGS_SEARCH_INDEX.some((x) => x.id === 'sr_qq_share_ark' || x.route === 'settings_qq_share'), false);
+    for (const grp of SIMPLE_SETTINGS_GROUPS) {
+      assert.equal(grp.items.some((it) => it.id === 'qq_share_ark'), false);
+    }
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     const checkedFiles: Array<[string, string]> = [
-      ['QqShareProtocol.ets', protoSrc],
-      ['QqShareHelper.ets', helperSrc],
-      ['SettingsQqSharePage.ets', settingsQqSrc],
+      ['WechatShareProtocol.ets', wechatProtoSrc],
+      ['XiaoXingHelpers.ets', xiaoxingSrc],
+      ['EntryAbility.ets', entryAbilitySrc],
+      ['ShareHelper.ets', shareHelperSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
       ['PlayerEpisodeShareSheets.ets', shareSheetSrc],
-      ['SettingsRegistry.ets', registrySrc]
+      ['SettingsPage.ets', settingsPageSrc],
+      ['SettingsRegistry.ets', registrySrc],
+      ['SettingsSimpleModePage.ets', simplePageSrc],
+      ['SettingsBackupSheet.ets', backupSheetSrc],
+      ['SettingsWebDavPage.ets', webdavSrc],
+      ['SettingsLanSyncSheet.ets', lanSheetSrc]
     ];
     for (const [name, src] of checkedFiles) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+
+  it('safely ignores legacy v1.8.5/v1.8.6 qqShare* keys in old backups & keeps hasAnyConfiguredApiKey scoped to AI/ASR (#597)', () => {
+    const def = defaultAppSettings();
+    const defRec = def as unknown as Record<string, unknown>;
+    assert.equal('qqShareAppId' in defRec, false);
+    assert.equal('qqShareAppKey' in defRec, false);
+    assert.equal('qqShareStyle' in defRec, false);
+    assert.equal(hasAnyConfiguredApiKey(def), false);
+
+    const withAi = defaultAppSettings();
+    withAi.aiApiKey = 'sk-test-ai';
+    assert.equal(hasAnyConfiguredApiKey(withAi), true);
+
+    const withAsr = defaultAppSettings();
+    withAsr.asrApiKey = 'sk-test-asr';
+    assert.equal(hasAnyConfiguredApiKey(withAsr), true);
+
+    const legacyBundle = JSON.stringify({
+      schema: BACKUP_SCHEMA_V1,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      app: 'BalaBala',
+      exportedAt: 1735000000000,
+      settings: {
+        themeMode: 'dark',
+        wifiQuality: 116,
+        qqShareAppId: '102061317',
+        qqShareAppKey: 'legacyKey123',
+        qqShareStyle: 'ark_card'
+      },
+      blockedMids: [12345],
+      blockedKeywords: []
+    });
+    const inspected = inspectCloudBackupJson(legacyBundle, Object.keys(def));
+    assert.equal(inspected.valid, true, 'legacy v1.8.5/v1.8.6 backup must remain importable');
+    assert.equal(inspected.kind, 'full_bundle');
+    assert.equal(inspected.recognizedSettingCount, 2);
+    assert.equal(inspected.unknownSettingCount, 3, 'removed qqShare* keys should be safely treated as unknown fields');
+    assert.equal(inspected.hasPlainSecrets, false, 'legacy qqShareAppKey should not flag active plain secrets');
+
+    // Existing incoming QQ link parsing remains unaffected
+    const parsedIncoming = parseBiliLink('{"app":"com.tencent.structmsg","meta":{"news":{"jumpUrl":"https:\\/\\/www.bilibili.com\\/video\\/BV1xx411c7mD"}}}');
+    assert.ok(parsedIncoming !== null && parsedIncoming.kind === 'video' && parsedIncoming.bvid === 'BV1xx411c7mD');
   });
 });
 // ============================================================================
@@ -39112,7 +39061,7 @@ describe('Suite 206: Universal Spring Page Transitions & Jank-Free Transition Se
     assert.equal(Motion.remainingTransitionMs('test_nav_586'), 0);
   });
 
-  it('wires PageTransitionEngine across Index + all 39 NavDestination pages (incl. #573 SettingsQqSharePage), upgrades all Swipers & removes sync cache disk walk in SettingsPage (#586)', () => {
+  it('wires PageTransitionEngine across Index + all NavDestination pages, upgrades all Swipers & removes sync cache disk walk in SettingsPage (#586)', () => {
     const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PageTransitionEngine.ets'), 'utf8');
     const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PageTransitionPolicy.ets'), 'utf8');
@@ -39120,7 +39069,6 @@ describe('Suite 206: Universal Spring Page Transitions & Jank-Free Transition Se
     const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/HeroTransition.ets'), 'utf8');
     const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
     const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
-    const qqShareSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsQqSharePage.ets'), 'utf8');
     const netUtilSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/NetUtil.ets'), 'utf8');
     const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
     const mineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MineTabPage.ets'), 'utf8');
@@ -39134,7 +39082,6 @@ describe('Suite 206: Universal Spring Page Transitions & Jank-Free Transition Se
     assert.equal(shellSrc.includes('resolveShellTabChoreography('), true);
     assert.equal(searchSrc.includes('.renderGroup(this.heroActive)'), true);
     assert.equal(mineSrc.includes('Motion.awaitTransitionSettle('), true);
-    assert.equal(qqShareSrc.includes("new NavPageTransitionHost('settings_qq_share')"), true);
 
     assert.equal(settingsSrc.includes('NetUtil.measureCacheBytes()'), false, 'SettingsPage must use async measureCacheBytesAsync');
     assert.equal(settingsSrc.includes('NetUtil.measureCacheBytesAsync('), true);
@@ -39177,7 +39124,6 @@ describe('Suite 206: Universal Spring Page Transitions & Jank-Free Transition Se
       ['HeroTransition.ets', heroSrc],
       ['ShellPage.ets', shellSrc],
       ['SettingsPage.ets', settingsSrc],
-      ['SettingsQqSharePage.ets', qqShareSrc],
       ['NetUtil.ets', netUtilSrc]
     ];
     for (const [name, src] of checkedFiles) {
@@ -40217,7 +40163,8 @@ describe('Suite 212: LAN Multi-Device Settings Sync Protocol, Security Guards & 
     assert.equal(svcSrc.includes('hostActiveConns.add(conn)'), true, 'TCP server must hold active connection references against GC');
     assert.equal(svcSrc.includes('LanStreamProxy.resolveLanIpv4()'), true, 'LAN host must reuse Wi-Fi/Ethernet IPv4 resolver');
     assert.equal(lanSheetSrc.includes('StorageKeys.THEME_PALETTE'), true);
-    assert.equal(lanSheetSrc.includes('qqShareAppKey'), true, 'LAN sync sheet API key summary must stay aligned with QQ share key');
+    assert.equal(lanSheetSrc.includes('qqShareAppKey'), false, 'LAN sync sheet API key summary must not reference removed QQ share key');
+    assert.equal(lanSheetSrc.includes('aiApiKey') && lanSheetSrc.includes('asrApiKey'), true);
     assert.equal(lanSheetSrc.includes('KeyboardShortcuts.setTextInputFocused'), true);
     assert.equal(backupSheetSrc.includes('StorageKeys.THEME_PALETTE'), true);
     assert.equal(webdavSrc.includes('StorageKeys.THEME_PALETTE'), true);
@@ -42619,7 +42566,6 @@ describe('Suite 223: Global Official Continuous Style Across Player Intro, Dynam
       'SettingsMineDisplayPage.ets',
       'SettingsPlayerLayoutPage.ets',
       'SettingsPlayerPages.ets',
-      'SettingsQqSharePage.ets',
       'SettingsWechatSharePage.ets',
       'SettingsSearchPage.ets',
       'SettingsSimpleModePage.ets',
@@ -45833,6 +45779,371 @@ describe('Suite 241: Player Stage Overlay Touch Pass-Through & __Common__ Hit-Te
           );
         }
       }
+    }
+  });
+});
+
+// ============================================================================
+// Suite 242: Share Poster Card Unobstructed Cover & Footer Brand Chip Layout (#618)
+// ============================================================================
+describe('Suite 242: Share Poster Card Unobstructed Cover & Footer Brand Chip Layout (#618)', () => {
+  it('places brand/category badge strictly below cover in white footer row with zero cover or QR overlap', () => {
+    const vodLayout = computeSharePosterLayout({
+      titleLineCount: 2,
+      badgeTextWidth: 76,
+      hasBadge: true,
+      metaCodeTextWidth: 134,
+      hasMetaCode: true,
+      durationTextWidth: 52,
+      hasDuration: true,
+      hasRealQr: true
+    });
+
+    assert.equal(vodLayout.cardWidth, SHARE_POSTER_WIDTH);
+    assert.equal(vodLayout.cardHeight, SHARE_POSTER_HEIGHT);
+    assert.equal(vodLayout.coverRect.y, 0);
+    assert.equal(vodLayout.coverRect.h, SHARE_POSTER_COVER_HEIGHT);
+
+    // Core fix (#618): brand badge MUST reside strictly below cover bottom divider, never over cover artwork
+    assert.notEqual(vodLayout.badgeRect, null);
+    assert.equal(vodLayout.badgeRect!.y >= vodLayout.coverRect.y + vodLayout.coverRect.h, true);
+    assert.equal(vodLayout.badgeRect!.x, SHARE_POSTER_SAFE_PAD_X);
+    assert.equal(vodLayout.badgeRect!.y > vodLayout.ownerY + 22, true);
+    assert.equal(vodLayout.badgeRect!.y + vodLayout.badgeRect!.h <= vodLayout.cardHeight - 36, true);
+
+    // Meta code chip sits right next to brand badge on the exact same footer row without touching QR box
+    assert.notEqual(vodLayout.metaCodeRect, null);
+    assert.equal(vodLayout.metaCodeRect!.y, vodLayout.badgeRect!.y);
+    assert.equal(
+      vodLayout.metaCodeRect!.x,
+      vodLayout.badgeRect!.x + vodLayout.badgeRect!.w + SHARE_POSTER_FOOTER_CHIP_GAP
+    );
+    assert.equal(vodLayout.metaCodeRect!.x + vodLayout.metaCodeRect!.w <= vodLayout.qrBoxRect.x - 24, true);
+
+    // Footer chips vertically align with QR caption text
+    const footerCenterY = vodLayout.footerY + Math.floor(vodLayout.footerChipH * 0.5);
+    assert.equal(vodLayout.qrCaptionCenterY, footerCenterY);
+    assert.equal(vodLayout.qrCaptionText, '长按扫码观看');
+
+    // Duration pill stays inside bottom-right safe bounds of cover
+    assert.notEqual(vodLayout.scrimRect, null);
+    assert.notEqual(vodLayout.durationRect, null);
+    assert.equal(vodLayout.durationRect!.y >= vodLayout.coverRect.h - 100, true);
+    assert.equal(vodLayout.durationRect!.x + vodLayout.durationRect!.w, SHARE_POSTER_WIDTH - SHARE_POSTER_SAFE_PAD_X);
+  });
+
+  it('handles live (no duration/scrim), 1-line title, long metaCode clamping, missing badge, and QR fallback cleanly', () => {
+    const liveLayout = computeSharePosterLayout({
+      titleLineCount: 1,
+      badgeTextWidth: 38,
+      hasBadge: true,
+      metaCodeTextWidth: 999,
+      hasMetaCode: true,
+      durationTextWidth: 0,
+      hasDuration: false,
+      hasRealQr: false
+    });
+    assert.equal(liveLayout.scrimRect, null);
+    assert.equal(liveLayout.durationRect, null);
+    assert.equal(liveLayout.ownerY, SHARE_POSTER_COVER_HEIGHT + 104);
+    assert.equal(liveLayout.qrCaptionText, '打开 B 站搜索观看');
+    assert.notEqual(liveLayout.metaCodeRect, null);
+    assert.equal(liveLayout.metaCodeRect!.x + liveLayout.metaCodeRect!.w <= liveLayout.qrBoxRect.x - 24, true);
+
+    const noBadgeLayout = computeSharePosterLayout({
+      titleLineCount: 2,
+      badgeTextWidth: 0,
+      hasBadge: false,
+      metaCodeTextWidth: 120,
+      hasMetaCode: true,
+      durationTextWidth: 44,
+      hasDuration: true,
+      hasRealQr: true
+    });
+    assert.equal(noBadgeLayout.badgeRect, null);
+    assert.notEqual(noBadgeLayout.metaCodeRect, null);
+    assert.equal(noBadgeLayout.metaCodeRect!.x, SHARE_POSTER_SAFE_PAD_X);
+
+    const extremeBadgeLayout = computeSharePosterLayout({
+      titleLineCount: 2,
+      badgeTextWidth: 500,
+      hasBadge: true,
+      metaCodeTextWidth: 500,
+      hasMetaCode: true,
+      durationTextWidth: 300,
+      hasDuration: true,
+      hasRealQr: true
+    });
+    assert.equal(extremeBadgeLayout.badgeRect!.w, SHARE_POSTER_BADGE_MAX_TEXT_W + 24);
+    assert.equal(extremeBadgeLayout.metaCodeRect!.x + extremeBadgeLayout.metaCodeRect!.w <= extremeBadgeLayout.qrBoxRect.x - 24, true);
+
+    assert.equal(buildSharePosterFilename('abcd1234'), 'card_v2_abcd1234.jpg');
+    assert.equal(buildSharePosterFilename('   '), 'card_v2_default.jpg');
+  });
+
+  it('wires ShareCardRenderer to computeSharePosterLayout, isolates v2 poster filename, feeds WechatShareHelper & blocks cover top-left brand overlay (#618 x #597)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRules.ets'), 'utf8');
+    const rendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareCardRenderer.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ShareHelper.ets'), 'utf8');
+    const wechatHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WechatShareHelper.ets'), 'utf8');
+
+    assert.equal(rulesSrc.includes('export function computeSharePosterLayout('), true);
+    assert.equal(rulesSrc.includes('export function buildSharePosterFilename('), true);
+    assert.equal(rendererSrc.includes('computeSharePosterLayout('), true);
+    assert.equal(rendererSrc.includes('layout.badgeRect'), true);
+    assert.equal(rendererSrc.includes('layout.metaCodeRect'), true);
+    assert.equal(rendererSrc.includes('traceRoundRect(ctx, SAFE_PAD_X, 26,'), false);
+    assert.equal(rendererSrc.includes("ctx.fillStyle = '#FB7299'"), false);
+    assert.equal(helperSrc.includes('buildSharePosterFilename(copy.cacheKey)'), true);
+    assert.equal(wechatHelperSrc.includes('ShareHelper.preparePosterCardUri('), true, 'WechatShareHelper must automatically inherit #618 unobstructed v2 poster pipeline');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ShareCardRules.ets', rulesSrc],
+      ['ShareCardRenderer.ets', rendererSrc],
+      ['ShareHelper.ets', helperSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 243: Live Emote Frequently-Used Memory & Front-Placement (#624)
+// ============================================================================
+describe('Suite 243: Live Emote Frequently-Used Memory & Front-Placement (#624)', () => {
+  const mkItem = (overrides: Partial<import('../entry/src/main/ets/common/Types.ets').LiveEmoteItem>): import('../entry/src/main/ets/common/Types.ets').LiveEmoteItem => ({
+    emoticonId: 1,
+    emoticonUnique: 'emoji_1',
+    emoji: '[热]',
+    descript: '[热]',
+    url: 'https://i0.hdslb.com/bfs/live/hot.png',
+    width: 20,
+    height: 20,
+    perm: 1,
+    isDynamic: false,
+    inPlayerArea: 1,
+    bulgeDisplay: 0,
+    unlockShowText: '',
+    pkgId: 100,
+    pkgType: 3,
+    pkgName: '通用小表情',
+    ...overrides
+  });
+
+  it('builds collision-free usage keys, persists safely, and applies 14-day Frecency decay with single-message dedup (#624)', () => {
+    const inlineHot = mkItem({ emoticonUnique: 'emoji_278', emoji: '[热]', pkgType: 3, pkgId: 100 });
+    assert.equal(resolveLiveEmoteUsageKey(inlineHot), 'inline:[热]');
+    assert.equal(resolveLiveEmoteUsageKey(inlineHot), makeLiveInlineUsageKey(' [热] '));
+
+    const roomASticker = mkItem({
+      emoticonUnique: 'room_1001_501',
+      emoji: '贴贴',
+      pkgType: 2,
+      pkgId: 1001,
+      width: 162,
+      height: 162
+    });
+    const roomBSticker = mkItem({
+      emoticonUnique: 'room_2002_501',
+      emoji: '贴贴',
+      pkgType: 2,
+      pkgId: 2002,
+      width: 162,
+      height: 162
+    });
+    assert.equal(resolveLiveEmoteUsageKey(roomASticker), 'u:room_1001_501');
+    assert.equal(resolveLiveEmoteUsageKey(roomBSticker), 'u:room_2002_501');
+    assert.notEqual(resolveLiveEmoteUsageKey(roomASticker), resolveLiveEmoteUsageKey(roomBSticker));
+
+    const t0 = 1_700_000_000_000;
+    // Duplicate keys in a single message only increment once (anti-spam weighting)
+    let entries = recordLiveEmoteUsageEntries([], ['inline:[热]', 'inline:[热]', 'inline:[热]', 'u:official_331'], t0);
+    assert.equal(entries.length, 2);
+    const hot0 = entries.find((e) => e.key === 'inline:[热]')!;
+    assert.equal(hot0.count, 1);
+    assert.equal(hot0.score, 1);
+
+    // Frequent usage beats lower count; ties break by latest timestamp
+    entries = recordLiveEmoteUsageEntries(entries, ['u:official_331'], t0 + 1000);
+    entries = recordLiveEmoteUsageEntries(entries, ['u:official_331'], t0 + 2000);
+    entries = recordLiveEmoteUsageEntries(entries, ['inline:[赞]'], t0 + 3000);
+    assert.equal(entries[0].key, 'u:official_331');
+    assert.equal(entries[0].count, 3);
+    assert.equal(entries[1].key, 'inline:[赞]', 'equal-score tie must favor most recently used');
+    assert.equal(entries[2].key, 'inline:[热]');
+
+    // Half-life decay: 14 days later old score=3 decays to 1.5, so 2 fresh uses overtake it
+    const tLater = t0 + 2000 + LIVE_EMOTE_HALF_LIFE_MS;
+    assert.ok(Math.abs(computeEffectiveLiveEmoteScore(entries[0], tLater) - 1.5) < 0.01);
+    entries = recordLiveEmoteUsageEntries(entries, ['u:upower_star'], tLater);
+    entries = recordLiveEmoteUsageEntries(entries, ['u:upower_star'], tLater + 1000);
+    assert.equal(entries[0].key, 'u:upower_star');
+
+    // Compact JSON serialization round-trip and dirty payload tolerance
+    const json = serializeLiveEmoteUsage(entries);
+    const restored = parseLiveEmoteUsageJson(json, tLater + 1000);
+    assert.equal(restored.length, entries.length);
+    assert.equal(restored[0].key, 'u:upower_star');
+    assert.deepEqual(parseLiveEmoteUsageJson('{broken json', tLater), []);
+    const mergedDirty = parseLiveEmoteUsageJson(
+      JSON.stringify([
+        { k: '', c: 5, s: 5, t: tLater },
+        { k: 'inline:[热]', c: 2, s: 2, t: tLater },
+        { k: 'inline:[热]', c: 1, s: 1, t: tLater + 500 },
+        { key: 'u:legacy_fmt', count: 3, score: 3, lastUsedAtMs: tLater }
+      ]),
+      tLater + 500
+    );
+    assert.equal(mergedDirty.length, 2);
+    assert.equal(mergedDirty.find((e) => e.key === 'inline:[热]')?.count, 3);
+  });
+
+  it('builds front-placed recent tab and promotes frequent emotes inside native packs while filtering cross-room and locked emotes (#624)', () => {
+    const inlinePkg = {
+      pkgId: 100,
+      pkgName: '通用小表情',
+      pkgDescript: '',
+      pkgType: 3,
+      pkgPerm: 1,
+      currentCover: 'https://i0.hdslb.com/bfs/live/c3.png',
+      unlockShowText: '',
+      emoticons: [
+        mkItem({ emoticonId: 1, emoticonUnique: 'emoji_1', emoji: '[热]', pkgType: 3, pkgId: 100 }),
+        mkItem({ emoticonId: 2, emoticonUnique: 'emoji_2', emoji: '[赞]', pkgType: 3, pkgId: 100 }),
+        mkItem({ emoticonId: 3, emoticonUnique: 'emoji_3', emoji: '[吃瓜]', pkgType: 3, pkgId: 100 })
+      ]
+    };
+    const collectionPkg = {
+      pkgId: 888,
+      pkgName: '星绘收藏集',
+      pkgDescript: '',
+      pkgType: 5,
+      pkgPerm: 1,
+      currentCover: 'https://i0.hdslb.com/bfs/garb/c5.png',
+      unlockShowText: '',
+      emoticons: [
+        mkItem({ emoticonId: 901, emoticonUnique: 'upower_a', emoji: '[星绘_开心]', pkgType: 5, pkgId: 888, width: 20, height: 20 }),
+        mkItem({ emoticonId: 902, emoticonUnique: 'upower_b', emoji: '[星绘_腹黑]', pkgType: 5, pkgId: 888, width: 20, height: 20 })
+      ]
+    };
+    const roomPkg = {
+      pkgId: 2002,
+      pkgName: '房间专属',
+      pkgDescript: '',
+      pkgType: 2,
+      pkgPerm: 0,
+      currentCover: 'https://i0.hdslb.com/bfs/live/c2.png',
+      unlockShowText: '需粉丝牌6级解锁',
+      emoticons: [
+        mkItem({ emoticonId: 501, emoticonUnique: 'room_2002_locked', emoji: '锁定表情', pkgType: 2, pkgId: 2002, perm: 0, width: 162, height: 162 }),
+        mkItem({ emoticonId: 502, emoticonUnique: 'room_2002_open', emoji: '贴贴', pkgType: 2, pkgId: 2002, perm: 1, width: 162, height: 162 })
+      ]
+    };
+    const rawPackages = [inlinePkg, collectionPkg, roomPkg];
+
+    // Empty history preserves exact original package layout with zero empty "常用" tab
+    const emptyRes = buildLiveEmoteDisplayPackages(rawPackages, [], 10000);
+    assert.equal(emptyRes.hasRecentPackage, false);
+    assert.equal(emptyRes.packages.length, 3);
+    assert.equal(emptyRes.packages[0].pkgName, '通用小表情');
+    assert.deepEqual(emptyRes.packages[0].emoticons.map((e) => e.emoji), ['[热]', '[赞]', '[吃瓜]']);
+
+    const nowMs = 1_700_000_010_000;
+    const usage = [
+      { key: 'u:upower_b', score: 5, count: 5, lastUsedAtMs: nowMs },
+      { key: 'inline:[吃瓜]', score: 3, count: 3, lastUsedAtMs: nowMs - 1000 },
+      { key: 'u:room_9999_other_anchor', score: 20, count: 20, lastUsedAtMs: nowMs },
+      { key: 'u:room_2002_locked', score: 15, count: 15, lastUsedAtMs: nowMs },
+      { key: 'u:room_2002_open', score: 2, count: 2, lastUsedAtMs: nowMs - 2000 }
+    ];
+
+    const built = buildLiveEmoteDisplayPackages(rawPackages, usage, nowMs);
+    assert.equal(built.hasRecentPackage, true);
+    assert.equal(built.recentCount, 3);
+    assert.equal(built.packages.length, 4);
+
+    // Virtual "常用" tab is placed first with highest Frecency first, excluding locked/foreign emotes
+    const recentPkg = built.packages[0];
+    assert.equal(isLiveRecentEmotePkg(recentPkg), true);
+    assert.equal(recentPkg.pkgId, LIVE_RECENT_PKG_ID);
+    assert.equal(recentPkg.pkgType, LIVE_RECENT_PKG_TYPE);
+    assert.equal(recentPkg.pkgName, LIVE_RECENT_PKG_NAME);
+    assert.deepEqual(recentPkg.emoticons.map((e) => e.emoticonUnique), ['upower_b', 'emoji_3', 'room_2002_open']);
+
+    // Native packs also promote used unlocked emotes to the front while preserving order of untouched emotes
+    assert.deepEqual(built.packages[1].emoticons.map((e) => e.emoji), ['[吃瓜]', '[热]', '[赞]']);
+    assert.deepEqual(built.packages[2].emoticons.map((e) => e.emoticonUnique), ['upower_b', 'upower_a']);
+    assert.deepEqual(built.packages[3].emoticons.map((e) => e.emoticonUnique), ['room_2002_open', 'room_2002_locked']);
+
+    // Recent sections place stickers first when top emote is a sticker, and resolve origin package accurately
+    const sections = partitionLiveRecentEmotes(recentPkg.emoticons);
+    assert.equal(sections.stickerFirst, true);
+    assert.deepEqual(sections.stickerItems.map((e) => e.emoticonUnique), ['upower_b', 'room_2002_open']);
+    assert.deepEqual(sections.inlineItems.map((e) => e.emoji), ['[吃瓜]']);
+
+    const originCol = findOriginLiveEmotePackage(rawPackages, recentPkg.emoticons[0]);
+    assert.equal(originCol?.pkgId, 888);
+    const originInline = findOriginLiveEmotePackage(rawPackages, recentPkg.emoticons[1]);
+    assert.equal(originInline?.pkgType, 3);
+
+    // Tab selection preservation
+    assert.equal(resolveLiveEmoteActivePkgIndex(built.packages, '5_888', false), 0);
+    assert.equal(resolveLiveEmoteActivePkgIndex(built.packages, '5_888', true), 2);
+    assert.equal(resolveLiveEmoteActivePkgIndex(built.packages, 'nonexistent', true), 0);
+    assert.equal(liveEmotePkgTabKey(recentPkg), 'recent');
+  });
+
+  it('extracts deduplicated inline live emote keys from sent messages and server emots payload (#624)', () => {
+    const keys = extractLiveInlineUsageKeysFromMessage(
+      '哈哈哈[热][热][未知表情][赞]冲冲冲',
+      { '[热]': 'https://live/hot.png', '[赞]': 'https://live/zan.png' },
+      {
+        '[热]': {
+          url: 'https://live/hot.png',
+          emoticonUnique: 'emoji_278',
+          emoji: '[热]',
+          width: 20,
+          height: 20,
+          isDynamic: false,
+          inPlayerArea: 1,
+          bulgeDisplay: 0
+        }
+      }
+    );
+    assert.deepEqual(keys, ['inline:[热]', 'inline:[赞]']);
+  });
+
+  it('guards #624 cross-file wiring across PrefsStore, LiveEmoteUsageStore, LivePlayerPage, LiveEmotePickerBar & zero Emoji', () => {
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveEmoteUsageHelpers.ets'), 'utf8');
+    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/live/LiveEmoteUsageStore.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const pickerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveEmotePickerBar.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes("LIVE_EMOTE_USAGE_PREFIX: string = 'live_emote_usage_v1_'"), true);
+    assert.equal(prefsSrc.includes('static loadLiveEmoteUsage('), true);
+    assert.equal(prefsSrc.includes('static saveLiveEmoteUsage('), true);
+    assert.equal(prefsSrc.includes('static clearLiveEmoteUsage('), true);
+    assert.equal(storeSrc.includes('BiliHttp.authIdentityTag()'), true);
+    assert.equal(storeSrc.includes('PICKER_DEDUP_WINDOW_MS'), true);
+    assert.equal(livePageSrc.includes('LiveEmoteUsageStore.recordSentMessageInlineEmotes('), true);
+    assert.equal(livePageSrc.includes('LiveEmoteUsageStore.recordStickerUse(item)'), true);
+    assert.equal(pickerSrc.includes("return 'live_emote_pkg_tab_recent';"), true);
+    assert.equal(pickerSrc.includes(".id('live_emote_recent_clear_btn')"), true);
+    assert.equal(pickerSrc.includes('LiveEmoteUsageStore.recordInlinePick(em)'), true);
+    assert.equal(pickerSrc.includes('isLiveInlineEmotePkg(em.pkgType)'), true, 'must inspect item.pkgType so virtual recent tab handles inline vs sticker accurately');
+    assert.equal(pickerSrc.includes('findOriginLiveEmotePackage('), true);
+    assert.equal(pickerSrc.includes('buildLiveEmoteDisplayPackages('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LiveEmoteUsageHelpers', helpersSrc],
+      ['LiveEmoteUsageStore', storeSrc],
+      ['LiveEmotePickerBar', pickerSrc],
+      ['LivePlayerPage', livePageSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must not contain literal emoji`);
     }
   });
 });

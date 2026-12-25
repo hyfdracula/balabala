@@ -43,7 +43,6 @@ export interface EncryptedBackupSecrets {
 export interface BackupSecretsPayload {
   aiApiKey: string;
   asrApiKey: string;
-  qqShareAppKey?: string;
 }
 
 export interface BackupInspectResult {
@@ -103,9 +102,7 @@ export function maskApiKeyPreview(raw: string): string {
 }
 
 export function hasAnyConfiguredApiKey(cfg: AppSettings): boolean {
-  return cfg.aiApiKey.trim() !== '' ||
-    cfg.asrApiKey.trim() !== '' ||
-    cfg.qqShareAppKey.trim() !== '';
+  return cfg.aiApiKey.trim() !== '' || cfg.asrApiKey.trim() !== '';
 }
 
 export async function encryptBackupSecrets(
@@ -141,8 +138,7 @@ export async function encryptBackupSecrets(
   await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, gcmParams);
   const plainJson: string = JSON.stringify({
     aiApiKey: secrets.aiApiKey.trim(),
-    asrApiKey: secrets.asrApiKey.trim(),
-    qqShareAppKey: secrets.qqShareAppKey !== undefined ? secrets.qqShareAppKey.trim() : ''
+    asrApiKey: secrets.asrApiKey.trim()
   });
   const plainBlob: cryptoFramework.DataBlob = { data: encodeUtf8Bytes(plainJson) };
   const encOut: cryptoFramework.DataBlob = await cipher.update(plainBlob);
@@ -205,11 +201,10 @@ export async function decryptBackupSecrets(
     }
     const aiKey: string = typeof obj['aiApiKey'] === 'string' ? (obj['aiApiKey'] as string).trim() : '';
     const asrKey: string = typeof obj['asrApiKey'] === 'string' ? (obj['asrApiKey'] as string).trim() : '';
-    const qqKey: string = typeof obj['qqShareAppKey'] === 'string' ? (obj['qqShareAppKey'] as string).trim() : '';
     return {
       ok: true,
       errorMsg: '',
-      secrets: { aiApiKey: aiKey, asrApiKey: asrKey, qqShareAppKey: qqKey }
+      secrets: { aiApiKey: aiKey, asrApiKey: asrKey }
     };
   } catch (_e) {
     return { ok: false, errorMsg: '口令错误或密文已损坏，请检查口令后重试', secrets: null };
@@ -261,7 +256,6 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
-  'qqShareAppId', 'qqShareAppKey', 'qqShareStyle',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene'
 ];
 
@@ -462,7 +456,6 @@ export function inspectCloudBackupJson(raw: string, knownSettingKeys?: string[])
     const enc: EncryptedBackupSecrets | null = extractEncryptedSecretsFromObject(obj);
     const aiPlain: string = typeof settingsObj['aiApiKey'] === 'string' ? (settingsObj['aiApiKey'] as string).trim() : '';
     const asrPlain: string = typeof settingsObj['asrApiKey'] === 'string' ? (settingsObj['asrApiKey'] as string).trim() : '';
-    const qqPlain: string = typeof settingsObj['qqShareAppKey'] === 'string' ? (settingsObj['qqShareAppKey'] as string).trim() : '';
     const blockedMidCount: number = Array.isArray(obj['blockedMids']) ? (obj['blockedMids'] as Object[]).length : 0;
     const blockedKeywordCount: number = Array.isArray(obj['blockedKeywords']) ? (obj['blockedKeywords'] as Object[]).length : 0;
     const upRemarkCount: number = countUpRemarksInObj(settingsObj['upRemarks']);
@@ -487,7 +480,7 @@ export function inspectCloudBackupJson(raw: string, knownSettingKeys?: string[])
       blockedKeywordCount: blockedKeywordCount,
       upRemarkCount: upRemarkCount,
       hasEncryptedSecrets: enc !== null,
-      hasPlainSecrets: aiPlain !== '' || asrPlain !== '' || qqPlain !== '',
+      hasPlainSecrets: aiPlain !== '' || asrPlain !== '',
       hasSettings: true,
       errorMsg: '',
       warningMsg: warningMsg
@@ -577,7 +570,6 @@ export function buildCloudBackupBundleJson(
   if (!includeSecrets || encryptedSecrets !== null) {
     cloned.aiApiKey = '';
     cloned.asrApiKey = '';
-    cloned.qqShareAppKey = '';
   }
   const bundle: Record<string, Object> = {};
   bundle['schema'] = BACKUP_SCHEMA_V1;

@@ -24,10 +24,6 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import {
-  formatQqSettingsStatusText,
-  resolveEffectiveQqShareConfig
-} from '../../common/QqShareProtocol';
-import {
   formatWechatSettingsStatusText,
   resolveEffectiveWechatShareConfig
 } from '../../common/WechatShareProtocol';
@@ -1538,7 +1534,7 @@ export struct SettingsPage {
 
               // 6. 同步与通用
               if (this.anyRowVis([
-                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark',
+                'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
                 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
                 SettingsGroupTitle({
@@ -1646,27 +1642,8 @@ export struct SettingsPage {
                     })
                       .id('settings_wechat_share_row')
                   }
-                  if (this.isRowVis('qq_share_ark')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card'])) {
-                      SettingsDivider()
-                    }
-                    SettingsLinkRow({
-                      icon: $r('sys.symbol.paperplane_fill'),
-                      title: 'QQ Ark 图片分享卡片',
-                      subtitle: '配置 QQ 互联 AppID / AppKey 与 Ark 图文或高清大图分享形态',
-                      valueText: formatQqSettingsStatusText(
-                        resolveEffectiveQqShareConfig(this.cfg.qqShareAppId, this.cfg.qqShareAppKey, this.cfg.qqShareStyle)
-                      ),
-                      entered: this.entered,
-                      cardDelay: this.cardDelayOf('sc_general', 1040),
-                      onTap: () => {
-                        this.stack.pushPathByName('settings_qq_share', null);
-                      }
-                    })
-                      .id('settings_qq_share_row')
-                  }
                   if (this.isRowVis('wifi_download')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1681,7 +1658,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_quality')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1697,7 +1674,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_save_gallery')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1717,7 +1694,7 @@ export struct SettingsPage {
                       .id('settings_cache_save_gallery_row')
                   }
                   if (this.isRowVis('quick_fav')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1733,7 +1710,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1751,7 +1728,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({

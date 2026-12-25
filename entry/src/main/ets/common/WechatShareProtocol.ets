@@ -1,4 +1,3 @@
-import { encodeBase64Bytes, encodeUtf8BytesPure } from './QqShareProtocol';
 import { ShareCardCopyModel } from './ShareCardRules';
 
 /**
@@ -522,4 +521,60 @@ export function parseWechatShareCallback(
     transaction: transaction,
     userHint: formatWechatShareErrorHint(errCode, errStr)
   };
+}
+
+// ===================== 纯 ArkTS UTF-8 / Base64 编码工具（零运行时依赖） =====================
+
+export function encodeUtf8BytesPure(text: string): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    let cp: number = text.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+      const low: number = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = ((cp - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        i++;
+      }
+    }
+    if (cp <= 0x7f) {
+      out.push(cp);
+    } else if (cp <= 0x7ff) {
+      out.push(0xc0 | (cp >> 6));
+      out.push(0x80 | (cp & 0x3f));
+    } else if (cp <= 0xffff) {
+      out.push(0xe0 | (cp >> 12));
+      out.push(0x80 | ((cp >> 6) & 0x3f));
+      out.push(0x80 | (cp & 0x3f));
+    } else {
+      out.push(0xf0 | (cp >> 18));
+      out.push(0x80 | ((cp >> 12) & 0x3f));
+      out.push(0x80 | ((cp >> 6) & 0x3f));
+      out.push(0x80 | (cp & 0x3f));
+    }
+  }
+  const bytes: Uint8Array = new Uint8Array(out.length);
+  for (let i = 0; i < out.length; i++) {
+    bytes[i] = out[i];
+  }
+  return bytes;
+}
+
+const WECHAT_BASE64_CHARS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function encodeBase64Bytes(bytes: Uint8Array): string {
+  let out: string = '';
+  const len: number = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const b0: number = bytes[i];
+    const has1: boolean = i + 1 < len;
+    const has2: boolean = i + 2 < len;
+    const b1: number = has1 ? bytes[i + 1] : 0;
+    const b2: number = has2 ? bytes[i + 2] : 0;
+    const triple: number = (b0 << 16) | (b1 << 8) | b2;
+    out += WECHAT_BASE64_CHARS.charAt((triple >>> 18) & 0x3f);
+    out += WECHAT_BASE64_CHARS.charAt((triple >>> 12) & 0x3f);
+    out += has1 ? WECHAT_BASE64_CHARS.charAt((triple >>> 6) & 0x3f) : '=';
+    out += has2 ? WECHAT_BASE64_CHARS.charAt(triple & 0x3f) : '=';
+  }
+  return out;
 }

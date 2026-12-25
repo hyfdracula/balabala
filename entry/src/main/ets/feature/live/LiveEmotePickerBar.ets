@@ -10,6 +10,18 @@ import {
   isLiveInlineEmotePkg,
   resolveLiveEmoteLockHint
 } from '../../core/live/LiveEmoteProtocol';
+import {
+  buildLiveEmoteDisplayPackages,
+  findOriginLiveEmotePackage,
+  isLiveRecentEmotePkg,
+  LiveEmoteDisplayResult,
+  liveEmotePkgTabKey,
+  LiveRecentEmoteSections,
+  partitionLiveRecentEmotes,
+  resolveLiveEmoteActivePkgIndex,
+  resolveLiveEmoteUsageKey
+} from '../../core/live/LiveEmoteUsageHelpers';
+import { LiveEmoteUsageStore } from '../../core/live/LiveEmoteUsageStore';
 
 @Component
 struct LiveEmoteGridCell {
@@ -111,8 +123,9 @@ struct LiveEmoteGridCell {
 /**
  * 直播间专属表情面板（对接 `/xlive/web-ucenter/v2/emoticon/GetEmoticons`）：
  * - 完整展示当前直播间可用的通用小表情、官方大表情、房间专属表情与用户已拥有的装扮/收藏集表情；
+ * - 按账号持久记忆常用直播表情（Frecency 频次 + 近期衰减），命中当前直播间可用且未锁定表情时在首栏置顶「常用」分组并提前包内常用表情；
  * - 区分 `pkgType === 3` 行内小表情（点按插入输入框）与 `pkgType !== 3` 贴纸表情（点按以 `dm_type=1` 直发）；
- * - 未解锁/无权限表情带锁角标，点按弹出明确解锁提示；未登录或加载失败时提供清晰说明与重试入口。
+ * - 面板打开期间不原地重排当前浏览网格，防止连点小表情误触；未解锁/无权限表情带锁角标，点按弹出明确解锁提示。
  */
 @Component
 export struct LiveEmotePickerBar {
@@ -133,7 +146,12 @@ export struct LiveEmotePickerBar {
   @State private errorMsg: string = '';
   @State private needLogin: boolean = false;
 
+  private rawPackages: LiveEmotePackage[] = [];
+  private activePkgKey: string = '';
+  private userPickedTab: boolean = false;
+  private renderedUsageRev: number = -1;
   private loadSeq: number = 0;
+  private tabScroller: Scroller = new Scroller();
   private gridScroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
@@ -146,12 +164,34 @@ export struct LiveEmotePickerBar {
 
   private onRoomIdChange(): void {
     this.activePkgIdx = 0;
+    this.activePkgKey = '';
+    this.userPickedTab = false;
+    this.renderedUsageRev = -1;
     this.syncAndFetch(false);
+  }
+
+  private rebuildDisplayPackages(preferredKey?: string): void {
+    const usageEntries = LiveEmoteUsageStore.getEntries();
+    this.renderedUsageRev = LiveEmoteUsageStore.getRevision();
+    const built: LiveEmoteDisplayResult = buildLiveEmoteDisplayPackages(this.rawPackages, usageEntries, Date.now());
+    this.packages = built.packages;
+    const explicitKey: string = preferredKey !== undefined ? preferredKey : '';
+    const explicitSelect: boolean = explicitKey !== '';
+    const targetKey: string = explicitSelect ? explicitKey : this.activePkgKey;
+    const nextIdx: number = resolveLiveEmoteActivePkgIndex(
+      built.packages,
+      targetKey,
+      explicitSelect ? true : this.userPickedTab
+    );
+    this.activePkgIdx = nextIdx;
+    this.activePkgKey = built.packages.length > 0 ? liveEmotePkgTabKey(built.packages[nextIdx]) : '';
+    this.prefetchActiveInlineEmotes();
   }
 
   private syncAndFetch(forceRefresh: boolean): void {
     const rid: number = this.roomId;
     if (rid <= 0) {
+      this.rawPackages = [];
       this.packages = [];
       this.loading = false;
       this.needLogin = false;
@@ -161,10 +201,10 @@ export struct LiveEmotePickerBar {
     if (!forceRefresh) {
       const cached: LiveEmotePackage[] = LiveEmoteApi.getCachedPackages(rid);
       if (cached.length > 0) {
-        this.packages = cached;
+        this.rawPackages = cached;
+        this.rebuildDisplayPackages();
         this.errorMsg = '';
         this.needLogin = false;
-        this.prefetchActiveInlineEmotes();
       }
     }
     const seq: number = ++this.loadSeq;
@@ -176,14 +216,12 @@ export struct LiveEmotePickerBar {
       this.loading = false;
       this.needLogin = res.needLogin;
       if (res.ok && res.packages.length > 0) {
-        this.packages = res.packages;
-        if (this.activePkgIdx >= res.packages.length) {
-          this.activePkgIdx = 0;
-        }
+        this.rawPackages = res.packages;
+        this.rebuildDisplayPackages();
         this.errorMsg = '';
-        this.prefetchActiveInlineEmotes();
         this.onLoaded();
       } else {
+        this.rawPackages = [];
         this.packages = [];
         this.errorMsg = res.errorMsg !== '' ? res.errorMsg : '当前直播间暂无可用表情';
       }
@@ -198,14 +236,47 @@ export struct LiveEmotePickerBar {
     return this.packages[idx];
   }
 
+  private isActiveRecentPkg(): boolean {
+    return isLiveRecentEmotePkg(this.activePkg());
+  }
+
   private activeEmotes(): LiveEmoteItem[] {
     const pkg: LiveEmotePackage | null = this.activePkg();
     return pkg !== null ? pkg.emoticons : [];
   }
 
+  private activeRecentSections(): LiveRecentEmoteSections {
+    return partitionLiveRecentEmotes(this.activeEmotes());
+  }
+
+  private activeRecentInlineEmotes(): LiveEmoteItem[] {
+    return this.activeRecentSections().inlineItems;
+  }
+
+  private activeRecentStickerEmotes(): LiveEmoteItem[] {
+    return this.activeRecentSections().stickerItems;
+  }
+
+  private isActiveRecentMixed(): boolean {
+    const sec: LiveRecentEmoteSections = this.activeRecentSections();
+    return sec.inlineItems.length > 0 && sec.stickerItems.length > 0;
+  }
+
+  private isActiveRecentStickerFirst(): boolean {
+    return this.activeRecentSections().stickerFirst;
+  }
+
   private prefetchActiveInlineEmotes(): void {
     const pkg: LiveEmotePackage | null = this.activePkg();
-    if (pkg !== null && isLiveInlineEmotePkg(pkg.pkgType)) {
+    if (pkg === null) {
+      return;
+    }
+    if (isLiveRecentEmotePkg(pkg)) {
+      const inlineItems: LiveEmoteItem[] = partitionLiveRecentEmotes(pkg.emoticons).inlineItems;
+      if (inlineItems.length > 0) {
+        EmoteImageCache.prefetchLiveInlineEmotes(inlineItems);
+      }
+    } else if (isLiveInlineEmotePkg(pkg.pkgType)) {
       EmoteImageCache.prefetchLiveInlineEmotes(pkg.emoticons);
     }
   }
@@ -253,6 +324,16 @@ export struct LiveEmotePickerBar {
     if (pkg === null) {
       return '';
     }
+    if (isLiveRecentEmotePkg(pkg)) {
+      const sec: LiveRecentEmoteSections = partitionLiveRecentEmotes(pkg.emoticons);
+      if (sec.inlineItems.length > 0 && sec.stickerItems.length > 0) {
+        return '已按常用频率提前显示';
+      }
+      if (sec.inlineItems.length > 0) {
+        return '常用小表情 · 点按插入弹幕输入框';
+      }
+      return '常用表情 · 点按直接发送';
+    }
     if (isLiveInlineEmotePkg(pkg.pkgType)) {
       return '点按插入弹幕输入框';
     }
@@ -262,26 +343,69 @@ export struct LiveEmotePickerBar {
     return '点按直接发送表情';
   }
 
+  private tabIdOf(pkg: LiveEmotePackage): string {
+    if (isLiveRecentEmotePkg(pkg)) {
+      return 'live_emote_pkg_tab_recent';
+    }
+    return 'live_emote_pkg_tab_' + String(pkg.pkgType) + '_' + String(pkg.pkgId);
+  }
+
+  private handleSelectPkg(pkg: LiveEmotePackage, idx: number): void {
+    Haptics.tick();
+    const clickedKey: string = liveEmotePkgTabKey(pkg);
+    this.userPickedTab = true;
+    if (LiveEmoteUsageStore.getRevision() !== this.renderedUsageRev) {
+      this.rebuildDisplayPackages(clickedKey);
+    } else {
+      this.activePkgIdx = idx;
+      this.activePkgKey = clickedKey;
+      this.prefetchActiveInlineEmotes();
+    }
+    this.gridScroller.scrollEdge(Edge.Top);
+  }
+
+  private handleClearRecent(): void {
+    Haptics.soft();
+    LiveEmoteUsageStore.clearCurrentAccount();
+    this.userPickedTab = false;
+    this.activePkgKey = '';
+    this.rebuildDisplayPackages();
+    this.tabScroller.scrollEdge(Edge.Start);
+    this.gridScroller.scrollEdge(Edge.Top);
+    Toast.info('已清空直播常用表情');
+  }
+
+  private isEmoteLockedInCurrentRoom(em: LiveEmoteItem): boolean {
+    const originPkg: LiveEmotePackage | null = findOriginLiveEmotePackage(this.rawPackages, em);
+    if (originPkg !== null) {
+      return isLiveEmoteLocked(em, originPkg);
+    }
+    return isLiveEmoteLocked(em, this.activePkg() ?? undefined);
+  }
+
   private handleTapEmote(em: LiveEmoteItem): void {
-    const pkg: LiveEmotePackage | null = this.activePkg();
-    if (pkg === null) {
+    const originPkg: LiveEmotePackage | null = findOriginLiveEmotePackage(this.rawPackages, em);
+    const effectivePkg: LiveEmotePackage | null = originPkg !== null ? originPkg : this.activePkg();
+    if (effectivePkg === null) {
       return;
     }
-    if (isLiveEmoteLocked(em, pkg)) {
+    if (isLiveEmoteLocked(em, effectivePkg)) {
       Haptics.soft();
-      Toast.info(resolveLiveEmoteLockHint(em, pkg));
+      Toast.info(resolveLiveEmoteLockHint(em, effectivePkg));
       return;
     }
     Haptics.tick();
-    if (isLiveInlineEmotePkg(pkg.pkgType)) {
+    if (isLiveInlineEmotePkg(em.pkgType)) {
       const tok: string = em.emoji.trim();
       if (tok === '') {
         Toast.err('该表情标识缺失，暂无法输入');
         return;
       }
+      // 立即落盘记忆，但不原地重排当前可见网格，避免连续点选多个小表情时发生跳位误触
+      LiveEmoteUsageStore.recordInlinePick(em);
       this.onPickInline(tok);
     } else {
-      this.onSendSticker(em, pkg);
+      this.onSendSticker(em, effectivePkg);
     }
   }
 
@@ -328,13 +452,17 @@ export struct LiveEmotePickerBar {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        // 顶部表情包分组栏（带封面图标 + 包名，覆盖通用小表情、房间专属与收藏集/装扮包）
+        // 顶部表情包分组栏（有使用记录时首栏置顶「常用」分组，其余覆盖通用小表情、房间专属与收藏集/装扮包）
         Row({ space: 6 }) {
-          Scroll() {
+          Scroll(this.tabScroller) {
             Row({ space: 6 }) {
               ForEach(this.packages, (pkg: LiveEmotePackage, idx: number) => {
                 Row({ space: 4 }) {
-                  if (pkg.currentCover !== '') {
+                  if (isLiveRecentEmotePkg(pkg)) {
+                    SymbolGlyph(this.activePkgIdx === idx ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock'))
+                      .fontSize(13)
+                      .fontColor([this.activePkgIdx === idx ? Tokens.accentInk : this.tabIdleFg()])
+                  } else if (pkg.currentCover !== '') {
                     Image(pkg.currentCover)
                       .width(16)
                       .height(16)
@@ -347,16 +475,13 @@ export struct LiveEmotePickerBar {
                     .fontColor(this.activePkgIdx === idx ? Tokens.accentInk : this.tabIdleFg())
                     .maxLines(1)
                 }
-                .id('live_emote_pkg_tab_' + String(pkg.pkgType) + '_' + String(pkg.pkgId))
+                .id(this.tabIdOf(pkg))
                 .padding({ left: 8, right: 9, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(this.activePkgIdx === idx ? Tokens.accent : this.tabIdleBg())
                 .alignItems(VerticalAlign.Center)
                 .onClick(() => {
-                  Haptics.tick();
-                  this.activePkgIdx = idx;
-                  this.prefetchActiveInlineEmotes();
-                  this.gridScroller.scrollEdge(Edge.Top);
+                  this.handleSelectPkg(pkg, idx);
                 })
               }, (pkg: LiveEmotePackage) => 'lpkg_' + String(pkg.pkgType) + '_' + String(pkg.pkgId))
             }
@@ -370,37 +495,173 @@ export struct LiveEmotePickerBar {
         .alignItems(VerticalAlign.Center)
 
         if (this.activeHintText() !== '') {
-          Row() {
+          Row({ space: 8 }) {
             Text(this.activeHintText())
               .fontSize(10.5)
               .fontColor(this.hintFg())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (this.isActiveRecentPkg()) {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(10.5)
+                  .fontColor([this.hintFg()])
+                Text('清空')
+                  .fontSize(10.5)
+                  .fontColor(this.hintFg())
+              }
+              .id('live_emote_recent_clear_btn')
+              .accessibilityText('清空直播常用表情')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(Tokens.rPill)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.handleClearRecent();
+              })
+            }
           }
           .width('100%')
           .padding({ left: 2, right: 2 })
+          .alignItems(VerticalAlign.Center)
         }
 
-        // 表情网格（按 pkgType 与宽高比自适应：行内小表情 / 官方宽幅贴纸 / 房间与收藏集方图贴纸）
+        // 表情网格：常用分组在同时包含小表情与贴纸时按分区清晰排布（最常用类型置顶），普通包内部也已将常用表情提前
         Scroll(this.gridScroller) {
-          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-            ForEach(this.activeEmotes(), (em: LiveEmoteItem, idx: number) => {
-              LiveEmoteGridCell({
-                itemUrl: em.url,
-                itemLabel: em.emoji,
-                isInline: isLiveInlineEmotePkg(em.pkgType),
-                isWideBanner: !isLiveInlineEmotePkg(em.pkgType) && isLiveEmoteWideBanner(em),
-                compactCols: this.compact,
-                locked: isLiveEmoteLocked(em, this.activePkg() ?? undefined),
-                glassActive: this.glassActive,
-                cellId: 'live_emote_cell_' + String(em.pkgType) + '_' + String(em.pkgId) + '_' + String(idx),
-                onTap: () => {
-                  this.handleTapEmote(em);
+          Column() {
+            if (this.isActiveRecentPkg() && this.isActiveRecentMixed()) {
+              Column({ space: 6 }) {
+                if (this.isActiveRecentStickerFirst()) {
+                  Text('大表情 · 点按直发')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hintFg())
+                    .width('100%')
+                    .padding({ left: 2 })
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                    ForEach(this.activeRecentStickerEmotes(), (em: LiveEmoteItem, idx: number) => {
+                      LiveEmoteGridCell({
+                        itemUrl: em.url,
+                        itemLabel: em.emoji,
+                        isInline: false,
+                        isWideBanner: isLiveEmoteWideBanner(em),
+                        compactCols: this.compact,
+                        locked: false,
+                        glassActive: this.glassActive,
+                        cellId: 'live_emote_recent_sticker_' + String(idx),
+                        onTap: () => {
+                          this.handleTapEmote(em);
+                        }
+                      })
+                    }, (em: LiveEmoteItem) => 'lrec_s_' + resolveLiveEmoteUsageKey(em))
+                  }
+                  .width('100%')
+
+                  Text('小表情 · 点按插入')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hintFg())
+                    .width('100%')
+                    .padding({ left: 2, top: 2 })
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                    ForEach(this.activeRecentInlineEmotes(), (em: LiveEmoteItem, idx: number) => {
+                      LiveEmoteGridCell({
+                        itemUrl: em.url,
+                        itemLabel: em.emoji,
+                        isInline: true,
+                        isWideBanner: false,
+                        compactCols: this.compact,
+                        locked: false,
+                        glassActive: this.glassActive,
+                        cellId: 'live_emote_recent_inline_' + String(idx),
+                        onTap: () => {
+                          this.handleTapEmote(em);
+                        }
+                      })
+                    }, (em: LiveEmoteItem) => 'lrec_i_' + resolveLiveEmoteUsageKey(em))
+                  }
+                  .width('100%')
+                } else {
+                  Text('小表情 · 点按插入')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hintFg())
+                    .width('100%')
+                    .padding({ left: 2 })
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                    ForEach(this.activeRecentInlineEmotes(), (em: LiveEmoteItem, idx: number) => {
+                      LiveEmoteGridCell({
+                        itemUrl: em.url,
+                        itemLabel: em.emoji,
+                        isInline: true,
+                        isWideBanner: false,
+                        compactCols: this.compact,
+                        locked: false,
+                        glassActive: this.glassActive,
+                        cellId: 'live_emote_recent_inline_' + String(idx),
+                        onTap: () => {
+                          this.handleTapEmote(em);
+                        }
+                      })
+                    }, (em: LiveEmoteItem) => 'lrec_i_' + resolveLiveEmoteUsageKey(em))
+                  }
+                  .width('100%')
+
+                  Text('大表情 · 点按直发')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hintFg())
+                    .width('100%')
+                    .padding({ left: 2, top: 2 })
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                    ForEach(this.activeRecentStickerEmotes(), (em: LiveEmoteItem, idx: number) => {
+                      LiveEmoteGridCell({
+                        itemUrl: em.url,
+                        itemLabel: em.emoji,
+                        isInline: false,
+                        isWideBanner: isLiveEmoteWideBanner(em),
+                        compactCols: this.compact,
+                        locked: false,
+                        glassActive: this.glassActive,
+                        cellId: 'live_emote_recent_sticker_' + String(idx),
+                        onTap: () => {
+                          this.handleTapEmote(em);
+                        }
+                      })
+                    }, (em: LiveEmoteItem) => 'lrec_s_' + resolveLiveEmoteUsageKey(em))
+                  }
+                  .width('100%')
                 }
-              })
-            }, (em: LiveEmoteItem) => 'lem_' + String(em.pkgType) + '_' + String(em.pkgId) + '_' + (em.emoticonUnique !== '' ? em.emoticonUnique : em.emoji))
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            } else {
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(this.activeEmotes(), (em: LiveEmoteItem, idx: number) => {
+                  LiveEmoteGridCell({
+                    itemUrl: em.url,
+                    itemLabel: em.emoji,
+                    isInline: isLiveInlineEmotePkg(em.pkgType),
+                    isWideBanner: !isLiveInlineEmotePkg(em.pkgType) && isLiveEmoteWideBanner(em),
+                    compactCols: this.compact,
+                    locked: this.isEmoteLockedInCurrentRoom(em),
+                    glassActive: this.glassActive,
+                    cellId: this.isActiveRecentPkg()
+                      ? ('live_emote_recent_cell_' + String(idx))
+                      : ('live_emote_cell_' + String(em.pkgType) + '_' + String(em.pkgId) + '_' + String(idx)),
+                    onTap: () => {
+                      this.handleTapEmote(em);
+                    }
+                  })
+                }, (em: LiveEmoteItem) => (this.isActiveRecentPkg()
+                  ? ('lrec_' + resolveLiveEmoteUsageKey(em))
+                  : ('lem_' + String(em.pkgType) + '_' + String(em.pkgId) + '_' + (em.emoticonUnique !== '' ? em.emoticonUnique : em.emoji))))
+              }
+              .width('100%')
+            }
           }
           .width('100%')
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
         .height(this.compact ? 116 : 154)

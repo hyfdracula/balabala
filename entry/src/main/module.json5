@@ -21,7 +21,6 @@
     ],
     "querySchemes": [
       "https",
-      "qqopenapi",
       "weixin",
       "wxopensdk"
     ],

@@ -121,7 +121,6 @@ import {
 } from '../feature/settings/SettingsFilterAiPages';
 import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
 import { SettingsWechatSharePage } from '../feature/settings/SettingsWechatSharePage';
-import { SettingsQqSharePage } from '../feature/settings/SettingsQqSharePage';
 import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
 import { XiaoXingAssistantPage } from '../feature/settings/XiaoXingAssistantPage';
 import {
@@ -3229,8 +3228,6 @@ struct Index {
       SettingsWebDavPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_wechat_share') {
       SettingsWechatSharePage({ anchorId: extractSettingsAnchor(param) })
-    } else if (name === 'settings_qq_share') {
-      SettingsQqSharePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_feedback') {
       SettingsFeedbackPage({
         draftKind: extractFeedbackDraftKind(param),

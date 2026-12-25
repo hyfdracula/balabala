@@ -197,10 +197,6 @@ import {
   normalizePlayerToastHintsOn
 } from '../../common/PlaybackToastPolicy';
 import {
-  QQ_SHARE_STYLE_DEFAULT,
-  normalizeQqShareStyle
-} from '../../common/QqShareProtocol';
-import {
   WECHAT_SHARE_SCENE_DEFAULT,
   WECHAT_SHARE_STYLE_DEFAULT,
   normalizeWechatShareScene,
@@ -241,6 +237,11 @@ import {
   DanmakuFontManager,
   normalizeDanmakuFontFamily
 } from '../danmaku/DanmakuFontManager';
+import {
+  LiveEmoteUsageEntry,
+  parseLiveEmoteUsageJson,
+  serializeLiveEmoteUsage
+} from '../live/LiveEmoteUsageHelpers';
 import {
   BackupDecryptResult,
   BackupImportStrategy,
@@ -304,7 +305,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'home_feed', 'dyn_comment', 'search_prefs',
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
-  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'qq_share_ark', 'wifi_download',
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download',
   'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
@@ -412,6 +413,8 @@ interface RecentSeenPayload {
 const RECENT_FEED_SEEN_KEY: string = 'recent_feed_seen_v1';
 const RECENT_FEED_SEEN_PREFIX: string = 'recent_feed_seen_v2_';
 const RECENT_FEED_SEEN_IDS_KEY: string = 'recent_feed_seen_v2_ids';
+const LIVE_EMOTE_USAGE_PREFIX: string = 'live_emote_usage_v1_';
+const LIVE_EMOTE_USAGE_IDS_KEY: string = 'live_emote_usage_v1_ids';
 const MAX_RECENT_SEEN_STORY: number = 2000;
 const MAX_RECENT_SEEN_RCMD: number = 800;
 const MAX_RECENT_WATCHED: number = 3000;
@@ -820,9 +823,6 @@ export interface AppSettings extends DockCustomSnapshot {
   // 通用（不含云空间）
   openBiliLinks: boolean;
   clipboardLinkPrompt: boolean; // 切回首页时零权限探测剪贴板链接并展示安全「粘贴直达」悬浮条
-  qqShareAppId: string; // QQ 互联开放平台移动应用 AppID（纯数字，留空则走内置或回退封面图卡）
-  qqShareAppKey: string; // QQ 互联 AppKey（用于本地 HMAC-SHA1 计算 Ark 分享签名；加密备份时走 AES-256-GCM 保护）
-  qqShareStyle: string; // 'ark_card' (msg_style=0 Ark 图文卡片，默认) | 'big_image' (msg_style=6 QQ 大图海报)
   wechatShareAppId: string; // 微信开放平台移动应用 AppID（wx 开头 18 位十六进制，留空则走内置或引导使用封面图卡）
   wechatShareStyle: string; // 'webpage_card' (WXWebpageObject 原生带封面链接卡片，默认) | 'poster_image' (WXImageObject 封面海报直发)
   wechatShareScene: string; // 'session' (微信好友会话，默认) | 'timeline' (朋友圈)
@@ -1219,9 +1219,6 @@ export function defaultAppSettings(): AppSettings {
 
     openBiliLinks: true,
     clipboardLinkPrompt: CLIPBOARD_LINK_PROMPT_DEFAULT,
-    qqShareAppId: '',
-    qqShareAppKey: '',
-    qqShareStyle: QQ_SHARE_STYLE_DEFAULT,
     wechatShareAppId: '',
     wechatShareStyle: WECHAT_SHARE_STYLE_DEFAULT,
     wechatShareScene: WECHAT_SHARE_SCENE_DEFAULT,
@@ -2306,9 +2303,6 @@ export class PrefsStore {
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
         out.clipboardLinkPrompt = mergeBool('clipboardLinkPrompt', def.clipboardLinkPrompt);
-        out.qqShareAppId = mergeStr('qqShareAppId', def.qqShareAppId).trim();
-        out.qqShareAppKey = mergeStr('qqShareAppKey', def.qqShareAppKey).trim();
-        out.qqShareStyle = normalizeQqShareStyle(mergeStr('qqShareStyle', def.qqShareStyle));
         out.wechatShareAppId = mergeStr('wechatShareAppId', def.wechatShareAppId).trim();
         out.wechatShareStyle = normalizeWechatShareStyle(mergeStr('wechatShareStyle', def.wechatShareStyle));
         out.wechatShareScene = normalizeWechatShareScene(mergeStr('wechatShareScene', def.wechatShareScene));
@@ -4751,7 +4745,6 @@ export class PrefsStore {
     cloned.webDavPass = '';
     cloned.aiApiKey = '';
     cloned.asrApiKey = '';
-    cloned.qqShareAppKey = '';
     cloned.danmakuCustomFontPath = sanitizeBackupFontPath(cloned.danmakuCustomFontPath);
     return JSON.stringify(cloned, null, 2);
   }
@@ -4827,8 +4820,7 @@ export class PrefsStore {
       enc = await encryptBackupSecrets(
         {
           aiApiKey: cfg.aiApiKey.trim(),
-          asrApiKey: cfg.asrApiKey.trim(),
-          qqShareAppKey: cfg.qqShareAppKey.trim()
+          asrApiKey: cfg.asrApiKey.trim()
         },
         passphrase
       );
@@ -4902,7 +4894,6 @@ export class PrefsStore {
     const encSecrets: EncryptedBackupSecrets | null = extractEncryptedSecretsFromObject(parsed);
     let decryptedAiKey: string = '';
     let decryptedAsrKey: string = '';
-    let decryptedQqKey: string = '';
     let restoredApiKeys: boolean = false;
 
     if (encSecrets !== null && !skipEncryptedSecrets) {
@@ -4925,8 +4916,7 @@ export class PrefsStore {
       }
       decryptedAiKey = dec.secrets.aiApiKey;
       decryptedAsrKey = dec.secrets.asrApiKey;
-      decryptedQqKey = dec.secrets.qqShareAppKey !== undefined ? dec.secrets.qqShareAppKey : '';
-      restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '' || decryptedQqKey !== '';
+      restoredApiKeys = decryptedAiKey !== '' || decryptedAsrKey !== '';
     }
 
     const prev: AppSettings = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
@@ -4937,7 +4927,6 @@ export class PrefsStore {
     const savedFile: string = prev.webDavFileName;
     const savedAiKey: string = prev.aiApiKey;
     const savedAsrKey: string = prev.asrApiKey;
-    const savedQqKey: string = prev.qqShareAppKey;
     const savedSponsorUserId: string = prev.sponsorUserId;
 
     const ok: boolean = PrefsStore.importSettingsJson(clean, strategy);
@@ -4947,8 +4936,7 @@ export class PrefsStore {
 
     const restored: AppSettings = PrefsStore.settings();
     const hadPlainKeys: boolean = restored.aiApiKey.trim() !== '' ||
-      restored.asrApiKey.trim() !== '' ||
-      restored.qqShareAppKey.trim() !== '';
+      restored.asrApiKey.trim() !== '';
     const mergedDav: WebDavRestoredConfig = mergeRestoredWebDavConfig(
       restored.webDavUrl,
       restored.webDavRemoteDir,
@@ -4976,11 +4964,6 @@ export class PrefsStore {
       restored.asrApiKey = decryptedAsrKey;
     } else if (restored.asrApiKey === '' && savedAsrKey !== '') {
       restored.asrApiKey = savedAsrKey;
-    }
-    if (decryptedQqKey !== '') {
-      restored.qqShareAppKey = decryptedQqKey;
-    } else if (restored.qqShareAppKey === '' && savedQqKey !== '') {
-      restored.qqShareAppKey = savedQqKey;
     }
     if (restored.sponsorUserId.trim() === '' && savedSponsorUserId.trim() !== '') {
       restored.sponsorUserId = savedSponsorUserId;
@@ -5648,5 +5631,85 @@ export class PrefsStore {
       return;
     }
     PrefsStore.putStr('listen_queue_snap_v1', serializeAudioQueueSnapshot(snap));
+  }
+
+  private static liveEmoteUsageStorageKey(identity: string): string {
+    const clean: string = identity.trim().replace(/[^A-Za-z0-9_]/g, '_');
+    return LIVE_EMOTE_USAGE_PREFIX + (clean !== '' ? clean : 'guest');
+  }
+
+  private static rememberLiveEmoteUsageIdentity(identity: string): void {
+    const clean: string = identity.trim().replace(/[^A-Za-z0-9_]/g, '_');
+    const norm: string = clean !== '' ? clean : 'guest';
+    const raw: string = PrefsStore.getStr(LIVE_EMOTE_USAGE_IDS_KEY, '');
+    const list: string[] = [];
+    if (raw !== '') {
+      try {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < parsed.length; i++) {
+            if (typeof parsed[i] === 'string' && parsed[i] !== '' && list.indexOf(parsed[i]) < 0) {
+              list.push(parsed[i]);
+            }
+          }
+        }
+      } catch (_e) {
+      }
+    }
+    if (list.indexOf(norm) < 0) {
+      list.push(norm);
+      if (list.length > 16) {
+        list.splice(0, list.length - 16);
+      }
+      PrefsStore.putStr(LIVE_EMOTE_USAGE_IDS_KEY, JSON.stringify(list));
+    }
+  }
+
+  static loadLiveEmoteUsage(identity: string): LiveEmoteUsageEntry[] {
+    const raw: string = PrefsStore.getStr(PrefsStore.liveEmoteUsageStorageKey(identity), '');
+    return parseLiveEmoteUsageJson(raw, Date.now());
+  }
+
+  static saveLiveEmoteUsage(identity: string, entries: LiveEmoteUsageEntry[]): void {
+    if (PrefsStore.pref === null) {
+      return;
+    }
+    const key: string = PrefsStore.liveEmoteUsageStorageKey(identity);
+    try {
+      PrefsStore.pref.putSync(key, serializeLiveEmoteUsage(entries));
+      PrefsStore.rememberLiveEmoteUsageIdentity(identity);
+      PrefsStore.flushPrefSync();
+    } catch (_e) {
+    }
+  }
+
+  static clearLiveEmoteUsage(identity?: string): void {
+    if (PrefsStore.pref === null) {
+      return;
+    }
+    try {
+      if (identity !== undefined && identity.trim() !== '') {
+        PrefsStore.pref.putSync(PrefsStore.liveEmoteUsageStorageKey(identity), '[]');
+      } else {
+        const raw: string = PrefsStore.getStr(LIVE_EMOTE_USAGE_IDS_KEY, '');
+        if (raw !== '') {
+          try {
+            const parsed = JSON.parse(raw) as string[];
+            if (Array.isArray(parsed)) {
+              for (let i = 0; i < parsed.length; i++) {
+                if (typeof parsed[i] === 'string' && parsed[i] !== '') {
+                  PrefsStore.pref.putSync(PrefsStore.liveEmoteUsageStorageKey(parsed[i]), '[]');
+                }
+              }
+            }
+          } catch (_pe) {
+          }
+        }
+        PrefsStore.pref.putSync(PrefsStore.liveEmoteUsageStorageKey('guest'), '[]');
+        PrefsStore.pref.putSync(LIVE_EMOTE_USAGE_IDS_KEY, '[]');
+      }
+      PrefsStore.flushPrefSync();
+    } catch (_e) {
+    }
   }
 }

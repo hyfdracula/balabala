@@ -27,6 +27,7 @@ import {
   SharePixelSize,
   ShareVideoPayload,
   buildShareCardCopy,
+  buildSharePosterFilename,
   buildShareThumbFilename,
   computeBoundedImageSize,
   resolveShareCoverSource,
@@ -403,7 +404,7 @@ export class ShareHelper {
   ): Promise<PreparedShareAssets> {
     const cacheDir: string = ShareHelper.ensureShareCacheDir(ctx);
     const thumbFilePath: string = cacheDir + '/' + buildShareThumbFilename(copy.cacheKey);
-    const posterFilePath: string = cacheDir + '/card_' + copy.cacheKey + '.jpg';
+    const posterFilePath: string = cacheDir + '/' + buildSharePosterFilename(copy.cacheKey);
 
     let thumbBytes: Uint8Array | undefined = undefined;
     let thumbUri: string = '';
@@ -660,7 +661,7 @@ export class ShareHelper {
     }
   }
 
-  /** 为 QQ 大图卡片等外部通道复用离屏 760x740 高清封面二维码海报渲染并返回临时可读 fileUri */
+  /** 为外部应用分享通道复用离屏 760x740 高清封面二维码海报渲染并返回临时可读 fileUri */
   static async preparePosterCardUri(
     ctx: common.UIAbilityContext,
     payload: ShareVideoPayload

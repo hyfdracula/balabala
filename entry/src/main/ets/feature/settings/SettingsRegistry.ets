@@ -118,7 +118,6 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接', subtitle: 'QQ / 微信 / 浏览器 / 系统分享唤起引导与首页剪贴板直达' },
       { id: 'wechat_share_card', title: '微信链接分享卡片', subtitle: '微信开放平台 AppID 配置、带封面缩略图链接卡片与系统分享限制说明' },
-      { id: 'qq_share_ark', title: 'QQ Ark 图片分享卡片', subtitle: 'QQ 互联 AppID / AppKey 配置与 Ark 图文卡片 / 高清大图分享形态' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
@@ -1344,17 +1343,6 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     anchorId: 'wx_creds',
     basic: false,
     simpleId: 'wechat_share_card'
-  },
-  {
-    id: 'sr_qq_share_ark',
-    title: 'QQ Ark 图片分享卡片（QQ 互联 AppID / AppKey / Ark 图文卡片 / 大图海报）',
-    subtitle: '同步与通用 → QQ Ark 图片分享卡片',
-    keywords: 'QQ qq 分享 卡片 ark Ark ARK 图片卡片 图文卡片 大图海报 QQ互联 AppID appid AppKey appkey 转发 封面卡片 签名',
-    group: '同步与通用',
-    route: 'settings_qq_share',
-    anchorId: 'qq_creds',
-    basic: false,
-    simpleId: 'qq_share_ark'
   },
   {
     id: 'sr_quick_fav',

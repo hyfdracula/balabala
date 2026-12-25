@@ -71,6 +71,7 @@ import {
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
 import { shouldReviveLiveWsOnForeground } from '../../core/danmaku/DanmakuResilienceRules';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
+import { LiveEmoteUsageStore } from '../../core/live/LiveEmoteUsageStore';
 import {
   collectLiveMentionCandidates,
   extractInlineEmoteUrlMap,
@@ -2947,6 +2948,7 @@ export struct LivePlayerPage {
         this.liveColorBarOpen = false;
         this.liveMentionOpen = false;
         this.liveReplyTarget = null;
+        LiveEmoteUsageStore.recordSentMessageInlineEmotes(rid, msg, res.inlineEmotes);
         const nowMs: number = Date.now();
         this.lastLiveSentMark = { text: msg, emoticonUnique: '', idStr: res.idStr, sentAtMs: nowMs };
         const inlineUrls: Record<string, string> | undefined = extractInlineEmoteUrlMap(
@@ -3022,6 +3024,7 @@ export struct LivePlayerPage {
         this.liveEmoteOpen = false;
         this.liveColorBarOpen = false;
         this.liveMentionOpen = false;
+        LiveEmoteUsageStore.recordStickerUse(item);
         const nowMs: number = Date.now();
         this.lastLiveSentMark = { text: item.emoji, emoticonUnique: unique, idStr: res.idStr, sentAtMs: nowMs };
         const selfIdentity: LiveSelfSenderIdentity = this.resolveSelfSenderIdentity(res);

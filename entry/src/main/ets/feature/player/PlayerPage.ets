@@ -69,7 +69,6 @@ import {
   replaceFreshStoryRoute
 } from '../../common/NavRouteHelper';
 import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
-import { QqShareHelper, QqShareLaunchOutcome } from '../../common/QqShareHelper';
 import { WechatShareHelper, WechatShareLaunchOutcome } from '../../common/WechatShareHelper';
 import { ShareVideoPayload } from '../../common/ShareCardRules';
 import { ShareHelper } from '../../common/ShareHelper';
@@ -18114,44 +18113,6 @@ export struct PlayerPage {
     this.stack.pushPathByName('settings_wechat_share', null);
   }
 
-  private triggerShareQqArkCard(): void {
-    const url: string = this.currentShareUrl();
-    if (url === '') {
-      Toast.info('分享链接尚未就绪');
-      return;
-    }
-    Haptics.tap();
-    this.shareSheetOpen = false;
-    const payload: ShareVideoPayload = this.buildCurrentSharePayload(url);
-    void QqShareHelper.shareVideoArkCard(payload).then((res: QqShareLaunchOutcome) => {
-      if (this.pageDisposed) {
-        return;
-      }
-      if (res.ok) {
-        this.bumpLocalShareStat();
-        Toast.ok(res.message);
-      } else if (res.status === 'not_configured') {
-        Toast.info(res.message);
-        this.openQqShareSettingsPage();
-      } else if (res.status === 'qq_not_installed') {
-        Toast.info('未检测到手机 QQ 客户端，已改用封面图卡系统分享');
-        void ShareHelper.shareVideoPosterCard(payload).then((fallbackOk: boolean) => {
-          if (fallbackOk && !this.pageDisposed) {
-            this.bumpLocalShareStat();
-          }
-        });
-      } else if (res.status !== 'busy') {
-        Toast.err(res.message);
-      }
-    });
-  }
-
-  private openQqShareSettingsPage(): void {
-    this.shareSheetOpen = false;
-    this.leaveFullscreenForSubPage();
-    this.stack.pushPathByName('settings_qq_share', null);
-  }
-
   @Builder
   shareSheet() {
     PlayerShareSheetView({
@@ -18202,12 +18163,6 @@ export struct PlayerPage {
       },
       onOpenWechatShareSettings: () => {
         this.openWechatShareSettingsPage();
-      },
-      onShareQqArkCard: () => {
-        this.triggerShareQqArkCard();
-      },
-      onOpenQqShareSettings: () => {
-        this.openQqShareSettingsPage();
       },
       onCopyLink: () => {
         const link: string = this.currentShareUrl();

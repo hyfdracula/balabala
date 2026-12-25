@@ -12,6 +12,16 @@ export const SHARE_SQUARE_THUMB_PRIMARY_EDGE: number = 240;
 export const SHARE_SQUARE_THUMB_FALLBACK_EDGE: number = 160;
 export const SHARE_SQUARE_THUMB_URI_MAX_EDGE: number = 400;
 export const SHARE_POSTER_COVER_MAX_EDGE: number = 760;
+export const SHARE_POSTER_WIDTH: number = 760;
+export const SHARE_POSTER_HEIGHT: number = 740;
+export const SHARE_POSTER_COVER_HEIGHT: number = 428;
+export const SHARE_POSTER_SAFE_PAD_X: number = 38;
+export const SHARE_POSTER_QR_BOX_SIZE: number = 192;
+export const SHARE_POSTER_FOOTER_CHIP_HEIGHT: number = 34;
+export const SHARE_POSTER_FOOTER_CHIP_GAP: number = 10;
+export const SHARE_POSTER_BADGE_MAX_TEXT_W: number = 128;
+export const SHARE_POSTER_META_MAX_TEXT_W: number = 220;
+export const SHARE_POSTER_DURATION_MAX_TEXT_W: number = 160;
 export const SHARE_CACHE_MAX_FILES: number = 12;
 export const SHARE_THUMB_QUALITIES: number[] = [72, 52, 34, 20];
 export const SHARE_THUMB_FALLBACK_QUALITIES: number[] = [45, 25];
@@ -50,6 +60,48 @@ export interface ShareCropRect {
 export interface ShareSquareThumbPlan {
   crop: ShareCropRect;
   targetEdge: number;
+}
+
+export interface SharePosterRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SharePosterLayoutInput {
+  titleLineCount: number;
+  badgeTextWidth: number;
+  hasBadge: boolean;
+  metaCodeTextWidth: number;
+  hasMetaCode: boolean;
+  durationTextWidth: number;
+  hasDuration: boolean;
+  hasRealQr: boolean;
+}
+
+export interface SharePosterLayout {
+  cardWidth: number;
+  cardHeight: number;
+  coverRect: SharePosterRect;
+  scrimRect: SharePosterRect | null;
+  durationRect: SharePosterRect | null;
+  dividerY: number;
+  qrBoxRect: SharePosterRect;
+  qrCaptionCenterX: number;
+  qrCaptionCenterY: number;
+  qrCaptionText: string;
+  leftX: number;
+  leftMaxW: number;
+  titleTop: number;
+  titleLineStep: number;
+  ownerY: number;
+  footerY: number;
+  footerChipH: number;
+  badgeRect: SharePosterRect | null;
+  badgeMaxTextW: number;
+  metaCodeRect: SharePosterRect | null;
+  metaCodeMaxTextW: number;
 }
 
 export interface ShareCardCopyModel {
@@ -219,6 +271,128 @@ export function resolveShareStorageBaseDir(filesDir: string, cacheDir: string): 
 export function buildShareThumbFilename(cacheKey: string): string {
   const cleanKey: string = cacheKey.trim() !== '' ? cacheKey.trim() : 'default';
   return 'thumb_sq_' + cleanKey + '.jpg';
+}
+
+/** 构造封面图卡海报缓存文件名（与旧版左上角压图角标 card_*.jpg 隔离，避免系统/三方预览缓存串用） */
+export function buildSharePosterFilename(cacheKey: string): string {
+  const cleanKey: string = cacheKey.trim() !== '' ? cacheKey.trim() : 'default';
+  return 'card_v2_' + cleanKey + '.jpg';
+}
+
+function clampNonNegativeFinite(val: number): number {
+  if (!Number.isFinite(val) || val < 0) {
+    return 0;
+  }
+  return val;
+}
+
+/**
+ * 计算 760x740 分享封面图卡纯几何布局：
+ * - 顶部 16:9 封面区域严格禁止叠加左上角品牌角标（哔哩哔哩 / 番剧 / 直播），避免遮挡 UP 主封面内置标题与关键画面；
+ * - 品牌/分区标签下移至底部白色信息栏左下方，与 BV/ep/房间号胶囊并排并与右侧「长按扫码观看」垂直中线对齐；
+ * - 仅在存在视频时长时于封面右下角绘制轻量暗底渐层与时长胶囊，直播等无时长场景保持 100% 洁净封面。
+ */
+export function computeSharePosterLayout(input: SharePosterLayoutInput): SharePosterLayout {
+  const cardW: number = SHARE_POSTER_WIDTH;
+  const cardH: number = SHARE_POSTER_HEIGHT;
+  const coverH: number = SHARE_POSTER_COVER_HEIGHT;
+  const padX: number = SHARE_POSTER_SAFE_PAD_X;
+  const qrSize: number = SHARE_POSTER_QR_BOX_SIZE;
+  const chipH: number = SHARE_POSTER_FOOTER_CHIP_HEIGHT;
+  const chipGap: number = SHARE_POSTER_FOOTER_CHIP_GAP;
+
+  const coverRect: SharePosterRect = { x: 0, y: 0, w: cardW, h: coverH };
+
+  let scrimRect: SharePosterRect | null = null;
+  let durationRect: SharePosterRect | null = null;
+  if (input.hasDuration) {
+    const scrimH: number = 88;
+    scrimRect = { x: 0, y: coverH - scrimH, w: cardW, h: scrimH };
+    const durTextW: number = Math.min(
+      SHARE_POSTER_DURATION_MAX_TEXT_W,
+      clampNonNegativeFinite(input.durationTextWidth)
+    );
+    const durW: number = Math.ceil(durTextW) + 24;
+    const durH: number = 34;
+    durationRect = {
+      x: cardW - padX - durW,
+      y: coverH - 22 - durH,
+      w: durW,
+      h: durH
+    };
+  }
+
+  const qrBoxX: number = cardW - padX - qrSize;
+  const qrBoxY: number = coverH + 34;
+  const qrBoxRect: SharePosterRect = { x: qrBoxX, y: qrBoxY, w: qrSize, h: qrSize };
+
+  const leftX: number = padX;
+  const leftMaxW: number = qrBoxX - leftX - 24;
+  const titleTop: number = coverH + 38;
+  const titleLineStep: number = 42;
+  const ownerY: number = input.titleLineCount > 1 ? (coverH + 142) : (coverH + 104);
+
+  const footerY: number = cardH - 74;
+  const qrCaptionCenterX: number = qrBoxX + qrSize * 0.5;
+  const qrCaptionCenterY: number = footerY + Math.floor(chipH * 0.5);
+  const qrCaptionText: string = input.hasRealQr ? '长按扫码观看' : '打开 B 站搜索观看';
+
+  let badgeRect: SharePosterRect | null = null;
+  if (input.hasBadge) {
+    const badgeTextW: number = Math.min(
+      SHARE_POSTER_BADGE_MAX_TEXT_W,
+      clampNonNegativeFinite(input.badgeTextWidth)
+    );
+    const badgeW: number = Math.ceil(badgeTextW) + 24;
+    badgeRect = {
+      x: leftX,
+      y: footerY,
+      w: badgeW,
+      h: chipH
+    };
+  }
+
+  const metaStartX: number = badgeRect !== null ? (badgeRect.x + badgeRect.w + chipGap) : leftX;
+  const metaAvailW: number = Math.max(0, leftX + leftMaxW - metaStartX);
+  const metaCodeMaxTextW: number = Math.max(0, Math.min(SHARE_POSTER_META_MAX_TEXT_W, metaAvailW - 24));
+  let metaCodeRect: SharePosterRect | null = null;
+  if (input.hasMetaCode && metaCodeMaxTextW >= 32) {
+    const codeTextW: number = Math.min(
+      metaCodeMaxTextW,
+      clampNonNegativeFinite(input.metaCodeTextWidth)
+    );
+    const codeW: number = Math.ceil(codeTextW) + 24;
+    metaCodeRect = {
+      x: metaStartX,
+      y: footerY,
+      w: codeW,
+      h: chipH
+    };
+  }
+
+  return {
+    cardWidth: cardW,
+    cardHeight: cardH,
+    coverRect: coverRect,
+    scrimRect: scrimRect,
+    durationRect: durationRect,
+    dividerY: coverH,
+    qrBoxRect: qrBoxRect,
+    qrCaptionCenterX: qrCaptionCenterX,
+    qrCaptionCenterY: qrCaptionCenterY,
+    qrCaptionText: qrCaptionText,
+    leftX: leftX,
+    leftMaxW: leftMaxW,
+    titleTop: titleTop,
+    titleLineStep: titleLineStep,
+    ownerY: ownerY,
+    footerY: footerY,
+    footerChipH: chipH,
+    badgeRect: badgeRect,
+    badgeMaxTextW: SHARE_POSTER_BADGE_MAX_TEXT_W,
+    metaCodeRect: metaCodeRect,
+    metaCodeMaxTextW: metaCodeMaxTextW
+  };
 }
 
 /** 格式化视频时长为 mm:ss 或 h:mm:ss */

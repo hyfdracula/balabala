@@ -17,7 +17,6 @@ import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
-import { QqShareHelper } from '../common/QqShareHelper';
 import { SafeArea } from '../common/SafeArea';
 import { StorageKeys } from '../common/StorageKeys';
 import { WechatShareHelper } from '../common/WechatShareHelper';
@@ -356,12 +355,9 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、QQ/微信 OpenSDK 分享回调与跨设备应用接续恢复 */
+  /** 支持系统/浏览器/微信/QQ 链接直达 B 站视频/番剧/直播/空间/短链、系统分享接收、微信 OpenSDK 分享回调与跨设备应用接续恢复 */
   private handleIncomingLink(want: Want): void {
-    // 0. 优先承接 QQ 互联 Ark 与微信 OpenSDK 分享回调，避免误走 B 站链接解析
-    if (QqShareHelper.handleCallbackWant(want)) {
-      return;
-    }
+    // 0. 优先承接微信 OpenSDK 分享回调，避免误走 B 站链接解析
     if (WechatShareHelper.handleCallbackWant(want)) {
       return;
     }

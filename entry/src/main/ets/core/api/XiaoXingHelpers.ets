@@ -31,7 +31,6 @@ export const XIAOXING_VALID_SETTING_ROUTES: string[] = [
   'settings_blacklist',
   'settings_webdav',
   'settings_wechat_share',
-  'settings_qq_share',
   'settings_feedback',
   'settings_simple_mode'
 ];
