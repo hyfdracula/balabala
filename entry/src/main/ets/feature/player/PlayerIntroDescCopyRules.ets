@@ -1,0 +1,183 @@
+/**
+ * 播放页 / 预览卡视频简介长按复制与自由选字纯逻辑策略（零 HarmonyOS SDK 依赖，支持 Node 单测）：
+ * - 统一管理简介区系统原生自由选字（部分文字单独复制）与原生扩展菜单「复制全文」文案及 ID；
+ * - 管理 `IntroDescCopyGuardState` 防穿透守卫状态机：
+ *   1. 折叠态轻点简介正文仍可平滑展开（遵守新旧体验并存原则）；
+ *   2. 展开态轻点简介正文不误折叠，支持双击选词、拖选手柄及点击外链，折叠由标题/箭头或底部「收起」按钮明确触发；
+ *   3. 激活选区或刚取消选区/刚完成复制/刚点外链的冷却窗口内，阻断任何展开/收起误触；
+ *   4. 仅在选区真正从激活变化（`active === true` 或 `true -> false`）时落冷却锚点，避免 ArkUI 偶发 `false -> false` 空回调误伤折叠态单击展开。
+ */
+
+export const INTRO_DESC_COPY_ALL_MENU_ID: string = 'balabala_intro_desc_copy_all';
+export const INTRO_DESC_COPY_ALL_MENU_LABEL: string = '复制全文';
+export const INTRO_DESC_COLLAPSED_MAX_LINES: number = 2;
+export const INTRO_DESC_EXPANDED_MAX_LINES: number = 0;
+export const INTRO_DESC_LINK_TAP_COOLDOWN_MS: number = 280;
+export const INTRO_DESC_SELECTION_TAP_COOLDOWN_MS: number = 420;
+
+export interface IntroDescCopyGuardState {
+  textSelecting: boolean;
+  selectingOnTouchDown: boolean;
+  lastLinkTapAt: number;
+  lastSelectionGuardAt: number;
+}
+
+export function createIntroDescCopyGuardState(): IntroDescCopyGuardState {
+  return {
+    textSelecting: false,
+    selectingOnTouchDown: false,
+    lastLinkTapAt: 0,
+    lastSelectionGuardAt: 0
+  };
+}
+
+/** 简介正文行上限：折叠态保持 2 行紧凑展示，展开态返回 0（交由 RichEmoteText 展示完整全文，消除旧 30 行硬截断） */
+export function resolveIntroDescMaxLines(descExpanded: boolean): number {
+  return descExpanded ? INTRO_DESC_EXPANDED_MAX_LINES : INTRO_DESC_COLLAPSED_MAX_LINES;
+}
+
+/** 当前视频/番剧简介是否存在可复制的有效正文 */
+export function shouldEnableIntroDescCopy(hasDetail: boolean, desc: string): boolean {
+  return hasDetail && desc.trim() !== '';
+}
+
+/** 是否展示展开态底部的「复制简介 / 收起」轻操作条（折叠态零视觉侵入，展开态一键可达） */
+export function shouldShowIntroDescCopyBar(hasDetail: boolean, desc: string, descExpanded: boolean): boolean {
+  return descExpanded && shouldEnableIntroDescCopy(hasDetail, desc);
+}
+
+/** 解析「复制全文 / 复制简介」应写入剪贴板的完整原始简介文本（保留内部换行与格式，拒绝纯空白） */
+export function resolveIntroDescCopyAllText(rawDesc: string): string {
+  if (rawDesc.trim() === '') {
+    return '';
+  }
+  return rawDesc;
+}
+
+/** 整段简介复制成功轻提示文案 */
+export function resolveIntroDescCopyAllToast(): string {
+  return '已复制全部简介';
+}
+
+/** 系统原生自由选字复制后的提示文案（区分选中部分片段与全选整段） */
+export function resolveIntroDescPartialCopyToast(copied: string, fullDesc: string): string {
+  const cleanCopied: string = copied.trim();
+  if (cleanCopied === '') {
+    return '';
+  }
+  const cleanFull: string = fullDesc.trim();
+  if (cleanFull !== '' && cleanCopied === cleanFull) {
+    return '已复制全部简介';
+  }
+  return '已复制选中内容';
+}
+
+/** 记录手指按下瞬间是否处于选字激活态，用于防止点击正文取消选区时同帧误触展开/收起 */
+export function markIntroDescTouchDown(state: IntroDescCopyGuardState): void {
+  state.selectingOnTouchDown = state.textSelecting;
+}
+
+/** 记录点击简介内可跳转链接，短时阻断外层展开/收起切换 */
+export function markIntroDescLinkTap(state: IntroDescCopyGuardState, nowMs: number): void {
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  if (ts > 0) {
+    state.lastLinkTapAt = ts;
+  }
+}
+
+/**
+ * 记录简介正文选区状态变更：
+ * 仅当进入选区（`active === true`）或刚退出真实选区（`wasActive === true && !active`）时刷新冷却锚点，
+ * 过滤无选区单击偶发的 `false -> false` 回调，防止误阻断折叠态轻点展开。
+ */
+export function markIntroDescSelectionChange(
+  state: IntroDescCopyGuardState,
+  active: boolean,
+  nowMs: number
+): boolean {
+  const wasActive: boolean = state.textSelecting;
+  state.textSelecting = active;
+  if (!active && !wasActive) {
+    return false;
+  }
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  if (ts > 0) {
+    state.lastSelectionGuardAt = ts;
+  }
+  return wasActive !== active;
+}
+
+/** 记录完成部分复制或整段复制后收尾状态 */
+export function markIntroDescCopied(state: IntroDescCopyGuardState, nowMs: number): void {
+  state.textSelecting = false;
+  state.selectingOnTouchDown = false;
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  if (ts > 0) {
+    state.lastSelectionGuardAt = ts;
+  }
+}
+
+/** 切视频 / 切页签 / 进全屏 / 销毁时清空全部瞬态选字守卫 */
+export function resetIntroDescCopyGuard(state: IntroDescCopyGuardState): void {
+  state.textSelecting = false;
+  state.selectingOnTouchDown = false;
+  state.lastLinkTapAt = 0;
+  state.lastSelectionGuardAt = 0;
+}
+
+function isWithinCooldown(anchorMs: number, nowMs: number, cooldownMs: number): boolean {
+  if (anchorMs <= 0 || !Number.isFinite(nowMs) || !Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+    return false;
+  }
+  const elapsed: number = nowMs - anchorMs;
+  return elapsed >= 0 && elapsed < cooldownMs;
+}
+
+/**
+ * 点击标题/统计/折叠箭头头部区时是否允许切换简介展开态：
+ * - 若当前处于选字态或刚取消选区/点链接，先拦截本次点击，避免取消选字时顺手折叠简介。
+ */
+export function shouldAllowIntroHeaderTapToggle(
+  state: IntroDescCopyGuardState,
+  nowMs: number,
+  selectionCooldownMs: number = INTRO_DESC_SELECTION_TAP_COOLDOWN_MS,
+  linkCooldownMs: number = INTRO_DESC_LINK_TAP_COOLDOWN_MS
+): boolean {
+  if (state.textSelecting) {
+    return false;
+  }
+  if (isWithinCooldown(state.lastLinkTapAt, nowMs, linkCooldownMs)) {
+    return false;
+  }
+  if (isWithinCooldown(state.lastSelectionGuardAt, nowMs, selectionCooldownMs)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 在简介正文区域发生单击（`parallelGesture(TapGesture)`）时是否允许触发展开：
+ * - 已展开时返回 `false`，避免阅读/双击选词/点链接边缘时误折叠；
+ * - 折叠态在非选区、非取消选区瞬间、非点击外链冷却期内返回 `true`，完整保留原有轻点展开体验。
+ */
+export function shouldAllowIntroDescBodyTapExpand(
+  state: IntroDescCopyGuardState,
+  descExpanded: boolean,
+  nowMs: number,
+  selectionCooldownMs: number = INTRO_DESC_SELECTION_TAP_COOLDOWN_MS,
+  linkCooldownMs: number = INTRO_DESC_LINK_TAP_COOLDOWN_MS
+): boolean {
+  if (descExpanded) {
+    return false;
+  }
+  if (state.textSelecting || state.selectingOnTouchDown) {
+    return false;
+  }
+  if (isWithinCooldown(state.lastLinkTapAt, nowMs, linkCooldownMs)) {
+    return false;
+  }
+  if (isWithinCooldown(state.lastSelectionGuardAt, nowMs, selectionCooldownMs)) {
+    return false;
+  }
+  return true;
+}

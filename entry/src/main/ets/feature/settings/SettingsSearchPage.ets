@@ -28,7 +28,12 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 
 /**
@@ -46,6 +51,7 @@ export struct SettingsSearchPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -266,10 +272,10 @@ export struct SettingsSearchPage {
                 }, (secId: SearchLandingSectionId) => 'sso_stable_' + secId)
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_order', this.pal))
-              .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'search_order', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -322,10 +328,10 @@ export struct SettingsSearchPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_display', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'search_display', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -388,10 +394,10 @@ export struct SettingsSearchPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'search_behavior', this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'search_behavior', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -430,10 +436,10 @@ export struct SettingsSearchPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-            .border(Mat.cardBorder(this.hdsOn, this.pal))
-            .shadow(Mat.cardShadow(this.hdsOn, this.pal))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -453,7 +459,7 @@ export struct SettingsSearchPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

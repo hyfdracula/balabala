@@ -1,7 +1,8 @@
 import { Haptics } from './Haptics';
 import { Mat } from './Mat';
 import { StorageKeys } from './StorageKeys';
-import { Tokens } from './Tokens';
+import { currentThemePalette } from './ThemeAppearance';
+import { ThemePalette, Tokens } from './Tokens';
 import { resolveSubReplyFabSizeVp } from '../core/comment/SubReplyInputPolicy';
 
 /**
@@ -9,11 +10,11 @@ import { resolveSubReplyFabSizeVp } from '../core/comment/SubReplyInputPolicy';
  * - 沉浸光感模式（非流畅档）由 Rosen 浓磨砂玻璃承接，保持透明防叠色；
  * - 经典实色或流畅档采用主题 surface 实底，在深浅色与纯黑模式下均保持清晰层次分离。
  */
-export function subReplyPopupCardBg(hdsOn: boolean, materialQuality: string): ResourceColor {
+export function subReplyPopupCardBg(hdsOn: boolean, materialQuality: string, pal?: ThemePalette): ResourceColor {
   if (hdsOn && materialQuality !== 'smooth') {
     return Color.Transparent;
   }
-  return Tokens.surface;
+  return pal !== undefined ? pal.surface : Tokens.surface;
 }
 
 /** 楼中楼弹出回复栏的浓磨砂玻璃背底效果（仅沉浸光感非流畅档启用） */
@@ -33,7 +34,8 @@ export function subReplyPopupCardEffect(
 export function subReplyPopupCardBorder(
   hdsOn: boolean,
   themeDark: boolean,
-  materialQuality: string
+  materialQuality: string,
+  pal?: ThemePalette
 ): BorderOptions {
   if (hdsOn && materialQuality !== 'smooth') {
     return {
@@ -43,7 +45,7 @@ export function subReplyPopupCardBorder(
   }
   return {
     width: { top: 0.5 },
-    color: Tokens.lineSoft
+    color: pal !== undefined ? pal.lineSoft : Tokens.lineSoft
   };
 }
 
@@ -89,6 +91,7 @@ export struct SubReplyFloatingFab {
 
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
   @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
   @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
@@ -187,7 +190,7 @@ export struct SubReplyFloatingFab {
           .width(10)
           .height(10)
           .borderRadius(5)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .backgroundColor(this.pal.accent)
           .border({ width: 1.5, color: this.themeDark ? '#FF171B24' : '#FFFFFFFF' })
           .margin({ top: 3, right: 3 })
           .hitTestBehavior(HitTestMode.None)
@@ -247,27 +250,28 @@ export struct SubReplyPopupBarHeader {
   onCollapse: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
 
   private ctrlBg(): ResourceColor {
     if (this.forceGlassCtrl) {
       return this.themeDark ? '#24FFFFFF' : '#18000000';
     }
-    return Tokens.surface2;
+    return this.pal.surface2;
   }
 
   private dimColor(): ResourceColor {
     if (this.forceGlassCtrl) {
       return this.themeDark ? '#C8D0DC' : '#4E535B';
     }
-    return Tokens.dim;
+    return this.pal.dim;
   }
 
   private dim2Color(): ResourceColor {
     if (this.forceGlassCtrl) {
       return this.themeDark ? '#9BA4B4' : '#6B7280';
     }
-    return Tokens.dim2;
+    return this.pal.dim2;
   }
 
   build() {
@@ -276,7 +280,7 @@ export struct SubReplyPopupBarHeader {
         Text('正在回复 @' + this.replyTargetName)
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .fontColor(this.pal.accent)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)

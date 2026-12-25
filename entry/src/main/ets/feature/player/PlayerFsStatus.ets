@@ -457,7 +457,7 @@ export struct PlayerFsClockTopBarPill {
   }
 }
 
-/** 全屏常驻模式下隐藏控制栏 / 锁屏时右上角的轻透状态微胶囊。 */
+/** 全屏常驻模式下隐藏控制栏 / 锁屏时右上角的轻透状态微胶囊（同步响应播放页按键缩放与极简外观）。 */
 @Component
 export struct PlayerFsClockFloatingBadge {
   @ObjectLink status: PlayerFsStatusModel;
@@ -465,19 +465,31 @@ export struct PlayerFsClockFloatingBadge {
   @Prop showBattery: boolean = false;
   @Prop showNetwork: boolean = false;
   @Prop wideBar: boolean = false;
+  @Prop controlScale: number = 1.0;
+  @Prop minimalChrome: boolean = false;
+
+  private scaledDim(base: number, minVal: number, maxVal: number): number {
+    if (!Number.isFinite(this.controlScale) || Math.abs(this.controlScale - 1.0) < 0.001) {
+      return base;
+    }
+    const v: number = Math.round(base * this.controlScale * 2) / 2;
+    return Math.max(minVal, Math.min(maxVal, v));
+  }
 
   build() {
-    Row({ space: this.wideBar ? 5.5 : 4.5 }) {
+    Row({ space: this.scaledDim(this.wideBar ? 5.5 : 4.5, 3, 7.5) }) {
       if (this.showTime) {
         Row({ space: 3 }) {
           SymbolGlyph($r('sys.symbol.clock'))
-            .fontSize(this.wideBar ? 12 : 11)
+            .fontSize(this.scaledDim(this.wideBar ? 12 : 11, 9, 15.5))
             .fontColor(['#D9FFFFFF'])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.timeText !== '' ? this.status.timeText : formatNowClockText())
-            .fontSize(this.wideBar ? 13 : 12)
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16.5))
             .fontWeight(FontWeight.Medium)
             .fontColor('#F2FFFFFF')
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -487,7 +499,7 @@ export struct PlayerFsClockFloatingBadge {
       if (this.showTime && (this.showNetwork || this.showBattery)) {
         Row()
           .width(1)
-          .height(this.wideBar ? 10 : 8.5)
+          .height(this.scaledDim(this.wideBar ? 10 : 8.5, 7, 13))
           .borderRadius(0.5)
           .backgroundColor('#38FFFFFF')
           .flexShrink(0)
@@ -496,13 +508,15 @@ export struct PlayerFsClockFloatingBadge {
       if (this.showNetwork) {
         Row({ space: 3 }) {
           SymbolGlyph(networkSymbolOf(this.status.networkKind))
-            .fontSize(this.wideBar ? 12 : 11)
+            .fontSize(this.scaledDim(this.wideBar ? 12 : 11, 9, 15.5))
             .fontColor([this.status.networkKind === 'none' ? '#FBBF24' : '#D9FFFFFF'])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.networkLabel !== '' ? this.status.networkLabel : '网络')
-            .fontSize(this.wideBar ? 13 : 12)
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16.5))
             .fontWeight(FontWeight.Medium)
             .fontColor('#F2FFFFFF')
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -512,7 +526,7 @@ export struct PlayerFsClockFloatingBadge {
       if (this.showNetwork && this.showBattery) {
         Row()
           .width(1)
-          .height(this.wideBar ? 10 : 8.5)
+          .height(this.scaledDim(this.wideBar ? 10 : 8.5, 7, 13))
           .borderRadius(0.5)
           .backgroundColor('#38FFFFFF')
           .flexShrink(0)
@@ -521,15 +535,17 @@ export struct PlayerFsClockFloatingBadge {
       if (this.showBattery) {
         Row({ space: 3 }) {
           SymbolGlyph(batterySymbolOf(this.status.batteryAvailable, this.status.batterySoc, this.status.batteryCharging))
-            .fontSize(this.wideBar ? 13 : 12)
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16.5))
             .fontColor([this.status.batteryCharging
               ? '#34D399'
               : ((this.status.batteryAvailable && this.status.batterySoc <= 20) ? '#FF6B6B' : '#D9FFFFFF')])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
             .flexShrink(0)
           Text(this.status.batteryAvailable ? (this.status.batterySoc + '%') : '--%')
-            .fontSize(this.wideBar ? 13 : 12)
+            .fontSize(this.scaledDim(this.wideBar ? 13 : 12, 9.5, 16.5))
             .fontWeight(FontWeight.Medium)
             .fontColor('#F2FFFFFF')
+            .textShadow(this.minimalChrome ? Mat.videoMinimalTextShadow() : Mat.videoNoShadow())
             .maxLines(1)
         }
         .alignItems(VerticalAlign.Center)
@@ -543,14 +559,14 @@ export struct PlayerFsClockFloatingBadge {
       network: this.showNetwork
     }))
     .padding({
-      left: this.wideBar ? 9.5 : 8,
-      right: this.wideBar ? 9.5 : 8,
-      top: this.wideBar ? 4 : 3,
-      bottom: this.wideBar ? 4 : 3
+      left: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.wideBar ? 9.5 : 8, 5.5, 13),
+      right: this.minimalChrome ? this.scaledDim(4, 2.5, 6) : this.scaledDim(this.wideBar ? 9.5 : 8, 5.5, 13),
+      top: this.minimalChrome ? this.scaledDim(2, 1, 3.5) : this.scaledDim(this.wideBar ? 4 : 3, 2, 6),
+      bottom: this.minimalChrome ? this.scaledDim(2, 1, 3.5) : this.scaledDim(this.wideBar ? 4 : 3, 2, 6)
     })
     .borderRadius(Tokens.rPill)
-    .backgroundColor('#59000000')
-    .border({ width: 0.5, color: '#24FFFFFF' })
+    .backgroundColor(this.minimalChrome ? Color.Transparent : '#59000000')
+    .border(this.minimalChrome ? { width: 0, color: Color.Transparent } : { width: 0.5, color: '#24FFFFFF' })
     .alignItems(VerticalAlign.Center)
   }
 }

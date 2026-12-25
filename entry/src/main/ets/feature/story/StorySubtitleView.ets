@@ -7,19 +7,23 @@
  */
 
 import { Haptics } from '../../common/Haptics';
+import { formatSubtitleTrackPlainLabel } from '../../common/SubtitleTrackRules';
 import { Toast } from '../../common/Toast';
 import { SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord } from '../../core/api/AiClientApi';
-import { BiliVideoApi, PlayerV2Meta } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, PlayerV2Meta, SubtitleCueRefreshFetchResult } from '../../core/api/BiliVideoApi';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { findCueTextAtSec } from '../player/PlayerModels';
 import { playerExportSubtitles } from '../player/PlayerPureHelpers';
 import {
   SubtitleBtnActionResult,
   SubtitleExternalSyncResult,
+  SubtitleLoadFeedback,
   SubtitleSelectionPersistenceResult,
+  mergeRefreshedOfficialSubtitleTracks,
   playerResolveSubtitleExternalSync,
-  playerResolveSubtitleGlobalPersistence
+  playerResolveSubtitleGlobalPersistence,
+  playerResolveSubtitleLoadFeedback
 } from '../player/PlayerSubtitleRules';
 import {
   PlayerSubtitleCtrlPill,
@@ -73,6 +77,7 @@ export class StorySubtitleController {
   private lastPrefsStorySubtitleOn: boolean = true;
   private lastSubtitlePref: string = 'zh';
   private sessionToken: number = 0;
+  private primaryLoadSeq: number = 0;
   private inFlightMetaKey: string = '';
   private disposed: boolean = false;
 
@@ -174,6 +179,7 @@ export class StorySubtitleController {
   }
 
   private clearActiveSelectionOnly(): void {
+    this.primaryLoadSeq += 1;
     this.primaryCues = [];
     this.secondaryCues = [];
     this.model.activeSubIdx = -1;
@@ -249,7 +255,8 @@ export class StorySubtitleController {
         id: ASR_LOCAL_TRACK_ID,
         lan: 'asr_local',
         lanDoc: '语音转写（已缓存）',
-        url: ''
+        url: '',
+        isAi: true
       });
     }
     this.model.tracks = mergedTracks;
@@ -260,6 +267,15 @@ export class StorySubtitleController {
     if (!this.userPickedManually && this.model.subtitleOn && this.model.activeSubIdx < 0) {
       this.applyAutoPreference(officialTracks, cid, reqToken, getCurrentMs);
     }
+  }
+
+  private updateRefreshedMetaCache(bvid: string, cid: number, freshTracks: SubtitleTrackMeta[]): void {
+    const key: string = bvid + '_' + String(cid);
+    const prev: StorySubtitleMetaEntry | null = this.cache.getMeta(key);
+    this.cache.setMeta(key, {
+      tracks: freshTracks,
+      is360: prev !== null ? prev.is360 : false
+    });
   }
 
   private applyAutoPreference(
@@ -276,8 +292,10 @@ export class StorySubtitleController {
       this.clearActiveSelectionOnly();
       return;
     }
+    const reqLoadSeq: number = ++this.primaryLoadSeq;
     this.model.activeSubIdx = pickIdx;
-    const url: string = officialTracks[pickIdx].url;
+    const pickedTrack: SubtitleTrackMeta = officialTracks[pickIdx];
+    const url: string = pickedTrack.url;
     const cachedCues: SubtitleCue[] | null = this.cache.getCues(url);
     if (cachedCues !== null) {
       this.primaryCues = cachedCues;
@@ -285,15 +303,24 @@ export class StorySubtitleController {
       this.syncAtMs(getCurrentMs());
       return;
     }
-    void BiliVideoApi.fetchSubtitleCuesByUrl(url).then((cues: SubtitleCue[]) => {
-      if (cues.length > 0) {
-        this.cache.setCues(url, cues);
+    const reqBvid: string = this.activeBvid;
+    void BiliVideoApi.fetchSubtitleCuesWithRefresh(reqBvid, cid, pickedTrack).then((fetched: SubtitleCueRefreshFetchResult) => {
+      if (fetched.res.cues.length > 0) {
+        this.cache.setCues(fetched.usedUrl, fetched.res.cues);
       }
-      if (this.disposed || reqToken !== this.sessionToken || cid !== this.activeCid || this.model.activeSubIdx !== pickIdx) {
+      if (this.disposed || reqToken !== this.sessionToken || reqLoadSeq !== this.primaryLoadSeq || cid !== this.activeCid || this.model.activeSubIdx !== pickIdx) {
         return;
       }
-      this.primaryCues = cues;
-      this.model.hasCues = cues.length > 0;
+      if (fetched.refreshedOfficialTracks !== null) {
+        this.model.tracks = mergeRefreshedOfficialSubtitleTracks(this.model.tracks, fetched.refreshedOfficialTracks);
+        this.updateRefreshedMetaCache(reqBvid, cid, fetched.refreshedOfficialTracks);
+      }
+      if (!fetched.res.ok || fetched.res.cues.length === 0) {
+        this.clearActiveSelectionOnly();
+        return;
+      }
+      this.primaryCues = fetched.res.cues;
+      this.model.hasCues = true;
       this.syncAtMs(getCurrentMs());
     });
   }
@@ -421,49 +448,97 @@ export class StorySubtitleController {
       this.model.hasCues = cues.length > 0;
       this.syncAtMs(getCurrentMs());
       if (this.asrEstimatedTs) {
-        Toast.playerOk('Story 字幕：' + track.lanDoc + '（时间轴按语速估算）');
+        Toast.playerOk('Story 字幕：' + formatSubtitleTrackPlainLabel(track) + '（时间轴按语速估算）');
       } else {
-        Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
+        Toast.playerOk('Story 字幕：' + formatSubtitleTrackPlainLabel(track) + hintSuffix);
       }
       return;
     }
+    const prevSubtitleOn: boolean = this.model.subtitleOn;
+    const reqBvid: string = this.activeBvid;
+    const reqLoadSeq: number = ++this.primaryLoadSeq;
+    const trackLabel: string = formatSubtitleTrackPlainLabel(track);
     this.model.subtitleOn = true;
     this.model.activeSubIdx = idx;
     this.lastManualIdx = idx;
+    this.primaryCues = [];
+    this.model.hasCues = false;
+    this.model.activeText = '';
     if (this.model.secondarySubIdx === idx) {
       this.model.secondarySubIdx = -1;
       this.secondaryCues = [];
       this.model.activeSecondaryText = '';
+    }
+    const cachedCues: SubtitleCue[] | null = this.cache.getCues(track.url);
+    if (cachedCues !== null) {
+      const openPersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
+        idx,
+        this.model.tracks.length,
+        false,
+        false,
+        PrefsStore.settings().storySubtitleOn
+      );
+      if (openPersist.shouldPersist) {
+        this.persistStorySubtitlePref(openPersist.nextGlobalSubtitleOn);
+      }
+      this.primaryCues = cachedCues;
+      this.model.hasCues = cachedCues.length > 0;
+      this.syncAtMs(getCurrentMs());
+      const cachedFb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+        'Story 字幕',
+        trackLabel,
+        true,
+        cachedCues.length,
+        this.model.activeText !== '',
+        hintSuffix
+      );
+      Toast.playerOk(cachedFb.message);
+      return;
+    }
+    const fetched: SubtitleCueRefreshFetchResult = await BiliVideoApi.fetchSubtitleCuesWithRefresh(reqBvid, reqCid, track);
+    const cues: SubtitleCue[] = fetched.res.cues;
+    if (cues.length > 0) {
+      this.cache.setCues(fetched.usedUrl, cues);
+    }
+    if (this.disposed || reqToken !== this.sessionToken || reqLoadSeq !== this.primaryLoadSeq || reqCid !== this.activeCid || this.model.activeSubIdx !== idx) {
+      return;
+    }
+    if (fetched.refreshedOfficialTracks !== null) {
+      this.model.tracks = mergeRefreshedOfficialSubtitleTracks(this.model.tracks, fetched.refreshedOfficialTracks);
+      this.updateRefreshedMetaCache(reqBvid, reqCid, fetched.refreshedOfficialTracks);
+    }
+    this.primaryCues = cues;
+    this.model.hasCues = cues.length > 0;
+    this.syncAtMs(getCurrentMs());
+    const fb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+      'Story 字幕',
+      trackLabel,
+      fetched.res.ok,
+      cues.length,
+      this.model.activeText !== '',
+      hintSuffix
+    );
+    if (fb.shouldRevertSelection) {
+      this.model.subtitleOn = prevSubtitleOn;
+      this.clearActiveSelectionOnly();
+      if (fb.toastKind === 'err') {
+        Toast.err(fb.message);
+      } else {
+        Toast.playerInfo(fb.message);
+      }
+      return;
     }
     const openPersist: SubtitleSelectionPersistenceResult = playerResolveSubtitleGlobalPersistence(
       idx,
       this.model.tracks.length,
       false,
       false,
-      curStorySubOn
+      PrefsStore.settings().storySubtitleOn
     );
     if (openPersist.shouldPersist) {
       this.persistStorySubtitlePref(openPersist.nextGlobalSubtitleOn);
     }
-    const cachedCues: SubtitleCue[] | null = this.cache.getCues(track.url);
-    if (cachedCues !== null) {
-      this.primaryCues = cachedCues;
-      this.model.hasCues = cachedCues.length > 0;
-      this.syncAtMs(getCurrentMs());
-      Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
-      return;
-    }
-    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
-    if (cues.length > 0) {
-      this.cache.setCues(track.url, cues);
-    }
-    if (this.disposed || reqToken !== this.sessionToken || reqCid !== this.activeCid || this.model.activeSubIdx !== idx) {
-      return;
-    }
-    this.primaryCues = cues;
-    this.model.hasCues = cues.length > 0;
-    this.syncAtMs(getCurrentMs());
-    Toast.playerOk('Story 字幕：' + track.lanDoc + hintSuffix);
+    Toast.playerOk(fb.message);
   }
 
   async selectSecondaryTrack(idx: number, getCurrentMs: () => number): Promise<void> {
@@ -476,7 +551,9 @@ export class StorySubtitleController {
     }
     const reqToken: number = this.sessionToken;
     const reqCid: number = this.activeCid;
+    const reqBvid: string = this.activeBvid;
     const track: SubtitleTrackMeta = this.model.tracks[idx];
+    const trackLabel: string = formatSubtitleTrackPlainLabel(track);
     if (track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__') {
       let cues: SubtitleCue[] = this.asrCues;
       if (cues.length === 0) {
@@ -496,29 +573,62 @@ export class StorySubtitleController {
       this.persistStorySubtitlePref(true);
       this.secondaryCues = cues;
       this.syncAtMs(getCurrentMs());
-      Toast.playerOk('双语副字幕：' + track.lanDoc);
+      Toast.playerOk('双语副字幕：' + trackLabel);
       return;
     }
     this.model.subtitleOn = true;
     this.model.secondarySubIdx = idx;
-    this.persistStorySubtitlePref(true);
+    this.secondaryCues = [];
+    this.model.activeSecondaryText = '';
     const cachedCues: SubtitleCue[] | null = this.cache.getCues(track.url);
     if (cachedCues !== null) {
+      this.persistStorySubtitlePref(true);
       this.secondaryCues = cachedCues;
       this.syncAtMs(getCurrentMs());
-      Toast.playerOk('双语副字幕：' + track.lanDoc);
+      const cachedFb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+        '双语副字幕',
+        trackLabel,
+        true,
+        cachedCues.length,
+        this.model.activeSecondaryText !== ''
+      );
+      Toast.playerOk(cachedFb.message);
       return;
     }
-    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
+    const fetched: SubtitleCueRefreshFetchResult = await BiliVideoApi.fetchSubtitleCuesWithRefresh(reqBvid, reqCid, track);
+    const cues: SubtitleCue[] = fetched.res.cues;
     if (cues.length > 0) {
-      this.cache.setCues(track.url, cues);
+      this.cache.setCues(fetched.usedUrl, cues);
     }
     if (this.disposed || reqToken !== this.sessionToken || reqCid !== this.activeCid || this.model.secondarySubIdx !== idx) {
       return;
     }
+    if (fetched.refreshedOfficialTracks !== null) {
+      this.model.tracks = mergeRefreshedOfficialSubtitleTracks(this.model.tracks, fetched.refreshedOfficialTracks);
+      this.updateRefreshedMetaCache(reqBvid, reqCid, fetched.refreshedOfficialTracks);
+    }
     this.secondaryCues = cues;
     this.syncAtMs(getCurrentMs());
-    Toast.playerOk('双语副字幕：' + track.lanDoc);
+    const fb: SubtitleLoadFeedback = playerResolveSubtitleLoadFeedback(
+      '双语副字幕',
+      trackLabel,
+      fetched.res.ok,
+      cues.length,
+      this.model.activeSecondaryText !== ''
+    );
+    if (fb.shouldRevertSelection) {
+      this.model.secondarySubIdx = -1;
+      this.secondaryCues = [];
+      this.model.activeSecondaryText = '';
+      if (fb.toastKind === 'err') {
+        Toast.err(fb.message);
+      } else {
+        Toast.playerInfo(fb.message);
+      }
+      return;
+    }
+    this.persistStorySubtitlePref(true);
+    Toast.playerOk(fb.message);
   }
 
   handleTopBarTrigger(
@@ -627,6 +737,10 @@ export struct StoryTopSubtitlePill {
   @Prop inScope: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @Prop pillFontSize: number = 11;
+  @Prop pillPadH: number = 9;
+  @Prop pillHeight: number = 30;
+  @Prop minimalChrome: boolean = false;
 
   @StorageLink('playbackRev') playbackRev: number = 0;
 
@@ -654,14 +768,15 @@ export struct StoryTopSubtitlePill {
       active: this.isActive(),
       available: this.isAvailable(),
       boldInactive: false,
-      fontSize: 11,
-      padH: this.stageW < 360 ? 7 : 9,
+      fontSize: this.pillFontSize,
+      padH: this.pillPadH,
       padV: 0,
-      pillHeight: 30,
+      pillHeight: this.pillHeight,
       immersive: this.immersive,
       inScope: this.inScope,
       themeDark: this.themeDark,
       materialQuality: this.materialQuality,
+      minimalChrome: this.minimalChrome,
       onTap: () => {
         this.onTap();
       },

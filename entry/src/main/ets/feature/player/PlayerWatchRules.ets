@@ -80,7 +80,9 @@ export interface PanelSwipeGestureRejectInput {
   subSheetDismissing?: boolean;
   anySheetOpen: boolean;
   commentTextSelecting?: boolean;
+  introTextSelecting?: boolean;
   portraitExpandDragging?: boolean;
+  videoCollapseDragging?: boolean;
 }
 
 export interface InfoPanelHitTestBlockInput {
@@ -281,7 +283,9 @@ export function playerShouldRejectPanelSwipeGesture(input: PanelSwipeGestureReje
   return input.subSheetOpen ||
     input.anySheetOpen ||
     input.commentTextSelecting === true ||
-    input.portraitExpandDragging === true;
+    input.introTextSelecting === true ||
+    input.portraitExpandDragging === true ||
+    input.videoCollapseDragging === true;
 }
 
 /**

@@ -12,6 +12,9 @@ import {
 
 export const AVPLAYER_MAX_INPLACE_RESETS: number = 4;
 export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
+export const AVPLAYER_HDR_MODE_VIRGIN: number = -1;
+export const AVPLAYER_HDR_MODE_SDR: number = 0;
+export const AVPLAYER_HDR_MODE_HDR: number = 1;
 export const SEEK_IN_TRANSIT_SUPPRESS_MS: number = 2500;
 export const SEEK_LANDED_PAST_TOLERANCE_MS: number = 1500;
 export const SEEK_LANDED_FUTURE_TOLERANCE_MS: number = 1500;
@@ -125,17 +128,119 @@ export function shouldRebuildAvPlayerAfterResets(
 
 /**
  * 判断退页释放时是否允许将该 AVPlayer reset 后放回全局热池复用：
- * - 已连续 reset 多次的实例禁止回池，改为彻底 release 并异步预热新实例，防原生内存跨会话残留。
+ * - 已连续 reset 多次或曾设置过非 1.0x 倍速的实例禁止回池，改为彻底 release 并异步预热新实例，
+ *   防止原生内存及鸿蒙 AVPlayer.reset() 不复位倍速的残留污染后续点播或禁止调速的直播会话。
  */
 export function shouldRecycleAvPlayerToPool(
   reuseResetCount: number,
   hadFatalError: boolean,
-  poolOccupied: boolean
+  poolOccupied: boolean,
+  nativeSpeedDirty: boolean = false
 ): boolean {
-  if (hadFatalError || poolOccupied) {
+  if (hadFatalError || poolOccupied || nativeSpeedDirty) {
     return false;
   }
   return reuseResetCount <= AVPLAYER_MAX_POOL_REUSE_RESETS;
+}
+
+/**
+ * 判断底层 AVPlayer 在装填新流前是否需要因 SDR/HDR 渲染管线切换而强制干净重建：
+ * - 鸿蒙原生 AVPlayer/HiStreamer 经 in-place reset() 复用的实例若此前承载过 SDR 或不同传输特性
+ *   （BT.709 / HLG / PQ ST2084）的视频流，再次装填 HDR 流时可能残留旧解码器/Surface 动态范围状态，
+ *   表现为仅色域切换但亮度未按 HDR 曲线提亮（手动切画质触发 forceRebuild=true 后才恢复正常）；
+ * - 首次全新创建的空闲实例（AVPLAYER_HDR_MODE_VIRGIN）零重建开销，直接复用；
+ * - SDR -> SDR 保持原位 reset() 秒切；任意涉及 HDR 的切换（SDR -> HDR、HDR -> SDR 或 HDR -> HDR 跨片源）
+ *   强制干净重建并取用全新未污染实例，兼顾普通视频零损耗与 HDR 亮度/色域稳定生效。
+ */
+export function shouldRebuildAvPlayerForHdrTransition(
+  lastHdrMode: number,
+  targetIsHdr: boolean
+): boolean {
+  if (lastHdrMode === AVPLAYER_HDR_MODE_VIRGIN) {
+    return false;
+  }
+  if (targetIsHdr) {
+    return true;
+  }
+  return lastHdrMode === AVPLAYER_HDR_MODE_HDR;
+}
+
+/**
+ * 判断全局预热池中的空闲 AVPlayer 是否允许被本次播放直接取用：
+ * - 全新 `warmPool()` 创建的 virgin 实例（pooledLastHdrMode === -1）对 SDR 与 HDR 均可 0ms 直接复用；
+ * - 经旧播放会话 `reset()` 回收的实例仅允许复用给普通 SDR 播放，禁止喂给 HDR 流，避免跨视频动态范围状态残留。
+ */
+export function canReusePooledAvPlayerForTarget(
+  pooledLastHdrMode: number,
+  targetIsHdr: boolean
+): boolean {
+  if (pooledLastHdrMode === AVPLAYER_HDR_MODE_VIRGIN) {
+    return true;
+  }
+  if (targetIsHdr) {
+    return false;
+  }
+  return pooledLastHdrMode === AVPLAYER_HDR_MODE_SDR;
+}
+
+/**
+ * 判断切入直播流时是否必须强制重建原生 AVPlayer：
+ * - 直播流在鸿蒙 AVPlayer 上严禁调用 setSpeed()，若当前复用的原生实例曾设置过非 1.0x 倍速，
+ *   必须换用全新出厂 1.0x 实例，防止直播流继承上个点播视频的残留倍速。
+ */
+export function shouldRebuildAvPlayerForLiveStream(
+  forceRebuild: boolean,
+  nativeSpeedDirty: boolean
+): boolean {
+  return forceRebuild || nativeSpeedDirty;
+}
+
+/**
+ * 决策点播流进入 prepared 态时是否必须显式调用原生 AVPlayer.setSpeed()：
+ * - 鸿蒙 API 26 原生 AVPlayer 经 av.reset() 复用后不会自动将底层播放速率复位回 1.0x，会残留上一曲倍速；
+ * - 因此除期望倍速 != 1.0x 外，只要该原生实例曾被设置过非 1.0x 倍速（nativeSpeedDirty=true），
+ *   即使本次期望倍速为 1.0x 也必须显式下发 SPEED_FORWARD_1_00_X，严禁跳过并伪造去重缓存。
+ */
+export function shouldApplyNativeSpeedOnPrepare(
+  liveStreamMode: boolean,
+  desiredSpeed: number,
+  nativeSpeedDirty: boolean
+): boolean {
+  if (liveStreamMode) {
+    return false;
+  }
+  const cleanSpeed: number = Number.isFinite(desiredSpeed) && desiredSpeed > 0 ? desiredSpeed : 1.0;
+  if (Math.abs(cleanSpeed - 1.0) > 0.01) {
+    return true;
+  }
+  return nativeSpeedDirty;
+}
+
+/**
+ * 决策播放/续播（play() 及 stateChange('playing')）时是否需要补发原生 AVPlayer.setSpeed()：
+ * - 覆盖「完播态（completed）调整倍速后点击重播」以及「prepared -> playing 跃迁前 setSpeed 未落定/失同步」兜底；
+ * - 在途已有未决 speedChangePending 时不重复发指令，避免打断原生变速。
+ */
+export function shouldSyncNativeSpeedOnResume(
+  liveStreamMode: boolean,
+  nativeState: string,
+  desiredSpeed: number,
+  nativeSpeedDirty: boolean,
+  appliedNativeSpeedEnum: number,
+  targetSpeedEnum: number,
+  speedChangePending: boolean
+): boolean {
+  if (liveStreamMode || speedChangePending) {
+    return false;
+  }
+  if (nativeState !== 'prepared' && nativeState !== 'playing' && nativeState !== 'paused') {
+    return false;
+  }
+  if (appliedNativeSpeedEnum !== targetSpeedEnum) {
+    const cleanSpeed: number = Number.isFinite(desiredSpeed) && desiredSpeed > 0 ? desiredSpeed : 1.0;
+    return Math.abs(cleanSpeed - 1.0) > 0.01 || nativeSpeedDirty || appliedNativeSpeedEnum >= 0;
+  }
+  return false;
 }
 
 export interface VideoRenderBox {

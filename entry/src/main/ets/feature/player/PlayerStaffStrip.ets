@@ -15,6 +15,10 @@ import {
 } from '../../core/api/BiliStaffHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  PlayerIntroSectionStyle,
+  resolvePlayerIntroSectionStyle
+} from './PlayerInfoBoxStylePolicy';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
 /**
@@ -47,6 +51,11 @@ export struct PlayerStaffStripView {
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink(StorageKeys.AUTH_REFRESH_TICK) authRefreshTick: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private introSecStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   private staffList(): VideoStaffMember[] {
     return this.staffDataRev >= 0 ? this.panelData.staff : this.panelData.staff;
@@ -235,9 +244,12 @@ export struct PlayerStaffStripView {
             .id('player_staff_card_' + String(member.mid))
             .width(this.isCompactSplit ? 196 : 220)
             .padding({ left: 9, right: 9, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.pal.surface2)
-            .border({ width: 0.5, color: this.pal.lineSoft })
+            .borderRadius(this.introSecStyle().staffCardRadius)
+            .backgroundColor(this.introSecStyle().staffCardTransparentBg ? Color.Transparent : this.pal.surface2)
+            .border({
+              width: this.introSecStyle().staffCardTransparentBg ? 0.75 : 0.5,
+              color: this.introSecStyle().staffCardTransparentBg ? this.pal.line : this.pal.lineSoft
+            })
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
           }, (member: VideoStaffMember) => 'staff_' + String(member.mid))
@@ -282,6 +294,11 @@ export struct PlayerStaffSheetView {
   @StorageLink(StorageKeys.FOLLOW_UP_REV) followUpRev: number = 0;
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink(StorageKeys.AUTH_REFRESH_TICK) authRefreshTick: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private introSecStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   private staffList(): VideoStaffMember[] {
     return this.staffDataRev >= 0 ? this.panelData.staff : this.panelData.staff;
@@ -470,7 +487,7 @@ export struct PlayerStaffSheetView {
             }
             .width('100%')
             .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rMd)
+            .borderRadius(this.introSecStyle().continuous ? 6 : Tokens.rMd)
             .backgroundColor(this.pal.surface2)
             .border({ width: 0.5, color: this.pal.lineSoft })
             .alignItems(VerticalAlign.Center)

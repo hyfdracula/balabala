@@ -5,6 +5,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
@@ -17,7 +18,13 @@ import {
   SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsFootnotePadH
 } from './SettingsWidgets';
 
 const GESTURE_PRESET_OPTS: PickOption[] = [
@@ -124,6 +131,7 @@ export struct SettingsGesturePage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
@@ -451,9 +459,9 @@ export struct SettingsGesturePage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'preset'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'preset', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -665,9 +673,9 @@ export struct SettingsGesturePage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'slide'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -796,9 +804,9 @@ export struct SettingsGesturePage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'long_zoom'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -863,9 +871,9 @@ export struct SettingsGesturePage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'story_gesture'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'story_gesture', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -921,9 +929,9 @@ export struct SettingsGesturePage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'smart_grip'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'smart_grip', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1000,9 +1008,9 @@ export struct SettingsGesturePage {
             }
             .width('100%')
             .padding(14)
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
             .alignItems(HorizontalAlign.Start)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1021,14 +1029,14 @@ export struct SettingsGesturePage {
             Text('双击与滑动在直播中受限：直播仅保留单击显隐控制栏，双击与横滑不响应。')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
-              .padding({ left: 6, right: 6 })
+              .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp) })
               .width('100%')
 
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

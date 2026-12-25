@@ -1,10 +1,12 @@
 /**
- * 全站信息区与视频卡片（首页推荐、播放页评论/相关推荐、搜索视频列表、直播弹幕流及动态/专栏评论区）展示样式纯逻辑策略
+ * 全站卡片与信息区（首页推荐、动态流、我的页、全部设置页、播放页简介/三连/选集/分段/章节/合集/评论/相关推荐、
+ * 搜索结果、直播弹幕流及历史/收藏/UP空间等兄弟列表页）展示样式纯逻辑策略
  * （零 HarmonyOS SDK 依赖，支持 Node 秒级回归单测）：
  * - 默认保持 `'card'`（圆角卡片式），严格遵守新旧体验并存原则，零改动既有像素与热区；
- * - 可切换至 `'continuous'`（官方接续式），还原官方 App 方形紧凑排版：
- *   - 评论、相关推荐、搜索结果、直播弹幕与首页长条/大封面采用无外框通栏 + 0.5vp 细分隔线顺滑接续；
- *   - 首页双列/三列推荐卡片切为官方紧凑微圆角方形卡（6vp/4vp 利落方角 + 封面底沿 0vp 直边无缝接续标题 + 6vp 紧贴缝隙）。
+ * - 可切换至 `'continuous'`（官方接续式），全局统一还原官方 App 方形紧凑通栏排版：
+ *   - 播放页简介区移除三连互动栏与合集卡片外框，选集/分段/章节/合集剧集切为利落 4vp 方角细描边；
+ *   - 动态流、我的页、全部设置页、评论、相关推荐、搜索、历史/稍后再看/收藏夹/关注粉丝与 UP 空间单列列表采用无外框通栏 + 0.5vp 细分隔线顺滑接续；
+ *   - 首页与动态多列网格（双列/三列）与收藏夹网格切为官方紧凑微圆角方形卡（6vp/4vp 利落方角 + 紧贴缝隙 + 零阴影）。
  */
 import {
   CardCommentSpacingMetrics,
@@ -36,13 +38,13 @@ export const PLAYER_INFO_BOX_STYLE_OPTIONS: PlayerInfoBoxStyleOption[] = [
     id: PLAYER_INFO_BOX_CARD,
     label: '圆角卡片式（默认）',
     shortLabel: '圆角卡片式',
-    desc: '首页推荐、评论、相关推荐、搜索结果与直播弹幕均以独立圆角卡片分隔呈现，保留原有留白与层次感'
+    desc: '首页、动态、我的、设置、播放页简介/评论/推荐及个人中心列表以独立圆角卡片分隔呈现，保留原有留白与层次感'
   },
   {
     id: PLAYER_INFO_BOX_CONTINUOUS,
     label: '官方接续式',
     shortLabel: '官方接续式',
-    desc: '对齐官方 App 方形接续风格：评论、相关推荐与搜索切为无框通栏细线接续，首页双列/三列切为紧凑方角直边卡'
+    desc: '全局统一对齐官方 App 方形接续风格：动态、我的、设置、播放页简介（三连/选集/分段/章节/合集）、评论、推荐与搜索切为通栏细线与紧凑方角'
   }
 ];
 
@@ -177,7 +179,7 @@ export function playerInfoBoxStyleFullLabel(raw: string | undefined | null): str
 /** 切换样式后的轻提示文案。 */
 export function playerInfoBoxStyleToastText(raw: string | undefined | null): string {
   return isContinuousPlayerInfoBox(raw)
-    ? '已切换为官方接续式排版（首页、评论与推荐同步生效）'
+    ? '已切换为全局官方接续式排版（首页、动态、我的、设置与播放页同步生效）'
     : '已恢复圆角卡片式排版';
 }
 
@@ -625,5 +627,497 @@ export function resolveSiblingCommentBoxLayout(
     avatarSize: base.avatarSize,
     contentGap: base.contentGap,
     actionPadTop: base.actionPadTop
+  };
+}
+
+/** 播放页简介区内部区块（三连互动栏 / 选集 / 视频分段 / 视频章节 / 合集 / BGM / 联合投稿 / 标签）样式规格 */
+export interface PlayerIntroSectionStyle {
+  continuous: boolean;
+  /** 三连互动栏是否去除圆角卡片底框 */
+  actionBarFlat: boolean;
+  actionBarRadius: number;
+  actionBarTileRadius: number;
+  actionBarBottomDivider: boolean;
+  /** 选集 / 分段 / 章节 / 合集等区块是否使用底部分隔细线衔接 */
+  sectionBottomDivider: boolean;
+  /** 分 P 选集、视频分段与纯文字章节项圆角与透明描边模式 */
+  chipRadius: number;
+  chipTransparentBg: boolean;
+  chipBorderWidth: number;
+  chipActiveBorderWidth: number;
+  /** 缩略图视频章节卡片规格 */
+  chapterCardRadius: number;
+  chapterCoverRadius: number;
+  chapterCardPad: number;
+  /** 合集/番剧外层大卡片与精简横条是否去框扁平化 */
+  seasonCardFlat: boolean;
+  seasonCardRadius: number;
+  seasonCompactRadius: number;
+  seasonCardPad: number;
+  seasonEpRadius: number;
+  seasonEpTextRadius: number;
+  /** 发现视频音乐条与联合投稿创作者条规格 */
+  bgmBarFlat: boolean;
+  bgmBarRadius: number;
+  bgmCoverRadius: number;
+  staffCardRadius: number;
+  staffCardTransparentBg: boolean;
+  /** UP 主合集·系列标签与视频标签圆角 */
+  tagPillRadius: number;
+  collectionPillRadius: number;
+}
+
+/**
+ * 结算播放页简介区子模块展示规格（#606）：
+ * - `'card'` 模式 100% 透传原有圆角卡片底框与胶囊圆角；
+ * - `'continuous'` 模式去除三连栏、合集与 BGM 的圆角卡片底框，并将选集/分段/章节/合集剧集切为官方 4vp 利落方角细描边。
+ */
+export function resolvePlayerIntroSectionStyle(
+  rawStyle: string | undefined | null
+): PlayerIntroSectionStyle {
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      actionBarFlat: false,
+      actionBarRadius: 16,
+      actionBarTileRadius: 12,
+      actionBarBottomDivider: false,
+      sectionBottomDivider: false,
+      chipRadius: 12,
+      chipTransparentBg: false,
+      chipBorderWidth: 0,
+      chipActiveBorderWidth: 1,
+      chapterCardRadius: 12,
+      chapterCoverRadius: 8,
+      chapterCardPad: 6,
+      seasonCardFlat: false,
+      seasonCardRadius: 16,
+      seasonCompactRadius: 12,
+      seasonCardPad: 12,
+      seasonEpRadius: 12,
+      seasonEpTextRadius: 8,
+      bgmBarFlat: false,
+      bgmBarRadius: 12,
+      bgmCoverRadius: 8,
+      staffCardRadius: 12,
+      staffCardTransparentBg: false,
+      tagPillRadius: 999,
+      collectionPillRadius: 999
+    };
+  }
+  return {
+    continuous: true,
+    actionBarFlat: true,
+    actionBarRadius: 0,
+    actionBarTileRadius: 6,
+    actionBarBottomDivider: true,
+    sectionBottomDivider: true,
+    chipRadius: 4,
+    chipTransparentBg: true,
+    chipBorderWidth: 0.75,
+    chipActiveBorderWidth: 1,
+    chapterCardRadius: 4,
+    chapterCoverRadius: 4,
+    chapterCardPad: 4,
+    seasonCardFlat: true,
+    seasonCardRadius: 0,
+    seasonCompactRadius: 0,
+    seasonCardPad: 0,
+    seasonEpRadius: 4,
+    seasonEpTextRadius: 4,
+    bgmBarFlat: true,
+    bgmBarRadius: 0,
+    bgmCoverRadius: 4,
+    staffCardRadius: 4,
+    staffCardTransparentBg: true,
+    tagPillRadius: 4,
+    collectionPillRadius: 4
+  };
+}
+
+/** 动态流（主动态页、动态卡片、直播横条与骨架屏）布局规格 */
+export interface DynamicFeedBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  colGap: number;
+  rowGap: number;
+  cardRadius: number;
+  mediaRadius: number;
+  repostRadius: number;
+  showCardChrome: boolean;
+  showBottomDivider: boolean;
+  showShadow: boolean;
+  usesSurfaceBg: boolean;
+  liveBannerFlat: boolean;
+  liveStripCardRadius: number;
+}
+
+/**
+ * 结算动态流画布与动态卡片布局规格（#606）：
+ * - `'card'` 模式保持既有页边距、瀑布流间距与圆角卡片阴影；
+ * - `'continuous'` 模式：
+ *   - 单列 `large` / `list` 在手机屏采用全宽通栏 0 圆角 + 0.5vp 底部分隔线顺滑接续（大屏 `large` 保留居中限宽）；
+ *   - 多列 `list` 保持安全列缝与零纵向间隔细线接续；
+ *   - 多列 `grid2` / `grid3` 切为 6vp/4vp 紧凑方角卡片、缩紧缝隙并关闭阴影。
+ */
+export function resolveDynamicFeedBoxLayout(
+  rawStyle: string | undefined | null,
+  layoutMode: string,
+  winWidthVp: number,
+  basePagePad: number = 14,
+  cols: number = 1,
+  cardWidthVp: number = 362
+): DynamicFeedBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  const safeWinW: number = Number.isFinite(winWidthVp) && winWidthVp > 0 ? winWidthVp : 390;
+  const safeCols: number = Number.isFinite(cols) && cols > 1 ? Math.floor(cols) : 1;
+  const safeCardW: number = Number.isFinite(cardWidthVp) && cardWidthVp > 0 ? cardWidthVp : 362;
+  const isDense: boolean = layoutMode !== 'large' && layoutMode !== 'list' && safeCardW < 155;
+  const isLarge: boolean = layoutMode === 'large';
+  const isList: boolean = layoutMode === 'list';
+  const isGrid3: boolean = layoutMode === 'grid3';
+  const isWide: boolean = safeWinW >= 600;
+  const isLargeCapped: boolean = isLarge && safeWinW >= 680;
+
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    const colGap: number = isGrid3 ? (safeCardW < 155 ? 6 : 8) : (layoutMode === 'grid2' ? (safeCardW < 220 ? 8 : 10) : 10);
+    const rowGap: number = isGrid3 ? (safeCardW < 155 ? 6 : 8) : (isList ? 8 : (layoutMode === 'grid2' ? (safeCardW < 220 ? 8 : 10) : 10));
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      colGap: colGap,
+      rowGap: rowGap,
+      cardRadius: isDense ? 12 : 16,
+      mediaRadius: 12,
+      repostRadius: isDense ? 8 : 12,
+      showCardChrome: true,
+      showBottomDivider: false,
+      showShadow: true,
+      usesSurfaceBg: false,
+      liveBannerFlat: false,
+      liveStripCardRadius: 12
+    };
+  }
+
+  if (isLarge) {
+    return {
+      continuous: true,
+      outerPadH: isLargeCapped ? safePad : 0,
+      colGap: 0,
+      rowGap: 0,
+      cardRadius: 0,
+      mediaRadius: 6,
+      repostRadius: 4,
+      showCardChrome: false,
+      showBottomDivider: true,
+      showShadow: false,
+      usesSurfaceBg: true,
+      liveBannerFlat: !isLargeCapped,
+      liveStripCardRadius: 6
+    };
+  }
+
+  if (isList) {
+    const multiColList: boolean = safeCols > 1;
+    return {
+      continuous: true,
+      outerPadH: multiColList ? Math.max(8, safePad - 4) : 0,
+      colGap: multiColList ? 12 : 0,
+      rowGap: 0,
+      cardRadius: 0,
+      mediaRadius: 6,
+      repostRadius: 4,
+      showCardChrome: false,
+      showBottomDivider: true,
+      showShadow: false,
+      usesSurfaceBg: true,
+      liveBannerFlat: !multiColList,
+      liveStripCardRadius: 6
+    };
+  }
+
+  if (isGrid3) {
+    return {
+      continuous: true,
+      outerPadH: isWide ? 10 : 5,
+      colGap: 5,
+      rowGap: 5,
+      cardRadius: 4,
+      mediaRadius: 4,
+      repostRadius: 4,
+      showCardChrome: true,
+      showBottomDivider: false,
+      showShadow: false,
+      usesSurfaceBg: false,
+      liveBannerFlat: false,
+      liveStripCardRadius: 6
+    };
+  }
+
+  return {
+    continuous: true,
+    outerPadH: isWide ? 10 : 6,
+    colGap: 6,
+    rowGap: 6,
+    cardRadius: 6,
+    mediaRadius: 4,
+    repostRadius: 4,
+    showCardChrome: true,
+    showBottomDivider: false,
+    showShadow: false,
+    usesSurfaceBg: false,
+    liveBannerFlat: false,
+    liveStripCardRadius: 6
+  };
+}
+
+/** 全站设置页（设置主页与全部 20 个二级设置页）分组容器布局规格 */
+export interface SettingsBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  groupRadius: number;
+  innerCardRadius: number;
+  fullBleedHairline: boolean;
+  groupTitlePadLeft: number;
+  groupTitlePadRight: number;
+  footnotePadH: number;
+  showShadow: boolean;
+  groupGap: number;
+}
+
+/**
+ * 结算设置页与全部设置子页分组容器规格（#606）：
+ * - `'card'` 模式保持 `Tokens.rLg` (18vp) 圆角分组卡片、页边距与投影；
+ * - `'continuous'` 模式在手机态切为全宽通栏 0 圆角分组带 + 上下 0.5vp 细线 + 零阴影（平板居中限宽态收紧为 6vp 利落方角 + 四边 0.5vp 细线）。
+ */
+export function resolveSettingsBoxLayout(
+  rawStyle: string | undefined | null,
+  winWidthVp: number,
+  basePagePad: number = 14,
+  readingMaxWidth: number = 0
+): SettingsBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  const constrained: boolean = Number.isFinite(readingMaxWidth) && readingMaxWidth > 0 && winWidthVp > readingMaxWidth + 24;
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      groupRadius: 18,
+      innerCardRadius: 16,
+      fullBleedHairline: false,
+      groupTitlePadLeft: 6,
+      groupTitlePadRight: 0,
+      footnotePadH: 6,
+      showShadow: true,
+      groupGap: 9
+    };
+  }
+  if (constrained) {
+    return {
+      continuous: true,
+      outerPadH: safePad,
+      groupRadius: 6,
+      innerCardRadius: 6,
+      fullBleedHairline: false,
+      groupTitlePadLeft: 6,
+      groupTitlePadRight: 0,
+      footnotePadH: 6,
+      showShadow: false,
+      groupGap: 8
+    };
+  }
+  return {
+    continuous: true,
+    outerPadH: 0,
+    groupRadius: 0,
+    innerCardRadius: 6,
+    fullBleedHairline: true,
+    groupTitlePadLeft: safePad,
+    groupTitlePadRight: safePad,
+    footnotePadH: safePad,
+    showShadow: false,
+    groupGap: 8
+  };
+}
+
+/** 「我的」页（抬头资料、快捷入口与内容模块）全局接续式布局规格 */
+export interface MinePageBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  sectionSpace: number;
+  usesSurfaceBg: boolean;
+  profileFlat: boolean;
+  profileRadius: number;
+  profilePadH: number;
+  profilePadV: number;
+  shortcutGridFlat: boolean;
+  shortcutTileRadius: number;
+  shortcutRowGap: number;
+  shortcutColGap: number;
+  showShadow: boolean;
+  sectionHeaderPadH: number;
+  sectionBottomDivider: boolean;
+  scrollEdgePadH: number;
+  coverRadius: number;
+  folderTabRadius: number;
+  emptyCardFlat: boolean;
+  emptyCardRadius: number;
+  textCardFlat: boolean;
+  textCardRadius: number;
+}
+
+/**
+ * 结算「我的」页全局布局规格（#606）：
+ * - `'card'` 模式 100% 保持原圆角抬头卡、Bento 悬浮圆角卡片与模块大圆角封面；
+ * - `'continuous'` 模式统一为官方连续表层：通栏抬头 + 细线无卡快捷格 + 0.5vp 模块分隔线 + 6vp 方角封面。
+ */
+export function resolveMinePageBoxLayout(
+  rawStyle: string | undefined | null,
+  winWidthVp: number,
+  basePagePad: number = 14,
+  isWideBento: boolean = false
+): MinePageBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  const safeWinW: number = Number.isFinite(winWidthVp) && winWidthVp > 0 ? winWidthVp : 390;
+  const isWideMax: boolean = safeWinW >= 1080;
+
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    const gap: number = isWideBento ? 10 : 9;
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      sectionSpace: 12,
+      usesSurfaceBg: false,
+      profileFlat: false,
+      profileRadius: 18,
+      profilePadH: 14,
+      profilePadV: 12,
+      shortcutGridFlat: false,
+      shortcutTileRadius: 16,
+      shortcutRowGap: gap,
+      shortcutColGap: gap,
+      showShadow: true,
+      sectionHeaderPadH: 0,
+      sectionBottomDivider: false,
+      scrollEdgePadH: 0,
+      coverRadius: 12,
+      folderTabRadius: 8,
+      emptyCardFlat: false,
+      emptyCardRadius: 16,
+      textCardFlat: false,
+      textCardRadius: 16
+    };
+  }
+
+  return {
+    continuous: true,
+    outerPadH: isWideMax ? safePad : 0,
+    sectionSpace: 0,
+    usesSurfaceBg: true,
+    profileFlat: true,
+    profileRadius: 0,
+    profilePadH: isWideMax ? 0 : safePad,
+    profilePadV: 14,
+    shortcutGridFlat: true,
+    shortcutTileRadius: 0,
+    shortcutRowGap: 0,
+    shortcutColGap: 0,
+    showShadow: false,
+    sectionHeaderPadH: isWideMax ? 0 : safePad,
+    sectionBottomDivider: true,
+    scrollEdgePadH: isWideMax ? 0 : safePad,
+    coverRadius: 6,
+    folderTabRadius: 4,
+    emptyCardFlat: true,
+    emptyCardRadius: 0,
+    textCardFlat: true,
+    textCardRadius: 6
+  };
+}
+
+/** 通用多列紧凑卡片网格（如收藏夹网格）与详情正文卡布局规格 */
+export interface CompactGridCardBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  gutter: number;
+  listSpace: number;
+  cardRadius: number;
+  coverRadius: number;
+  showShadow: boolean;
+}
+
+export function resolveCompactGridCardBoxLayout(
+  rawStyle: string | undefined | null,
+  winWidthVp: number,
+  basePagePad: number = 14
+): CompactGridCardBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  const safeWinW: number = Number.isFinite(winWidthVp) && winWidthVp > 0 ? winWidthVp : 390;
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      gutter: 10,
+      listSpace: 10,
+      cardRadius: 16,
+      coverRadius: 12,
+      showShadow: true
+    };
+  }
+  return {
+    continuous: true,
+    outerPadH: safeWinW >= 600 ? 10 : 6,
+    gutter: 6,
+    listSpace: 6,
+    cardRadius: 6,
+    coverRadius: 4,
+    showShadow: false
+  };
+}
+
+/** 动态详情 / 专栏详情正文主卡与外层容器布局规格 */
+export interface DetailBodyBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  bodyPadH: number;
+  bodyRadius: number;
+  mediaRadius: number;
+  repostRadius: number;
+  showCardChrome: boolean;
+  showBottomDivider: boolean;
+  usesSurfaceBg: boolean;
+}
+
+export function resolveDetailBodyBoxLayout(
+  rawStyle: string | undefined | null,
+  winWidthVp: number,
+  basePagePad: number = 14,
+  readingMaxWidth: number = 0
+): DetailBodyBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  const constrained: boolean = Number.isFinite(readingMaxWidth) && readingMaxWidth > 0 && winWidthVp > readingMaxWidth + 24;
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      bodyPadH: 16,
+      bodyRadius: 16,
+      mediaRadius: 12,
+      repostRadius: 12,
+      showCardChrome: true,
+      showBottomDivider: false,
+      usesSurfaceBg: false
+    };
+  }
+  return {
+    continuous: true,
+    outerPadH: constrained ? safePad : 0,
+    bodyPadH: safePad,
+    bodyRadius: 0,
+    mediaRadius: 6,
+    repostRadius: 4,
+    showCardChrome: false,
+    showBottomDivider: true,
+    usesSurfaceBg: true
   };
 }

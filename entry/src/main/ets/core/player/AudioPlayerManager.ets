@@ -36,6 +36,16 @@ interface CachedAudioBundle {
   fetchedAt: number;
 }
 
+export interface AudioHandoffOptions {
+  autoPlay?: boolean;
+  videoReturnMode?: boolean;
+  expandMiniBar?: boolean;
+  isBangumi?: boolean;
+  seasonId?: number;
+  epId?: number;
+  durationMs?: number;
+}
+
 const STREAM_CACHE_TTL_MS: number = 10 * 60 * 1000;
 
 export function audioQualityShortLabel(qn: number): string {
@@ -152,6 +162,7 @@ export class AudioPlayerManager {
   private sleepRemainSec: number = 0;
   private sleepTimer: number = -1;
   private initialized: boolean = false;
+  private videoReturnMode: boolean = false;
 
   private constructor() {}
 
@@ -484,6 +495,7 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate('audioQualityLabel', this.qualityLabel);
     AppStorage.setOrCreate('audioSleepMode', this.sleepMode);
     AppStorage.setOrCreate('audioSleepRemainSec', this.sleepRemainSec);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_VIDEO_RETURN_MODE, cur !== null && this.videoReturnMode);
     if (bumpQueueRev) {
       const prevRev: number = AppStorage.get<number>('audioQueueRev') ?? 0;
       AppStorage.setOrCreate('audioQueueRev', prevRev + 1);
@@ -513,7 +525,8 @@ export class AudioPlayerManager {
     tracks: AudioTrackItem[],
     startIndex: number = 0,
     startMs: number = 0,
-    autoPlay: boolean = true
+    autoPlay: boolean = true,
+    preserveVideoReturnMode: boolean = false
   ): Promise<void> {
     if (tracks.length === 0) {
       return;
@@ -522,9 +535,66 @@ export class AudioPlayerManager {
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
     }
+    if (!preserveVideoReturnMode) {
+      this.videoReturnMode = false;
+    }
     this.queue = tracks.slice();
     const safeIdx: number = Math.max(0, Math.min(this.queue.length - 1, startIndex));
     await this.loadTrackAt(safeIdx, startMs, autoPlay, false);
+  }
+
+  /**
+   * 进入低功耗暂停挂起态（#617 关闭后台播放或视频已暂停时离页）：
+   * - 释放旧音频控制器、不发起任何拉流与解码、不申请后台长时任务；
+   * - 保留预载流缓存与精确进度，展示听视频播控条，用户可随时一点即播或点击直返视频详情页。
+   */
+  private suspendTracksInPausedStandby(
+    tracks: AudioTrackItem[],
+    startIndex: number,
+    startMs: number,
+    durationMsHint: number = 0
+  ): void {
+    if (tracks.length === 0) {
+      return;
+    }
+    if (InAppPipManager.isActive()) {
+      InAppPipManager.close();
+    }
+    this.loadSeq += 1;
+    this.clearSleepTimer();
+    if (this.ctrl !== null && !this.ctrl.isDisposed()) {
+      const dead: AvPlayerController = this.ctrl;
+      this.ctrl = null;
+      dead.silenceAndPauseNow(true);
+      void dead.release();
+    }
+    this.queue = tracks.slice();
+    const safeIdx: number = Math.max(0, Math.min(this.queue.length - 1, startIndex));
+    this.currentIdx = safeIdx;
+    const track: AudioTrackItem = this.queue[safeIdx];
+    const resolvedDurMs: number = durationMsHint > 0
+      ? Math.floor(durationMsHint)
+      : (track.durationSec > 0 ? track.durationSec * 1000 : 0);
+    this.durMs = resolvedDurMs;
+    const rawStartMs: number = Math.max(0, Math.floor(startMs));
+    this.posMs = (track.isLive !== true && rawStartMs > 0 && isResumePositionCompleted(rawStartMs, this.durMs, false))
+      ? 0
+      : rawStartMs;
+    this.isPlaying = false;
+    this.isBuffering = false;
+    this.errorMsg = '';
+    this.prewarmedKey = '';
+    this.lastHeartbeatSec = -1;
+    this.lyrics = [];
+    this.chapters = [];
+    this.currentParts = [];
+    this.currentSeasonEps = [];
+    this.currentSeasonTitle = '';
+    this.availableAudioTracks = [];
+    this.qualityLabel = (track.localFilePath ?? '') !== '' ? '离线' : '听视频';
+    this.syncAppStorage(true);
+    this.bumpMetaRev();
+    this.persistSnapshot();
   }
 
   async playSingleCard(
@@ -560,19 +630,33 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_SHEET_OPEN, true);
   }
 
-  /** 从视频播放页无感移交至全局纯音频引擎（保留当前进度、队列与已拉取流缓存） */
+  /** 从视频播放页无感移交至全局纯音频引擎（保留当前进度、队列与已拉取流缓存；支持 #617 低功耗暂停挂起与直返视频） */
   async handoffFromVideoPlayer(
     card: VideoCardItem,
     startMs: number,
     playlistCards?: VideoCardItem[],
     playlistIdx: number = 0,
-    preloadedBundle?: PlayStreamBundle | null
+    preloadedBundle?: PlayStreamBundle | null,
+    options?: AudioHandoffOptions
   ): Promise<void> {
+    const autoPlay: boolean = options?.autoPlay !== false;
+    const videoReturn: boolean = options?.videoReturnMode === true;
+    const expandMini: boolean = options?.expandMiniBar === true;
+    const isBangumi: boolean = options?.isBangumi === true;
+    const seasonId: number = options?.seasonId !== undefined && options.seasonId > 0 ? Math.floor(options.seasonId) : 0;
+    const epId: number = options?.epId !== undefined && options.epId > 0 ? Math.floor(options.epId) : 0;
+    const durHintMs: number = options?.durationMs !== undefined && options.durationMs > 0
+      ? Math.floor(options.durationMs)
+      : ((preloadedBundle !== undefined && preloadedBundle !== null && preloadedBundle.durationMs > 0)
+        ? Math.floor(preloadedBundle.durationMs)
+        : 0);
     const canPrimeBundle: boolean = preloadedBundle !== undefined && preloadedBundle !== null &&
       (preloadedBundle.dashAudios.length > 0 || preloadedBundle.durlFallbackUrl !== '');
+
+    let tracks: AudioTrackItem[] = [];
+    let matchedIdx: number = 0;
     if (playlistCards !== undefined && playlistCards.length > 0) {
-      const tracks: AudioTrackItem[] = [];
-      let matchedIdx: number = -1;
+      matchedIdx = -1;
       for (let i = 0; i < playlistCards.length; i++) {
         const t: AudioTrackItem = AudioPlayerManager.fromVideoCard(playlistCards[i], '播放页续听');
         tracks.push(t);
@@ -593,17 +677,65 @@ export class AudioPlayerManager {
           matchedIdx = playlistIdx;
         }
       }
-      if (canPrimeBundle && preloadedBundle !== undefined && preloadedBundle !== null) {
-        this.streamCache.set(tracks[matchedIdx].key, { bundle: preloadedBundle, fetchedAt: Date.now() });
+    } else {
+      tracks = [AudioPlayerManager.fromVideoCard(card, '播放页续听')];
+      matchedIdx = 0;
+    }
+
+    if (isBangumi && matchedIdx >= 0 && matchedIdx < tracks.length) {
+      tracks[matchedIdx].isBangumi = true;
+      if (seasonId > 0) {
+        tracks[matchedIdx].seasonId = seasonId;
       }
-      await this.playQueue(tracks, matchedIdx, Math.max(0, Math.floor(startMs)), true);
+      if (epId > 0) {
+        tracks[matchedIdx].epId = epId;
+      }
+    }
+    if (canPrimeBundle && preloadedBundle !== undefined && preloadedBundle !== null &&
+      matchedIdx >= 0 && matchedIdx < tracks.length) {
+      this.streamCache.set(tracks[matchedIdx].key, { bundle: preloadedBundle, fetchedAt: Date.now() });
+    }
+
+    this.videoReturnMode = videoReturn;
+    const safeStartMs: number = Math.max(0, Math.floor(startMs));
+    if (!autoPlay) {
+      this.suspendTracksInPausedStandby(tracks, matchedIdx, safeStartMs, durHintMs);
+      if (expandMini) {
+        AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_EXPAND_REQ, Date.now());
+      }
       return;
     }
-    const singleTrack: AudioTrackItem = AudioPlayerManager.fromVideoCard(card, '播放页续听');
-    if (canPrimeBundle && preloadedBundle !== undefined && preloadedBundle !== null) {
-      this.streamCache.set(singleTrack.key, { bundle: preloadedBundle, fetchedAt: Date.now() });
+    const playTask: Promise<void> = this.playQueue(tracks, matchedIdx, safeStartMs, true, true);
+    if (expandMini) {
+      AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_EXPAND_REQ, Date.now());
     }
-    await this.playQueue([singleTrack], 0, Math.max(0, Math.floor(startMs)), true);
+    await playTask;
+  }
+
+  /** 进入任意视频/直播/Story 播放页前清理或静音已有音频会话，避免双轨混音或过期视频播控条残留 */
+  pauseForVideoPlayerEntry(): void {
+    if (this.videoReturnMode) {
+      this.stopAndDismiss();
+      return;
+    }
+    if (this.isPlaying || (this.ctrl !== null && !this.ctrl.isDisposed() && this.ctrl.isActivelyPlayingOrResuming())) {
+      this.pause();
+    }
+  }
+
+  /** 点击视频后台听播控条直返视频详情页：构建精确进度路由参数并关闭本次临时音频会话 */
+  consumeVideoReturnToPlayer(): PlayerRouteParam | null {
+    const wasPlayingNow: boolean = this.isPlaying;
+    const param: PlayerRouteParam | null = this.buildVideoRouteParam();
+    if (param === null) {
+      return null;
+    }
+    param.forceVideoMode = true;
+    param.forcePlayerPage = true;
+    param.fromBgListen = true;
+    param.bgListenWasPlaying = wasPlayingNow;
+    this.stopAndDismiss();
+    return param;
   }
 
   /** 一键切回视频播放页：暂停纯音频并携带精确进度与队列 */
@@ -681,12 +813,21 @@ export class AudioPlayerManager {
       duration: cur.durationSec,
       startMs: audioHandoffStartMs,
       startMsIsAutoResume: audioHandoffStartMs !== undefined ? true : undefined,
+      localFilePath: curLocalPath !== '' ? curLocalPath : undefined,
+      preferOffline: curLocalPath !== '' ? true : undefined,
+      isBangumi: cur.isBangumi === true ? true : undefined,
+      seasonId: (cur.seasonId !== undefined && cur.seasonId > 0) ? cur.seasonId : undefined,
+      epId: (cur.epId !== undefined && cur.epId > 0) ? cur.epId : undefined,
       playlist: cards.length > 1 ? cards : undefined,
       playlistIndex: cards.length > 1 ? idx : undefined,
+      playlistTitle: cards.length > 1
+        ? ((cur.sourceTag !== undefined && cur.sourceTag.trim() !== '') ? cur.sourceTag.trim() : '听单续看')
+        : undefined,
+      playlistKind: cards.length > 1
+        ? (cur.sourceTag === '稍后再看' ? 'watch_later' : 'custom')
+        : undefined,
       forceVideoMode: true,
-      forcePlayerPage: curLocalPath !== '' ? true : undefined,
-      localFilePath: curLocalPath !== '' ? curLocalPath : undefined,
-      preferOffline: curLocalPath !== '' ? true : undefined
+      forcePlayerPage: (curLocalPath !== '' || cur.isBangumi === true) ? true : undefined
     };
   }
 
@@ -970,6 +1111,7 @@ export class AudioPlayerManager {
     }
     this.queue = [];
     this.currentIdx = -1;
+    this.videoReturnMode = false;
     this.isPlaying = false;
     this.isBuffering = false;
     this.posMs = 0;
@@ -1109,6 +1251,7 @@ export class AudioPlayerManager {
 
     const ctrl: AvPlayerController = this.ensureController();
     ctrl.abortCurrentLoad();
+    ctrl.setBgPlayStrictlyFollowsPref(this.videoReturnMode);
     ctrl.setMetadata(track.title, track.artist, track.cover, this.durMs);
     ctrl.setSpeed(this.speed);
     ctrl.setLooping(this.loopMode === 'single');
@@ -1195,29 +1338,36 @@ export class AudioPlayerManager {
     }
 
     if (bundle === null) {
-      const resolvedCid: number = PlayPreloadCache.resolveKnownCid(track.bvid, track.cid);
-      if (resolvedCid > 0 && resolvedCid !== track.cid) {
-        track.cid = resolvedCid;
-      }
-      bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
-      if (seq !== this.loadSeq) {
-        return;
-      }
-      if (bundle === null || (bundle.dashAudios.length === 0 && bundle.durlFallbackUrl === '')) {
-        const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(track.bvid);
+      if (track.isBangumi === true && (track.epId ?? 0) > 0) {
+        bundle = await BiliVideoApi.fetchBangumiPlayUrl(track.epId ?? 0, track.cid, 80);
         if (seq !== this.loadSeq) {
           return;
         }
-        const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, track.cid);
-        if (shouldRetryStreamWithAuthoritativeCid(track.cid, authCidRes)) {
-          const oldCid: number = track.cid;
-          if (oldCid > 0) {
-            PlayPreloadCache.recordStaleCidRedirect(track.bvid, oldCid, authCidRes.cid);
-          }
-          track.cid = authCidRes.cid;
-          bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
+      } else {
+        const resolvedCid: number = PlayPreloadCache.resolveKnownCid(track.bvid, track.cid);
+        if (resolvedCid > 0 && resolvedCid !== track.cid) {
+          track.cid = resolvedCid;
+        }
+        bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
+        if (seq !== this.loadSeq) {
+          return;
+        }
+        if (bundle === null || (bundle.dashAudios.length === 0 && bundle.durlFallbackUrl === '')) {
+          const authDetail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(track.bvid);
           if (seq !== this.loadSeq) {
             return;
+          }
+          const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, track.cid);
+          if (shouldRetryStreamWithAuthoritativeCid(track.cid, authCidRes)) {
+            const oldCid: number = track.cid;
+            if (oldCid > 0) {
+              PlayPreloadCache.recordStaleCidRedirect(track.bvid, oldCid, authCidRes.cid);
+            }
+            track.cid = authCidRes.cid;
+            bundle = await BiliVideoApi.fetchPlayUrl(track.bvid, track.cid, 80);
+            if (seq !== this.loadSeq) {
+              return;
+            }
           }
         }
       }

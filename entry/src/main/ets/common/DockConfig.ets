@@ -40,6 +40,7 @@ export const DOCK_STORY_POS_DEFAULT: string = 'hidden';
 export const DOCK_ALIGN_DEFAULT: string = 'center';
 export const DOCK_WIDTH_DEFAULT: string = 'auto';
 export const DOCK_ACTIVE_BG_DEFAULT: boolean = true;
+export const DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT: boolean = false;
 export const DOCK_BOTTOM_OFFSET_DEFAULT: number = 0;
 export const DOCK_BOTTOM_OFFSET_MIN: number = -28;
 export const DOCK_BOTTOM_OFFSET_MAX: number = 24;
@@ -193,9 +194,294 @@ export function normalizeDockWidth(raw: string): string {
   return DOCK_WIDTH_DEFAULT;
 }
 
-/** 判定底栏当前项是否渲染选中态主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色文字高亮） */
+/** 判定底栏当前项是否渲染选中态主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮） */
 export function shouldShowDockActiveBg(active: boolean, dockActiveBg: boolean): boolean {
   return active && dockActiveBg;
+}
+
+export const DOCK_EFFECTIVE_SCALE_MIN: number = 0.5;
+export const DOCK_EFFECTIVE_SCALE_MAX: number = 2.0;
+
+/** 归一化当前窗口生效界面缩放倍率（systemDensity/defaultDensity 或自定义 uiScale），异常值回退 1.0 */
+export function normalizeDockEffectiveScale(rawScale: number): number {
+  if (!Number.isFinite(rawScale) || rawScale <= 0.01) {
+    return 1.0;
+  }
+  const clamped: number = Math.max(DOCK_EFFECTIVE_SCALE_MIN, Math.min(DOCK_EFFECTIVE_SCALE_MAX, rawScale));
+  return Math.round(clamped * 1000) / 1000;
+}
+
+/**
+ * 解析底栏布局档位判定所用的参考视口宽度（vp）：
+ * - 关闭「底栏完全跟随系统界面缩放」（默认）时沿用实时逻辑宽 winWidthVp，100% 保持原版紧凑阈值；
+ * - 开启后按 `winWidthVp * effectiveUiScale` 还原基准密度下的物理等效宽度，
+ *   避免调大系统界面缩放导致逻辑宽跌破 360/370vp 后误触紧凑缩小（反抵消系统缩放），
+ *   也避免调小系统界面缩放跨越 360/600vp 阈值时底栏反而反向变大。
+ */
+export function resolveDockScaleRefWidthVp(
+  winWidthVp: number,
+  effectiveUiScale: number = 1.0,
+  followSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
+): number {
+  const safeW: number = Number.isFinite(winWidthVp) && winWidthVp > 100 ? winWidthVp : 390;
+  if (!followSystemScale) {
+    return safeW;
+  }
+  return safeW * normalizeDockEffectiveScale(effectiveUiScale);
+}
+
+/** 解析底栏紧凑视口判定所用的参考视口高度（vp） */
+export function resolveDockScaleRefHeightVp(
+  winHeightVp: number,
+  effectiveUiScale: number = 1.0,
+  followSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
+): number {
+  const safeH: number = Number.isFinite(winHeightVp) && winHeightVp > 100 ? winHeightVp : 844;
+  if (!followSystemScale) {
+    return safeH;
+  }
+  return safeH * normalizeDockEffectiveScale(effectiveUiScale);
+}
+
+/**
+ * 判定底栏是否进入紧凑形态（50vp 高度 / +4vp 距底 / 缩小图标与字号）：
+ * - 关闭「底栏完全跟随系统界面缩放」时等价于原版 `winWidthVp < 360 || winHeightVp < 460`；
+ * - 开启后以基准密度等效视口尺寸判定：直板手机调大系统界面缩放不再误降为 50vp 紧凑态，
+ *   真实小屏外屏（如 326x326vp 折叠外屏）在各缩放档位下也保持稳定等比缩放不跳档。
+ */
+export function resolveDockCompactViewport(
+  winWidthVp: number,
+  winHeightVp: number,
+  effectiveUiScale: number = 1.0,
+  followSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
+): boolean {
+  const refW: number = resolveDockScaleRefWidthVp(winWidthVp, effectiveUiScale, followSystemScale);
+  const refH: number = resolveDockScaleRefHeightVp(winHeightVp, effectiveUiScale, followSystemScale);
+  return (refW > 100 && refW < 360) || (refH > 100 && refH < 460);
+}
+
+export interface DockGeometryInput {
+  winWidthVp: number;
+  winHeightVp: number;
+  bottomInset: number;
+  pagePadVp: number;
+  dockWidth: string;
+  dockLayout: string;
+  dockCustomOn: boolean;
+  listenEntryOn: boolean;
+  storyEntryOn: boolean;
+  dockBottomOffsetVp: number;
+  effectiveUiScale: number;
+  dockFollowSystemScale: boolean;
+  customCapsuleCount: number;
+  customOrbCount: number;
+  customHasCapsule: boolean;
+  customSpacerCount: number;
+  customAlign: string;
+  hideCapsuleLabel: boolean;
+}
+
+export interface DockGeometryMetrics {
+  compactViewport: boolean;
+  gapVp: number;
+  orbSizeVp: number;
+  capsuleWidthVp: number;
+  bottomMarginVp: number;
+  collapseTranslateYVp: number;
+  tabIconFontSize: number;
+  tabLabelFontSize: number;
+  tabItemSpaceVp: number;
+  searchOrbIconSize: number;
+  storyOrbIconSize: number;
+}
+
+const DOCK_SM_BREAKPOINT_VP: number = 600;
+
+/**
+ * 统一底栏几何尺寸纯逻辑计算引擎（ShellPage 主底栏、AudioMiniBar 与单测单一真相源）：
+ * - `dockFollowSystemScale = false`：与原版 ShellPage 每一项尺寸、断点与边距保持逐像素等价（零回归）；
+ * - `dockFollowSystemScale = true`：所有档位阈值（<360 / <370 / <400 / >=600）均按基准密度等效尺寸评估，
+ *   确保底栏高度（58vp）、胶囊宽度、距底间距（bottomInset + 10）、图标与文字严格按系统界面缩放 1:1 变化，
+ *   同时保留基于实时逻辑宽 `winWidthVp` 的防越界硬保护上限，杜绝极高缩放或密集自定义槽位溢出屏幕边缘。
+ */
+export function resolveDockGeometry(input: DockGeometryInput): DockGeometryMetrics {
+  const winW: number = Number.isFinite(input.winWidthVp) && input.winWidthVp > 100 ? input.winWidthVp : 390;
+  const winH: number = Number.isFinite(input.winHeightVp) && input.winHeightVp > 100 ? input.winHeightVp : 844;
+  const followSys: boolean = input.dockFollowSystemScale === true;
+  const effScale: number = normalizeDockEffectiveScale(input.effectiveUiScale);
+  const refW: number = resolveDockScaleRefWidthVp(winW, effScale, followSys);
+  const compactViewport: boolean = resolveDockCompactViewport(winW, winH, effScale, followSys);
+  const dockWidth: string = normalizeDockWidth(input.dockWidth);
+  const pagePad: number = Number.isFinite(input.pagePadVp) && input.pagePadVp > 0 ? input.pagePadVp : 14;
+  const iconOnly: boolean = dockWidth === 'mini' || input.hideCapsuleLabel;
+
+  // 1. 浮岛间距
+  let gapVp: number = compactViewport ? 8 : 10;
+  if (input.dockCustomOn) {
+    const islandCount: number = (input.customHasCapsule ? 1 : 0) + Math.max(0, input.customOrbCount);
+    const gapCheckW: number = followSys ? refW : winW;
+    if (islandCount >= 4 && gapCheckW < 430) {
+      gapVp = 6;
+    } else if (islandCount >= 3 && gapCheckW < 380) {
+      gapVp = 7;
+    }
+  }
+
+  // 2. 底栏高度 / 圆钮直径
+  const baseOrb: number = (dockWidth === 'mini' || compactViewport) ? 50 : 58;
+  let orbSizeVp: number = baseOrb;
+  if (!input.dockCustomOn) {
+    if (followSys) {
+      const sidePadDef: number = input.dockLayout === 'split' ? pagePad : 12;
+      const orbCountDef: number = input.storyEntryOn ? 2 : 1;
+      const minSafeCapDef: number = input.listenEntryOn ? 128 : 104;
+      const orbBudgetRaw: number = winW - sidePadDef * 2 - minSafeCapDef - orbCountDef * gapVp;
+      if (orbCountDef * baseOrb > orbBudgetRaw) {
+        orbSizeVp = Math.max(44, Math.min(baseOrb, Math.floor(orbBudgetRaw / orbCountDef)));
+      }
+    }
+  } else {
+    const orbCount: number = Math.max(0, input.customOrbCount);
+    const hasCap: boolean = input.customHasCapsule;
+    const capCount: number = hasCap ? Math.max(1, input.customCapsuleCount) : 0;
+    const islandCount: number = (hasCap ? 1 : 0) + orbCount;
+    if (orbCount > 0) {
+      const hasSp: boolean = input.customSpacerCount > 0;
+      const sidePad: number = (hasSp || input.customAlign !== 'center') ? pagePad : 12;
+      const availW: number = Math.max(200, Math.floor(winW - sidePad * 2));
+      const minCapW: number = hasCap ? (capCount * (iconOnly ? 38 : 44) + 10) : 0;
+      const needed: number = orbCount * baseOrb + minCapW + Math.max(0, islandCount - 1) * gapVp;
+      const orbTierW: number = followSys ? refW : winW;
+      if (needed > availW) {
+        const orbBudget: number = availW - minCapW - Math.max(0, islandCount - 1) * gapVp;
+        orbSizeVp = Math.max(44, Math.min(baseOrb, Math.floor(orbBudget / orbCount)));
+      } else if (orbCount >= 3 && orbTierW < 400) {
+        orbSizeVp = Math.min(baseOrb, 50);
+      }
+    }
+  }
+
+  // 3. 主胶囊宽度
+  let capsuleWidthVp: number;
+  if (!input.dockCustomOn) {
+    const fourTabs: boolean = input.listenEntryOn;
+    const tierW: number = followSys ? refW : winW;
+    let desired: number;
+    if (dockWidth === 'standard') {
+      desired = fourTabs ? 276 : 248;
+    } else if (dockWidth === 'compact') {
+      desired = fourTabs ? 240 : 212;
+    } else if (dockWidth === 'mini') {
+      desired = fourTabs ? 212 : 182;
+    } else {
+      const base: number = fourTabs
+        ? (input.storyEntryOn ? 236 : 268)
+        : (input.storyEntryOn ? 204 : 236);
+      if (tierW >= DOCK_SM_BREAKPOINT_VP) {
+        desired = fourTabs
+          ? (input.storyEntryOn ? 260 : 292)
+          : (input.storyEntryOn ? 220 : 256);
+      } else {
+        desired = tierW < 370 ? base - 16 : base;
+      }
+    }
+    const sidePad: number = input.dockLayout === 'split' ? pagePad : 12;
+    const orbCount: number = input.storyEntryOn ? 2 : 1;
+    const availRaw: number = Math.floor(winW - sidePad * 2 - orbCount * orbSizeVp - orbCount * gapVp);
+    const maxAvail: number = followSys
+      ? Math.max(Math.min(150, Math.max(96, availRaw)), availRaw)
+      : Math.max(150, availRaw);
+    capsuleWidthVp = Math.min(desired, maxAvail);
+  } else {
+    const count: number = Math.max(1, input.customCapsuleCount);
+    const orbCount: number = Math.max(0, input.customOrbCount);
+    const spCount: number = Math.max(0, input.customSpacerCount);
+    const tierW: number = followSys ? refW : winW;
+    let perTab: number;
+    if (iconOnly) {
+      if (dockWidth === 'standard') {
+        perTab = count >= 5 ? 48 : 54;
+      } else if (dockWidth === 'compact') {
+        perTab = count >= 5 ? 44 : 48;
+      } else if (dockWidth === 'mini') {
+        perTab = 42;
+      } else {
+        perTab = tierW >= DOCK_SM_BREAKPOINT_VP ? 54 : (orbCount >= 2 ? 44 : (count >= 5 ? 46 : 50));
+      }
+    } else if (dockWidth === 'standard') {
+      perTab = count >= 6 ? 54 : (count >= 5 ? 60 : 70);
+    } else if (dockWidth === 'compact') {
+      perTab = count >= 6 ? 48 : (count >= 5 ? 54 : 60);
+    } else if (dockWidth === 'mini') {
+      perTab = 46;
+    } else {
+      if (tierW >= DOCK_SM_BREAKPOINT_VP) {
+        perTab = orbCount >= 2 ? 62 : 72;
+      } else if (tierW < 370) {
+        perTab = orbCount >= 2 ? 48 : (count >= 5 ? 52 : 60);
+      } else {
+        perTab = orbCount >= 2 ? 52 : (count >= 6 ? 52 : (count >= 5 ? 56 : 66));
+      }
+    }
+    const maxTarget: number = tierW >= DOCK_SM_BREAKPOINT_VP ? 440 : 356;
+    const minCapW: number = Math.max(orbSizeVp, count === 1 ? 64 : 84);
+    const desired: number = Math.min(maxTarget, Math.max(minCapW, count * perTab + 12));
+    const hasSp: boolean = spCount > 0;
+    const sidePad: number = (hasSp || input.customAlign !== 'center') ? pagePad : 12;
+    const islandCount: number = 1 + orbCount;
+    const gapReserve: number = Math.max(0, islandCount - 1) * gapVp + spCount * 6;
+    const maxAvail: number = Math.max(54, Math.floor(winW - sidePad * 2 - orbCount * orbSizeVp - gapReserve));
+    capsuleWidthVp = Math.min(desired, maxAvail);
+  }
+
+  // 4. 距底间距、自动隐藏位移与图文尺寸
+  const bottomMarginVp: number = resolveDockBottomMarginVp(
+    input.bottomInset,
+    compactViewport,
+    input.dockBottomOffsetVp
+  );
+  const collapseTranslateYVp: number = resolveDockCollapseTranslateYVp(
+    input.bottomInset,
+    compactViewport,
+    orbSizeVp,
+    input.dockBottomOffsetVp
+  );
+
+  let tabLabelFontSize: number = 10.5;
+  if (compactViewport) {
+    tabLabelFontSize = 9.5;
+  } else if (input.dockCustomOn && input.customCapsuleCount >= 6) {
+    tabLabelFontSize = 9;
+  } else if (input.dockCustomOn && input.customCapsuleCount >= 5) {
+    tabLabelFontSize = 9.5;
+  }
+
+  let tabIconFontSize: number = 21;
+  if (iconOnly) {
+    tabIconFontSize = compactViewport ? 20 : 22;
+  } else if (dockWidth === 'mini' || compactViewport) {
+    tabIconFontSize = 19;
+  } else if (input.dockCustomOn && input.customCapsuleCount >= 5) {
+    tabIconFontSize = 19;
+  }
+
+  const tabItemSpaceVp: number = (dockWidth === 'mini' || compactViewport) ? 1 : 3;
+  const searchOrbIconSize: number = 21;
+  const storyOrbIconSize: number = 22;
+
+  return {
+    compactViewport: compactViewport,
+    gapVp: gapVp,
+    orbSizeVp: orbSizeVp,
+    capsuleWidthVp: capsuleWidthVp,
+    bottomMarginVp: bottomMarginVp,
+    collapseTranslateYVp: collapseTranslateYVp,
+    tabIconFontSize: tabIconFontSize,
+    tabLabelFontSize: tabLabelFontSize,
+    tabItemSpaceVp: tabItemSpaceVp,
+    searchOrbIconSize: searchOrbIconSize,
+    storyOrbIconSize: storyOrbIconSize
+  };
 }
 
 /** 归一化底栏纵向位置偏移（vp）：负值下移贴底，0 保持原版默认，正值上移抬高 */
@@ -294,7 +580,8 @@ export function isDockStyleTweaksDefault(
   dockCustomSmartGrip: boolean,
   dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT,
   dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT,
-  dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT
+  dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT,
+  dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
 ): boolean {
   return normalizeDockLabelMode(dockLabelMode) === DOCK_LABEL_MODE_DEFAULT &&
     normalizeDockWidth(dockWidth) === DOCK_WIDTH_DEFAULT &&
@@ -303,7 +590,8 @@ export function isDockStyleTweaksDefault(
     !dockCustomSmartGrip &&
     dockActiveBg === DOCK_ACTIVE_BG_DEFAULT &&
     normalizeDockBottomOffset(dockBottomOffsetVp) === DOCK_BOTTOM_OFFSET_DEFAULT &&
-    normalizeDockDynamicBadgeMode(dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_DEFAULT;
+    normalizeDockDynamicBadgeMode(dockDynamicBadgeMode) === DOCK_DYNAMIC_BADGE_DEFAULT &&
+    dockFollowSystemScale === DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
 }
 
 /**

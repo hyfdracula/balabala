@@ -1,4 +1,6 @@
-import { Tokens } from '../../common/Tokens';
+import { StorageKeys } from '../../common/StorageKeys';
+import { currentThemePalette } from '../../common/ThemeAppearance';
+import { ThemePalette } from '../../common/Tokens';
 import { LiveDanmakuEmote, LiveDanmakuMsg } from '../../common/Types';
 import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { LiveEmoteApi } from '../../core/live/LiveEmoteApi';
@@ -6,6 +8,7 @@ import {
   computeLiveStickerDisplaySize,
   LiveStickerDisplaySize,
   LiveTextSegment,
+  normalizeLiveReplyDisplay,
   tokenizeLiveDanmakuText
 } from '../../core/live/LiveEmoteProtocol';
 
@@ -33,10 +36,15 @@ export struct LiveChatMessageContent {
   @Prop lineHeightVal: number = 19;
   @Prop roomId: number = 0;
   @Prop liveEmoteRev: number = 0;
+  @Prop replyMid: number = 0;
+  @Prop replyUname: string = '';
+  @Prop showReply: boolean = false;
   inlineEmotes?: Record<string, LiveDanmakuEmote>;
+  onOpenReplyUser?: (mid: number, uname: string) => void;
 
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @State private stickerLoadFailed: boolean = false;
 
@@ -56,12 +64,23 @@ export struct LiveChatMessageContent {
   }
 
   private senderColor(): ResourceColor {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return this.isSelf ? Tokens.accent : Tokens.dim;
+    return this.isSelf ? this.pal.accent : this.pal.dim;
+  }
+
+  private replyAccentColor(): ResourceColor {
+    return this.pal.accent;
+  }
+
+  private resolvedReplyUname(): string {
+    return normalizeLiveReplyDisplay(this.replyMid, this.replyUname, this.showReply);
+  }
+
+  private shouldPrependReplyMention(): boolean {
+    const replyName: string = this.resolvedReplyUname();
+    if (replyName === '') {
+      return false;
     }
-    return this.isSelf ? Tokens.accent : Tokens.dim;
+    return !this.content.startsWith('@' + replyName);
   }
 
   private stickerDisplaySize(): LiveStickerDisplaySize {
@@ -142,16 +161,16 @@ export struct LiveChatMessageContent {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
             .fontSize(Math.max(11, this.fontSizeVal - 1))
-            .fontColor([Tokens.dim2])
+            .fontColor([this.pal.dim2])
           Text(this.stickerFallbackLabel())
             .fontSize(Math.max(11, this.fontSizeVal - 1))
-            .fontColor(Tokens.dim)
+            .fontColor(this.pal.dim)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .padding({ left: 7, right: 8, top: 3, bottom: 3 })
         .borderRadius(6)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
       } else if (this.hasInlineCandidates()) {
         Text() {
@@ -160,6 +179,17 @@ export struct LiveChatMessageContent {
               .fontSize(this.fontSizeVal)
               .fontWeight(this.isSelf ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.senderColor())
+          }
+          if (this.shouldPrependReplyMention()) {
+            Span('@' + this.resolvedReplyUname() + ' ')
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.replyAccentColor())
+              .onClick(() => {
+                if (this.replyMid > 0 && this.onOpenReplyUser !== undefined) {
+                  this.onOpenReplyUser(this.replyMid, this.resolvedReplyUname());
+                }
+              })
           }
           ForEach(this.resolvedSegments(), (seg: LiveTextSegment) => {
             if (seg.isEmote && seg.url !== '') {
@@ -172,7 +202,7 @@ export struct LiveChatMessageContent {
             } else {
               Span(seg.text)
                 .fontSize(this.fontSizeVal)
-                .fontColor(Tokens.fg)
+                .fontColor(this.pal.fg)
             }
           }, (seg: LiveTextSegment, idx: number) => this.dmId + '_' + String(idx) + '_' + (seg.isEmote ? 'e' : 't') + '_' + seg.text + '_' + seg.url.length + '_' + (this.themeDark ? 'd' : 'l'))
         }
@@ -189,9 +219,20 @@ export struct LiveChatMessageContent {
               .fontWeight(this.isSelf ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.senderColor())
           }
+          if (this.shouldPrependReplyMention()) {
+            Span('@' + this.resolvedReplyUname() + ' ')
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.replyAccentColor())
+              .onClick(() => {
+                if (this.replyMid > 0 && this.onOpenReplyUser !== undefined) {
+                  this.onOpenReplyUser(this.replyMid, this.resolvedReplyUname());
+                }
+              })
+          }
           Span(this.content)
             .fontSize(this.fontSizeVal)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
         }
         .fontSize(this.fontSizeVal)
         .lineHeight(this.effectiveLineHeight())
@@ -223,4 +264,16 @@ export function liveMsgStickerWidth(dm: LiveDanmakuMsg): number {
 
 export function liveMsgStickerHeight(dm: LiveDanmakuMsg): number {
   return dm.sticker !== undefined ? dm.sticker.height : 0;
+}
+
+export function liveMsgReplyMid(dm: LiveDanmakuMsg): number {
+  return dm.replyMid !== undefined && dm.replyMid > 0 ? dm.replyMid : 0;
+}
+
+export function liveMsgReplyUname(dm: LiveDanmakuMsg): string {
+  return dm.replyUname !== undefined ? dm.replyUname : '';
+}
+
+export function liveMsgShowReply(dm: LiveDanmakuMsg): boolean {
+  return dm.showReply === true;
 }

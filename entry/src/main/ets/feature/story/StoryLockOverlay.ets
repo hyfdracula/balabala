@@ -14,6 +14,11 @@ export struct StoryLockOverlay {
   @Prop immersiveActive: boolean = false;
   @Prop themeDark: boolean = false;
   @Prop materialQuality: string = 'exquisite';
+  @Prop orbSize: number = 46;
+  @Prop iconSize: number = 22;
+  @Prop minimalChrome: boolean = false;
+  @Prop lockPosY: number = 44;
+  @Prop lockEdgePadVp: number = 18;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
 
   onUnlock: () => void = () => {};
@@ -23,21 +28,31 @@ export struct StoryLockOverlay {
       WithTheme({ colorMode: ThemeColorMode.DARK }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.lock_fill'))
-            .fontSize(22)
+            .fontSize(this.iconSize)
             .maxFontScale(1.15)
             .fontColor([Tokens.accent])
+            .symbolShadow(this.minimalChrome ? Mat.videoMinimalSymbolShadow() : Mat.videoNoShadow())
         }
         .id('story_unlock_btn')
         .accessibilityText('解锁屏幕')
-        .width(46)
-        .height(46)
-        .borderRadius(23)
-        .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, false, this.materialQuality, '#73000000'))
-        .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, false, this.materialQuality, undefined, false, this.playerGlassTier))
-        .border(Mat.videoCtrlBorder(this.immersiveActive, false, this.materialQuality))
-        .shadow(Mat.videoCtrlShadow(this.immersiveActive, false, this.materialQuality))
+        .width(this.orbSize)
+        .height(this.orbSize)
+        .borderRadius(this.orbSize / 2)
+        .backgroundColor(this.minimalChrome
+          ? '#40000000'
+          : Mat.videoCtrlBg(this.immersiveActive, false, this.materialQuality, '#73000000'))
+        .backgroundEffect(this.minimalChrome
+          ? undefined
+          : Mat.videoCtrlEffect(this.immersiveActive, false, this.materialQuality, undefined, false, this.playerGlassTier))
+        .border(this.minimalChrome
+          ? { width: 0, color: Color.Transparent }
+          : Mat.videoCtrlBorder(this.immersiveActive, false, this.materialQuality))
+        .shadow(this.minimalChrome
+          ? undefined
+          : Mat.videoCtrlShadow(this.immersiveActive, false, this.materialQuality))
+        .responseRegion({ x: -6, y: -6, width: this.orbSize + 12, height: this.orbSize + 12 })
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .position({ x: 18, y: '44%' })
+        .position({ x: this.lockEdgePadVp, y: this.lockPosY + '%' })
         .onClick(() => {
           this.onUnlock();
         })

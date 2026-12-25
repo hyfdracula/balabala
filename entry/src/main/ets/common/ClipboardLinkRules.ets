@@ -1,4 +1,5 @@
 import { parseBiliLink } from './BiliLinkParser';
+import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT, resolveDockCompactViewport } from './DockConfig';
 
 export const CLIPBOARD_LINK_PROMPT_DEFAULT: boolean = true;
 export const CLIPBOARD_BANNER_AUTO_HIDE_MS: number = 10000;
@@ -27,6 +28,8 @@ export interface ClipboardBannerOffsetInput {
   dockHidden: boolean;
   sideRailActive: boolean;
   audioBottomBarActive: boolean;
+  effectiveUiScale?: number;
+  dockFollowSystemScale?: boolean;
 }
 
 /**
@@ -72,7 +75,12 @@ export function resolveClipboardBannerBottomVp(input: ClipboardBannerOffsetInput
   const safeBottom: number = Number.isFinite(input.bottomInsetVp) && input.bottomInsetVp > 0
     ? input.bottomInsetVp
     : 0;
-  const compact: boolean = input.winWidthVp < 360 || (input.winHeightVp > 100 && input.winHeightVp < 460);
+  const compact: boolean = resolveDockCompactViewport(
+    input.winWidthVp,
+    input.winHeightVp,
+    input.effectiveUiScale ?? 1.0,
+    input.dockFollowSystemScale ?? DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT
+  );
   const extraAudioBar: number = input.audioBottomBarActive ? 66 : 0;
   if (input.sideRailActive || (input.dockAutoHide && input.dockHidden)) {
     return Math.max(14, safeBottom + 14) + extraAudioBar;

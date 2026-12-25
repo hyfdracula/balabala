@@ -5,6 +5,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { SearchArticleItem } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import { formatSearchArticleStatsLine } from './SearchArticleRules';
 
 const EMPTY_SEARCH_ARTICLE: SearchArticleItem = {
@@ -31,11 +32,19 @@ const EMPTY_SEARCH_ARTICLE: SearchArticleItem = {
 @Component
 export struct SearchArticleCard {
   @Prop item: SearchArticleItem = EMPTY_SEARCH_ARTICLE;
+  @Prop flatContinuous: boolean = false;
+  @Prop flatPadH: number = Tokens.pagePad;
   onOpen?: (item: SearchArticleItem) => void = undefined;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private useFlat(): boolean {
+    return this.flatContinuous || isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
+  }
 
   private displayAuthorName(): string {
     if (this.item.authorName === '' && this.item.authorMid <= 0) {
@@ -93,7 +102,7 @@ export struct SearchArticleCard {
           Image(this.item.cover)
             .width(106)
             .height(68)
-            .borderRadius(Tokens.rMd)
+            .borderRadius(this.useFlat() ? 6 : Tokens.rMd)
             .objectFit(ImageFit.Cover)
             .backgroundColor(this.pal.surface2)
             .flexShrink(0)
@@ -149,10 +158,14 @@ export struct SearchArticleCard {
     }
     .id('search_article_card_' + this.item.id)
     .width('100%')
-    .padding(13)
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-    .border(Mat.cardBorder(this.hdsOn, this.pal))
+    .padding(this.useFlat() ? { left: this.flatPadH, right: this.flatPadH, top: 12, bottom: 12 } : 13)
+    .borderRadius(this.useFlat() ? 0 : Tokens.rCard)
+    .backgroundColor(this.useFlat()
+      ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+      : Mat.cardBg(this.hdsOn, this.pal))
+    .border(this.useFlat()
+      ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+      : Mat.cardBorder(this.hdsOn, this.pal))
     .alignItems(HorizontalAlign.Start)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
     .onClick(() => {

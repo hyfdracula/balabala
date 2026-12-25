@@ -1,3 +1,4 @@
+import { ComponentContent } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
@@ -8,6 +9,13 @@ import {
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  FloatingRefreshController,
+  FloatingRefreshTopSpacer,
+  createHiddenRefreshContent,
+  disposeHiddenRefreshContent
+} from '../../common/FloatingRefreshIndicator';
+import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -62,6 +70,11 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
+import {
+  MinePageBoxLayout,
+  resolveMinePageBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg
+} from '../player/PlayerInfoBoxStylePolicy';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { setShellTabScrolled } from '../shell/ShellTopBar';
 import {
@@ -136,6 +149,23 @@ export struct MineTabPage {
   @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
   @StorageLink('mineUnreadMsg') unreadMsgCount: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private mineBox(): MinePageBoxLayout {
+    return resolveMinePageBoxLayout(
+      this.playerInfoBoxStyle,
+      this.appliedWinWidthVp,
+      resolvePagePad(this.appliedWinWidthVp),
+      this.isWideBento()
+    );
+  }
+
+  private minePageBg(): string {
+    if (this.mineBox().usesSurfaceBg && resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark)) {
+      return Tokens.surface;
+    }
+    return Tokens.bg;
+  }
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
@@ -169,6 +199,8 @@ export struct MineTabPage {
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private pullRefreshCtrl: FloatingRefreshController = new FloatingRefreshController();
+  private hiddenRefreshContent: ComponentContent<Object> | undefined = undefined;
   private enterTimer: number = -1;
   private deferredInitTimer: number = -1;
   private pageDisposed: boolean = false;
@@ -304,6 +336,7 @@ export struct MineTabPage {
   }
 
   aboutToAppear(): void {
+    this.hiddenRefreshContent = createHiddenRefreshContent(this.getUIContext());
     this.pageDisposed = false;
     this.appliedWinWidthVp = this.winWidthVp;
     this.wasMineForeground = this.isMineForegroundVisible();
@@ -329,6 +362,9 @@ export struct MineTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.pullRefreshCtrl.reset();
+    disposeHiddenRefreshContent(this.hiddenRefreshContent);
+    this.hiddenRefreshContent = undefined;
     this.removingWatchLaterKeys.clear();
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
@@ -1197,6 +1233,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (!this.profile.isLogin) {
         Row({ space: 10 }) {
@@ -1213,10 +1250,12 @@ export struct MineTabPage {
             .fontColor(Tokens.accent)
         }
         .width('100%')
-        .padding(14)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 14)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
         .onClick(() => {
           Haptics.tap();
           this.stack.pushPathByName('login', null);
@@ -1231,10 +1270,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else if (this.showWatchLaterPreview) {
         Scroll() {
           Row({ space: 10 }) {
@@ -1245,7 +1286,7 @@ export struct MineTabPage {
                     .id('hl_mine_wl_' + watchLaterItemKey(item.bvid, item.aid, item.id))
                     .width(156)
                     .height(90)
-                    .borderRadius(Tokens.rMd)
+                    .borderRadius(this.mineBox().coverRadius)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
 
@@ -1258,7 +1299,7 @@ export struct MineTabPage {
                     Row()
                       .width('100%')
                       .height(32)
-                      .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                      .borderRadius({ bottomLeft: this.mineBox().coverRadius, bottomRight: this.mineBox().coverRadius })
                       .linearGradient({
                         angle: 180,
                         colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
@@ -1318,13 +1359,13 @@ export struct MineTabPage {
                     }
                     .width(156)
                     .height(3.5)
-                    .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                    .borderRadius({ bottomLeft: this.mineBox().coverRadius, bottomRight: this.mineBox().coverRadius })
                     .clip(true)
                   }
                 }
                 .width(156)
                 .height(90)
-                .borderRadius(Tokens.rMd)
+                .borderRadius(this.mineBox().coverRadius)
                 .clip(true)
 
                 Text(item.title)
@@ -1378,6 +1419,7 @@ export struct MineTabPage {
                           duration: v.duration, startMs: wlStartMs,
                           startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
                           playlist: this.watchLaterItems, playlistIndex: this.watchLaterIndexOf(v),
+                          playlistTitle: '稍后再看', playlistKind: 'watch_later',
                           videoWidth: v.width, videoHeight: v.height
                         };
                         pushFreshPlayerRoute(this.stack, p);
@@ -1406,12 +1448,14 @@ export struct MineTabPage {
                   duration: item.duration, startMs: wlStartMs,
                   startMsIsAutoResume: wlStartMs !== undefined ? true : undefined,
                   playlist: this.watchLaterItems, playlistIndex: this.watchLaterIndexOf(item),
+                  playlistTitle: '稍后再看', playlistKind: 'watch_later',
                   videoWidth: item.width, videoHeight: item.height
                 };
                 pushFreshPlayerRoute(this.stack, p);
               })
             }, (item: VideoCardItem) => 'wl_' + watchLaterItemKey(item.bvid, item.aid, item.id) + '_' + item.progressSec)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
         }
         .scrollable(ScrollDirection.Horizontal)
         .align(Alignment.Start)
@@ -1420,6 +1464,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -1468,6 +1516,7 @@ export struct MineTabPage {
         .flexShrink(0)
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (!this.profile.isLogin) {
         Row({ space: 10 }) {
@@ -1484,10 +1533,12 @@ export struct MineTabPage {
             .fontColor(Tokens.accent)
         }
         .width('100%')
-        .padding(14)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 14)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
         .onClick(() => {
           Haptics.tap();
           this.stack.pushPathByName('login', null);
@@ -1502,10 +1553,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
@@ -1515,7 +1568,7 @@ export struct MineTabPage {
                   Row()
                     .width(136)
                     .height(5)
-                    .borderRadius({ topLeft: 8, topRight: 8 })
+                    .borderRadius({ topLeft: this.mineBox().folderTabRadius, topRight: this.mineBox().folderTabRadius })
                     .backgroundColor(this.themeDark ? '#28FFFFFF' : '#1A18191C')
 
                   Stack({ alignContent: Alignment.BottomEnd }) {
@@ -1523,7 +1576,7 @@ export struct MineTabPage {
                       Image(folder.cover)
                         .width(156)
                         .height(92)
-                        .borderRadius(Tokens.rMd)
+                        .borderRadius(this.mineBox().coverRadius)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
                     } else {
@@ -1534,7 +1587,7 @@ export struct MineTabPage {
                       }
                       .width(156)
                       .height(92)
-                      .borderRadius(Tokens.rMd)
+                      .borderRadius(this.mineBox().coverRadius)
                       .backgroundColor(Tokens.surface2)
                     }
 
@@ -1550,7 +1603,7 @@ export struct MineTabPage {
                   }
                   .width(156)
                   .height(92)
-                  .borderRadius(Tokens.rMd)
+                  .borderRadius(this.mineBox().coverRadius)
                   .clip(true)
                 }
                 .alignItems(HorizontalAlign.Center)
@@ -1581,6 +1634,7 @@ export struct MineTabPage {
               })
             }, (folder: FavFolderItem) => String(folder.id) + '_' + folder.cover)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -1591,6 +1645,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -1624,6 +1682,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (this.historyEntries.length === 0) {
         if (!this.profile.isLogin) {
@@ -1641,10 +1700,12 @@ export struct MineTabPage {
               .fontColor(Tokens.accent)
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
+          .padding(this.mineBox().emptyCardFlat
+            ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+            : 14)
+          .borderRadius(this.mineBox().emptyCardRadius)
+          .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+          .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
           .onClick(() => {
             Haptics.tap();
             this.stack.pushPathByName('login', null);
@@ -1659,10 +1720,12 @@ export struct MineTabPage {
               .fontColor(Tokens.dim2)
           }
           .width('100%')
-          .padding(16)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
+          .padding(this.mineBox().emptyCardFlat
+            ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+            : 16)
+          .borderRadius(this.mineBox().emptyCardRadius)
+          .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+          .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
         }
       } else {
         Scroll() {
@@ -1676,6 +1739,7 @@ export struct MineTabPage {
               })
             }, (entry: MineHistoryEntry) => 'mh_' + entry.stableKey)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -1688,6 +1752,10 @@ export struct MineTabPage {
     }
     .id('mine_history_section')
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -1713,6 +1781,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (!this.profile.isLogin) {
         Row({ space: 10 }) {
@@ -1729,10 +1798,12 @@ export struct MineTabPage {
             .fontColor(Tokens.accent)
         }
         .width('100%')
-        .padding(14)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 14)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
         .onClick(() => {
           Haptics.tap();
           this.stack.pushPathByName('login', null);
@@ -1747,10 +1818,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
@@ -1761,7 +1834,7 @@ export struct MineTabPage {
                     .id('hl_mine_bgm_' + item.id)
                     .width(102)
                     .height(136)
-                    .borderRadius(Tokens.rMd)
+                    .borderRadius(this.mineBox().coverRadius)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
 
@@ -1782,7 +1855,7 @@ export struct MineTabPage {
                 }
                 .width(102)
                 .height(136)
-                .borderRadius(Tokens.rMd)
+                .borderRadius(this.mineBox().coverRadius)
                 .clip(true)
 
                 Text(item.title)
@@ -1809,13 +1882,14 @@ export struct MineTabPage {
                 HeroTransition.captureForPlayer(
                   this.getUIContext(),
                   'hl_mine_bgm_' + item.id,
-                  Tokens.rMd,
+                  this.mineBox().coverRadius,
                   HeroTransition.playerMatchKey('', 0, item.aid, 0)
                 );
                 this.openBangumi(item);
               })
             }, (item: VideoCardItem) => 'mbgm_' + item.id)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -1826,6 +1900,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -1851,6 +1929,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (this.offlineItems.length === 0) {
         Row({ space: 8 }) {
@@ -1862,10 +1941,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
@@ -1876,7 +1957,7 @@ export struct MineTabPage {
                     Image(item.cover)
                       .width(156)
                       .height(90)
-                      .borderRadius(Tokens.rMd)
+                      .borderRadius(this.mineBox().coverRadius)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
                   } else {
@@ -1887,7 +1968,7 @@ export struct MineTabPage {
                     }
                     .width(156)
                     .height(90)
-                    .borderRadius(Tokens.rMd)
+                    .borderRadius(this.mineBox().coverRadius)
                     .backgroundColor(Tokens.surface2)
                   }
 
@@ -1905,7 +1986,7 @@ export struct MineTabPage {
                 }
                 .width(156)
                 .height(90)
-                .borderRadius(Tokens.rMd)
+                .borderRadius(this.mineBox().coverRadius)
                 .clip(true)
 
                 Text(item.title)
@@ -1931,6 +2012,7 @@ export struct MineTabPage {
               })
             }, (item: OfflineCacheItem) => 'moff_' + item.bvid + '_' + item.cid)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -1941,6 +2023,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -1966,6 +2052,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (this.aiSummaryItems.length === 0) {
         Row({ space: 8 }) {
@@ -1977,10 +2064,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
@@ -1991,7 +2080,7 @@ export struct MineTabPage {
                     Image(item.cover)
                       .width(44)
                       .height(30)
-                      .borderRadius(6)
+                      .borderRadius(this.mineBox().continuous ? 4 : 6)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
                   }
@@ -2016,9 +2105,9 @@ export struct MineTabPage {
               }
               .width(216)
               .padding(12)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .borderRadius(this.mineBox().textCardRadius)
+              .backgroundColor(this.mineBox().textCardFlat ? Tokens.surface2 : Mat.cardBg(this.hdsOn))
+              .border(this.mineBox().textCardFlat ? { width: 0.5, color: Tokens.lineSoft } : Mat.cardBorder(this.hdsOn))
               .alignItems(HorizontalAlign.Start)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
@@ -2027,6 +2116,7 @@ export struct MineTabPage {
               })
             }, (item: AiSummaryItem) => 'mai_' + item.bvid + '_' + item.updatedAt)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -2037,6 +2127,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -2062,6 +2156,7 @@ export struct MineTabPage {
         })
       }
       .width('100%')
+      .padding({ left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH })
 
       if (this.noteItems.length === 0) {
         Row({ space: 8 }) {
@@ -2073,10 +2168,12 @@ export struct MineTabPage {
             .fontColor(Tokens.dim2)
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .padding(this.mineBox().emptyCardFlat
+          ? { left: this.mineBox().sectionHeaderPadH, right: this.mineBox().sectionHeaderPadH, top: 6, bottom: 4 }
+          : 16)
+        .borderRadius(this.mineBox().emptyCardRadius)
+        .backgroundColor(this.mineBox().emptyCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+        .border(this.mineBox().emptyCardFlat ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
       } else {
         Scroll() {
           Row({ space: 10 }) {
@@ -2111,9 +2208,9 @@ export struct MineTabPage {
               }
               .width(216)
               .padding(12)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .borderRadius(this.mineBox().textCardRadius)
+              .backgroundColor(this.mineBox().textCardFlat ? Tokens.surface2 : Mat.cardBg(this.hdsOn))
+              .border(this.mineBox().textCardFlat ? { width: 0.5, color: Tokens.lineSoft } : Mat.cardBorder(this.hdsOn))
               .alignItems(HorizontalAlign.Start)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
@@ -2126,6 +2223,7 @@ export struct MineTabPage {
               })
             }, (note: VideoNoteItem) => 'mnote_' + note.id + '_' + note.updatedAt)
           }
+          .padding({ left: this.mineBox().scrollEdgePadH, right: this.mineBox().scrollEdgePadH })
           .constraintSize({ minWidth: '100%' })
           .justifyContent(FlexAlign.Start)
         }
@@ -2136,6 +2234,10 @@ export struct MineTabPage {
       }
     }
     .width('100%')
+    .padding(this.mineBox().sectionBottomDivider ? { top: 12, bottom: 12 } : 0)
+    .border(this.mineBox().sectionBottomDivider
+      ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+      : { width: 0, color: Color.Transparent })
   }
 
   @Builder
@@ -2355,10 +2457,16 @@ export struct MineTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Refresh({ refreshing: $$this.refreshing }) {
+      Refresh({ refreshing: $$this.refreshing, refreshingContent: this.hiddenRefreshContent }) {
         Scroll(this.scroller) {
-          Column({ space: 12 }) {
-            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+          Column({ space: this.mineBox().sectionSpace }) {
+            FloatingRefreshTopSpacer({
+              topPadVp: FloatingBarSpec.contentTopPad(this.topInset, false),
+              refreshing: this.refreshing,
+              triggerOffsetVp: PULL_REFRESH_TRIGGER_OFFSET_VP,
+              indicatorId: 'mine_pull_refresh_indicator',
+              controller: this.pullRefreshCtrl
+            })
 
             // 1. 紧凑型个人抬头卡（释放首屏高度）
             if (this.isMineVisible('mine_profile')) {
@@ -2447,14 +2555,22 @@ export struct MineTabPage {
               }
               .flexShrink(0)
             }
+            .id('mine_profile_card')
             .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .padding({
+              left: this.mineBox().profilePadH,
+              right: this.mineBox().profilePadH,
+              top: this.mineBox().profilePadV,
+              bottom: this.mineBox().profilePadV
+            })
+            .borderRadius(this.mineBox().profileRadius)
+            .backgroundColor(this.mineBox().profileFlat ? Color.Transparent : Mat.cardBg(this.hdsOn))
+            .border(this.mineBox().profileFlat
+              ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+              : Mat.cardBorder(this.hdsOn))
+            .shadow(this.mineBox().showShadow ? Mat.cardShadow(this.hdsOn) : undefined)
             .clip(true)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.mineBox().profileFlat ? 0.99 : 0.98 })
             .onClick(() => {
               Haptics.tap();
               if (this.profile.isLogin) {
@@ -2467,7 +2583,7 @@ export struct MineTabPage {
 
             // 2. 首屏高频快捷区（支持自定义增删收藏/稍后再看等入口与排序，长按卡片或点右上角「自定义」原地编辑）
             if (this.visibleShortcutIds().length > 0) {
-              Column({ space: 8 }) {
+              Column({ space: this.mineBox().shortcutGridFlat ? 6 : 8 }) {
                 Row() {
                   Text('快捷入口')
                     .fontSize(Tokens.fsCaption)
@@ -2494,11 +2610,16 @@ export struct MineTabPage {
                   })
                 }
                 .width('100%')
+                .padding({
+                  left: this.mineBox().sectionHeaderPadH,
+                  right: this.mineBox().sectionHeaderPadH,
+                  top: this.mineBox().shortcutGridFlat ? 10 : 0
+                })
                 .alignItems(VerticalAlign.Center)
 
-                Column({ space: this.isWideBento() ? 10 : 9 }) {
+                Column({ space: this.mineBox().shortcutRowGap }) {
                   ForEach(this.visibleShortcutRows(), (row: MineShortcutRowSpec) => {
-                    Row({ space: this.isWideBento() ? 10 : 9 }) {
+                    Row({ space: this.mineBox().shortcutColGap }) {
                       ForEach(row.ids, (tileId: string, idx: number) => {
                         MineShortcutTile({
                           tileId: tileId,
@@ -2513,6 +2634,8 @@ export struct MineTabPage {
                           entered: this.entered,
                           cardDelay: this.shortcutCardDelay(row.rowIndex, idx),
                           hdsOn: this.hdsOn,
+                          flatContinuous: this.mineBox().shortcutGridFlat,
+                          showRightHairline: this.mineBox().shortcutGridFlat && idx < (row.ids.length - 1),
                           onTap: () => {
                             this.openShortcut(tileId);
                           },
@@ -2528,6 +2651,9 @@ export struct MineTabPage {
                   }, (row: MineShortcutRowSpec) => 'mscr_' + row.rowIndex + '_' + row.ids.join(','))
                 }
                 .width('100%')
+                .border(this.mineBox().shortcutGridFlat
+                  ? { width: { top: 0.5 }, color: Tokens.lineSoft }
+                  : { width: 0, color: Color.Transparent })
               }
               .width('100%')
             }
@@ -2558,7 +2684,7 @@ export struct MineTabPage {
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})
-          .padding({ left: resolvePagePad(this.appliedWinWidthVp), right: resolvePagePad(this.appliedWinWidthVp) })
+          .padding({ left: this.mineBox().outerPadH, right: this.mineBox().outerPadH })
         }
         .width('100%')
         .height('100%')
@@ -2574,6 +2700,14 @@ export struct MineTabPage {
           setShellTabScrolled('2', isSc);
         })
       }
+      .refreshOffset(PULL_REFRESH_TRIGGER_OFFSET_VP)
+      .pullToRefresh(true)
+      .onOffsetChange((offset: number) => {
+        this.pullRefreshCtrl.notifyOffset(offset, PULL_REFRESH_TRIGGER_OFFSET_VP);
+      })
+      .onStateChange((state: RefreshStatus) => {
+        this.pullRefreshCtrl.notifyState(state);
+      })
       .onRefreshing(() => {
         Haptics.soft();
         this.scrolled = false;
@@ -2609,6 +2743,6 @@ export struct MineTabPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.minePageBg())
   }
 }

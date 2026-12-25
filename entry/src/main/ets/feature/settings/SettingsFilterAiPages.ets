@@ -32,7 +32,12 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH
 } from './SettingsWidgets';
 import {
   UnifiedRuleRowItem,
@@ -136,6 +141,7 @@ export struct SettingsHomeFilterPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -1092,10 +1098,10 @@ export struct SettingsHomeFilterPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'filter_master'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'filter_master', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1182,10 +1188,10 @@ export struct SettingsHomeFilterPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'filter_quality'))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'filter_quality', this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1294,10 +1300,10 @@ export struct SettingsHomeFilterPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1355,10 +1361,10 @@ export struct SettingsHomeFilterPage {
               .id('home_filter_only_ups_row')
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1445,10 +1451,10 @@ export struct SettingsHomeFilterPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1489,10 +1495,10 @@ export struct SettingsHomeFilterPage {
               })
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+            .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1512,7 +1518,7 @@ export struct SettingsHomeFilterPage {
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

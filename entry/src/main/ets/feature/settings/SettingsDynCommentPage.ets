@@ -80,7 +80,13 @@ import {
   SettingsHeader,
   SettingsLinkRow,
   SettingsToggleRow,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsFootnotePadH
 } from './SettingsWidgets';
 import {
   UnifiedRuleRowItem,
@@ -205,6 +211,7 @@ export struct SettingsDynCommentPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -787,10 +794,10 @@ export struct SettingsDynCommentPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dyn_filter'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dyn_filter', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -842,7 +849,7 @@ export struct SettingsDynCommentPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页推荐、评论区、相关推荐、搜索结果、直播弹幕及动态/专栏评论同步生效）',
+                  subtitle: '选择圆角卡片式（默认）或全局官方方形接续式（首页、动态、我的、设置、播放页简介与评论同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -995,10 +1002,10 @@ export struct SettingsDynCommentPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_ui'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'comment_ui', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1088,10 +1095,10 @@ export struct SettingsDynCommentPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_filter'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'comment_filter', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1156,10 +1163,10 @@ export struct SettingsDynCommentPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_exempt'))
-              .shadow(Mat.cardShadow(this.hdsOn))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'comment_exempt', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -1183,13 +1190,13 @@ export struct SettingsDynCommentPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(18)
                 .width('100%')
-                .padding({ left: 6, right: 6, top: 2 })
+                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
 
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+            .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

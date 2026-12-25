@@ -72,7 +72,7 @@ export struct SubReplyRootBlock {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('hdsGlass') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -83,21 +83,11 @@ export struct SubReplyRootBlock {
   }
 
   private accentColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accent;
-    }
-    return Tokens.accent;
+    return this.pal.accent;
   }
 
   private accentSoftColor(): string {
-    const _d: boolean = this.themeDark;
-    const _a: number = this.accentRev;
-    if (_a < 0 && _d) {
-      return Tokens.accentSoft;
-    }
-    return Tokens.accentSoft;
+    return this.pal.accentSoft;
   }
 
   private isGlassSurface(): boolean {

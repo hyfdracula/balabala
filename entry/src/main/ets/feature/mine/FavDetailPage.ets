@@ -43,8 +43,14 @@ import {
   filterAndOrderSeasonVideos
 } from '../../core/api/SeasonSubscribeHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoCardView } from '../home/VideoCardView';
+import {
+  VideoListBoxLayout,
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveVideoListBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { pushVideoFromCard } from './MineNavHelper';
 
 const FAV_ORDER_TABS: SegmentOption[] = [
@@ -78,6 +84,19 @@ export struct FavDetailPage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private listBox(): VideoListBoxLayout {
+    return resolveVideoListBoxLayout(
+      this.playerInfoBoxStyle,
+      resolveListColumns(this.winWidthVp, 720),
+      resolvePagePad(this.winWidthVp)
+    );
+  }
+
+  private pageRootBg(): string {
+    return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? Tokens.surface : Tokens.bg;
+  }
 
   @State private folderTitle: string = '';
   @State private folderIntro: string = '';
@@ -854,7 +873,17 @@ export struct FavDetailPage {
                 onTap: () => {
                   HeroTransition.clearPendingPlayerSource();
                   Haptics.confirm();
-                  pushVideoFromCard(this.stack, this.items[0], this.items, 0);
+                  const plTitle: string = this.folderTitle !== ''
+                    ? this.folderTitle
+                    : (this.isSubscribedSeason() ? '订阅合集' : '我的收藏');
+                  pushVideoFromCard(
+                    this.stack,
+                    this.items[0],
+                    this.items,
+                    0,
+                    plTitle,
+                    this.isSubscribedSeason() ? 'collection' : 'favorite'
+                  );
                 }
               })
             }
@@ -1076,8 +1105,8 @@ export struct FavDetailPage {
           .padding({ top: this.favDetailContentTopPad() })
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: 10 }) {
-            ListItemGroup({ space: 10, footer: () => { this.favDetailFooter(); } }) {
+          List({ space: this.listBox().listSpace }) {
+            ListItemGroup({ space: this.listBox().listSpace, footer: () => { this.favDetailFooter(); } }) {
               ForEach(this.items, (item: VideoCardItem, idx: number) => {
                 ListItem() {
                   Row({ space: 8 }) {
@@ -1104,6 +1133,10 @@ export struct FavDetailPage {
                         columns: 1,
                         compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
                         narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
+                        flatContinuous: this.listBox().flatContinuous,
+                        flatPadH: 0,
+                        flatPadV: this.listBox().flatPadV,
+                        flatHideDivider: true,
                         entered: true,
                         showWatchProgress: this.isSubscribedSeason(),
                         allowCoverPubTime: this.isSubscribedSeason(),
@@ -1111,7 +1144,17 @@ export struct FavDetailPage {
                           if (this.batchMode) {
                             this.toggleSelectAid(v.aid);
                           } else {
-                            pushVideoFromCard(this.stack, v, this.items, idx);
+                            const plTitle: string = this.folderTitle !== ''
+                              ? this.folderTitle
+                              : (this.isSubscribedSeason() ? '订阅合集' : '我的收藏');
+                            pushVideoFromCard(
+                              this.stack,
+                              v,
+                              this.items,
+                              idx,
+                              plTitle,
+                              this.isSubscribedSeason() ? 'collection' : 'favorite'
+                            );
                           }
                         }
                       })
@@ -1127,7 +1170,7 @@ export struct FavDetailPage {
                       .width(32)
                       .height(32)
                       .borderRadius(16)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.listBox().flatContinuous ? Color.Transparent : Tokens.surface2)
                       .flexShrink(0)
                       .onClick(() => {
                         this.removeOne(item);
@@ -1135,16 +1178,25 @@ export struct FavDetailPage {
                     }
                   }
                   .width('100%')
+                  .padding(this.listBox().flatContinuous
+                    ? { left: this.listBox().flatPadH, right: Math.max(4, this.listBox().flatPadH - 6) }
+                    : 0)
+                  .backgroundColor(this.listBox().flatContinuous
+                    ? (!this.themeDark ? Tokens.surface : Color.Transparent)
+                    : Color.Transparent)
+                  .border(this.listBox().flatContinuous
+                    ? { width: { bottom: 0.5 }, color: Tokens.lineSoft }
+                    : { width: 0, color: Color.Transparent })
                   .alignItems(VerticalAlign.Center)
                 }
               }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
             }
           }
-          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+          .lanes(resolveListColumns(this.winWidthVp, 720), this.listBox().laneGutter)
           .contentStartOffset(this.favDetailContentTopPad())
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
           .scrollBar(BarState.Off)
           .onReachEnd(() => {
             if (this.hasMore && !this.loading && !this.loadingMore) {
@@ -1194,7 +1246,7 @@ export struct FavDetailPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.pageRootBg())
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: this.favDetailTitleH() },
@@ -1206,6 +1258,6 @@ export struct FavDetailPage {
       this.pageTrans.bind(ctx);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.pageRootBg())
   }
 }

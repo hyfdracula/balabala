@@ -244,3 +244,269 @@ export function playerBuildAudioHandoffQueue(
 
   return { cards: [currentCard], index: 0 };
 }
+
+export type AutoBgListenLeaveAction = 'none' | 'handoff_playing' | 'handoff_paused';
+
+export interface AutoBgListenLeaveInput {
+  autoBgListenOnLeave: boolean;
+  bgPlayEnabled: boolean;
+  isLive: boolean;
+  canHandoff: boolean;
+  remoteCastActive: boolean;
+  dataSaverOrCellularHold: boolean;
+  hasPlayError: boolean;
+  wasPlaying: boolean;
+  completedAtEnd: boolean;
+  hasLoadedProgressOrMedia: boolean;
+}
+
+/**
+ * 离开视频详情页返回应用内其他界面时的「自动后台听视频」仲裁（#617）：
+ * - 默认关闭（autoBgListenOnLeave=false）严格维持既有退页行为；
+ * - 开启且具备可交接媒体、非直播/非投屏/非阻断/非已播完状态时，自动移交全局「听」引擎并拉起听视频播控；
+ * - 是否继续播放严格受原有「后台播放」（bgPlayEnabled）开关与离开前播放态联合控制：
+ *   bgPlay=true 且离开前在播 -> handoff_playing（无缝续听）；
+ *   bgPlay=false 或离开前已暂停 -> handoff_paused（低功耗暂停挂起，一点即播）。
+ */
+export function playerResolveAutoBgListenOnLeave(input: AutoBgListenLeaveInput): AutoBgListenLeaveAction {
+  if (
+    !input.autoBgListenOnLeave ||
+    input.isLive ||
+    !input.canHandoff ||
+    input.remoteCastActive ||
+    input.dataSaverOrCellularHold ||
+    input.hasPlayError ||
+    !input.hasLoadedProgressOrMedia
+  ) {
+    return 'none';
+  }
+  if (input.completedAtEnd && !input.wasPlaying) {
+    return 'none';
+  }
+  return (input.bgPlayEnabled && input.wasPlaying) ? 'handoff_playing' : 'handoff_paused';
+}
+
+export type AutoBgListenSystemBgAction = 'none' | 'switch_audio_playing' | 'suspend_audio_paused';
+
+export interface AutoBgListenSystemBgInput {
+  autoBgListenOnLeave: boolean;
+  bgPlayEnabled: boolean;
+  isLive: boolean;
+  alreadyAudioOnly: boolean;
+  autoBgListenSystemBgActive: boolean;
+  pipActiveOrArmed: boolean;
+  remoteCastActive: boolean;
+  pageDisposedOrPopped: boolean;
+  holdOrError: boolean;
+  hasMediaSource: boolean;
+  hasSeparateAudioStream: boolean;
+  wasPlaying: boolean;
+}
+
+/**
+ * 视频详情页切入系统后台时的「自动后台听视频」状态转移（#617）：
+ * - 用户已手动切入页内「听视频」或已激活/就绪系统画中画或正在投屏时绝不越权干预；
+ * - 开启本模式后：
+ *   1) bgPlay=true 且当前在播（且存在独立 DASH 音频轨或本地文件）：切至纯音频流低功耗续听（switch_audio_playing）；
+ *   2) bgPlay=false 或当前已暂停（或仅单流 durl 无需重拉）：切至纯音频听视频态并遵循后台播放开关暂停/保持（suspend_audio_paused）。
+ */
+export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgInput): AutoBgListenSystemBgAction {
+  if (
+    !input.autoBgListenOnLeave ||
+    input.isLive ||
+    input.alreadyAudioOnly ||
+    input.autoBgListenSystemBgActive ||
+    input.pipActiveOrArmed ||
+    input.remoteCastActive ||
+    input.pageDisposedOrPopped ||
+    input.holdOrError ||
+    !input.hasMediaSource
+  ) {
+    return 'none';
+  }
+  if (input.bgPlayEnabled && input.wasPlaying && input.hasSeparateAudioStream) {
+    return 'switch_audio_playing';
+  }
+  return 'suspend_audio_paused';
+}
+
+export interface AutoBgListenFgRestoreInput {
+  autoBgListenSystemBgActive: boolean;
+  streamWasSwitchedToAudio: boolean;
+  bgPlayEnabled: boolean;
+  autoResumeOnForeground: boolean;
+  wasPlayingBeforeBg: boolean;
+  currentlyPlayingInBg: boolean;
+  userPausedInBg: boolean;
+  completedInBg: boolean;
+  hasMediaSource: boolean;
+}
+
+export interface AutoBgListenFgRestoreDecision {
+  shouldRestoreVideo: boolean;
+  rebuildVideoStream: boolean;
+  wantAutoPlay: boolean;
+}
+
+/**
+ * 系统后台返回视频详情页前台时的自动切回视频决策（#617）：
+ * - 仅针对因系统后台自动进入听视频态的会话恢复画面，严禁篡改用户手动开启的页内听视频；
+ * - 后台期间若用户在锁屏/耳机主动暂停或已播完，恢复视频画面但保持暂停不越权起播；
+ * - 若后台仍在听音频，恢复视频后无缝续播；若因关闭「后台播放」而暂停，则遵从「切回前台自动续播」开关。
+ */
+export function playerResolveAutoBgListenOnForeground(
+  input: AutoBgListenFgRestoreInput
+): AutoBgListenFgRestoreDecision {
+  if (!input.autoBgListenSystemBgActive) {
+    return {
+      shouldRestoreVideo: false,
+      rebuildVideoStream: false,
+      wantAutoPlay: false
+    };
+  }
+  const rebuildVideoStream: boolean = input.streamWasSwitchedToAudio && input.hasMediaSource;
+  let wantAutoPlay: boolean = false;
+  if (!input.userPausedInBg && !input.completedInBg) {
+    if (input.currentlyPlayingInBg) {
+      wantAutoPlay = true;
+    } else if (!input.bgPlayEnabled) {
+      wantAutoPlay = input.wasPlayingBeforeBg && input.autoResumeOnForeground;
+    }
+  }
+  return {
+    shouldRestoreVideo: true,
+    rebuildVideoStream: rebuildVideoStream,
+    wantAutoPlay: wantAutoPlay
+  };
+}
+
+/**
+ * 统一后台播放权限判定（区分手动「听视频」与自动后台听视频）：
+ * - 手动页内听视频延续历史逻辑始终允许后台播放；
+ * - 由「后台听视频模式」自动进入的纯音频态严格服从原有的「后台播放」开关（bgPlayEnabled）。
+ */
+export function playerShouldAllowBackgroundPlay(
+  audioOnlyMode: boolean,
+  autoBgListenSystemBg: boolean,
+  pipActiveOrArmed: boolean,
+  bgPlayEnabled: boolean
+): boolean {
+  const manualAudioOnly: boolean = audioOnlyMode && !autoBgListenSystemBg;
+  return manualAudioOnly || pipActiveOrArmed || bgPlayEnabled;
+}
+
+export type AudioMiniBarTapAction = 'open_video' | 'open_music_sheet';
+
+/** 迷你音频播控条点击主区域落点：来自视频详情页自动后台听视频时直返视频页恢复画面，普通听音乐保持打开全屏音乐台 */
+export function resolveAudioMiniBarTapAction(videoReturnMode: boolean): AudioMiniBarTapAction {
+  return videoReturnMode ? 'open_video' : 'open_music_sheet';
+}
+
+/** 迷你音频播控条副标题：在视频后台听模式下明确提示播放/暂停状态与一键返回视频 */
+export function formatAudioMiniBarSubtitle(
+  errorMsg: string,
+  buffering: boolean,
+  artist: string,
+  qualityLabel: string,
+  videoReturnMode: boolean,
+  playing: boolean
+): string {
+  if (errorMsg !== '') {
+    return errorMsg;
+  }
+  if (buffering) {
+    return '正在缓冲音频...';
+  }
+  const safeArtist: string = artist !== '' ? artist : 'BalaBala 音频';
+  if (videoReturnMode) {
+    return (playing ? '听视频中 · 点此回视频' : '已暂停 · 点此回视频') + ' · ' + safeArtist;
+  }
+  return safeArtist + ' · ' + qualityLabel;
+}
+
+export interface PlayerAudioHandoffCardInput {
+  bvid: string;
+  aid: number;
+  cid: number;
+  title: string;
+  cover: string;
+  ownerName: string;
+  ownerMid: number;
+  ownerFace: string;
+  viewCount: number;
+  duration: number;
+  tname: string;
+  isLive: boolean;
+  roomId: number;
+  localFilePath: string;
+  offlineQualityLabel: string;
+}
+
+/** 构造播放页移交全局「听」引擎的标准 VideoCardItem 快照（解耦大文件重复字面量） */
+export function playerBuildAudioHandoffCard(input: PlayerAudioHandoffCardInput): VideoCardItem {
+  const hasLocal: boolean = input.localFilePath !== '';
+  return {
+    id: 'pl_' + input.bvid + '_' + String(input.cid),
+    bvid: input.bvid,
+    aid: input.aid,
+    cid: input.cid,
+    title: input.title,
+    cover: input.cover,
+    ownerName: input.ownerName,
+    ownerMid: input.ownerMid,
+    ownerFace: input.ownerFace,
+    viewCount: input.viewCount,
+    danmakuCount: 0,
+    likeCount: 0,
+    duration: input.duration,
+    pubdate: 0,
+    tname: input.tname,
+    badgeText: '',
+    isLive: input.isLive,
+    roomId: input.roomId,
+    progressSec: 0,
+    localFilePath: hasLocal ? input.localFilePath : undefined,
+    preferOffline: hasLocal ? true : undefined,
+    offlineQualityLabel: (hasLocal && input.offlineQualityLabel !== '') ? input.offlineQualityLabel : undefined
+  };
+}
+
+/**
+ * 播放页自动后台听视频会话状态机容器（零 SDK 依赖，收口系统退后台/回前台 1ms 竞态守卫，减负大宿主 `PlayerPage`）：
+ * - 集中追踪 `systemBg`、`streamSwitched`、`wasPlayingBeforeBg` 与 `restoringVideo` 四态并支持一键复位；
+ * - `consumeRestoreStateEvent` 屏蔽回前台切回视频流期间旧纯音频实例迟到的 `idle`/`playing` 事件，防止过早清 `isBuffering` 黑屏。
+ */
+export class PlayerBgListenSessionState {
+  systemBg: boolean = false;
+  streamSwitched: boolean = false;
+  wasPlayingBeforeBg: boolean = false;
+  restoringVideo: boolean = false;
+
+  reset(): void {
+    this.systemBg = false;
+    this.streamSwitched = false;
+    this.wasPlayingBeforeBg = false;
+    this.restoringVideo = false;
+  }
+
+  /** 返回 true 表示应忽略本次过期状态事件，避免回前台切视频期间误把旧纯音频态当成首帧就绪 */
+  consumeRestoreStateEvent(state: string, isPureAudioStream: boolean, playStartPending: boolean): boolean {
+    if (!this.restoringVideo) {
+      return false;
+    }
+    if (state === 'idle' || (state === 'playing' && isPureAudioStream)) {
+      return true;
+    }
+    if (
+      state === 'playing' ||
+      state === 'paused' ||
+      state === 'stopped' ||
+      state === 'completed' ||
+      state === 'error' ||
+      (state === 'prepared' && !playStartPending)
+    ) {
+      this.restoringVideo = false;
+    }
+    return false;
+  }
+}

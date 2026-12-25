@@ -288,6 +288,9 @@ export class HomeRcmdCache {
       Motion.registerTransitionIdleHook(() => {
         HomeRcmdCache.onTransitionPriorityIdle();
       });
+      WatchProgressSync.setOnWatchedKeysHook((keys: Set<string>) => {
+        HomeRcmdCache.pruneWatchedKeys(keys);
+      });
     }
     HomeRcmdCache.scanDiskFiles();
     HomeRcmdCache.loadIndexFromDisk();
@@ -909,6 +912,43 @@ export class HomeRcmdCache {
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
       const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
       const kept: VideoCardItem[] = s.items.filter(keepItem);
+      if (kept.length !== s.items.length) {
+        changed = true;
+      }
+      if (kept.length >= MIN_ITEMS_PER_SET) {
+        nextSets.push({
+          id: s.id,
+          createdAt: s.createdAt,
+          contextKey: s.contextKey,
+          items: kept
+        });
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      HomeRcmdCache.poolSets = nextSets;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+  }
+
+  /** 将已观看视频键集合立即从待消费预缓存池与余量队列剔除（不扰动当前在屏会话），杜绝下次刷新刷回已看视频 */
+  static pruneWatchedKeys(watchedKeys: Set<string>): void {
+    if (watchedKeys.size === 0) {
+      return;
+    }
+    const keepUnwatched = (v: VideoCardItem): boolean => !watchedKeys.has(itemDedupKey(v));
+    if (HomeRcmdCache.carryoverItems.length > 0) {
+      HomeRcmdCache.carryoverItems = HomeRcmdCache.carryoverItems.filter(keepUnwatched);
+    }
+    if (HomeRcmdCache.poolSets.length === 0) {
+      return;
+    }
+    let changed: boolean = false;
+    const nextSets: RcmdPoolSet[] = [];
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      const kept: VideoCardItem[] = s.items.filter(keepUnwatched);
       if (kept.length !== s.items.length) {
         changed = true;
       }

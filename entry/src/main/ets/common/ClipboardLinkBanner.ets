@@ -2,6 +2,7 @@ import { BiliLinkNavigator } from './BiliLinkNavigator';
 import { parseBiliLink } from './BiliLinkParser';
 import { ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { resolveClipboardBannerBottomVp } from './ClipboardLinkRules';
+import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
@@ -29,6 +30,8 @@ export struct ClipboardLinkBanner {
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = 0;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) effectiveUiScale: number = 1.0;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
   @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
@@ -43,7 +46,9 @@ export struct ClipboardLinkBanner {
       dockAutoHide: this.dockAutoHide,
       dockHidden: this.dockHidden,
       sideRailActive: isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
-      audioBottomBarActive: this.audioActive && !this.audioMiniRightMode
+      audioBottomBarActive: this.audioActive && !this.audioMiniRightMode,
+      effectiveUiScale: this.effectiveUiScale,
+      dockFollowSystemScale: this.dockFollowSystemScale
     });
   }
 

@@ -1,5 +1,5 @@
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
-import { PlayerRouteParam, VideoCardItem } from '../../common/Types';
+import { PlayerPlaylistKind, PlayerRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -82,7 +82,14 @@ export function mergeLocalWatchProgressCards(list: VideoCardItem[]): VideoCardIt
   return changed ? next : null;
 }
 
-export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: VideoCardItem[], index?: number): void {
+export function pushVideoFromCard(
+  stack: NavPathStack,
+  item: VideoCardItem,
+  playlist?: VideoCardItem[],
+  index?: number,
+  playlistTitle?: string,
+  playlistKind?: PlayerPlaylistKind
+): void {
   const isOfflineCard: boolean = item.preferOffline === true || (item.localFilePath !== undefined && item.localFilePath.trim() !== '');
   const isBangumiCard: boolean = !isOfflineCard && item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
   if (!isOfflineCard) {
@@ -112,6 +119,8 @@ export function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, play
     epId: (isBangumiCard || isOfflineCard) && (item.epId ?? 0) > 0 ? item.epId : undefined,
     playlist: isBangumiCard ? undefined : playlist,
     playlistIndex: isBangumiCard ? undefined : index,
+    playlistTitle: isBangumiCard ? undefined : playlistTitle,
+    playlistKind: isBangumiCard ? undefined : playlistKind,
     videoWidth: item.width,
     videoHeight: item.height,
     argueMsg: item.argueMsg,

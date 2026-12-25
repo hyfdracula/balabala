@@ -17,6 +17,8 @@ import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
+import { Toast } from '../../common/Toast';
+import { TouchPrewarmGuard } from '../../common/TouchPrewarmGuard';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { CoverWatchProgressOverlay, WatchProgressInlineTag } from '../../common/WatchProgressBar';
 import {
@@ -39,7 +41,6 @@ import {
   formatSeasonSubscribeLabel,
   shouldShowPlayerSeasonCard
 } from '../../core/api/SeasonSubscribeHelper';
-import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 import { PlayerActionBarView } from './PlayerActionBar';
@@ -67,10 +68,31 @@ import {
   resolveIntroTagChipMaxWidth,
   resolveIntroVisibleCollections
 } from './PlayerIntroChipLayoutHelpers';
+import {
+  createIntroDescCopyGuardState,
+  INTRO_DESC_COPY_ALL_MENU_ID,
+  INTRO_DESC_COPY_ALL_MENU_LABEL,
+  IntroDescCopyGuardState,
+  markIntroDescCopied,
+  markIntroDescLinkTap,
+  markIntroDescSelectionChange,
+  markIntroDescTouchDown,
+  resetIntroDescCopyGuard,
+  resolveIntroDescCopyAllText,
+  resolveIntroDescCopyAllToast,
+  resolveIntroDescMaxLines,
+  resolveIntroDescPartialCopyToast,
+  shouldAllowIntroDescBodyTapExpand,
+  shouldAllowIntroHeaderTapToggle,
+  shouldEnableIntroDescCopy,
+  shouldShowIntroDescCopyBar
+} from './PlayerIntroDescCopyRules';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import {
   PlayerIntroRelatedLayout,
-  resolvePlayerIntroRelatedLayout
+  PlayerIntroSectionStyle,
+  resolvePlayerIntroRelatedLayout,
+  resolvePlayerIntroSectionStyle
 } from './PlayerInfoBoxStylePolicy';
 import { PlayerStaffStripView } from './PlayerStaffStrip';
 import {
@@ -252,7 +274,7 @@ export struct PlayerIntroTabView {
   @Prop isChargeOnly: boolean = false;
   @Prop isChargePreview: boolean = false;
   @Prop isChargeQa: boolean = false;
-  @Prop descExpanded: boolean = false;
+  @Prop @Watch('onDescExpandedChange') descExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
   @Prop pubdate: number = 0;
@@ -314,6 +336,7 @@ export struct PlayerIntroTabView {
   onOpenDescLink: (link: CommentJumpLink) => void = () => {};
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
+  onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
   onLike: () => void = () => {};
@@ -400,9 +423,11 @@ export struct PlayerIntroTabView {
   private partsVerifyTimer: number = -1;
   private seasonVerifyTimer: number = -1;
   private segmentsVerifyTimer: number = -1;
+  private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private chaptersVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
-  private lastDescLinkTapAt: number = 0;
+  @State private descCloseSelectionRev: number = 0;
+  private readonly descCopyGuard: IntroDescCopyGuardState = createIntroDescCopyGuardState();
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -414,6 +439,8 @@ export struct PlayerIntroTabView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    this.touchPrewarm.clear();
+    this.resetIntroDescSelection();
     this.clearPartsLocateTimer();
     this.clearSeasonLocateTimer();
     this.clearSegmentsLocateTimer();
@@ -513,7 +540,61 @@ export struct PlayerIntroTabView {
     }
   }
 
+  private onDescExpandedChange(): void {
+    if (!this.descExpanded) {
+      this.closeIntroDescSelection();
+    }
+  }
+
+  private closeIntroDescSelection(): void {
+    const wasSelecting: boolean = this.descCopyGuard.textSelecting;
+    this.descCopyGuard.textSelecting = false;
+    this.descCopyGuard.selectingOnTouchDown = false;
+    if (!this.disposed) {
+      this.descCloseSelectionRev += 1;
+    }
+    if (wasSelecting) {
+      this.onTextSelectionActiveChange(false);
+    }
+  }
+
+  private resetIntroDescSelection(): void {
+    resetIntroDescCopyGuard(this.descCopyGuard);
+    if (!this.disposed) {
+      this.descCloseSelectionRev += 1;
+    }
+    this.onTextSelectionActiveChange(false);
+  }
+
+  private handleIntroDescSelectionChange(active: boolean): void {
+    markIntroDescSelectionChange(this.descCopyGuard, active, Date.now());
+    this.onTextSelectionActiveChange(active);
+  }
+
+  private handleIntroDescPartialCopied(copied: string): void {
+    markIntroDescCopied(this.descCopyGuard, Date.now());
+    this.onTextSelectionActiveChange(false);
+    const tip: string = resolveIntroDescPartialCopyToast(copied, this.desc);
+    if (tip !== '') {
+      Toast.ok(tip);
+    }
+  }
+
+  private copyFullIntroDesc(): void {
+    const fullText: string = resolveIntroDescCopyAllText(this.desc);
+    if (fullText === '') {
+      return;
+    }
+    if (Format.copyText(fullText)) {
+      Haptics.success();
+      Toast.ok(resolveIntroDescCopyAllToast());
+    }
+    markIntroDescCopied(this.descCopyGuard, Date.now());
+    this.closeIntroDescSelection();
+  }
+
   private onCurrentCidChange(): void {
+    this.resetIntroDescSelection();
     this.syncSeasonSource();
     this.syncPagesSource();
     this.syncChaptersSource();
@@ -543,6 +624,7 @@ export struct PlayerIntroTabView {
   }
 
   private onSeasonTrackChange(): void {
+    this.resetIntroDescSelection();
     this.syncSeasonSource();
     this.pendingSeasonSortReset = false;
     this.clearSeasonSortResetTimer();
@@ -558,6 +640,7 @@ export struct PlayerIntroTabView {
 
   private onPanelVisibleChange(): void {
     if (!this.isPanelVisible) {
+      this.resetIntroDescSelection();
       this.clearPartsLocateTimer();
       this.clearSeasonLocateTimer();
       this.clearSegmentsLocateTimer();
@@ -1123,6 +1206,10 @@ export struct PlayerIntroTabView {
     return resolvePlayerIntroRelatedLayout(this.playerInfoBoxStyle, this.isCompactSplit, this.horizontalPad());
   }
 
+  private introSecStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
+
   private isCinemaSubtitle(): boolean {
     const s: string = this.ownerSubtitle;
     return s.startsWith('影视') || s.startsWith('电影') || s.startsWith('电视剧') ||
@@ -1232,164 +1319,272 @@ export struct PlayerIntroTabView {
 
         // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
         Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            Text(this.title)
-              .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.fg)
-              .lineHeight(this.isCompactSplit ? 21 : 23)
-              .maxLines(this.descExpanded ? 6 : 2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-              .fontSize(13)
-              .fontColor([this.pal.dim2])
-              .margin({ top: 4 })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Top)
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              Text(this.title)
+                .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.pal.fg)
+                .lineHeight(this.isCompactSplit ? 21 : 23)
+                .maxLines(this.descExpanded ? 6 : 2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                .fontSize(13)
+                .fontColor([this.pal.dim2])
+                .margin({ top: 4 })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
 
-          if (this.hasDetail || this.viewCount > 0) {
-            Column({ space: 3 }) {
-              if (this.viewCount > 0 || (this.hasDetail && this.danmakuCount > 0)) {
-                Row({ space: 12 }) {
-                  if (this.viewCount > 0) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.play_circle'))
-                        .fontSize(12.5)
-                        .fontColor([this.pal.dim2])
-                      Text(Format.count(this.viewCount) + '播放')
-                        .fontSize(12)
-                        .fontColor(this.pal.dim2)
-                        .maxLines(1)
+            if (this.hasDetail || this.viewCount > 0) {
+              Column({ space: 3 }) {
+                if (this.viewCount > 0 || (this.hasDetail && this.danmakuCount > 0)) {
+                  Row({ space: 12 }) {
+                    if (this.viewCount > 0) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.play_circle'))
+                          .fontSize(12.5)
+                          .fontColor([this.pal.dim2])
+                        Text(Format.count(this.viewCount) + '播放')
+                          .fontSize(12)
+                          .fontColor(this.pal.dim2)
+                          .maxLines(1)
+                      }
+                      .id('player_intro_view_count')
+                      .alignItems(VerticalAlign.Center)
                     }
-                    .id('player_intro_view_count')
-                    .alignItems(VerticalAlign.Center)
-                  }
 
-                  if (this.hasDetail) {
-                    Row({ space: 3 }) {
-                      SymbolGlyph($r('sys.symbol.message'))
-                        .fontSize(12)
-                        .fontColor([this.pal.accent])
-                      Text(Format.count(this.danmakuCount) + '弹幕')
-                        .fontSize(12)
-                        .fontColor(this.pal.accent)
-                        .maxLines(1)
-                      SymbolGlyph($r('sys.symbol.chevron_right'))
-                        .fontSize(10)
-                        .fontColor([this.pal.accent])
+                    if (this.hasDetail) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(12)
+                          .fontColor([this.pal.accent])
+                        Text(Format.count(this.danmakuCount) + '弹幕')
+                          .fontSize(12)
+                          .fontColor(this.pal.accent)
+                          .maxLines(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(10)
+                          .fontColor([this.pal.accent])
+                      }
+                      .padding({ left: 7, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.pal.accentSoft)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.onOpenDanmakuList();
+                      })
                     }
-                    .padding({ left: 7, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.pal.accentSoft)
-                    .alignItems(VerticalAlign.Center)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      this.onOpenDanmakuList();
-                    })
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
+
+                if (this.hasDetail && (this.pubdate > 0 || this.isChargeOnly)) {
+                  Row({ space: 8 }) {
+                    if (this.isChargeOnly) {
+                      ChargeInlineBadge({
+                        compact: this.isCompactSplit,
+                        label: (this.isChargePreview && !this.isCompactSplit) ? '充电专属 · 试看' : '充电专属',
+                        toastHint: this.isChargePreview
+                          ? '充电专属视频 · 未充电账号当前仅支持试看片段'
+                          : '该视频为 UP 主充电专属内容'
+                      })
+                    }
+                    if (this.isChargeQa && this.ownerMid > 0) {
+                      Row({ space: 2 }) {
+                        Text('专属问答')
+                          .fontSize(this.isCompactSplit ? 9 : 10)
+                          .maxFontScale(1.15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(ChargeContentLabel.inlineInk(this.themeDark))
+                          .maxLines(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(this.isCompactSplit ? 8.5 : 9.5)
+                          .fontColor([ChargeContentLabel.inlineInk(this.themeDark)])
+                      }
+                      .padding({
+                        left: this.isCompactSplit ? 5 : 7,
+                        right: this.isCompactSplit ? 4 : 5.5,
+                        top: 2,
+                        bottom: 2
+                      })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(ChargeContentLabel.inlineBg(this.themeDark))
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onOpenChargeQa();
+                      })
+                    }
+                    if (this.pubdate > 0) {
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.clock'))
+                          .fontSize(11.5)
+                          .fontColor([this.pal.dim2])
+                        Text(Format.pubDateTime(this.pubdate))
+                          .fontSize(11.5)
+                          .fontColor(this.pal.dim2)
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
               }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
 
-              if (this.hasDetail && (this.pubdate > 0 || this.isChargeOnly)) {
-                Row({ space: 8 }) {
-                  if (this.isChargeOnly) {
-                    ChargeInlineBadge({
-                      compact: this.isCompactSplit,
-                      label: (this.isChargePreview && !this.isCompactSplit) ? '充电专属 · 试看' : '充电专属',
-                      toastHint: this.isChargePreview
-                        ? '充电专属视频 · 未充电账号当前仅支持试看片段'
-                        : '该视频为 UP 主充电专属内容'
-                    })
-                  }
-                  if (this.isChargeQa && this.ownerMid > 0) {
-                    Row({ space: 2 }) {
-                      Text('专属问答')
-                        .fontSize(this.isCompactSplit ? 9 : 10)
-                        .maxFontScale(1.15)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(ChargeContentLabel.inlineInk(this.themeDark))
-                        .maxLines(1)
-                      SymbolGlyph($r('sys.symbol.chevron_right'))
-                        .fontSize(this.isCompactSplit ? 8.5 : 9.5)
-                        .fontColor([ChargeContentLabel.inlineInk(this.themeDark)])
-                    }
-                    .padding({
-                      left: this.isCompactSplit ? 5 : 7,
-                      right: this.isCompactSplit ? 4 : 5.5,
-                      top: 2,
-                      bottom: 2
-                    })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(ChargeContentLabel.inlineBg(this.themeDark))
-                    .alignItems(VerticalAlign.Center)
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.onOpenChargeQa();
-                    })
-                  }
-                  if (this.pubdate > 0) {
-                    Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.clock'))
-                        .fontSize(11.5)
-                        .fontColor([this.pal.dim2])
-                      Text(Format.pubDateTime(this.pubdate))
-                        .fontSize(11.5)
-                        .fontColor(this.pal.dim2)
-                        .maxLines(1)
-                    }
-                    .alignItems(VerticalAlign.Center)
-                  }
+            if (this.shouldShowNoticeBanner()) {
+              AiContentNoticeBanner({
+                message: this.argueMsg,
+                link: this.argueLink,
+                isAigc: this.isAigc,
+                compact: this.isCompactSplit,
+                onOpenLink: (url: string) => {
+                  this.onOpenNoticeLink(url);
                 }
+              })
+                .margin({ top: 2 })
+            }
+          }
+          .id('player_intro_title_toggle')
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .onClick(() => {
+            if (!shouldAllowIntroHeaderTapToggle(this.descCopyGuard, Date.now())) {
+              this.closeIntroDescSelection();
+              return;
+            }
+            this.closeIntroDescSelection();
+            this.onToggleDescExpanded();
+          })
+
+          if (this.hasDetail && this.desc !== '') {
+            Column({ space: 6 }) {
+              Column() {
+                RichEmoteText({
+                  content: this.desc,
+                  fontSizeVal: Tokens.fsCaption,
+                  fontColorVal: this.pal.dim,
+                  lineHeightVal: 19,
+                  maxLinesVal: resolveIntroDescMaxLines(this.descExpanded),
+                  enableLinks: true,
+                  copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc),
+                  copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL,
+                  copyAllMenuId: INTRO_DESC_COPY_ALL_MENU_ID,
+                  closeSelectionRev: this.descCloseSelectionRev,
+                  onSelectionActiveChange: (active: boolean) => {
+                    this.handleIntroDescSelectionChange(active);
+                  },
+                  onCopyText: (copied: string) => {
+                    this.handleIntroDescPartialCopied(copied);
+                  },
+                  onCopyAllText: () => {
+                    this.copyFullIntroDesc();
+                  },
+                  onLinkClick: (link: CommentJumpLink) => {
+                    markIntroDescLinkTap(this.descCopyGuard, Date.now());
+                    this.onOpenDescLink(link);
+                  }
+                })
+                  .id('player_intro_desc_text')
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  markIntroDescTouchDown(this.descCopyGuard);
+                }
+              })
+              .parallelGesture(
+                TapGesture({ count: 1, distanceThreshold: 12 })
+                  .onAction(() => {
+                    if (!shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
+                      return;
+                    }
+                    this.onToggleDescExpanded();
+                  })
+              )
+
+              if (shouldShowIntroDescCopyBar(this.hasDetail, this.desc, this.descExpanded)) {
+                Row({ space: 8 }) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.doc_text'))
+                      .fontSize(12)
+                      .fontColor([this.pal.accent])
+                    Text('复制简介')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .maxLines(1)
+                  }
+                  .id('player_intro_copy_desc_btn')
+                  .accessibilityText('复制完整视频简介')
+                  .padding({ left: 9, right: 10, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.copyFullIntroDesc();
+                  })
+
+                  if (!this.isCompactSplit) {
+                    Text('长按正文可自由选字')
+                      .fontSize(11)
+                      .fontColor(this.pal.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                      .constraintSize({ minWidth: 0 })
+                  } else {
+                    Blank()
+                  }
+
+                  Row({ space: 2 }) {
+                    Text('收起')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.dim)
+                      .maxLines(1)
+                    SymbolGlyph($r('sys.symbol.chevron_up'))
+                      .fontSize(11)
+                      .fontColor([this.pal.dim2])
+                  }
+                  .id('player_intro_collapse_desc_btn')
+                  .accessibilityText('收起视频简介')
+                  .padding({ left: 8, right: 7, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.pal.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.closeIntroDescSelection();
+                    this.onToggleDescExpanded();
+                  })
+                }
+                .id('player_intro_desc_action_bar')
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
+                .padding({ top: 2 })
               }
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
           }
-
-          if (this.shouldShowNoticeBanner()) {
-            AiContentNoticeBanner({
-              message: this.argueMsg,
-              link: this.argueLink,
-              isAigc: this.isAigc,
-              compact: this.isCompactSplit,
-              onOpenLink: (url: string) => {
-                this.onOpenNoticeLink(url);
-              }
-            })
-              .margin({ top: 2 })
-          }
-
-          if (this.hasDetail && this.desc !== '') {
-            RichEmoteText({
-              content: this.desc,
-              fontSizeVal: Tokens.fsCaption,
-              fontColorVal: this.pal.dim,
-              lineHeightVal: 19,
-              maxLinesVal: this.descExpanded ? 30 : 2,
-              enableLinks: true,
-              onLinkClick: (link: CommentJumpLink) => {
-                this.lastDescLinkTapAt = Date.now();
-                this.onOpenDescLink(link);
-              }
-            })
-          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
-        .onClick(() => {
-          if ((Date.now() - this.lastDescLinkTapAt) < 280) {
-            return;
-          }
-          this.onToggleDescExpanded();
-        })
 
         // 可自定义一键互动横栏（显示项 / 排序 / 间距 / 双行大热区 / 三连长按防误触，自适应小窗、折叠双栏与平板分栏）
         if (!this.isLive) {
@@ -1462,9 +1657,11 @@ export struct PlayerIntroTabView {
                   .fontSize(12.5)
                   .fontColor([this.pal.accent])
               }
-              .padding({ left: 8, right: 6, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.pal.accentSoft)
+              .padding(this.introSecStyle().continuous
+                ? { left: 2, right: 0, top: 3, bottom: 3 }
+                : { left: 8, right: 6, top: 3, bottom: 3 })
+              .borderRadius(this.introSecStyle().continuous ? 0 : Tokens.rPill)
+              .backgroundColor(this.introSecStyle().continuous ? Color.Transparent : this.pal.accentSoft)
               .onClick(() => {
                 this.onOpenEpisodePicker('parts');
               })
@@ -1479,22 +1676,22 @@ export struct PlayerIntroTabView {
                     .fontWeight(item.active ? FontWeight.Bold : FontWeight.Normal)
                     .fontColor(item.active ? this.pal.accent : this.pal.fg)
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(item.active ? this.pal.accentSoft : this.pal.surface2)
+                    .borderRadius(this.introSecStyle().chipRadius)
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
                     .border({
-                      width: item.active ? 1 : 0,
-                      color: this.pal.accent
+                      width: item.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: item.active ? this.pal.accent : this.pal.line
                     })
                     .constraintSize({ maxWidth: 180 })
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .onTouch((ev: TouchEvent) => {
                       if (item.pt.cid !== this.currentCid && this.currentBvid !== '') {
-                        if (ev.type === TouchType.Down) {
-                          PlayPreloadCache.warmOnTouch(this.currentBvid, item.pt.cid, this.currentQuality);
-                        } else if (ev.type === TouchType.Cancel) {
-                          PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, item.pt.cid);
-                        }
+                        this.touchPrewarm.handleVideoTouch(ev, this.currentBvid, item.pt.cid, this.currentQuality);
                       }
                     })
                     .onClick(() => {
@@ -1549,7 +1746,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedPartSig = '';
             })
           }
+          .id('player_intro_parts_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -1580,9 +1782,18 @@ export struct PlayerIntroTabView {
                       .constraintSize({ maxWidth: 160 })
                   }
                   .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                  .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                  .borderRadius(this.introSecStyle().chipRadius)
+                  .backgroundColor(entry.active
+                    ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                    : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                  .border({
+                    width: entry.active
+                      ? this.introSecStyle().chipActiveBorderWidth
+                      : this.introSecStyle().chipBorderWidth,
+                    color: entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                      : this.pal.line
+                  })
                   .alignItems(VerticalAlign.Center)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                   .onClick(() => {
@@ -1638,7 +1849,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedSegmentSig = '';
             })
           }
+          .id('player_intro_segments_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -1682,7 +1898,7 @@ export struct PlayerIntroTabView {
                         Image(entry.vp.imgUrl)
                           .width(120)
                           .height(66)
-                          .borderRadius(Tokens.rSm)
+                          .borderRadius(this.introSecStyle().chapterCoverRadius)
                           .objectFit(ImageFit.Cover)
                           .backgroundColor(this.pal.surface3)
                         Row({ space: 4 }) {
@@ -1716,10 +1932,19 @@ export struct PlayerIntroTabView {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width(120)
                     }
-                    .padding(6)
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                    .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                    .padding(this.introSecStyle().chapterCardPad)
+                    .borderRadius(this.introSecStyle().chapterCardRadius)
+                    .backgroundColor(entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                    .border({
+                      width: entry.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: entry.active
+                        ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                        : this.pal.line
+                    })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       this.onSeekToChapter(entry.vp);
@@ -1731,7 +1956,7 @@ export struct PlayerIntroTabView {
                         .fontWeight(FontWeight.Bold)
                         .fontColor(entry.active ? this.pal.accentInk : this.pal.accent)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(5)
+                        .borderRadius(this.introSecStyle().continuous ? 3 : 5)
                         .backgroundColor(entry.active ? this.pal.accent : this.pal.accentSoft)
                       Text(entry.vp.content)
                         .fontSize(Tokens.fsCaption)
@@ -1742,9 +1967,18 @@ export struct PlayerIntroTabView {
                         .constraintSize({ maxWidth: 164 })
                     }
                     .padding({ left: 9, right: 10, top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rMd)
-                    .backgroundColor(entry.active ? this.pal.accentTintCard : this.pal.surface2)
-                    .border({ width: entry.active ? 1 : 0, color: this.pal.accentTintBorder })
+                    .borderRadius(this.introSecStyle().chipRadius)
+                    .backgroundColor(entry.active
+                      ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
+                      : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
+                    .border({
+                      width: entry.active
+                        ? this.introSecStyle().chipActiveBorderWidth
+                        : this.introSecStyle().chipBorderWidth,
+                      color: entry.active
+                        ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
+                        : this.pal.line
+                    })
                     .alignItems(VerticalAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
@@ -1801,7 +2035,12 @@ export struct PlayerIntroTabView {
               this.lastLocatedChapterSig = '';
             })
           }
+          .id('player_intro_chapters_section')
           .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
+          .border(this.introSecStyle().sectionBottomDivider
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
         }
 
@@ -2116,12 +2355,16 @@ export struct PlayerIntroTabView {
                       .justifyContent(FlexAlign.Start)
                     }
                     .width(138)
-                    .borderRadius(Tokens.rMd)
+                    .borderRadius(this.introSecStyle().seasonEpRadius)
                     .clip(true)
-                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().seasonCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal)))
                     .border({
-                      width: item.active ? 1.5 : 0.5,
-                      color: item.active ? this.pal.accent : this.pal.lineSoft
+                      width: item.active ? 1.5 : (this.introSecStyle().seasonCardFlat ? 0.75 : 0.5),
+                      color: item.active
+                        ? this.pal.accent
+                        : (this.introSecStyle().seasonCardFlat ? this.pal.line : this.pal.lineSoft)
                     })
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
@@ -2174,11 +2417,15 @@ export struct PlayerIntroTabView {
                       })
                     }
                     .padding({ left: 8, right: 10, top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rSm)
-                    .backgroundColor(item.active ? this.pal.accentSoft : Mat.cardBg(this.hdsOn, this.pal))
+                    .borderRadius(this.introSecStyle().seasonEpTextRadius)
+                    .backgroundColor(item.active
+                      ? this.pal.accentSoft
+                      : (this.introSecStyle().seasonCardFlat ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal)))
                     .border({
-                      width: item.active ? 1 : 0.5,
-                      color: item.active ? this.pal.accent : this.pal.lineSoft
+                      width: item.active ? 1 : (this.introSecStyle().seasonCardFlat ? 0.75 : 0.5),
+                      color: item.active
+                        ? this.pal.accent
+                        : (this.introSecStyle().seasonCardFlat ? this.pal.line : this.pal.lineSoft)
                     })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
@@ -2241,10 +2488,14 @@ export struct PlayerIntroTabView {
           }
           .id('player_season_preview_card')
           .width('100%')
-          .padding(12)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(this.pal.accentTintCard)
-          .border({ width: 1, color: this.pal.accentTintBorder })
+          .padding(this.introSecStyle().seasonCardFlat
+            ? { left: 0, right: 0, top: 2, bottom: 10 }
+            : this.introSecStyle().seasonCardPad)
+          .borderRadius(this.introSecStyle().seasonCardRadius)
+          .backgroundColor(this.introSecStyle().seasonCardFlat ? Color.Transparent : this.pal.accentTintCard)
+          .border(this.introSecStyle().seasonCardFlat
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 1, color: this.pal.accentTintBorder })
           .alignItems(HorizontalAlign.Start)
           } else {
             // 官方精简单行合集横条：不挂载内层横向预览 List，避免左滑进入评论区时误滑合集视频
@@ -2383,15 +2634,19 @@ export struct PlayerIntroTabView {
               this.seasonCanSubscribe
             ).accessibilityLabel)
             .width('100%')
-            .padding({
-              left: this.isCompactSplit ? 10 : 12,
-              right: this.isCompactSplit ? 8 : 10,
-              top: 10,
-              bottom: 10
-            })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.pal.accentTintCard)
-            .border({ width: 0.5, color: this.pal.accentTintBorder })
+            .padding(this.introSecStyle().seasonCardFlat
+              ? { left: 0, right: 0, top: 8, bottom: 10 }
+              : {
+                  left: this.isCompactSplit ? 10 : 12,
+                  right: this.isCompactSplit ? 8 : 10,
+                  top: 10,
+                  bottom: 10
+                })
+            .borderRadius(this.introSecStyle().seasonCompactRadius)
+            .backgroundColor(this.introSecStyle().seasonCardFlat ? Color.Transparent : this.pal.accentTintCard)
+            .border(this.introSecStyle().seasonCardFlat
+              ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+              : { width: 0.5, color: this.pal.accentTintBorder })
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
             .onClick(() => {
@@ -2453,7 +2708,7 @@ export struct PlayerIntroTabView {
                 .id('player_up_collections_more_btn')
                 .accessibilityText('查看 UP 主全部合集与系列')
                 .padding({ left: 9, right: 7, top: 5.5, bottom: 5.5 })
-                .borderRadius(Tokens.rPill)
+                .borderRadius(this.introSecStyle().collectionPillRadius)
                 .backgroundColor(this.pal.accentSoft)
                 .border({ width: 0.5, color: this.pal.accentTintBorder })
                 .alignItems(VerticalAlign.Center)
@@ -2508,7 +2763,7 @@ export struct PlayerIntroTabView {
                 Image(this.introVideoBgmTracks()[0].coverUrl)
                   .width('100%')
                   .height('100%')
-                  .borderRadius(8)
+                  .borderRadius(this.introSecStyle().bgmCoverRadius)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(this.pal.surface3)
                 Stack({ alignContent: Alignment.Center }) {
@@ -2533,7 +2788,7 @@ export struct PlayerIntroTabView {
               }
               .width(this.isCompactSplit ? 30 : 34)
               .height(this.isCompactSplit ? 30 : 34)
-              .borderRadius(8)
+              .borderRadius(this.introSecStyle().bgmCoverRadius)
               .backgroundColor(this.pal.accentSoft)
               .flexShrink(0)
             }
@@ -2579,15 +2834,19 @@ export struct PlayerIntroTabView {
           .id('player_bgm_entry_bar')
           .accessibilityText(formatBgmEntryLabel(this.introVideoBgmTracks()))
           .width('100%')
-          .padding({
-            left: this.isCompactSplit ? 8 : 10,
-            right: this.isCompactSplit ? 8 : 10,
-            top: 8,
-            bottom: 8
-          })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(this.pal.surface2)
-          .border({ width: 0.5, color: this.pal.lineSoft })
+          .padding(this.introSecStyle().bgmBarFlat
+            ? { left: 0, right: 0, top: 6, bottom: 10 }
+            : {
+                left: this.isCompactSplit ? 8 : 10,
+                right: this.isCompactSplit ? 8 : 10,
+                top: 8,
+                bottom: 8
+              })
+          .borderRadius(this.introSecStyle().bgmBarRadius)
+          .backgroundColor(this.introSecStyle().bgmBarFlat ? Color.Transparent : this.pal.surface2)
+          .border(this.introSecStyle().bgmBarFlat
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0.5, color: this.pal.lineSoft })
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
           .onClick(() => {
@@ -2880,6 +3139,11 @@ struct PlayerIntroCollectionsAllPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Row({ space: 4 }) {
@@ -2894,7 +3158,7 @@ struct PlayerIntroCollectionsAllPill {
     }
     .id('player_up_collections_all_btn')
     .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-    .borderRadius(Tokens.rPill)
+    .borderRadius(this.secStyle().collectionPillRadius)
     .backgroundColor(this.pal.accentSoft)
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2916,6 +3180,11 @@ struct PlayerIntroCollectionPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Row({ space: 4 }) {
@@ -2941,11 +3210,15 @@ struct PlayerIntroCollectionPill {
     }
     .id(this.chipId)
     .padding({ left: 9, right: 9, top: 5.5, bottom: 5.5 })
-    .borderRadius(Tokens.rPill)
-    .backgroundColor(this.isLiveReplay ? this.pal.accentSoft : this.pal.surface2)
+    .borderRadius(this.secStyle().collectionPillRadius)
+    .backgroundColor(this.isLiveReplay
+      ? this.pal.accentSoft
+      : (this.secStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
     .border({
-      width: 0.5,
-      color: this.isLiveReplay ? this.pal.accentTintBorder : this.pal.lineSoft
+      width: this.secStyle().chipTransparentBg ? 0.75 : 0.5,
+      color: this.isLiveReplay
+        ? this.pal.accentTintBorder
+        : (this.secStyle().chipTransparentBg ? this.pal.line : this.pal.lineSoft)
     })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2964,6 +3237,11 @@ struct PlayerIntroVideoTagPill {
   onTap: () => void = () => {};
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
 
   build() {
     Text('# ' + this.tag)
@@ -2973,9 +3251,12 @@ struct PlayerIntroVideoTagPill {
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .constraintSize({ maxWidth: this.maxWidth })
       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(this.pal.surface2)
-      .border({ width: 0.5, color: this.pal.lineSoft })
+      .borderRadius(this.secStyle().tagPillRadius)
+      .backgroundColor(this.secStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2)
+      .border({
+        width: this.secStyle().chipTransparentBg ? 0.75 : 0.5,
+        color: this.secStyle().chipTransparentBg ? this.pal.line : this.pal.lineSoft
+      })
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         Haptics.tap();

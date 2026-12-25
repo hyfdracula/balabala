@@ -1,14 +1,16 @@
 import { CommonModifier, curves } from '@kit.ArkUI';
-import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
+import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_BOTTOM_OFFSET_DEFAULT,
+  DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
   DOCK_SEARCH_POS_DEFAULT,
   DOCK_STORY_POS_DEFAULT,
+  DockGeometryMetrics,
   countDockBottomOrbs,
   countDockSpacers,
   dockButtonLabel,
@@ -26,6 +28,7 @@ import {
   parseDockKeyList,
   resolveDockBottomMarginVp,
   resolveDockCollapseTranslateYVp,
+  resolveDockGeometry,
   resolveEffectiveBottomSlotsV2,
   resolveEffectiveDockAlign,
   resolveFirstVisiblePrimaryTab,
@@ -243,6 +246,9 @@ export struct ShellPage {
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
   @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.DOCK_FOLLOW_SYSTEM_SCALE) dockFollowSystemScale: boolean = DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT;
+  @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) effectiveUiScale: number = 1.0;
+  @StorageLink('displayScaleRev') @Watch('onDisplayScaleRevChanged') displayScaleRev: number = 0;
   @StorageLink(StorageKeys.DOCK_DYNAMIC_BADGE_MODE) @Watch('onDockDynamicBadgeModeChanged')
   dockDynamicBadgeMode: string = DOCK_DYNAMIC_BADGE_DEFAULT;
   @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
@@ -764,25 +770,43 @@ export struct ShellPage {
     setTopBarHidden(false);
   }
 
+  private onDisplayScaleRevChanged(): void {
+    // 密度或界面缩放变更瞬间清零旧宿主宽度缓存，使底栏立即可基于最新 winWidthVp 重算并在下次 onAreaChange 精确落位
+    this.dockHostWidthVp = 0;
+  }
+
+  private dockGeometry(): DockGeometryMetrics {
+    const winW: number = this.dockViewportWidth();
+    const customSlots: string[] = this.dockCustomOn ? this.customBottomSlots() : [];
+    const customCaps: string[] = this.dockCustomOn ? this.customCapsuleItems() : [];
+    return resolveDockGeometry({
+      winWidthVp: winW,
+      winHeightVp: this.winHeightVp,
+      bottomInset: this.bottomInset,
+      pagePadVp: resolvePagePad(winW),
+      dockWidth: this.dockWidth,
+      dockLayout: this.dockLayout,
+      dockCustomOn: this.dockCustomOn,
+      listenEntryOn: this.listenEntryOn,
+      storyEntryOn: this.storyEntryOn,
+      dockBottomOffsetVp: this.dockBottomOffsetVp,
+      effectiveUiScale: this.effectiveUiScale,
+      dockFollowSystemScale: this.dockFollowSystemScale,
+      customCapsuleCount: customCaps.length,
+      customOrbCount: this.dockCustomOn ? countDockBottomOrbs(customSlots) : 0,
+      customHasCapsule: this.dockCustomOn && customSlots.indexOf('capsule') >= 0 && customCaps.length > 0,
+      customSpacerCount: this.dockCustomOn ? countDockSpacers(customSlots) : 0,
+      customAlign: this.effectiveDockAlign(),
+      hideCapsuleLabel: this.shouldHideCapsuleLabel()
+    });
+  }
+
   private isCompactViewport(): boolean {
-    return isCompactWidth(this.winWidthVp) || (this.winHeightVp > 100 && this.winHeightVp < 460);
+    return this.dockGeometry().compactViewport;
   }
 
   private dockGap(): number {
-    const base: number = this.isCompactViewport() ? 8 : 10;
-    if (!this.dockCustomOn) {
-      return base;
-    }
-    const slots: string[] = this.customBottomSlots();
-    const islandCount: number = (this.hasCustomCapsule() ? 1 : 0) + countDockBottomOrbs(slots);
-    const winW: number = this.dockViewportWidth();
-    if (islandCount >= 4 && winW < 430) {
-      return 6;
-    }
-    if (islandCount >= 3 && winW < 380) {
-      return 7;
-    }
-    return base;
+    return this.dockGeometry().gapVp;
   }
 
   private dockBottomMargin(): number {
@@ -1092,108 +1116,11 @@ export struct ShellPage {
   }
 
   private resolvedCapsuleWidth(): number {
-    const winW: number = this.dockViewportWidth();
-    if (!this.dockCustomOn) {
-      const fourTabs: boolean = this.listenEntryOn;
-      let desired: number;
-      if (this.dockWidth === 'standard') {
-        desired = fourTabs ? 276 : 248;
-      } else if (this.dockWidth === 'compact') {
-        desired = fourTabs ? 240 : 212;
-      } else if (this.dockWidth === 'mini') {
-        desired = fourTabs ? 212 : 182;
-      } else {
-        const base: number = fourTabs
-          ? (this.storyEntryOn ? 236 : 268)
-          : (this.storyEntryOn ? 204 : 236);
-        if (winW >= BREAKPOINT_SM_END) {
-          desired = fourTabs
-            ? (this.storyEntryOn ? 260 : 292)
-            : (this.storyEntryOn ? 220 : 256);
-        } else {
-          desired = winW < 370 ? base - 16 : base;
-        }
-      }
-      const sidePad: number = this.dockLayout === 'split' ? resolvePagePad(winW) : 12;
-      const orbCount: number = this.storyEntryOn ? 2 : 1;
-      const maxAvail: number = Math.max(150, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
-      return Math.min(desired, maxAvail);
-    }
-
-    const items: string[] = this.customCapsuleItems();
-    const count: number = Math.max(1, items.length);
-    const slots: string[] = this.customBottomSlots();
-    const orbCount: number = countDockBottomOrbs(slots);
-    const spCount: number = countDockSpacers(slots);
-    const iconOnly: boolean = this.shouldHideCapsuleLabel();
-    let perTab: number;
-    if (iconOnly) {
-      if (this.dockWidth === 'standard') {
-        perTab = count >= 5 ? 48 : 54;
-      } else if (this.dockWidth === 'compact') {
-        perTab = count >= 5 ? 44 : 48;
-      } else if (this.dockWidth === 'mini') {
-        perTab = 42;
-      } else {
-        perTab = winW >= BREAKPOINT_SM_END ? 54 : (orbCount >= 2 ? 44 : (count >= 5 ? 46 : 50));
-      }
-    } else if (this.dockWidth === 'standard') {
-      perTab = count >= 6 ? 54 : (count >= 5 ? 60 : 70);
-    } else if (this.dockWidth === 'compact') {
-      perTab = count >= 6 ? 48 : (count >= 5 ? 54 : 60);
-    } else if (this.dockWidth === 'mini') {
-      perTab = 46;
-    } else {
-      if (winW >= BREAKPOINT_SM_END) {
-        perTab = orbCount >= 2 ? 62 : 72;
-      } else if (winW < 370) {
-        perTab = orbCount >= 2 ? 48 : (count >= 5 ? 52 : 60);
-      } else {
-        perTab = orbCount >= 2 ? 52 : (count >= 6 ? 52 : (count >= 5 ? 56 : 66));
-      }
-    }
-    const maxTarget: number = winW >= BREAKPOINT_SM_END ? 440 : 356;
-    const minCapW: number = Math.max(this.orbSize(), count === 1 ? 64 : 84);
-    const desired: number = Math.min(maxTarget, Math.max(minCapW, count * perTab + 12));
-    const align: string = this.effectiveDockAlign();
-    const hasSp: boolean = spCount > 0;
-    const sidePad: number = (hasSp || align !== 'center') ? resolvePagePad(winW) : 12;
-    const islandCount: number = 1 + orbCount;
-    const gapReserve: number = Math.max(0, islandCount - 1) * this.dockGap() + spCount * 6;
-    const maxAvail: number = Math.max(54, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - gapReserve));
-    return Math.min(desired, maxAvail);
+    return this.dockGeometry().capsuleWidthVp;
   }
 
   private orbSize(): number {
-    const base: number = (this.dockWidth === 'mini' || this.isCompactViewport()) ? 50 : 58;
-    if (!this.dockCustomOn) {
-      return base;
-    }
-    const slots: string[] = this.customBottomSlots();
-    const orbCount: number = countDockBottomOrbs(slots);
-    const hasCap: boolean = this.hasCustomCapsule();
-    const capCount: number = hasCap ? this.customCapsuleItems().length : 0;
-    const islandCount: number = (hasCap ? 1 : 0) + orbCount;
-    if (orbCount === 0) {
-      return base;
-    }
-    const winW: number = this.dockViewportWidth();
-    const hasSp: boolean = hasDockSpacer(slots);
-    const align: string = this.effectiveDockAlign();
-    const sidePad: number = (hasSp || align !== 'center') ? resolvePagePad(winW) : 12;
-    const availW: number = Math.max(200, Math.floor(winW - sidePad * 2));
-    const gap: number = this.dockGap();
-    const iconOnly: boolean = this.shouldHideCapsuleLabel();
-    const minCapW: number = hasCap ? (capCount * (iconOnly ? 38 : 44) + 10) : 0;
-    const needed: number = orbCount * base + minCapW + Math.max(0, islandCount - 1) * gap;
-    if (needed > availW) {
-      const orbBudget: number = availW - minCapW - Math.max(0, islandCount - 1) * gap;
-      return Math.max(44, Math.min(base, Math.floor(orbBudget / orbCount)));
-    }
-    if (orbCount >= 3 && winW < 400) {
-      return Math.min(base, 50);
-    }
-    return base;
+    return this.dockGeometry().orbSizeVp;
   }
 
   private tabSymbol(i: number, active: boolean): Resource {
@@ -1335,34 +1262,20 @@ export struct ShellPage {
   }
 
   private dockTabLabelFontSize(): number {
-    if (this.isCompactViewport()) {
-      return 9.5;
-    }
-    if (this.dockCustomOn && this.customCapsuleItems().length >= 6) {
-      return 9;
-    }
-    if (this.dockCustomOn && this.customCapsuleItems().length >= 5) {
-      return 9.5;
-    }
-    return 10.5;
+    return this.dockGeometry().tabLabelFontSize;
   }
 
   private dockTabIconFontSize(): number {
-    if (this.shouldHideCapsuleLabel()) {
-      return this.isCompactViewport() ? 20 : 22;
-    }
-    if (this.dockWidth === 'mini' || this.isCompactViewport()) {
-      return 19;
-    }
-    if (this.dockCustomOn && this.customCapsuleItems().length >= 5) {
-      return 19;
-    }
-    return 21;
+    return this.dockGeometry().tabIconFontSize;
+  }
+
+  private dockTabItemSpace(): number {
+    return this.dockGeometry().tabItemSpaceVp;
   }
 
   @Builder
   dockTabButton(i: number, label: string) {
-    Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
+    Column({ space: this.dockTabItemSpace() }) {
       Stack({ alignContent: Alignment.TopEnd }) {
         SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
           .fontSize(this.dockTabIconFontSize())
@@ -1441,7 +1354,7 @@ export struct ShellPage {
   @Builder
   dockActionTabButton(id: string) {
     Stack({ alignContent: Alignment.TopEnd }) {
-      Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
+      Column({ space: this.dockTabItemSpace() }) {
         SymbolGlyph(dockItemSymbol(id, false))
           .fontSize(this.dockTabIconFontSize())
           .maxFontScale(1.15)

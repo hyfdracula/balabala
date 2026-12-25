@@ -1,7 +1,9 @@
 import { Haptics } from './Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
+import { StorageKeys } from './StorageKeys';
+import { currentThemePalette } from './ThemeAppearance';
 import { Toast } from './Toast';
-import { Tokens } from './Tokens';
+import { ThemePalette, Tokens } from './Tokens';
 import { AiCommentGuard, CommentHitUser, ScopeCleanSnapshot } from '../core/filter/AiCommentGuard';
 import { DafeiyuRuleEngine } from '../core/filter/DafeiyuRuleEngine';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -70,6 +72,7 @@ export struct DafeiyuCommentBanner {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -197,10 +200,15 @@ export struct DafeiyuCommentBanner {
   }
 
   private quickSheetOpts(): SheetOptions {
+    const _dark: boolean = this.themeDark;
+    const _qual: string = this.materialQuality;
+    if (_dark && _qual === '__unused__') {
+      return {};
+    }
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
       this.quickSheetOpen = false;
       this.confirmBatchBlock = false;
-    }, false, true);
+    }, false, true, false, this.glassStrength, this.pal);
     opts.preferType = SheetType.BOTTOM;
     return opts;
   }
@@ -212,19 +220,19 @@ export struct DafeiyuCommentBanner {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.funnel'))
             .fontSize(17)
-            .fontColor([Tokens.accent])
+            .fontColor([this.pal.accent])
           Text('大肥鱼 Pro 评论筛选')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(this.pal.fg)
             .layoutWeight(1)
           Text(this.modeShortLabel())
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent)
+            .fontColor(this.aiCommentFilterMode === 'off' ? this.pal.dim2 : this.pal.accent)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(this.aiCommentFilterMode === 'off' ? Tokens.surface2 : Tokens.accentSoft)
+            .backgroundColor(this.aiCommentFilterMode === 'off' ? this.pal.surface2 : this.pal.accentSoft)
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -235,19 +243,19 @@ export struct DafeiyuCommentBanner {
         Text('处理方式')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.dim2)
+          .fontColor(this.pal.dim2)
           .width('100%')
         Row({ space: 6 }) {
           ForEach(QUICK_MODE_ITEMS, (it: QuickChoiceItem) => {
             Text(it.label)
               .fontSize(12)
               .fontWeight(this.aiCommentFilterMode === it.id ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.aiCommentFilterMode === it.id ? Tokens.accentInk : Tokens.fg)
+              .fontColor(this.aiCommentFilterMode === it.id ? this.pal.accentInk : this.pal.fg)
               .textAlign(TextAlign.Center)
               .layoutWeight(1)
               .padding({ top: 7, bottom: 7 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.aiCommentFilterMode === it.id ? Tokens.accent : Tokens.surface2)
+              .backgroundColor(this.aiCommentFilterMode === it.id ? this.pal.accent : this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 Haptics.tick();
@@ -263,16 +271,16 @@ export struct DafeiyuCommentBanner {
             Text('命中评论完全隐藏不显示')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Text('关闭时保留折叠灰条，开启后直接隐藏不占位')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
           Toggle({ type: ToggleType.Switch, isOn: this.aiCommentFilterMode === 'hide' })
-            .selectedColor(Tokens.accent)
+            .selectedColor(this.pal.accent)
             .onChange((v: boolean) => {
               const cur: string = this.aiCommentFilterMode;
               if (v && cur !== 'hide') {
@@ -289,7 +297,7 @@ export struct DafeiyuCommentBanner {
         .width('100%')
         .padding({ left: 10, right: 8, top: 8, bottom: 8 })
         .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')
@@ -300,7 +308,7 @@ export struct DafeiyuCommentBanner {
           Text('筛选系统（可自由切换）')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.dim2)
+            .fontColor(this.pal.dim2)
             .width('100%')
 
           Column({ space: 6 }) {
@@ -310,10 +318,10 @@ export struct DafeiyuCommentBanner {
                   Text(eng.label)
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(this.aiCommentEngine === eng.id ? FontWeight.Bold : FontWeight.Medium)
-                    .fontColor(this.aiCommentEngine === eng.id ? Tokens.accent : Tokens.fg)
+                    .fontColor(this.aiCommentEngine === eng.id ? this.pal.accent : this.pal.fg)
                   Text(eng.desc)
                     .fontSize(11)
-                    .fontColor(Tokens.dim2)
+                    .fontColor(this.pal.dim2)
                     .lineHeight(15)
                 }
                 .layoutWeight(1)
@@ -322,13 +330,13 @@ export struct DafeiyuCommentBanner {
                 if (this.aiCommentEngine === eng.id) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
                     .fontSize(15)
-                    .fontColor([Tokens.accent])
+                    .fontColor([this.pal.accent])
                 }
               }
               .width('100%')
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(this.aiCommentEngine === eng.id ? Tokens.accentSoft : Tokens.surface2)
+              .backgroundColor(this.aiCommentEngine === eng.id ? this.pal.accentSoft : this.pal.surface2)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .onClick(() => {
                 Haptics.tick();
@@ -347,7 +355,7 @@ export struct DafeiyuCommentBanner {
             Text('大肥鱼屏蔽强度')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .width('100%')
             Row({ space: 6 }) {
               ForEach(QUICK_TIER_ITEMS, (t: QuickChoiceItem) => {
@@ -355,15 +363,15 @@ export struct DafeiyuCommentBanner {
                   .fontSize(12)
                   .fontWeight(this.dafeiyuTier === t.id ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor(this.dafeiyuTier === t.id
-                    ? (t.id === 'kill' ? '#FFFFFF' : Tokens.accentInk)
-                    : (t.id === 'kill' ? Tokens.err : Tokens.fg))
+                    ? (t.id === 'kill' ? '#FFFFFF' : this.pal.accentInk)
+                    : (t.id === 'kill' ? this.pal.err : this.pal.fg))
                   .textAlign(TextAlign.Center)
                   .layoutWeight(1)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.dafeiyuTier === t.id
-                    ? (t.id === 'kill' ? Tokens.err : Tokens.accent)
-                    : Tokens.surface2)
+                    ? (t.id === 'kill' ? this.pal.err : this.pal.accent)
+                    : this.pal.surface2)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
@@ -376,7 +384,7 @@ export struct DafeiyuCommentBanner {
 
             Text(DafeiyuRuleEngine.tierDesc(this.dafeiyuTier))
               .fontSize(11)
-              .fontColor(this.dafeiyuTier === 'kill' ? Tokens.err : Tokens.dim2)
+              .fontColor(this.dafeiyuTier === 'kill' ? this.pal.err : this.pal.dim2)
               .lineHeight(15)
               .width('100%')
           }
@@ -386,19 +394,19 @@ export struct DafeiyuCommentBanner {
             Text('楼中楼策略')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .width('100%')
             Row({ space: 6 }) {
               ForEach(QUICK_SUB_ITEMS, (s: QuickChoiceItem) => {
                 Text(s.label)
                   .fontSize(11.5)
                   .fontWeight(this.dafeiyuSubMode === s.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.dafeiyuSubMode === s.id ? Tokens.accent : Tokens.fg)
+                  .fontColor(this.dafeiyuSubMode === s.id ? this.pal.accent : this.pal.fg)
                   .textAlign(TextAlign.Center)
                   .layoutWeight(1)
                   .padding({ top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.dafeiyuSubMode === s.id ? Tokens.accentSoft : Tokens.surface2)
+                  .backgroundColor(this.dafeiyuSubMode === s.id ? this.pal.accentSoft : this.pal.surface2)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
@@ -418,19 +426,19 @@ export struct DafeiyuCommentBanner {
             Text('智能评分灵敏度')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
               .width('100%')
             Row({ space: 6 }) {
               ForEach(QUICK_TH_ITEMS, (th: QuickChoiceItem) => {
                 Text(th.label)
                   .fontSize(12)
                   .fontWeight(String(this.aiCommentThreshold) === th.id ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(String(this.aiCommentThreshold) === th.id ? Tokens.accent : Tokens.fg)
+                  .fontColor(String(this.aiCommentThreshold) === th.id ? this.pal.accent : this.pal.fg)
                   .textAlign(TextAlign.Center)
                   .layoutWeight(1)
                   .padding({ top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(String(this.aiCommentThreshold) === th.id ? Tokens.accentSoft : Tokens.surface2)
+                  .backgroundColor(String(this.aiCommentThreshold) === th.id ? this.pal.accentSoft : this.pal.surface2)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
@@ -450,12 +458,12 @@ export struct DafeiyuCommentBanner {
               Text('一键本地拉黑本页命中账号（' + this.currentSnapshot().unblockedUsers.length + ' 人）')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.err)
+                .fontColor(this.pal.err)
                 .textAlign(TextAlign.Center)
                 .width('100%')
                 .padding({ top: 8, bottom: 8 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.pal.surface2)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                 .onClick(() => {
                   Haptics.warn();
@@ -464,18 +472,18 @@ export struct DafeiyuCommentBanner {
             } else {
               Text('规则过滤可能存在误判，确认将这 ' + this.currentSnapshot().unblockedUsers.length + ' 位账号加入本地黑名单？（批量操作为防风控仅写入本地，单个账号可在「设置 → 黑白名单」同步至 B 站或解除）')
                 .fontSize(11)
-                .fontColor(Tokens.err)
+                .fontColor(this.pal.err)
                 .lineHeight(16)
                 .width('100%')
               Row({ space: 8 }) {
                 Text('取消')
                   .fontSize(12)
-                  .fontColor(Tokens.dim)
+                  .fontColor(this.pal.dim)
                   .textAlign(TextAlign.Center)
                   .layoutWeight(1)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(this.pal.surface2)
                   .onClick(() => {
                     this.confirmBatchBlock = false;
                   })
@@ -487,7 +495,7 @@ export struct DafeiyuCommentBanner {
                   .layoutWeight(1)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.err)
+                  .backgroundColor(this.pal.err)
                   .onClick(() => {
                     this.executeBatchBlock();
                   })
@@ -506,16 +514,16 @@ export struct DafeiyuCommentBanner {
             Text('显示评论区净化浮窗')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
+              .fontColor(this.pal.fg)
             Text('关闭后隐藏评论区顶部浮窗条，仍保持后台净化')
               .fontSize(11)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.pal.dim2)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
           Toggle({ type: ToggleType.Switch, isOn: this.dafeiyuShowCount })
-            .selectedColor(Tokens.accent)
+            .selectedColor(this.pal.accent)
             .onChange((v: boolean) => {
               if (!v && this.dafeiyuShowCount) {
                 this.closeFloatingBanner();
@@ -528,7 +536,7 @@ export struct DafeiyuCommentBanner {
         .width('100%')
         .padding({ left: 10, right: 8, top: 8, bottom: 8 })
         .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(this.pal.surface2)
         .alignItems(VerticalAlign.Center)
       }
 
@@ -537,16 +545,16 @@ export struct DafeiyuCommentBanner {
         Text('自定义屏蔽词 / 用户名与全部设置')
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
+          .fontColor(this.pal.accent)
           .layoutWeight(1)
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(12)
-          .fontColor([Tokens.accent])
+          .fontColor([this.pal.accent])
       }
       .width('100%')
       .padding({ left: 12, right: 10, top: 9, bottom: 9 })
       .borderRadius(Tokens.rMd)
-      .backgroundColor(Tokens.accentSoft)
+      .backgroundColor(this.pal.accentSoft)
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .onClick(() => {
@@ -583,15 +591,15 @@ export struct DafeiyuCommentBanner {
             SymbolGlyph($r('sys.symbol.funnel'))
               .fontSize(13)
               .fontColor([this.aiCommentFilterMode === 'off'
-                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Tokens.dim2)
-                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
+                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : this.pal.dim2)
+                : this.pal.accent])
               .flexShrink(0)
 
             Text(this.bannerSummaryText())
               .fontSize(this.compact ? 11.5 : 12)
               .fontColor(this.floatingGlass
                 ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-                : Tokens.dim)
+                : this.pal.dim)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
@@ -601,13 +609,13 @@ export struct DafeiyuCommentBanner {
                 .fontSize(10.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.aiCommentFilterMode === 'hide'
-                  ? Tokens.accentInk
-                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Tokens.dim))
+                  ? this.pal.accentInk
+                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : this.pal.dim))
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(this.aiCommentFilterMode === 'hide'
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : (this.floatingGlass ? (this.themeDark ? '#26FFFFFF' : '#16000000') : Tokens.surface))
+                  ? this.pal.accent
+                  : (this.floatingGlass ? (this.themeDark ? '#26FFFFFF' : '#16000000') : this.pal.surface))
                 .flexShrink(0)
                 .onClick(() => {
                   Haptics.tick();
@@ -622,12 +630,12 @@ export struct DafeiyuCommentBanner {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.floatingGlass
                 ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+                : this.pal.accent)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.floatingGlass
                 ? (this.themeDark ? '#26FFFFFF' : '#16000000')
-                : Tokens.accentSoft)
+                : this.pal.accentSoft)
               .flexShrink(0)
 
             if (!this.alwaysVisible) {
@@ -636,14 +644,14 @@ export struct DafeiyuCommentBanner {
                   .fontSize(this.compact ? 11 : 12)
                   .fontColor([this.floatingGlass
                     ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-                    : Tokens.dim2])
+                    : this.pal.dim2])
               }
               .width(this.compact ? 24 : 26)
               .height(this.compact ? 24 : 26)
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.floatingGlass
                 ? (this.themeDark ? '#1FFFFFFF' : '#12000000')
-                : Tokens.surface)
+                : this.pal.surface)
               .flexShrink(0)
               .accessibilityText('关闭净化浮窗')
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
@@ -662,13 +670,13 @@ export struct DafeiyuCommentBanner {
           .borderRadius(this.floatingGlass ? Tokens.rPill : Tokens.rMd)
           .backgroundColor(this.floatingGlass
             ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-            : Tokens.surface2)
+            : this.pal.surface2)
           .backgroundEffect(this.floatingGlass
             ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength)
             : undefined)
           .border(this.floatingGlass
             ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-            : { width: 0.5, color: Tokens.lineSoft })
+            : { width: 0.5, color: this.pal.lineSoft })
           .shadow(this.floatingGlass
             ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
             : undefined)
@@ -693,8 +701,8 @@ export struct DafeiyuCommentBanner {
             }
             .width('100%')
             .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
+            .border(Mat.cardBorder(this.hdsOn, this.pal))
             .clip(true)
           }
         }

@@ -84,6 +84,11 @@ import {
   shouldRecoverStagnantAppLoadMoreCursor
 } from '../../feature/home/HomeFeedLoadMoreRules';
 import {
+  buildWebLastShowlist,
+  generateWebRcmdUniqId,
+  resolveWebRcmdFreshType
+} from '../../feature/home/HomeRcmdQualityRules';
+import {
   resolveBiliUserSearchKeyword,
   sortSearchUpsByKeyword
 } from '../../feature/search/SearchFeaturedUpRules';
@@ -450,7 +455,9 @@ export class BiliFeedApi {
   private static webSessionBrush: number = 0;
   private static webFetchRow: number = 1;
   private static webFeedStarted: boolean = false;
+  private static webUniqId: string = '';
   private static recentShownAids: string[] = [];
+  private static recentWatchedAids: string[] = [];
   private static homeAppCursor: AppFeedCursorState = createAppFeedCursor();
   private static storyAppCursor: AppFeedCursorState = createAppFeedCursor();
   private static storySessionId: string = '';
@@ -534,7 +541,9 @@ export class BiliFeedApi {
     BiliFeedApi.webSessionBrush = 0;
     BiliFeedApi.webFetchRow = 1;
     BiliFeedApi.webFeedStarted = false;
+    BiliFeedApi.webUniqId = '';
     BiliFeedApi.recentShownAids = [];
+    BiliFeedApi.recentWatchedAids = [];
     BiliFeedApi.homeAppCursor = createAppFeedCursor(generateAppSessionId());
     BiliFeedApi.storyAppCursor = createAppFeedCursor(generateAppSessionId());
     BiliFeedApi.storySessionId = generateAppSessionId();
@@ -694,6 +703,22 @@ export class BiliFeedApi {
       clearTimeout(timerId);
     }
     VideoPubdateCache.applyCachedPubdates(items);
+  }
+
+  /** 记录近期已观看视频 aid，下一次 Web 推荐请求通过 last_showlist 主动告知服务端排除已看视频 */
+  static rememberWatchedAid(aid: number): void {
+    if (!Number.isFinite(aid) || aid <= 0) {
+      return;
+    }
+    const tag: string = 'av_' + String(Math.floor(aid));
+    const idx: number = BiliFeedApi.recentWatchedAids.indexOf(tag);
+    if (idx >= 0) {
+      BiliFeedApi.recentWatchedAids.splice(idx, 1);
+    }
+    BiliFeedApi.recentWatchedAids.push(tag);
+    if (BiliFeedApi.recentWatchedAids.length > 60) {
+      BiliFeedApi.recentWatchedAids.splice(0, BiliFeedApi.recentWatchedAids.length - 60);
+    }
   }
 
   private static rememberShownItems(items: VideoCardItem[]): void {
@@ -987,14 +1012,18 @@ export class BiliFeedApi {
     BiliFeedApi.webSessionBrush = BiliFeedApi.webSessionBrush >= 9999 ? 1 : (BiliFeedApi.webSessionBrush + 1);
     const fetchRowNow: number = BiliFeedApi.webFetchRow;
     BiliFeedApi.webFetchRow = fetchRowNow >= 9999 ? 1 : (fetchRowNow + 3);
-    const isInitialColdRefresh: boolean = !BiliFeedApi.webFeedStarted && isRefresh;
+    if (BiliFeedApi.webUniqId === '') {
+      BiliFeedApi.webUniqId = generateWebRcmdUniqId();
+    }
 
     const buildReqParams = (cleanBaseline: boolean = false, omitShowlist: boolean = false): Record<string, string> => {
-      const useColdType3: boolean = cleanBaseline || isInitialColdRefresh;
+      const freshTypeVal: string = cleanBaseline
+        ? '3'
+        : resolveWebRcmdFreshType(isRefresh, BiliFeedApi.webFeedStarted);
       const p: Record<string, string> = {
         'web_location': '1430650',
         'y_num': '5',
-        'fresh_type': useColdType3 ? '3' : '4',
+        'fresh_type': freshTypeVal,
         'feed_version': 'V8',
         'fresh_idx_1h': String(cleanBaseline ? 1 : BiliFeedApi.webFreshIdx1h),
         'fetch_row': String(cleanBaseline ? 1 : fetchRowNow),
@@ -1002,13 +1031,14 @@ export class BiliFeedApi {
         'brush': String(cleanBaseline ? 1 : BiliFeedApi.webSessionBrush),
         'homepage_ver': '1',
         'version': '1',
+        'uniq_id': BiliFeedApi.webUniqId,
         'ps': String(safePs)
       };
-      if (!cleanBaseline && !omitShowlist && BiliFeedApi.recentShownAids.length > 0) {
-        const tail: string[] = BiliFeedApi.recentShownAids.length > 30
-          ? BiliFeedApi.recentShownAids.slice(BiliFeedApi.recentShownAids.length - 30)
-          : BiliFeedApi.recentShownAids;
-        p['last_showlist'] = tail.join(',');
+      if (!cleanBaseline && !omitShowlist) {
+        const showlist: string = buildWebLastShowlist(BiliFeedApi.recentShownAids, BiliFeedApi.recentWatchedAids);
+        if (showlist !== '') {
+          p['last_showlist'] = showlist;
+        }
       }
       return p;
     };
@@ -1229,7 +1259,11 @@ export class BiliFeedApi {
       : Math.max(20, Math.min(30, safePs));
     const maxRounds: number = mode === 'merge' ? 4 : 5;
     const authId: string = BiliFeedApi.currentAuthIdentity();
-    WatchProgressSync.syncCloudHistoryForDedup();
+    if (!guestOnly && BiliHttp.hasLoginCookie()) {
+      await WatchProgressSync.syncCloudHistoryForDedupBounded(450);
+    } else {
+      WatchProgressSync.syncCloudHistoryForDedup();
+    }
     const recentImpression: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', authId);
     const watchedKeys: Set<string> = PrefsStore.getWatchedKeys(authId);
 

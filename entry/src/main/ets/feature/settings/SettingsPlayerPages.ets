@@ -21,6 +21,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import {
   CDN_PRESET_NODES,
@@ -41,20 +42,29 @@ import {
   normalizeDolbyVisionMode
 } from '../../core/player/DolbyVisionPolicy';
 import {
+  AI_HDR_PROBE_TIER_COMPAT_FALLBACK,
+  AI_HDR_PROBE_TIER_EXACT,
+  getAiHdrProbeTier,
+  getCachedSystemAiHdrEnabled,
   getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  probeSystemAiHdrEnabled,
   SDR_FULL_COLOR_AI_HDR,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
+  sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
+  sdrColorSysAiHdrStatusText,
   sdrColorVpeProbeStatusText,
   sdrFullColorSettingsValueText,
-  sdrFullColorShortLabel
+  sdrFullColorShortLabel,
+  shouldProbeSystemAiHdr,
+  syncCachedSystemAiHdrEnabled
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
@@ -126,7 +136,13 @@ import {
   SettingsSwitch,
   SettingsToggleRow,
   VividSpinIcon,
-  settingsCardBorder
+  settingsCardBorder,
+  settingsGroupBg,
+  settingsGroupBorder,
+  settingsGroupRadius,
+  settingsGroupShadow,
+  settingsPageOuterPadH,
+  settingsFootnotePadH
 } from './SettingsWidgets';
 
 export { SettingsGesturePage, SettingsSponsorPage };
@@ -397,7 +413,7 @@ const SDR_FULL_COLOR_OPTS: PickOption[] = [
   {
     id: SDR_FULL_COLOR_AI_HDR,
     label: '系统 AI-HDR（原生轻量）',
-    desc: '启用鸿蒙 HdrType.AIHDR 与广色域提亮，支持 4K 且零额外解码开销；需屏幕支持 VIDEO_AIHDR（如 Mate 90 Pro Max），不支持设备自动回退原 SDR'
+    desc: '启用鸿蒙 HdrType.AIHDR 与广色域提亮，支持 4K 且零额外解码开销；适配支持 VIDEO_AIHDR 或全彩 BT.2020 + VPE 的设备（如 Mate 90 Pro Max），不支持设备自动回退原 SDR'
   },
   {
     id: SDR_FULL_COLOR_VPE_BT2020,
@@ -470,6 +486,7 @@ export struct SettingsPlayerPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
@@ -500,6 +517,8 @@ export struct SettingsPlayerPage {
   @State private displayHdrLabels: string[] = SafeArea.getSupportedHdrFormatLabels();
   @State private displayColorSpaceLabels: string[] = SafeArea.getSupportedColorSpaceLabels();
   @State private aiHdrDisplaySupported: boolean = SafeArea.isDisplayAiHdrSupported();
+  @State private aiHdrProbeTier: number = 0;
+  @State private aiHdrSupported: boolean = false;
   @State private vpeHardwareSupported: boolean = false;
   @State private vpeProbeTier: number = 0;
   @State private sysAiHdrEnabled: boolean | null = null;
@@ -572,9 +591,14 @@ export struct SettingsPlayerPage {
 
   private currentSdrColorCaps(): SdrColorCapabilities {
     return {
-      aiHdrSupported: this.aiHdrDisplaySupported,
+      aiHdrSupported: this.aiHdrSupported,
       vpeHardwareSupported: this.vpeHardwareSupported
     };
+  }
+
+  private syncResolvedAiHdrTier(): void {
+    this.aiHdrProbeTier = getAiHdrProbeTier(false);
+    this.aiHdrSupported = this.aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
   }
 
   private refreshSdrColorCapabilities(forceRefreshVpe: boolean = false): void {
@@ -583,21 +607,32 @@ export struct SettingsPlayerPage {
     this.aiHdrDisplaySupported = SafeArea.isDisplayAiHdrSupported();
     this.vpeProbeTier = getVpeSdr2HdrProbeTier(forceRefreshVpe);
     this.vpeHardwareSupported = isVpeSdr2HdrHardwareSupported(false);
-    if (!this.aiHdrDisplaySupported) {
+    this.sysAiHdrEnabled = getCachedSystemAiHdrEnabled();
+    this.syncResolvedAiHdrTier();
+    const canProbeSysAiHdr: boolean = shouldProbeSystemAiHdr(
+      this.aiHdrDisplaySupported,
+      this.displayHdrLabels.length > 0,
+      this.displayColorSpaceLabels.indexOf('BT.2020') >= 0,
+      this.vpeProbeTier
+    );
+    if (!canProbeSysAiHdr) {
       this.sysAiHdrEnabled = null;
       return;
     }
     if (!this.aiHdrSubscribed) {
       this.aiHdrSubscribed = true;
       this.aiHdrUnsub = SafeArea.subscribeSystemAiHdrStatus((enabled: boolean) => {
+        syncCachedSystemAiHdrEnabled(enabled);
         if (!this.pageDisposed) {
           this.sysAiHdrEnabled = enabled;
+          this.syncResolvedAiHdrTier();
         }
-      });
+      }, true);
     }
-    void SafeArea.querySystemAiHdrEnabled().then((enabled: boolean | null) => {
+    void probeSystemAiHdrEnabled(forceRefreshVpe).then((enabled: boolean | null) => {
       if (!this.pageDisposed) {
         this.sysAiHdrEnabled = enabled;
+        this.syncResolvedAiHdrTier();
       }
     });
   }
@@ -607,8 +642,11 @@ export struct SettingsPlayerPage {
     if (this.displayColorSpaceLabels.indexOf('BT.2020') >= 0) {
       parts.push('屏幕色域：BT.2020');
     }
-    parts.push('屏幕 AI-HDR：' + (this.aiHdrDisplaySupported ? '支持' : '不支持'));
-    if (this.aiHdrDisplaySupported && this.sysAiHdrEnabled !== null) {
+    const aiHdrSummary: string = this.aiHdrProbeTier >= AI_HDR_PROBE_TIER_EXACT
+      ? '支持'
+      : (this.aiHdrSupported ? '兼容放行' : '不支持');
+    parts.push('系统 AI-HDR：' + aiHdrSummary);
+    if (this.aiHdrSupported && this.sysAiHdrEnabled !== null) {
       parts.push('系统全彩：' + (this.sysAiHdrEnabled ? '已开启' : '未开启'));
     }
     parts.push('VPE BT.2020：' + (this.vpeHardwareSupported ? '支持' : '不支持'));
@@ -2383,17 +2421,15 @@ export struct SettingsPlayerPage {
                 .fontColor(this.displayColorSpaceLabels.indexOf('BT.2020') >= 0 ||
                   this.displayColorSpaceLabels.indexOf('Display P3') >= 0 ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' + (this.aiHdrDisplaySupported ? '支持，可触发原生 HdrType.AIHDR 提亮' : '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）'))
+              Text('- 屏幕 AI-HDR（VIDEO_AIHDR）：' +
+                sdrColorAiHdrProbeStatusText(this.aiHdrDisplaySupported, this.sysAiHdrEnabled, this.aiHdrProbeTier))
                 .fontSize(11.5)
-                .fontColor(this.aiHdrDisplaySupported ? Tokens.ok : Tokens.dim2)
+                .fontColor(this.aiHdrSupported ? Tokens.ok : Tokens.dim2)
                 .width('100%')
-              Text('- 系统级 AI-HDR 开关：' + (!this.aiHdrDisplaySupported
-                ? '当前设备不支持 AI-HDR 硬件管线'
-                : (this.sysAiHdrEnabled === null
-                  ? '当前系统未开放该只读状态'
-                  : (this.sysAiHdrEnabled ? '系统侧已开启' : '系统侧未开启（需在系统显示设置中开启）'))))
+              Text('- 系统级 AI-HDR 开关：' +
+                sdrColorSysAiHdrStatusText(this.aiHdrSupported, this.aiHdrDisplaySupported, this.sysAiHdrEnabled))
                 .fontSize(11.5)
-                .fontColor(this.aiHdrDisplaySupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
+                .fontColor(this.aiHdrSupported && this.sysAiHdrEnabled === true ? Tokens.ok : Tokens.dim2)
                 .width('100%')
               Text('- 硬件 VPE 色彩空间转换（BT.709 到 BT.2020 HLG）：' +
                 sdrColorVpeProbeStatusText(this.vpeHardwareSupported, this.vpeProbeTier))
@@ -3012,6 +3048,30 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.headphones'),
+                title: '后台听视频模式',
+                subtitle: this.cfg.bgPlay
+                  ? '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前已开后台播放，离页/退后台自动续听'
+                  : '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前未开后台播放，将以暂停态低功耗挂起，一点即播',
+                isOn: this.cfg.autoBgListenOnLeave,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  const hadAutoPip: boolean = v && this.cfg.autoPip;
+                  this.save((c: AppSettings) => {
+                    c.autoBgListenOnLeave = v;
+                    if (v && c.autoPip) {
+                      c.autoPip = false;
+                    }
+                  });
+                  if (hadAutoPip) {
+                    Toast.info('已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突');
+                  }
+                }
+              })
+              .id('settings_player_auto_bg_listen')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.headphones'),
                 title: '播放页顶栏显示听音乐快捷按钮',
                 subtitle: '默认关闭保持顶栏简洁；开启后在视频与竖屏顶栏展示耳机圆钮，轻点即可切换纯音频/听音乐（长按临时切换另一落点）',
                 isOn: this.cfg.playerQuickAudioBtn,
@@ -3338,7 +3398,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面按键大小与位置',
-                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶底栏贴边、锁屏键与按钮栏位',
+                  subtitle: '自定义半屏/全屏独立按键大小（65%~125%，覆盖横屏/竖屏全屏与直播）、无底框极简播放、顶底栏贴边、锁屏键与按钮栏位',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3378,7 +3438,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '选择圆角卡片式（默认）或官方方形接续式：首页推荐、评论区、相关推荐、搜索结果与直播弹幕同步生效',
+                  subtitle: '选择圆角卡片式（默认）或全局官方方形接续式：首页、动态、我的、设置与播放页简介/评论/推荐同步生效',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -3432,7 +3492,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可放大视频区域，上滑平滑恢复默认高度（默认开启）',
+                  subtitle: '在普通播放页观看竖屏视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9 高度（默认开启）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3442,6 +3502,22 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_portrait_video_pull_expand_toggle_simple')
+                if (this.cfg.portraitVideoPullExpand) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                    title: '竖屏视频默认展开半屏',
+                    subtitle: '进入竖屏视频播放页时默认直接展开至半屏高度（对齐官方），关闭后保持 16:9 初始高度按需下拉展开',
+                    isOn: this.cfg.portraitVideoDefaultExpand,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_behavior', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.portraitVideoDefaultExpand = v; });
+                      Toast.ok(v ? '已开启竖屏视频默认展开半屏' : '已关闭默认展开半屏，恢复 16:9 初始高度');
+                    }
+                  })
+                  .id('settings_portrait_video_default_expand_toggle_simple')
+                }
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
@@ -3503,9 +3579,10 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(
+              this.playerInfoBoxStyle,
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
@@ -3514,7 +3591,8 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
-                  this.highlightAnchor === 'screen_panel'))
+                  this.highlightAnchor === 'screen_panel')),
+              this.winWidthVp
             ))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -3726,7 +3804,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '播放界面按键大小与位置',
-                  subtitle: '自定义功能按键大小（65%~125%）、无底框极简播放、顶栏上移、底栏、锁屏键与按钮分配',
+                  subtitle: '自定义半屏/全屏独立按键大小（65%~125%，覆盖横屏/竖屏全屏与直播）、无底框极简播放、顶栏上移、底栏、锁屏键与按钮分配',
                   valueText: playerLayoutSummaryText(this.cfg.playerLayout, this.cfg.playerControlBarStyle),
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
@@ -3867,9 +3945,9 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'screen_panel'))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'screen_panel', this.winWidthVp))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -3973,7 +4051,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '竖屏视频下拉放大视频区域',
-                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时放大视频区域，上滑平滑恢复默认 16:9 高度（默认开启，对齐官方体验）',
+                  subtitle: '在普通播放页观看竖屏/方形视频时，可在信息区顶部下拉或轻点顶缘拉手实时平滑放大视频区域，上滑恢复 16:9 高度（默认开启，对齐官方体验）',
                   isOn: this.cfg.portraitVideoPullExpand,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
@@ -3983,6 +4061,22 @@ export struct SettingsPlayerPage {
                   }
                 })
                   .id('settings_portrait_video_pull_expand_toggle')
+                if (this.cfg.portraitVideoPullExpand) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                    title: '竖屏视频默认展开半屏',
+                    subtitle: '进入竖屏/方形视频普通播放页时默认直接展开至半屏高度（对齐官方体验），关闭后保持既有 16:9 初始高度按需下拉展开',
+                    isOn: this.cfg.portraitVideoDefaultExpand,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_panel', 400),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.portraitVideoDefaultExpand = v; });
+                      Toast.ok(v ? '已开启竖屏视频默认展开半屏' : '已关闭默认展开半屏，恢复 16:9 初始高度');
+                    }
+                  })
+                    .id('settings_portrait_video_default_expand_toggle')
+                }
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
@@ -4043,7 +4137,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet'),
                   title: '卡片与信息区样式',
-                  subtitle: '选择圆角卡片式（默认）或官方方形接续式（首页推荐、播放页评论、相关推荐、搜索列表、直播弹幕及动态/专栏评论同步生效）',
+                  subtitle: '选择圆角卡片式（默认）或全局官方方形接续式（首页、动态、我的、设置、播放页简介三连/选集/分段/章节/合集与评论同步生效）',
                   valueText: playerInfoBoxStyleShortLabel(this.cfg.playerInfoBoxStyle),
                   showArrow: false,
                   entered: this.entered,
@@ -4114,16 +4208,18 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
                 this.hdsOn,
                 this.highlightAnchor === 'panel_tabs' ||
                   this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
-                  this.highlightAnchor === 'intro_wrap_chips'
+                  this.highlightAnchor === 'intro_wrap_chips',
+                this.winWidthVp
               ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -4188,12 +4284,19 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_pip', 560),
                 onChanged: (v: boolean) => {
+                  const hadAutoBgListen: boolean = v && this.cfg.autoBgListenOnLeave;
                   this.save((c: AppSettings) => {
                     c.autoPip = v;
                     if (v) {
                       c.inAppPipEnabled = true;
+                      if (c.autoBgListenOnLeave) {
+                        c.autoBgListenOnLeave = false;
+                      }
                     }
                   });
+                  if (hadAutoBgListen) {
+                    Toast.info('已开启返回自动小窗，并自动关闭「后台听视频模式」避免冲突');
+                  }
                 }
               })
               SettingsDivider()
@@ -4230,9 +4333,9 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'window_pip'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'window_pip', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -4446,9 +4549,9 @@ export struct SettingsPlayerPage {
               }
             }
             .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'quality'))
+            .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+            .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'quality', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -4574,9 +4677,9 @@ export struct SettingsPlayerPage {
                 })
               }
               .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'engine_cdn'))
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'engine_cdn', this.winWidthVp))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -4602,14 +4705,14 @@ export struct SettingsPlayerPage {
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
                 .width('100%')
-                .padding({ left: 6, right: 6, top: 2 })
+                .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
             }
 
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

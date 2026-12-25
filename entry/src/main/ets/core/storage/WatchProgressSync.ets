@@ -31,6 +31,21 @@ export class WatchProgressSync {
   private static inFlightIdentity: string = '';
   private static lastDedupSyncAtMs: number = 0;
   private static lastDedupSyncId: string = '';
+  private static onWatchedKeysHook: ((keys: Set<string>) => void) | null = null;
+
+  static setOnWatchedKeysHook(fn: ((keys: Set<string>) => void) | null): void {
+    WatchProgressSync.onWatchedKeysHook = fn;
+  }
+
+  static notifyWatchedKey(rawKey: string): void {
+    const clean: string = normalizeWatchBvid(rawKey);
+    if (clean === '' || WatchProgressSync.onWatchedKeysHook === null) {
+      return;
+    }
+    const one: Set<string> = new Set<string>();
+    one.add(clean);
+    WatchProgressSync.onWatchedKeysHook(one);
+  }
 
   static resolveForVideo(
     bvid: string,
@@ -303,6 +318,18 @@ export class WatchProgressSync {
           const mergedKeys: string[] = syncedBvids.concat(knownFromIdx);
           if (mergedKeys.length > 0) {
             PrefsStore.ingestCloudWatchedKeys(startIdentity, mergedKeys, true);
+            if (WatchProgressSync.onWatchedKeysHook !== null) {
+              const watchedSet: Set<string> = new Set<string>();
+              for (let i = 0; i < mergedKeys.length; i++) {
+                const k: string = normalizeWatchBvid(mergedKeys[i]);
+                if (k !== '') {
+                  watchedSet.add(k);
+                }
+              }
+              if (watchedSet.size > 0) {
+                WatchProgressSync.onWatchedKeysHook(watchedSet);
+              }
+            }
           }
         }
       }
@@ -387,6 +414,46 @@ export class WatchProgressSync {
     WatchProgressSync.lastDedupSyncAtMs = now;
     void WatchProgressSync.ensureCloudSyncedForBvids([], 'archive', false).catch(() => {
     });
+  }
+
+  /**
+   * 有界等待云端观看历史同步（冷启动或 10 分钟 TTL 到期时最多等待 `maxWaitMs`，其余时刻 0ms 直通），
+   * 让首页首轮推荐过滤即刻感知用户在官方客户端/Web 端已看过的视频，不再慢半拍漏出。
+   */
+  static async syncCloudHistoryForDedupBounded(maxWaitMs: number = 450): Promise<boolean> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.guestRcmdMode || cfg.incognitoMode) {
+      return false;
+    }
+    const id: string = BiliHttp.authIdentityTag();
+    if (id === '' || id === 'guest') {
+      return false;
+    }
+    const now: number = Date.now();
+    if (WatchProgressSync.lastDedupSyncId === id &&
+      WatchProgressSync.lastDedupSyncAtMs > 0 &&
+      (now - WatchProgressSync.lastDedupSyncAtMs) < DEDUP_CLOUD_HISTORY_TTL_MS) {
+      return false;
+    }
+    WatchProgressSync.lastDedupSyncId = id;
+    WatchProgressSync.lastDedupSyncAtMs = now;
+    const syncTask: Promise<boolean> = WatchProgressSync.ensureCloudSyncedForBvids([], 'archive', false)
+      .catch(() => false);
+    let timerId: number = -1;
+    const timeoutTask: Promise<boolean> = new Promise<boolean>((resolve: (v: boolean) => void) => {
+      timerId = setTimeout(() => {
+        timerId = -1;
+        resolve(false);
+      }, Math.max(120, maxWaitMs));
+    });
+    const ok: boolean = await Promise.race([syncTask, timeoutTask]);
+    if (timerId >= 0) {
+      clearTimeout(timerId);
+    }
+    return ok;
   }
 
   static onHistoryCleared(): void {

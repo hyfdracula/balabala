@@ -21,7 +21,9 @@
     ],
     "querySchemes": [
       "https",
-      "qqopenapi"
+      "qqopenapi",
+      "weixin",
+      "wxopensdk"
     ],
     "requestPermissions": [
       {
@@ -438,6 +440,11 @@
                 "utd": "general.html",
                 "maxFileSupported": 5
               }
+            ]
+          },
+          {
+            "actions": [
+              "wxentity.action.open"
             ]
           }
         ]

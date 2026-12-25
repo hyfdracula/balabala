@@ -1,6 +1,12 @@
 import { Haptics } from '../../common/Haptics';
 import { Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
+import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
+import {
+  isAiGeneratedSubtitleTrack,
+  subtitleTrackA11yLabel,
+  subtitleTrackDisplayBaseLabel
+} from '../../common/SubtitleTrackRules';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { PlayStreamBundle, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
@@ -21,7 +27,8 @@ import {
   subtitleCtrlBtnModeLabel,
   subtitleCtrlBtnModeShortLabel,
   subtitleCtrlBtnTapModeLabel,
-  subtitleCtrlBtnTapModeShortLabel
+  subtitleCtrlBtnTapModeShortLabel,
+  subtitleTrackChipLabel
 } from './PlayerSubtitleRules';
 
 export {
@@ -35,7 +42,8 @@ export {
   subtitleCtrlBtnModeLabel,
   subtitleCtrlBtnModeShortLabel,
   subtitleCtrlBtnTapModeLabel,
-  subtitleCtrlBtnTapModeShortLabel
+  subtitleCtrlBtnTapModeShortLabel,
+  subtitleTrackChipLabel
 } from './PlayerSubtitleRules';
 
 export interface SubtitleChoice {
@@ -533,19 +541,40 @@ export struct PlayerSubtitleSheetView {
         if (this.activeTab === 'tracks') {
           // 1. 当前视频字幕轨选择
           Column({ space: 8 }) {
-            Row() {
+            Row({ space: 6 }) {
               Text('当前视频字幕轨')
                 .fontSize(Tokens.fsFoot)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
+                .flexShrink(0)
               Blank()
-              Text(this.subtitleOn && this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length
-                ? ('已开启 · ' + this.subtitleTracks[this.activeSubIdx].lanDoc)
-                : (this.subtitleTracks.length > 0 ? '已关闭（可手动点选）' : '暂无官方外挂字幕'))
-                .fontSize(11)
-                .fontColor(this.subtitleOn && this.activeSubIdx >= 0 ? Tokens.accent : Tokens.dim)
+              if (this.subtitleOn && this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length) {
+                Row({ space: 4 }) {
+                  Text('已开启 · ' + subtitleTrackDisplayBaseLabel(this.subtitleTracks[this.activeSubIdx]))
+                    .fontSize(11)
+                    .fontColor(Tokens.accent)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 160 })
+                  if (isAiGeneratedSubtitleTrack(this.subtitleTracks[this.activeSubIdx])) {
+                    SubtitleAiBadge({
+                      onAccentBg: false,
+                      compact: true,
+                      badgeId: this.isStory ? 'story_sub_sheet_active_ai_badge' : 'sub_sheet_active_ai_badge'
+                    })
+                  }
+                }
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(1)
+              } else {
+                Text(this.subtitleTracks.length > 0 ? '已关闭（可手动点选）' : '暂无官方外挂字幕')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim)
+                  .maxLines(1)
+              }
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
 
             if (this.subtitleTracks.length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {
@@ -565,20 +594,37 @@ export struct PlayerSubtitleSheetView {
                   })
 
                 ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-                  Text(tr.lanDoc)
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.subtitleOn && this.activeSubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                    .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                    .margin({ right: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                    .onClick(() => {
-                      Haptics.tick();
-                      this.onSelectSubtitleTrack(tIdx);
-                    })
-                }, (tr: SubtitleTrackMeta, tIdx: number) => 'psub1_' + tr.id + '_' + tr.lanDoc + '_' + tIdx + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
+                  Row({ space: 5 }) {
+                    Text(subtitleTrackDisplayBaseLabel(tr))
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(this.subtitleOn && this.activeSubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: 220 })
+                    if (isAiGeneratedSubtitleTrack(tr)) {
+                      SubtitleAiBadge({
+                        onAccentBg: this.subtitleOn && this.activeSubIdx === tIdx,
+                        compact: false,
+                        badgeId: (this.isStory ? 'story_sub_sheet_ai_badge_' : 'sub_sheet_ai_badge_') + tIdx
+                      })
+                    }
+                  }
+                  .accessibilityText(subtitleTrackA11yLabel(tr, '', this.subtitleOn && this.activeSubIdx === tIdx))
+                  .padding({ left: 12, right: isAiGeneratedSubtitleTrack(tr) ? 9 : 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.onSelectSubtitleTrack(tIdx);
+                  })
+                }, (tr: SubtitleTrackMeta, tIdx: number) =>
+                  'psub1_' + tr.id + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
+                  tIdx + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0')
+                )
               }
               .width('100%')
             }
@@ -605,20 +651,37 @@ export struct PlayerSubtitleSheetView {
                     })
                   ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
                     if (tIdx !== this.activeSubIdx) {
-                      Text('副 · ' + tr.lanDoc)
-                        .fontSize(11.5)
-                        .fontWeight(this.secondarySubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                        .margin({ right: 8, bottom: 8 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                        .onClick(() => {
-                          Haptics.tick();
-                          this.onSelectSecondarySubtitleTrack(tIdx);
-                        })
+                      Row({ space: 4 }) {
+                        Text('副 · ' + subtitleTrackDisplayBaseLabel(tr))
+                          .fontSize(11.5)
+                          .fontWeight(this.secondarySubIdx === tIdx ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: 200 })
+                        if (isAiGeneratedSubtitleTrack(tr)) {
+                          SubtitleAiBadge({
+                            onAccentBg: this.secondarySubIdx === tIdx,
+                            compact: true,
+                            badgeId: (this.isStory ? 'story_sub_sheet_sub2_ai_badge_' : 'sub_sheet_sub2_ai_badge_') + tIdx
+                          })
+                        }
+                      }
+                      .accessibilityText(subtitleTrackA11yLabel(tr, '副字幕 ', this.secondarySubIdx === tIdx))
+                      .padding({ left: 10, right: isAiGeneratedSubtitleTrack(tr) ? 8 : 10, top: 6, bottom: 6 })
+                      .margin({ right: 8, bottom: 8 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.onSelectSecondarySubtitleTrack(tIdx);
+                      })
                     }
-                  }, (tr: SubtitleTrackMeta, tIdx: number) => 'psub2_' + tr.id + '_' + tr.lanDoc + '_' + tIdx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0'))
+                  }, (tr: SubtitleTrackMeta, tIdx: number) =>
+                    'psub2_' + tr.id + '_' + tr.lanDoc + '_' + (isAiGeneratedSubtitleTrack(tr) ? 'ai' : 'cc') + '_' +
+                    tIdx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0')
+                  )
                 }
                 .width('100%')
               }
@@ -1188,7 +1251,8 @@ export function playerEnsureAsrTrackEntry(tracks: SubtitleTrackMeta[]): AsrTrack
     id: ASR_LOCAL_TRACK_ID,
     lan: 'asr_local',
     lanDoc: '语音转写字幕',
-    url: ''
+    url: '',
+    isAi: true
   });
   return { tracks: nextTracks, index: nextTracks.length - 1 };
 }
@@ -1467,6 +1531,7 @@ export struct PlayerSubtitleOverlay {
   @Prop controlsActive: boolean = false;
   @Prop controlsFloorPad: number = 74;
   @Prop overlayOpacity: number = 1.0;
+  @Prop translateY: number = 0;
 
   @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -1527,6 +1592,7 @@ export struct PlayerSubtitleOverlay {
     })
     .alignItems(subtitleHorizAlignOf(this.cfg.subtitleHorizontalAlign))
     .opacity(this.overlayOpacity * this.cfg.subtitleOpacity)
+    .translate({ y: this.translateY })
     .hitTestBehavior(HitTestMode.None)
   }
 }

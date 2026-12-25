@@ -419,6 +419,7 @@ export struct PlayerCenterGestureHudOverlay {
   @Prop materialQuality: string = '';
   @Prop glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @Prop isFullscreen: boolean = false;
+  @Prop translateY: number = 0;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   videoShotCache: VideoShotCache = new VideoShotCache();
 
@@ -1022,6 +1023,7 @@ export struct PlayerCenterGestureHudOverlay {
     }
     .width('100%')
     .height('100%')
+    .translate({ y: this.translateY })
     .hitTestBehavior(HitTestMode.None)
   }
 }
