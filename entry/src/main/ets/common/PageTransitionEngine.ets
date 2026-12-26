@@ -19,6 +19,8 @@ export interface NavTransitionSurface {
   setScaleOnly(scale: number, centerX: string): void;
   setOpacityOnly(opacity: number): void;
   resetIdentity(): void;
+  notifyTransitionStart(isPush: boolean): void;
+  notifyTransitionEnd(isPush: boolean): void;
 }
 
 interface PendingHostEntry {
@@ -36,6 +38,8 @@ export class NavPageTransitionHost extends AttributeUpdater<NavDestinationAttrib
   private readonly routeNames: string[];
   private boundDestId: string = '';
   private disposed: boolean = false;
+  private onTransitionStartCb: ((isPush: boolean) => void) | null = null;
+  private onTransitionEndCb: ((isPush: boolean) => void) | null = null;
 
   constructor(routeName: string, aliases?: string[]) {
     super();
@@ -84,10 +88,38 @@ export class NavPageTransitionHost extends AttributeUpdater<NavDestinationAttrib
     PageTransitionEngine.bindHost(destId, this.routeNames, this);
   }
 
+  setTransitionLifecycle(
+    onStart: ((isPush: boolean) => void) | null,
+    onEnd: ((isPush: boolean) => void) | null
+  ): void {
+    this.onTransitionStartCb = onStart;
+    this.onTransitionEndCb = onEnd;
+  }
+
   unbind(): void {
     this.disposed = true;
+    this.onTransitionStartCb = null;
+    this.onTransitionEndCb = null;
     PageTransitionEngine.unbindHost(this.boundDestId, this.routeNames, this);
     this.boundDestId = '';
+  }
+
+  notifyTransitionStart(isPush: boolean): void {
+    if (!this.disposed && this.onTransitionStartCb !== null) {
+      try {
+        this.onTransitionStartCb(isPush);
+      } catch (_e) {
+      }
+    }
+  }
+
+  notifyTransitionEnd(isPush: boolean): void {
+    if (!this.disposed && this.onTransitionEndCb !== null) {
+      try {
+        this.onTransitionEndCb(isPush);
+      } catch (_e) {
+      }
+    }
   }
 
   isReady(): boolean {
@@ -231,6 +263,12 @@ export class NavBarTransitionHost extends AttributeUpdater<StackAttribute> imple
       .translate({ x: 0, y: 0 })
       .scale({ x: 1, y: 1, centerX: '50%', centerY: '50%' })
       .opacity(1);
+  }
+
+  notifyTransitionStart(_isPush: boolean): void {
+  }
+
+  notifyTransitionEnd(_isPush: boolean): void {
   }
 }
 
@@ -426,6 +464,8 @@ export class PageTransitionEngine {
 
     let finished: boolean = false;
     let savedProxy: NavigationTransitionProxy | null = null;
+    let lifecycleNotifiedStart: boolean = false;
+    const lifecycleHost: NavTransitionSurface | null = isPushLike ? toSurface : fromSurface;
 
     const finalize = (restoreFrom: boolean, restoreTo: boolean): void => {
       if (finished) {
@@ -462,6 +502,10 @@ export class PageTransitionEngine {
         } catch (_e) {
         }
       }
+      if (lifecycleNotifiedStart && lifecycleHost !== null) {
+        lifecycleNotifiedStart = false;
+        lifecycleHost.notifyTransitionEnd(isPushLike);
+      }
     };
 
     const flushCb = (): void => {
@@ -475,6 +519,10 @@ export class PageTransitionEngine {
         PageTransitionEngine.activeFinishFn = flushCb;
         const stepSpec: PageSpringSpec = isPushLike ? spec.push : spec.pop;
         Motion.beginTransitionPriority('nav_page', stepSpec.fallbackMs);
+        if (lifecycleHost !== null) {
+          lifecycleNotifiedStart = true;
+          lifecycleHost.notifyTransitionStart(isPushLike);
+        }
         PageTransitionEngine.activeTimer = setTimeout(() => {
           PageTransitionEngine.activeTimer = -1;
           finalize(isPushLike, true);

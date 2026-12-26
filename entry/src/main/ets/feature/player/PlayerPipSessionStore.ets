@@ -294,6 +294,147 @@ export function shouldParallelizeAdoptedDetailLoad(
   return adoptingLive && !hasRestoredDetail && knownCid > 0;
 }
 
+export interface NavPushDeferralInput {
+  heroActive: boolean;
+  windowRotating: boolean;
+  isFullscreenTransitionBusy: boolean;
+}
+
+/**
+ * 判定播放页/直播间在非一镜到底推入（应用内小窗还原、后台听返回、关闭一镜到底或外链直达）时，
+ * 是否应预挂起 PageTransitionEngine 推入帧保护：
+ * - 在 120Hz 弹簧推入期间延后弹幕画布挂载（含离屏 sprite 预栅格化）、副页签预构建与重复系统 IPC，
+ *   待推入落定后分帧提交，消除首帧主线程尖峰与中段掉帧；
+ * - 窗口旋转或全屏切向在途时不叠挂，避免与旋转恢复链路互扰。
+ */
+export function shouldDeferNavPushForPlayer(input: NavPushDeferralInput): boolean {
+  return !input.heroActive && !input.windowRotating && !input.isFullscreenTransitionBusy;
+}
+
+/**
+ * 计算非一镜到底推入保护的兜底释放超时（ms）：
+ * 若路由以 animated=false 推入未触发 customNavContentTransition，超时后自动释放挂起项确保零卡死。
+ */
+export function resolveNavPushGuardTimeoutMs(pushNominalMs: number): number {
+  const safeMs: number = Number.isFinite(pushNominalMs) && pushNominalMs > 0 ? Math.round(pushNominalMs) : 400;
+  return Math.max(220, Math.min(720, safeMs + 140));
+}
+
+/**
+ * 判定应用内小窗无缝接管在线播放会话时，是否应跳过同步偏好 JSON 解析与离线文件磁盘存在性检查（`fs.accessSync`）。
+ */
+export function shouldSkipOfflineProbeOnAdoptedLive(
+  adoptingLive: boolean,
+  sessionPreferOffline: boolean,
+  explicitLocalPath: string,
+  restoredLocalPath?: string
+): boolean {
+  if (!adoptingLive || sessionPreferOffline) {
+    return false;
+  }
+  const hasExplicit: boolean = explicitLocalPath.trim() !== '';
+  const hasRestored: boolean = restoredLocalPath !== undefined && restoredLocalPath.trim() !== '';
+  return !hasExplicit && !hasRestored;
+}
+
+/**
+ * 计算播放页简介/评论虚拟列表在不同阶段的安全 `cachedCount`：
+ * - 页面推入转场在途（preloadReady=false）收窄至 1，仅保底视口外 1 项避免首帧同步构建多条富文本评论卡造成掉帧；
+ * - 转场落定（preloadReady=true）立即恢复原预渲染窗口，保证滑动跟手零白块。
+ */
+export function resolvePlayerListCachedCount(normalCount: number, preloadReady: boolean): number {
+  const safeNormal: number = Number.isFinite(normalCount) && normalCount > 0 ? Math.floor(normalCount) : 1;
+  return preloadReady ? safeNormal : Math.min(1, safeNormal);
+}
+
+/**
+ * 判定系统画中画自动注册（WMS `PiPWindow.create` / `setAutoStartEnabled` IPC）在转场期间是否应延后。
+ */
+export function shouldDeferAutoSystemPipDuringTransition(enable: boolean, transitionBusy: boolean): boolean {
+  return enable && transitionBusy;
+}
+
+export interface NavPushGuardHooks {
+  bindLifecycle: (onStart: (isPush: boolean) => void, onEnd: (isPush: boolean) => void) => void;
+  scheduleGuard: (delayMs: number, fn: () => void) => void;
+  cancelGuard: () => void;
+  onActiveChange: (active: boolean) => void;
+  onSettled: () => void;
+  isDisposedOrPopped: () => boolean;
+}
+
+/**
+ * 跨点播播放页（PlayerPage）与直播间（LivePlayerPage）复用的非一镜到底推入帧保护状态机（零 SDK 依赖）：
+ * - 统一封装 `PageTransitionEngine` 起止回调绑定、animated=false 超时兜底释放与幂等落定，消除双页重复样板。
+ */
+export class NavPushTransitionGuard {
+  private started: boolean = false;
+  private active: boolean = false;
+
+  isActive(): boolean {
+    return this.active;
+  }
+
+  isStarted(): boolean {
+    return this.started;
+  }
+
+  arm(input: NavPushDeferralInput, pushNominalMs: number, hooks: NavPushGuardHooks): boolean {
+    hooks.cancelGuard();
+    this.started = false;
+    this.active = false;
+    hooks.onActiveChange(false);
+    hooks.bindLifecycle(
+      (isPush: boolean) => {
+        if (!isPush || hooks.isDisposedOrPopped()) {
+          return;
+        }
+        this.started = true;
+        hooks.cancelGuard();
+        if (!this.active) {
+          this.active = true;
+          hooks.onActiveChange(true);
+        }
+      },
+      (isPush: boolean) => {
+        if (isPush) {
+          this.settle(hooks);
+        }
+      }
+    );
+    if (!shouldDeferNavPushForPlayer(input)) {
+      return false;
+    }
+    this.active = true;
+    hooks.onActiveChange(true);
+    hooks.scheduleGuard(resolveNavPushGuardTimeoutMs(pushNominalMs), () => {
+      if (!this.started && this.active) {
+        this.settle(hooks);
+      }
+    });
+    return true;
+  }
+
+  settle(hooks: NavPushGuardHooks): void {
+    hooks.cancelGuard();
+    this.started = false;
+    if (this.active) {
+      this.active = false;
+      hooks.onActiveChange(false);
+    }
+    hooks.onSettled();
+  }
+
+  reset(cancelGuard: () => void, onActiveChange: (active: boolean) => void): void {
+    cancelGuard();
+    this.started = false;
+    if (this.active) {
+      this.active = false;
+      onActiveChange(false);
+    }
+  }
+}
+
 /**
  * 应用内小窗 <-> 完整播放页 / 直播间统一会话快照仓库（有界 LRU，仅存内存，自动按 TTL 过期淘汰）：
  * - 点播/番剧：`PlayerPipSessionSnapshot` 消除详情页白屏慢加载与手动关闭字幕失效；

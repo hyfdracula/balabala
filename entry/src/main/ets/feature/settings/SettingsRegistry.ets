@@ -82,7 +82,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 两侧亮音与双指沉浸、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '顶部频道标签自定义、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
@@ -276,9 +276,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_topbar_dock',
-    title: '顶栏与底栏（宽度 / 位置高度 / 平板导航形态 / 选中底色 / 动态角标 / 滚动隐藏 / 动态详情顶栏隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    title: '顶栏与底栏（宽度 / 首页顶部频道标签 / 位置高度 / 平板导航形态 / 选中底色 / 动态角标 / 滚动隐藏 / 动态详情顶栏隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
     subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
-    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 动态详情 动态详情页 左上角 两个按钮 返回按钮 标题胶囊 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 动态角标 新动态 未读红点 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏 平板 侧边栏 左侧边栏 右侧边栏 收起',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 首页顶部频道标签 顶部菜单 顶部标签 顶栏标签 推荐 热门 番剧 排行 直播 自定义标签 顺序 排序 动态详情 动态详情页 左上角 两个按钮 返回按钮 标题胶囊 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏位置 底栏高度 下移 贴底 底栏滚动隐藏 选中底色 选中遮罩 粉色底色 动态角标 新动态 未读红点 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏 平板 侧边栏 左侧边栏 右侧边栏 收起',
     group: '外观与显示',
     route: 'settings_appearance',
     anchorId: 'dock',
@@ -432,6 +432,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'story_complete_mode',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_pause_auto_next_on_comments',
+    title: '阅读评论时暂缓自动连播（看评论 / 楼中楼不被播完切走）',
+    simpleTitle: '阅读评论时暂缓自动连播（看评论不被切走）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '评论 阅读评论 看评论 评论区 楼中楼 暂缓 暂停 自动连播 自动播放 下一个 下一个视频 播完 播完打断 打断 非合集 倒计时 关闭连播 不连播',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'pause_auto_next_comments',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -767,6 +779,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_live_audio_boost',
+    title: '直播音量增强（智能响度均衡 / 原声 / 固定增益）',
+    subtitle: '播放与手势 → 播放设置 → 画质',
+    keywords: '直播音量 直播声音小 直播音量小 音量偏小 声音偏小 响度均衡 直播增益 音量增强 直播响度 原声 爆音 削波 听直播 直播小窗 loudness audio boost',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'quality',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_engine_cdn',
     title: '播放引擎、CDN 线路、BTR 多线程加速与定向流量免流',
     subtitle: '播放与手势 → 播放设置 → 引擎与线路',
@@ -983,10 +1006,22 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
 
   // ===== 3. 首页与动态 =====
   {
+    id: 'sr_home_tabs',
+    title: '首页顶部频道标签（自定义显隐与左右顺序 · 推荐必留 1~5 项）',
+    simpleTitle: '首页顶部频道标签（自定义显隐与顺序）',
+    subtitle: '首页与动态 → 首页与推荐 → 首页顶部频道标签',
+    keywords: '首页 顶部 顶栏 左边 左侧 顶部左边 顶部菜单 左边菜单 顶部标签 顶栏标签 频道 频道标签 标签页 推荐 热门 番剧 排行 直播 自定义 顺序 排序 左右顺序 调整顺序 隐藏热门 隐藏番剧 隐藏排行 隐藏直播 精简首页 首页标签自定义',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'home_tabs',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
     id: 'sr_home_feed',
-    title: '首页与推荐（推荐源 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
+    title: '首页与推荐（顶部频道标签 / 推荐源 / 推荐理由 / 封面播放量 / 封面发布时间 / 游客推荐 / 刷新行数与隔断 / 沉浸封面）',
     subtitle: '首页与动态 → 首页与推荐',
-    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 封面 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
+    keywords: '首页 推荐 顶部频道标签 顶部标签 热门 番剧 排行 直播 推荐源 Web App 混合推荐 推荐理由 角标 封面 播放量 观看 封面播放量 发布时间 视频封面 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 刷新行数 加载行数 刷新数量 隔断 分隔条 刚刚看到这里 重复点击 回顶 沉浸封面 自动轮播',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'rcmd',

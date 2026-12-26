@@ -75,6 +75,13 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  HomeTabId,
+  homeTabLabel,
+  normalizeHomeTabs,
+  summarizeHomeTabs
+} from '../home/HomeTabsConfig';
+import { HomeTabsCustomSheet } from '../home/HomeTabsCustomSheet';
+import {
   DockDynamicPreviewBadge,
   PickOption,
   SettingsBannerCard,
@@ -82,6 +89,7 @@ import {
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
+  SettingsLinkRow,
   SettingsToggleRow,
   VividSpinIcon,
   settingsCardBorder,
@@ -192,6 +200,7 @@ export struct SettingsDockCustomPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('effectiveUiScale') effectiveUiScale: number = 1.0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -206,6 +215,7 @@ export struct SettingsDockCustomPage {
   @State private dockOffsetDraft: number = normalizeDockBottomOffset(PrefsStore.settings().dockBottomOffsetVp);
   @State private highlightAnchor: string = '';
   @State private entered: boolean = true;
+  @State private homeTabsSheetOpen: boolean = false;
 
   // 点选态（用于在画布底部展示一键拆合形态与微调条）
   @State private selectedZone: string = ''; // '' | 'capsule' | 'orb' | 'top' | 'spacer' | 'capsule_shell'
@@ -1455,28 +1465,33 @@ export struct SettingsDockCustomPage {
       .width('100%')
 
       Row({ space: 6 }) {
-        // 左侧模拟频道胶囊
-        Row({ space: 7 }) {
-          Text('推荐')
-            .fontSize(10)
-            .maxFontScale(1.1)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.accent)
-          Text('热门')
-            .fontSize(10)
-            .maxFontScale(1.1)
-            .fontColor(Tokens.dim2)
-          Text('番剧')
-            .fontSize(10)
-            .maxFontScale(1.1)
-            .fontColor(Tokens.dim2)
+        // 左侧模拟频道胶囊（实时同步当前首页顶部频道标签，点按直接打开自定义弹窗）
+        Row({ space: 6 }) {
+          ForEach(normalizeHomeTabs(this.cfg.homeTabs).slice(0, 4), (tabId: HomeTabId, idx: number) => {
+            Text(homeTabLabel(tabId))
+              .fontSize(10)
+              .maxFontScale(1.1)
+              .fontWeight(idx === 0 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(idx === 0 ? Tokens.accent : Tokens.dim2)
+          }, (tabId: HomeTabId) => 'dc_ht_prev_' + tabId)
+          if (normalizeHomeTabs(this.cfg.homeTabs).length > 4) {
+            Text('...')
+              .fontSize(9.5)
+              .fontColor(Tokens.dim2)
+          }
         }
+        .id('dock_custom_home_tabs_preview')
         .height(28)
         .padding({ left: 10, right: 10 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.cardBg(this.hdsOn))
         .border({ width: 0.6, color: Tokens.line })
         .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+        .onClick(() => {
+          Haptics.tap();
+          this.homeTabsSheetOpen = true;
+        })
 
         Blank()
 
@@ -2807,6 +2822,17 @@ export struct SettingsDockCustomPage {
   }
 
   @Builder
+  homeTabsSheet() {
+    HomeTabsCustomSheet({
+      bottomInset: this.bottomInset,
+      winHeightVp: this.winHeightVp,
+      onClose: () => {
+        this.homeTabsSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
   pageTopBar() {
     SettingsHeader({
       title: '导航栏自定义',
@@ -2847,6 +2873,20 @@ export struct SettingsDockCustomPage {
                     Toast.ok(v ? '已开启自由拖拽导航栏编排' : '已关闭自定义，恢复默认导航栏');
                   }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet_square'),
+                  title: '首页顶部频道标签',
+                  subtitle: '自定义首页左上角「推荐 / 热门 / 番剧 / 排行 / 直播」显隐（1~5 项）与左右顺序',
+                  valueText: summarizeHomeTabs(this.cfg.homeTabs),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('dc_c_master', 0),
+                  onTap: () => {
+                    this.homeTabsSheetOpen = true;
+                  }
+                })
+                  .id('dock_custom_home_tabs_row')
               }
               .id('dock_custom_master_card')
               .width('100%')
@@ -3261,6 +3301,13 @@ export struct SettingsDockCustomPage {
 
         // 浮层拖拽跟手幽灵预览
         this.floatingDragGhost()
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.homeTabsSheetOpen, this.homeTabsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.homeTabsSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')

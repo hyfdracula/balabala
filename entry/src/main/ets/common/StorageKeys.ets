@@ -128,6 +128,7 @@ export class StorageKeys {
   static readonly IN_APP_PIP_SHOW_SEEK_BTNS: string = 'inAppPipShowSeekBtns';
   static readonly IN_APP_PIP_SHOW_EPISODE_BTNS: string = 'inAppPipShowEpisodeBtns';
   static readonly IN_APP_PIP_SHOW_TIME_INFO: string = 'inAppPipShowTimeInfo';
+  static readonly HOME_TABS_KEY: string = 'homeTabsKey';
   static readonly HOME_REFRESH_ROWS: string = 'homeRefreshRows';
   static readonly HOME_REFRESH_DIVIDER: string = 'homeRefreshDivider';
   static readonly SHOW_COVER_VIEW_COUNT: string = 'showCoverViewCount';
@@ -167,6 +168,8 @@ export class StorageKeys {
   static readonly STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku';
   static readonly PIP_HIDE_DANMAKU: string = 'pipHideDanmaku';
   static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
+  static readonly AUTO_PLAY_NEXT: string = 'autoPlayNext';
+  static readonly PAUSE_AUTO_NEXT_ON_COMMENTS: string = 'pauseAutoNextOnComments';
   static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';

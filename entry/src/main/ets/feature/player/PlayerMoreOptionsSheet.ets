@@ -28,6 +28,16 @@ import {
   shouldShowPlayerToolboxSdrColor
 } from '../../core/player/VideoColorRules';
 import {
+  LIVE_AUDIO_BOOST_DEFAULT,
+  LIVE_AUDIO_BOOST_MODES,
+  LIVE_AUDIO_BOOST_OFF,
+  LiveAudioBoostMode,
+  liveAudioBoostDesc,
+  liveAudioBoostShortLabel,
+  liveAudioBoostToolboxStatus,
+  normalizeLiveAudioBoostMode
+} from '../../core/player/LiveAudioLoudnessRules';
+import {
   VR_PROJ_DUAL_EYE,
   VR_PROJ_PLANET,
   VR_PROJ_SPHERE,
@@ -114,6 +124,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop playerSwipeDownStory: boolean = true;
   @Prop playerLandscapeStoryBtn: boolean = true;
   @Prop currentQualityLabel: string = '1080P';
+  @Prop liveAudioBoostMode: string = LIVE_AUDIO_BOOST_DEFAULT;
+  @Prop liveLoudnessGainDb: number = 0;
   @Prop isHdrActive: boolean = false;
   @Prop sdrFullColorMode: string = SDR_FULL_COLOR_OFF;
   @Prop sdrFullColorEffective: string = SDR_FULL_COLOR_OFF;
@@ -165,6 +177,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop fullscreenClockShowNetwork: boolean = false;
   @Prop fullscreenStatusSide: string = 'top_right';
   @Prop playLoopMode: string = 'next';
+  @Prop autoPlayNext: boolean = true;
+  @Prop pauseAutoNextOnComments: boolean = true;
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
   @Prop sleepCustomEditorOpen: boolean = false;
@@ -191,6 +205,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop currentZoneName: string = '';
 
   onOpenQualitySheet: () => void = () => {};
+  onSetLiveAudioBoostMode: (mode: string) => void = () => {};
   onApplySpeed: (sp: number) => void = () => {};
   onSetSdrFullColorMode: (mode: string) => void = () => {};
   onApplyAspectMode: (mode: string) => void = () => {};
@@ -258,6 +273,8 @@ export struct PlayerMoreOptionsSheetView {
   onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => void = () => {};
   onSetFullscreenStatusSide: (side: 'top_right' | 'top_left') => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
+  onToggleAutoPlayNext: (enabled: boolean) => void = () => {};
+  onTogglePauseAutoNextOnComments: (enabled: boolean) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
   onAdjustCustomSleepDraft: (delta: number) => void = () => {};
@@ -521,6 +538,43 @@ export struct PlayerMoreOptionsSheetView {
                   })
               }, (sp: number) => 'msp_' + sp + '_' + (Math.abs(this.playbackSpeed - sp) < 0.01 ? '1' : '0'))
             }.width('100%')
+          }.width('100%')
+        } else {
+          Column({ space: 7 }) {
+            Row({ space: 6 }) {
+              Text('直播音量增强').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+              Blank()
+              Text(liveAudioBoostToolboxStatus(this.liveAudioBoostMode, this.liveLoudnessGainDb))
+                .id('live_more_audio_boost_status')
+                .fontSize(11)
+                .fontColor(normalizeLiveAudioBoostMode(this.liveAudioBoostMode) !== LIVE_AUDIO_BOOST_OFF
+                  ? Tokens.accent : Tokens.dim)
+            }.width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(LIVE_AUDIO_BOOST_MODES, (m: LiveAudioBoostMode) => {
+                Text(liveAudioBoostShortLabel(m))
+                  .id('live_more_audio_boost_' + m)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeLiveAudioBoostMode(this.liveAudioBoostMode) === m
+                    ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeLiveAudioBoostMode(this.liveAudioBoostMode) === m
+                    ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeLiveAudioBoostMode(this.liveAudioBoostMode) === m
+                    ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onSetLiveAudioBoostMode(m);
+                  })
+              }, (m: LiveAudioBoostMode) => 'lab_' + m + '_' +
+                (normalizeLiveAudioBoostMode(this.liveAudioBoostMode) === m ? '1' : '0'))
+            }.width('100%')
+            Text(liveAudioBoostDesc(this.liveAudioBoostMode))
+              .fontSize(11)
+              .fontColor(Tokens.dim)
+              .lineHeight(15)
           }.width('100%')
         }
       }.width('100%')
@@ -1953,6 +2007,48 @@ export struct PlayerMoreOptionsSheetView {
                 this.onSetLoopMode(lm);
               })
           }, (lm: string) => lm + '_' + (this.playLoopMode === lm ? '1' : '0'))
+        }.width('100%')
+
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.forward_end_fill'))
+              .fontSize(12)
+              .fontColor([this.autoPlayNext ? Tokens.accentInk : Tokens.dim])
+            Text(this.autoPlayNext ? '自动连播推荐：开' : '自动连播推荐：关')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.autoPlayNext ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.autoPlayNext ? Tokens.accentInk : Tokens.fg)
+          }
+          .id('more_auto_play_next_toggle')
+          .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+          .margin({ right: 8, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.autoPlayNext ? Tokens.accent : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.onToggleAutoPlayNext(!this.autoPlayNext);
+          })
+
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.message_fill'))
+              .fontSize(12)
+              .fontColor([this.pauseAutoNextOnComments ? Tokens.accentInk : Tokens.dim])
+            Text(this.pauseAutoNextOnComments ? '看评论暂缓连播：开' : '看评论暂缓连播：关')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.pauseAutoNextOnComments ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.pauseAutoNextOnComments ? Tokens.accentInk : Tokens.fg)
+          }
+          .id('more_pause_auto_next_comments_toggle')
+          .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+          .margin({ right: 8, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pauseAutoNextOnComments ? Tokens.accent : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.onTogglePauseAutoNextOnComments(!this.pauseAutoNextOnComments);
+          })
         }.width('100%')
       }.width('100%')
 

@@ -34,6 +34,11 @@ import {
   normalizeLocalFilePath,
   shouldAllowLocalPlaybackRecoverySkipApi
 } from './OfflinePlaybackRules';
+import {
+  isAvStateReadyForLoudnessGain,
+  LiveAudioLoudnessController,
+  shouldApplyLoudnessGainUpdate
+} from './LiveAudioLoudnessRules';
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
 import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
 import { SleepTimerManager } from './SleepTimerManager';
@@ -115,6 +120,7 @@ export interface PlayerCallbacks {
   onVideoSize?: (width: number, height: number) => void;
   onQualityChanged?: (qn: number, label: string) => void;
   onHdrStateChange?: (isHdr: boolean) => void;
+  onLiveLoudnessGainChange?: (gainDb: number) => void;
   onCastDeviceChange?: (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => void;
   onRefreshStream?: (resumeMs: number) => Promise<boolean>;
   onPlayNext?: () => void;
@@ -312,6 +318,14 @@ export class AvPlayerController implements SystemMediaHost {
         void owner.syncAvSessionBackgroundMode();
       }
       AvPlayerController.releaseBackgroundTask(true);
+    }
+  }
+
+  /** 设置页切换「直播音量增强」策略时立即同步当前活跃直播播放器（覆盖直播间、应用内小窗与独立听直播） */
+  static syncLiveAudioBoostSetting(): void {
+    const owner: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (owner !== null && !owner.disposed) {
+      owner.syncLiveAudioBoostFromPrefs();
     }
   }
 
@@ -596,6 +610,9 @@ export class AvPlayerController implements SystemMediaHost {
   private liveStallTimestamps: number[] = [];
   private liveAutoRotateCount: number = 0;
   private lastLiveRotateTs: number = 0;
+  private readonly loudnessCtrl: LiveAudioLoudnessController = new LiveAudioLoudnessController();
+  private amplitudeSubAttached: boolean = false;
+  private nativePlayerLoudnessDirty: boolean = false;
   private pitchSidecar: PitchAudioSidecar;
   private callbacks: PlayerCallbacks;
 
@@ -614,6 +631,81 @@ export class AvPlayerController implements SystemMediaHost {
     try {
       av.setVolume(targetVol);
     } catch (_ve) {
+    }
+  }
+
+  private notifyLiveLoudnessGain(gainDb: number): void {
+    if (this.callbacks.onLiveLoudnessGainChange !== undefined) {
+      this.callbacks.onLiveLoudnessGainChange(gainDb);
+    }
+  }
+
+  private syncAmplitudeSubscription(av: media.AVPlayer | null): void {
+    if (av === null) {
+      this.amplitudeSubAttached = false;
+      return;
+    }
+    const wantSub: boolean = !this.disposed && this.loudnessCtrl.shouldObserveAmplitude();
+    if (wantSub === this.amplitudeSubAttached) {
+      return;
+    }
+    if (wantSub) {
+      try {
+        av.on('amplitudeUpdate', (amps: Array<number>) => {
+          if (!this.isCurrentEventSource(av) || !this.liveStreamMode) {
+            return;
+          }
+          const nextDb: number | null = this.loudnessCtrl.onAmplitudeSample(amps);
+          if (nextDb !== null) {
+            this.applyAvLoudnessGain(av, false);
+          }
+        });
+        this.amplitudeSubAttached = true;
+      } catch (_ae) {
+        this.amplitudeSubAttached = false;
+      }
+    } else {
+      try {
+        av.off('amplitudeUpdate');
+      } catch (_oe) {
+      }
+      this.amplitudeSubAttached = false;
+    }
+  }
+
+  private applyAvLoudnessGain(av: media.AVPlayer, force: boolean = false): void {
+    const st: string = this.getNativeState(av);
+    if (!isAvStateReadyForLoudnessGain(st)) {
+      return;
+    }
+    const targetDb: number = this.liveStreamMode ? this.loudnessCtrl.getTargetGainDb() : 0.0;
+    const prevApplied: number = this.loudnessCtrl.getAppliedGainDb();
+    if (!force && !shouldApplyLoudnessGainUpdate(targetDb, prevApplied)) {
+      return;
+    }
+    if (!this.liveStreamMode && targetDb === 0.0 && prevApplied === 0.0 && !this.nativePlayerLoudnessDirty) {
+      return;
+    }
+    const genSnap: number = this.loadGen;
+    this.loudnessCtrl.markApplied(targetDb);
+    if (targetDb > 0.0) {
+      this.nativePlayerLoudnessDirty = true;
+    }
+    this.notifyLiveLoudnessGain(targetDb);
+    try {
+      av.setLoudnessGain(targetDb).then(() => {
+        if (!this.disposed && this.player === av && this.loadGen === genSnap) {
+          DiagLog.record('AUDIO', 'setLoudnessGain ok live=' + (this.liveStreamMode ? '1' : '0') + ' db=' + targetDb.toFixed(1));
+        }
+      }).catch((err: BusinessError) => {
+        if (!this.disposed && this.player === av && this.loadGen === genSnap &&
+          Math.abs(this.loudnessCtrl.getAppliedGainDb() - targetDb) < 0.05) {
+          this.loudnessCtrl.markApplied(prevApplied);
+        }
+        DiagLog.record('AUDIO', 'setLoudnessGain err=' + String(err.code) + ' ' + err.message);
+      });
+    } catch (_le) {
+      this.loudnessCtrl.markApplied(prevApplied);
     }
   }
 
@@ -680,6 +772,10 @@ export class AvPlayerController implements SystemMediaHost {
 
   isDisposed(): boolean {
     return this.disposed;
+  }
+
+  hasNativePlayer(): boolean {
+    return !this.disposed && this.player !== null;
   }
 
   isPureAudioStream(): boolean {
@@ -2191,6 +2287,7 @@ export class AvPlayerController implements SystemMediaHost {
 
     if (decision.action === 'sync_playing_active') {
       this.applyAvOutputVolume(av);
+      this.applyAvLoudnessGain(av);
       this.syncPitchAudioSidecar();
       if (!this.isBufferingNow) {
         this.callbacks.onBuffering(false);
@@ -2595,9 +2692,13 @@ export class AvPlayerController implements SystemMediaHost {
       av.off('speedDone');
       av.off('startRenderFrame');
       av.off('audioInterrupt');
+      if (this.amplitudeSubAttached) {
+        av.off('amplitudeUpdate');
+      }
       av.off('error');
     } catch (_oe) {
     }
+    this.amplitudeSubAttached = false;
   }
 
   /**
@@ -2845,7 +2946,7 @@ export class AvPlayerController implements SystemMediaHost {
       const realState: string = this.getNativeState(oldAv);
       const effectiveForceRebuild: boolean = this.liveStreamMode
         ? shouldRebuildAvPlayerForLiveStream(forceRebuild, this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed)
-        : forceRebuild;
+        : (forceRebuild || this.nativePlayerLoudnessDirty);
       let needRebuild: boolean = shouldRebuildAvPlayerAfterResets(
         this.reuseResetCount, effectiveForceRebuild, this.hadFatalError, realState
       );
@@ -2892,7 +2993,9 @@ export class AvPlayerController implements SystemMediaHost {
         if (realState !== 'idle') {
           this.reuseResetCount += 1;
         }
+        this.loudnessCtrl.resetAppliedOnPlayerReset();
         this.currentState = 'idle';
+        this.syncAmplitudeSubscription(oldAv);
         return oldAv;
       }
       DiagLog.record('PLAYER', 'rebuild AVPlayer (state=' + realState + ' fatal=' + (this.hadFatalError ? '1' : '0') +
@@ -2903,6 +3006,8 @@ export class AvPlayerController implements SystemMediaHost {
       this.reuseResetCount = 0;
       this.nativePlayerSpeedDirty = false;
       this.nativePlayerEverNonDefaultSpeed = false;
+      this.nativePlayerLoudnessDirty = false;
+      this.loudnessCtrl.resetAppliedOnPlayerReset();
       this.currentState = 'idle';
       const oldLocalFd: number = this.activeLocalFd;
       this.activeLocalFd = -1;
@@ -2936,6 +3041,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.reuseResetCount = 0;
     this.nativePlayerSpeedDirty = false;
     this.nativePlayerEverNonDefaultSpeed = false;
+    this.nativePlayerLoudnessDirty = false;
+    this.loudnessCtrl.resetAppliedOnPlayerReset();
     this.currentState = 'idle';
     this.hadFatalError = false;
     this.bindEvents(freshAv);
@@ -3276,6 +3383,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.lastPosWallTs = Date.now();
     // 防止复用的热池实例或中断恢复前残留 setVolume(0) 导致偶发无声；侧路保调引擎接管时保持 AVPlayer 静音
     this.applyAvOutputVolume(av);
+    this.applyAvLoudnessGain(av);
     this.pendingPlayPauseSeq += 1;
     this.pendingPlayPauseIntent = 'play';
     this.pendingPlayPauseTs = Date.now();
@@ -3323,6 +3431,7 @@ export class AvPlayerController implements SystemMediaHost {
       const realSt: string = this.getNativeState(av);
       if (realSt === 'paused') {
         this.applyAvOutputVolume(av);
+        this.applyAvLoudnessGain(av);
         await av.play();
         DiagLog.record('BG', 'auto-recover play ok');
         return;
@@ -3640,6 +3749,7 @@ export class AvPlayerController implements SystemMediaHost {
             this.pendingSeekIsAutoResume = false;
           }
           this.applyAvOutputVolume(av);
+          this.applyAvLoudnessGain(av);
         } catch (_pe) {
         }
         if (!this.liveStreamMode && this.pendingSeekMs > 500) {
@@ -3735,6 +3845,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
         this.applyAvOutputVolume(av);
+        this.applyAvLoudnessGain(av);
         if (shouldSyncNativeSpeedOnResume(
           this.liveStreamMode,
           'playing',
@@ -4309,6 +4420,8 @@ export class AvPlayerController implements SystemMediaHost {
       }
       this.handlePlaybackError(boundGen, boundAttempt, err.message !== '' ? err.message : ('错误码 ' + err.code));
     });
+
+    this.syncAmplitudeSubscription(av);
   }
 
   private pickStage1SafeTrack(
@@ -4616,6 +4729,9 @@ export class AvPlayerController implements SystemMediaHost {
     this.audioOnlyActive = audioOnly;
     this.liveStreamMode = false;
     this.liveCandidates = [];
+    this.loudnessCtrl.resetForSource(false, PrefsStore.settings().liveAudioBoostMode);
+    this.syncAmplitudeSubscription(this.player);
+    this.notifyLiveLoudnessGain(0.0);
     this.liveCandidateIdx = 0;
     this.liveStallTimestamps = [];
     this.liveAutoRotateCount = 0;
@@ -5221,6 +5337,9 @@ export class AvPlayerController implements SystemMediaHost {
     this.resetBufferingTracking();
     this.liveStreamMode = true;
     this.liveCandidates = cleanUrls;
+    const initLiveGainDb: number = this.loudnessCtrl.resetForSource(true, PrefsStore.settings().liveAudioBoostMode);
+    this.syncAmplitudeSubscription(this.player);
+    this.notifyLiveLoudnessGain(initLiveGainDb);
     if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
       void this.syncAvSessionCommands();
     }
@@ -5325,6 +5444,9 @@ export class AvPlayerController implements SystemMediaHost {
     this.resetBufferingTracking();
     this.liveStreamMode = false;
     this.liveCandidates = [];
+    this.loudnessCtrl.resetForSource(false, PrefsStore.settings().liveAudioBoostMode);
+    this.syncAmplitudeSubscription(this.player);
+    this.notifyLiveLoudnessGain(0.0);
     if (SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
       void this.syncAvSessionCommands();
     }
@@ -5597,6 +5719,7 @@ export class AvPlayerController implements SystemMediaHost {
       this.clearPendingPlayPauseIntent();
       this.claimAudioFocus();
       this.applyAvOutputVolume(av);
+      this.applyAvLoudnessGain(av);
       this.syncPitchAudioSidecar();
       if (!this.isBufferingNow) {
         this.callbacks.onBuffering(false);
@@ -5675,6 +5798,7 @@ export class AvPlayerController implements SystemMediaHost {
           this.applyNativeSpeed(av, this.currentSpeed, false);
         }
         this.applyAvOutputVolume(av);
+        this.applyAvLoudnessGain(av);
       } catch (_ve) {
       }
       this.syncPitchAudioSidecar();
@@ -5965,6 +6089,29 @@ export class AvPlayerController implements SystemMediaHost {
 
   getVolume(): number {
     return this.currentVolume;
+  }
+
+  /** 获取当前直播音频响度补偿增益（dB）；非直播态恒为 0 */
+  getActiveLoudnessGainDb(): number {
+    return this.liveStreamMode ? this.loudnessCtrl.getTargetGainDb() : 0.0;
+  }
+
+  /** 从全局设置同步直播音量增强策略并在播中实时生效（直播间工具箱 / 设置页 / 小窗共用） */
+  syncLiveAudioBoostFromPrefs(): void {
+    this.setLiveAudioBoostMode(PrefsStore.settings().liveAudioBoostMode);
+  }
+
+  /** 实时切换直播音频响度补偿模式（智能均衡 / 原声 / +4dB / +8dB / +12dB），无需重载直播流 */
+  setLiveAudioBoostMode(rawMode: string): void {
+    const nextDb: number = this.loudnessCtrl.setMode(rawMode);
+    if (this.disposed) {
+      return;
+    }
+    this.syncAmplitudeSubscription(this.player);
+    this.notifyLiveLoudnessGain(nextDb);
+    if (this.player !== null) {
+      this.applyAvLoudnessGain(this.player, true);
+    }
   }
 
   /** 启动或关闭后台音频播放保活长时任务（委托至 UIAbility 全局状态机） */
@@ -6771,15 +6918,18 @@ export class AvPlayerController implements SystemMediaHost {
           const resetsSnap: number = this.reuseResetCount;
           const lastHdrSnap: number = this.playerLastHdrMode;
           const speedDirtySnap: boolean = this.nativePlayerSpeedDirty || this.nativePlayerEverNonDefaultSpeed;
+          const loudnessDirtySnap: boolean = this.nativePlayerLoudnessDirty;
           this.player = null;
           this.playerLastHdrMode = AVPLAYER_HDR_MODE_VIRGIN;
           this.reuseResetCount = 0;
           this.nativePlayerSpeedDirty = false;
           this.nativePlayerEverNonDefaultSpeed = false;
+          this.nativePlayerLoudnessDirty = false;
+          this.loudnessCtrl.resetAppliedOnPlayerReset();
           this.unbindEvents(av);
           let recycled: boolean = false;
-          // 仅在播放器从未出现致命异常、非 HDR 脏态、连续 reset 次数未超阈值、未曾被设过非 1.0x 倍速且 reset 后确认为干净 idle 状态时才回收进热池
-          if (lastHdrSnap !== AVPLAYER_HDR_MODE_HDR &&
+          // 仅在播放器从未出现致命异常、非 HDR 脏态、连续 reset 次数未超阈值、未曾被设过非 1.0x 倍速且未设过非零直播响度增益且 reset 后确认为干净 idle 状态时才回收进热池
+          if (lastHdrSnap !== AVPLAYER_HDR_MODE_HDR && !loudnessDirtySnap &&
             shouldRecycleAvPlayerToPool(resetsSnap, this.hadFatalError, AvPlayerController.pooledPlayer !== null, speedDirtySnap)) {
             try {
               await av.reset();

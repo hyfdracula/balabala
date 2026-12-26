@@ -86,6 +86,7 @@ import { NavBarTransitionHost, PageTransitionEngine } from '../common/PageTransi
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { StorageKeys } from '../common/StorageKeys';
+import { homeTabHasSubBar } from '../feature/home/HomeTabsConfig';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, normalizeThemeMode, resolveDark, THEME_AUTO } from '../common/Theme';
 import { decideThemeSwitchAction, shouldFlushDeferredThemeRev, ThemeSwitchAction } from '../common/ThemeAppearance';
 import { Toast } from '../common/Toast';
@@ -3815,7 +3816,7 @@ struct Index {
   private isShellDoubleTopBar(): boolean {
     // 仅在首页非推荐频道（热门/番剧/排行/直播，存在二级子分区胶囊）时使用双行高度；
     // 推荐页仅单行顶栏，避免 Navigation 原生 TitleBar 下沿多出 ~40vp 透明热区拦截首行卡片顶部点击
-    return this.shellTab === 0 && this.homeActiveTab !== '' && this.homeActiveTab !== 'rcmd';
+    return this.shellTab === 0 && homeTabHasSubBar(this.homeActiveTab);
   }
 
   private isShellTopBarCollapsed(): boolean {

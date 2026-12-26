@@ -1171,3 +1171,28 @@ export function pipShouldKeepScreenOn(input: PipKeepScreenOnInput): boolean {
   }
   return input.isPlaying || input.isBuffering;
 }
+
+export type PipCloseReason = 'manual_close' | 'expand_to_player' | 'external_close';
+export type PipCloseAction = 'animate_fade_out' | 'instant_unmount';
+
+/**
+ * 判定应用内小窗关闭动效策略：
+ * - 展开还原回完整播放页（expand_to_player）或外部路由强制收拢（external_close）时返回 'instant_unmount'，
+ *   配合 `TransitionEffect.IDENTITY` 退出即刻卸载旧 XComponent 与双 Tabs 玻璃层，
+ *   杜绝 120ms 退场缩放动画与目标播放页 120Hz 推入动画双层叠加合成及中段 Surface 销毁掉帧；
+ * - 仅在用户主动点关闭键（manual_close）且未开启减弱动效时播放 120ms 柔和淡出缩放。
+ */
+export function resolvePipCloseAction(reason: PipCloseReason, reduceMotion: boolean): PipCloseAction {
+  if (reason === 'manual_close' && !reduceMotion) {
+    return 'animate_fade_out';
+  }
+  return 'instant_unmount';
+}
+
+/**
+ * 判定小窗无缝展开移交至完整播放页时，是否对屏幕常亮/广色域引用计数令牌启用短暂交接宽限期，
+ * 使目标播放页先登记自身令牌后再释放小窗令牌，消除 `false -> true` 窗口属性往返 Binder IPC 抖动。
+ */
+export function shouldUsePipExpandTokenGrace(seamlessAdopted: boolean, wasActive: boolean): boolean {
+  return seamlessAdopted && wasActive;
+}

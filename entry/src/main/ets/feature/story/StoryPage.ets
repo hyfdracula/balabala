@@ -2123,12 +2123,19 @@ export struct StoryPage {
           return;
         }
         const cfg: AppSettings = PrefsStore.settings();
+        const commentReadingBlocked: boolean = cfg.pauseAutoNextOnComments && this.commentSheetOpen;
+        const effWithoutComments: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
+          cfg.storyCompleteMode,
+          cfg.playLoopMode,
+          cfg.autoPlayNext
+        );
         const action: StoryOnCompletedDecision = storyDecideOnCompleted(
           this.currentIndex,
           this.items.length,
           cfg.storyCompleteMode,
           cfg.playLoopMode,
-          cfg.autoPlayNext
+          cfg.autoPlayNext,
+          commentReadingBlocked
         );
         if (action === 'pause') {
           this.pendingAutoAdvanceOnAppend = false;
@@ -2144,6 +2151,9 @@ export struct StoryPage {
           }
           this.isPlaying = false;
           this.isBuffering = false;
+          if (commentReadingBlocked && effWithoutComments === 'next') {
+            Toast.playerInfo('阅读评论中，已暂缓自动连播');
+          }
           return;
         }
         if (action === 'replay') {

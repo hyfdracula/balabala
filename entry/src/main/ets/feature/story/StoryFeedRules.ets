@@ -276,14 +276,17 @@ export function storyCompleteModeSummary(
  * 单条视频播完回调决策：
  * - 生效策略为 single 时原地重播（'replay'）；
  * - 生效策略为 pause 时停在末尾（'pause'），不切下一条也不触发自动补拉连播；
- * - 生效策略为 next 时：有下一条直接切下一条（'advance'），已在队尾则触发补拉并等待新条抵达后前进（'load_and_loop'）。
+ * - 生效策略为 next 时：若正在阅读评论抽屉且开启看评论暂缓连播（commentReadingBlocked=true），
+ *   停在当前条（'pause'）避免切走销毁评论区；否则有下一条直接切下一条（'advance'），
+ *   已在队尾则触发补拉并等待新条抵达后前进（'load_and_loop'）。
  */
 export function storyDecideOnCompleted(
   currentIndex: number,
   totalCount: number,
   storyCompleteMode: string = STORY_COMPLETE_MODE_FOLLOW,
   playLoopMode: string = 'list',
-  autoPlayNext: boolean = true
+  autoPlayNext: boolean = true,
+  commentReadingBlocked: boolean = false
 ): StoryOnCompletedDecision {
   const eff: StoryEffectiveCompleteAction = storyResolveEffectiveCompleteAction(
     storyCompleteMode,
@@ -294,6 +297,9 @@ export function storyDecideOnCompleted(
     return 'replay';
   }
   if (eff === 'pause') {
+    return 'pause';
+  }
+  if (commentReadingBlocked) {
     return 'pause';
   }
   return (currentIndex + 1 < totalCount) ? 'advance' : 'load_and_loop';

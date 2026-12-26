@@ -54,6 +54,7 @@ import {
   UpSpaceRouteParam
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicThumbResult, DynamicUpListMoreResult } from '../../core/api/BiliUserApi';
+import { HOME_TAB_LIVE, isHomeTabEnabled } from '../home/HomeTabsConfig';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import {
   FlatCommentSpacingMetrics,
@@ -3766,6 +3767,10 @@ export struct DynamicTabPage {
               return;
             }
             Haptics.tap();
+            if (!isHomeTabEnabled(PrefsStore.settings().homeTabs, HOME_TAB_LIVE)) {
+              Toast.info('首页已隐藏「直播」频道，可在「首页与推荐 → 首页顶部频道标签」中恢复');
+              return;
+            }
             AppStorage.setOrCreate('homeLiveAreaId', -1);
             AppStorage.setOrCreate('homeActiveTab', 'live');
             this.shellTab = 0;

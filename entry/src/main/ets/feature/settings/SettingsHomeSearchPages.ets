@@ -24,6 +24,11 @@ import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { HomeLayoutCalc } from '../home/VideoCardLayoutHelper';
 import {
+  summarizeHomeTabs,
+  summarizeHomeTabsCompact
+} from '../home/HomeTabsConfig';
+import { HomeTabsCustomSheet } from '../home/HomeTabsCustomSheet';
+import {
   PlayerInfoBoxStyle,
   isContinuousPlayerInfoBox,
   normalizePlayerInfoBoxStyle,
@@ -92,6 +97,10 @@ export function summarizeHomeFeed(cfg: AppSettings): string {
   if (cfg.keepOldRcmdOnRefresh && cfg.homeRefreshDivider) {
     parts.push('新旧隔断');
   }
+  const homeTabsTag: string = summarizeHomeTabsCompact(cfg.homeTabs);
+  if (homeTabsTag !== '') {
+    parts.push(homeTabsTag);
+  }
   if (cfg.listenEntryOn) {
     parts.push('独立听');
   }
@@ -140,6 +149,7 @@ export struct SettingsHomeFeedPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
@@ -151,6 +161,7 @@ export struct SettingsHomeFeedPage {
   @State private rcmdSheetOpen: boolean = false;
   @State private refreshRowsSheetOpen: boolean = false;
   @State private infoBoxStyleSheetOpen: boolean = false;
+  @State private homeTabsSheetOpen: boolean = false;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -313,6 +324,17 @@ export struct SettingsHomeFeedPage {
         const normalized: PlayerInfoBoxStyle = normalizePlayerInfoBoxStyle(style);
         this.save((c: AppSettings) => { c.playerInfoBoxStyle = normalized; });
         Toast.ok(playerInfoBoxStyleToastText(normalized));
+      }
+    })
+  }
+
+  @Builder
+  homeTabsSheet() {
+    HomeTabsCustomSheet({
+      bottomInset: this.bottomInset,
+      winHeightVp: this.winHeightVp,
+      onClose: () => {
+        this.homeTabsSheetOpen = false;
       }
     })
   }
@@ -571,6 +593,20 @@ export struct SettingsHomeFeedPage {
               })
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_entries', n); })
               Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet_square'),
+                  title: '首页顶部频道标签',
+                  subtitle: '自定义显示频道（「推荐」必留，1~5 项）与左右排列顺序',
+                  valueText: summarizeHomeTabs(this.cfg.homeTabs),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onTap: () => {
+                    this.homeTabsSheetOpen = true;
+                  }
+                })
+                  .id('settings_home_tabs_row')
+                SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '首页沉浸封面推荐',
@@ -729,7 +765,7 @@ export struct SettingsHomeFeedPage {
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
               .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'entries', this.winWidthVp))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'entries' || this.highlightAnchor === 'home_tabs', this.winWidthVp))
               .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -747,6 +783,7 @@ export struct SettingsHomeFeedPage {
               .onAreaChange((_o: Area, n: Area) => {
                 this.wave.record('c_entries', n);
                 this.recordAnchor('entries', n);
+                this.recordAnchor('home_tabs', n);
               })
 
               // 4. 关联入口
@@ -823,6 +860,13 @@ export struct SettingsHomeFeedPage {
           .height(0)
           .bindSheet($$this.infoBoxStyleSheetOpen, this.infoBoxStyleSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.infoBoxStyleSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.homeTabsSheetOpen, this.homeTabsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.homeTabsSheetOpen = false;
           }))
       }
       .width('100%')

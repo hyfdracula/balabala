@@ -43,6 +43,7 @@ import {
 } from './PlayerInfoBoxStylePolicy';
 import { isLongCommentText } from './PlayerModels';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import { resolvePlayerListCachedCount } from './PlayerPipSessionStore';
 
 interface PlayerCommentRow {
   item: CommentItem;
@@ -802,6 +803,7 @@ export struct PlayerCommentTabView {
   @Prop canToggleVideoCollapse: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
+  @Prop preloadReady: boolean = true;
 
   @Prop commentSortMode: number = 3;
   @Prop commentsLoading: boolean = false;
@@ -1237,7 +1239,7 @@ export struct PlayerCommentTabView {
         .id('player_comment_list')
         .layoutWeight(1)
         .width('100%')
-        .cachedCount(8)
+        .cachedCount(resolvePlayerListCachedCount(8, this.preloadReady))
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
           left: this.boxLayout().listPadH,

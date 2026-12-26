@@ -37,6 +37,7 @@ import {
   VideoNotInterestedReason
 } from '../../common/VideoNotInterestedPolicy';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { resolveNavPageChoreography } from '../../common/PageTransitionPolicy';
 import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import {
   playerDetectEnteredFromLandscape,
@@ -57,6 +58,11 @@ import {
   UpCollectionsPage
 } from '../../core/api/BiliUserApi';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
+import {
+  liveAudioBoostFixedGainDb,
+  liveAudioBoostToastText,
+  normalizeLiveAudioBoostMode
+} from '../../core/player/LiveAudioLoudnessRules';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
@@ -198,6 +204,8 @@ import { liveShouldKeepScreenOn, playerShouldShowSplitResizeHandle } from '../pl
 import { LivePanelDataStore } from '../player/PlayerPanelDataStore';
 import {
   LivePipSessionSnapshot,
+  NavPushGuardHooks,
+  NavPushTransitionGuard,
   PlayerPipSessionStore,
   shouldRefreshLivePipMeta
 } from '../player/PlayerPipSessionStore';
@@ -337,6 +345,10 @@ export struct LivePlayerPage {
   @State private controlsVisible: boolean = true;
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
+  @State private liveAudioBoostMode: string = normalizeLiveAudioBoostMode(PrefsStore.settings().liveAudioBoostMode);
+  @State private liveLoudnessGainDb: number = liveAudioBoostFixedGainDb(
+    normalizeLiveAudioBoostMode(PrefsStore.settings().liveAudioBoostMode)
+  );
   @State private videoMirrored: boolean = false;
   @State private aspectMode: string = playerResolveDefaultAspectMode(false);
   @State private videoScale: number = 1.0;
@@ -427,8 +439,12 @@ export struct LivePlayerPage {
   private readonly shortcutToken: string = KeyboardShortcuts.allocId('live_player_keys');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
 
+  @State private navPushTransitionActive: boolean = false;
   private pageDisposed: boolean = false;
   private pageActive: boolean = true;
+  private readonly navPushGuard: NavPushTransitionGuard = new NavPushTransitionGuard();
+  private initialOnShownCompleted: boolean = false;
+  private deferredPostPushShownSync: boolean = false;
   private popCommitted: boolean = false;
   private exitingToMiniWindow: boolean = false;
   private userOverrodeAspectInVideo: boolean = false;
@@ -1050,6 +1066,11 @@ export struct LivePlayerPage {
     this.syncKeepScreenOn(true);
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncColorDisplayState();
+    const nextBoostMode: string = normalizeLiveAudioBoostMode(cfg.liveAudioBoostMode);
+    if (this.liveAudioBoostMode !== nextBoostMode) {
+      this.liveAudioBoostMode = nextBoostMode;
+    }
+    this.avCtrl?.syncLiveAudioBoostFromPrefs();
     this.volCtrl.ensureWarmIfEligible();
   }
 
@@ -2045,6 +2066,11 @@ export struct LivePlayerPage {
           this.playError = msg !== '' ? msg : '直播加载失败，点击重试';
         }
       },
+      onLiveLoudnessGainChange: (gainDb: number) => {
+        if (!this.pageDisposed && Math.abs(this.liveLoudnessGainDb - gainDb) >= 0.05) {
+          this.liveLoudnessGainDb = gainDb;
+        }
+      },
       onCastDeviceChange: (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
         const sess: avSession.AVSession | null = this.avCtrl !== null ? this.avCtrl.getAvSession() : null;
         if (sess !== null) {
@@ -2362,6 +2388,8 @@ export struct LivePlayerPage {
       if (adoptedHandoff !== null) {
         this.avCtrl = adoptedHandoff.ctrl;
         this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
+        this.avCtrl.syncLiveAudioBoostFromPrefs();
+        this.liveLoudnessGainDb = this.avCtrl.getActiveLoudnessGainDb();
         const sid: string = this.queryLiveSurfaceId();
         if (sid !== '') {
           this.avCtrl.updateSurface(sid, true);
@@ -3548,7 +3576,12 @@ export struct LivePlayerPage {
         geoIsPortraitVideo(this.videoW, this.videoH)
       );
     }
-    this.syncGravitySensorWatch();
+    this.armNavPushTransitionIfNeeded();
+    if (!this.navPushTransitionActive) {
+      this.syncGravitySensorWatch();
+    } else {
+      this.deferredPostPushShownSync = true;
+    }
     this.syncStageDimensions();
     this.refreshLivePanelMetrics(true);
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
@@ -3611,11 +3644,64 @@ export struct LivePlayerPage {
       }
       return false;
     });
-    this.volCtrl.scheduleWarmup(260);
+    if (!this.navPushTransitionActive) {
+      this.volCtrl.scheduleWarmup(260);
+    }
     const rid: number = this.currentRoomId();
     if (rid > 0) {
       void this.startLivePlayback(rid, false, false);
     }
+  }
+
+  private buildNavPushGuardHooks(): NavPushGuardHooks {
+    return {
+      bindLifecycle: (onStart: (isPush: boolean) => void, onEnd: (isPush: boolean) => void): void => {
+        this.pageTrans.setTransitionLifecycle(onStart, onEnd);
+      },
+      scheduleGuard: (delayMs: number, fn: () => void): void => {
+        this.sessionScope.schedulePage('live_nav_push_guard', delayMs, fn);
+      },
+      cancelGuard: (): void => {
+        this.sessionScope.cancelPage('live_nav_push_guard');
+      },
+      onActiveChange: (active: boolean): void => {
+        if (this.navPushTransitionActive !== active) {
+          this.navPushTransitionActive = active;
+        }
+      },
+      onSettled: (): void => {
+        this.onLiveNavPushSettled();
+      },
+      isDisposedOrPopped: (): boolean => this.pageDisposed || this.popCommitted
+    };
+  }
+
+  private armNavPushTransitionIfNeeded(): void {
+    const fsBusy: boolean = this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait ||
+      this.isOrientationTransitioning || this.windowRotating;
+    const navSpec = resolveNavPageChoreography(this.animationSpeed, AppStorage.get<string>('motionMode'), true);
+    this.navPushGuard.arm(
+      { heroActive: false, windowRotating: AppStorage.get<boolean>('windowRotating') === true, isFullscreenTransitionBusy: fsBusy },
+      navSpec.push.nominalMs,
+      this.buildNavPushGuardHooks()
+    );
+  }
+
+  private onLiveNavPushSettled(): void {
+    if (this.pageDisposed || this.popCommitted || !this.pageActive || !this.deferredPostPushShownSync) {
+      return;
+    }
+    this.deferredPostPushShownSync = false;
+    this.sessionScope.schedulePage('live_nav_post_sync', 32, () => {
+      if (this.pageDisposed || this.popCommitted || !this.pageActive) {
+        return;
+      }
+      SafeArea.scheduleSettledInsetsRefresh();
+      this.syncGravitySensorWatch();
+      if (!this.appInBackground && !AvPlayerController.isAppInBackground()) {
+        this.volCtrl.scheduleWarmup(220);
+      }
+    });
   }
 
   aboutToDisappear(): void {
@@ -3812,6 +3898,8 @@ export struct LivePlayerPage {
       isLive: true,
       isFullscreen: this.isFullscreen,
       currentQualityLabel: resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn),
+      liveAudioBoostMode: this.liveAudioBoostMode,
+      liveLoudnessGainDb: this.liveLoudnessGainDb,
       isHdrActive: false,
       sdrFullColorMode: this.playbackRev >= 0 ? PrefsStore.settings().sdrFullColorMode : SDR_FULL_COLOR_OFF,
       sdrFullColorEffective: this.colorPlan.effectiveMode,
@@ -3855,6 +3943,23 @@ export struct LivePlayerPage {
         this.handoffToSheet(() => {
           this.qualitySheetOpen = true;
         });
+      },
+      onSetLiveAudioBoostMode: (mode: string) => {
+        const nextMode: string = normalizeLiveAudioBoostMode(mode);
+        Haptics.tick();
+        this.liveAudioBoostMode = nextMode;
+        const cfg: AppSettings = PrefsStore.settings();
+        if (cfg.liveAudioBoostMode !== nextMode) {
+          cfg.liveAudioBoostMode = nextMode;
+          PrefsStore.saveSettings(cfg);
+        }
+        if (this.avCtrl !== null) {
+          this.avCtrl.setLiveAudioBoostMode(nextMode);
+          this.liveLoudnessGainDb = this.avCtrl.getActiveLoudnessGainDb();
+        } else {
+          this.liveLoudnessGainDb = liveAudioBoostFixedGainDb(normalizeLiveAudioBoostMode(nextMode));
+        }
+        Toast.playerInfo(liveAudioBoostToastText(nextMode));
       },
       onApplyAspectMode: (m: string) => {
         Haptics.tick();
@@ -4431,7 +4536,7 @@ export struct LivePlayerPage {
               })
                 .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
             } else {
@@ -4445,7 +4550,7 @@ export struct LivePlayerPage {
                   y: this.videoScale
                 })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring(0, this.animationSpeed))
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
                 .backgroundColor('#000000')
@@ -4515,7 +4620,7 @@ export struct LivePlayerPage {
             DanmakuOverlay({
               isLive: true,
               isPlaying: this.isPlaying || this.liveWsConnected,
-              pausedForTransition: this.isOrientationTransitioning || this.windowRotating,
+              pausedForTransition: this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating,
               dmEnabled: this.danmakuOn && !this.audioOnlyMode,
               seekRevision: 0,
               opacityLevel: this.dmPrefs.opacity,
@@ -5352,6 +5457,14 @@ export struct LivePlayerPage {
     .onShown(() => {
       this.pageActive = true;
       this.resetTransientGestureState();
+      if (!this.initialOnShownCompleted && this.navPushTransitionActive) {
+        this.initialOnShownCompleted = true;
+        this.deferredPostPushShownSync = true;
+        this.syncKeepScreenOn(true);
+        this.syncFsStatusTimer();
+        return;
+      }
+      this.initialOnShownCompleted = true;
       this.ensureLiveWsAliveOnResume();
       if (this.avCtrl !== null) {
         const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();

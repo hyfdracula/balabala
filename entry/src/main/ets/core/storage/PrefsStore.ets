@@ -44,6 +44,10 @@ import {
   normalizePlayerAudioQuickTarget
 } from '../../feature/player/PlayerAudioModeRules';
 import {
+  LIVE_AUDIO_BOOST_DEFAULT,
+  normalizeLiveAudioBoostMode
+} from '../player/LiveAudioLoudnessRules';
+import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
 } from '../../feature/player/PlayerFsOrientSwitchRules';
@@ -112,6 +116,13 @@ import {
   normalizeSearchLandingOrder,
   serializeSearchLandingOrder
 } from '../../feature/search/SearchLandingConfig';
+import {
+  DEFAULT_HOME_TABS,
+  HomeTabId,
+  normalizeHomeTabs,
+  resolveEffectiveHomeTab,
+  serializeHomeTabs
+} from '../../feature/home/HomeTabsConfig';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
@@ -545,6 +556,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dockLabelMode: string; // 主胶囊按键显示模式：'icon_text' | 'icon_only'
   defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
   defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live'
+  homeTabs: string[]; // 首页顶部频道标签显隐与左右顺序（'rcmd' 常驻必留，1~5 项）
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
   backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
   homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
@@ -627,6 +639,7 @@ export interface AppSettings extends DockCustomSnapshot {
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   portraitAspectRatio: string; // 竖屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   autoPlayNext: boolean;
+  pauseAutoNextOnComments: boolean; // 在播放页 / Story 阅读或操作评论区时暂缓播完自动连播（默认开启）
   notInterestedAutoNext: boolean; // 在播放页 / Story / 直播间标记「不感兴趣」后立即切换下一条（直播间立即退出），默认开启
   autoPip: boolean;
   reduceMotion: boolean;
@@ -647,6 +660,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
   cellularAudioQuality: number; // 30280 | 30232 | 30216
   liveQuality: number; // 10000 原画 | 400 蓝光 | 250 超清 | 150 高清 | 80 流畅
+  liveAudioBoostMode: string; // 'auto' 智能均衡 | 'off' 原声 | 'mild' +4dB | 'strong' +8dB | 'max' +12dB
   preferVideoCodec: string; // 'auto' | 'avc' | 'hevc' | 'av1'
   videoCodecAutoMigratedV2: boolean; // 一次性将历史默认 'avc' 迁移至智能 'auto'（4K/HDR 优先 HEVC，1080P 及以下优先 AVC）
   bufferDurationSec: number; // 3 | 5 | 8 | 15
@@ -958,6 +972,7 @@ export function defaultAppSettings(): AppSettings {
     dockLabelMode: DOCK_LABEL_MODE_DEFAULT,
     defaultStartTab: 0,
     defaultHomeTab: 'rcmd',
+    homeTabs: DEFAULT_HOME_TABS.slice(),
     upSpaceDefaultTab: 'videos',
     backExitDirect: false,
     homeSwipeMode: 'anti',
@@ -1039,6 +1054,7 @@ export function defaultAppSettings(): AppSettings {
     landscapeAspectRatio: 'fit',
     portraitAspectRatio: 'fit',
     autoPlayNext: true,
+    pauseAutoNextOnComments: true,
     notInterestedAutoNext: true,
     autoPip: false,
     reduceMotion: false,
@@ -1058,6 +1074,7 @@ export function defaultAppSettings(): AppSettings {
     wifiAudioQuality: 30280,
     cellularAudioQuality: 30232,
     liveQuality: 150,
+    liveAudioBoostMode: LIVE_AUDIO_BOOST_DEFAULT,
     preferVideoCodec: 'auto',
     videoCodecAutoMigratedV2: true,
     bufferDurationSec: 5,
@@ -1669,7 +1686,8 @@ export class PrefsStore {
           mergeStr('tabletNavMode', def.tabletNavMode)
         );
         out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
-        out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
+        out.homeTabs = normalizeHomeTabs(parsed['homeTabs']);
+        out.defaultHomeTab = resolveEffectiveHomeTab(mergeStr('defaultHomeTab', def.defaultHomeTab), out.homeTabs);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
         out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
         out.homeSwipeMode = mergeStr('homeSwipeMode', def.homeSwipeMode);
@@ -1801,6 +1819,7 @@ export class PrefsStore {
         out.landscapeAspectRatio = validAspect(mergeStr('landscapeAspectRatio', legacyAspect), legacyAspect);
         out.portraitAspectRatio = validAspect(mergeStr('portraitAspectRatio', legacyAspect), legacyAspect);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
+        out.pauseAutoNextOnComments = mergeBool('pauseAutoNextOnComments', def.pauseAutoNextOnComments);
         out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
         out.autoPip = mergeBool('autoPip', def.autoPip);
         out.appContinueOn = mergeBool('appContinueOn', def.appContinueOn);
@@ -1826,6 +1845,7 @@ export class PrefsStore {
         out.wifiAudioQuality = mergeNum('wifiAudioQuality', def.wifiAudioQuality);
         out.cellularAudioQuality = mergeNum('cellularAudioQuality', def.cellularAudioQuality);
         out.liveQuality = mergeNum('liveQuality', def.liveQuality);
+        out.liveAudioBoostMode = normalizeLiveAudioBoostMode(mergeStr('liveAudioBoostMode', def.liveAudioBoostMode));
         const rawCodec: string = mergeStr('preferVideoCodec', def.preferVideoCodec);
         out.preferVideoCodec = (rawCodec === 'auto' || rawCodec === 'avc' || rawCodec === 'hevc' || rawCodec === 'av1')
           ? rawCodec
@@ -2703,6 +2723,8 @@ export class PrefsStore {
     next.mineShortcuts = normalizeMineShortcuts(next.mineShortcuts);
     next.mineModules = normalizeMineModules(next.mineModules);
     next.searchLandingOrder = normalizeSearchLandingOrder(next.searchLandingOrder);
+    next.homeTabs = normalizeHomeTabs(next.homeTabs);
+    next.defaultHomeTab = resolveEffectiveHomeTab(next.defaultHomeTab, next.homeTabs);
     next.audioMiniRightYRatio = Number.isFinite(next.audioMiniRightYRatio)
       ? Math.max(0, Math.min(1, Math.round(next.audioMiniRightYRatio * 1000) / 1000))
       : 0.12;
@@ -2846,6 +2868,28 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setAutoPlayNext(enabled: boolean): void {
+    const safe: boolean = enabled === true;
+    const s: AppSettings = PrefsStore.settings();
+    if (s.autoPlayNext === safe) {
+      AppStorage.setOrCreate(StorageKeys.AUTO_PLAY_NEXT, safe);
+      return;
+    }
+    s.autoPlayNext = safe;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setPauseAutoNextOnComments(enabled: boolean): void {
+    const safe: boolean = enabled === true;
+    const s: AppSettings = PrefsStore.settings();
+    if (s.pauseAutoNextOnComments === safe) {
+      AppStorage.setOrCreate(StorageKeys.PAUSE_AUTO_NEXT_ON_COMMENTS, safe);
+      return;
+    }
+    s.pauseAutoNextOnComments = safe;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -2874,6 +2918,15 @@ export class PrefsStore {
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
     AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);
+    const normalizedHomeTabs: HomeTabId[] = normalizeHomeTabs(cfg.homeTabs);
+    AppStorage.setOrCreate(StorageKeys.HOME_TABS_KEY, serializeHomeTabs(normalizedHomeTabs));
+    const curHomeActive: string | undefined = AppStorage.get<string>('homeActiveTab');
+    if (curHomeActive !== undefined && curHomeActive !== '') {
+      const resolvedActive: HomeTabId = resolveEffectiveHomeTab(curHomeActive, normalizedHomeTabs);
+      if (resolvedActive !== curHomeActive) {
+        AppStorage.setOrCreate('homeActiveTab', resolvedActive);
+      }
+    }
     AppStorage.setOrCreate('topBarWidth', cfg.topBarWidth);
     AppStorage.setOrCreate('topBarAutoHide', cfg.topBarAutoHide);
     if (!cfg.topBarAutoHide) {
@@ -3037,6 +3090,8 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, cfg.storyPureShowDanmaku);
     AppStorage.setOrCreate(StorageKeys.STORY_SUBTITLE_ON, cfg.storySubtitleOn);
     AppStorage.setOrCreate(StorageKeys.STORY_COMPLETE_MODE, normalizeStoryCompleteMode(cfg.storyCompleteMode));
+    AppStorage.setOrCreate(StorageKeys.AUTO_PLAY_NEXT, cfg.autoPlayNext);
+    AppStorage.setOrCreate(StorageKeys.PAUSE_AUTO_NEXT_ON_COMMENTS, cfg.pauseAutoNextOnComments);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);

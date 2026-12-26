@@ -35,6 +35,12 @@ import {
   OperatorWallInfo
 } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import {
+  LIVE_AUDIO_BOOST_OPTIONS,
+  liveAudioBoostShortLabel,
+  liveAudioBoostToastText,
+  normalizeLiveAudioBoostMode
+} from '../../core/player/LiveAudioLoudnessRules';
 import { formatSleepStatusSummary } from '../../core/player/SleepTimerRules';
 import {
   DOLBY_VISION_MODE_COMPAT,
@@ -335,6 +341,12 @@ const LIVE_QN_OPTS: PickOption[] = [
   { id: '80', label: '流畅', desc: '弱网省流优先' }
 ];
 
+const LIVE_AUDIO_BOOST_OPTS: PickOption[] = LIVE_AUDIO_BOOST_OPTIONS.map((o): PickOption => ({
+  id: o.id,
+  label: o.label,
+  desc: o.desc
+}));
+
 const CODEC_OPTS: PickOption[] = [
   { id: 'auto', label: '自动（推荐）', desc: '4K / HDR 自动优先 H.265 降码率防卡顿，1080P 及以下优先 H.264 极速硬解' },
   { id: 'avc', label: 'H.264 / AVC', desc: '兼容度最高（4K 码率约为 HEVC 的 2~3 倍，更吃带宽）' },
@@ -543,6 +555,7 @@ export struct SettingsPlayerPage {
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
   private sleepTimerRowY: number = -1;
+  private pauseAutoNextCommentsRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -753,6 +766,8 @@ export struct SettingsPlayerPage {
       rowY = this.storyCompleteModeRowY;
     } else if (this.anchorId === 'sleep_timer' && this.sleepTimerRowY >= 0) {
       rowY = this.sleepTimerRowY;
+    } else if (this.anchorId === 'pause_auto_next_comments' && this.pauseAutoNextCommentsRowY >= 0) {
+      rowY = this.pauseAutoNextCommentsRowY;
     }
     if (rowY >= 0) {
       this.anchorScrolled = true;
@@ -2665,6 +2680,19 @@ export struct SettingsPlayerPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'liveAudioBoost') {
+      OptionSheetContent({
+        title: '直播音量增强',
+        options: LIVE_AUDIO_BOOST_OPTS,
+        selectedId: normalizeLiveAudioBoostMode(this.cfg.liveAudioBoostMode),
+        onPick: (id: string) => {
+          const nextMode: string = normalizeLiveAudioBoostMode(id);
+          this.save((c: AppSettings) => { c.liveAudioBoostMode = nextMode; });
+          AvPlayerController.syncLiveAudioBoostSetting();
+          this.sheetOpen = false;
+          Toast.ok(liveAudioBoostToastText(nextMode));
+        }
+      })
     } else if (this.sheetKind === 'codec') {
       OptionSheetContent({
         title: '首选视频编码格式',
@@ -3385,13 +3413,32 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.forward_end_fill'),
                 title: '播完自动连播',
-                subtitle: '视频结束后自动播放下一个相关推荐（同时控制 Story 默认自动连播）',
+                subtitle: '非合集视频结束后倒计时自动播放下一个相关推荐（同时控制 Story 默认自动连播）',
                 isOn: this.cfg.autoPlayNext,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
                 .id('settings_auto_play_next_toggle')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.message_fill'),
+                title: '阅读评论时暂缓自动连播',
+                subtitle: '正在浏览评论区、楼中楼或发评论时，视频播完不自动切走，避免阅读被打断',
+                isOn: this.cfg.pauseAutoNextOnComments,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pauseAutoNextOnComments = v; }); }
+              })
+                .id('settings_pause_auto_next_on_comments_toggle')
+                .backgroundColor(this.highlightAnchor === 'pause_auto_next_comments' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.pauseAutoNextCommentsRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_thumbsdown'),
@@ -3673,6 +3720,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'story_auto_all' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
                 this.highlightAnchor === 'story_complete_mode' ||
+                this.highlightAnchor === 'pause_auto_next_comments' ||
                 (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
@@ -4611,6 +4659,18 @@ export struct SettingsPlayerPage {
                 cardDelay: this.cardDelayOf('c_quality', 720),
                 onTap: () => { this.openSheet('liveQn'); }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.speaker_wave_2'),
+                title: '直播音量增强',
+                subtitle: '自动补偿 B 站直播推流偏小响度并实时防爆音，也可切回原声或固定增益（覆盖直播间、小窗与听直播）',
+                valueText: liveAudioBoostShortLabel(this.cfg.liveAudioBoostMode),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_quality', 720),
+                onTap: () => { this.openSheet('liveAudioBoost'); }
+              })
+                .id('settings_player_live_audio_boost')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({

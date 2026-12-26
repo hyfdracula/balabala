@@ -848,6 +848,34 @@ import {
   shouldAnimateKeepOldMerge,
   shouldRunMorphPositionAnim
 } from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
+import {
+  ALL_HOME_TABS,
+  DEFAULT_HOME_TABS,
+  DEFAULT_HOME_TABS_KEY,
+  HOME_TAB_BANGUMI,
+  HOME_TAB_HOT,
+  HOME_TAB_LIVE,
+  HOME_TAB_RANK,
+  HOME_TAB_RCMD,
+  HOME_TABS_MAX_COUNT,
+  HOME_TABS_MIN_COUNT,
+  homeTabHasSubBar,
+  homeTabLabel,
+  isDefaultHomeTabs,
+  isHomeTabEnabled,
+  isHomeTabPinned,
+  isHomeTabValid,
+  moveHomeTab,
+  normalizeHomeTabs,
+  orderedHomeTabIdsForEditor,
+  parseHomeTabsKey,
+  resolveEffectiveHomeTab,
+  resolveHomeTopCapsuleLayout,
+  serializeHomeTabs,
+  summarizeHomeTabs,
+  summarizeHomeTabsCompact,
+  toggleHomeTab
+} from '../entry/src/main/ets/feature/home/HomeTabsConfig.ets';
 import { InAppPipManager } from '../entry/src/main/ets/common/InAppPip.ets';
 import {
   computePipControlLayout,
@@ -857,11 +885,13 @@ import {
   mergeDetailIntoPipPayload,
   pipShouldKeepScreenOn,
   resolvePipAutoComplete,
+  resolvePipCloseAction,
   resolvePipControlsPresetId,
   resolvePipEpisodeSwitch,
   resolvePipExpandPageIndex,
   resolvePipQueueStatus,
-  resolvePipSeekStepSec
+  resolvePipSeekStepSec,
+  shouldUsePipExpandTokenGrace
 } from '../entry/src/main/ets/common/InAppPipHelpers.ets';
 import { KeepScreenOnCoordinator } from '../entry/src/main/ets/common/KeepScreenOnGuard.ets';
 import { HeroTransition } from '../entry/src/main/ets/common/HeroTransition.ets';
@@ -2134,15 +2164,38 @@ import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adap
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
   makePipSessionKey,
+  NavPushTransitionGuard,
   PIP_SESSION_SNAPSHOT_TTL_MS,
   PIP_SESSION_VOLATILE_REFRESH_MS,
   PlayerPipSessionStore,
+  resolveNavPushGuardTimeoutMs,
   resolvePipSubtitleRestore,
+  resolvePlayerListCachedCount,
   shouldApplyAutoSubtitleOnMeta,
+  shouldDeferAutoSystemPipDuringTransition,
+  shouldDeferNavPushForPlayer,
   shouldParallelizeAdoptedDetailLoad,
   shouldRefreshLivePipMeta,
-  shouldRefreshPipVolatileMeta
+  shouldRefreshPipVolatileMeta,
+  shouldSkipOfflineProbeOnAdoptedLive
 } from '../entry/src/main/ets/feature/player/PlayerPipSessionStore.ets';
+import {
+  PLAYER_AUTO_NEXT_COUNTDOWN_SEC,
+  PLAYER_COMMENT_INTERACT_HOLD_MS,
+  PLAYER_COMMENT_SCROLL_THRESHOLD_VP,
+  createAutoNextBannerState,
+  formatAutoNextActionLabel,
+  formatAutoNextHeadline,
+  isPlayerActivelyReadingComments,
+  pickPlayerAutoNextSlot,
+  resolveAutoNextCardOffsetY,
+  resolveAutoNextCardWidthVp,
+  resolveAutoNextCountdownTick,
+  resolvePlayerAutoNextCandidate,
+  resolvePlayerCompleteAutoNext,
+  shouldCancelAutoNextCountdownOnTabSwitch,
+  shouldSuppressAutoNextOverlay
+} from '../entry/src/main/ets/feature/player/PlayerAutoNextRules.ets';
 import {
   DOUBLE_BACK_EXIT_TOAST_TEXT,
   DOUBLE_BACK_EXIT_WINDOW_MS,
@@ -2427,6 +2480,30 @@ import {
   formatVideoFrameResolution,
   resolveVideoFrameCaptureGuard
 } from '../entry/src/main/ets/core/player/VideoFrameCaptureRules.ets';
+import {
+  LIVE_AUDIO_BOOST_AUTO,
+  LIVE_AUDIO_BOOST_DEFAULT,
+  LIVE_AUDIO_BOOST_MAX,
+  LIVE_AUDIO_BOOST_MILD,
+  LIVE_AUDIO_BOOST_MODES,
+  LIVE_AUDIO_BOOST_OFF,
+  LIVE_AUDIO_BOOST_STRONG,
+  LIVE_AUTO_BASE_GAIN_DB,
+  LIVE_AUTO_MAX_GAIN_DB,
+  LiveAudioLoudnessController,
+  clampLoudnessGainDb,
+  computeAutoHeadroomGainDb,
+  formatLoudnessGainDb,
+  isAvStateReadyForLoudnessGain,
+  liveAudioBoostFixedGainDb,
+  liveAudioBoostFullLabel,
+  liveAudioBoostShortLabel,
+  liveAudioBoostToastText,
+  liveAudioBoostToolboxStatus,
+  normalizeLiveAudioBoostMode,
+  shouldApplyLoudnessGainUpdate,
+  shouldObserveLiveAmplitude
+} from '../entry/src/main/ets/core/player/LiveAudioLoudnessRules.ets';
 import {
   findMatchingSubtitleTrack,
   findSubtitleCueTextAtSec,
@@ -49515,7 +49592,7 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     // 5. Video & Dynamic comment virtualization + @Reusable + PlayerPage fling fast-path & InAppPip defer
     assert.equal(playerCmtSrc.includes('struct PlayerCommentRowCard'), true);
     assert.equal(playerCmtSrc.includes(".reuseId('pcmt_row')"), true);
-    assert.equal(playerCmtSrc.includes('.cachedCount(8)'), true);
+    assert.equal(playerCmtSrc.includes('.cachedCount(resolvePlayerListCachedCount(8, this.preloadReady))'), true);
     assert.equal(dynDetailSrc.includes('struct DynDetailCommentRowCard'), true);
     assert.equal(dynDetailSrc.includes(".reuseId('dynd_cmt_row')"), true);
     assert.equal(dynDetailSrc.includes('LazyForEach(this.commentSource,'), true);
@@ -49763,6 +49840,836 @@ describe('Suite 264: Story Comment Sheet Dismiss/Reopen Session Cache & Scroll P
       ['StoryCommentSessionCache.ets', cacheSrc],
       ['StoryCommentSheet.ets', sheetSrc],
       ['StoryPage.ets', pageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 265: Home Top Bar Channel Tabs Customization, Reordering, Capsule Geometry & Closed-Loop Guards (#651)
+// ============================================================================
+describe('Suite 265: Home Top Bar Channel Tabs Customization, Reordering, Capsule Geometry & Closed-Loop Guards (#651)', () => {
+  it('normalizes home tabs with rcmd always pinned, 1..5 count bounds, dedup & key round-trip', () => {
+    assert.deepEqual(normalizeHomeTabs(undefined), DEFAULT_HOME_TABS);
+    assert.deepEqual(normalizeHomeTabs(null), DEFAULT_HOME_TABS);
+    assert.deepEqual(normalizeHomeTabs('bad'), DEFAULT_HOME_TABS);
+    assert.equal(isDefaultHomeTabs(DEFAULT_HOME_TABS), true);
+    assert.equal(serializeHomeTabs(DEFAULT_HOME_TABS), DEFAULT_HOME_TABS_KEY);
+    assert.deepEqual(parseHomeTabsKey(''), DEFAULT_HOME_TABS);
+
+    assert.deepEqual(normalizeHomeTabs([]), [HOME_TAB_RCMD]);
+    assert.deepEqual(normalizeHomeTabs(['hot', 'live']), [HOME_TAB_RCMD, HOME_TAB_HOT, HOME_TAB_LIVE]);
+    assert.deepEqual(
+      normalizeHomeTabs(['live', 'hot', 'live', 'unknown', 'rcmd', 'rank', 'bangumi', 'extra']),
+      [HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_RCMD, HOME_TAB_RANK, HOME_TAB_BANGUMI]
+    );
+    assert.equal(HOME_TABS_MIN_COUNT, 1);
+    assert.equal(HOME_TABS_MAX_COUNT, 5);
+    assert.equal(ALL_HOME_TABS.length, 5);
+    assert.equal(isHomeTabPinned('rcmd'), true);
+    assert.equal(isHomeTabPinned('hot'), false);
+    assert.equal(isHomeTabValid('live'), true);
+    assert.equal(isHomeTabValid('foo'), false);
+    assert.equal(homeTabHasSubBar('rcmd'), false);
+    assert.equal(homeTabHasSubBar('hot'), true);
+    assert.equal(homeTabHasSubBar('live'), true);
+    assert.equal(homeTabHasSubBar(''), false);
+
+    const custom = [HOME_TAB_HOT, HOME_TAB_RCMD, HOME_TAB_LIVE];
+    const key = serializeHomeTabs(custom);
+    assert.equal(key, 'hot,rcmd,live');
+    assert.deepEqual(parseHomeTabsKey(key), custom);
+    assert.equal(isDefaultHomeTabs(custom), false);
+    assert.equal(summarizeHomeTabs(DEFAULT_HOME_TABS), '默认 5 项');
+    assert.equal(summarizeHomeTabs(custom), '热门 / 推荐 / 直播');
+    assert.equal(summarizeHomeTabsCompact(DEFAULT_HOME_TABS), '');
+    assert.equal(summarizeHomeTabsCompact(custom), '顶部 3 标签');
+  });
+
+  it('toggles optional tabs down to min 1 (rcmd pinned) and reorders all enabled tabs including rcmd', () => {
+    assert.deepEqual(toggleHomeTab(DEFAULT_HOME_TABS, 'rcmd', false), DEFAULT_HOME_TABS);
+
+    let cur = toggleHomeTab(DEFAULT_HOME_TABS, 'hot', false);
+    cur = toggleHomeTab(cur, 'bangumi', false);
+    cur = toggleHomeTab(cur, 'rank', false);
+    cur = toggleHomeTab(cur, 'live', false);
+    assert.deepEqual(cur, [HOME_TAB_RCMD]);
+    assert.equal(isHomeTabEnabled(cur, 'rcmd'), true);
+    assert.equal(isHomeTabEnabled(cur, 'live'), false);
+    assert.equal(resolveEffectiveHomeTab('live', cur), HOME_TAB_RCMD);
+    assert.equal(resolveEffectiveHomeTab('rcmd', cur), HOME_TAB_RCMD);
+
+    cur = toggleHomeTab(cur, 'live', true);
+    cur = toggleHomeTab(cur, 'hot', true);
+    assert.deepEqual(cur, [HOME_TAB_RCMD, HOME_TAB_LIVE, HOME_TAB_HOT]);
+    assert.deepEqual(orderedHomeTabIdsForEditor(cur), [
+      HOME_TAB_RCMD, HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_BANGUMI, HOME_TAB_RANK
+    ]);
+
+    cur = moveHomeTab(cur, 'live', -1);
+    assert.deepEqual(cur, [HOME_TAB_LIVE, HOME_TAB_RCMD, HOME_TAB_HOT]);
+    cur = moveHomeTab(cur, 'rcmd', 1);
+    assert.deepEqual(cur, [HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_RCMD]);
+    assert.deepEqual(moveHomeTab(cur, 'live', -1), cur);
+    assert.deepEqual(moveHomeTab(cur, 'rcmd', 1), cur);
+    assert.deepEqual(moveHomeTab(cur, 'bangumi', -1), cur);
+    assert.equal(resolveEffectiveHomeTab('hot', cur), HOME_TAB_HOT);
+    assert.equal(resolveEffectiveHomeTab('bangumi', cur), HOME_TAB_RCMD);
+    assert.equal(homeTabLabel('rank'), '排行');
+  });
+
+  it('solves top bar capsule geometry with 5-tab parity and proportional 1..4-tab scaling', () => {
+    const fiveStd = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 5, mdBreakpointVp: 840
+    });
+    assert.equal(fiveStd.capsuleWidthVp, 248);
+    assert.equal(fiveStd.scrollable, false);
+    assert.equal(fiveStd.equalWidth, true);
+    assert.equal(fiveStd.sizePreset, 'standard');
+
+    const oneStd = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 1, mdBreakpointVp: 840
+    });
+    assert.equal(oneStd.capsuleWidthVp, 64);
+    assert.equal(oneStd.scrollable, false);
+    assert.equal(oneStd.equalWidth, true);
+
+    const oneFill = resolveHomeTopCapsuleLayout({
+      winWidthVp: 880, pagePadVp: 20, topBarWidth: 'fill',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 1, mdBreakpointVp: 840
+    });
+    assert.equal(oneFill.capsuleWidthVp, 72);
+    assert.equal(oneFill.scrollable, false);
+
+    const twoWithExtra = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 36, btnGapVp: 8, extraBtnCount: 2, tabCount: 2, mdBreakpointVp: 840
+    });
+    assert.equal(twoWithExtra.capsuleWidthVp, 110);
+    assert.equal(twoWithExtra.scrollable, false);
+    assert.equal(twoWithExtra.sizePreset, 'standard');
+
+    const fiveSqueezed = resolveHomeTopCapsuleLayout({
+      winWidthVp: 360, pagePadVp: 12, topBarWidth: 'standard',
+      btnSizeVp: 34, btnGapVp: 5, extraBtnCount: 3, tabCount: 5, mdBreakpointVp: 840
+    });
+    assert.equal(fiveSqueezed.scrollable, true);
+    assert.equal(fiveSqueezed.equalWidth, false);
+    assert.equal(fiveSqueezed.sizePreset, 'mini');
+  });
+
+  it('classifies homeTabs in general domain and guards full closed-loop wiring, Index sibling, search & zero Emoji (#651)', () => {
+    const base = { homeTabs: ['rcmd', 'hot', 'bangumi', 'rank', 'live'] };
+    const changed = { homeTabs: ['hot', 'rcmd', 'live'] };
+    const diff = computeChangedPrefsDomains(base, changed);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    const files: Array<[string, string]> = [
+      ['HomeTabsConfig.ets', 'entry/src/main/ets/feature/home/HomeTabsConfig.ets'],
+      ['HomeTabsCustomSheet.ets', 'entry/src/main/ets/feature/home/HomeTabsCustomSheet.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['ShellTopBar.ets', 'entry/src/main/ets/feature/shell/ShellTopBar.ets'],
+      ['HomeTabPage.ets', 'entry/src/main/ets/feature/home/HomeTabPage.ets'],
+      ['DynamicTabPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets'],
+      ['SettingsHomeSearchPages.ets', 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'],
+      ['SettingsAppearancePages.ets', 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'],
+      ['SettingsDockCustomPage.ets', 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const byName = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      byName.set(name, src);
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(byName.get('StorageKeys.ets')!.includes("HOME_TABS_KEY: string = 'homeTabsKey'"), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('out.homeTabs = normalizeHomeTabs'), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('next.homeTabs = normalizeHomeTabs'), true);
+    assert.equal(byName.get('PrefsStore.ets')!.includes('StorageKeys.HOME_TABS_KEY'), true);
+    assert.equal(byName.get('PrefsBackupHelper.ets')!.includes("'homeTabs'"), true);
+
+    const topBarSrc = byName.get('ShellTopBar.ets')!;
+    assert.equal(topBarSrc.includes('StorageKeys.HOME_TABS_KEY'), true);
+    assert.equal(topBarSrc.includes('resolveHomeTopCapsuleLayout'), true);
+    assert.equal(topBarSrc.includes(".id('shell_home_tabs_capsule')"), true);
+    assert.equal(topBarSrc.includes('const HOME_TABS'), false);
+
+    const homeTabSrc = byName.get('HomeTabPage.ets')!;
+    assert.equal(homeTabSrc.includes('StorageKeys.HOME_TABS_KEY'), true);
+    assert.equal(homeTabSrc.includes('swiperEpochKey'), true);
+    assert.equal(homeTabSrc.includes('const HOME_TABS'), false);
+
+    assert.equal(byName.get('DynamicTabPage.ets')!.includes('isHomeTabEnabled(PrefsStore.settings().homeTabs, HOME_TAB_LIVE)'), true);
+    assert.equal(byName.get('Index.ets')!.includes('homeTabHasSubBar(this.homeActiveTab)'), true);
+
+    const sheetSrc = byName.get('HomeTabsCustomSheet.ets')!;
+    assert.equal(sheetSrc.includes('SettingsSwitch('), true);
+    assert.equal(/\bToggle\s*\(/.test(sheetSrc), false, 'HomeTabsCustomSheet must use SettingsSwitch, never raw Toggle');
+    assert.equal(sheetSrc.includes(".id('home_tabs_sheet_reset_btn')"), true);
+    assert.equal(sheetSrc.includes(".id('home_tabs_sheet_preview')"), true);
+    assert.equal(sheetSrc.includes(".id('home_tabs_sheet_done_btn')"), true);
+    assert.equal(sheetSrc.includes("'home_tab_row_' + tabId"), true);
+    assert.equal(sheetSrc.includes("'home_tab_up_' + this.tabId"), true);
+    assert.equal(sheetSrc.includes("'home_tab_down_' + this.tabId"), true);
+    assert.equal(sheetSrc.includes("'home_tab_toggle_' + this.tabId"), true);
+
+    assert.equal(byName.get('SettingsHomeSearchPages.ets')!.includes(".id('settings_home_tabs_row')"), true);
+    assert.equal(byName.get('SettingsAppearancePages.ets')!.includes(".id('settings_appearance_home_tabs_row')"), true);
+    assert.equal(byName.get('SettingsDockCustomPage.ets')!.includes(".id('dock_custom_home_tabs_row')"), true);
+    assert.equal(byName.get('SettingsDockCustomPage.ets')!.includes(".id('dock_custom_home_tabs_preview')"), true);
+
+    const tabEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_home_tabs');
+    assert.ok(tabEntry, 'sr_home_tabs must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(tabEntry!, '首页顶部标签', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(tabEntry!, '推荐 热门 自定义', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(tabEntry!, '隐藏直播', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 266: In-App PiP Restore Frame-Drop Elimination & Shared NavPushTransitionGuard (#654)
+// ============================================================================
+describe('Suite 266: In-App PiP Restore Frame-Drop Elimination & Shared NavPushTransitionGuard (#654)', () => {
+  it('resolves PiP close transition policy, token handoff grace, NavPushTransitionGuard & deferral rules (#654)', () => {
+    assert.equal(resolvePipCloseAction('expand_to_player', false), 'instant_unmount');
+    assert.equal(resolvePipCloseAction('expand_to_player', true), 'instant_unmount');
+    assert.equal(resolvePipCloseAction('external_close', false), 'instant_unmount');
+    assert.equal(resolvePipCloseAction('manual_close', false), 'animate_fade_out');
+    assert.equal(resolvePipCloseAction('manual_close', true), 'instant_unmount');
+
+    assert.equal(shouldUsePipExpandTokenGrace(true, true), true);
+    assert.equal(shouldUsePipExpandTokenGrace(true, false), false);
+    assert.equal(shouldUsePipExpandTokenGrace(false, true), false);
+
+    assert.equal(shouldDeferNavPushForPlayer({
+      heroActive: false, windowRotating: false, isFullscreenTransitionBusy: false
+    }), true);
+    assert.equal(shouldDeferNavPushForPlayer({
+      heroActive: true, windowRotating: false, isFullscreenTransitionBusy: false
+    }), false);
+    assert.equal(shouldDeferNavPushForPlayer({
+      heroActive: false, windowRotating: true, isFullscreenTransitionBusy: false
+    }), false);
+    assert.equal(shouldDeferNavPushForPlayer({
+      heroActive: false, windowRotating: false, isFullscreenTransitionBusy: true
+    }), false);
+
+    assert.equal(resolveNavPushGuardTimeoutMs(205), 345);
+    assert.equal(resolveNavPushGuardTimeoutMs(400), 540);
+    assert.equal(resolveNavPushGuardTimeoutMs(680), 720);
+    assert.equal(resolveNavPushGuardTimeoutMs(0), 540);
+    assert.equal(resolveNavPushGuardTimeoutMs(50), 220);
+
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(true, false, '', undefined), true);
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(true, false, '  ', ''), true);
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(false, false, '', undefined), false);
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(true, true, '', undefined), false);
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(true, false, '/data/local.mp4', undefined), false);
+    assert.equal(shouldSkipOfflineProbeOnAdoptedLive(true, false, '', '/data/restored.mp4'), false);
+
+    assert.equal(resolvePlayerListCachedCount(8, false), 1);
+    assert.equal(resolvePlayerListCachedCount(8, true), 8);
+    assert.equal(resolvePlayerListCachedCount(3, false), 1);
+    assert.equal(resolvePlayerListCachedCount(3, true), 3);
+
+    assert.equal(shouldDeferAutoSystemPipDuringTransition(true, true), true);
+    assert.equal(shouldDeferAutoSystemPipDuringTransition(true, false), false);
+    assert.equal(shouldDeferAutoSystemPipDuringTransition(false, true), false);
+
+    // Shared NavPushTransitionGuard state machine (PlayerPage + LivePlayerPage)
+    const guard = new NavPushTransitionGuard();
+    let onStartFn: ((isPush: boolean) => void) | null = null;
+    let onEndFn: ((isPush: boolean) => void) | null = null;
+    let guardFn: (() => void) | null = null;
+    let scheduledDelay = -1;
+    let activeMirror = false;
+    let settledCount = 0;
+    let cancelCount = 0;
+    const hooks = {
+      bindLifecycle: (s: (p: boolean) => void, e: (p: boolean) => void) => { onStartFn = s; onEndFn = e; },
+      scheduleGuard: (d: number, fn: () => void) => { scheduledDelay = d; guardFn = fn; },
+      cancelGuard: () => { cancelCount += 1; guardFn = null; },
+      onActiveChange: (a: boolean) => { activeMirror = a; },
+      onSettled: () => { settledCount += 1; },
+      isDisposedOrPopped: () => false
+    };
+    assert.equal(guard.arm({ heroActive: true, windowRotating: false, isFullscreenTransitionBusy: false }, 360, hooks), false);
+    assert.equal(activeMirror, false);
+    assert.equal(guard.arm({ heroActive: false, windowRotating: false, isFullscreenTransitionBusy: false }, 360, hooks), true);
+    assert.equal(activeMirror, true);
+    assert.equal(scheduledDelay, 500);
+    // Animated push starts -> cancels fallback timer, remains active until end
+    onStartFn!(true);
+    assert.equal(guard.isStarted(), true);
+    assert.equal(guardFn, null);
+    assert.equal(activeMirror, true);
+    onEndFn!(true);
+    assert.equal(activeMirror, false);
+    assert.equal(settledCount, 1);
+
+    // animated=false push -> guard timeout settles safely
+    assert.equal(guard.arm({ heroActive: false, windowRotating: false, isFullscreenTransitionBusy: false }, 200, hooks), true);
+    assert.ok(guardFn !== null);
+    guardFn!();
+    assert.equal(activeMirror, false);
+    assert.equal(settledCount, 2);
+
+    // Reset clears active state cleanly without triggering settle
+    assert.equal(guard.arm({ heroActive: false, windowRotating: false, isFullscreenTransitionBusy: false }, 200, hooks), true);
+    const prevCancel = cancelCount;
+    guard.reset(() => { cancelCount += 1; }, (a: boolean) => { activeMirror = a; });
+    assert.equal(activeMirror, false);
+    assert.equal(cancelCount, prevCancel + 1);
+    assert.equal(settledCount, 2);
+  });
+
+  it('guards end-to-end wiring across PageTransitionEngine, InAppPip, AvPlayerController, PlayerPage, Tabs & LivePlayerPage (#654)', () => {
+    const pteSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PageTransitionEngine.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const motionSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Motion.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const cmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+
+    assert.equal(pteSrc.includes('setTransitionLifecycle('), true);
+    assert.equal(pteSrc.includes('notifyTransitionStart('), true);
+    assert.equal(pteSrc.includes('notifyTransitionEnd('), true);
+    assert.equal(pteSrc.includes('setRenderGroup(enabled: boolean)'), true);
+
+    assert.equal(motionSrc.includes('pillFloatEnterOnlyTransition('), true);
+    assert.equal(pipSrc.includes('Motion.pillFloatEnterOnlyTransition('), true);
+    assert.equal(pipSrc.includes('resolvePipCloseAction('), true);
+    assert.equal(pipSrc.includes('shouldUsePipExpandTokenGrace('), true);
+    assert.equal(pipSrc.includes('armExpandTokenGrace()'), true);
+    assert.equal(pipSrc.includes('if (!hadPayload && !hadHandoff)'), true);
+
+    assert.equal(avSrc.includes('hasNativePlayer(): boolean'), true);
+
+    assert.equal(playerSrc.includes('armNavPushTransitionIfNeeded()'), true);
+    assert.equal(playerSrc.includes('settleNavPushTransition()'), true);
+    assert.equal(playerSrc.includes('this.pageTrans.setTransitionLifecycle('), true);
+    assert.equal(playerSrc.includes('this.navPushGuard.arm('), true);
+    assert.equal(playerSrc.includes('this.navPushTransitionActive'), true);
+    assert.equal(playerSrc.includes('shouldSkipOfflineProbeOnAdoptedLive('), true);
+    assert.equal(playerSrc.includes('shouldDeferAutoSystemPipDuringTransition('), true);
+    assert.equal(playerSrc.includes('this.avCtrl.hasNativePlayer()'), true);
+    assert.equal(playerSrc.includes('preloadReady: this.heroPanelPreloadReady'), true);
+    assert.equal(playerSrc.includes('preloadReady: fsDrawer ? true : this.heroPanelPreloadReady'), true);
+    assert.equal(playerSrc.includes('.cachedCount(this.heroPanelPreloadReady ? 1 : 0)'), true);
+    assert.equal(playerSrc.includes('pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive'), true);
+
+    assert.equal(introSrc.includes('resolvePlayerListCachedCount(3, this.preloadReady)'), true);
+    assert.equal(cmtSrc.includes('resolvePlayerListCachedCount(8, this.preloadReady)'), true);
+
+    assert.equal(liveSrc.includes('this.pageTrans.setTransitionLifecycle('), true);
+    assert.equal(liveSrc.includes('this.navPushGuard.arm('), true);
+    assert.equal(liveSrc.includes('armNavPushTransitionIfNeeded()'), true);
+    assert.equal(liveSrc.includes('pausedForTransition: this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PageTransitionEngine.ets', pteSrc],
+      ['InAppPip.ets', pipSrc],
+      ['InAppPipHelpers.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPipHelpers.ets'), 'utf8')],
+      ['PlayerPipSessionStore.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'), 'utf8')],
+      ['Motion.ets', motionSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerCommentTab.ets', cmtSrc],
+      ['LivePlayerPage.ets', liveSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 267: Live Audio Loudness Compensation, Headroom Protection, Settings Closed-Loop & Toolbox Wiring (#655)
+// ============================================================================
+describe('Suite 267: Live Audio Loudness Compensation, Headroom Protection, Settings Closed-Loop & Toolbox Wiring (#655)', () => {
+  it('normalizes modes, computes headroom-safe gain curves, hysteresis updates & AV state gates', () => {
+    assert.equal(LIVE_AUDIO_BOOST_DEFAULT, LIVE_AUDIO_BOOST_AUTO);
+    assert.deepEqual(LIVE_AUDIO_BOOST_MODES, ['auto', 'off', 'mild', 'strong', 'max']);
+    assert.equal(normalizeLiveAudioBoostMode(undefined), 'auto');
+    assert.equal(normalizeLiveAudioBoostMode('unknown'), 'auto');
+    assert.equal(normalizeLiveAudioBoostMode('off'), 'off');
+    assert.equal(normalizeLiveAudioBoostMode('mild'), 'mild');
+    assert.equal(normalizeLiveAudioBoostMode('strong'), 'strong');
+    assert.equal(normalizeLiveAudioBoostMode('max'), 'max');
+
+    assert.equal(liveAudioBoostFixedGainDb('off'), 0.0);
+    assert.equal(liveAudioBoostFixedGainDb('mild'), 4.0);
+    assert.equal(liveAudioBoostFixedGainDb('strong'), 8.0);
+    assert.equal(liveAudioBoostFixedGainDb('max'), 12.0);
+    assert.equal(liveAudioBoostFixedGainDb('auto'), LIVE_AUTO_BASE_GAIN_DB);
+
+    assert.equal(clampLoudnessGainDb(Number.NaN), 0.0);
+    assert.equal(clampLoudnessGainDb(-5), 0.0);
+    assert.equal(clampLoudnessGainDb(25), 12.0);
+    assert.equal(clampLoudnessGainDb(6.34), 6.3);
+
+    assert.equal(computeAutoHeadroomGainDb(1.0), 0.0);
+    assert.equal(computeAutoHeadroomGainDb(0.95), 0.0);
+    assert.ok(computeAutoHeadroomGainDb(0.55) >= 4.0 && computeAutoHeadroomGainDb(0.55) <= 5.0);
+    assert.equal(computeAutoHeadroomGainDb(0.27), LIVE_AUTO_MAX_GAIN_DB);
+
+    assert.equal(shouldObserveLiveAmplitude(true, 'auto'), true);
+    assert.equal(shouldObserveLiveAmplitude(true, 'off'), false);
+    assert.equal(shouldObserveLiveAmplitude(true, 'strong'), false);
+    assert.equal(shouldObserveLiveAmplitude(false, 'auto'), false);
+
+    assert.equal(shouldApplyLoudnessGainUpdate(5.5, 5.2), false);
+    assert.equal(shouldApplyLoudnessGainUpdate(6.2, 5.5), true);
+    assert.equal(shouldApplyLoudnessGainUpdate(0.0, 0.3), true);
+    assert.equal(shouldApplyLoudnessGainUpdate(0.3, 0.0), true);
+    assert.equal(shouldApplyLoudnessGainUpdate(0.0, 0.0), false);
+
+    assert.equal(isAvStateReadyForLoudnessGain('prepared'), true);
+    assert.equal(isAvStateReadyForLoudnessGain('playing'), true);
+    assert.equal(isAvStateReadyForLoudnessGain('paused'), true);
+    assert.equal(isAvStateReadyForLoudnessGain('idle'), false);
+    assert.equal(isAvStateReadyForLoudnessGain('initialized'), false);
+    assert.equal(isAvStateReadyForLoudnessGain('released'), false);
+
+    assert.equal(liveAudioBoostShortLabel('auto'), '智能均衡');
+    assert.equal(liveAudioBoostShortLabel('off'), '原声');
+    assert.equal(liveAudioBoostFullLabel('strong'), '标准增强（+8 dB）');
+    assert.equal(formatLoudnessGainDb(0), '0 dB');
+    assert.equal(formatLoudnessGainDb(5.5), '+5.5 dB');
+    assert.equal(formatLoudnessGainDb(8.0), '+8 dB');
+    assert.equal(liveAudioBoostToolboxStatus('off', 8.0), '原声 0 dB');
+    assert.equal(liveAudioBoostToolboxStatus('auto', 6.5), '智能均衡 · 实时 +6.5 dB');
+    assert.equal(liveAudioBoostToolboxStatus('auto', 0.0), '智能均衡 · 原声保护');
+    assert.equal(liveAudioBoostToolboxStatus('strong', 0.0), '固定 +8 dB');
+    assert.ok(liveAudioBoostToastText('auto').includes('智能均衡'));
+    assert.ok(liveAudioBoostToastText('off').includes('原声'));
+  });
+
+  it('adapts smoothly for quiet live rooms, immediately ducks loud music rooms, and strictly zeroes non-live VOD', () => {
+    const ctrl = new LiveAudioLoudnessController();
+
+    assert.equal(ctrl.resetForSource(true, 'auto'), LIVE_AUTO_BASE_GAIN_DB);
+    ctrl.markApplied(LIVE_AUTO_BASE_GAIN_DB);
+    assert.equal(ctrl.shouldObserveAmplitude(), true);
+    for (let i = 0; i < 6; i++) {
+      assert.equal(ctrl.onAmplitudeSample([0.002, 0.003, 0.001]), null);
+      assert.equal(ctrl.onAmplitudeSample([0.025, 0.03, 0.02]), null);
+    }
+    assert.equal(ctrl.getTargetGainDb(), LIVE_AUTO_BASE_GAIN_DB);
+    for (let i = 0; i < 4; i++) {
+      assert.equal(ctrl.onAmplitudeSample([0.27, 0.25, 0.26, 0.27, 0.27]), null);
+    }
+    const tick5 = ctrl.onAmplitudeSample([0.27, 0.27, 0.27, 0.27, 0.27]);
+    assert.ok(tick5 !== null && tick5 > LIVE_AUTO_BASE_GAIN_DB && tick5 <= LIVE_AUTO_BASE_GAIN_DB + 1.2);
+    ctrl.markApplied(tick5!);
+    let lastGain = tick5!;
+    for (let i = 0; i < 6; i++) {
+      const next = ctrl.onAmplitudeSample([0.27, 0.27, 0.27, 0.27, 0.27]);
+      if (next !== null) {
+        assert.ok(next - lastGain <= 1.25, 'upward ramp must respect slew limit');
+        ctrl.markApplied(next);
+        lastGain = next;
+      }
+    }
+    assert.equal(ctrl.getTargetGainDb(), LIVE_AUTO_MAX_GAIN_DB);
+
+    assert.equal(ctrl.resetForSource(true, 'auto'), LIVE_AUTO_BASE_GAIN_DB);
+    ctrl.markApplied(LIVE_AUTO_BASE_GAIN_DB);
+    const duck1 = ctrl.onAmplitudeSample([0.98, 0.96, 0.99, 0.97, 0.98]);
+    assert.ok(duck1 !== null && duck1 <= 1.0, 'loud room must duck immediately on tick 1');
+    ctrl.markApplied(duck1!);
+    const duck2 = ctrl.onAmplitudeSample([0.98, 0.98, 0.98, 0.98, 0.98]);
+    assert.equal(duck2, 0.0, 'loud room must reach 0 dB protection by tick 2');
+    ctrl.markApplied(0.0);
+
+    assert.equal(ctrl.setMode('off'), 0.0);
+    assert.equal(ctrl.shouldObserveAmplitude(), false);
+    assert.equal(ctrl.setMode('auto'), 0.0);
+    assert.equal(ctrl.shouldObserveAmplitude(), true);
+
+    assert.equal(ctrl.setMode('strong'), 8.0);
+    assert.equal(ctrl.onAmplitudeSample([0.2, 0.2]), null);
+    assert.equal(ctrl.setMode('max'), 12.0);
+
+    assert.equal(ctrl.resetForSource(false, 'max'), 0.0);
+    assert.equal(ctrl.shouldObserveAmplitude(), false);
+    assert.equal(ctrl.setMode('strong'), 0.0);
+    assert.equal(ctrl.onAmplitudeSample([0.1, 0.1]), null);
+  });
+
+  it('guards #655 PrefsStore/PrefsDomains/Backup closed-loop, AvPlayerController recycle safety, UI/Search wiring & zero Emoji', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.liveAudioBoostMode, 'auto');
+    assert.equal(classifyPrefsFieldDomain('liveAudioBoostMode'), 'playback');
+    const changed = { ...def, liveAudioBoostMode: 'strong' };
+    assert.deepEqual(computeChangedPrefsDomains(def, changed), {
+      appearance: false, danmaku: false, playback: true, filter: false, general: false, upRemarks: false, any: true
+    });
+
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_live_audio_boost');
+    assert.ok(entry, 'sr_live_audio_boost must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(entry!.route, 'settings_player');
+    assert.equal(entry!.anchorId, 'quality');
+    for (const q of ['直播音量', '直播声音小', '音量偏小', '响度均衡', '直播增益']) {
+      assert.ok(matchSettingsSearchRank(entry!, q, false, false) > 0, `search query "${q}" must match sr_live_audio_boost`);
+    }
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/LiveAudioLoudnessRules.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/InAppPip.ets'), 'utf8');
+    const settingsPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes("normalizeLiveAudioBoostMode(mergeStr('liveAudioBoostMode', def.liveAudioBoostMode))"), true);
+    assert.equal(backupSrc.includes("'liveAudioBoostMode'"), true);
+
+    assert.equal(avSrc.includes('av.setLoudnessGain(targetDb)'), true);
+    assert.equal(avSrc.includes("av.on('amplitudeUpdate'"), true);
+    assert.equal(avSrc.includes("av.off('amplitudeUpdate')"), true);
+    assert.equal(avSrc.includes('!loudnessDirtySnap'), true);
+    assert.equal(avSrc.includes('static syncLiveAudioBoostSetting()'), true);
+    assert.equal(avSrc.includes('setLiveAudioBoostMode(rawMode: string)'), true);
+
+    assert.equal(livePageSrc.includes('onLiveLoudnessGainChange:'), true);
+    assert.equal(livePageSrc.includes('onSetLiveAudioBoostMode:'), true);
+    assert.equal(livePageSrc.includes('this.avCtrl?.syncLiveAudioBoostFromPrefs()'), true);
+    assert.equal(pipSrc.includes('this.avCtrl?.syncLiveAudioBoostFromPrefs()'), true);
+
+    assert.equal(moreSheetSrc.includes(".id('live_more_audio_boost_' + m)"), true);
+    assert.equal(moreSheetSrc.includes(".id('live_more_audio_boost_status')"), true);
+    assert.equal(settingsPlayerSrc.includes(".id('settings_player_live_audio_boost')"), true);
+    assert.equal(settingsPlayerSrc.includes('AvPlayerController.syncLiveAudioBoostSetting()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LiveAudioLoudnessRules.ets', rulesSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['LivePlayerPage.ets', livePageSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSheetSrc],
+      ['InAppPip.ets', pipSrc],
+      ['SettingsPlayerPages.ets', settingsPlayerSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 268: Comment-Aware Auto-Play-Next Arbitration, Related Countdown, Sleep Timer Fusion & Story Alignment (#657)
+// ============================================================================
+describe('Suite 268: Comment-Aware Auto-Play-Next Arbitration, Related Countdown, Sleep Timer Fusion & Story Alignment (#657)', () => {
+  const baseReadingCtx = (overrides: Record<string, unknown> = {}) => ({
+    isFullscreen: false,
+    isBottomDualColumn: false,
+    activeTab: 'intro',
+    dualRightTab: 'comments',
+    videoCollapsed: false,
+    commentListScrolledFromTop: 0,
+    lastCommentInteractAtMs: 0,
+    nowMs: 100000,
+    fsCommentDrawerOpen: false,
+    subSheetOpen: false,
+    subDialogOpen: false,
+    commentComposeOpen: false,
+    commentTextSelecting: false,
+    noteSheetOpen: false,
+    bigImgOpen: false,
+    ...overrides
+  });
+
+  it('accurately detects active comment reading across portrait, dual-column tablet/fold, fullscreen drawer & sub-sheets', () => {
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx()), false);
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ activeTab: 'comments' })), true);
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ videoCollapsed: true })), true);
+
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ isBottomDualColumn: true })), false);
+    assert.equal(
+      isPlayerActivelyReadingComments(baseReadingCtx({
+        isBottomDualColumn: true,
+        commentListScrolledFromTop: PLAYER_COMMENT_SCROLL_THRESHOLD_VP + 1
+      })),
+      true
+    );
+    assert.equal(
+      isPlayerActivelyReadingComments(baseReadingCtx({
+        isBottomDualColumn: true,
+        lastCommentInteractAtMs: 100000 - PLAYER_COMMENT_INTERACT_HOLD_MS
+      })),
+      true
+    );
+    assert.equal(
+      isPlayerActivelyReadingComments(baseReadingCtx({
+        isBottomDualColumn: true,
+        lastCommentInteractAtMs: 100000 - PLAYER_COMMENT_INTERACT_HOLD_MS - 1
+      })),
+      false
+    );
+    assert.equal(
+      isPlayerActivelyReadingComments(baseReadingCtx({
+        isBottomDualColumn: true,
+        dualRightTab: 'ai',
+        commentListScrolledFromTop: 200
+      })),
+      false
+    );
+
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ isFullscreen: true, activeTab: 'comments' })), false);
+    assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ isFullscreen: true, fsCommentDrawerOpen: true })), true);
+
+    for (const key of ['subSheetOpen', 'subDialogOpen', 'commentComposeOpen', 'commentTextSelecting', 'noteSheetOpen', 'bigImgOpen']) {
+      assert.equal(isPlayerActivelyReadingComments(baseReadingCtx({ [key]: true })), true, key + ' must trigger reading guard');
+      assert.equal(
+        isPlayerActivelyReadingComments(baseReadingCtx({ isFullscreen: true, [key]: true })),
+        true,
+        key + ' in fullscreen must trigger reading guard'
+      );
+    }
+  });
+
+  it('arbitrates completion actions & 1Hz countdown tick: defers on comments, 5s countdown for related, keeps episodes & bg/PiP smooth', () => {
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'pause', autoPlayNext: true, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: false, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    }).action, 'none');
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'single', autoPlayNext: true, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: false, hasCandidate: true, candidateKind: 'season', isRandomRelated: false
+    }).action, 'none');
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: false, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: false, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    }).action, 'none');
+
+    const deferRel = resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: true, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: true, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    });
+    assert.equal(deferRel.action, 'defer_comments');
+    assert.equal(deferRel.countdownSec, 0);
+    assert.ok(deferRel.toastText.includes('暂缓'));
+
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: false, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: true, hasCandidate: true, candidateKind: 'season', isRandomRelated: false
+    }).action, 'defer_comments');
+
+    const countdownDec = resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: true, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: false, isReadingComments: false, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    });
+    assert.equal(countdownDec.action, 'countdown');
+    assert.equal(countdownDec.countdownSec, PLAYER_AUTO_NEXT_COUNTDOWN_SEC);
+
+    for (const kind of ['playlist', 'part', 'season'] as const) {
+      assert.equal(resolvePlayerCompleteAutoNext({
+        playLoopMode: 'list', autoPlayNext: false, pauseAutoNextOnComments: true,
+        inBackgroundOrPip: false, isReadingComments: false, hasCandidate: true, candidateKind: kind, isRandomRelated: false
+      }).action, 'immediate');
+    }
+
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: true, pauseAutoNextOnComments: true,
+      inBackgroundOrPip: true, isReadingComments: true, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    }).action, 'immediate');
+
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: true, pauseAutoNextOnComments: false,
+      inBackgroundOrPip: false, isReadingComments: true, hasCandidate: true, candidateKind: 'related', isRandomRelated: false
+    }).action, 'countdown');
+    assert.equal(resolvePlayerCompleteAutoNext({
+      playLoopMode: 'list', autoPlayNext: false, pauseAutoNextOnComments: false,
+      inBackgroundOrPip: false, isReadingComments: true, hasCandidate: true, candidateKind: 'season', isRandomRelated: false
+    }).action, 'immediate');
+
+    // Pure 1Hz countdown step resolver
+    const baseTick = {
+      pageActive: true, pageDisposed: false, appBackgrounded: false, isPlaying: false,
+      bannerMode: 'countdown' as const, playLoopMode: 'list', targetKind: 'related' as const,
+      autoPlayNext: true, pauseAutoNextOnComments: true, isReadingComments: false,
+      hasBlockingOverlay: false, remainSec: 3
+    };
+    assert.equal(resolveAutoNextCountdownTick(baseTick), 'tick');
+    assert.equal(resolveAutoNextCountdownTick({ ...baseTick, remainSec: 1 }), 'execute');
+    assert.equal(resolveAutoNextCountdownTick({ ...baseTick, isReadingComments: true }), 'defer_comments');
+    assert.equal(resolveAutoNextCountdownTick({ ...baseTick, hasBlockingOverlay: true }), 'clear');
+    assert.equal(resolveAutoNextCountdownTick({ ...baseTick, autoPlayNext: false }), 'clear');
+    assert.equal(resolveAutoNextCountdownTick({ ...baseTick, isPlaying: true }), 'clear');
+  });
+
+  it('resolves 4-tier candidate priority & builder, overlay suppression, card geometry, labels & Story comment guard', () => {
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 3, playlistIdx: 0,
+        partCount: 2, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 4, currentSeasonIdx: 0, relatedCount: 5
+      }),
+      { kind: 'playlist', index: 1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 3, currentPartIdx: 0, isBangumi: true, bangumiSeasonEpCount: 3,
+        seasonCount: 3, currentSeasonIdx: 0, relatedCount: 5
+      }),
+      { kind: 'season', index: 1, isRandom: false, useBangumiSeasonEp: true }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'reverse', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 3, currentPartIdx: 2, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 5
+      }),
+      { kind: 'part', index: 1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: false, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 5
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'random', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 5, randomUnit: 0.65
+      }),
+      { kind: 'related', index: 3, isRandom: true, useBangumiSeasonEp: false }
+    );
+
+    const candRel = resolvePlayerAutoNextCandidate({
+      mode: 'list', allowRelated: true,
+      playlistItems: [], playlistIdx: -1,
+      pages: [{ cid: 11, page: 1, part: 'P1', duration: 60 }], currentCid: 11,
+      isBangumi: false, bangumiSeasonEpisodes: [], seasonEpisodes: [], currentSeasonIdx: -1,
+      related: [{ bvid: 'BV1rel', aid: 2, cid: 22, title: '下一条推荐', cover: '', ownerName: 'UP', ownerMid: 1, ownerFace: '', duration: 90, viewCount: 10, danmakuCount: 1, likeCount: 1, pubdate: 0, desc: '' }]
+    });
+    assert.ok(candRel !== null && candRel.kind === 'related' && candRel.title === '下一条推荐');
+
+    assert.equal(shouldCancelAutoNextCountdownOnTabSwitch('comments'), true);
+    assert.equal(shouldCancelAutoNextCountdownOnTabSwitch('ai'), true);
+    assert.equal(shouldCancelAutoNextCountdownOnTabSwitch('intro'), false);
+    assert.equal(shouldSuppressAutoNextOverlay(false, false, '', false, false, false, false), false);
+    assert.equal(shouldSuppressAutoNextOverlay(false, true, '', false, false, false, false), true);
+    assert.equal(shouldSuppressAutoNextOverlay(true, false, '', false, false, false, false), true);
+    assert.equal(shouldSuppressAutoNextOverlay(false, false, '', true, false, false, false), true);
+    assert.equal(resolveAutoNextCardWidthVp(390), 336);
+    assert.equal(resolveAutoNextCardWidthVp(260), 228);
+    assert.equal(resolveAutoNextCardWidthVp(200), 188);
+    assert.equal(resolveAutoNextCardOffsetY(220, false, true, true, true), -24);
+    assert.equal(resolveAutoNextCardOffsetY(220, false, true, true, false), -16);
+    assert.equal(resolveAutoNextCardOffsetY(220, false, true, false, false), -10);
+    assert.equal(resolveAutoNextCardOffsetY(220, false, false, true, true), 0);
+    assert.equal(resolveAutoNextCardOffsetY(390, true, true, true, true), 0);
+    assert.equal(formatAutoNextHeadline('countdown', 5, 'related', false), '5 秒后自动播放下一个');
+    assert.equal(formatAutoNextHeadline('countdown', 3, 'related', true), '3 秒后随机连播推荐视频');
+    assert.equal(formatAutoNextHeadline('deferred', 0, 'related', false), '阅读评论中 · 已暂缓连播');
+    assert.equal(formatAutoNextActionLabel('countdown', 'related'), '立即播放');
+    assert.equal(formatAutoNextActionLabel('deferred', 'season'), '播放下一集');
+    assert.equal(formatAutoNextActionLabel('deferred', 'playlist'), '播放下一项');
+    assert.equal(formatAutoNextActionLabel('deferred', 'related'), '播放下一个');
+    assert.deepEqual(createAutoNextBannerState('countdown', 'related', '测试视频', 5, false), {
+      mode: 'countdown', targetKind: 'related', nextTitle: '测试视频', remainSec: 5, isRandom: false
+    });
+
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'list', true, true), 'pause');
+    assert.equal(storyDecideOnCompleted(9, 10, 'follow', 'list', true, true), 'pause');
+    assert.equal(storyDecideOnCompleted(2, 10, 'next', 'list', true, true), 'pause');
+    assert.equal(storyDecideOnCompleted(2, 10, 'single', 'list', true, true), 'replay');
+    assert.equal(storyDecideOnCompleted(2, 10, 'follow', 'single', true, true), 'replay');
+  });
+
+  it('closes PrefsStore -> StorageKeys -> PrefsDomains -> PrefsBackupHelper -> Settings -> PlayerPage -> StoryPage loop & preserves #645 SleepTimer precedence (#657)', () => {
+    assert.equal(classifyPrefsFieldDomain('pauseAutoNextOnComments'), 'playback');
+    const diff = computeChangedPrefsDomains(
+      { pauseAutoNextOnComments: true, autoPlayNext: true },
+      { pauseAutoNextOnComments: false, autoPlayNext: true }
+    );
+    assert.equal(diff.any, true);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+
+    const searchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_pause_auto_next_on_comments');
+    assert.ok(searchItem !== undefined, 'sr_pause_auto_next_on_comments must exist in SettingsRegistry');
+    assert.equal(searchItem!.route, 'settings_player');
+    assert.equal(searchItem!.anchorId, 'pause_auto_next_comments');
+    assert.equal(searchItem!.basic, true);
+    assert.ok(matchSettingsSearchRank(searchItem!, '阅读评论', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '看评论 暂缓', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '播完打断', false, false) > 0);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAutoNextOverlay.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAutoNextRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("AUTO_PLAY_NEXT: string = 'autoPlayNext'"), true);
+    assert.equal(keysSrc.includes("PAUSE_AUTO_NEXT_ON_COMMENTS: string = 'pauseAutoNextOnComments'"), true);
+    assert.equal(backupSrc.includes("'pauseAutoNextOnComments'"), true);
+    assert.equal(prefsSrc.includes('pauseAutoNextOnComments: boolean;'), true);
+    assert.equal(prefsSrc.includes('pauseAutoNextOnComments: true,'), true);
+    assert.equal(prefsSrc.includes("mergeBool('pauseAutoNextOnComments', def.pauseAutoNextOnComments)"), true);
+    assert.equal(prefsSrc.includes('static setAutoPlayNext(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes('static setPauseAutoNextOnComments(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PAUSE_AUTO_NEXT_ON_COMMENTS'), true);
+
+    assert.equal(settingsSrc.includes(".id('settings_pause_auto_next_on_comments_toggle')"), true);
+    assert.equal(settingsSrc.includes("this.anchorId === 'pause_auto_next_comments'"), true);
+    assert.equal(moreSrc.includes(".id('more_auto_play_next_toggle')"), true);
+    assert.equal(moreSrc.includes(".id('more_pause_auto_next_comments_toggle')"), true);
+    assert.equal(overlaySrc.includes(".id('player_auto_next_card')"), true);
+    assert.equal(overlaySrc.includes(".id('player_auto_next_play_btn')"), true);
+    assert.equal(overlaySrc.includes(".id('player_auto_next_cancel_btn')"), true);
+    assert.equal(overlaySrc.includes(".id('player_auto_next_disable_btn')"), true);
+    assert.equal(overlaySrc.includes(".id('player_auto_next_replay_btn')"), true);
+    assert.equal(overlaySrc.includes('WithTheme({ colorMode: ThemeColorMode.DARK })'), true);
+
+    assert.equal(playerSrc.includes('resolvePlayerCompleteAutoNext('), true);
+    assert.equal(playerSrc.includes('PlayerAutoNextOverlay({'), true);
+    assert.equal(playerSrc.includes("scheduleSession('session.autoNextCountdown'"), true);
+    assert.equal(storySrc.includes('cfg.pauseAutoNextOnComments && this.commentSheetOpen'), true);
+
+    // #645 x #657 fusion: SleepTimer consumeAfterCurrentStop strictly precedes auto-next in both PlayerPage & StoryPage
+    const pSleepIdx = playerSrc.indexOf('SleepTimerManager.shared().consumeAfterCurrentStop(this.param.isLive === true, false)');
+    const pAutoIdx = playerSrc.indexOf('resolvePlayerCompleteAutoNext({');
+    assert.ok(pSleepIdx > 0 && pAutoIdx > pSleepIdx, 'PlayerPage sleep after-current stop must precede auto-next');
+    const sSleepIdx = storySrc.indexOf('SleepTimerManager.shared().consumeAfterCurrentStop(false, false)');
+    const sCmtIdx = storySrc.indexOf('cfg.pauseAutoNextOnComments && this.commentSheetOpen');
+    assert.ok(sSleepIdx > 0 && sCmtIdx > sSleepIdx, 'StoryPage sleep after-current stop must precede comment-aware auto-next');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAutoNextRules.ets', rulesSrc],
+      ['PlayerAutoNextOverlay.ets', overlaySrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsPlayerPages.ets', settingsSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

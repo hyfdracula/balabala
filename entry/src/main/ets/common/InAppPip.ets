@@ -9,14 +9,17 @@ import {
   InAppPipControlLayout,
   mergeDetailIntoPipPayload,
   PipAutoCompleteDecision,
+  PipCloseAction,
   PipQueueStatus,
   pipShouldKeepScreenOn,
   PipSwitchResult,
   resolvePipAutoComplete,
+  resolvePipCloseAction,
   resolvePipEpisodeSwitch,
   resolvePipExpandPageIndex,
   resolvePipQueueStatus,
-  resolvePipSeekStepSec
+  resolvePipSeekStepSec,
+  shouldUsePipExpandTokenGrace
 } from './InAppPipHelpers';
 import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion } from './Motion';
@@ -350,8 +353,16 @@ export class InAppPipManager {
   }
 
   static close(): void {
+    const hadHandoff: boolean = InAppPipManager.openHandoff !== null || InAppPipManager.openHandoffTimer >= 0;
     InAppPipManager.clearOpenHandoff(true);
-    AppStorage.setOrCreate('inAppPipHeroHidden', false);
+    const hadPayload: boolean = AppStorage.get<InAppPipPayload>('inAppPipPayload') !== undefined;
+    const hadHidden: boolean = AppStorage.get<boolean>('inAppPipHeroHidden') === true;
+    if (hadHidden) {
+      AppStorage.setOrCreate('inAppPipHeroHidden', false);
+    }
+    if (!hadPayload && !hadHandoff) {
+      return;
+    }
     InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', undefined);
     AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
@@ -416,6 +427,8 @@ export struct InAppPipOverlay {
   @State @Watch('onKeepScreenOnDepChange') private systemPipActive: boolean = false;
   @State private suppressEnterAnim: boolean = false;
   @State private heroControlsOpacity: number = 1;
+  @State private closeFadeOpacity: number = 1;
+  @State private closeFadeScale: number = 1;
   @State private seekStepSec: number = resolvePipSeekStepSec(PrefsStore.settings().doubleTapSeekSec);
   @State private seekFeedbackLabel: string = '';
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
@@ -450,6 +463,10 @@ export struct InAppPipOverlay {
   private activeKey: string = '';
   private playSeq: number = 0;
   private expanding: boolean = false;
+  private manualClosing: boolean = false;
+  private manualCloseTimer: number = -1;
+  private expandTokenGraceActive: boolean = false;
+  private expandTokenGraceTimer: number = -1;
   private pendingFgReturnAfterPipStop: boolean = false;
   private hideTimer: number = -1;
   private heroRevealGuardTimer: number = -1;
@@ -501,6 +518,8 @@ export struct InAppPipOverlay {
     this.clearHideTimer();
     this.clearHeroRevealGuardTimer();
     this.clearFgPipTimers();
+    this.clearManualCloseTimer();
+    this.flushExpandTokenGraceNow();
     this.resetSeekFeedbackState();
     this.resetPipDanmakuSession(true);
     this.dmHitBridge.setMirror(null);
@@ -508,6 +527,45 @@ export struct InAppPipOverlay {
     this.colorHost.dispose();
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     void this.releasePlayer(true);
+  }
+
+  private clearManualCloseTimer(): void {
+    if (this.manualCloseTimer >= 0) {
+      clearTimeout(this.manualCloseTimer);
+      this.manualCloseTimer = -1;
+    }
+    this.manualClosing = false;
+  }
+
+  private clearExpandTokenGraceTimer(): void {
+    if (this.expandTokenGraceTimer >= 0) {
+      clearTimeout(this.expandTokenGraceTimer);
+      this.expandTokenGraceTimer = -1;
+    }
+  }
+
+  private flushExpandTokenGraceNow(): void {
+    this.clearExpandTokenGraceTimer();
+    if (this.expandTokenGraceActive) {
+      this.expandTokenGraceActive = false;
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    }
+  }
+
+  private armExpandTokenGrace(): void {
+    this.clearExpandTokenGraceTimer();
+    this.expandTokenGraceActive = true;
+    this.expandTokenGraceTimer = setTimeout(() => {
+      this.expandTokenGraceTimer = -1;
+      if (this.expandTokenGraceActive) {
+        this.expandTokenGraceActive = false;
+        if (this.payload === undefined) {
+          SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+          SafeArea.leaveWideGamut(this.wideGamutToken);
+        }
+      }
+    }, 240);
   }
 
   private clearFgPipTimers(): void {
@@ -640,15 +698,12 @@ export struct InAppPipOverlay {
   }
 
   private pipTransition(): TransitionEffect {
-    if (!this.suppressEnterAnim) {
-      return Motion.pillFloatTransition(this.animationSpeed);
+    if (this.suppressEnterAnim) {
+      return TransitionEffect.IDENTITY;
     }
-    const exitFade: AnimateParam = Motion.fadeOpts(120, this.animationSpeed);
-    return TransitionEffect.asymmetric(
-      TransitionEffect.IDENTITY,
-      TransitionEffect.OPACITY.animation(exitFade)
-        .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }).animation(exitFade))
-    );
+    // 退场交由显式手动关闭动效控制，展开还原/路由关闭时使用 IDENTITY 即刻卸载旧 XComponent 与双 Tabs 玻璃层，
+    // 彻底消除 120ms 离场叠加动画与中段 Surface 销毁引发的播放页还原掉帧
+    return Motion.pillFloatEnterOnlyTransition(this.animationSpeed);
   }
 
   private syncPositionForOpen(): void {
@@ -846,6 +901,7 @@ export struct InAppPipOverlay {
     this.syncColorDisplayState();
     this.syncAutoSystemPiP();
     this.syncKeepScreenOnState(true);
+    this.avCtrl?.syncLiveAudioBoostFromPrefs();
     this.syncPipSponsorSegmentsOnSettingsChange(cfg);
   }
 
@@ -1405,6 +1461,7 @@ export struct InAppPipOverlay {
   private onPayloadChanged(): void {
     const p: InAppPipPayload | undefined = this.payload;
     if (p === undefined) {
+      this.clearManualCloseTimer();
       this.activeKey = '';
       this.surfaceId = '';
       this.colorPlan = this.colorHost.detach(true);
@@ -1417,10 +1474,19 @@ export struct InAppPipOverlay {
       this.queueStatus = resolvePipQueueStatus(undefined);
       this.suppressEnterAnim = false;
       this.heroControlsOpacity = 1;
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      this.closeFadeOpacity = 1;
+      this.closeFadeScale = 1;
+      if (!this.expandTokenGraceActive) {
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      }
       void this.releasePlayer(true);
       return;
     }
+    this.clearManualCloseTimer();
+    this.clearExpandTokenGraceTimer();
+    this.expandTokenGraceActive = false;
+    this.closeFadeOpacity = 1;
+    this.closeFadeScale = 1;
     this.colorHost.resetFailures();
     const cfg: AppSettings = PrefsStore.settings();
     this.seekStepSec = resolvePipSeekStepSec(cfg.doubleTapSeekSec);
@@ -1481,11 +1547,15 @@ export struct InAppPipOverlay {
     this.isBuffering = false;
     this.isHdrActive = false;
     this.systemPipActive = false;
-    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    if (!this.expandTokenGraceActive) {
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    }
     if (invalidateSeq) {
       this.colorPlan = this.colorHost.detach(true);
-      SafeArea.leaveWideGamut(this.wideGamutToken);
-    } else if (!this.colorHost.wantWideGamut()) {
+      if (!this.expandTokenGraceActive) {
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+      }
+    } else if (!this.colorHost.wantWideGamut() && !this.expandTokenGraceActive) {
       SafeArea.leaveWideGamut(this.wideGamutToken);
     }
   }
@@ -2033,8 +2103,8 @@ export struct InAppPipOverlay {
     if (p === undefined) {
       return;
     }
+    this.clearManualCloseTimer();
     this.expanding = true;
-    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     this.markControlInteraction();
     Haptics.tap();
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
@@ -2043,6 +2113,7 @@ export struct InAppPipOverlay {
     const wasCompletedInPip: boolean = this.avCtrl !== null && this.avCtrl.getState() === 'completed';
     const pipEnded: boolean = p.isLive !== true && isResumePositionCompleted(rawResumeMs, liveDurMs, wasCompletedInPip);
     const resumeMs: number | undefined = pipEnded ? undefined : (rawResumeMs > 0 ? rawResumeMs : undefined);
+    const hadKeepScreenOnOrWideGamut: boolean = this.isPlaying || this.isBuffering || this.colorHost.wantWideGamut();
     this.clearHideTimer();
     this.clearFgPipTimers();
     this.resetSeekFeedbackState();
@@ -2056,12 +2127,9 @@ export struct InAppPipOverlay {
         this.playSeq += 1;
         this.avCtrl = null;
         this.handoffBundle = null;
-        this.isPlaying = false;
-        this.isBuffering = false;
-        this.isHdrActive = false;
-        this.systemPipActive = false;
-        this.colorPlan = this.colorHost.detachForHandoff(liveCtrl);
-        SafeArea.leaveWideGamut(this.wideGamutToken);
+        // 严禁在 await teardownPiPForExit 与 InAppPipManager.close() 之前修改 @State（尤其是 colorPlan），
+        // 否则会触发临终整树重绘或把 VPE ColorSurfaceView 临时换成直连 XComponent 造成掉帧
+        this.colorHost.detachForHandoff(liveCtrl);
         liveCtrl.setPipStateListener(null);
         liveCtrl.setPipVisibilityListener(null);
         this.resetPipDanmakuSession(true);
@@ -2072,6 +2140,12 @@ export struct InAppPipOverlay {
         InAppPipManager.stashExpandHandoff(key, liveCtrl, bundleSnap, hdrSnap);
       } else {
         await this.releasePlayer(true);
+      }
+      if (shouldUsePipExpandTokenGrace(seamlessAdopted, hadKeepScreenOnOrWideGamut)) {
+        this.armExpandTokenGrace();
+      } else {
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+        SafeArea.leaveWideGamut(this.wideGamutToken);
       }
       InAppPipManager.close();
       const routeParam: PlayerRouteParam = {
@@ -2123,6 +2197,9 @@ export struct InAppPipOverlay {
   }
 
   private handlePipClose(): void {
+    if (this.manualClosing || this.expanding) {
+      return;
+    }
     this.markControlInteraction();
     Haptics.soft();
     this.persistCurrentProgress(this.payload);
@@ -2134,8 +2211,40 @@ export struct InAppPipOverlay {
     this.clearHideTimer();
     this.resetSeekFeedbackState();
     this.pendingFgReturnAfterPipStop = false;
+    this.flushExpandTokenGraceNow();
     void this.releasePlayer(true);
-    InAppPipManager.close();
+    const closeAction: PipCloseAction = resolvePipCloseAction('manual_close', PrefsStore.settings().reduceMotion);
+    if (closeAction !== 'animate_fade_out') {
+      InAppPipManager.close();
+      return;
+    }
+    this.manualClosing = true;
+    const closeDur: number = Motion.scaleDuration(120, this.animationSpeed, 55);
+    const finishClose = (): void => {
+      if (!this.manualClosing) {
+        return;
+      }
+      this.clearManualCloseTimer();
+      InAppPipManager.close();
+    };
+    this.manualCloseTimer = setTimeout(() => {
+      this.manualCloseTimer = -1;
+      finishClose();
+    }, closeDur + 40);
+    try {
+      this.getUIContext().animateTo({
+        duration: closeDur,
+        curve: Motion.std,
+        onFinish: () => {
+          finishClose();
+        }
+      }, () => {
+        this.closeFadeOpacity = 0;
+        this.closeFadeScale = 0.9;
+      });
+    } catch (_e) {
+      finishClose();
+    }
   }
 
   private rewindSymbol(): Resource {
@@ -3005,8 +3114,9 @@ export struct InAppPipOverlay {
       .border({ width: 1, color: '#4DFFFFFF' })
       .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
       .position({ x: this.posX, y: this.posY })
-      .opacity((this.heroHidden || this.systemPipActive) ? 0 : 1)
-      .hitTestBehavior((this.heroHidden || this.systemPipActive) ? HitTestMode.None : HitTestMode.Default)
+      .scale({ x: this.closeFadeScale, y: this.closeFadeScale })
+      .opacity((this.heroHidden || this.systemPipActive) ? 0 : this.closeFadeOpacity)
+      .hitTestBehavior((this.heroHidden || this.systemPipActive || this.manualClosing) ? HitTestMode.None : HitTestMode.Default)
       .transition(this.pipTransition())
       .gesture(
         GestureGroup(GestureMode.Parallel,

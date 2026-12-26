@@ -79,6 +79,15 @@ import {
 } from '../player/PlayerInfoBoxStylePolicy';
 import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
+  HOME_TAB_RCMD,
+  HomeTabId,
+  homeTabLabel,
+  normalizeHomeTabs,
+  resolveEffectiveHomeTab,
+  summarizeHomeTabs
+} from '../home/HomeTabsConfig';
+import { HomeTabsCustomSheet } from '../home/HomeTabsCustomSheet';
+import {
   SettingsAdvancedVisualPage,
   countPowerVisualSwitches,
   summarizeAdvancedVisual
@@ -177,14 +186,6 @@ const START_TAB_OPTIONS: PickOption[] = [
   { id: '1', label: '动态', desc: '启动应用直接进入关注动态流' },
   { id: '3', label: '听', desc: '启动应用直接进入独立音频与歌单空间' },
   { id: '2', label: '我的', desc: '启动应用直接进入个人中心与稍后再看' }
-];
-
-const HOME_TAB_OPTIONS: PickOption[] = [
-  { id: 'rcmd', label: '推荐（默认）' },
-  { id: 'hot', label: '热门' },
-  { id: 'bangumi', label: '番剧' },
-  { id: 'rank', label: '排行' },
-  { id: 'live', label: '直播' }
 ];
 
 const UP_TAB_OPTIONS: PickOption[] = [
@@ -428,6 +429,24 @@ export struct SettingsAppearancePage {
       return '自定义上移抬高，底部内容留白与迷你音频播控条同步上移避让';
     }
     return '保留原版默认位置与底部安全区间距';
+  }
+
+  private enabledHomeTabOptions(): PickOption[] {
+    const enabled: HomeTabId[] = normalizeHomeTabs(this.cfg.homeTabs);
+    const out: PickOption[] = [];
+    for (let i = 0; i < enabled.length; i++) {
+      const id: HomeTabId = enabled[i];
+      out.push({
+        id: id,
+        label: id === HOME_TAB_RCMD ? '推荐（默认）' : homeTabLabel(id)
+      });
+    }
+    return out;
+  }
+
+  private effectiveDefaultHomeTabLabel(): string {
+    const eff: HomeTabId = resolveEffectiveHomeTab(this.cfg.defaultHomeTab, this.cfg.homeTabs);
+    return eff === HOME_TAB_RCMD ? '推荐（默认）' : homeTabLabel(eff);
   }
 
   private fontPreviewMultiplier(): number {
@@ -1628,11 +1647,19 @@ export struct SettingsAppearancePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'homeTabs') {
+      HomeTabsCustomSheet({
+        bottomInset: this.bottomInset,
+        winHeightVp: this.winHeightVp,
+        onClose: () => {
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.activeSheet === 'homeTab') {
       OptionSheetContent({
         title: '首页默认频道',
-        options: HOME_TAB_OPTIONS,
-        selectedId: this.cfg.defaultHomeTab,
+        options: this.enabledHomeTabOptions(),
+        selectedId: resolveEffectiveHomeTab(this.cfg.defaultHomeTab, this.cfg.homeTabs),
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.defaultHomeTab = id; });
           this.sheetOpen = false;
@@ -2239,6 +2266,18 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsLinkRow({
+                    icon: $r('sys.symbol.list_bullet_square'),
+                    title: '首页顶部频道标签',
+                    subtitle: '自定义首页顶部显示频道（「推荐」必留，1~5 项）与左右顺序',
+                    valueText: summarizeHomeTabs(this.cfg.homeTabs),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onTap: () => { this.openSheet('homeTabs'); }
+                  })
+                    .id('settings_appearance_home_tabs_row')
+                  SettingsDivider()
+                  SettingsLinkRow({
                     icon: $r('sys.symbol.dot_grid_1x2'),
                     title: '底部导航栏宽度',
                     subtitle: '自适应 / 标准 / 紧凑 / 迷你',
@@ -2403,8 +2442,8 @@ export struct SettingsAppearancePage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.play_circle'),
                     title: '首页默认频道',
-                    subtitle: '进入首页时默认打开的内容频道',
-                    valueText: this.optionLabel(HOME_TAB_OPTIONS, this.cfg.defaultHomeTab),
+                    subtitle: '进入首页时默认打开的内容频道（仅显示已启用的首页顶部标签）',
+                    valueText: this.effectiveDefaultHomeTabLabel(),
                     showArrow: false,
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('c_dock', 540),

@@ -2,7 +2,6 @@ import { resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
-import { SegmentOption } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -13,14 +12,15 @@ import { setDockHidden, setTopBarHidden } from '../shell/ShellTopBar';
 import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
-
-const HOME_TABS: SegmentOption[] = [
-  { id: 'rcmd', label: '推荐' },
-  { id: 'hot', label: '热门' },
-  { id: 'bangumi', label: '番剧' },
-  { id: 'rank', label: '排行' },
-  { id: 'live', label: '直播' }
-];
+import {
+  DEFAULT_HOME_TABS,
+  DEFAULT_HOME_TABS_KEY,
+  HomeTabId,
+  normalizeHomeTabs,
+  parseHomeTabsKey,
+  resolveEffectiveHomeTab,
+  serializeHomeTabs
+} from './HomeTabsConfig';
 
 
 /**
@@ -49,6 +49,7 @@ export struct HomeTabPage {
   @StorageLink('homeEnterAnimPreviewTick') @Watch('onEnterAnimPreviewTick') homeEnterAnimPreviewTick: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
+  @StorageLink(StorageKeys.HOME_TABS_KEY) @Watch('onHomeTabsKeyChange') homeTabsKey: string = DEFAULT_HOME_TABS_KEY;
   @StorageLink('homeActiveTab') @Watch('onExternalHomeTab') syncedHomeTab: string = 'rcmd';
   @StorageLink('homeHotSub') @Watch('onExternalHotSub') syncedHotSub: string = 'popular';
   @StorageLink('homeBangumiType') @Watch('onExternalBangumiType') syncedBangumiType: number = 1;
@@ -64,6 +65,8 @@ export struct HomeTabPage {
   @Provide('homeRootWinWidth') rootWinWidthVp: number = 390;
 
   @State private activeTab: string = 'rcmd';
+  @State private homeTabs: HomeTabId[] = DEFAULT_HOME_TABS.slice();
+  @State private swiperEpochKey: string = DEFAULT_HOME_TABS_KEY;
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
@@ -99,21 +102,19 @@ export struct HomeTabPage {
   }
 
   aboutToAppear(): void {
+    const cfg: AppSettings = PrefsStore.settings();
     this.layoutMode = this.homeLayout;
     this.rootWinWidthVp = this.winWidthVp;
     this.rootFeedWidthVp = this.calcFeedWidthVp(this.winWidthVp, this.layoutMode);
-    this.homeSwipeMode = PrefsStore.settings().homeSwipeMode;
+    this.homeSwipeMode = cfg.homeSwipeMode;
 
-    for (let i = 0; i < HOME_TABS.length; i++) {
-      this.ensurePaneBridge(HOME_TABS[i].id);
+    this.homeTabs = normalizeHomeTabs(cfg.homeTabs);
+    this.swiperEpochKey = serializeHomeTabs(this.homeTabs);
+    for (let i = 0; i < this.homeTabs.length; i++) {
+      this.ensurePaneBridge(this.homeTabs[i]);
     }
 
-    const defTab: string = PrefsStore.settings().defaultHomeTab;
-    if (defTab === 'hot' || defTab === 'bangumi' || defTab === 'rank' || defTab === 'live') {
-      this.activeTab = defTab;
-    } else {
-      this.activeTab = 'rcmd';
-    }
+    this.activeTab = resolveEffectiveHomeTab(cfg.defaultHomeTab, this.homeTabs);
     this.tabSwiperInitIdx = this.tabIndexOf(this.activeTab);
     this.syncedHomeTab = this.activeTab;
     this.resetDragProgress();
@@ -144,8 +145,8 @@ export struct HomeTabPage {
   }
 
   private tabIndexOf(id: string): number {
-    for (let i = 0; i < HOME_TABS.length; i++) {
-      if (HOME_TABS[i].id === id) {
+    for (let i = 0; i < this.homeTabs.length; i++) {
+      if (this.homeTabs[i] === id) {
         return i;
       }
     }
@@ -153,13 +154,45 @@ export struct HomeTabPage {
   }
 
   private ensureTabLoadedByIndex(idx: number, triggerBloom: boolean): void {
-    if (idx < 0 || idx >= HOME_TABS.length) {
+    if (idx < 0 || idx >= this.homeTabs.length) {
       return;
     }
-    const bridge: HomePaneBridge | undefined = this.paneBridges.get(HOME_TABS[idx].id);
+    const bridge: HomePaneBridge | undefined = this.paneBridges.get(this.homeTabs[idx]);
     if (bridge !== undefined) {
       bridge.ensureLoaded(triggerBloom);
     }
+  }
+
+  private onHomeTabsKeyChange(): void {
+    const nextTabs: HomeTabId[] = parseHomeTabsKey(this.homeTabsKey);
+    const nextKey: string = serializeHomeTabs(nextTabs);
+    if (nextKey === this.swiperEpochKey) {
+      return;
+    }
+    this.resetDragProgress();
+    this.clearProgrammaticTimer();
+    this.clearDragGuardTimer();
+    this.programmaticTargetIdx = -1;
+    this.swiperDragging = false;
+    this.gestureSwipeActive = false;
+
+    const nextActive: HomeTabId = resolveEffectiveHomeTab(this.activeTab, nextTabs);
+    const nextIdx: number = Math.max(0, nextTabs.indexOf(nextActive));
+
+    // 重建桥接表与 SwiperController，防止旧 Swiper 卸载时的 aboutToDisappear 反解新挂载频道的子分区桥接
+    this.tabSwiperCtrl = new SwiperController();
+    this.paneBridges = new Map<string, HomePaneBridge>();
+    for (let i = 0; i < nextTabs.length; i++) {
+      this.ensurePaneBridge(nextTabs[i]);
+    }
+
+    this.homeTabs = nextTabs;
+    this.activeTab = nextActive;
+    this.tabSwiperInitIdx = nextIdx;
+    if (this.syncedHomeTab !== nextActive) {
+      this.syncedHomeTab = nextActive;
+    }
+    this.swiperEpochKey = nextKey;
   }
 
   private resetDragProgress(): void {
@@ -208,11 +241,11 @@ export struct HomeTabPage {
   }
 
   private commitSwiperTarget(targetIdx: number, playHaptic: boolean): void {
-    if (targetIdx < 0 || targetIdx >= HOME_TABS.length) {
+    if (targetIdx < 0 || targetIdx >= this.homeTabs.length) {
       return;
     }
     this.tabSwiperInitIdx = targetIdx;
-    const nextId: string = HOME_TABS[targetIdx].id;
+    const nextId: string = this.homeTabs[targetIdx];
     const changed: boolean = this.activeTab !== nextId;
     if (changed) {
       if (playHaptic) {
@@ -229,11 +262,15 @@ export struct HomeTabPage {
   }
 
   private selectTabProgrammatically(nextId: string, animate: boolean): void {
-    const targetIdx: number = this.tabIndexOf(nextId);
-    const resolvedId: string = HOME_TABS[targetIdx].id;
+    const safeId: HomeTabId = resolveEffectiveHomeTab(nextId, this.homeTabs);
+    const targetIdx: number = this.tabIndexOf(safeId);
+    const resolvedId: string = this.homeTabs[targetIdx];
     const curIdx: number = this.tabIndexOf(this.activeTab);
 
     if (this.activeTab === resolvedId) {
+      if (this.syncedHomeTab !== resolvedId) {
+        this.syncedHomeTab = resolvedId;
+      }
       const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(resolvedId);
       if (activeBridge !== undefined) {
         activeBridge.scrollToTop(false);
@@ -480,145 +517,150 @@ export struct HomeTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Swiper(this.tabSwiperCtrl) {
-        ForEach(HOME_TABS, (tab: SegmentOption) => {
-          HomeChannelPane({
-            tabId: tab.id,
-            isActive: this.activeTab === tab.id,
-            selectedSubStr: tab.id === 'hot' ? this.syncedHotSub : 'popular',
-            selectedSubNum: tab.id === 'bangumi'
-              ? this.syncedBangumiType
-              : (tab.id === 'rank' ? this.syncedRankRid : (tab.id === 'live' ? this.syncedLiveAreaId : 0)),
-            bridge: this.ensurePaneBridge(tab.id),
-            sharedItemsCache: this.tabItemsCache,
-            sharedBangumiCache: this.bangumiCache,
-            isSwipeClickBlocked: () => this.isSwipeClickBlocked(),
-            onHeroTouchChange: (active: boolean, at: number) => {
-              this.heroTouchActive = active;
-              this.lastHeroTouchAt = at;
-            },
-            onFeedWidthMeasure: (w: number) => {
-              if (!this.isHomeForegroundVisible() || SafeArea.isRotationInProgress()) {
-                this.pendingWinWidthSync = true;
-                return;
+      ForEach([this.swiperEpochKey], (_epoch: string) => {
+        Swiper(this.tabSwiperCtrl) {
+          ForEach(this.homeTabs, (tabId: HomeTabId) => {
+            HomeChannelPane({
+              tabId: tabId,
+              isActive: this.activeTab === tabId,
+              selectedSubStr: tabId === 'hot' ? this.syncedHotSub : 'popular',
+              selectedSubNum: tabId === 'bangumi'
+                ? this.syncedBangumiType
+                : (tabId === 'rank' ? this.syncedRankRid : (tabId === 'live' ? this.syncedLiveAreaId : 0)),
+              bridge: this.ensurePaneBridge(tabId),
+              sharedItemsCache: this.tabItemsCache,
+              sharedBangumiCache: this.bangumiCache,
+              isSwipeClickBlocked: () => this.isSwipeClickBlocked(),
+              onHeroTouchChange: (active: boolean, at: number) => {
+                this.heroTouchActive = active;
+                this.lastHeroTouchAt = at;
+              },
+              onFeedWidthMeasure: (w: number) => {
+                if (!this.isHomeForegroundVisible() || SafeArea.isRotationInProgress()) {
+                  this.pendingWinWidthSync = true;
+                  return;
+                }
+                if (Number.isFinite(w) && w > 180 && Math.abs(w - this.rootFeedWidthVp) > 2) {
+                  this.rootFeedWidthVp = w;
+                }
               }
-              if (Number.isFinite(w) && w > 180 && Math.abs(w - this.rootFeedWidthVp) > 2) {
-                this.rootFeedWidthVp = w;
+            })
+          }, (tabId: HomeTabId) => 'home_pane_' + tabId)
+        }
+        .index(this.tabSwiperInitIdx)
+        .loop(false)
+        .indicator(false)
+        .cachedCount(1)
+        .effectMode(EdgeEffect.Spring)
+        .duration(Motion.swiperDuration(330, this.animationSpeed))
+        .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
+        .disableSwipe(this.homeSwipeMode === 'off' || this.homeTabs.length <= 1)
+        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+          if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+            if (this.homeSwipeMode === 'off' || this.homeTabs.length <= 1) {
+              return GestureJudgeResult.REJECT;
+            }
+            const nowTs: number = Date.now();
+            if (this.heroTouchActive && (nowTs - this.lastHeroTouchAt) > 900) {
+              this.heroTouchActive = false;
+            }
+            if (this.heroTouchActive || (nowTs - this.lastHeroTouchAt) < 350) {
+              return GestureJudgeResult.REJECT;
+            }
+            if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+              const startX: number = event.fingerList[0].globalX;
+              if (startX < 24 || startX > (this.winWidthVp - 24)) {
+                return GestureJudgeResult.REJECT;
               }
             }
-          })
-        }, (tab: SegmentOption) => 'home_pane_' + tab.id)
-      }
-      .index(this.tabSwiperInitIdx)
-      .loop(false)
-      .indicator(false)
-      .cachedCount(1)
-      .effectMode(EdgeEffect.Spring)
-      .duration(Motion.swiperDuration(330, this.animationSpeed))
-      .curve(Motion.swiperSpringFor(this.animationSpeed, this.motionMode))
-      .disableSwipe(this.homeSwipeMode === 'off')
-      .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
-        if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
-          if (this.homeSwipeMode === 'off') {
-            return GestureJudgeResult.REJECT;
-          }
-          const nowTs: number = Date.now();
-          if (this.heroTouchActive && (nowTs - this.lastHeroTouchAt) > 900) {
-            this.heroTouchActive = false;
-          }
-          if (this.heroTouchActive || (nowTs - this.lastHeroTouchAt) < 350) {
-            return GestureJudgeResult.REJECT;
-          }
-          if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
-            const startX: number = event.fingerList[0].globalX;
-            if (startX < 24 || startX > (this.winWidthVp - 24)) {
-              return GestureJudgeResult.REJECT;
+            const panEvt: PanGestureEvent = event as PanGestureEvent;
+            const absX: number = Math.abs(panEvt.offsetX);
+            const absY: number = Math.abs(panEvt.offsetY);
+            if (absX > 0 || absY > 0) {
+              if (this.homeSwipeMode === 'strong' && absX < absY * 2.1) {
+                return GestureJudgeResult.REJECT;
+              }
+              if (this.homeSwipeMode === 'anti' && absX < absY * 1.4) {
+                return GestureJudgeResult.REJECT;
+              }
             }
           }
-          const panEvt: PanGestureEvent = event as PanGestureEvent;
-          const absX: number = Math.abs(panEvt.offsetX);
-          const absY: number = Math.abs(panEvt.offsetY);
-          if (absX > 0 || absY > 0) {
-            if (this.homeSwipeMode === 'strong' && absX < absY * 2.1) {
-              return GestureJudgeResult.REJECT;
-            }
-            if (this.homeSwipeMode === 'anti' && absX < absY * 1.4) {
-              return GestureJudgeResult.REJECT;
-            }
-          }
-        }
-        return GestureJudgeResult.CONTINUE;
-      })
-      .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
-        this.programmaticTargetIdx = -1;
-        this.clearProgrammaticTimer();
-        this.clearDragGuardTimer();
-        this.swiperDragging = true;
-        this.gestureSwipeActive = true;
-        const off: number = extraInfo.currentOffset;
-        const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-        const rawProg: number = index - (off / width);
-        const clampedProg: number = Math.max(0, Math.min(HOME_TABS.length - 1, rawProg));
-        if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
-          this.lastDragProg = clampedProg;
-          AppStorage.setOrCreate('homeTabDragProgress', clampedProg);
-        }
-        if (off < -6 && (index + 1) < HOME_TABS.length) {
-          this.ensureTabLoadedByIndex(index + 1, false);
-        } else if (off > 6 && (index - 1) >= 0) {
-          this.ensureTabLoadedByIndex(index - 1, false);
-        }
-      })
-      .onAnimationStart((_fromIdx: number, targetIdx: number) => {
-        Motion.beginTransitionPriority('home_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
-        this.clearDragGuardTimer();
-        this.swiperDragging = false;
-        if (this.gestureSwipeActive) {
-          this.lastSwipeEndAt = Date.now();
-        }
-        if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
-          this.resetDragProgress();
-          return;
-        }
-        this.commitSwiperTarget(targetIdx, true);
-        this.resetDragProgress();
-      })
-      .onAnimationEnd((idx: number) => {
-        Motion.endTransitionPriority('home_swiper');
-        this.clearDragGuardTimer();
-        this.swiperDragging = false;
-        if (this.gestureSwipeActive) {
-          this.lastSwipeEndAt = Date.now();
-          this.gestureSwipeActive = false;
-        }
-        this.resetDragProgress();
-        if (this.programmaticTargetIdx >= 0) {
-          if (idx !== this.programmaticTargetIdx) {
+          return GestureJudgeResult.CONTINUE;
+        })
+        .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+          if (this.homeTabs.length <= 1) {
             return;
           }
           this.programmaticTargetIdx = -1;
           this.clearProgrammaticTimer();
-        }
-        this.commitSwiperTarget(idx, false);
-      })
-      .onChange((idx: number) => {
-        if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
-          return;
-        }
-        if (idx === this.programmaticTargetIdx) {
-          this.programmaticTargetIdx = -1;
-          this.clearProgrammaticTimer();
-        }
-        this.commitSwiperTarget(idx, true);
-      })
-      .onTouch((ev: TouchEvent) => {
-        if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-          this.heroTouchActive = false;
-          this.scheduleDragResetGuard();
-        }
-      })
-      .width('100%')
-      .height('100%')
+          this.clearDragGuardTimer();
+          this.swiperDragging = true;
+          this.gestureSwipeActive = true;
+          const off: number = extraInfo.currentOffset;
+          const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+          const rawProg: number = index - (off / width);
+          const clampedProg: number = Math.max(0, Math.min(this.homeTabs.length - 1, rawProg));
+          if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
+            this.lastDragProg = clampedProg;
+            AppStorage.setOrCreate('homeTabDragProgress', clampedProg);
+          }
+          if (off < -6 && (index + 1) < this.homeTabs.length) {
+            this.ensureTabLoadedByIndex(index + 1, false);
+          } else if (off > 6 && (index - 1) >= 0) {
+            this.ensureTabLoadedByIndex(index - 1, false);
+          }
+        })
+        .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+          Motion.beginTransitionPriority('home_swiper', Motion.swiperPriorityHoldMs(this.animationSpeed));
+          this.clearDragGuardTimer();
+          this.swiperDragging = false;
+          if (this.gestureSwipeActive) {
+            this.lastSwipeEndAt = Date.now();
+          }
+          if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+            this.resetDragProgress();
+            return;
+          }
+          this.commitSwiperTarget(targetIdx, true);
+          this.resetDragProgress();
+        })
+        .onAnimationEnd((idx: number) => {
+          Motion.endTransitionPriority('home_swiper');
+          this.clearDragGuardTimer();
+          this.swiperDragging = false;
+          if (this.gestureSwipeActive) {
+            this.lastSwipeEndAt = Date.now();
+            this.gestureSwipeActive = false;
+          }
+          this.resetDragProgress();
+          if (this.programmaticTargetIdx >= 0) {
+            if (idx !== this.programmaticTargetIdx) {
+              return;
+            }
+            this.programmaticTargetIdx = -1;
+            this.clearProgrammaticTimer();
+          }
+          this.commitSwiperTarget(idx, false);
+        })
+        .onChange((idx: number) => {
+          if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+            return;
+          }
+          if (idx === this.programmaticTargetIdx) {
+            this.programmaticTargetIdx = -1;
+            this.clearProgrammaticTimer();
+          }
+          this.commitSwiperTarget(idx, true);
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+            this.heroTouchActive = false;
+            this.scheduleDragResetGuard();
+          }
+        })
+        .width('100%')
+        .height('100%')
+      }, (epoch: string) => 'home_swiper_' + epoch)
     }
     .width('100%')
     .height('100%')

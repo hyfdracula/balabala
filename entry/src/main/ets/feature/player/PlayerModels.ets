@@ -11,7 +11,10 @@ import {
 import { bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind } from '../../core/net/NetUtil';
 import { AppSettings } from '../../core/storage/PrefsStore';
+import { PlayerAutoNextCandidate } from './PlayerAutoNextRules';
 import { findSubtitleCueTextAtSec } from './PlayerSubtitleRules';
+
+export { PlayerAutoNextCandidate };
 
 export interface CompactBatteryStatus {
   available: boolean;

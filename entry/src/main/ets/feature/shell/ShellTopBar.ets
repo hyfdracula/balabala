@@ -37,14 +37,16 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
 import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
-
-const HOME_TABS: SegmentOption[] = [
-  { id: 'rcmd', label: '推荐' },
-  { id: 'hot', label: '热门' },
-  { id: 'bangumi', label: '番剧' },
-  { id: 'rank', label: '排行' },
-  { id: 'live', label: '直播' }
-];
+import {
+  DEFAULT_HOME_TABS_KEY,
+  HomeTabId,
+  HomeTopCapsuleLayout,
+  homeTabHasSubBar,
+  homeTabLabel,
+  parseHomeTabsKey,
+  resolveEffectiveHomeTab,
+  resolveHomeTopCapsuleLayout
+} from '../home/HomeTabsConfig';
 
 const HOT_SUB_TABS: SegmentOption[] = [
   { id: 'popular', label: '综合热门' },
@@ -208,6 +210,7 @@ export struct ShellTopBar {
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
+  @StorageLink(StorageKeys.HOME_TABS_KEY) @Watch('onHomeTabsKeyChange') homeTabsKey: string = DEFAULT_HOME_TABS_KEY;
   @StorageLink('homeActiveTab') @Watch('onHomeTabSwitch') homeActiveTab: string = 'rcmd';
   @StorageLink('homeTabDragProgress') homeTabDragProgress: number = -1;
   @StorageLink('homeHotSub') homeHotSub: string = 'popular';
@@ -471,6 +474,26 @@ export struct ShellTopBar {
     }
   }
 
+  private enabledHomeTabIds(): HomeTabId[] {
+    return parseHomeTabsKey(this.homeTabsKey);
+  }
+
+  private homeTabOptions(): SegmentOption[] {
+    const ids: HomeTabId[] = this.enabledHomeTabIds();
+    const out: SegmentOption[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      out.push({ id: ids[i], label: homeTabLabel(ids[i]) });
+    }
+    return out;
+  }
+
+  private onHomeTabsKeyChange(): void {
+    const safeTab: HomeTabId = resolveEffectiveHomeTab(this.homeActiveTab, this.enabledHomeTabIds());
+    if (safeTab !== this.homeActiveTab) {
+      this.homeActiveTab = safeTab;
+    }
+  }
+
   private triggerSweep(): void {
     if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
       this.hdrEntered = true;
@@ -581,39 +604,33 @@ export struct ShellTopBar {
     return this.winWidthVp < 380 ? 6 : 8;
   }
 
+  private homeTopCapsuleLayout(): HomeTopCapsuleLayout {
+    return resolveHomeTopCapsuleLayout({
+      winWidthVp: this.winWidthVp,
+      pagePadVp: resolvePagePad(this.winWidthVp),
+      topBarWidth: this.normalizedTopBarWidth(),
+      btnSizeVp: this.homeTopBtnSize(),
+      btnGapVp: this.homeTopBtnGap(),
+      extraBtnCount: this.topBarCustomItemsForTab(0).length,
+      tabCount: this.enabledHomeTabIds().length,
+      mdBreakpointVp: BREAKPOINT_MD_END
+    });
+  }
+
   private homeTopCapsuleWidth(): number {
-    const pad: number = resolvePagePad(this.winWidthVp);
-    const btnSize: number = this.homeTopBtnSize();
-    const extraBtns: number = this.topBarCustomItemsForTab(0).length;
-    const totalBtns: number = 1 + extraBtns;
-    const gap: number = this.homeTopBtnGap();
-    const rightReserve: number = totalBtns * btnSize + totalBtns * gap;
-    const avail: number = Math.max(138, Math.floor(this.winWidthVp - pad * 2 - rightReserve));
-    const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'fill') {
-      return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
-    }
-    if (mode === 'compact') {
-      return Math.min(avail, 212);
-    }
-    if (mode === 'mini') {
-      return Math.min(avail, 182);
-    }
-    return Math.min(avail, 248);
+    return this.homeTopCapsuleLayout().capsuleWidthVp;
+  }
+
+  private homeTopCapsuleScrollable(): boolean {
+    return this.homeTopCapsuleLayout().scrollable;
+  }
+
+  private homeTopCapsuleEqualWidth(): boolean {
+    return this.homeTopCapsuleLayout().equalWidth;
   }
 
   private homeTopSizePreset(): string {
-    const mode: string = this.normalizedTopBarWidth();
-    if (this.topBarCustomItemsForTab(0).length > 0) {
-      const w: number = this.homeTopCapsuleWidth();
-      if (w < 194) {
-        return 'mini';
-      }
-      if (w < 226 && mode !== 'mini') {
-        return 'compact';
-      }
-    }
-    return mode;
+    return this.homeTopCapsuleLayout().sizePreset;
   }
 
   private listenTopCapsuleWidth(): number {
@@ -718,23 +735,26 @@ export struct ShellTopBar {
   homeTopBar() {
     Column({ space: 8 }) {
       Row() {
-        // 左侧悬浮液态玻璃频道分段胶囊（支持铺满/标准/紧凑/迷你四档宽度，窄屏且顶栏扩展多钮时自动横滑防挤压）
+        // 左侧悬浮液态玻璃频道分段胶囊（支持自定义 1~5 个标签与顺序，以及铺满/标准/紧凑/迷你四档宽度，窄屏且顶栏扩展多钮时自动横滑防挤压）
         Row() {
-          SlidingSegment({
-            options: HOME_TABS,
-            selected: this.homeActiveTab,
-            dragProgress: this.homeTabDragProgress,
-            compact: true,
-            floatingGlass: true,
-            scrollable: this.homeTopCapsuleWidth() < 182,
-            capsuleWidth: this.homeTopCapsuleWidth(),
-            equalWidth: this.homeTopCapsuleWidth() >= 182,
-            sizePreset: this.homeTopSizePreset(),
-            onSelect: (id: string) => {
-              this.homeActiveTab = id;
-            }
-          })
+          ForEach([this.homeTabsKey], (_tabKey: string) => {
+            SlidingSegment({
+              options: this.homeTabOptions(),
+              selected: resolveEffectiveHomeTab(this.homeActiveTab, this.enabledHomeTabIds()),
+              dragProgress: this.homeTabDragProgress,
+              compact: true,
+              floatingGlass: true,
+              scrollable: this.homeTopCapsuleScrollable(),
+              capsuleWidth: this.homeTopCapsuleWidth(),
+              equalWidth: this.homeTopCapsuleEqualWidth(),
+              sizePreset: this.homeTopSizePreset(),
+              onSelect: (id: string) => {
+                this.homeActiveTab = id;
+              }
+            })
+          }, (tabKey: string) => 'home_seg_' + tabKey)
         }
+        .id('shell_home_tabs_capsule')
         .constraintSize({ maxWidth: this.homeTopCapsuleWidth() })
 
         Blank(0)
@@ -1125,7 +1145,7 @@ export struct ShellTopBar {
   }
 
   private hasActiveSubRow(): boolean {
-    return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
+    return this.shellTab === 0 && homeTabHasSubBar(this.homeActiveTab);
   }
 
   private isTopBarCollapsed(): boolean {

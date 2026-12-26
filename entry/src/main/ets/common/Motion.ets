@@ -1305,6 +1305,17 @@ export class Motion {
     );
   }
 
+  /** 仅保留入场轻弹、退场走 IDENTITY 即刻卸载的悬浮卡转场（供应用内小窗展开还原零叠帧使用） */
+  static pillFloatEnterOnlyTransition(speed?: string): TransitionEffect {
+    const snap: ICurve = Motion.snappyCurveFor(speed);
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: Motion.scaleDuration(150, speed, 55), curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.84, y: 0.84 }).animation({ curve: snap }))
+        .combine(TransitionEffect.translate({ y: 12 }).animation({ curve: snap })),
+      TransitionEffect.IDENTITY
+    );
+  }
+
   /** 播放页暂停中央圆钮轻量非对称进出场转场（按动画速度缓存复用，入场利落轻弹、退场零滞留快速淡出） */
   static playOrbTransition(speed?: string): TransitionEffect {
     const resolvedSpeed: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();

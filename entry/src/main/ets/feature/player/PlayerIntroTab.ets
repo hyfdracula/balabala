@@ -89,6 +89,7 @@ import {
   shouldShowIntroDescCopyBar
 } from './PlayerIntroDescCopyRules';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import { resolvePlayerListCachedCount } from './PlayerPipSessionStore';
 import {
   PlayerIntroRelatedLayout,
   PlayerIntroSectionStyle,
@@ -322,6 +323,7 @@ export struct PlayerIntroTabView {
   @Prop isWideSplit: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
+  @Prop preloadReady: boolean = true;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   pendingStaffFollowMids: Set<number> = new Set<number>();
@@ -2800,7 +2802,7 @@ export struct PlayerIntroTabView {
       left: this.introLayout().listOuterPadH,
       right: this.introLayout().listOuterPadH
     })
-    .cachedCount(3)
+    .cachedCount(resolvePlayerListCachedCount(3, this.preloadReady))
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
@@ -2826,6 +2828,7 @@ export struct PlayerRelatedTabView {
   @Prop relatedEntered: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
+  @Prop preloadReady: boolean = true;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   scroller: Scroller = new Scroller();
@@ -2896,7 +2899,7 @@ export struct PlayerRelatedTabView {
     .height('100%')
     .contentStartOffset(this.contentTopPad)
     .padding({ left: this.relatedLayout().listOuterPadH, right: this.relatedLayout().listOuterPadH })
-    .cachedCount(3)
+    .cachedCount(resolvePlayerListCachedCount(3, this.preloadReady))
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
