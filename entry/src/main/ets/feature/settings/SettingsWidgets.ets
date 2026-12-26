@@ -150,6 +150,7 @@ export struct SettingsHeader {
           stickyScrolled: this.scrolled
         })
           .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Row({ space: 10 }) {

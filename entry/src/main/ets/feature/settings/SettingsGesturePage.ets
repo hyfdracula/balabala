@@ -8,6 +8,8 @@ import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
+import { formatLongPressHudSummary } from '../player/PlayerLongPressHudPolicy';
+import { LongPressHudConfigSheet } from './LongPressHudConfigSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsToast } from './SettingsSearchRules';
 import {
@@ -150,6 +152,8 @@ export struct SettingsGesturePage {
   private anchorScrolled: boolean = false;
   private slideCardY: number = -1;
   private centerSwipeFsRowY: number = -1;
+  private longZoomCardY: number = -1;
+  private longPressHudRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
 
@@ -249,6 +253,28 @@ export struct SettingsGesturePage {
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
+  }
+
+  private tryScrollLongZoomRowAnchor(): void {
+    if (this.anchorScrolled || this.longZoomCardY < 0) {
+      return;
+    }
+    if (this.anchorId === 'long_press_hud' && this.longPressHudRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.longZoomCardY + this.longPressHudRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
+  }
+
+  private longPressHudSummaryText(): string {
+    return formatLongPressHudSummary(
+      this.cfg.longPressHudScalePct,
+      this.cfg.longPressHudShowSpeeds,
+      this.cfg.longPressHudShowHint,
+      this.cfg.longPressHudAutoHideMode,
+      this.cfg.longPressHudAutoHideMs
+    );
   }
 
   private openSheet(k: string): void {
@@ -373,6 +399,14 @@ export struct SettingsGesturePage {
         }
       })
         .id('settings_gesture_speed_lock_hint_sheet')
+    } else if (this.sheetKind === 'longPressHud') {
+      LongPressHudConfigSheet({
+        slideSpeedEnabled: this.cfg.longPressSlideSpeed,
+        slideUpLockEnabled: this.cfg.longPressSlideUpLock,
+        onChanged: () => {
+          this.syncFromStore();
+        }
+      })
     } else if (this.sheetKind === 'speedLockUnlock') {
       OptionSheetContent({
         title: '倍速锁定取消方式',
@@ -811,6 +845,27 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideSpeed = v; }); }
               })
               SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.textformat_size_square'),
+                title: '长按倍速浮层样式与自动隐藏',
+                subtitle: '调节长按倍速控件大小（60%~130%）、自定义显示内容（档位栏 / 操作提示），支持非全屏或全场景自动隐藏减少画面遮挡',
+                valueText: this.longPressHudSummaryText(),
+                showArrow: true,
+                disabled: !this.cfg.longPressBoostOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
+                onTap: () => { this.openSheet('longPressHud'); }
+              })
+                .id('settings_gesture_long_press_hud_row')
+                .backgroundColor(this.highlightAnchor === 'long_press_hud' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.longPressHudRowY = rowY;
+                    this.tryScrollLongZoomRowAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_zoom_in'),
                 title: '双指缩放',
@@ -836,7 +891,7 @@ export struct SettingsGesturePage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom' || this.highlightAnchor === 'long_press_hud', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -853,6 +908,11 @@ export struct SettingsGesturePage {
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('c_long_zoom', n);
               this.recordAnchor('long_zoom', n);
+              const cardY: number = Number(n.position.y);
+              if (Number.isFinite(cardY) && cardY >= 0) {
+                this.longZoomCardY = cardY;
+                this.tryScrollLongZoomRowAnchor();
+              }
             })
 
             SettingsGroupTitle({
@@ -1045,7 +1105,8 @@ export struct SettingsGesturePage {
                         ? ' · 上滑取消'
                         : (this.cfg.speedLockUnlockMode === 'slide_down' ? ' · 下滑取消' : ' · 长按取消')))
                     : '')
-                  + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
+                  + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : '')
+                  + ' · 浮层：' + this.longPressHudSummaryText())
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'

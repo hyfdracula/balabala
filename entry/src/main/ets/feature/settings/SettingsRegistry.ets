@@ -949,6 +949,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'gesture'
   },
   {
+    id: 'sr_long_press_hud_style',
+    title: '长按倍速浮层样式与自动隐藏（大小缩放 / 显示内容 / 非全屏自动隐藏）',
+    subtitle: '播放与手势 → 手势操控 → 长按与缩放',
+    keywords: '长按 长按倍速 倍速 倍速控件 倍速浮层 倍速浮层大小 倍速控件大小 长按倍速大小 长按倍速控件 长按倍速控件大小 长按倍速遮挡 控件 浮层 大小 尺寸 缩放 缩小 变小 太大 遮挡 遮挡视频 挡画面 非全屏 半屏 竖屏 常驻 自动隐藏 非全屏自动隐藏 长按自动隐藏 自动消失 隐藏 淡出 显示内容 精简 极简 仅倍速 极简仅倍速 档位栏 操作提示 左右调速 上滑锁定 播放页 Story 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'long_press_hud',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_story_side_vertical_gesture',
     title: 'Story 两侧竖滑调亮度/音量（竖屏视频亮度与音量调节）',
     subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',

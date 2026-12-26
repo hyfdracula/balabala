@@ -1,3 +1,4 @@
+import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { Format } from '../../common/Format';
 import { CommentItem, UpSpaceRouteParam } from '../../common/Types';
 
@@ -1411,6 +1412,87 @@ export function formatSubDialogSubtitle(count: number, hasMore: boolean): string
     return '共 ' + safeCount + (hasMore ? '+' : '') + ' 条对话 · 按时间正序';
   }
   return '楼中楼完整对话';
+}
+
+/**
+ * 估算单条主评论在详情页 Scroll 内的渲染高度（vp），供视窗虚拟化在首次测量回填前快速裁剪。
+ */
+export function estimateMainCommentHeightVp(c: CommentItem, isFolded: boolean = false): number {
+  if (isFolded) {
+    return 52;
+  }
+  const textLen: number = c.content !== undefined ? c.content.length : 0;
+  const lines: number = Math.max(1, Math.min(8, Math.ceil(Math.max(1, textLen) / 20)));
+  const picCount: number = c.images !== undefined ? c.images.length : 0;
+  const picH: number = picCount > 0 ? 88 : 0;
+  const subCount: number = c.subReplies !== undefined ? c.subReplies.length : 0;
+  const subH: number = (c.replyCount > 0 || subCount > 0)
+    ? (36 + Math.min(3, subCount) * 24)
+    : 0;
+  return 72 + lines * 20 + picH + subH;
+}
+
+/**
+ * 计算详情页主评论区在外层 Scroll 中的可见索引窗口：
+ * - 评论列表 <= minVirtualizeCount（默认 6）时全量挂载零额外占位；
+ * - 首屏停留在正文区时扣除正文高度（sectionTopY），仅挂载视口附近评论避免首屏/POP 过挂载；
+ * - 若存在外部跳转定位的高亮主评论（highlightIdx），自动确保该条目保留在渲染窗口内。
+ */
+export function resolveDetailCommentWindow(
+  heights: number[],
+  itemGap: number,
+  scrollY: number,
+  sectionTopY: number,
+  viewportH: number,
+  highlightIdx: number = -1,
+  minVirtualizeCount: number = 6
+): ViewportWindowSlice {
+  const n: number = heights.length;
+  if (n === 0) {
+    return { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
+  }
+  const safeMin: number = minVirtualizeCount > 2 ? Math.floor(minVirtualizeCount) : 6;
+  if (n <= safeMin) {
+    return { startIdx: 0, endIdx: n, topSpacerVp: 0, bottomSpacerVp: 0 };
+  }
+  const safeVh: number = Number.isFinite(viewportH) && viewportH > 120 ? viewportH : 844;
+  const safeScrollY: number = Number.isFinite(scrollY) && scrollY > 0 ? scrollY : 0;
+  const safeTop: number = Number.isFinite(sectionTopY) && sectionTopY > 0 ? sectionTopY : 0;
+  const localY: number = Math.max(0, safeScrollY - safeTop);
+  const visibleSectionOffset: number = safeScrollY < safeTop ? (safeTop - safeScrollY) : 0;
+  const effectiveVh: number = Math.max(220, Math.round(safeVh - visibleSectionOffset));
+  const overscanVp: number = Math.max(200, Math.round(safeVh * 0.30));
+  const base: ViewportWindowSlice = computeVariableViewportWindow(
+    heights,
+    itemGap,
+    localY,
+    effectiveVh,
+    overscanVp,
+    safeMin
+  );
+  if (highlightIdx < 0 || highlightIdx >= n) {
+    return base;
+  }
+  if (highlightIdx >= base.startIdx && highlightIdx < base.endIdx) {
+    return base;
+  }
+  const gap: number = itemGap > 0 ? itemGap : 0;
+  const startIdx: number = Math.min(base.startIdx, highlightIdx);
+  const endIdx: number = Math.max(base.endIdx, highlightIdx + 1);
+  let topH: number = 0;
+  for (let i = 0; i < startIdx; i++) {
+    topH += (heights[i] > 0 ? heights[i] : 120) + gap;
+  }
+  let botH: number = 0;
+  for (let i = endIdx; i < n; i++) {
+    botH += (heights[i] > 0 ? heights[i] : 120) + gap;
+  }
+  return {
+    startIdx: startIdx,
+    endIdx: endIdx,
+    topSpacerVp: topH > gap ? (topH - gap) : 0,
+    bottomSpacerVp: botH > gap ? (botH - gap) : 0
+  };
 }
 
 // ============================================================================

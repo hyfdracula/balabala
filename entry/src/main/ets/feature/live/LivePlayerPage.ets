@@ -115,10 +115,12 @@ import {
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  refreshSystemAiHdrOnForeground,
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
   shouldBypassVideoStageBlurForHdr,
+  subscribeColorCapabilityChange,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -438,6 +440,7 @@ export struct LivePlayerPage {
   private readonly playerOrientToken: string = SafeArea.newDarkToken('live_player_orient');
   private readonly shortcutToken: string = KeyboardShortcuts.allocId('live_player_keys');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
+  private colorCapUnsub: () => void = () => {};
 
   @State private navPushTransitionActive: boolean = false;
   private pageDisposed: boolean = false;
@@ -1031,6 +1034,7 @@ export struct LivePlayerPage {
       this.splitDragStageW = -1;
     }
     this.reconcileFoldOrientation(false);
+    this.syncColorDisplayState();
     this.syncStageDimensions();
     if (!this.isFullscreen) {
       this.refreshLivePanelMetrics(false);
@@ -3426,6 +3430,8 @@ export struct LivePlayerPage {
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     this.sessionScope.dispose();
     this.fsStatusModel.release();
+    this.colorCapUnsub();
+    this.colorCapUnsub = () => {};
     this.colorHost.dispose();
     SafeArea.leaveWideGamut(this.wideGamutToken);
     this.liveDanmakuBatch = [];
@@ -3586,6 +3592,11 @@ export struct LivePlayerPage {
     this.refreshLivePanelMetrics(true);
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
       this.handleColorPipelineFallback(kind);
+    });
+    this.colorCapUnsub = subscribeColorCapabilityChange(() => {
+      if (!this.pageDisposed) {
+        this.syncColorDisplayState();
+      }
     });
     this.syncColorDisplayState();
     AppStorage.setOrCreate('playerRouteActive', true);
@@ -5473,10 +5484,12 @@ export struct LivePlayerPage {
           this.isBuffering = false;
         }
         this.avCtrl.reconcileUiStateNow();
-        void this.avCtrl.handleForegroundReturn(this.surfaceId);
+        void this.avCtrl.handleForegroundReturn(this.colorHost.effectiveSurfaceId(this.surfaceId));
       }
       const shownCfg: AppSettings = PrefsStore.settings();
       this.syncAutoRotatePrefsState(shownCfg);
+      refreshSystemAiHdrOnForeground(shownCfg.sdrFullColorMode);
+      this.syncColorDisplayState();
       SafeArea.enterDarkSurface(this.darkBarToken);
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
       if (AvPlayerController.isAppInBackground()) {

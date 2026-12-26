@@ -52,6 +52,14 @@ import {
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
 } from '../../feature/player/PlayerFsOrientSwitchRules';
 import {
+  LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
+  LONG_PRESS_HUD_AUTO_HIDE_OFF,
+  LONG_PRESS_HUD_SCALE_DEFAULT,
+  normalizeLongPressHudAutoHideMode,
+  normalizeLongPressHudAutoHideMs,
+  normalizeLongPressHudScalePct
+} from '../../feature/player/PlayerLongPressHudPolicy';
+import {
   COMMENT_SUB_PREVIEW_DEFAULT,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode
@@ -716,6 +724,11 @@ export interface AppSettings extends DockCustomSnapshot {
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
   longPressSlideSpeed: boolean; // 长按倍速时左右滑动切换 0.5x~3.0x
+  longPressHudScalePct: number; // 60..130，长按倍速浮层缩放百分比（默认 100）
+  longPressHudShowSpeeds: boolean; // 长按倍速浮层显示倍速档位栏（默认 true，关闭不影响左右滑调速手势）
+  longPressHudShowHint: boolean; // 长按倍速浮层显示操作引导文案（默认 true，关闭不影响上滑锁定手势）
+  longPressHudAutoHideMode: string; // 'off' | 'non_fullscreen' | 'always'（长按倍速期间浮层自动隐藏范围，默认常驻）
+  longPressHudAutoHideMs: number; // 800..5000，长按倍速浮层自动隐藏延迟毫秒（默认 1500）
   pinchZoomOn: boolean;
   pinchZoomMode: string; // 'free' | 'piliplus'
   smartGripOn: boolean;
@@ -1129,6 +1142,11 @@ export function defaultAppSettings(): AppSettings {
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
     longPressSlideSpeed: true,
+    longPressHudScalePct: LONG_PRESS_HUD_SCALE_DEFAULT,
+    longPressHudShowSpeeds: true,
+    longPressHudShowHint: true,
+    longPressHudAutoHideMode: LONG_PRESS_HUD_AUTO_HIDE_OFF,
+    longPressHudAutoHideMs: LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
     pinchZoomOn: true,
     pinchZoomMode: 'free',
     smartGripOn: false,
@@ -1935,6 +1953,11 @@ export class PrefsStore {
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
         out.longPressSlideSpeed = mergeBool('longPressSlideSpeed', def.longPressSlideSpeed);
+        out.longPressHudScalePct = normalizeLongPressHudScalePct(mergeNum('longPressHudScalePct', def.longPressHudScalePct));
+        out.longPressHudShowSpeeds = mergeBool('longPressHudShowSpeeds', def.longPressHudShowSpeeds);
+        out.longPressHudShowHint = mergeBool('longPressHudShowHint', def.longPressHudShowHint);
+        out.longPressHudAutoHideMode = normalizeLongPressHudAutoHideMode(mergeStr('longPressHudAutoHideMode', def.longPressHudAutoHideMode));
+        out.longPressHudAutoHideMs = normalizeLongPressHudAutoHideMs(mergeNum('longPressHudAutoHideMs', def.longPressHudAutoHideMs));
         out.pinchZoomOn = mergeBool('pinchZoomOn', def.pinchZoomOn);
         out.pinchZoomMode = mergeStr('pinchZoomMode', def.pinchZoomMode);
         out.smartGripOn = mergeBool('smartGripOn', def.smartGripOn);
@@ -2650,6 +2673,9 @@ export class PrefsStore {
     if (next.speedLockUnlockMode !== 'slide_up' && next.speedLockUnlockMode !== 'slide_down') {
       next.speedLockUnlockMode = 'long_press';
     }
+    next.longPressHudScalePct = normalizeLongPressHudScalePct(next.longPressHudScalePct);
+    next.longPressHudAutoHideMode = normalizeLongPressHudAutoHideMode(next.longPressHudAutoHideMode);
+    next.longPressHudAutoHideMs = normalizeLongPressHudAutoHideMs(next.longPressHudAutoHideMs);
     if (next.fullscreenClockMode !== 'controls_only' && next.fullscreenClockMode !== 'always') {
       next.fullscreenClockMode = 'off';
     }
@@ -3125,6 +3151,11 @@ export class PrefsStore {
         ? cfg.speedLockHintMode
         : (cfg.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep');
     AppStorage.setOrCreate(StorageKeys.SPEED_LOCK_HINT_MODE, resolvedSpeedHint);
+    AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_SCALE_PCT, normalizeLongPressHudScalePct(cfg.longPressHudScalePct));
+    AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_SHOW_SPEEDS, cfg.longPressHudShowSpeeds);
+    AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_SHOW_HINT, cfg.longPressHudShowHint);
+    AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MODE, normalizeLongPressHudAutoHideMode(cfg.longPressHudAutoHideMode));
+    AppStorage.setOrCreate(StorageKeys.LONG_PRESS_HUD_AUTO_HIDE_MS, normalizeLongPressHudAutoHideMs(cfg.longPressHudAutoHideMs));
     const domainChanges: PrefsDomainChanges = computeChangedPrefsDomains(PrefsStore.lastSyncedSettingsSnap, cfg);
     try {
       PrefsStore.lastSyncedSettingsSnap = JSON.parse(JSON.stringify(cfg)) as AppSettings;

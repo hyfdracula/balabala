@@ -1145,6 +1145,8 @@ export class PlayerGestureHudModel {
 
   // 长按倍速与上滑锁定胶囊 HUD
   longPressBoosting: boolean = false;
+  /** 长按倍速期间浮层是否可见（与 `longPressBoosting` 解耦，支持按设定时长自动淡出并在调速/锁速时即时唤醒）。 */
+  longPressHudVisible: boolean = false;
   keyboardSpeedBoosting: boolean = false;
   speedLockedBySlide: boolean = false;
   speedLockPillVisible: boolean = false;
@@ -1163,6 +1165,7 @@ export class PlayerGestureHudModel {
 
   // 内部自动隐藏定时器（统一在 disposeTimers 释放，防泄漏与竞态）
   private zoomHudHideTimer: number = -1;
+  private longPressHudHideTimer: number = -1;
   private speedLockPillHideTimer: number = -1;
   private dblSeekResetTimer: number = -1;
   private vrFovHudTimer: number = -1;
@@ -1288,9 +1291,60 @@ export class PlayerGestureHudModel {
     this.longPressDragOffsetY = 0;
   }
 
-  beginLongPress(wasLocked: boolean): void {
+  clearLongPressHudHideTimer(): void {
+    if (this.longPressHudHideTimer >= 0) {
+      clearTimeout(this.longPressHudHideTimer);
+      this.longPressHudHideTimer = -1;
+    }
+  }
+
+  scheduleLongPressHudAutoHide(delayMs: number): void {
+    this.clearLongPressHudHideTimer();
+    if (!this.longPressBoosting || this.keyboardSpeedBoosting || !Number.isFinite(delayMs) || delayMs <= 0) {
+      return;
+    }
+    if (this.longPressLockArmed || this.longPressUnlockArmed) {
+      return;
+    }
+    this.longPressHudHideTimer = setTimeout(() => {
+      this.longPressHudHideTimer = -1;
+      if (this.longPressBoosting && !this.keyboardSpeedBoosting && !this.longPressLockArmed && !this.longPressUnlockArmed) {
+        this.longPressHudVisible = false;
+      }
+    }, Math.round(delayMs));
+  }
+
+  /** 长按期间切换倍速或解除锁区时立即唤醒浮层，并在存在自动隐藏策略时重新计时。 */
+  wakeLongPressHud(autoHideDelayMs: number = 0): void {
+    if (!this.longPressBoosting || this.keyboardSpeedBoosting) {
+      return;
+    }
+    this.longPressHudVisible = true;
+    if (this.longPressLockArmed || this.longPressUnlockArmed) {
+      this.clearLongPressHudHideTimer();
+      return;
+    }
+    if (Number.isFinite(autoHideDelayMs) && autoHideDelayMs > 0) {
+      this.scheduleLongPressHudAutoHide(autoHideDelayMs);
+    } else {
+      this.clearLongPressHudHideTimer();
+    }
+  }
+
+  /** 进入上滑锁定/下滑解锁确认区期间保持浮层常显，防止松手前提示消失。 */
+  holdLongPressHudVisible(): void {
+    if (!this.longPressBoosting) {
+      return;
+    }
+    this.clearLongPressHudHideTimer();
+    this.longPressHudVisible = true;
+  }
+
+  beginLongPress(wasLocked: boolean, autoHideDelayMs: number = 0): void {
     this.clearSpeedLockPillHideTimer();
+    this.clearLongPressHudHideTimer();
     this.longPressBoosting = true;
+    this.longPressHudVisible = true;
     this.keyboardSpeedBoosting = false;
     this.longPressEnteredFromLocked = wasLocked;
     this.longPressLockArmed = false;
@@ -1298,11 +1352,16 @@ export class PlayerGestureHudModel {
     this.longPressDragOffsetY = 0;
     this.speedLockPillVisible = false;
     this.speedLockedBySlide = false;
+    if (Number.isFinite(autoHideDelayMs) && autoHideDelayMs > 0) {
+      this.scheduleLongPressHudAutoHide(autoHideDelayMs);
+    }
   }
 
   beginKeyboardSpeedBoost(wasLocked: boolean): void {
     this.clearSpeedLockPillHideTimer();
+    this.clearLongPressHudHideTimer();
     this.longPressBoosting = true;
+    this.longPressHudVisible = true;
     this.keyboardSpeedBoosting = true;
     this.longPressEnteredFromLocked = wasLocked;
     this.longPressLockArmed = false;
@@ -1313,7 +1372,9 @@ export class PlayerGestureHudModel {
   }
 
   clearLongPressActiveFlags(): void {
+    this.clearLongPressHudHideTimer();
     this.longPressBoosting = false;
+    this.longPressHudVisible = false;
     this.keyboardSpeedBoosting = false;
     this.longPressLockArmed = false;
     this.longPressUnlockArmed = false;
@@ -1382,6 +1443,7 @@ export class PlayerGestureHudModel {
   /** 释放全部内部定时器，必须在 `aboutToDisappear` 中调用。 */
   disposeTimers(): void {
     this.clearZoomHudTimer();
+    this.clearLongPressHudHideTimer();
     this.clearSpeedLockPillHideTimer();
     this.clearDblSeekTimer();
     this.clearVrFovHudTimer();

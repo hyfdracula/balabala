@@ -88,9 +88,11 @@ import {
   ColorStageSyncOutcome,
   createDefaultColorPlan,
   EffectiveColorPlan,
+  refreshSystemAiHdrOnForeground,
   resolveNativeHdrBoostActive,
   resolveScopedSdrColorMode,
   shouldBypassVideoStageBlurForHdr,
+  subscribeColorCapabilityChange,
   VideoColorStageHost
 } from '../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
@@ -441,6 +443,7 @@ export struct InAppPipOverlay {
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('pip_kso');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
+  private colorCapUnsub: () => void = () => {};
   private readonly dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
   private readonly pipDmCtrl: SystemPipDanmakuController = new SystemPipDanmakuController();
   private danmakus: DanmakuItem[] = [];
@@ -491,6 +494,9 @@ export struct InAppPipOverlay {
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
       this.handleColorPipelineFallback(kind);
     });
+    this.colorCapUnsub = subscribeColorCapabilityChange(() => {
+      this.syncColorDisplayState();
+    });
     this.syncColorDisplayState();
     this.syncKeepScreenOnState(true);
     this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('in_app_pip_' + this.keepScreenOnToken, () => {
@@ -524,6 +530,8 @@ export struct InAppPipOverlay {
     this.resetPipDanmakuSession(true);
     this.dmHitBridge.setMirror(null);
     this.pipDmCtrl.dispose();
+    this.colorCapUnsub();
+    this.colorCapUnsub = () => {};
     this.colorHost.dispose();
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     void this.releasePlayer(true);
@@ -602,6 +610,12 @@ export struct InAppPipOverlay {
   private onKeepScreenOnDepChange(): void {
     if (this.appInBackground) {
       this.clearFgPipTimers();
+    } else if (this.payload !== undefined) {
+      const pipCfg: AppSettings = PrefsStore.settings();
+      refreshSystemAiHdrOnForeground(resolveScopedSdrColorMode(
+        pipCfg.sdrFullColorMode,
+        pipCfg.sdrFullColorPip && !this.systemPipActive
+      ));
     }
     this.syncKeepScreenOnState(false);
   }

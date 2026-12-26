@@ -3264,6 +3264,7 @@ export struct SearchPage {
           immersive: this.isResultImmersiveActive()
         })
           .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 8 }) {

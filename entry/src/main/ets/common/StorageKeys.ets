@@ -138,6 +138,11 @@ export class StorageKeys {
   static readonly BRIGHTNESS_HAPTICS: string = 'brightnessHaptics';
   static readonly SEEK_HAPTICS: string = 'seekHaptics';
   static readonly SPEED_LOCK_HINT_MODE: string = 'speedLockHintMode';
+  static readonly LONG_PRESS_HUD_SCALE_PCT: string = 'longPressHudScalePct';
+  static readonly LONG_PRESS_HUD_SHOW_SPEEDS: string = 'longPressHudShowSpeeds';
+  static readonly LONG_PRESS_HUD_SHOW_HINT: string = 'longPressHudShowHint';
+  static readonly LONG_PRESS_HUD_AUTO_HIDE_MODE: string = 'longPressHudAutoHideMode';
+  static readonly LONG_PRESS_HUD_AUTO_HIDE_MS: string = 'longPressHudAutoHideMs';
   static readonly DYN_SWIPE_MODE: string = 'dynSwipeMode';
   static readonly DYN_DETAIL_TOP_BAR_AUTO_HIDE: string = 'dynDetailTopBarAutoHide';
   static readonly PLAYER_ACTION_BAR_KEY: string = 'playerActionBarKey';

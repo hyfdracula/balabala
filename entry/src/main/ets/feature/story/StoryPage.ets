@@ -99,10 +99,12 @@ import {
   ColorSurfaceKind,
   createDefaultColorPlan,
   EffectiveColorPlan,
+  refreshSystemAiHdrOnForeground,
   resolveEffectiveColorPlan,
   resolveNativeHdrBoostActive,
   resolveScopedSdrColorMode,
   shouldBypassVideoStageBlurForHdr,
+  subscribeColorCapabilityChange,
   VideoColorController
 } from '../../core/player/VideoColorController';
 import {
@@ -218,6 +220,10 @@ import {
   SpeedLockHintMode
 } from '../player/PlayerGestureEngine';
 import { StoryCenterGestureHudOverlay, StorySpeedHudOverlay } from './StoryGestureOverlay';
+import {
+  LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP,
+  resolveLongPressHudAutoHideDelayMs
+} from '../player/PlayerLongPressHudPolicy';
 import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
 import {
   PlayerControlLayoutConfig,
@@ -644,6 +650,7 @@ export struct StoryPage {
   private willDisappearPending: boolean = false;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
+  private colorCapUnsub: () => void = () => {};
 
   private isStillTopDestination(): boolean {
     if (this.ownStackIndex < 0) {
@@ -4428,6 +4435,15 @@ export struct StoryPage {
     return this.gestureHud.longPressEnteredFromLocked && this.storySpeedUnlockModeNow() !== 'long_press';
   }
 
+  private storyLongPressHudAutoHideDelayNow(): number {
+    const cfg: AppSettings = PrefsStore.settings();
+    return resolveLongPressHudAutoHideDelayMs(
+      cfg.longPressHudAutoHideMode,
+      cfg.longPressHudAutoHideMs,
+      true
+    );
+  }
+
   private resetStorySpeed(): void {
     this.gestureHud.resetSpeedLockAll();
     this.playbackSpeed = 1.0;
@@ -5111,6 +5127,12 @@ export struct StoryPage {
     this.subCtrl.initFromPrefs();
     this.sponsorCtrl.initFromPrefs();
     this.syncDanmakuFromPrefs();
+    this.colorCapUnsub = subscribeColorCapabilityChange(() => {
+      if (!this.pageDisposed) {
+        this.syncActiveColorState();
+      }
+    });
+    this.syncActiveColorState();
     this.commentCtrl.sortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
     // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
@@ -5166,6 +5188,7 @@ export struct StoryPage {
       if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
         this.videoW = first.width;
         this.videoH = first.height;
+        this.syncActiveColorState();
       }
       // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量或评论/收藏计数，顺带并发补齐
       const firstBv: string = this.resolveItemBvid(first);
@@ -5223,6 +5246,7 @@ export struct StoryPage {
         if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
           this.videoW = first.width;
           this.videoH = first.height;
+          this.syncActiveColorState();
         }
         const firstBv: string = this.resolveItemBvid(first);
         const needFirstMeta: boolean = storyShouldPreloadFirstSlideMeta(first, this.actionCounts.needsDetailMeta(first));
@@ -5306,6 +5330,8 @@ export struct StoryPage {
     this.seekHaptics.reset();
     this.resetTwoFingerImmersiveState();
     this.mediaCtrl.release();
+    this.colorCapUnsub();
+    this.colorCapUnsub = () => {};
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.pendingAdvanceAfterDislikeIdx = -1;
@@ -7550,7 +7576,9 @@ export struct StoryPage {
                       renderH: this.slideRenderBox(item, this.slotVisualRev).h,
                       hdrActive: idx === this.currentIndex && this.isHdrActive,
                       hdrBrightnessVal: idx === this.currentIndex ? this.colorPlan.hdrBrightness : 0.0,
-                      hdrTypeVal: idx === this.currentIndex ? this.colorPlan.hdrType : HdrType.DEFAULT,
+                      hdrTypeVal: idx === this.currentIndex
+                        ? this.colorPlan.hdrType
+                        : (this.colorPlan.hdrType === HdrType.AIHDR ? HdrType.AIHDR : HdrType.DEFAULT),
                       colorSurfaceKind: this.resolveSlideColorKind(item.id, this.slotVisualRev),
                       vrActive: this.isSlideVrActive(item.id, this.slotVisualRev),
                       onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
@@ -7747,10 +7775,24 @@ export struct StoryPage {
                           if (vertRes.armed !== this.gestureHud.longPressUnlockArmed) {
                             this.gestureHud.longPressUnlockArmed = vertRes.armed;
                             Haptics.tick();
+                            if (vertRes.armed) {
+                              this.gestureHud.holdLongPressHudVisible();
+                            } else {
+                              this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
+                            }
+                          } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
+                            this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
                           }
                         } else if (vertRes.armed !== this.gestureHud.longPressLockArmed) {
                           this.gestureHud.longPressLockArmed = vertRes.armed;
                           Haptics.tick();
+                          if (vertRes.armed) {
+                            this.gestureHud.holdLongPressHudVisible();
+                          } else {
+                            this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
+                          }
+                        } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
+                          this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
                         }
                         if (cfg.longPressSlideSpeed) {
                           const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
@@ -7777,6 +7819,7 @@ export struct StoryPage {
                               }
                               Haptics.tick();
                             }
+                            this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
                           }
                         }
                       }
@@ -7801,7 +7844,7 @@ export struct StoryPage {
                           }
                           this.longPressStartX = this.lastTouchX;
                           this.longPressStartY = this.lastTouchY;
-                          this.gestureHud.beginLongPress(wasLocked);
+                          this.gestureHud.beginLongPress(wasLocked, this.storyLongPressHudAutoHideDelayNow());
                           const startSp: number = storyLongPressStartSpeed(wasLocked, this.playbackSpeed, this.speedBeforeBoost);
                           const bIdx: number = storyFindSpeedIdx(STORY_SPEEDS, startSp);
                           this.longPressBaseIdx = bIdx;
@@ -8660,6 +8703,7 @@ export struct StoryPage {
           hud: this.gestureHud,
           playbackSpeed: this.playbackSpeed,
           speedBeforeBoost: this.speedBeforeBoost,
+          stageW: this.storyViewportWidth(),
           topPad: storyComputeSpeedHudTopPad(this.topInset, this.hasStoryTopSecondRow(), this.hasStoryVrRow()),
           suppressLockedPill: (this.pureImmersiveMode || this.screenLocked) && this.isPlaying,
           useNativeGlass: this.useNativeStoryCtrlGlass(),
@@ -8965,6 +9009,9 @@ export struct StoryPage {
       }
       this.syncKeepScreenOnState(true);
       this.mediaCtrl.onShown();
+      const storyColorCfg: AppSettings = PrefsStore.settings();
+      refreshSystemAiHdrOnForeground(resolveScopedSdrColorMode(storyColorCfg.sdrFullColorMode, storyColorCfg.sdrFullColorStory));
+      this.syncActiveColorState();
       this.syncActiveContinuePlay(Math.max(0, this.currentMs), true);
       if (this.colorPlan.wantWideGamut) {
         SafeArea.enterWideGamut(this.wideGamutToken);

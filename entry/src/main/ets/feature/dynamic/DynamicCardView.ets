@@ -31,6 +31,8 @@ import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
 import { DynamicStatStore } from './DynamicStatStore';
 
+const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
+
 export interface DynBucketEntry {
   item: DynamicFeedItem;
   index: number;
@@ -396,10 +398,24 @@ export struct DynamicFeedCard {
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink(StorageKeys.SHOW_COVER_VIEW_COUNT) showCoverViewCount: boolean = SHOW_COVER_VIEW_COUNT_DEFAULT;
-  @StorageLink(StorageKeys.DYN_STAT_REV) dynStatRev: number = 0;
+  @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private likeAnimArmed: boolean = false;
+  @State private localStatRev: number = 0;
+  private lastStatSig: string = '';
+
+  aboutToAppear(): void {
+    this.lastStatSig = DynamicStatStore.statSignature(this.itemId);
+  }
+
+  private onDynStatRevChange(): void {
+    const nextSig: string = DynamicStatStore.statSignature(this.itemId);
+    if (nextSig !== this.lastStatSig) {
+      this.lastStatSig = nextSig;
+      this.localStatRev += 1;
+    }
+  }
 
   private cardBoxLayout(): DynamicFeedBoxLayout {
     return resolveDynamicFeedBoxLayout(
@@ -568,7 +584,7 @@ export struct DynamicFeedCard {
 
   private curItem(): DynamicFeedItem {
     const _rev: number = this.dynItemRev;
-    const _statRev: number = this.dynStatRev;
+    const _statRev: number = this.localStatRev;
     const seed: DynamicFeedItem = this.seedItem;
     let base: DynamicFeedItem = seed;
     if (_rev >= 0 && this.itemId !== '') {
@@ -1424,7 +1440,7 @@ export struct DynamicFeedCard {
                 lineHeightVal: 18.5,
                 maxLinesVal: 3,
                 enableLinks: true,
-                jumpLinks: item.jumpLinks ?? [],
+                jumpLinks: item.jumpLinks ?? EMPTY_JUMP_LINKS,
                 onLinkClick: (link: CommentJumpLink) => {
                   this.triggerInlineLink(link);
                 }
@@ -1490,7 +1506,7 @@ export struct DynamicFeedCard {
             lineHeightVal: 19,
             maxLinesVal: 3,
             enableLinks: true,
-            jumpLinks: item.jumpLinks ?? [],
+            jumpLinks: item.jumpLinks ?? EMPTY_JUMP_LINKS,
             onLinkClick: (link: CommentJumpLink) => {
               this.triggerInlineLink(link);
             }
@@ -1684,7 +1700,7 @@ export struct DynamicFeedCard {
           lineHeightVal: dense ? 16 : (compact ? 18 : (isLarge ? 21 : 19.5)),
           maxLinesVal: dense ? 2 : (compact ? 3 : (isLarge ? 6 : 4)),
           enableLinks: true,
-          jumpLinks: item.jumpLinks ?? [],
+          jumpLinks: item.jumpLinks ?? EMPTY_JUMP_LINKS,
           onLinkClick: (link: CommentJumpLink) => {
             this.triggerInlineLink(link);
           }
@@ -3037,7 +3053,7 @@ export struct DynamicFeedCard {
     .borderRadius(this.cardBoxLayout().cardRadius)
     .backgroundColor(this.cardShellBg())
     .border(this.cardShellBorder())
-    .shadow(this.cardBoxLayout().showShadow ? Mat.cardShadow(this.hdsOn) : undefined)
+    .shadow(this.cardBoxLayout().showShadow ? Mat.feedCardShadow(this.hdsOn) : undefined)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.cardBoxLayout().continuous ? 0.99 : (this.layoutMode === 'large' ? 0.985 : 0.975) })
     .onClick(() => {
       if ((Date.now() - this.lastInlineLinkTapAt) < 280 || (Date.now() - this.lastImageLongPressAt) < 600) {

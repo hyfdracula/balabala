@@ -208,6 +208,28 @@ import {
 } from '../entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets';
 
 import {
+  LONG_PRESS_HUD_AUTO_HIDE_ALWAYS,
+  LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
+  LONG_PRESS_HUD_AUTO_HIDE_NON_FS,
+  LONG_PRESS_HUD_AUTO_HIDE_OFF,
+  LONG_PRESS_HUD_SCALE_DEFAULT,
+  LONG_PRESS_HUD_SCALE_MAX,
+  LONG_PRESS_HUD_SCALE_MIN,
+  defaultLongPressHudConfig,
+  detectLongPressHudContentPreset,
+  formatLongPressHudAutoHideMs,
+  formatLongPressHudSummary,
+  isLongPressHudDefaultConfig,
+  longPressHudAutoHideModeLabel,
+  longPressHudScaleQuickLabel,
+  normalizeLongPressHudAutoHideMode,
+  normalizeLongPressHudAutoHideMs,
+  normalizeLongPressHudScalePct,
+  resolveLongPressHudAutoHideDelayMs,
+  resolveLongPressHudMetrics
+} from '../entry/src/main/ets/feature/player/PlayerLongPressHudPolicy.ets';
+
+import {
   DEFAULT_SEARCH_LANDING_ORDER,
   DEFAULT_SEARCH_LANDING_ORDER_KEY,
   isDefaultSearchLandingOrder,
@@ -985,7 +1007,9 @@ import {
   resolveSubDialogFirstPageOutcome,
   mergeSubDialogRepliesPage,
   findSubDialogAnchorScrollIndex,
-  formatSubDialogSubtitle
+  formatSubDialogSubtitle,
+  estimateMainCommentHeightVp,
+  resolveDetailCommentWindow
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import {
   filterRelationUsersLocal,
@@ -1370,6 +1394,7 @@ import {
   formatSdrColorFallbackToast,
   hasAnySdrColorHardwareSupport,
   hasDisplayBt2020ColorSpace,
+  isNativeSystemAiHdrConfirmedReady,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
   normalizeSdrFullColorMode,
@@ -1381,6 +1406,7 @@ import {
   resolveScopedSdrColorMode,
   resolveVpeHardwareSupport,
   SDR_FULL_COLOR_AI_HDR,
+  SDR_FULL_COLOR_AI_HDR_INACTIVE,
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
@@ -2420,6 +2446,8 @@ import {
   needsActiveWindowExpansion,
   normalizeDynamicSwipeMode,
   reconcileDynamicUpIndexByMid,
+  resolveDynamicEffectiveViewportHeight,
+  resolveDynamicPerColumnMinVirtualize,
   resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
   resolveDynamicViewportWindowPolicy,
@@ -2682,10 +2710,12 @@ import {
   canUseCustomNavPageTransition,
   estimateSpringOvershootRatio,
   isBloomEnterNavRoute,
+  isBlurHeavyDynamicNavRoute,
   isDarkSurfaceNavRoute,
   resolveBloomCoordinatedDelayMs,
   resolveHeroSpringSpec,
   resolveNavPageChoreography,
+  resolveNavTransitionPriorityHoldMs,
   resolveShellTabChoreography,
   resolveSwiperSpringSpec,
   resolveTransitionSettleWaitCapMs,
@@ -46014,11 +46044,17 @@ describe('Suite 241: Player Stage Overlay Touch Pass-Through & __Common__ Hit-Te
     }
   });
 
-  it('guards all pass-through overlay custom components across PlayerPage, LivePlayerPage & StoryPage against missing hitTestBehavior on outer modifier chains (#648)', () => {
+  it('guards all pass-through overlay custom components across PlayerPage, LivePlayerPage & StoryPage against missing hitTestBehavior on outer modifier chains (#648 #659)', () => {
     const passThroughOverlays = new Set<string>([
       'PlayerCenterGestureHudOverlay',
       'PlayerSpeedHudOverlay',
       'PlayerSubtitleOverlay',
+      'PlayerPortraitToLandscapeOverlay',
+      'PlayerVolumePanelHost',
+      'StoryCenterGestureHudOverlay',
+      'StorySpeedHudOverlay',
+      'StorySubtitleOverlay',
+      'StorySponsorPillOverlay',
       'DanmakuOverlay',
       'PlayerFsClockFloatingBadge',
       'TopGradientBlurBackdrop'
@@ -46029,11 +46065,23 @@ describe('Suite 241: Player Stage Overlay Touch Pass-Through & __Common__ Hit-Te
       'entry/src/main/ets/feature/story/StoryPage.ets'
     ];
 
-    for (const rel of hostFiles) {
+    const collectEtsFiles = (dir: string, out: string[] = []): string[] => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          collectEtsFiles(full, out);
+        } else if (ent.name.endsWith('.ets')) {
+          out.push(path.relative(REPO_ROOT, full).replace(/\\/g, '/'));
+        }
+      }
+      return out;
+    };
+
+    const assertNoUnguardedCommonWrapper = (rel: string, targets: Set<string>): void => {
       const lines = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const m = lines[i].match(/^\s*([A-Z][A-Za-z0-9_]*)\s*\(\s*\{/);
-        if (!m || !passThroughOverlays.has(m[1])) {
+        if (!m || !targets.has(m[1])) {
           continue;
         }
         const comp = m[1];
@@ -46076,10 +46124,20 @@ describe('Suite 241: Player Stage Overlay Touch Pass-Through & __Common__ Hit-Te
             joined.includes('.hitTestBehavior(HitTestMode.None)') ||
               joined.includes('.hitTestBehavior(HitTestMode.Transparent)'),
             true,
-            `${rel}:${i + 1} ${comp} has outer modifiers (${joined}) without explicit HitTestMode.None/Transparent (__Common__ touch-swallowing trap #648)`
+            `${rel}:${i + 1} ${comp} has outer modifiers (${joined}) without explicit HitTestMode.None/Transparent (__Common__ touch-swallowing trap #648 #659)`
           );
         }
       }
+    };
+
+    for (const rel of hostFiles) {
+      assertNoUnguardedCommonWrapper(rel, passThroughOverlays);
+    }
+
+    const topMaskOnly = new Set<string>(['TopGradientBlurBackdrop']);
+    const allEtsFiles = collectEtsFiles(path.join(REPO_ROOT, 'entry/src/main/ets'));
+    for (const rel of allEtsFiles) {
+      assertNoUnguardedCommonWrapper(rel, topMaskOnly);
     }
   });
 });
@@ -48175,7 +48233,7 @@ describe('Suite 255: Story & Player Long-Press Horizontal Speed Slide Setting Ga
 
     const moveBoostIdx = storySrc.indexOf('const swipeUnlock: boolean = this.isStorySwipeUnlockActive();');
     assert.ok(moveBoostIdx >= 0);
-    const moveBoostBlock = storySrc.slice(Math.max(0, moveBoostIdx - 220), moveBoostIdx + 1600);
+    const moveBoostBlock = storySrc.slice(Math.max(0, moveBoostIdx - 220), moveBoostIdx + 2400);
     assert.equal(moveBoostBlock.includes('if (cfg.longPressSlideSpeed)'), true);
     assert.equal(moveBoostBlock.includes('playerComputeClampedLongPressSpeedStep('), true);
     assert.ok(
@@ -48184,15 +48242,17 @@ describe('Suite 255: Story & Player Long-Press Horizontal Speed Slide Setting Ga
     );
 
     assert.equal(storyOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true'), true);
-    assert.equal(storyOverlaySrc.includes('if (this.isSlideSpeedEnabled())'), true);
+    assert.equal(storyOverlaySrc.includes('this.isSlideSpeedEnabled() && cfg.longPressHudShowSpeeds'), true);
     assert.equal(storyOverlaySrc.includes('playerFormatLongPressHudHint('), true);
-    assert.equal(storyOverlaySrc.includes('playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), true)'), true);
+    assert.equal(storyOverlaySrc.includes('.height(this.longPressHudMetricsNow().hostHeight)'), true);
     assert.equal(storyOverlaySrc.includes("'左右调速 · '"), false);
 
     assert.equal(playerOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true'), true);
     assert.equal(playerOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideUpLock : true'), true);
+    assert.equal(playerOverlaySrc.includes('this.isSlideSpeedEnabled() && cfg.longPressHudShowSpeeds'), true);
+    assert.equal(playerOverlaySrc.includes('this.isSlideUpLockEnabled() && cfg.longPressHudShowHint'), true);
     assert.equal(playerOverlaySrc.includes('playerFormatLongPressHudHint('), true);
-    assert.equal(playerOverlaySrc.includes('playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), this.isSlideUpLockEnabled())'), true);
+    assert.equal(playerOverlaySrc.includes('.height(this.longPressHudMetricsNow().hostHeight)'), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     for (const [name, src] of [
@@ -49474,11 +49534,12 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     assert.equal(shouldEnableTransitionRenderGroup('settings', false, true), true);
     assert.equal(shouldEnableTransitionRenderGroup('settings_player', false, true), true);
 
-    // ShellPage ('') and static detail routes ('dynamic_detail', 'up_space'): cache offscreen bitmap on push & pop
-    assert.equal(shouldEnableTransitionRenderGroup('', true, true), true);
-    assert.equal(shouldEnableTransitionRenderGroup('', false, false), true);
-    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', true, false), true);
-    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', false, true), true);
+    // Blur-heavy dynamic roots ('', 'dynamic_detail', 'article_detail') disable renderGroup per #661 Rosen A/B proof (avoiding 148ms POP spike), while static routes ('up_space') retain renderGroup
+    assert.equal(shouldEnableTransitionRenderGroup('', true, true), false);
+    assert.equal(shouldEnableTransitionRenderGroup('', false, false), false);
+    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', true, false), false);
+    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', false, true), false);
+    assert.equal(shouldEnableTransitionRenderGroup('article_detail', true, false), false);
     assert.equal(shouldEnableTransitionRenderGroup('up_space', true, false), true);
 
     // Tightened spring choreography avoids sluggish tail while keeping vivid spring quality
@@ -50670,6 +50731,628 @@ describe('Suite 268: Comment-Aware Auto-Play-Next Arbitration, Related Countdown
       ['PlayerAutoNextOverlay.ets', overlaySrc],
       ['PlayerMoreOptionsSheet.ets', moreSrc],
       ['SettingsPlayerPages.ets', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridging & Multi-Surface Capability Sync (#658)
+// ============================================================================
+describe('Suite 269: AI-HDR Native Readiness Arbitration, Auto VPE BT.2020 Bridging & Multi-Surface Capability Sync (#658)', () => {
+  it('accurately determines whether native OS HdrType.AIHDR is confirmed active vs compat-only/system-off', () => {
+    assert.equal(isNativeSystemAiHdrConfirmedReady(true, true, true, true, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(true, null, true, false, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(true, false, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, false, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, true, false, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, false, true, true), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, true, false, false, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, false), true);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, null, true, true, true), false);
+    assert.equal(isNativeSystemAiHdrConfirmedReady(false, false, true, true, false), false);
+  });
+
+  it('auto-bridges inactive/compat-only AI-HDR to real hardware VPE BT.2020 on <=3000px videos while keeping 4K/native-HDR/honest-hint boundaries', () => {
+    const mate90Base = {
+      rawMode: SDR_FULL_COLOR_AI_HDR,
+      nativeHdrActive: false,
+      vrActive: false,
+      audioOnly: false,
+      videoW: 1920,
+      videoH: 1080,
+      aiHdrSupported: true,
+      vpeHardwareSupported: true,
+      vpeRuntimeFailed: false,
+      aiHdrNativeReady: false
+    };
+
+    const bridged1080 = resolvePureColorPlan(mate90Base);
+    assert.deepEqual(bridged1080, {
+      surfaceKind: 'vpe',
+      hdrBrightness: 1.0,
+      hdrKind: 'default',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_VPE_BT2020
+    });
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, bridged1080.effectiveMode), true);
+
+    const bridgedInit = resolvePureColorPlan({ ...mate90Base, videoW: 0, videoH: 0 });
+    assert.equal(bridgedInit.surfaceKind, 'vpe');
+    assert.equal(bridgedInit.effectiveMode, SDR_FULL_COLOR_VPE_BT2020);
+
+    const inactive4k = resolvePureColorPlan({ ...mate90Base, videoW: 3840, videoH: 2160 });
+    assert.deepEqual(inactive4k, {
+      surfaceKind: 'direct',
+      hdrBrightness: 1.0,
+      hdrKind: 'aihdr',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_AI_HDR_INACTIVE
+    });
+    assert.equal(shouldBypassVideoStageBlurForHdr(false, inactive4k.effectiveMode), false);
+
+    const vpeFailed = resolvePureColorPlan({ ...mate90Base, vpeRuntimeFailed: true });
+    assert.equal(vpeFailed.surfaceKind, 'direct');
+    assert.equal(vpeFailed.hdrKind, 'aihdr');
+    assert.equal(vpeFailed.effectiveMode, SDR_FULL_COLOR_AI_HDR_INACTIVE);
+
+    const noVpe = resolvePureColorPlan({ ...mate90Base, vpeHardwareSupported: false });
+    assert.equal(noVpe.surfaceKind, 'direct');
+    assert.equal(noVpe.effectiveMode, SDR_FULL_COLOR_AI_HDR_INACTIVE);
+
+    const nativeReady = resolvePureColorPlan({ ...mate90Base, aiHdrNativeReady: true });
+    assert.deepEqual(nativeReady, {
+      surfaceKind: 'direct',
+      hdrBrightness: 1.0,
+      hdrKind: 'aihdr',
+      wantWideGamut: false,
+      effectiveMode: SDR_FULL_COLOR_AI_HDR
+    });
+
+    const nativeHdrWin = resolvePureColorPlan({ ...mate90Base, nativeHdrActive: true });
+    assert.equal(nativeHdrWin.surfaceKind, 'direct');
+    assert.equal(nativeHdrWin.effectiveMode, 'native_hdr');
+    assert.equal(resolvePureColorPlan({ ...mate90Base, vrActive: true }).effectiveMode, SDR_FULL_COLOR_OFF);
+    assert.equal(resolvePureColorPlan({ ...mate90Base, audioOnly: true }).effectiveMode, SDR_FULL_COLOR_OFF);
+
+    const vpe4kInactiveAi = resolvePureColorPlan({
+      ...mate90Base,
+      rawMode: SDR_FULL_COLOR_VPE_BT2020,
+      videoW: 3840,
+      videoH: 2160
+    });
+    assert.equal(vpe4kInactiveAi.surfaceKind, 'direct');
+    assert.equal(vpe4kInactiveAi.hdrKind, 'aihdr');
+    assert.equal(vpe4kInactiveAi.effectiveMode, SDR_FULL_COLOR_AI_HDR_INACTIVE);
+  });
+
+  it('produces truthful hints and toasts for auto-bridged VPE and inactive system AI-HDR (never falsely claims active)', () => {
+    const bothCaps = { aiHdrSupported: true, vpeHardwareSupported: true };
+    const aiOnlyCaps = { aiHdrSupported: true, vpeHardwareSupported: false };
+
+    const bridgedHint = sdrFullColorStatusHint(SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_VPE_BT2020, false);
+    assert.equal(bridgedHint.includes('VPE BT.2020') && bridgedHint.includes('未激活'), true);
+
+    const inactiveHint = sdrFullColorStatusHint(SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false);
+    assert.equal(inactiveHint.includes('未激活') && !inactiveHint.includes('已生效'), true);
+
+    const toolbox4kAi = sdrFullColorToolboxStatusHint(
+      SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false, bothCaps, 3840, 2160
+    );
+    assert.equal(toolbox4kAi.includes('超 3000px') && toolbox4kAi.includes('未激活'), true);
+
+    const toolbox4kVpe = sdrFullColorToolboxStatusHint(
+      SDR_FULL_COLOR_VPE_BT2020, SDR_FULL_COLOR_AI_HDR_INACTIVE, false, bothCaps, 3840, 2160
+    );
+    assert.equal(toolbox4kVpe.includes('超 3000px') && toolbox4kVpe.includes('未激活'), true);
+
+    const toolboxNoVpe = sdrFullColorToolboxStatusHint(
+      SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false, aiOnlyCaps, 1920, 1080
+    );
+    assert.equal(toolboxNoVpe.includes('未激活') && !toolboxNoVpe.includes('已生效'), true);
+
+    assert.equal(
+      formatSdrColorApplyToast(SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_VPE_BT2020, false).includes('VPE BT.2020'),
+      true
+    );
+    const inactiveToast = formatSdrColorApplyToast(SDR_FULL_COLOR_AI_HDR, SDR_FULL_COLOR_AI_HDR_INACTIVE, false);
+    assert.equal(inactiveToast.includes('未激活') && !inactiveToast.includes('已开启全彩增强'), true);
+    assert.equal(
+      formatSdrColorFallbackToast('vpe', SDR_FULL_COLOR_AI_HDR_INACTIVE).includes('系统侧开启'),
+      true
+    );
+  });
+
+  it('verifies capability subscription bus, Story cold-start sync, preloaded slide HdrType guard, Live VPE fg surface & zero Emoji (#658)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/core/player/VideoColorRules.ets');
+    const ctrlSrc = read('entry/src/main/ets/core/player/VideoColorController.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const setSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+
+    assert.equal(ctrlSrc.includes('export function subscribeColorCapabilityChange('), true);
+    assert.equal(ctrlSrc.includes('export function refreshSystemAiHdrOnForeground('), true);
+    assert.equal(ctrlSrc.includes('export function isSystemAiHdrProbeDone('), true);
+    assert.equal(ctrlSrc.includes('isNativeSystemAiHdrConfirmedReady('), true);
+    assert.equal(ctrlSrc.includes('aiHdrNativeReady: aiHdrNativeReady'), true);
+    assert.equal(ctrlSrc.includes('releaseGlobalSysAiHdrSubscriptionIfIdle()'), true);
+
+    for (const [name, src] of [
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['StoryPage.ets', storySrc],
+      ['InAppPip.ets', pipSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('this.colorCapUnsub = subscribeColorCapabilityChange('), true, name + ' must subscribe to capability bus');
+      assert.equal(src.includes('this.colorCapUnsub();'), true, name + ' must unsubscribe capability bus in cleanup');
+      assert.equal(src.includes('refreshSystemAiHdrOnForeground('), true, name + ' must refresh system AI-HDR on foreground');
+    }
+
+    const storyAppearStart = storySrc.indexOf('aboutToAppear(): void {');
+    const storyAppearEnd = storySrc.indexOf('aboutToDisappear(): void {', storyAppearStart);
+    const storyAppearBody = storySrc.slice(storyAppearStart, storyAppearEnd);
+    assert.equal(storyAppearBody.includes('this.syncActiveColorState();'), true, 'StoryPage.aboutToAppear must initialize colorPlan before first slide mounts');
+    assert.equal(
+      storySrc.includes('this.colorPlan.hdrType === HdrType.AIHDR ? HdrType.AIHDR : HdrType.DEFAULT'),
+      true,
+      'StoryPage preloaded slides must avoid premature DisableVpeVideo when AI-HDR is active'
+    );
+
+    assert.equal(
+      liveSrc.includes('this.avCtrl.handleForegroundReturn(this.colorHost.effectiveSurfaceId(this.surfaceId))'),
+      true,
+      'LivePlayerPage.onShown must pass effectiveSurfaceId to handleForegroundReturn'
+    );
+
+    const setShownIdx = setSrc.lastIndexOf('.onShown(() => {');
+    assert.equal(setSrc.slice(setShownIdx).includes('this.refreshSdrColorCapabilities(false);'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['VideoColorRules.ets', rulesSrc],
+      ['VideoColorController.ets', ctrlSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['StoryPage.ets', storySrc],
+      ['InAppPip.ets', pipSrc],
+      ['SettingsPlayerPages.ets', setSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 270: Dynamic Multi-Column Enter/Exit Frame-Drop Governance, Reconciled Rosen Policy & Sibling ArticleDetailPage (#661)
+// ============================================================================
+describe('Suite 270: Dynamic Multi-Column Enter/Exit Frame-Drop Governance, Reconciled Rosen Policy & Sibling ArticleDetailPage (#661)', () => {
+  it('converts total virtualization threshold to per-column threshold, deducts header height, and tightens multi-column overscan', () => {
+    assert.equal(resolveDynamicPerColumnMinVirtualize(4, 1), 4);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(6, 2), 3);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(9, 3), 3);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(10, 4), 3);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(4, 2), 2);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(2, 1), 2);
+    assert.equal(resolveDynamicPerColumnMinVirtualize(0, 2), 2);
+
+    assert.equal(resolveDynamicEffectiveViewportHeight(844, 0, 220), 624);
+    assert.equal(resolveDynamicEffectiveViewportHeight(844, 100, 220), 724);
+    assert.equal(resolveDynamicEffectiveViewportHeight(844, 260, 220), 844);
+    assert.equal(resolveDynamicEffectiveViewportHeight(400, 0, 300), 240);
+
+    const single = resolveDynamicViewportWindowPolicy(1, false, 844);
+    const dual = resolveDynamicViewportWindowPolicy(2, false, 844);
+    const triple = resolveDynamicViewportWindowPolicy(3, false, 844);
+    assert.ok(dual.overscanVp < single.overscanVp, 'multi-column overscan should be tighter than single-column');
+    assert.ok(dual.overscanVp >= 180 && dual.overscanVp <= 260);
+    assert.equal(dual.overscanVp, triple.overscanVp);
+  });
+
+  it('virtualizes detail page main comments above the fold while preserving highlighted jump targets', () => {
+    const mkComment = (i: number) => ({
+      rpid: 'r_' + i,
+      oid: '1',
+      type: 11,
+      mid: 100 + i,
+      uname: 'u' + i,
+      avatar: '',
+      content: '这是一条测试评论内容用于估算高度' + i,
+      likeCount: i,
+      isLiked: false,
+      ctime: 1700000000 + i,
+      replyCount: i % 3 === 0 ? 4 : 0,
+      subReplies: [],
+      isTop: false,
+      isUpOwner: false,
+      level: 5
+    });
+    const hs: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const h = estimateMainCommentHeightVp(mkComment(i) as never, false);
+      assert.ok(h >= 90 && h <= 300);
+      hs.push(h);
+    }
+    assert.equal(estimateMainCommentHeightVp(mkComment(0) as never, true), 52);
+
+    const topWin = resolveDetailCommentWindow(hs, 8, 0, 480, 844, -1, 6);
+    assert.equal(topWin.startIdx, 0);
+    assert.ok(topWin.endIdx >= 4 && topWin.endIdx <= 10, `expected trimmed initial comments, got ${topWin.endIdx}`);
+    assert.ok(topWin.bottomSpacerVp > 0);
+
+    const jumpWin = resolveDetailCommentWindow(hs, 8, 0, 480, 844, 15, 6);
+    assert.ok(jumpWin.startIdx <= 15 && jumpWin.endIdx > 15);
+
+    const smallWin = resolveDetailCommentWindow(hs.slice(0, 5), 8, 0, 480, 844, -1, 6);
+    assert.deepEqual(smallWin, { startIdx: 0, endIdx: 5, topSpacerVp: 0, bottomSpacerVp: 0 });
+  });
+
+  it('produces per-item stat signatures and skips DynamicStatStore.bumpRev on unchanged detail merge', () => {
+    const reg = new DynamicStatRegistry();
+    const baseDyn = {
+      id: 'dyn_661_a',
+      type: 'DYNAMIC_TYPE_DRAW',
+      authorMid: 1001,
+      authorName: 'UP',
+      authorFace: '',
+      pubTime: '5分钟前',
+      pubAction: '',
+      text: 'hello',
+      images: [],
+      videoBvid: '',
+      videoAid: 0,
+      videoTitle: '',
+      videoCover: '',
+      videoDurationText: '',
+      videoPlayText: '',
+      likeCount: 42,
+      commentCount: 7,
+      forwardCount: 3,
+      isLiked: false,
+      commentOid: '1',
+      commentType: 11,
+      origAuthorName: '',
+      origText: '',
+      origVideoBvid: '',
+      origVideoTitle: '',
+      origVideoCover: ''
+    };
+    assert.equal(reg.statSignature('dyn_661_a'), '');
+    reg.recordServerItem(baseDyn as never, 1000);
+    const sig1 = reg.statSignature('dyn_661_a');
+    assert.ok(sig1.length > 0);
+
+    const sameDetail = { ...baseDyn, pubTime: '2026年12月26日 04:00' };
+    const unchanged = reg.mergeDetailItemWithChanged(baseDyn as never, sameDetail as never, 2000);
+    assert.equal(unchanged.changed, false);
+    assert.equal(reg.statSignature('dyn_661_a'), sig1);
+
+    const updatedDetail = { ...sameDetail, likeCount: 43 };
+    const changed = reg.mergeDetailItemWithChanged(baseDyn as never, updatedDetail as never, 3000);
+    assert.equal(changed.changed, true);
+    assert.notEqual(reg.statSignature('dyn_661_a'), sig1);
+
+    DynamicStatStore.clear();
+    DynamicStatStore.recordServerItem(baseDyn as never);
+    const revAfterSeed = Number(AppStorage.get(StorageKeys.DYN_STAT_REV) ?? 0);
+    DynamicStatStore.mergeDetailItem(baseDyn as never, sameDetail as never);
+    assert.equal(Number(AppStorage.get(StorageKeys.DYN_STAT_REV) ?? 0), revAfterSeed);
+    DynamicStatStore.mergeDetailItem(baseDyn as never, updatedDetail as never);
+    assert.equal(Number(AppStorage.get(StorageKeys.DYN_STAT_REV) ?? 0), revAfterSeed + 1);
+    assert.ok(DynamicStatStore.statSignature('dyn_661_a').startsWith('43|7|3|0|'));
+  });
+
+  it('eliminates underlay full-screen offscreen saveLayer, excludes blur-heavy roots from renderGroup & keeps priority hold tight', () => {
+    assert.equal(isBlurHeavyDynamicNavRoute(''), true);
+    assert.equal(isBlurHeavyDynamicNavRoute('dynamic_detail'), true);
+    assert.equal(isBlurHeavyDynamicNavRoute('article_detail'), true);
+    assert.equal(isBlurHeavyDynamicNavRoute('up_space'), false);
+    assert.equal(shouldEnableTransitionRenderGroup('', true, true), false);
+    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', true, false), false);
+    assert.equal(shouldEnableTransitionRenderGroup('article_detail', false, true), false);
+
+    for (const sp of [PAGE_SPEED_FAST, PAGE_SPEED_BALANCED, PAGE_SPEED_ELEGANT]) {
+      for (const m of [PAGE_MOTION_VIVID, PAGE_MOTION_CLASSIC]) {
+        const spec = resolveNavPageChoreography(sp, m, false);
+        assert.equal(spec.underlayOpacity, 1.0, `underlayOpacity must stay 1.0 to avoid full-screen saveLayer (${sp}/${m})`);
+        assert.ok(spec.push.fallbackMs < spec.navTimeoutMs, `push fallback must be < navTimeoutMs for ${sp}`);
+        assert.ok(spec.pop.fallbackMs < spec.navTimeoutMs, `pop fallback must be < navTimeoutMs for ${sp}`);
+        const pushHold = resolveNavTransitionPriorityHoldMs(spec.push);
+        const popHold = resolveNavTransitionPriorityHoldMs(spec.pop);
+        assert.ok(pushHold >= 220 && pushHold <= spec.push.fallbackMs);
+        assert.ok(popHold >= 220 && popHold <= spec.pop.fallbackMs);
+      }
+    }
+  });
+
+  it('guards #661 wiring across DynamicTabPage, DynamicCardView, DynamicDetailPage (#643 LazyForEach), sibling ArticleDetailPage, PageTransitionEngine & Index with zero Emoji', () => {
+    const tabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const detailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const articleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const statSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicStatStore.ets'), 'utf8');
+    const cmtHelpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PageTransitionEngine.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/PageTransitionPolicy.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    assert.equal(tabSrc.includes('resolveDynamicPerColumnMinVirtualize(policy.minVirtualizeCount, cols)'), true);
+    assert.equal(tabSrc.includes('resolveDynamicEffectiveViewportHeight('), true);
+    assert.equal(cardSrc.includes("@Watch('onDynStatRevChange') dynStatRev"), true);
+    assert.equal(cardSrc.includes('DynamicStatStore.statSignature(this.itemId)'), true);
+    assert.equal(cardSrc.includes('Mat.feedCardShadow(this.hdsOn)'), true);
+    assert.equal(cardSrc.includes('Mat.cardShadow('), false);
+    assert.equal(cardSrc.includes('EMPTY_JUMP_LINKS'), true);
+
+    // DynamicDetailPage keeps #643 List + LazyForEach + @Reusable while adding #661 settle wait & EMPTY_JUMP_LINKS
+    assert.equal(detailSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(detailSrc.includes('EMPTY_JUMP_LINKS'), true);
+    assert.equal(detailSrc.includes('await Motion.awaitTransitionSettle(500);'), true);
+    const loadCommentsIdx = detailSrc.indexOf('private async loadComments(): Promise<void> {');
+    assert.equal(detailSrc.slice(loadCommentsIdx, loadCommentsIdx + 1600).includes('await Motion.awaitTransitionSettle(500);'), true);
+
+    // Sibling ArticleDetailPage elevates Scroll comments via resolveDetailCommentWindow + settle wait + EMPTY_JUMP_LINKS
+    assert.equal(articleSrc.includes('resolveDetailCommentWindow('), true);
+    assert.equal(articleSrc.includes('this.visibleArticleComments()'), true);
+    assert.equal(articleSrc.includes('await Motion.awaitTransitionSettle(500);'), true);
+    assert.equal(articleSrc.includes('EMPTY_JUMP_LINKS'), true);
+
+    assert.equal(statSrc.includes('mergeDetailItemWithChanged('), true);
+    assert.equal(engineSrc.includes('animateUnderlayOpacity'), true);
+    assert.equal(engineSrc.includes('resolveNavTransitionPriorityHoldMs(stepSpec)'), true);
+    assert.equal(indexSrc.includes('await Motion.awaitTransitionSettle(960);'), true);
+    assert.equal(indexSrc.includes('PageTransitionEngine.isTransitionInFlight()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicTabPage.ets', tabSrc],
+      ['DynamicCardView.ets', cardSrc],
+      ['DynamicDetailPage.ets', detailSrc],
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicStatStore.ets', statSrc],
+      ['CommentThreadHelpers.ets', cmtHelpSrc],
+      ['PageTransitionEngine.ets', engineSrc],
+      ['PageTransitionPolicy.ets', policySrc],
+      ['Index.ets', indexSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 271: Long-Press Speed HUD Size, Content & Hold-Phase Auto-Hide (#662)
+// ============================================================================
+describe('Suite 271: Long-Press Speed HUD Size, Content & Hold-Phase Auto-Hide (#662)', () => {
+  it('normalizes scale, content presets, auto-hide scope/delay and preserves legacy 100% defaults (#662)', () => {
+    const def = defaultLongPressHudConfig();
+    assert.equal(def.scalePct, 100);
+    assert.equal(def.showSpeeds, true);
+    assert.equal(def.showHint, true);
+    assert.equal(def.autoHideMode, 'off');
+    assert.equal(def.autoHideMs, 1500);
+    assert.equal(isLongPressHudDefaultConfig(100, true, true, 'off', 1500), true);
+    assert.equal(isLongPressHudDefaultConfig(85, true, true, 'off', 1500), false);
+    assert.equal(isLongPressHudDefaultConfig(100, false, true, 'off', 1500), false);
+    assert.equal(isLongPressHudDefaultConfig(100, true, true, 'non_fullscreen', 1500), false);
+
+    assert.equal(normalizeLongPressHudScalePct(undefined), LONG_PRESS_HUD_SCALE_DEFAULT);
+    assert.equal(normalizeLongPressHudScalePct(Number.NaN), LONG_PRESS_HUD_SCALE_DEFAULT);
+    assert.equal(normalizeLongPressHudScalePct(30), LONG_PRESS_HUD_SCALE_MIN);
+    assert.equal(normalizeLongPressHudScalePct(180), LONG_PRESS_HUD_SCALE_MAX);
+    assert.equal(normalizeLongPressHudScalePct(84.6), 85);
+
+    assert.equal(normalizeLongPressHudAutoHideMode(undefined), LONG_PRESS_HUD_AUTO_HIDE_OFF);
+    assert.equal(normalizeLongPressHudAutoHideMode('bogus'), LONG_PRESS_HUD_AUTO_HIDE_OFF);
+    assert.equal(normalizeLongPressHudAutoHideMode('non_fullscreen'), LONG_PRESS_HUD_AUTO_HIDE_NON_FS);
+    assert.equal(normalizeLongPressHudAutoHideMode('always'), LONG_PRESS_HUD_AUTO_HIDE_ALWAYS);
+
+    assert.equal(normalizeLongPressHudAutoHideMs(undefined), LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT);
+    assert.equal(normalizeLongPressHudAutoHideMs(200), 800);
+    assert.equal(normalizeLongPressHudAutoHideMs(9999), 5000);
+    assert.equal(normalizeLongPressHudAutoHideMs(1540), 1500);
+
+    assert.equal(resolveLongPressHudAutoHideDelayMs('off', 1500, false), 0);
+    assert.equal(resolveLongPressHudAutoHideDelayMs('off', 1500, true), 0);
+    assert.equal(resolveLongPressHudAutoHideDelayMs('non_fullscreen', 1500, false), 1500);
+    assert.equal(resolveLongPressHudAutoHideDelayMs('non_fullscreen', 1500, true), 0);
+    assert.equal(resolveLongPressHudAutoHideDelayMs('always', 2000, false), 2000);
+    assert.equal(resolveLongPressHudAutoHideDelayMs('always', 2000, true), 2000);
+
+    assert.equal(detectLongPressHudContentPreset(true, true), 'full');
+    assert.equal(detectLongPressHudContentPreset(true, false), 'speeds_only');
+    assert.equal(detectLongPressHudContentPreset(false, true), 'hint_only');
+    assert.equal(detectLongPressHudContentPreset(false, false), 'minimal');
+
+    assert.equal(longPressHudScaleQuickLabel(70), '超小 70%');
+    assert.equal(longPressHudScaleQuickLabel(85), '紧凑 85%');
+    assert.equal(longPressHudScaleQuickLabel(100), '标准 100%');
+    assert.equal(longPressHudScaleQuickLabel(115), '放大 115%');
+    assert.equal(longPressHudScaleQuickLabel(95), '95%');
+    assert.equal(longPressHudAutoHideModeLabel('non_fullscreen'), '仅非全屏自动隐藏');
+    assert.equal(formatLongPressHudAutoHideMs(1500), '1.5 秒');
+    assert.equal(formatLongPressHudAutoHideMs(2000), '2 秒');
+    assert.equal(formatLongPressHudSummary(100, true, true, 'off', 1500), '100% · 完整 · 常驻');
+    assert.equal(
+      formatLongPressHudSummary(75, false, false, 'non_fullscreen', 1500),
+      '75% · 极简仅倍速 · 非全屏 1.5s 隐藏'
+    );
+    assert.equal(
+      formatLongPressHudSummary(85, true, false, 'always', 2000),
+      '85% · 倍速+档位 · 全场景 2s 隐藏'
+    );
+  });
+
+  it('computes dynamic HUD metrics, compact minimal pill geometry & narrow-viewport host clamping (#662)', () => {
+    const legacy = resolveLongPressHudMetrics(100, true, true, 391, false);
+    assert.equal(legacy.effectiveScale, 1.0);
+    assert.equal(legacy.rowCount, 3);
+    assert.equal(legacy.isMinimalPill, false);
+    assert.equal(legacy.mainIconSize, 14);
+    assert.equal(legacy.mainFontSize, 12);
+    assert.equal(legacy.speedFontSize, 10.5);
+    assert.equal(legacy.hintFontSize, 10.5);
+    assert.equal(legacy.padH, 14);
+    assert.equal(legacy.padV, 7);
+    assert.equal(legacy.borderRadius, 16);
+    assert.equal(legacy.hostHeight, 94);
+    assert.ok(legacy.hostWidth <= 379 && legacy.hostWidth >= 240);
+
+    const minimalSmall = resolveLongPressHudMetrics(70, false, false, 391, false);
+    assert.equal(minimalSmall.rowCount, 1);
+    assert.equal(minimalSmall.isMinimalPill, true);
+    assert.equal(minimalSmall.borderRadius, 999);
+    assert.ok(minimalSmall.hostHeight < 46, 'minimal small hostHeight must be compact, got ' + minimalSmall.hostHeight);
+    assert.ok(minimalSmall.hostHeight < legacy.hostHeight * 0.52);
+
+    const big = resolveLongPressHudMetrics(130, true, true, 844, false);
+    assert.equal(big.effectiveScale, 1.3);
+    assert.ok(big.hostHeight > legacy.hostHeight);
+    assert.ok(big.hostWidth > legacy.hostWidth);
+
+    const narrow = resolveLongPressHudMetrics(130, true, true, 240, false);
+    assert.ok(narrow.effectiveScale < 1.0, 'narrow stage must clamp scale to prevent wrapping');
+    assert.ok(narrow.hostWidth <= 228, 'narrow hostWidth must stay inside stageW - 12');
+
+    const storyLegacy = resolveLongPressHudMetrics(100, true, true, 391, true);
+    assert.equal(storyLegacy.padH, 16);
+    assert.equal(storyLegacy.padV, 8);
+    assert.equal(storyLegacy.speedFontSize, 11);
+    assert.equal(storyLegacy.speedRowSpace, 8);
+  });
+
+  it('drives PlayerGestureHudModel hold-phase auto-hide, speed-change wake, lock-arm hold & timer cleanup (#662)', async () => {
+    const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const hudStay = new PlayerGestureHudModel();
+    hudStay.beginLongPress(false, 0);
+    assert.equal(hudStay.longPressBoosting, true);
+    assert.equal(hudStay.longPressHudVisible, true);
+    await waitMs(40);
+    assert.equal(hudStay.longPressHudVisible, true);
+    hudStay.clearLongPressActiveFlags();
+    assert.equal(hudStay.longPressBoosting, false);
+    assert.equal(hudStay.longPressHudVisible, false);
+
+    const hudAuto = new PlayerGestureHudModel();
+    hudAuto.beginLongPress(false, 35);
+    assert.equal(hudAuto.longPressBoosting, true);
+    assert.equal(hudAuto.longPressHudVisible, true);
+    await waitMs(65);
+    assert.equal(hudAuto.longPressBoosting, true, 'speed boost must remain active after HUD auto-hides');
+    assert.equal(hudAuto.longPressHudVisible, false, 'HUD must auto-hide after configured delay');
+
+    hudAuto.wakeLongPressHud(45);
+    assert.equal(hudAuto.longPressHudVisible, true);
+
+    hudAuto.longPressLockArmed = true;
+    hudAuto.holdLongPressHudVisible();
+    await waitMs(75);
+    assert.equal(hudAuto.longPressHudVisible, true, 'HUD must stay visible while lock zone is armed');
+
+    hudAuto.longPressLockArmed = false;
+    hudAuto.wakeLongPressHud(35);
+    assert.equal(hudAuto.longPressHudVisible, true);
+    await waitMs(65);
+    assert.equal(hudAuto.longPressHudVisible, false, 'HUD must re-hide after disarming lock');
+
+    hudAuto.beginKeyboardSpeedBoost(false);
+    assert.equal(hudAuto.keyboardSpeedBoosting, true);
+    assert.equal(hudAuto.longPressHudVisible, true);
+    hudAuto.disposeTimers();
+    hudAuto.clearLongPressActiveFlags();
+    assert.equal(hudAuto.longPressHudVisible, false);
+  });
+
+  it('guards full persistence, narrow playback domain, overlays, Settings/Toolbox UI, search & zero Emoji (#662)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/feature/player/PlayerLongPressHudPolicy.ets');
+    const engineSrc = read('entry/src/main/ets/feature/player/PlayerGestureEngine.ets');
+    const playerOverlaySrc = read('entry/src/main/ets/feature/player/PlayerGestureOverlay.ets');
+    const storyOverlaySrc = read('entry/src/main/ets/feature/story/StoryGestureOverlay.ets');
+    const playerPageSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storyPageSrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const sheetSrc = read('entry/src/main/ets/feature/settings/LongPressHudConfigSheet.ets');
+    const gesturePageSrc = read('entry/src/main/ets/feature/settings/SettingsGesturePage.ets');
+    const moreSheetSrc = read('entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    const newFields = [
+      'longPressHudScalePct',
+      'longPressHudShowSpeeds',
+      'longPressHudShowHint',
+      'longPressHudAutoHideMode',
+      'longPressHudAutoHideMs'
+    ];
+    for (const field of newFields) {
+      assert.equal(classifyPrefsFieldDomain(field), 'playback', field + ' must map to playback domain');
+      assert.equal(prefsSrc.includes(field + ':'), true, 'PrefsStore must declare ' + field);
+      assert.equal(prefsSrc.includes('out.' + field + ' ='), true, 'PrefsStore.loadSettings must merge ' + field);
+      assert.equal(backupSrc.includes("'" + field + "'"), true, 'PrefsBackupHelper must recognize ' + field);
+    }
+
+    assert.equal(keysSrc.includes("LONG_PRESS_HUD_SCALE_PCT: string = 'longPressHudScalePct'"), true);
+    assert.equal(keysSrc.includes("LONG_PRESS_HUD_SHOW_SPEEDS: string = 'longPressHudShowSpeeds'"), true);
+    assert.equal(keysSrc.includes("LONG_PRESS_HUD_SHOW_HINT: string = 'longPressHudShowHint'"), true);
+    assert.equal(keysSrc.includes("LONG_PRESS_HUD_AUTO_HIDE_MODE: string = 'longPressHudAutoHideMode'"), true);
+    assert.equal(keysSrc.includes("LONG_PRESS_HUD_AUTO_HIDE_MS: string = 'longPressHudAutoHideMs'"), true);
+
+    assert.equal(playerOverlaySrc.includes('this.hud.longPressBoosting && this.hud.longPressHudVisible'), true);
+    assert.equal(playerOverlaySrc.includes('!this.hud.longPressBoosting && this.isLockedPillVisibleNow()'), true);
+    assert.equal(playerOverlaySrc.includes('.width(this.longPressHudMetricsNow().hostWidth)'), true);
+    assert.equal(playerOverlaySrc.includes('.height(this.longPressHudMetricsNow().hostHeight)'), true);
+
+    assert.equal(storyOverlaySrc.includes('this.hud.longPressBoosting && this.hud.longPressHudVisible'), true);
+    assert.equal(storyOverlaySrc.includes('!this.hud.longPressBoosting && this.isLockedPillShowing()'), true);
+    assert.equal(storyOverlaySrc.includes('.width(this.longPressHudMetricsNow().hostWidth)'), true);
+    assert.equal(storyOverlaySrc.includes('.height(this.longPressHudMetricsNow().hostHeight)'), true);
+
+    assert.equal(playerPageSrc.includes('resolveLongPressHudAutoHideDelayMs('), true);
+    assert.equal(playerPageSrc.includes('this.gestureHud.holdLongPressHudVisible()'), true);
+    assert.equal(playerPageSrc.includes('this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow())'), true);
+    assert.equal(storyPageSrc.includes('resolveLongPressHudAutoHideDelayMs('), true);
+    assert.equal(storyPageSrc.includes('this.gestureHud.holdLongPressHudVisible()'), true);
+    assert.equal(storyPageSrc.includes('this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow())'), true);
+    assert.equal(storyPageSrc.includes('stageW: this.storyViewportWidth()'), true);
+
+    assert.equal(gesturePageSrc.includes(".id('settings_gesture_long_press_hud_row')"), true);
+    assert.equal(gesturePageSrc.includes("this.sheetKind === 'longPressHud'"), true);
+    assert.equal(sheetSrc.includes(".id('settings_gesture_long_press_hud_sheet')"), true);
+    assert.equal(sheetSrc.includes(".id('lp_hud_preview_canvas')"), true);
+    assert.equal(sheetSrc.includes(".id('lp_hud_scale_slider')"), true);
+    assert.equal(sheetSrc.includes(".id('lp_hud_toggle_speeds')"), true);
+    assert.equal(sheetSrc.includes(".id('lp_hud_toggle_hint')"), true);
+    assert.equal(sheetSrc.includes(".id('lp_hud_autohide_' + mode)"), true);
+    assert.equal(moreSheetSrc.includes(".id('player_more_long_press_hud_row')"), true);
+    assert.equal(moreSheetSrc.includes(".id('player_more_lp_hud_scale_' + pct)"), true);
+    assert.equal(moreSheetSrc.includes(".id('player_more_lp_hud_speeds')"), true);
+    assert.equal(moreSheetSrc.includes(".id('player_more_lp_hud_hint')"), true);
+    assert.equal(moreSheetSrc.includes(".id('player_more_lp_hud_hide_' + mode)"), true);
+
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_long_press_hud_style');
+    assert.ok(entry, 'sr_long_press_hud_style must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(entry!.route, 'settings_gesture');
+    assert.equal(entry!.anchorId, 'long_press_hud');
+    for (const q of ['长按倍速控件', '非全屏自动隐藏', '倍速浮层大小', '遮挡视频', '极简仅倍速']) {
+      assert.ok(matchSettingsSearchRank(entry!, q, false, false) > 0, 'search query must match: ' + q);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerLongPressHudPolicy.ets', policySrc],
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['PlayerGestureOverlay.ets', playerOverlaySrc],
+      ['StoryGestureOverlay.ets', storyOverlaySrc],
+      ['LongPressHudConfigSheet.ets', sheetSrc],
+      ['SettingsGesturePage.ets', gesturePageSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSheetSrc],
+      ['SettingsRegistry.ets', regSrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

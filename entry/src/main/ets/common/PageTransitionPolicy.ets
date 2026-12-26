@@ -91,25 +91,45 @@ export function isBloomEnterNavRoute(routeName: string): boolean {
   return routeName === 'settings' || routeName.startsWith('settings_');
 }
 
+/** 判定是否为含多层磨砂玻璃与多列瀑布流的动态主壳/详情页路由（实测对整页根启用 renderGroup 会在 Rosen 触发重绘退化与 148ms POP 峰值） */
+export function isBlurHeavyDynamicNavRoute(routeName: string): boolean {
+  return routeName === '' || routeName === 'dynamic_detail' || routeName === 'article_detail';
+}
+
 /**
  * 判定页面转场期间是否对目标页面宿主启用 GPU 离屏合批（renderGroup）：
  * - 实时视频舞台页（player / story / live）含活跃 XComponent Surface，始终禁用防黑帧与逐帧失效；
- * - 设置类页在推入（PUSH）期存在子卡片瀑布入场，推入侧禁用，但退场（POP）与作为下层页时子树静止可安全合批；
- * - 主壳 NavBar（空路由名）及常规详情/列表页在推入与弹出期间子树静止，开启 renderGroup(true) 后
- *   整页阴影/文本/图标仅在首帧栅格化一次，后续 120Hz 物理弹簧帧纯纹理贴图合成，消除全局转场掉帧。
+ * - 主壳 NavBar（空路由名）及图文/动态详情页（dynamic_detail / article_detail）含多层 ImmersiveMaterial/BackgroundBlur
+ *   与多列动态瀑布流，实测在 Rosen 上整页合批反而导致 PUSH 均帧耗升至 72ms、POP 峰值飙至 148ms，必须禁用；
+ * - 设置类页在推入（PUSH）期存在子卡片瀑布入场，推入侧禁用，退场（POP）与常规静态列表页可安全合批。
  */
 export function shouldEnableTransitionRenderGroup(
   routeName: string,
   isPushLike: boolean,
   isFromSurface: boolean
 ): boolean {
-  if (isDarkSurfaceNavRoute(routeName)) {
+  if (isDarkSurfaceNavRoute(routeName) || isBlurHeavyDynamicNavRoute(routeName)) {
     return false;
   }
   if (isPushLike && !isFromSurface && isBloomEnterNavRoute(routeName)) {
     return false;
   }
   return true;
+}
+
+/**
+ * 计算页面转场期间阻断异步重绘（`Motion.beginTransitionPriority('nav_page', ...)`）的紧凑窗口：
+ * - 覆盖前 95% 肉眼可见滑动与缩放主阶段，不因弹簧超长微幅尾段拖慢详情页首屏数据呈现。
+ */
+export function resolveNavTransitionPriorityHoldMs(stepSpec: PageSpringSpec): number {
+  const nominal: number = Number.isFinite(stepSpec.nominalMs) && stepSpec.nominalMs > 0
+    ? Math.round(stepSpec.nominalMs)
+    : 310;
+  const fallback: number = Number.isFinite(stepSpec.fallbackMs) && stepSpec.fallbackMs > 0
+    ? Math.round(stepSpec.fallbackMs)
+    : 550;
+  const desired: number = Math.max(220, Math.round(nominal * 1.25));
+  return Math.min(fallback, desired);
 }
 
 /** 判定本次 Navigation 操作是否允许走全局物理弹簧转场 */
@@ -182,7 +202,9 @@ export function resolveNavPageChoreography(
     enterStartScale: vivid ? 0.945 : 0.98,
     underlayShiftXRatio: -0.18,
     underlayScale: vivid ? 0.955 : 0.985,
-    underlayOpacity: 0.84,
+    // 保持底层页 opacity=1.0，仅以位移动差 + 缩放表达景深，杜绝 Rosen/Skia 对含多列卡片与多层磨砂玻璃的
+    // NavBarTransitionHost 每帧分配全屏离屏 saveLayer FBO（实测 opacity<1 时单帧渲染暴涨 25~40ms）。
+    underlayOpacity: 1.0,
     fadeMs: fadeMs,
     navTimeoutMs: navTimeoutMs
   };

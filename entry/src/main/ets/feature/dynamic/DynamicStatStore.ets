@@ -192,6 +192,26 @@ export class DynamicStatRegistry {
     return this.entries.get(dynId);
   }
 
+  /** 返回单条动态的全部状态渲染指纹，供卡片级按需精准差量刷新，杜绝全屏卡片无差别重绘。 */
+  statSignature(dynId: string): string {
+    if (dynId === '') {
+      return '';
+    }
+    const e: DynamicStatEntry | undefined = this.entries.get(dynId);
+    if (e === undefined) {
+      return '';
+    }
+    return String(e.likeCount) + '|' +
+      String(e.commentCount) + '|' +
+      String(e.forwardCount) + '|' +
+      (e.isLiked ? '1' : '0') + '|' +
+      e.pubTime + '|' +
+      e.videoPlayText + '|' +
+      e.videoDanmakuText + '|' +
+      (e.hasLiveStatus ? String(e.liveStatus) : '') + '|' +
+      (e.hasOrigLiveStatus ? String(e.origLiveStatus) : '');
+  }
+
   clear(): boolean {
     if (this.entries.size === 0) {
       return false;
@@ -844,7 +864,11 @@ export class DynamicStatRegistry {
     });
   }
 
-  mergeDetailItem(prev: DynamicFeedItem, full: DynamicFeedItem, nowMs: number = Date.now()): DynamicFeedItem {
+  mergeDetailItemWithChanged(
+    prev: DynamicFeedItem,
+    full: DynamicFeedItem,
+    nowMs: number = Date.now()
+  ): DynamicDetailMergeOutcome {
     const targetId: string = full.id !== '' ? full.id : prev.id;
     const existingSnap: DynamicStatEntry | undefined = targetId !== '' ? this.entries.get(targetId) : undefined;
     const existingFeedPubTime: string = (existingSnap !== undefined && existingSnap.pubTime !== '')
@@ -912,13 +936,13 @@ export class DynamicStatRegistry {
           isPgcAuthor: full.isPgcAuthor
         };
 
-    this.recordServerItem(normalizedFull, nowMs, false);
+    const changed: boolean = this.recordServerItem(normalizedFull, nowMs, false);
     const snap: DynamicStatEntry | undefined = targetId !== '' ? this.entries.get(targetId) : undefined;
     const detailPubTime: string = full.pubTime !== ''
       ? full.pubTime
       : ((snap !== undefined && snap.pubTime !== '') ? snap.pubTime : prev.pubTime);
 
-    return {
+    const merged: DynamicFeedItem = {
       id: targetId,
       type: full.type !== '' ? full.type : prev.type,
       authorMid: full.isPgcAuthor === true ? 0 : (full.authorMid > 0 ? full.authorMid : prev.authorMid),
@@ -981,7 +1005,17 @@ export class DynamicStatRegistry {
       pgcJumpUrl: (full.pgcJumpUrl !== undefined && full.pgcJumpUrl !== '') ? full.pgcJumpUrl : prev.pgcJumpUrl,
       isPgcAuthor: (full.isPgcAuthor === true || prev.isPgcAuthor === true) ? true : undefined
     };
+    return { item: merged, changed: changed };
   }
+
+  mergeDetailItem(prev: DynamicFeedItem, full: DynamicFeedItem, nowMs: number = Date.now()): DynamicFeedItem {
+    return this.mergeDetailItemWithChanged(prev, full, nowMs).item;
+  }
+}
+
+export interface DynamicDetailMergeOutcome {
+  item: DynamicFeedItem;
+  changed: boolean;
 }
 
 export class DynamicStatStore {
@@ -1089,9 +1123,15 @@ export class DynamicStatStore {
     return DynamicStatStore.registry.applyToDetailItem(item);
   }
 
+  static statSignature(dynId: string): string {
+    return DynamicStatStore.registry.statSignature(dynId);
+  }
+
   static mergeDetailItem(prev: DynamicFeedItem, full: DynamicFeedItem): DynamicFeedItem {
-    const merged: DynamicFeedItem = DynamicStatStore.registry.mergeDetailItem(prev, full, Date.now());
-    DynamicStatStore.bumpRev();
-    return merged;
+    const outcome: DynamicDetailMergeOutcome = DynamicStatStore.registry.mergeDetailItemWithChanged(prev, full, Date.now());
+    if (outcome.changed) {
+      DynamicStatStore.bumpRev();
+    }
+    return outcome.item;
   }
 }

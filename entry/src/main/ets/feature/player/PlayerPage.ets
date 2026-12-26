@@ -319,11 +319,13 @@ import {
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
+  refreshSystemAiHdrOnForeground,
   resolveNativeHdrBoostActive,
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
   sdrColorModeUnavailableReason,
   shouldBypassVideoStageBlurForHdr,
+  subscribeColorCapabilityChange,
   VideoColorStageHost
 } from '../../core/player/VideoColorController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
@@ -448,6 +450,10 @@ import {
   VideoScalePresetResult
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
+import {
+  LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP,
+  resolveLongPressHudAutoHideDelayMs
+} from './PlayerLongPressHudPolicy';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from './PlayerVolumePanelHost';
 import {
   playerCanMountVolPanelNow,
@@ -1376,6 +1382,7 @@ export struct PlayerPage {
   private vrVideoSurfaceId: string = '';
   private vrDisplaySurfaceId: string = '';
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
+  private colorCapUnsub: () => void = () => {};
   private vrUserDisabledBvid: string = '';
   private vrAutoToastBvid: string = '';
   private vrPanLastX: number = 0;
@@ -2506,6 +2513,11 @@ export struct PlayerPage {
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
       this.handleColorPipelineFallback(kind, true);
     });
+    this.colorCapUnsub = subscribeColorCapabilityChange(() => {
+      if (!this.pageDisposed) {
+        this.syncColorDisplayState();
+      }
+    });
     this.syncColorDisplayState();
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.dualRightTab = this.activeTab !== 'intro' ? this.activeTab : 'comments';
@@ -3064,6 +3076,8 @@ export struct PlayerPage {
     this.resetPreviewShotState(true);
     this.gestureHud.disposeTimers();
     this.vrCtrl.detach();
+    this.colorCapUnsub();
+    this.colorCapUnsub = () => {};
     this.colorHost.dispose();
     this.stopTripleCharge();
     this.stopCoinCharge();
@@ -9144,6 +9158,15 @@ export struct PlayerPage {
     return this.gestureHud.longPressEnteredFromLocked &&
       PrefsStore.settings().longPressSlideUpLock &&
       this.speedLockUnlockModeNow() !== 'long_press';
+  }
+
+  private longPressHudAutoHideDelayNow(): number {
+    const cfg: AppSettings = PrefsStore.settings();
+    return resolveLongPressHudAutoHideDelayMs(
+      cfg.longPressHudAutoHideMode,
+      cfg.longPressHudAutoHideMs,
+      this.isFullscreen
+    );
   }
 
   private pickedDanmakuTopY(): number {
@@ -15929,6 +15952,7 @@ export struct PlayerPage {
     }
     if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
     this.reconcileFoldOrientation(false);
+    this.syncColorDisplayState();
     this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
   }
@@ -23929,10 +23953,24 @@ export struct PlayerPage {
                       if (vertRes.armed !== this.gestureHud.longPressUnlockArmed) {
                         this.gestureHud.longPressUnlockArmed = vertRes.armed;
                         Haptics.tick();
+                        if (vertRes.armed) {
+                          this.gestureHud.holdLongPressHudVisible();
+                        } else {
+                          this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow());
+                        }
+                      } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
+                        this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow());
                       }
                     } else if (vertRes.armed !== this.gestureHud.longPressLockArmed) {
                       this.gestureHud.longPressLockArmed = vertRes.armed;
                       Haptics.tick();
+                      if (vertRes.armed) {
+                        this.gestureHud.holdLongPressHudVisible();
+                      } else {
+                        this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow());
+                      }
+                    } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
+                      this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow());
                     }
                   }
                   if (cfg.longPressSlideSpeed) {
@@ -23956,6 +23994,7 @@ export struct PlayerPage {
                         }
                         Haptics.tick();
                       }
+                      this.gestureHud.wakeLongPressHud(this.longPressHudAutoHideDelayNow());
                     }
                   }
                 }
@@ -24080,7 +24119,7 @@ export struct PlayerPage {
                       this.longPressStartX = this.lastTouchX;
                       this.longPressStartY = this.lastTouchY;
                       this.longPressBoosting = true;
-                      this.gestureHud.beginLongPress(wasLocked);
+                      this.gestureHud.beginLongPress(wasLocked, this.longPressHudAutoHideDelayNow());
                       const startSp: number = wasLocked
                         ? this.playbackSpeed
                         : (this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : cfg.longPressSpeed);
@@ -26804,6 +26843,8 @@ export struct PlayerPage {
         this.vrCtrl.setPaused(this.audioOnlyMode);
       }
       this.colorHost.setPausedIfActive(this.audioOnlyMode);
+      refreshSystemAiHdrOnForeground(PrefsStore.settings().sdrFullColorMode);
+      this.syncColorDisplayState();
       if (this.avCtrl !== null) {
         if (!this.switchingVideoSession && !this.isDraggingSlider &&
           this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {

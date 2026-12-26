@@ -7,6 +7,7 @@ import {
   canUseCustomNavPageTransition,
   isDarkSurfaceNavRoute,
   resolveNavPageChoreography,
+  resolveNavTransitionPriorityHoldMs,
   shouldEnableTransitionRenderGroup
 } from './PageTransitionPolicy';
 
@@ -458,6 +459,7 @@ export class PageTransitionEngine {
     const fromUseGroup: boolean = shouldEnableTransitionRenderGroup(fromRoute, isPushLike, true);
     const toUseGroup: boolean = shouldEnableTransitionRenderGroup(toRoute, isPushLike, false);
     const spec: NavPageChoreographySpec = resolveNavPageChoreography(speed, mode, darkSurface);
+    const animateUnderlayOpacity: boolean = spec.underlayOpacity < 0.999;
     const winW: number = Math.max(280, HeroTransition.currentWinW());
     const enterStartX: number = Math.round(winW * spec.enterStartXRatio);
     const underlayX: number = Math.round(winW * spec.underlayShiftXRatio);
@@ -518,7 +520,7 @@ export class PageTransitionEngine {
         savedProxy = proxy;
         PageTransitionEngine.activeFinishFn = flushCb;
         const stepSpec: PageSpringSpec = isPushLike ? spec.push : spec.pop;
-        Motion.beginTransitionPriority('nav_page', stepSpec.fallbackMs);
+        Motion.beginTransitionPriority('nav_page', resolveNavTransitionPriorityHoldMs(stepSpec));
         if (lifecycleHost !== null) {
           lifecycleNotifiedStart = true;
           lifecycleHost.notifyTransitionStart(isPushLike);
@@ -564,7 +566,11 @@ export class PageTransitionEngine {
                     toSurface.setSlideOnly(0);
                   }
                   if (fromSurface !== null) {
-                    fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
+                    if (animateUnderlayOpacity) {
+                      fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
+                    } else {
+                      fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
+                    }
                   }
                 });
               } else {
@@ -590,7 +596,7 @@ export class PageTransitionEngine {
                   if (toSurface !== null) {
                     toSurface.setOpacityOnly(1);
                   }
-                  if (fromSurface !== null) {
+                  if (animateUnderlayOpacity && fromSurface !== null) {
                     fromSurface.setOpacityOnly(spec.underlayOpacity);
                   }
                 });
@@ -608,7 +614,11 @@ export class PageTransitionEngine {
                   toSurface.setTransform(0, 1, '0%', 1);
                 }
                 if (fromSurface !== null) {
-                  fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
+                  if (animateUnderlayOpacity) {
+                    fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
+                  } else {
+                    fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
+                  }
                 }
               });
             }
@@ -625,7 +635,7 @@ export class PageTransitionEngine {
                 if (toUseGroup) {
                   toSurface.setRenderGroup(true);
                 }
-                toSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
+                toSurface.setTransform(underlayX, spec.underlayScale, '50%', animateUnderlayOpacity ? spec.underlayOpacity : 1);
               }
             });
 
@@ -652,7 +662,7 @@ export class PageTransitionEngine {
                 if (fromSurface !== null) {
                   fromSurface.setOpacityOnly(0);
                 }
-                if (toSurface !== null) {
+                if (animateUnderlayOpacity && toSurface !== null) {
                   toSurface.setOpacityOnly(1);
                 }
               });
@@ -669,7 +679,11 @@ export class PageTransitionEngine {
                   fromSurface.setTransform(enterStartX, spec.enterStartScale, '50%', 0);
                 }
                 if (toSurface !== null) {
-                  toSurface.setTransform(0, 1, '50%', 1);
+                  if (animateUnderlayOpacity) {
+                    toSurface.setTransform(0, 1, '50%', 1);
+                  } else {
+                    toSurface.setSlideAndScale(0, 1, '50%');
+                  }
                 }
               });
             }

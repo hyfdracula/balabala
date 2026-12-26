@@ -114,6 +114,8 @@ import {
   needsActiveWindowExpansion,
   normalizeDynamicSwipeMode,
   reconcileDynamicUpIndexByMid,
+  resolveDynamicEffectiveViewportHeight,
+  resolveDynamicPerColumnMinVirtualize,
   resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
   resolveDynamicViewportWindowPolicy,
@@ -379,9 +381,12 @@ export struct DynamicTabPage {
   ): ViewportWindowSlice[] {
     const cols: number = buckets.length;
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
+    const headerOff: number = previewTightOverscan ? 0 : this.estimateHeaderOffsetVp();
+    const effectiveScrollY: number = previewTightOverscan ? 0 : scrollY;
+    const effectiveVh: number = resolveDynamicEffectiveViewportHeight(vh, effectiveScrollY, headerOff);
     const policy: DynamicViewportWindowPolicy = resolveDynamicViewportWindowPolicy(cols, previewTightOverscan, vh);
     const overscan: number = policy.overscanVp;
-    const localY: number = previewTightOverscan ? 0 : Math.max(0, scrollY - this.estimateHeaderOffsetVp());
+    const localY: number = previewTightOverscan ? 0 : Math.max(0, scrollY - headerOff);
     const rowGap: number = DynamicLayoutCalc.rowGap(
       this.layoutMode,
       this.cardWidthVp,
@@ -389,7 +394,7 @@ export struct DynamicTabPage {
       this.winWidthVp,
       cols
     );
-    const minVirtualize: number = policy.minVirtualizeCount;
+    const minVirtualize: number = resolveDynamicPerColumnMinVirtualize(policy.minVirtualizeCount, cols);
     const nextWins: ViewportWindowSlice[] = [];
     for (let c = 0; c < cols; c++) {
       const bucket: DynBucketEntry[] = buckets[c];
@@ -399,7 +404,7 @@ export struct DynamicTabPage {
         const measured: number | undefined = this.measuredCardH.get(this.cardMeasureKey(it.id));
         hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
       }
-      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, vh, overscan, minVirtualize);
+      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, effectiveVh, overscan, minVirtualize);
       if (zeroBottomSpacer && slice.bottomSpacerVp > 0) {
         nextWins.push({
           startIdx: slice.startIdx,
@@ -415,7 +420,8 @@ export struct DynamicTabPage {
   }
 
   private syncMasonryWindows(scrollY: number, force: boolean): void {
-    if (!force && Math.abs(scrollY - this.lastWindowScrollY) < 140) {
+    const stepThreshold: number = this.resolvedCols >= 2 ? 96 : 140;
+    if (!force && Math.abs(scrollY - this.lastWindowScrollY) < stepThreshold) {
       return;
     }
     this.lastWindowScrollY = scrollY;

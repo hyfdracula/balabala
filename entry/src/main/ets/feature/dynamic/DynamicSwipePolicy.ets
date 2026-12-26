@@ -201,9 +201,10 @@ export function computeFollowPreviewItemLimit(resolvedCols: number): number {
 }
 
 /**
- * 动态流视窗虚拟化策略（解决首屏 12 条动态全量同步挂载导致 300~430ms 主线程掉帧）：
+ * 动态流视窗虚拟化策略（解决首屏与多列模式大量动态卡片全量同步挂载导致的进出详情与滑屏掉帧）：
  * - 相邻跟手预览槽位严格按当前一屏可见条数裁剪（单列 2 张 / 双列 4 张），避免拖拽期主线程突增构建开销；
- * - 活跃槽位从第 1 页即启用视窗虚拟化（minVirtualizeCount 按列数缩放而非固定 14），滚动时按需增量挂载。
+ * - 活跃槽位从第 1 页即启用视窗虚拟化，多列模式（grid2 / grid3）按列数收敛单列预加载 overscanVp，
+ *   防止多列并发挂载 12~20 张卡片拖垮转场与滚动帧率。
  */
 export function resolveDynamicViewportWindowPolicy(
   resolvedCols: number,
@@ -218,10 +219,46 @@ export function resolveDynamicViewportWindowPolicy(
       minVirtualizeCount: Math.max(2, Math.min(8, safeCols * 2))
     };
   }
+  const activeOverscanVp: number = safeCols >= 2
+    ? Math.max(180, Math.round(safeVh * 0.24))
+    : Math.max(420, Math.round(safeVh * 0.65));
   return {
-    overscanVp: Math.max(420, Math.round(safeVh * 0.65)),
+    overscanVp: activeOverscanVp,
     minVirtualizeCount: Math.max(4, Math.min(10, safeCols * 3))
   };
+}
+
+/**
+ * 将跨全列的总虚拟化起算阈值换算为单列（per-column）阈值，供 `computeVariableViewportWindow` 按列调用：
+ * - 修复多列瀑布流将总阈值直接传入每一列导致实际阈值按 cols^2 膨胀（2 列变 12 张、3 列变 27 张全量不虚拟化）的根因。
+ */
+export function resolveDynamicPerColumnMinVirtualize(totalMinVirtualize: number, cols: number): number {
+  const safeTotal: number = Number.isFinite(totalMinVirtualize) && totalMinVirtualize > 0
+    ? Math.floor(totalMinVirtualize)
+    : 4;
+  const safeCols: number = Number.isFinite(cols) && cols > 1 ? Math.floor(cols) : 1;
+  if (safeCols <= 1) {
+    return safeTotal;
+  }
+  return Math.max(2, Math.min(safeTotal, Math.ceil(safeTotal / safeCols)));
+}
+
+/**
+ * 计算瀑布流卡片区在当前滚动位下真实可见的视口高度：
+ * - 当 `scrollY < headerOffsetVp`（页面停留在顶部，顶栏 + UP 头像栏 + 直播横幅占据屏幕上半部）时，
+ *   扣除尚未滚出屏幕的头部高度，避免在顶部多挂载 1~2 屏屏外双列/三列卡片与阴影节点；
+ * - 滚过头部后自动恢复完整视口高度 `viewportH`。
+ */
+export function resolveDynamicEffectiveViewportHeight(
+  viewportH: number,
+  scrollY: number,
+  headerOffsetVp: number
+): number {
+  const safeVh: number = Number.isFinite(viewportH) && viewportH > 120 ? viewportH : 844;
+  const safeScrollY: number = Number.isFinite(scrollY) && scrollY > 0 ? scrollY : 0;
+  const safeHeader: number = Number.isFinite(headerOffsetVp) && headerOffsetVp > 0 ? headerOffsetVp : 0;
+  const visibleHeader: number = safeScrollY < safeHeader ? (safeHeader - safeScrollY) : 0;
+  return Math.max(240, Math.round(safeVh - visibleHeader));
 }
 
 /**

@@ -250,7 +250,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode',
-  'longPressSpeed', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
+  'longPressSpeed', 'longPressHudScalePct', 'longPressHudShowSpeeds', 'longPressHudShowHint', 'longPressHudAutoHideMode', 'longPressHudAutoHideMs', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',

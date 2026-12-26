@@ -57,6 +57,7 @@ import {
   getCachedSystemAiHdrEnabled,
   getVpeSdr2HdrProbeTier,
   hasAnySdrColorHardwareSupport,
+  isNativeSystemAiHdrConfirmedReady,
   isSdrColorModeSelectable,
   isVpeSdr2HdrHardwareSupported,
   normalizeSdrFullColorMode,
@@ -431,7 +432,7 @@ const SDR_FULL_COLOR_OPTS: PickOption[] = [
   {
     id: SDR_FULL_COLOR_AI_HDR,
     label: '系统 AI-HDR（原生轻量）',
-    desc: '启用鸿蒙 HdrType.AIHDR 与广色域提亮，支持 4K 且零额外解码开销；适配支持 VIDEO_AIHDR 或全彩 BT.2020 + VPE 的设备（如 Mate 90 Pro Max），不支持设备自动回退原 SDR'
+    desc: '优先启用鸿蒙 HdrType.AIHDR 原生提亮（支持 4K 且零额外解码开销）；若屏幕未上报 VIDEO_AIHDR 或系统侧未开启画质增强，\u22643000\u00d73000 视频将自动桥接硬件 VPE BT.2020 升转生效'
   },
   {
     id: SDR_FULL_COLOR_VPE_BT2020,
@@ -703,6 +704,18 @@ export struct SettingsPlayerPage {
     }
     if (this.cfg.sdrFullColorPip) {
       scopes.push('小窗');
+    }
+    if (mode === SDR_FULL_COLOR_AI_HDR && !isNativeSystemAiHdrConfirmedReady(
+      this.aiHdrDisplaySupported,
+      this.sysAiHdrEnabled,
+      this.displayHdrLabels.length > 0,
+      this.displayColorSpaceLabels.indexOf('BT.2020') >= 0,
+      true
+    )) {
+      const bridgeNote: string = this.vpeHardwareSupported
+        ? '系统侧未激活，\u22643000px 将自动桥接硬件 VPE BT.2020 生效'
+        : '系统侧未激活，请在系统显示设置中打开画质增强';
+      return '已开启「系统 AI-HDR」（' + bridgeNote + '）· 范围：' + scopes.join(' / ') + '；' + hw;
     }
     return '已开启「' + sdrFullColorShortLabel(mode) + '」· 范围：' + scopes.join(' / ') + '（原生 HDR 视频仍优先原生管线，运行时会增加耗电）；' + hw;
   }
@@ -4930,6 +4943,7 @@ export struct SettingsPlayerPage {
     .onShown(() => {
       this.syncFromStore();
       this.refreshNetworkStatus();
+      this.refreshSdrColorCapabilities(false);
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)

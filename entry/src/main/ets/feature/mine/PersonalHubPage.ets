@@ -1389,6 +1389,7 @@ export struct PersonalHubPage {
           immersive: false
         })
           .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 8 }) {

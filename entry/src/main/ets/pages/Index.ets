@@ -1594,6 +1594,14 @@ struct Index {
   }
 
   private async runClipboardLinkProbe(seq: number): Promise<void> {
+    await Motion.awaitTransitionSettle(960);
+    if (PageTransitionEngine.isTransitionInFlight()) {
+      await new Promise<void>((resolve) => {
+        setTimeout(() => {
+          resolve();
+        }, 320);
+      });
+    }
     if (this.pageDisposed || seq !== this.clipboardProbeSeq || !this.privacyAccepted) {
       return;
     }

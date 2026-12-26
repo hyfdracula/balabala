@@ -1177,6 +1177,7 @@ export struct ShellTopBar {
           .animation(null)
           .opacity(this.isTopBarCollapsed() ? 0 : 1)
           .animation(this.topBarHideAnim())
+          .hitTestBehavior(HitTestMode.None)
       }
 
       // 各主标签顶栏首次访问后保活显隐，彻底消除切页销毁/重建原生 ImmersiveMaterial 玻璃胶囊引发的卡顿

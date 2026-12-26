@@ -3462,6 +3462,7 @@ export struct MessagesPage {
           immersive: false
         })
           .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 8 }) {

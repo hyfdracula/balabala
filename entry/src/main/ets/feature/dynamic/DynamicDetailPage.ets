@@ -154,6 +154,8 @@ import { DynamicUpowerQaCard } from './DynamicQaCard';
 import { DynamicReserveCard } from './DynamicReserveCard';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 
+const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
+
 interface DynDetailCommentRow {
   item: CommentItem;
   index: number;
@@ -422,7 +424,7 @@ struct DynDetailCommentRowCard {
             maxLinesVal: this.commentFoldLines > 0 && isLongCommentText(this.row.item.content) && !this.row.expanded
               ? this.commentFoldLines : 0,
             enableLinks: true,
-            jumpLinks: this.row.item.jumpLinks ?? [],
+            jumpLinks: this.row.item.jumpLinks ?? EMPTY_JUMP_LINKS,
             copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
             onSelectionActiveChange: (active: boolean) => {
               markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
@@ -1199,6 +1201,7 @@ export struct DynamicDetailPage {
       : '';
     try {
       const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, reqSort, this.dyn.authorMid, undefined, seekRpid);
+      await Motion.awaitTransitionSettle(500);
       if (this.pageDisposed || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
         return;
       }
@@ -2395,7 +2398,7 @@ export struct DynamicDetailPage {
                     maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('dsub_' + c.rpid)
                       ? PrefsStore.settings().commentFoldLines : 0,
                     enableLinks: true,
-                    jumpLinks: c.jumpLinks ?? [],
+                    jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
@@ -3084,7 +3087,7 @@ export struct DynamicDetailPage {
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 23,
                     enableLinks: true,
-                    jumpLinks: this.dyn.jumpLinks ?? [],
+                    jumpLinks: this.dyn.jumpLinks ?? EMPTY_JUMP_LINKS,
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, false);
                     }
@@ -3545,7 +3548,7 @@ export struct DynamicDetailPage {
                         fontColorVal: this.pal.dim,
                         lineHeightVal: 20,
                         enableLinks: true,
-                        jumpLinks: this.dyn.origItem !== undefined ? (this.dyn.origItem.jumpLinks ?? []) : [],
+                        jumpLinks: this.dyn.origItem !== undefined ? (this.dyn.origItem.jumpLinks ?? EMPTY_JUMP_LINKS) : EMPTY_JUMP_LINKS,
                         onLinkClick: (link: CommentJumpLink) => {
                           this.openCommentLink(link, false);
                         }

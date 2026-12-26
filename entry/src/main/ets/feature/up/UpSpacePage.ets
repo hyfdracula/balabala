@@ -2378,6 +2378,7 @@ export struct UpSpacePage {
           stickyScrolled: this.topBarScrolled || this.mainTabsDocked
         })
           .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 8 }) {

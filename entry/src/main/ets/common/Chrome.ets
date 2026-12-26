@@ -1035,6 +1035,7 @@ export struct SubPageHeader {
           .animation(null)
           .opacity(this.collapsed ? 0 : 1)
           .animation(this.collapseAnim())
+          .hitTestBehavior(HitTestMode.None)
       }
 
       Row({ space: 10 }) {

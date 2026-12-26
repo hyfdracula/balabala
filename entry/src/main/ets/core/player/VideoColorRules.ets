@@ -8,6 +8,7 @@
 export const SDR_FULL_COLOR_OFF: string = 'off';
 export const SDR_FULL_COLOR_AI_HDR: string = 'ai_hdr';
 export const SDR_FULL_COLOR_VPE_BT2020: string = 'vpe_bt2020';
+export const SDR_FULL_COLOR_AI_HDR_INACTIVE: string = 'ai_hdr_inactive';
 
 export const SDR_FULL_COLOR_MODES: string[] = [
   SDR_FULL_COLOR_OFF,
@@ -163,6 +164,37 @@ export function resolveAiHdrHardwareSupport(
   ) >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK;
 }
 
+/**
+ * 判断当前设备与系统是否「确认原生系统 AI-HDR（XComponent HdrType.AIHDR）可直接生效」：
+ * - 鸿蒙规范与 OpenHarmony `RSVpeManager` / `RSSurfaceNode::SetHDRBrightnessWithType` 表明：
+ *   仅当屏幕 `display.hdrFormats` 包含 `HDRFormat.VIDEO_AIHDR(8)` 且系统侧未明确关闭，
+ *   或 MediaKit `videoProcessing.getStatus().aiHdr.enabled === true`（且屏幕具备 HDR/BT.2020 硬件）时，
+ *   `XComponent.hdrBrightness(1.0, HdrType.AIHDR)` 才会真正激活系统 AI-HDR 增强；
+ * - 若系统侧明确返回关闭（`sysAiHdrEnabled === false`），或处于 `#611` 兼容放行档且异步探测已完成仍未确认激活
+ *   （如 Mate 90 Pro Max 7.0 ROM 实测画像），单传 `HdrType.AIHDR` 会被 RenderService 静默回退 `HdrType.DEFAULT`
+ *   并对 SDR 缓冲强制锁回 `sdrDisplayNits`，导致用户体感「开关显示已生效但画面零变化」；
+ * - 异步探测未完成阶段（`sysAiHdrProbeDone === false` 且 `sysAiHdrEnabled === null`）暂按待定返回 `true`，
+ *   避免冷启首帧误切换 Surface；探测完成后由能力变更订阅即时重算并自动桥接硬件 VPE 升转。
+ */
+export function isNativeSystemAiHdrConfirmedReady(
+  displayAiHdrReported: boolean,
+  sysAiHdrEnabled: boolean | null,
+  displayHdrSupported: boolean,
+  displayBt2020Supported: boolean,
+  sysAiHdrProbeDone: boolean = true
+): boolean {
+  if (sysAiHdrEnabled === false) {
+    return false;
+  }
+  if (displayAiHdrReported) {
+    return true;
+  }
+  if (sysAiHdrEnabled === true && (displayHdrSupported || displayBt2020Supported)) {
+    return true;
+  }
+  return !sysAiHdrProbeDone;
+}
+
 export function sdrColorAiHdrProbeStatusText(
   displayAiHdrReported: boolean,
   sysAiHdrEnabled: boolean | null,
@@ -175,7 +207,7 @@ export function sdrColorAiHdrProbeStatusText(
     return '支持（系统 MediaKit 已确认 AI-HDR 就绪，将启用原生 HdrType.AIHDR 提亮）';
   }
   if (aiHdrProbeTier >= AI_HDR_PROBE_TIER_COMPAT_FALLBACK) {
-    return '兼容放行（屏幕未上报 VIDEO_AIHDR，已按 VPE + HDR / BT.2020 硬件开放 HdrType.AIHDR，最终效果由系统管线接管）';
+    return '兼容放行（屏幕未上报 VIDEO_AIHDR，系统未激活 HdrType.AIHDR 时 \u22643000px 视频将自动桥接 VPE BT.2020 生效）';
   }
   return '当前屏幕不支持（需硬件支持 VIDEO_AIHDR）';
 }
@@ -193,8 +225,8 @@ export function sdrColorSysAiHdrStatusText(
   }
   if (sysAiHdrEnabled === false) {
     return displayAiHdrReported
-      ? '系统侧未开启（需在系统显示设置中开启）'
-      : '系统侧返回未开启（请检查系统「显示和亮度」全彩/画质增强开关，或由系统按应用策略生效）';
+      ? '系统侧未开启（需在系统显示设置中开启；\u22643000px 将自动桥接 VPE 升转）'
+      : '系统侧返回未开启（请检查系统「显示和亮度」全彩/画质增强开关；\u22643000px 将自动桥接 VPE 升转）';
   }
   return '当前系统未开放该只读状态';
 }
@@ -209,6 +241,7 @@ export interface PureColorPlanInput {
   aiHdrSupported: boolean;
   vpeHardwareSupported: boolean;
   vpeRuntimeFailed: boolean;
+  aiHdrNativeReady?: boolean;
 }
 
 export interface PureColorPlan {
@@ -216,7 +249,7 @@ export interface PureColorPlan {
   hdrBrightness: number;
   hdrKind: ColorHdrKind;
   wantWideGamut: boolean;
-  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'vpe_bt2020' | 'off'
+  effectiveMode: string; // 'native_hdr' | 'ai_hdr' | 'ai_hdr_inactive' | 'vpe_bt2020' | 'off'
 }
 
 export interface NativeHdrBoostDecisionInput {
@@ -338,9 +371,17 @@ export function sdrFullColorToolboxStatusHint(
     return sel === SDR_FULL_COLOR_OFF ? '当前设备不支持硬件全彩管线' : '当前设备不支持，已回退关闭';
   }
   if (sel === SDR_FULL_COLOR_VPE_BT2020 && caps.vpeHardwareSupported && !isVpeResolutionEligible(videoW, videoH)) {
-    return effectiveMode === SDR_FULL_COLOR_AI_HDR
-      ? '超 3000px 自动回退 AI-HDR'
-      : '超 3000px 暂停 VPE（≤3000px 生效）';
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+      return '超 3000px 自动回退 AI-HDR';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+      return '超 3000px 暂停 VPE（系统 AI-HDR 未激活）';
+    }
+    return '超 3000px 暂停 VPE（\u22643000px 生效）';
+  }
+  if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE &&
+    caps.vpeHardwareSupported && !isVpeResolutionEligible(videoW, videoH)) {
+    return '系统 AI-HDR 未激活（超 3000px 暂无法转 VPE）';
   }
   return sdrFullColorStatusHint(selectedMode, effectiveMode, nativeHdrActive);
 }
@@ -390,6 +431,12 @@ export function sdrFullColorStatusHint(
   if (sel === SDR_FULL_COLOR_OFF) {
     return '默认关闭 · 原生 SDR';
   }
+  if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+    return '系统 AI-HDR 未激活 · 已切 VPE BT.2020';
+  }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+    return '系统 AI-HDR 未激活（请检查系统画质增强开关）';
+  }
   if (effectiveMode !== '' && effectiveMode !== sel && effectiveMode !== 'native_hdr') {
     return '当前回退：' + sdrFullColorShortLabel(effectiveMode);
   }
@@ -408,6 +455,12 @@ export function formatSdrColorApplyToast(
   if (nativeHdrActive) {
     return '已保存设置（当前为原生 HDR，保持原生画质）';
   }
+  if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+    return '系统 AI-HDR 未激活，已自动切换硬件 VPE BT.2020 升转';
+  }
+  if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+    return '已发送 AI-HDR 请求（系统侧暂未激活，请在系统显示设置开启画质增强）';
+  }
   if (effectiveMode !== sel) {
     return '当前视频/设备不支持所选管线，已自动回退：' + sdrFullColorShortLabel(effectiveMode);
   }
@@ -419,9 +472,13 @@ export function formatSdrColorFallbackToast(
   effectiveMode: string
 ): string {
   if (failedKind === 'vpe') {
-    return effectiveMode === SDR_FULL_COLOR_AI_HDR
-      ? '硬件 VPE 升转不可用，已回退系统 AI-HDR'
-      : '硬件 VPE 升转不可用，已回退原生画面';
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+      return '硬件 VPE 升转不可用，已回退系统 AI-HDR';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+      return '硬件 VPE 升转不可用，已尝试回退系统 AI-HDR（需系统侧开启）';
+    }
+    return '硬件 VPE 升转不可用，已回退原生画面';
   }
   return '硬件 VPE 升转不可用，已回退原生画面';
 }
@@ -483,15 +540,34 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
   }
 
   const mode: string = normalizeSdrFullColorMode(input.rawMode);
+  const aiHdrNativeReady: boolean = input.aiHdrNativeReady !== false;
 
   if (mode === SDR_FULL_COLOR_AI_HDR) {
     if (input.aiHdrSupported) {
+      if (aiHdrNativeReady) {
+        return {
+          surfaceKind: 'direct',
+          hdrBrightness: 1.0,
+          hdrKind: 'aihdr',
+          wantWideGamut: false,
+          effectiveMode: SDR_FULL_COLOR_AI_HDR
+        };
+      }
+      if (!input.vpeRuntimeFailed && input.vpeHardwareSupported && isVpeResolutionEligible(input.videoW, input.videoH)) {
+        return {
+          surfaceKind: 'vpe',
+          hdrBrightness: 1.0,
+          hdrKind: 'default',
+          wantWideGamut: false,
+          effectiveMode: SDR_FULL_COLOR_VPE_BT2020
+        };
+      }
       return {
         surfaceKind: 'direct',
         hdrBrightness: 1.0,
         hdrKind: 'aihdr',
         wantWideGamut: false,
-        effectiveMode: SDR_FULL_COLOR_AI_HDR
+        effectiveMode: SDR_FULL_COLOR_AI_HDR_INACTIVE
       };
     }
     return {
@@ -519,7 +595,7 @@ export function resolvePureColorPlan(input: PureColorPlanInput): PureColorPlan {
         hdrBrightness: 1.0,
         hdrKind: 'aihdr',
         wantWideGamut: false,
-        effectiveMode: SDR_FULL_COLOR_AI_HDR
+        effectiveMode: aiHdrNativeReady ? SDR_FULL_COLOR_AI_HDR : SDR_FULL_COLOR_AI_HDR_INACTIVE
       };
     }
     return {

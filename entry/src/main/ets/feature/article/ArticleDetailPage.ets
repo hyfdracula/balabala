@@ -3,6 +3,7 @@ import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, 
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeInfo, ContentNoticeKind } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
+import { ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -106,6 +107,7 @@ import {
   CommentJumpMatch,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
+  estimateMainCommentHeightVp,
   formatSubReplyContent,
   hasOwnerReplied,
   MAIN_COMMENT_SCROLL_PRELOAD_VP,
@@ -115,6 +117,7 @@ import {
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentJumpMatch,
+  resolveDetailCommentWindow,
   resolveMainCommentFirstPageState,
   resolveMainCommentFooterKind,
   shouldTriggerScrollLoadMore,
@@ -125,6 +128,8 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+
+const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
 
 interface ArticleBlock {
   kind: string; // 'text' | 'heading' | 'image'
@@ -279,7 +284,8 @@ export struct ArticleDetailPage {
   @State private commentLoadMoreError: string = '';
   @State private commentFilteredOutCount: number = 0;
   @State private commentServerTotal: number = 0;
-  @State private comments: CommentItem[] = [];
+  @State @Watch('onArticleCommentsChanged') private comments: CommentItem[] = [];
+  @State private commentWindow: ViewportWindowSlice = { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
@@ -308,6 +314,9 @@ export struct ArticleDetailPage {
   private pageScroller: Scroller = new Scroller();
   private scrollViewH: number = 0;
   private scrollContentH: number = 0;
+  private commentsSectionTopY: number = 0;
+  private lastCommentWindowScrollY: number = -1;
+  private measuredCommentH: Map<string, number> = new Map<string, number>();
   private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
   private commentReqSeq: number = 0;
@@ -492,6 +501,7 @@ export struct ArticleDetailPage {
         undefined,
         seekRpid
       );
+      await Motion.awaitTransitionSettle(500);
       if (this.pageDisposed || reqSeq !== this.commentReqSeq || this.commentOid.trim() !== targetOid) {
         return;
       }
@@ -570,7 +580,92 @@ export struct ArticleDetailPage {
     });
   }
 
+  private currentArticleScrollY(): number {
+    try {
+      const off = this.pageScroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset) && off.yOffset > 0) {
+        return off.yOffset;
+      }
+    } catch (_e) {
+    }
+    return 0;
+  }
+
+  private onArticleCommentsChanged(): void {
+    this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+  }
+
+  private resolveArticleCommentWindow(): ViewportWindowSlice {
+    const total: number = this.comments.length;
+    if (this.commentWindow.startIdx <= this.commentWindow.endIdx && this.commentWindow.endIdx <= total) {
+      if (total > 0 && this.commentWindow.endIdx === 0) {
+        return { startIdx: 0, endIdx: Math.min(total, 6), topSpacerVp: 0, bottomSpacerVp: 0 };
+      }
+      return this.commentWindow;
+    }
+    return { startIdx: 0, endIdx: total, topSpacerVp: 0, bottomSpacerVp: 0 };
+  }
+
+  private visibleArticleComments(): CommentItem[] {
+    const w: ViewportWindowSlice = this.resolveArticleCommentWindow();
+    if (w.startIdx === 0 && w.endIdx === this.comments.length) {
+      return this.comments;
+    }
+    return this.comments.slice(w.startIdx, w.endIdx);
+  }
+
+  private syncArticleCommentWindow(scrollY: number, force: boolean): void {
+    const total: number = this.comments.length;
+    if (total === 0) {
+      if (this.commentWindow.startIdx !== 0 || this.commentWindow.endIdx !== 0 ||
+        this.commentWindow.topSpacerVp !== 0 || this.commentWindow.bottomSpacerVp !== 0) {
+        this.commentWindow = { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
+      }
+      this.lastCommentWindowScrollY = 0;
+      return;
+    }
+    if (!force && this.lastCommentWindowScrollY >= 0 && Math.abs(scrollY - this.lastCommentWindowScrollY) < 96) {
+      return;
+    }
+    this.lastCommentWindowScrollY = scrollY;
+    const heights: number[] = new Array<number>(total);
+    let highlightIdx: number = -1;
+    for (let i = 0; i < total; i++) {
+      const c: CommentItem = this.comments[i];
+      if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+        highlightIdx = i;
+      }
+      const measured: number | undefined = this.measuredCommentH.get(c.rpid);
+      if (measured !== undefined && measured > 20) {
+        heights[i] = measured;
+      } else {
+        const folded: boolean = this.isAiFolded(c) && c.rpid !== this.highlightMainRpid;
+        heights[i] = estimateMainCommentHeightVp(c, folded);
+      }
+    }
+    const vh: number = this.scrollViewH > 120 ? this.scrollViewH : (this.winHeightVp > 120 ? this.winHeightVp : 844);
+    const estTop: number = this.commentsSectionTopY > 0 ? this.commentsSectionTopY : 420;
+    const next: ViewportWindowSlice = resolveDetailCommentWindow(
+      heights,
+      this.mainCommentBox().listSpace,
+      scrollY,
+      estTop,
+      vh,
+      highlightIdx,
+      6
+    );
+    const prev: ViewportWindowSlice = this.commentWindow;
+    if (force ||
+      prev.startIdx !== next.startIdx ||
+      prev.endIdx !== next.endIdx ||
+      Math.abs(prev.topSpacerVp - next.topSpacerVp) >= 2 ||
+      Math.abs(prev.bottomSpacerVp - next.bottomSpacerVp) >= 2) {
+      this.commentWindow = next;
+    }
+  }
+
   private checkArticleCommentsAutoLoad(forceAtEnd: boolean): void {
+    this.syncArticleCommentWindow(this.currentArticleScrollY(), false);
     if (this.commentOid.trim() === '' || this.commentsLoading || this.commentLoadingMore ||
       !this.commentHasMore || this.commentClosed || this.comments.length === 0) {
       return;
@@ -1754,7 +1849,7 @@ export struct ArticleDetailPage {
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
                     enableLinks: true,
-                    jumpLinks: c.jumpLinks ?? [],
+                    jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
@@ -2367,7 +2462,11 @@ export struct ArticleDetailPage {
                     })
                   } else {
                   Column({ space: this.mainCommentBox().listSpace }) {
-                  ForEach(this.comments, (c: CommentItem, idx: number) => {
+                  if (this.resolveArticleCommentWindow().topSpacerVp > 0) {
+                    Blank().height(this.resolveArticleCommentWindow().topSpacerVp)
+                  }
+                  ForEach(this.visibleArticleComments(), (c: CommentItem, idx: number) => {
+                    Column() {
                     if (this.isAiFolded(c) && c.rpid !== this.highlightMainRpid) {
                       Row() {
                         AiCommentFoldBar({
@@ -2488,7 +2587,7 @@ export struct ArticleDetailPage {
                           fontColorVal: this.pal.fg,
                           lineHeightVal: 20,
                           enableLinks: true,
-                          jumpLinks: c.jumpLinks ?? [],
+                          jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                           copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                           onSelectionActiveChange: (active: boolean) => {
                             markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
@@ -2518,7 +2617,7 @@ export struct ArticleDetailPage {
                           }
                           .padding({ top: 4, bottom: 2, right: 4 })
                           .onClick(() => {
-                            this.toggleCommentLike(c, idx);
+                            this.toggleCommentLike(c, this.resolveArticleCommentWindow().startIdx + idx);
                           })
 
                           Text('回复')
@@ -2636,10 +2735,28 @@ export struct ArticleDetailPage {
                         })
                     )
                     }
+                    }
+                    .width('100%')
+                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                      const h: number = Number(n.height);
+                      if (Number.isFinite(h) && h > 20) {
+                        this.measuredCommentH.set(c.rpid, h);
+                      }
+                    })
                   }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+                  if (this.resolveArticleCommentWindow().bottomSpacerVp > 0) {
+                    Blank().height(this.resolveArticleCommentWindow().bottomSpacerVp)
+                  }
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)
+                  .onAreaChange((_o: Area, n: Area) => {
+                    const y: number = Number(n.position.y);
+                    if (Number.isFinite(y) && y > 0 && Math.abs(y - this.commentsSectionTopY) >= 8) {
+                      this.commentsSectionTopY = y;
+                      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+                    }
+                  })
 
                   MainCommentPaginationFooter({
                     footerKind: this.articleCommentFooterKind(),
@@ -2673,6 +2790,7 @@ export struct ArticleDetailPage {
             const h: number = Number(newArea.height);
             if (Number.isFinite(h) && h > 0) {
               this.scrollViewH = h;
+              this.syncArticleCommentWindow(this.currentArticleScrollY(), false);
             }
           })
           .onDidScroll(() => {

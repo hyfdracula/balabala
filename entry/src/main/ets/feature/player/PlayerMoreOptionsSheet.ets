@@ -95,6 +95,17 @@ import {
 } from './PlayerSubtitleSheet';
 import { PlayerMoreToolTile } from './PlayerWidgets';
 import {
+  LONG_PRESS_HUD_AUTO_HIDE_MODES,
+  LONG_PRESS_HUD_AUTO_HIDE_OFF,
+  LONG_PRESS_HUD_SCALE_QUICK_STEPS,
+  LongPressHudAutoHideMode,
+  formatLongPressHudSummary,
+  longPressHudAutoHideModeShortLabel,
+  longPressHudScaleQuickLabel,
+  normalizeLongPressHudAutoHideMode,
+  normalizeLongPressHudScalePct
+} from './PlayerLongPressHudPolicy';
+import {
   PLAYER_INFO_BOX_STYLE_OPTIONS,
   PlayerInfoBoxStyle,
   PlayerInfoBoxStyleOption,
@@ -346,6 +357,17 @@ export struct PlayerMoreOptionsSheetView {
     PrefsStore.saveSettings(next);
     Haptics.tick();
     Toast.playerInfo(formatCenterSwipeFsToast(mode));
+  }
+
+  private currentLongPressHudCfg(): AppSettings {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+  }
+
+  private mutateLongPressHud(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    mutator(next);
+    PrefsStore.saveSettings(next);
   }
 
   private toggleStoryAutoMode(): void {
@@ -1750,6 +1772,102 @@ export struct PlayerMoreOptionsSheetView {
           }.width('100%')
         }
         .id('player_more_center_swipe_fs_row')
+        .width('100%')
+      }
+
+      if (!this.isLive && this.currentLongPressHudCfg().longPressBoostOn) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('长按倍速浮层').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(formatLongPressHudSummary(
+              this.currentLongPressHudCfg().longPressHudScalePct,
+              this.currentLongPressHudCfg().longPressHudShowSpeeds,
+              this.currentLongPressHudCfg().longPressHudShowHint,
+              this.currentLongPressHudCfg().longPressHudAutoHideMode,
+              this.currentLongPressHudCfg().longPressHudAutoHideMs
+            ))
+              .fontSize(11)
+              .fontColor(Tokens.dim)
+          }.width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(LONG_PRESS_HUD_SCALE_QUICK_STEPS, (pct: number) => {
+              Text(longPressHudScaleQuickLabel(pct))
+                .id('player_more_lp_hud_scale_' + pct)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(normalizeLongPressHudScalePct(this.currentLongPressHudCfg().longPressHudScalePct) === pct ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(normalizeLongPressHudScalePct(this.currentLongPressHudCfg().longPressHudScalePct) === pct ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(normalizeLongPressHudScalePct(this.currentLongPressHudCfg().longPressHudScalePct) === pct ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutateLongPressHud((c: AppSettings) => {
+                    c.longPressHudScalePct = pct;
+                  });
+                })
+            }, (pct: number) => 'mlphs_' + pct)
+
+            Text(this.currentLongPressHudCfg().longPressHudShowSpeeds ? '档位栏：显' : '档位栏：隐')
+              .id('player_more_lp_hud_speeds')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.currentLongPressHudCfg().longPressHudShowSpeeds ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.currentLongPressHudCfg().longPressHudShowSpeeds ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentLongPressHudCfg().longPressHudShowSpeeds ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tick();
+                this.mutateLongPressHud((c: AppSettings) => {
+                  c.longPressHudShowSpeeds = !c.longPressHudShowSpeeds;
+                });
+              })
+
+            Text(this.currentLongPressHudCfg().longPressHudShowHint ? '操作提示：显' : '操作提示：隐')
+              .id('player_more_lp_hud_hint')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.currentLongPressHudCfg().longPressHudShowHint ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.currentLongPressHudCfg().longPressHudShowHint ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentLongPressHudCfg().longPressHudShowHint ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tick();
+                this.mutateLongPressHud((c: AppSettings) => {
+                  c.longPressHudShowHint = !c.longPressHudShowHint;
+                });
+              })
+
+            ForEach(LONG_PRESS_HUD_AUTO_HIDE_MODES, (mode: LongPressHudAutoHideMode) => {
+              Text(mode === LONG_PRESS_HUD_AUTO_HIDE_OFF
+                ? '浮层常驻'
+                : longPressHudAutoHideModeShortLabel(mode))
+                .id('player_more_lp_hud_hide_' + mode)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(normalizeLongPressHudAutoHideMode(this.currentLongPressHudCfg().longPressHudAutoHideMode) === mode ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(normalizeLongPressHudAutoHideMode(this.currentLongPressHudCfg().longPressHudAutoHideMode) === mode ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                .margin({ right: 8, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(normalizeLongPressHudAutoHideMode(this.currentLongPressHudCfg().longPressHudAutoHideMode) === mode ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutateLongPressHud((c: AppSettings) => {
+                    c.longPressHudAutoHideMode = mode;
+                  });
+                })
+            }, (mode: LongPressHudAutoHideMode) => 'mlphh_' + mode)
+          }.width('100%')
+        }
+        .id('player_more_long_press_hud_row')
         .width('100%')
       }
 
