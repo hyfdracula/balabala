@@ -56,7 +56,7 @@ import {
   resolvePlayerCommentBoxLayout
 } from './PlayerInfoBoxStylePolicy';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
-import { resolvePlayerListCachedCount } from './PlayerPipSessionStore';
+import { resolveCommentListCachedCount } from './PlayerHistorySwitchPolicy';
 
 interface PlayerCommentRow {
   item: CommentItem;
@@ -819,6 +819,7 @@ export struct PlayerCommentTabView {
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
   @Prop preloadReady: boolean = true;
+  @Prop isTabActive: boolean = true;
 
   @Prop commentSortMode: number = 3;
   @Prop commentsLoading: boolean = false;
@@ -1253,7 +1254,7 @@ export struct PlayerCommentTabView {
         .id('player_comment_list')
         .layoutWeight(1)
         .width('100%')
-        .cachedCount(resolvePlayerListCachedCount(8, this.preloadReady))
+        .cachedCount(resolveCommentListCachedCount(8, this.preloadReady, this.isTabActive))
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
           left: this.boxLayout().listPadH,

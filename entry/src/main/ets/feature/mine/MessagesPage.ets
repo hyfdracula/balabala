@@ -123,9 +123,11 @@ import {
   resolveSubReplyEmptyHint,
   resolveSubReplyFabAnchorLeft,
   resolveSubReplyListBottomPadVp,
+  shouldInterceptSubReplySheetDismissReason,
   shouldShowSubReplyFab,
   shouldShowSubReplyInlineBar,
   shouldShowSubReplyPopupComposer,
+  shouldSpringBackSubReplySheetOnDismiss,
   SubReplyBackStep
 } from '../../core/comment/SubReplyInputPolicy';
 import {
@@ -3782,6 +3784,48 @@ export struct MessagesPage {
     return Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
   }
 
+  private threadSheetOpts(): SheetOptions {
+    const opts: SheetOptions = this.buildSheetOpts('74%', () => {
+      this.threadSheetOpen = false;
+      this.collapseThreadComposer();
+    }, GLASS_REGION_COMMENT);
+    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
+      if (shouldSpringBackSubReplySheetOnDismiss(
+        isSideSheet,
+        this.threadEmoteOpen,
+        this.threadComposerOpen,
+        this.subReplyInputMode,
+        false
+      )) {
+        springBackAction.springBack();
+      }
+    };
+    opts.onWillDismiss = (action: DismissSheetAction) => {
+      if (shouldInterceptSubReplySheetDismissReason(action.reason, DismissReason.PRESS_BACK, DismissReason.SLIDE)) {
+        const step: SubReplyBackStep = resolveSubReplyBackStep(
+          this.threadEmoteOpen,
+          this.threadComposerOpen,
+          this.subReplyInputMode,
+          false
+        );
+        if (step === 'close_emote') {
+          Haptics.tick();
+          this.threadEmoteOpen = false;
+          return;
+        }
+        if (step === 'close_composer') {
+          Haptics.tick();
+          this.collapseThreadComposer();
+          return;
+        }
+      }
+      action.dismiss();
+    };
+    return opts;
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -3969,10 +4013,7 @@ export struct MessagesPage {
           }))
         // 独立 0x0 锚点挂载快捷评论回复抽屉半模态
         Row().width(0).height(0)
-          .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), this.buildSheetOpts('74%', () => {
-            this.threadSheetOpen = false;
-            this.collapseThreadComposer();
-          }, GLASS_REGION_COMMENT))
+          .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), this.threadSheetOpts())
       }
       .width('100%')
       .height('100%')

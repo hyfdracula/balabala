@@ -18,6 +18,7 @@ import {
   playerResolveControllerCanPlayInBackground
 } from '../../feature/player/PlayerAudioModeRules';
 import { shouldRebindPipControllerForCustomUi } from '../danmaku/PipDanmakuRules';
+import { shouldCancelOrphanDashSession } from '../../feature/player/PlayerHistorySwitchPolicy';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -2871,6 +2872,7 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.pitchSidecar.resetForNewSource();
     this.cancelActiveDashSession();
+    LocalMpdServer.shared().cancelOrphanPrewarmSlots();
   }
 
   /**
@@ -5249,12 +5251,28 @@ export class AvPlayerController implements SystemMediaHost {
           }
         }
         const sidMatch: RegExpMatchArray | null = mpdUrl.match(/\/stream_(\d+)\.mpd/);
-        this.activeDashSid = (sidMatch !== null && sidMatch.length > 1)
+        const publishedSid: number = (sidMatch !== null && sidMatch.length > 1)
           ? Number(sidMatch[1])
-          : LocalMpdServer.shared().lastSessionId();
+          : (mpdUrl !== '' ? LocalMpdServer.shared().lastSessionId() : 0);
+        if (shouldCancelOrphanDashSession({
+          publishedSid: publishedSid,
+          disposed: this.disposed,
+          gen: gen,
+          currentLoadGen: this.loadGen,
+          attempt: attempt,
+          currentAttemptGen: this.attemptGen,
+          playerStillMatches: this.player === av
+        })) {
+          LocalMpdServer.shared().cancelSession(publishedSid);
+          return;
+        }
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.player !== av) {
           return;
         }
+        if (this.activeDashSid > 0 && this.activeDashSid !== publishedSid) {
+          LocalMpdServer.shared().cancelSession(this.activeDashSid);
+        }
+        this.activeDashSid = publishedSid;
         if (mpdUrl === '') {
           this.handlePlaybackError(gen, attempt, '本机 MPD 服务启动失败');
           return;
@@ -5293,6 +5311,21 @@ export class AvPlayerController implements SystemMediaHost {
         this.prepareStarted = false;
         this.playerLastHdrMode = (this.activeIsHdr || wantHdr) ? AVPLAYER_HDR_MODE_HDR : AVPLAYER_HDR_MODE_SDR;
         await av.setMediaSource(src, strategy);
+        if (shouldCancelOrphanDashSession({
+          publishedSid: publishedSid,
+          disposed: this.disposed,
+          gen: gen,
+          currentLoadGen: this.loadGen,
+          attempt: attempt,
+          currentAttemptGen: this.attemptGen,
+          playerStillMatches: this.player === av
+        })) {
+          LocalMpdServer.shared().cancelSession(publishedSid);
+          if (this.activeDashSid === publishedSid) {
+            this.activeDashSid = 0;
+          }
+          return;
+        }
         if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
           this.player === av && this.getNativeState(av) === 'initialized') {
           this.triggerPrepareIfReady(av, gen, attempt);

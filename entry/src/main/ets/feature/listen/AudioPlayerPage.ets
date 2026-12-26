@@ -42,6 +42,11 @@ import {
 } from '../player/PlayerEpisodeLocateHelpers';
 import { playerChapterIndexAtMs } from '../player/PlayerPureHelpers';
 import { playerClampSliderValueMs, shouldAcceptSimpleSliderEnd } from '../player/PlayerSliderClockRules';
+import {
+  AUDIO_MINI_EXPAND_ANIM_DEFAULT,
+  computeAudioPlayerSwipeCollapseProgress,
+  shouldCommitAudioPlayerSwipeCollapse
+} from './AudioMiniBarRules';
 
 const PHONE_VIEW_TABS: SegmentOption[] = [
   { id: 'disc', label: '唱片' },
@@ -106,6 +111,7 @@ export struct AudioPlayerPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_ANIM_ON) audioMiniExpandAnimOn: boolean = AUDIO_MINI_EXPAND_ANIM_DEFAULT;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private phoneTab: string = 'disc';
@@ -154,6 +160,7 @@ export struct AudioPlayerPage {
   private readonly segBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly transportRowModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly utilRowModifier: CommonModifier = new CommonModifier().clip(false);
+  private swipeCollapseActive: boolean = false;
 
   private isChromeGlassOn(): boolean {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
@@ -216,6 +223,56 @@ export struct AudioPlayerPage {
     this.chaptersPartsUserBrowsed = false;
     this.lastLocatedQueueSig = '';
     this.lastLocatedChaptersPartsSig = '';
+    if (this.swipeCollapseActive) {
+      this.swipeCollapseActive = false;
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
+  }
+
+  private startSwipeCollapse(e: GestureEvent): void {
+    if (this.dragging || this.sheetOpen) {
+      return;
+    }
+    this.swipeCollapseActive = true;
+    if (this.audioMiniExpandAnimOn) {
+      const collapseP: number = computeAudioPlayerSwipeCollapseProgress(e.offsetY, this.winHeightVp);
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, Math.max(0, 1 - collapseP));
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, true);
+    }
+  }
+
+  private updateSwipeCollapse(e: GestureEvent): void {
+    if (!this.swipeCollapseActive || !this.audioMiniExpandAnimOn) {
+      return;
+    }
+    const collapseP: number = computeAudioPlayerSwipeCollapseProgress(e.offsetY, this.winHeightVp);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, Math.max(0, 1 - collapseP));
+  }
+
+  private endSwipeCollapse(e: GestureEvent): void {
+    if (!this.swipeCollapseActive) {
+      return;
+    }
+    this.swipeCollapseActive = false;
+    const commit: boolean = shouldCommitAudioPlayerSwipeCollapse(e.offsetY, e.velocityY, this.winHeightVp);
+    if (commit) {
+      Haptics.soft();
+      // 先提交关闭态再释放拖拽态，确保 Index 在当前位置顺滑弹簧收拢回底部播控条
+      this.onClose();
+    }
+    if (this.audioMiniExpandAnimOn) {
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
+  }
+
+  private cancelSwipeCollapse(): void {
+    if (!this.swipeCollapseActive) {
+      return;
+    }
+    this.swipeCollapseActive = false;
+    if (this.audioMiniExpandAnimOn) {
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
   }
 
   private clearQueueLocateTimer(): void {
@@ -864,6 +921,21 @@ export struct AudioPlayerPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .gesture(
+      PanGesture({ direction: PanDirection.Down, distance: 10 })
+        .onActionStart((e: GestureEvent) => {
+          this.startSwipeCollapse(e);
+        })
+        .onActionUpdate((e: GestureEvent) => {
+          this.updateSwipeCollapse(e);
+        })
+        .onActionEnd((e: GestureEvent) => {
+          this.endSwipeCollapse(e);
+        })
+        .onActionCancel(() => {
+          this.cancelSwipeCollapse();
+        })
+    )
   }
 
   @Builder
@@ -1819,7 +1891,33 @@ export struct AudioPlayerPage {
       }
 
       Column({ space: 12 }) {
-        this.topHeaderBar()
+        // 华为音乐风格顶部下拉手势条 + 顶栏（支持下拉跟手收起回迷你播控条）
+        Column({ space: 6 }) {
+          Row()
+            .id('audio_player_drag_handle')
+            .width(36)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(this.themeDark ? '#40FFFFFF' : '#26000000')
+          this.topHeaderBar()
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .gesture(
+          PanGesture({ direction: PanDirection.Down, distance: 8 })
+            .onActionStart((e: GestureEvent) => {
+              this.startSwipeCollapse(e);
+            })
+            .onActionUpdate((e: GestureEvent) => {
+              this.updateSwipeCollapse(e);
+            })
+            .onActionEnd((e: GestureEvent) => {
+              this.endSwipeCollapse(e);
+            })
+            .onActionCancel(() => {
+              this.cancelSwipeCollapse();
+            })
+        )
 
         if (this.isSplitLayout()) {
           // 平板 / 折叠屏展开态：左右双栏沉浸式音乐台

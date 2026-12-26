@@ -188,6 +188,12 @@ import { SettingsDanmakuPage } from '../feature/settings/SettingsDanmakuPage';
 import { ShellPage } from '../feature/shell/ShellPage';
 import { ShellTopBar } from '../feature/shell/ShellTopBar';
 import { AudioMiniBar } from '../feature/listen/AudioMiniBar';
+import {
+  AUDIO_MINI_BAR_HEIGHT_STANDARD_VP,
+  AUDIO_MINI_EXPAND_ANIM_DEFAULT,
+  AudioPlayerExpandPose,
+  computeAudioPlayerExpandPose
+} from '../feature/listen/AudioMiniBarRules';
 import { AudioPlayerPage } from '../feature/listen/AudioPlayerPage';
 import { VideoDetailPreview, VideoDetailPreviewModal } from '../feature/home/VideoDetailPreviewHost';
 import { StoryPage } from '../feature/story/StoryPage';
@@ -238,7 +244,12 @@ struct Index {
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
   @StorageLink(StorageKeys.WIDGET_NAV_REQ) @Watch('onWidgetNavReq') widgetNavReq: string = '';
-  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') @Watch('onAudioPlayerSheetOpenChanged') audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_ANIM_ON) audioMiniExpandAnimOn: boolean = AUDIO_MINI_EXPAND_ANIM_DEFAULT;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS) @Watch('onAudioExpandDragProgressChanged') audioExpandDragProgress: number = 0;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING) @Watch('onAudioExpandDraggingChanged') audioExpandDragging: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_MINI_ANCHOR_BOTTOM) audioMiniAnchorBottom: number = 88;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_MINI_ANCHOR_HEIGHT) audioMiniAnchorHeight: number = AUDIO_MINI_BAR_HEIGHT_STANDARD_VP;
   @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
   @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
   @StorageLink('dockCapsuleItemsKey') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
@@ -256,6 +267,8 @@ struct Index {
   @State private legalKind: LegalDocKind = 'privacy';
   @State private legalSheetOpen: boolean = false;
   @State private videoPreviewOpen: boolean = false;
+  @State private audioCoverMounted: boolean = false;
+  @State private audioExpandVisualProgress: number = 0;
   @State private clipboardBannerChangeCount: number = 0;
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
@@ -341,6 +354,10 @@ struct Index {
   private incomingConsumeTimer: number = -1;
   private incomingPushTimer: number = -1;
   private widgetConsumeTimer: number = -1;
+  private audioExpandAnimSeq: number = 0;
+  private audioExpandFrameTimer: number = -1;
+  private audioExpandFallbackTimer: number = -1;
+  private audioSkipNextCloseAnim: boolean = false;
   private clipboardProbeTimer: number = -1;
   private clipboardHideTimer: number = -1;
   private clipboardProbeSeq: number = 0;
@@ -427,6 +444,7 @@ struct Index {
     this.bigImgDarkSurfaceActive = false;
     SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
     this.clearBigImgTimers();
+    this.clearAudioExpandTimers();
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
     if (this.incomingConsumeTimer >= 0) {
@@ -1813,8 +1831,8 @@ struct Index {
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
     }
-    if (this.audioPlayerSheetOpen) {
-      this.audioPlayerSheetOpen = false;
+    if (this.audioPlayerSheetOpen || this.audioCoverMounted) {
+      this.closeAudioPlayerImmediate();
     }
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
@@ -3858,6 +3876,220 @@ struct Index {
     }
   }
 
+  private clearAudioExpandTimers(): void {
+    if (this.audioExpandFrameTimer >= 0) {
+      clearTimeout(this.audioExpandFrameTimer);
+      this.audioExpandFrameTimer = -1;
+    }
+    if (this.audioExpandFallbackTimer >= 0) {
+      clearTimeout(this.audioExpandFallbackTimer);
+      this.audioExpandFallbackTimer = -1;
+    }
+  }
+
+  private closeAudioPlayerImmediate(): void {
+    this.audioExpandAnimSeq += 1;
+    this.clearAudioExpandTimers();
+    this.audioSkipNextCloseAnim = true;
+    this.audioExpandDragging = false;
+    this.audioPlayerSheetOpen = false;
+    this.audioExpandVisualProgress = 0;
+    this.audioCoverMounted = false;
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 0);
+  }
+
+  private animateAudioExpandTo(target: number, unmountOnFinish: boolean): void {
+    const seq: number = ++this.audioExpandAnimSeq;
+    this.clearAudioExpandTimers();
+    const clampedTarget: number = target >= 0.5 ? 1 : 0;
+    const finishWork = (): void => {
+      if (this.pageDisposed || seq !== this.audioExpandAnimSeq) {
+        return;
+      }
+      this.clearAudioExpandTimers();
+      this.audioExpandVisualProgress = clampedTarget;
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, clampedTarget);
+      if (unmountOnFinish && clampedTarget === 0 && !this.audioPlayerSheetOpen && !this.audioExpandDragging) {
+        this.audioCoverMounted = false;
+      }
+    };
+    const anim: AnimateParam = clampedTarget === 1
+      ? Motion.sheetOpenAnim(this.motionMode, this.animationSpeed, finishWork)
+      : Motion.sheetCloseAnim(this.motionMode, this.animationSpeed, finishWork);
+    // 展开途中让播控条先保持在 0.98 同步交叉淡出，待动画落定 finishWork 再写入 1.0 卸载播控条，杜绝首帧闪断
+    const midMiniProgress: number = clampedTarget === 1 ? 0.98 : 0;
+    try {
+      this.getUIContext().animateTo(anim, () => {
+        this.audioExpandVisualProgress = clampedTarget;
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, midMiniProgress);
+      });
+    } catch (_e) {
+      finishWork();
+      return;
+    }
+    if (unmountOnFinish && clampedTarget === 0) {
+      const fallbackMs: number = Motion.subPanelCloseFallbackMs(this.motionMode, this.animationSpeed);
+      this.audioExpandFallbackTimer = setTimeout(() => {
+        this.audioExpandFallbackTimer = -1;
+        finishWork();
+      }, fallbackMs);
+    } else if (clampedTarget === 1) {
+      const settleMs: number = Motion.scaleDuration(480, this.animationSpeed, 220);
+      this.audioExpandFallbackTimer = setTimeout(() => {
+        this.audioExpandFallbackTimer = -1;
+        finishWork();
+      }, settleMs);
+    }
+  }
+
+  private onAudioExpandDraggingChanged(): void {
+    if (this.audioExpandDragging) {
+      this.audioExpandAnimSeq += 1;
+      this.clearAudioExpandTimers();
+      if (!this.audioCoverMounted) {
+        this.audioCoverMounted = true;
+      }
+      this.audioExpandVisualProgress = this.audioExpandDragProgress;
+      return;
+    }
+    if (!this.audioCoverMounted) {
+      return;
+    }
+    if (this.audioPlayerSheetOpen) {
+      if (!this.audioMiniExpandAnimOn) {
+        this.audioExpandVisualProgress = 1;
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 1);
+      } else {
+        this.animateAudioExpandTo(1, false);
+      }
+    } else {
+      if (!this.audioMiniExpandAnimOn) {
+        this.audioExpandVisualProgress = 0;
+        this.audioCoverMounted = false;
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 0);
+      } else {
+        this.animateAudioExpandTo(0, true);
+      }
+    }
+  }
+
+  private onAudioExpandDragProgressChanged(): void {
+    if (!this.audioExpandDragging) {
+      return;
+    }
+    if (!this.audioCoverMounted) {
+      this.audioCoverMounted = true;
+    }
+    this.audioExpandVisualProgress = this.audioExpandDragProgress;
+  }
+
+  private onAudioPlayerSheetOpenChanged(): void {
+    if (this.audioExpandDragging) {
+      return;
+    }
+    if (this.audioPlayerSheetOpen) {
+      this.audioSkipNextCloseAnim = false;
+      if (!this.audioMiniExpandAnimOn) {
+        this.audioExpandAnimSeq += 1;
+        this.clearAudioExpandTimers();
+        this.audioExpandVisualProgress = 1;
+        this.audioCoverMounted = true;
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 1);
+        return;
+      }
+      if (!this.audioCoverMounted) {
+        const seq: number = ++this.audioExpandAnimSeq;
+        this.clearAudioExpandTimers();
+        this.audioExpandVisualProgress = 0;
+        AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 0);
+        this.audioCoverMounted = true;
+        // 延后 1 帧启动展开弹簧，确保首帧自播控条锚点零闪烁起跳
+        this.audioExpandFrameTimer = setTimeout(() => {
+          this.audioExpandFrameTimer = -1;
+          if (this.pageDisposed || seq !== this.audioExpandAnimSeq || !this.audioPlayerSheetOpen || this.audioExpandDragging) {
+            return;
+          }
+          this.animateAudioExpandTo(1, false);
+        }, 16);
+      } else {
+        this.animateAudioExpandTo(1, false);
+      }
+      return;
+    }
+
+    const skipAnim: boolean = this.audioSkipNextCloseAnim || !this.audioMiniExpandAnimOn;
+    this.audioSkipNextCloseAnim = false;
+    if (skipAnim || !this.audioCoverMounted) {
+      this.audioExpandAnimSeq += 1;
+      this.clearAudioExpandTimers();
+      this.audioExpandVisualProgress = 0;
+      this.audioCoverMounted = false;
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, 0);
+      return;
+    }
+    this.animateAudioExpandTo(0, true);
+  }
+
+  private currentAudioExpandPose(): AudioPlayerExpandPose {
+    return computeAudioPlayerExpandPose(
+      this.audioExpandVisualProgress,
+      this.winHeightVp,
+      this.audioMiniAnchorBottom,
+      this.audioMiniAnchorHeight,
+      this.audioMiniExpandAnimOn,
+      Motion.isFlagship(this.motionMode)
+    );
+  }
+
+  @Builder
+  audioPlayerExpandLayer() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#000000')
+        .opacity(this.currentAudioExpandPose().backdropOpacity)
+        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+        .hitTestBehavior(HitTestMode.None)
+
+      Stack() {
+        this.audioPlayerCover()
+      }
+      .id('audio_player_expand_shell')
+      .width('100%')
+      .height('100%')
+      .borderRadius(this.currentAudioExpandPose().sheetBorderRadius)
+      .clip(true)
+      .translate({ x: 0, y: this.currentAudioExpandPose().sheetTranslateY })
+      .scale({
+        x: this.currentAudioExpandPose().sheetScaleX,
+        y: this.currentAudioExpandPose().sheetScaleY,
+        centerX: '50%',
+        centerY: '100%'
+      })
+      .opacity(this.currentAudioExpandPose().sheetOpacity)
+      .shadow({
+        radius: this.currentAudioExpandPose().sheetBorderRadius > 0.5 ? 28 : 0,
+        color: this.currentAudioExpandPose().sheetBorderRadius > 0.5 ? '#45000000' : Color.Transparent,
+        offsetX: 0,
+        offsetY: this.currentAudioExpandPose().sheetBorderRadius > 0.5 ? -6 : 0
+      })
+      .ignoreLayoutSafeArea(
+        [LayoutSafeAreaType.SYSTEM],
+        [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
+      )
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+    }
+    .width('100%')
+    .height('100%')
+    .ignoreLayoutSafeArea(
+      [LayoutSafeAreaType.SYSTEM],
+      [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
+    )
+    .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+    .hitTestBehavior((this.audioExpandDragging && !this.audioPlayerSheetOpen) ? HitTestMode.None : HitTestMode.Default)
+  }
+
   @Builder
   audioPlayerCover() {
     AudioPlayerPage({
@@ -3865,6 +4097,7 @@ struct Index {
         this.audioPlayerSheetOpen = false;
       },
       onOpenVideo: (p: PlayerRouteParam) => {
+        this.closeAudioPlayerImmediate();
         HeroTransition.clearPendingPlayerSource();
         if (p.isLive !== true && p.bvid !== '') {
           PlayPreloadCache.warmVideo(p.bvid, p.cid);
@@ -3873,6 +4106,7 @@ struct Index {
         pushFreshPlayerRoute(this.stack, p);
       },
       onOpenUpSpace: (up: UpSpaceRouteParam) => {
+        this.closeAudioPlayerImmediate();
         this.stack.pushPathByName('up_space', up);
       }
     })
@@ -4238,6 +4472,11 @@ struct Index {
         }
       })
 
+      // 全屏沉浸式音频播放器（华为音乐风格跟手滑动展开与点选形变展开宿主，置于播控条之上、Toast 之下）
+      if (this.audioCoverMounted) {
+        this.audioPlayerExpandLayer()
+      }
+
       // 冷启动与设置页启动预览：居中展示与桌面一致的应用图标并柔和融出（不阻塞首页渲染）
       if (this.launchSplashActive && this.launchSplashIcon !== null) {
         LaunchIconSplashOverlay({
@@ -4284,18 +4523,6 @@ struct Index {
           onDisappear: () => {
             this.videoPreviewOpen = false;
             VideoDetailPreview.clear();
-          }
-        })
-
-      // 独立 0x0 锚点挂载全屏沉浸式音频播放器（BiliMusic 全功能音乐台）
-      Row()
-        .width(0)
-        .height(0)
-        .bindContentCover($$this.audioPlayerSheetOpen, this.audioPlayerCover(), {
-          modalTransition: ModalTransition.DEFAULT,
-          backgroundColor: Color.Transparent,
-          onDisappear: () => {
-            this.audioPlayerSheetOpen = false;
           }
         })
 

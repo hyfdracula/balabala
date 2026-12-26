@@ -259,9 +259,9 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
-  'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
-  'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode'
+  'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
+  'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

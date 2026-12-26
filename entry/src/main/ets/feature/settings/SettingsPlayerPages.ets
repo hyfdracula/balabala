@@ -3742,6 +3742,20 @@ export struct SettingsPlayerPage {
                 }
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.adapt_window_height'),
+                  title: '评论区上下滑动收起/展开视频',
+                  subtitle: '视频暂停时在评论区上下滑动可跟手缩小收起或放大恢复视频区域（默认开启；关闭后仅保留手动「收起/展开视频」按钮）',
+                  isOn: this.cfg.playerCommentSwipeCollapse,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerCommentSwipeCollapse = v; });
+                    Toast.ok(v ? '已开启评论区上下滑动收起/展开视频' : '已关闭评论区上下滑动改变视频大小');
+                  }
+                })
+                  .id('settings_player_comment_swipe_collapse_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.aspectratio'),
                   title: '非全屏填充自适应视窗',
                   subtitle: formatNonFsFillAdaptiveSubtitle(this.cfg.playerNonFsFillAdaptive, true),
@@ -3828,7 +3842,8 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'story_quick_swipe' ||
                 this.highlightAnchor === 'story_complete_mode' ||
                 this.highlightAnchor === 'pause_auto_next_comments' ||
-                (this.simpleSettingsMode && (this.highlightAnchor === 'action_bar' ||
+                (this.simpleSettingsMode && (this.highlightAnchor === 'panel_tabs' ||
+                  this.highlightAnchor === 'action_bar' ||
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
@@ -3860,6 +3875,7 @@ export struct SettingsPlayerPage {
                 this.tryScrollStoryQuickSwipeAnchor();
               }
               if (this.simpleSettingsMode) {
+                this.recordAnchor('panel_tabs', n);
                 this.recordAnchor('action_bar', n);
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
@@ -4354,6 +4370,20 @@ export struct SettingsPlayerPage {
                   })
                     .id('settings_portrait_video_default_expand_toggle')
                 }
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.adapt_window_height'),
+                  title: '评论区上下滑动收起/展开视频',
+                  subtitle: '视频暂停时在评论区上滑可跟手缩小收起视频，下滑至顶部自动放大恢复（默认开启；关闭后仅保留手动「收起/展开视频」按钮，避免上下滑改变视频大小）',
+                  isOn: this.cfg.playerCommentSwipeCollapse,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerCommentSwipeCollapse = v; });
+                    Toast.ok(v ? '已开启评论区上下滑动收起/展开视频' : '已关闭评论区上下滑动改变视频大小（保留手动收起按钮）');
+                  }
+                })
+                  .id('settings_player_comment_swipe_collapse_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),

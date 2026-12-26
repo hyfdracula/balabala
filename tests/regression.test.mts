@@ -1245,6 +1245,8 @@ import {
   shouldShowSubReplyFab,
   shouldShowSubReplyInlineBar,
   shouldShowSubReplyPopupComposer,
+  shouldInterceptSubReplySheetDismissReason,
+  shouldSpringBackSubReplySheetOnDismiss,
   SUB_REPLY_INPUT_BAR,
   SUB_REPLY_INPUT_DEFAULT,
   SUB_REPLY_INPUT_FAB,
@@ -2119,6 +2121,7 @@ import {
   playerEffectiveDualRightTab,
   playerIsCommentTouchDrag,
   liveShouldKeepScreenOn,
+  playerCanInteractPanelTopHandle,
   playerPanelTabDisplayChanged,
   playerShouldBlockInfoPanelHitTest,
   playerShouldDisablePanelSwipe,
@@ -2173,6 +2176,7 @@ import {
   resolveAudioMiniBarTapAction
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
 import {
+  normalizeVolumeSlideSensitivity,
   playerCanMountPlayerDirectionShortcuts,
   playerCanMountVolPanelNow,
   playerComputeFineGainForActualStep,
@@ -2185,7 +2189,10 @@ import {
   playerResolveVolPanelVerifyRetryMs,
   playerResolveVolumeHapticEdge,
   playerShouldApplyFineGain,
+  playerShouldConfirmVolPanelWarmTimer,
   playerShouldKeepVolPanelWarm,
+  playerShouldLivePanWaitPending,
+  playerShouldPushPanelLevelNow,
   PlayerVolumeState,
   VOL_EXTERNAL_SYNC_IDLE_MS,
   VOL_HAPTIC_MIN_INTERVAL_MS,
@@ -2195,8 +2202,20 @@ import {
   VOL_PANEL_DRAG_LAG_NUDGE_MS,
   VOL_PANEL_FALLBACK_UNMOUNT_MS,
   VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS,
+  VOL_PANEL_NUDGE_PULSE_MS,
   VOL_PANEL_SYNCED_UNMOUNT_MS,
   VOL_PANEL_WARM_RETRY_DELAY_MS,
+  VOLUME_SLIDE_SENSITIVITY_DEFAULT,
+  VOLUME_SLIDE_SENSITIVITY_FAST,
+  VOLUME_SLIDE_SENSITIVITY_FINE,
+  VOLUME_SLIDE_SENSITIVITY_HIGH,
+  VOLUME_SLIDE_SENSITIVITY_MODES,
+  VOLUME_SLIDE_SENSITIVITY_STANDARD,
+  volumeSlideSensitivityDesc,
+  volumeSlideSensitivityLabel,
+  volumeSlideSensitivityScale,
+  volumeSlideSensitivityShortLabel,
+  volumeSlideSensitivityToastText,
   VolumeHapticTracker
 } from '../entry/src/main/ets/feature/player/PlayerVolumeRules.ets';
 import {
@@ -2459,25 +2478,65 @@ import {
   resolvePortraitExpandSettlePlan,
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds,
-  shouldCapturePanelPullGesture
+  shouldAnimateExplicitVideoTransform,
+  shouldCapturePanelPullGesture,
+  shouldCommitPortraitExpandImmediately
 } from '../entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets';
 import {
+  geoIsPanelPortraitExpandEligible,
+  geoManualVideoCollapseBounds,
   geoPortraitStageExpandBounds,
   geoResolvedPortraitStageHeight,
   geoVideoCollapseBounds
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import {
   clampVideoCollapseProgress,
+  PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
   resolveVideoCollapseBounds,
+  resolveVideoCollapseCompositorPose,
   resolveVideoCollapseDragFinish,
   resolveVideoCollapseSettleBaseMs,
+  resolveVideoCollapseSettleFallbackMs,
   resolveVideoCollapseStageHeight,
   resolveVideoCollapseVisuals,
+  shouldAutoExpandCollapsedOnCommentScroll,
   VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS,
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
   VIDEO_COLLAPSE_VELOCITY_STALE_MS,
-  VideoCollapseDragTracker
+  VideoCollapseDragTracker,
+  VideoCollapseHostState
 } from '../entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets';
+import {
+  isMultiWindowStatusCode,
+  WindowStatusCache
+} from '../entry/src/main/ets/common/WindowStatusCache.ets';
+import {
+  canReuseAuthoritativeDetailOnHistoryPop,
+  OFFSCREEN_COMMENT_AVATAR_PREFETCH_LIMIT,
+  OFFSCREEN_COMMENT_DEFER_MS,
+  resolveCommentAvatarPrefetchLimit,
+  resolveCommentListCachedCount,
+  shouldAllowZeroOffsetPrewarm,
+  shouldCancelOrphanDashSession,
+  shouldDeferOffscreenCommentLoad,
+  VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT
+} from '../entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets';
+import {
+  AUDIO_MINI_BAR_DOCK_GAP_VP,
+  AUDIO_MINI_BAR_HEIGHT_COMPACT_VP,
+  AUDIO_MINI_BAR_HEIGHT_STANDARD_VP,
+  AUDIO_MINI_BAR_HEIGHT_WIDE_VP,
+  AUDIO_MINI_EXPAND_ANIM_DEFAULT,
+  computeAudioMiniBarGeometry,
+  computeAudioMiniSwipeExpandProgress,
+  computeAudioPlayerExpandPose,
+  computeAudioPlayerSwipeCollapseProgress,
+  resolveAudioMiniRingValue,
+  shouldCommitAudioMiniSwipeExpand,
+  shouldCommitAudioPlayerSwipeCollapse,
+  shouldCommitAudioRightOrbSwipeExpand,
+  shouldKeepAudioMiniBarMounted
+} from '../entry/src/main/ets/feature/listen/AudioMiniBarRules.ets';
 import { shouldDeferBackgroundViewport } from '../entry/src/main/ets/common/Adaptive.ets';
 import { buildStableSeasonCarouselItems } from '../entry/src/main/ets/feature/player/PlayerIntroTab.ets';
 import {
@@ -47634,17 +47693,25 @@ describe('Suite 248: Landscape Pull-Down Story Handle & Non-Mutually-Exclusive E
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoW: 1080, videoH: 1080 }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isPortraitExpandEligible: true }), false);
 
-    // Multi-device & transient guards
-    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isFullscreen: true }), false);
+    // Multi-device & structural layout guards
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isWideSplit: true }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isBottomDual: true }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isCompactPanelHeight: true }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoCollapsed: true }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, videoCollapseTransitionActive: true }), false);
     assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, audioOnlyMode: true }), false);
-    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, heroActive: true }), false);
-    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, windowRotating: true }), false);
-    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, orientationTransitioning: true }), false);
+
+    // #707: Transient fullscreen/hero/rotation/orientation states keep structural handle mounted to avoid
+    // rounded panel header height jump, while playerCanInteractPanelTopHandle blocks interaction during them.
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, isFullscreen: true }), true);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, heroActive: true }), true);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, windowRotating: true }), true);
+    assert.equal(playerShouldShowLandscapeStoryHandle({ ...base, orientationTransitioning: true }), true);
+    assert.equal(playerCanInteractPanelTopHandle({ isFullscreen: false, heroActive: false, windowRotating: false, orientationTransitioning: false }), true);
+    assert.equal(playerCanInteractPanelTopHandle({ isFullscreen: true, heroActive: false, windowRotating: false, orientationTransitioning: false }), false);
+    assert.equal(playerCanInteractPanelTopHandle({ isFullscreen: false, heroActive: true, windowRotating: false, orientationTransitioning: false }), false);
+    assert.equal(playerCanInteractPanelTopHandle({ isFullscreen: false, heroActive: false, windowRotating: true, orientationTransitioning: false }), false);
+    assert.equal(playerCanInteractPanelTopHandle({ isFullscreen: false, heroActive: false, windowRotating: false, orientationTransitioning: true }), false);
 
     // Non-mutually-exclusive coexistence with top bar 「竖屏刷」 pill (both can be true or either can be toggled off independently)
     const topPillOn = playerCanShowTopStoryPill({
@@ -50126,7 +50193,7 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     // 5. Video & Dynamic comment virtualization + @Reusable + PlayerPage fling fast-path & InAppPip defer
     assert.equal(playerCmtSrc.includes('struct PlayerCommentRowCard'), true);
     assert.equal(playerCmtSrc.includes(".reuseId('pcmt_row')"), true);
-    assert.equal(playerCmtSrc.includes('.cachedCount(resolvePlayerListCachedCount(8, this.preloadReady))'), true);
+    assert.equal(playerCmtSrc.includes('.cachedCount(resolveCommentListCachedCount(8, this.preloadReady, this.isTabActive))'), true);
     assert.equal(dynDetailSrc.includes('struct DynDetailCommentRowCard'), true);
     assert.equal(dynDetailSrc.includes(".reuseId('dynd_cmt_row')"), true);
     assert.equal(dynDetailSrc.includes('LazyForEach(this.commentSource,'), true);
@@ -50708,7 +50775,7 @@ describe('Suite 266: In-App PiP Restore Frame-Drop Elimination & Shared NavPushT
     assert.equal(playerSrc.includes('pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive'), true);
 
     assert.equal(introSrc.includes('resolvePlayerListCachedCount(3, this.preloadReady)'), true);
-    assert.equal(cmtSrc.includes('resolvePlayerListCachedCount(8, this.preloadReady)'), true);
+    assert.equal(cmtSrc.includes('resolveCommentListCachedCount(8, this.preloadReady, this.isTabActive)'), true);
 
     assert.equal(liveSrc.includes('this.pageTrans.setTransitionLifecycle('), true);
     assert.equal(liveSrc.includes('this.navPushGuard.arm('), true);
@@ -58405,3 +58472,689 @@ describe('Suite 313: Comment @id Mention Color Follows Active Theme Accent Acros
     assert.equal(emojiRe.test(helperSrc), false, 'CommentMentionHelper.ets must contain zero literal Emoji');
   });
 });
+
+// ============================================================================
+// Suite 314: Zero-Relayout Pure-GPU Video Collapse Compositor (#698)
+// ============================================================================
+describe('Suite 314: Zero-Relayout Pure-GPU Video Collapse Compositor (#698)', () => {
+  it('computes zero-relayout compositor pose invariants, memoized host state, and fallback timeout (#698)', () => {
+    const bounds = { eligible: true, normalH: 240, collapsedH: 48, spanVp: 192 };
+
+    // Idle returns inactive pose
+    const idle = resolveVideoCollapseCompositorPose({ compositing: false, progress: 0.5, bounds, availH: 800 });
+    assert.equal(idle.active, false);
+    assert.equal(idle.panelMarginTop, 0);
+    assert.equal(idle.panelTranslateY, 0);
+
+    // Progress = 0 (expanded start of drag): stageLayoutH=240, panelLayoutH=752, marginTop=-192, panelTranslateY=+192 => visual top at 240vp
+    const p0 = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0, bounds, availH: 800 });
+    assert.equal(p0.active, true);
+    assert.equal(p0.stageLayoutH, 240);
+    assert.equal(p0.panelLayoutH, 752);
+    assert.equal(p0.panelMarginTop, -192);
+    assert.equal(p0.panelTranslateY, 192);
+    assert.equal(p0.fabTranslateY, -192);
+    assert.equal(p0.stageLayoutH + p0.panelMarginTop + p0.panelLayoutH, 800);
+    assert.equal(p0.bottomOverlayTranslateY, 0);
+    assert.equal(p0.videoScale, 1);
+
+    // Progress = 0.5 (mid-drag): stageLayoutH and panelLayoutH STAY FROZEN (zero relayout!), only GPU transforms move
+    const p50 = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0.5, bounds, availH: 800 });
+    assert.equal(p50.stageLayoutH, 240);
+    assert.equal(p50.panelLayoutH, 752);
+    assert.equal(p50.panelMarginTop, -192);
+    assert.equal(p50.visualStageH, 144);
+    assert.equal(p50.panelTranslateY, 96);
+    assert.equal(p50.fabTranslateY, -96);
+    assert.equal(p50.bottomOverlayTranslateY, -96);
+    assert.equal(p50.centerOverlayTranslateY, -48);
+    assert.equal(p50.videoTranslateY, -48);
+    assert.ok(Math.abs(p50.videoScale - 144 / 240) < 1e-6);
+
+    // Progress = 1 (fully collapsed): panelTranslateY = 0, fabTranslateY = 0, bottomOverlayTranslateY = -192
+    const p100 = resolveVideoCollapseCompositorPose({ compositing: true, progress: 1, bounds, availH: 800 });
+    assert.equal(p100.stageLayoutH, 240);
+    assert.equal(p100.panelLayoutH, 752);
+    assert.equal(p100.panelTranslateY, 0);
+    assert.equal(p100.fabTranslateY, 0);
+    assert.equal(p100.bottomOverlayTranslateY, -192);
+    assert.equal(p100.collapsedBarOpacity, 1);
+    assert.equal(p100.collapsedBarInteractive, true);
+    assert.equal(p100.controlsInteractive, false);
+
+    // VideoCollapseHostState memoization & sequence monotonicity
+    const host = new VideoCollapseHostState();
+    const seq1 = host.captureCompositor(false, bounds, 844, 44);
+    assert.equal(seq1, 1);
+    assert.equal(host.panelLayoutHeight(), 752);
+    const poseA = host.poseFor(true, false, 0.4);
+    const poseB = host.poseFor(true, false, 0.4);
+    assert.equal(poseA, poseB, 'same frame progress must return memoized pose reference');
+    const seq2 = host.captureCompositor(true, { eligible: true, normalH: 300, collapsedH: 48, spanVp: 252 }, 900, 44);
+    assert.equal(seq2, 2);
+    assert.equal(host.compBounds.normalH, 240, 'alreadyCompositing=true must keep frozen bounds');
+    assert.equal(host.nextAnimSeq(), 3);
+
+    // Collapsed idle pose without reading layoutVp
+    const collapsedIdle = host.poseFor(false, true, 1);
+    assert.equal(collapsedIdle.active, false);
+    assert.equal(collapsedIdle.collapsedBarOpacity, 1);
+    assert.equal(collapsedIdle.collapsedBarInteractive, true);
+
+    assert.equal(resolveVideoCollapseSettleFallbackMs(200), 360);
+    assert.equal(resolveVideoCollapseSettleFallbackMs(Number.NaN), 410);
+  });
+
+  it('wires PlayerPage zero-relayout GPU video collapse compositor, top-handle guards, and zero Emoji (#698)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('@State private videoCollapseCompositing: boolean = false;'), true);
+    assert.equal(playerSrc.includes('private readonly videoCollapseHost: VideoCollapseHostState = new VideoCollapseHostState();'), true);
+    assert.equal(playerSrc.includes('private enterVideoCollapseCompositor('), true);
+    assert.equal(playerSrc.includes('private commitVideoCollapseCompositor('), true);
+    assert.equal(playerSrc.includes('this.videoCollapseHost.nextAnimSeq()'), true, 'commitVideoCollapseCompositor must bump animSeq for one-shot idempotency');
+    assert.equal(playerSrc.includes('private videoCollapseCompPanelHeight(): number { return this.videoCollapseHost.panelLayoutHeight(); }'), true);
+    assert.equal(playerSrc.includes('private videoCollapseCompPanelMarginTop(): number { return -this.videoCollapseHost.compBounds.spanVp; }'), true);
+    assert.equal(playerSrc.includes('if (this.videoCollapseCompositing) { return this.videoCollapseVisuals().panelTranslateY; }'), true);
+    assert.equal(playerSrc.includes('private isStageGpuCompositing(): boolean { return this.portraitExpandCompositing || this.videoCollapseCompositing; }'), true);
+    assert.equal(playerSrc.includes('.layoutWeight(this.isStageGpuCompositing() ? 0 : 1)'), true);
+    assert.equal(playerSrc.includes('videoCollapseTransitionActive: false'), true, 'Frame 0 of collapse drag must not unmount landscape story handle');
+    assert.equal(playerSrc.includes('this.videoCollapseCompositing || this.inPlaceSwitchRunning'), true, 'DanmakuOverlay must pause during GPU collapse compositing and in-place switch');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'PlayerVideoCollapseRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(geoSrc), false, 'PlayerLayoutGeometry.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 315: Portrait Expand Zero-Flash Hardening & Cross-Compositor Guard (#705)
+// ============================================================================
+describe('Suite 315: Portrait Expand Zero-Flash Hardening & Cross-Compositor Guard (#705)', () => {
+  it('enforces explicit video transform animation gate (including #698 videoCollapseCompositing) & instant settle epsilon (#705)', () => {
+    const clean = {
+      reduceMotion: false,
+      windowRotating: false,
+      orientationTransitioning: false,
+      portraitExpandCompositing: false,
+      videoCollapseCompositing: false,
+      navPushTransitionActive: false
+    };
+    assert.equal(shouldAnimateExplicitVideoTransform(clean), true);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, reduceMotion: true }), false);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, windowRotating: true }), false);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, orientationTransitioning: true }), false);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, portraitExpandCompositing: true }), false);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, videoCollapseCompositing: true }), false);
+    assert.equal(shouldAnimateExplicitVideoTransform({ ...clean, navPushTransitionActive: true }), false);
+
+    assert.equal(shouldCommitPortraitExpandImmediately(false, 400, 400), false);
+    assert.equal(shouldCommitPortraitExpandImmediately(true, 400, 400.2), true);
+    assert.equal(shouldCommitPortraitExpandImmediately(true, 400, 401.5), false);
+    assert.equal(shouldCommitPortraitExpandImmediately(true, Number.NaN, 400), false);
+  });
+
+  it('wires PlayerPage zero-flash portrait expand hardening, dead isZoomInteracting removal, and one-shot commit (#705)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('isZoomInteracting'), false, 'dead @State isZoomInteracting must be removed from PlayerPage');
+    assert.equal(playerSrc.includes('shouldAnimateExplicitVideoTransform({'), true);
+    assert.equal(playerSrc.includes('resolvePortraitExpandSettlePlan({'), true);
+    assert.equal(playerSrc.includes('if (seq !== this.portraitExpandHost.animSeq || this.pageDisposed) { return; }\n    this.portraitExpandHost.nextAnimSeq();') ||
+      playerSrc.includes('if (seq !== this.portraitExpandHost.animSeq || this.pageDisposed) { return; }\r\n    this.portraitExpandHost.nextAnimSeq();'), true, 'commitPortraitExpandCompositor must advance animSeq on entry for one-shot idempotency');
+    assert.equal(playerSrc.includes('videoCollapseCompositing: this.videoCollapseCompositing,'), true, 'applyVideoZoomTransform must guard against videoCollapseCompositing');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'PlayerPortraitExpandRules.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 316: Fullscreen Enter/Exit Bottom Panel Anti-Deformation (#707)
+// ============================================================================
+describe('Suite 316: Fullscreen Enter/Exit Bottom Panel Anti-Deformation (#707)', () => {
+  it('computes frozen-metrics portrait expand eligibility and keeps handle mounted while gating interaction (#707)', () => {
+    const portraitMetrics = {
+      winW: 390,
+      winH: 844,
+      topInset: 44,
+      bottomInset: 28,
+      wideSplit: false,
+      bottomDual: false,
+      singleAvailW: 390,
+      compactSplit: false,
+      compactHeight: false,
+      shortPanel: false,
+      scrollableSortBar: false,
+      relatedCols: 1
+    };
+    assert.equal(geoIsPanelPortraitExpandEligible(portraitMetrics, false, 1080, 1920, true, false), true);
+    assert.equal(geoIsPanelPortraitExpandEligible(portraitMetrics, false, 1920, 1080, true, false), false);
+    assert.equal(geoIsPanelPortraitExpandEligible(portraitMetrics, true, 1080, 1920, true, false), false);
+    assert.equal(geoIsPanelPortraitExpandEligible({ ...portraitMetrics, wideSplit: true }, false, 1080, 1920, true, false), false);
+    assert.equal(geoIsPanelPortraitExpandEligible(portraitMetrics, false, 1080, 1920, true, true), false);
+
+    assert.equal(playerCanInteractPanelTopHandle({
+      isFullscreen: false, heroActive: false, windowRotating: false, orientationTransitioning: false
+    }), true);
+    assert.equal(playerCanInteractPanelTopHandle({
+      isFullscreen: true, heroActive: false, windowRotating: false, orientationTransitioning: false
+    }), false);
+  });
+
+  it('wires PlayerPage frozen panelMetrics, handle interaction gating, and zero Emoji (#707)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const watchSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerWatchRules.ets'), 'utf8');
+    const fsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('geoIsPanelPortraitExpandEligible('), true);
+    assert.equal(playerSrc.includes('private canInteractPanelTopHandle(): boolean {'), true);
+    assert.equal(playerSrc.includes('this.canInteractPanelTopHandle() && !this.videoCollapseCompositing'), true);
+    assert.equal(playerSrc.includes('private canEnterStoryNow(forSwipeGesture: boolean = false): boolean {'), true);
+    assert.equal(playerSrc.includes('canEnterStory: this.canEnterStoryNow(false)'), true);
+    assert.equal(playerSrc.includes('isWideSplit: this.panelMetrics.wideSplit'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(watchSrc), false, 'PlayerWatchRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(fsSrc), false, 'PlayerFsOrientSwitchRules.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 317: Comment-Scroll Video Collapse Toggle & Gesture Mirroring (#708)
+// ============================================================================
+describe('Suite 317: Comment-Scroll Video Collapse Toggle & Gesture Mirroring (#708)', () => {
+  it('gates comment-scroll collapse via enabled flag while preserving manual GPU collapse bounds (#708 x #698)', () => {
+    assert.equal(PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT, true);
+
+    const vpBase = {
+      winWidthVp: 390,
+      winHeightVp: 844,
+      topInset: 44,
+      isFullscreen: false,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      portraitStageExpandEnabled: true,
+      audioOnlyMode: false,
+      aspectMode: 'fit',
+      nonFsFillAdaptiveEnabled: true,
+      splitRightRatio: 0.44,
+      wideSplitRightWidthVp: 0,
+      commentSwipeCollapseEnabled: true
+    };
+    const swipeOn = geoVideoCollapseBounds(vpBase);
+    assert.equal(swipeOn.eligible, true);
+    assert.ok(swipeOn.spanVp > 0);
+
+    const swipeOff = geoVideoCollapseBounds({ ...vpBase, commentSwipeCollapseEnabled: false });
+    assert.equal(swipeOff.eligible, false);
+    assert.equal(swipeOff.spanVp, 0);
+
+    // Cross-ticket elevation: manual button collapse/expand still obtains valid GPU compositor bounds when swipe-collapse is off
+    const manualWhenSwipeOff = geoManualVideoCollapseBounds({ ...vpBase, commentSwipeCollapseEnabled: false });
+    assert.equal(manualWhenSwipeOff.eligible, true);
+    assert.equal(manualWhenSwipeOff.spanVp, swipeOn.spanVp);
+
+    // Auto-expand on comment scroll back-to-top respects swipeCollapseEnabled
+    assert.equal(shouldAutoExpandCollapsedOnCommentScroll(true, true, true, false, false, false), true);
+    assert.equal(shouldAutoExpandCollapsedOnCommentScroll(false, true, true, false, false, false), false);
+    assert.equal(shouldAutoExpandCollapsedOnCommentScroll(true, false, true, false, false, false), false);
+    assert.equal(shouldAutoExpandCollapsedOnCommentScroll(true, true, false, false, false, false), false);
+    assert.equal(shouldAutoExpandCollapsedOnCommentScroll(true, true, true, true, false, false), false);
+  });
+
+  it('completes Settings closed-loop, Gesture mirroring, PlayerPage guard, and zero Emoji (#708)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const gestureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const playerSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';"), true);
+    assert.equal(domainsSrc.includes("'playerCommentSwipeCollapse'"), true);
+    assert.equal(backupSrc.includes("'playerCommentSwipeCollapse'"), true);
+    assert.equal(prefsSrc.includes('playerCommentSwipeCollapse: boolean;'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE'), true);
+    assert.equal(regSrc.includes("id: 'sr_player_comment_swipe_collapse'"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_comment_swipe_collapse_toggle')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_portrait_pull_expand_toggle')"), true);
+    assert.equal(playerSetSrc.includes(".id('settings_player_comment_swipe_collapse_toggle')"), true);
+    assert.equal(playerSetSrc.includes(".id('settings_player_comment_swipe_collapse_toggle_simple')"), true);
+    assert.equal(playerSrc.includes('@StorageLink(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE)'), true);
+    assert.equal(playerSrc.includes('geoManualVideoCollapseBounds('), true);
+    assert.equal(playerSrc.includes('if (!this.playerCommentSwipeCollapse'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SettingsGesturePage.ets', gestureSrc],
+      ['SettingsPlayerPages.ets', playerSetSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 318: Multi-Video Navigation & Back Jank/OOM/Crash Root-Cause Fix (#709)
+// ============================================================================
+describe('Suite 318: Multi-Video Navigation & Back Jank/OOM/Crash Root-Cause Fix (#709)', () => {
+  it('verifies WindowStatusCache IPC elimination & PlayerHistorySwitchPolicy guards (#709)', () => {
+    const cache = new WindowStatusCache();
+    assert.equal(cache.isReady(), false);
+    assert.equal(cache.canUseCached(true), false);
+    assert.equal(cache.needsFallbackRefresh(), true);
+
+    cache.seed(false);
+    assert.equal(cache.isReady(), true);
+    assert.equal(cache.isMultiWindow(), false);
+    assert.equal(cache.canUseCached(true), true);
+    assert.equal(cache.canUseCached(false), false);
+    assert.equal(cache.needsFallbackRefresh(), true, 'without event binding, fallback refresh still allowed');
+
+    cache.markEventBound(true);
+    assert.equal(cache.isEventBound(), true);
+    assert.equal(cache.needsFallbackRefresh(), false, 'once seeded & event-bound, zero fallback IPC needed');
+
+    cache.updateFromEvent(true);
+    assert.equal(cache.isMultiWindow(), true);
+    assert.equal(cache.canUseCached(true), true);
+
+    cache.reset();
+    assert.equal(cache.isReady(), false);
+    assert.equal(cache.isEventBound(), false);
+    assert.equal(cache.isMultiWindow(), false);
+
+    assert.equal(isMultiWindowStatusCode(4, 4, 5, 2), true);
+    assert.equal(isMultiWindowStatusCode(5, 4, 5, 2), true);
+    assert.equal(isMultiWindowStatusCode(2, 4, 5, 2), true);
+    assert.equal(isMultiWindowStatusCode(1, 4, 5, 2), false);
+
+    // History detail reuse policy
+    const authoritativeDetail: any = {
+      bvid: 'BV1xx411c7mD',
+      aid: 1001,
+      cid: 123456,
+      title: 'Title',
+      desc: 'Detailed description',
+      pages: [{ cid: 123456, page: 1, part: 'P1', duration: 120 }],
+      coinCount: 42,
+      shareCount: 10
+    };
+    const stubDetail: any = {
+      bvid: 'BV1xx411c7mD',
+      aid: 1001,
+      cid: 123456,
+      title: 'Title',
+      desc: '',
+      pages: [],
+      coinCount: 0,
+      shareCount: 0
+    };
+    const reuseBase = {
+      targetBvid: 'BV1xx411c7mD',
+      restoredAuthoritativeBvid: 'BV1xx411c7mD',
+      currentDetail: authoritativeDetail,
+      effectiveCid: 123456,
+      desiredPage: 1,
+      hasRestoredPipSnap: false,
+      isBangumi: false
+    };
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop(reuseBase), true);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, isBangumi: true }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, hasRestoredPipSnap: true }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, restoredAuthoritativeBvid: 'BV1other' }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, effectiveCid: 0 }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, desiredPage: 2 }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, currentDetail: null }), false);
+    assert.equal(canReuseAuthoritativeDetailOnHistoryPop({ ...reuseBase, currentDetail: stubDetail }), false);
+
+    // Offscreen comment caching & prefetch throttling
+    assert.equal(OFFSCREEN_COMMENT_DEFER_MS, 380);
+    assert.equal(VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT, 24);
+    assert.equal(OFFSCREEN_COMMENT_AVATAR_PREFETCH_LIMIT, 8);
+    assert.equal(resolveCommentListCachedCount(8, true, false), 0);
+    assert.equal(resolveCommentListCachedCount(8, false, false), 0);
+    assert.equal(resolveCommentListCachedCount(8, false, true), 1);
+    assert.equal(resolveCommentListCachedCount(8, true, true), 8);
+    assert.equal(shouldDeferOffscreenCommentLoad(false, false), true);
+    assert.equal(shouldDeferOffscreenCommentLoad(true, false), false);
+    assert.equal(shouldDeferOffscreenCommentLoad(false, true), false);
+    assert.equal(resolveCommentAvatarPrefetchLimit(true), 24);
+    assert.equal(resolveCommentAvatarPrefetchLimit(false), 8);
+
+    // Zero-offset prewarm & orphan DASH cancellation
+    assert.equal(shouldAllowZeroOffsetPrewarm(0), true);
+    assert.equal(shouldAllowZeroOffsetPrewarm(-1), true);
+    assert.equal(shouldAllowZeroOffsetPrewarm(Number.NaN), true);
+    assert.equal(shouldAllowZeroOffsetPrewarm(3000), false);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 0, disposed: true, gen: 1, currentLoadGen: 2, attempt: 1, currentAttemptGen: 1, playerStillMatches: true }), false);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 9, disposed: false, gen: 2, currentLoadGen: 2, attempt: 1, currentAttemptGen: 1, playerStillMatches: true }), false);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 9, disposed: true, gen: 2, currentLoadGen: 2, attempt: 1, currentAttemptGen: 1, playerStillMatches: true }), true);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 9, disposed: false, gen: 1, currentLoadGen: 2, attempt: 1, currentAttemptGen: 1, playerStillMatches: true }), true);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 9, disposed: false, gen: 2, currentLoadGen: 2, attempt: 1, currentAttemptGen: 2, playerStillMatches: true }), true);
+    assert.equal(shouldCancelOrphanDashSession({ publishedSid: 9, disposed: false, gen: 2, currentLoadGen: 2, attempt: 1, currentAttemptGen: 1, playerStillMatches: false }), true);
+  });
+
+  it('wires SafeArea event cache, CachedAvatarImage microtask, EntryAbility onMemoryLevel, DASH orphan cancel & coalesced PrefsStore flush (#709)', () => {
+    const safeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/SafeArea.ets'), 'utf8');
+    const avatarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CachedAvatarImage.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const dashSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/DashMpdBuilder.ets'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlayPreloadCache.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const cmtSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/WindowStatusCache.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets'), 'utf8');
+
+    assert.equal(safeSrc.includes('new WindowStatusCache()'), true);
+    assert.equal(safeSrc.includes("win.on('windowStatusChange',"), true);
+    assert.equal(safeSrc.includes("SafeArea.mainWin.off('windowStatusChange',"), true, 'SafeArea must detach windowStatusChange symmetrically');
+    assert.equal(avatarSrc.includes('@State isLocalUri'), false, 'CachedAvatarImage must not hold dead @State isLocalUri');
+    assert.equal(avatarSrc.includes('Promise.resolve().then(() => {'), true, 'CachedAvatarImage must defer srcUrl resolution to microtask');
+    assert.equal(abilitySrc.includes('onMemoryLevel(level: AbilityConstant.MemoryLevel): void'), true);
+    assert.equal(abilitySrc.includes('setImageCacheCount(140)'), true);
+    assert.equal(abilitySrc.includes('setImageRawDataCacheSize(24 * 1024 * 1024)'), true);
+    assert.equal(abilitySrc.includes('PrefsStore.flushRecentSeenImmediate()'), true);
+    assert.equal(prefsSrc.includes('PrefsStore.flushPendingBackgroundDataImmediate();'), true);
+    assert.equal(avSrc.includes('shouldCancelOrphanDashSession({'), true);
+    assert.equal(avSrc.includes('LocalMpdServer.shared().cancelOrphanPrewarmSlots()'), true);
+    assert.equal(dashSrc.includes('cancelOrphanPrewarmSlots(keepKeys?: Set<string>): void'), true);
+    assert.equal(preloadSrc.includes('allowFastStart ? computeAudioPrewarmEnd(aTrack) : computeTrackSidxEnd(aTrack)'), true);
+    assert.equal(playerSrc.includes('shouldAllowZeroOffsetPrewarm(resumeMs)'), true);
+    assert.equal(prefsSrc.includes('static flushPendingBackgroundDataImmediate(): void'), true);
+    assert.equal(prefsSrc.includes('private static scheduleCoalescedBgFlush('), true);
+    assert.equal(cmtSrc.includes('@Prop isTabActive: boolean = true;'), true);
+    assert.equal(playerSrc.includes('canReuseAuthoritativeDetailOnHistoryPop({'), true);
+    assert.equal(playerSrc.includes('shouldDeferOffscreenCommentLoad('), true);
+    assert.equal(playerSrc.includes('resolveCommentAvatarPrefetchLimit('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(cacheSrc), false);
+    assert.equal(emojiRe.test(policySrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 319: Slim Huawei-Music-Inspired AudioMiniBar, Queue Sheet & Expand Animation (#710)
+// ============================================================================
+describe('Suite 319: Slim Huawei-Music-Inspired AudioMiniBar, Queue Sheet & Expand Animation (#710)', () => {
+  it('computes slim bar geometry, progress ring, swipe thresholds, expand pose & mount lifecycle (#710)', () => {
+    assert.equal(AUDIO_MINI_EXPAND_ANIM_DEFAULT, true);
+    assert.equal(AUDIO_MINI_BAR_HEIGHT_COMPACT_VP, 44);
+    assert.equal(AUDIO_MINI_BAR_HEIGHT_STANDARD_VP, 46);
+    assert.equal(AUDIO_MINI_BAR_HEIGHT_WIDE_VP, 48);
+    assert.equal(AUDIO_MINI_BAR_DOCK_GAP_VP, 8);
+
+    const compactGeo = computeAudioMiniBarGeometry(350, 740, 280, 20);
+    assert.equal(compactGeo.heightVp, 44);
+    assert.equal(compactGeo.showNextBtn, false);
+    const stdGeo = computeAudioMiniBarGeometry(390, 844, 342, 24);
+    assert.equal(stdGeo.heightVp, 46);
+    const wideGeo = computeAudioMiniBarGeometry(800, 1000, 420, 24);
+    assert.equal(wideGeo.heightVp, 48);
+    assert.equal(wideGeo.showNextBtn, true);
+
+    // Progress ring value mapping (0..1000; live => 0)
+    assert.equal(resolveAudioMiniRingValue(true, 30000, 60000), 0);
+    assert.equal(resolveAudioMiniRingValue(false, 0, 0), 0);
+    assert.equal(resolveAudioMiniRingValue(false, 30000, 60000), 500);
+    assert.equal(resolveAudioMiniRingValue(false, 90000, 60000), 1000);
+
+    // Swipe-up expand & swipe-down collapse & right-orb left-swipe
+    assert.equal(computeAudioMiniSwipeExpandProgress(10, 844), 0);
+    assert.ok(computeAudioMiniSwipeExpandProgress(-100, 844) > 0 && computeAudioMiniSwipeExpandProgress(-100, 844) < 1);
+    assert.equal(shouldCommitAudioMiniSwipeExpand(-120, 0, 844), true);
+    assert.equal(shouldCommitAudioMiniSwipeExpand(-20, -500, 844), true);
+    assert.equal(shouldCommitAudioMiniSwipeExpand(-10, -50, 844), false);
+
+    assert.equal(computeAudioPlayerSwipeCollapseProgress(-10, 844), 0);
+    assert.ok(computeAudioPlayerSwipeCollapseProgress(120, 844) > 0 && computeAudioPlayerSwipeCollapseProgress(120, 844) < 1);
+    assert.equal(shouldCommitAudioPlayerSwipeCollapse(180, 0, 844), true);
+    assert.equal(shouldCommitAudioPlayerSwipeCollapse(24, 520, 844), true);
+    assert.equal(shouldCommitAudioPlayerSwipeCollapse(12, 80, 844), false);
+
+    assert.equal(shouldCommitAudioRightOrbSwipeExpand(-30, 0), true);
+    assert.equal(shouldCommitAudioRightOrbSwipeExpand(-12, -360), true);
+    assert.equal(shouldCommitAudioRightOrbSwipeExpand(-6, -50), false);
+
+    // Expand pose with anim ON vs OFF
+    const animStart = computeAudioPlayerExpandPose(0, 844, 96, 46, true, true);
+    assert.equal(animStart.sheetOpacity, 0);
+    assert.equal(animStart.miniBarOpacity, 1);
+    const animMid = computeAudioPlayerExpandPose(0.5, 844, 96, 46, true, true);
+    assert.ok(animMid.sheetOpacity > 0.5 && animMid.sheetOpacity <= 1);
+    assert.ok(animMid.sheetTranslateY > 0);
+    assert.ok(animMid.miniBarOpacity < 1);
+    const animEnd = computeAudioPlayerExpandPose(1, 844, 96, 46, true, true);
+    assert.equal(animEnd.sheetOpacity, 1);
+    assert.equal(animEnd.sheetTranslateY, 0);
+    assert.equal(animEnd.sheetBorderRadius, 0);
+    assert.equal(animEnd.miniBarOpacity, 0);
+
+    const noAnimShown = computeAudioPlayerExpandPose(0.1, 844, 96, 46, false, false);
+    assert.equal(noAnimShown.sheetOpacity, 1);
+    assert.equal(noAnimShown.sheetTranslateY, 0);
+    assert.equal(noAnimShown.miniBarOpacity, 0);
+
+    // Mount lifecycle
+    assert.equal(shouldKeepAudioMiniBarMounted(false, false, false, 0, true), false);
+    assert.equal(shouldKeepAudioMiniBarMounted(true, false, false, 0, true), true);
+    assert.equal(shouldKeepAudioMiniBarMounted(true, true, true, 0.5, true), true);
+    assert.equal(shouldKeepAudioMiniBarMounted(true, true, false, 1, true), false);
+    assert.equal(shouldKeepAudioMiniBarMounted(true, true, false, 0.5, false), false);
+  });
+
+  it('wires AudioMiniBar (#682 dock glass + #688 backdrop), AudioQueueSheetView, AudioPlayerPage, Index overlay, Settings closed-loop & zero Emoji (#710)', () => {
+    const miniSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBar.ets'), 'utf8');
+    const queueSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioQueueSheetView.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioMiniBarRules.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const appSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+    const homeSetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(miniSrc.includes(".id('audio_mini_playlist_btn')"), true);
+    assert.equal(miniSrc.includes(".id('audio_mini_right_playlist_btn')"), true);
+    assert.equal(miniSrc.includes(".id('audio_mini_subpage_bottom_backdrop')"), true, 'must preserve #688 subpage bottom backdrop');
+    assert.equal(miniSrc.includes('this.isDockGlassOn()'), true, 'must preserve #682 per-region dock glass toggle');
+    assert.equal(miniSrc.includes('isShellSideRailActive('), true, 'must preserve side-rail bottom inset');
+    assert.equal(miniSrc.includes('HitTestMode.None'), true);
+    assert.equal(miniSrc.includes('HitTestMode.BLOCK_HIERARCHY'), true);
+    assert.equal(miniSrc.includes('AudioQueueSheetView({'), true);
+    assert.equal(queueSrc.includes(".id(this.idPrefix + '_sheet')"), true);
+    assert.equal(queueSrc.includes(".id(this.idPrefix + '_clear_btn')"), true);
+    assert.equal(queueSrc.includes(".id(this.idPrefix + '_loop_btn')"), true);
+    assert.equal(pageSrc.includes(".id('audio_player_drag_handle')"), true);
+    assert.equal(pageSrc.includes('this.isChromeGlassOn()'), true, 'AudioPlayerPage must preserve #682 chrome glass');
+    assert.equal(indexSrc.includes('this.audioPlayerExpandLayer()'), true);
+    assert.equal(indexSrc.includes(".id('audio_player_expand_shell')"), true);
+    assert.equal(indexSrc.includes('AudioPlayerPage({'), true);
+    // Preserve #695 layering: ClipboardLinkBanner stays after GlassToastHost
+    assert.ok(indexSrc.indexOf('GlassToastHost()') > 0 && indexSrc.indexOf('ClipboardLinkBanner(') > indexSrc.indexOf('GlassToastHost()'));
+
+    assert.equal(keysSrc.includes("static readonly AUDIO_MINI_EXPAND_ANIM_ON: string = 'audioMiniExpandAnimOn';"), true);
+    assert.equal(domainsSrc.includes("'audioMiniExpandAnimOn'"), true);
+    assert.equal(backupSrc.includes("'audioMiniExpandAnimOn'"), true);
+    assert.equal(prefsSrc.includes('audioMiniExpandAnimOn: boolean;'), true);
+    assert.equal(appSetSrc.includes(".id('settings_appearance_audio_mini_expand_anim_toggle')"), true);
+    assert.equal(homeSetSrc.includes(".id('settings_home_audio_mini_expand_anim_toggle')"), true);
+    assert.equal(regSrc.includes("id: 'sr_audio_mini_expand_anim'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AudioMiniBarRules.ets', rulesSrc],
+      ['AudioQueueSheetView.ets', queueSrc],
+      ['AudioMiniBar.ets', miniSrc],
+      ['AudioPlayerPage.ets', pageSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 320: Volume Slide Responsiveness, 4-Tier Sensitivity & 3-Page Parity (#711)
+// ============================================================================
+describe('Suite 320: Volume Slide Responsiveness, 4-Tier Sensitivity & 3-Page Parity (#711)', () => {
+  it('validates 4-tier sensitivity normalization, scale/span math, warm-timer & nudge-pulse guards (#711)', () => {
+    assert.equal(VOLUME_SLIDE_SENSITIVITY_DEFAULT, 'standard');
+    assert.deepEqual(VOLUME_SLIDE_SENSITIVITY_MODES, ['fine', 'standard', 'high', 'fast']);
+    assert.equal(normalizeVolumeSlideSensitivity(undefined), 'standard');
+    assert.equal(normalizeVolumeSlideSensitivity('bogus'), 'standard');
+    assert.equal(normalizeVolumeSlideSensitivity('fine'), 'fine');
+    assert.equal(normalizeVolumeSlideSensitivity('high'), 'high');
+    assert.equal(normalizeVolumeSlideSensitivity('fast'), 'fast');
+
+    assert.equal(volumeSlideSensitivityScale('fine'), 0.7);
+    assert.equal(volumeSlideSensitivityScale('standard'), 1.0);
+    assert.equal(volumeSlideSensitivityScale('high'), 1.5);
+    assert.equal(volumeSlideSensitivityScale('fast'), 2.0);
+    assert.ok(volumeSlideSensitivityLabel('high').length > 0);
+    assert.ok(volumeSlideSensitivityShortLabel('fast').length > 0);
+    assert.ok(volumeSlideSensitivityDesc('fine').length > 0);
+    assert.ok(volumeSlideSensitivityToastText('high').includes('滑动调音灵敏度'));
+
+    const spanFine = playerComputeVolumeDragSpan(400, false, 'fine');
+    const spanStd = playerComputeVolumeDragSpan(400, false, 'standard');
+    const spanHigh = playerComputeVolumeDragSpan(400, false, 'high');
+    const spanFast = playerComputeVolumeDragSpan(400, false, 'fast');
+    assert.ok(spanFine > spanStd && spanStd > spanHigh && spanHigh > spanFast, 'higher sensitivity must reduce full-range drag span');
+
+    // Panel warm-timer, nudge pulse & live pan ratio guards
+    assert.equal(VOL_PANEL_NUDGE_PULSE_MS, 24);
+    assert.equal(playerShouldConfirmVolPanelWarmTimer(5, 5), true);
+    assert.equal(playerShouldConfirmVolPanelWarmTimer(5, 6), false);
+    assert.equal(playerShouldPushPanelLevelNow(false), true);
+    assert.equal(playerShouldPushPanelLevelNow(true), false);
+    assert.equal(playerShouldLivePanWaitPending(13, 10), true);
+    assert.equal(playerShouldLivePanWaitPending(12, 10), false);
+    assert.equal(playerShouldLivePanWaitPending(0, 10), false);
+  });
+
+  it('wires controller, Settings closed-loop, Toolbox pills, and 3-page drag-end parity (PlayerPage + LivePlayerPage + StoryPage) (#711)', () => {
+    const ctrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSystemVolumeController.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerVolumeRules.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const gestureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    assert.equal(ctrlSrc.includes('VOL_PANEL_NUDGE_PULSE_MS'), true);
+    assert.equal(ctrlSrc.includes('playerShouldConfirmVolPanelWarmTimer('), true);
+    assert.equal(ctrlSrc.includes('playerShouldPushPanelLevelNow('), true);
+    assert.equal(ctrlSrc.includes('this.nudgePulseActive'), true);
+    assert.equal(ctrlSrc.includes('PrefsStore.settings().volumeSlideSensitivity'), true);
+    assert.equal(liveSrc.includes('playerShouldLivePanWaitPending('), true);
+    assert.equal(playerSrc.includes('PrefsStore.settings().volumeSlideSensitivity'), true);
+    assert.equal(moreSrc.includes("'vol_slide_sens_'"), true);
+    assert.equal(moreSrc.includes('VOLUME_SLIDE_SENSITIVITY_MODES'), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_volume_slide_sensitivity')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_volume_slide_sensitivity_sheet')"), true);
+    assert.equal(regSrc.includes("id: 'sr_volume_slide_sensitivity'"), true);
+    assert.equal(keysSrc.includes("static readonly VOLUME_SLIDE_SENSITIVITY: string = 'volumeSlideSensitivity';"), true);
+    assert.equal(domainsSrc.includes("'volumeSlideSensitivity'"), true);
+    assert.equal(backupSrc.includes("'volumeSlideSensitivity'"), true);
+    assert.equal(prefsSrc.includes('volumeSlideSensitivity: string;'), true);
+
+    // 3-page drag-mode reset ordering parity before finishPanelSession/endVolumeDrag
+    const liveCancelOk = liveSrc.includes("this.gestureKind = '';\n                      this.volCtrl.finishPanelSession(wasVol);") ||
+      liveSrc.includes("this.gestureKind = '';\r\n                      this.volCtrl.finishPanelSession(wasVol);");
+    assert.equal(liveCancelOk, true, 'LivePlayerPage must clear gestureKind before finishPanelSession on cancel');
+    const storyCancelOk = storySrc.includes("const wasVol: boolean = this.storyPanMode === 'volume';\n                          this.storyPanMode = '';") ||
+      storySrc.includes("const wasVol: boolean = this.storyPanMode === 'volume';\r\n                          this.storyPanMode = '';");
+    assert.equal(storyCancelOk, true, 'StoryPage sibling onActionCancel must clear storyPanMode before endVolumeDrag');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false);
+    assert.equal(emojiRe.test(ctrlSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 321: Sub-Reply bindSheet Keyboard Avoid & Layered Back Parity Across All 5 Hosts (#712)
+// ============================================================================
+describe('Suite 321: Sub-Reply bindSheet Keyboard Avoid & Layered Back Parity Across All 5 Hosts (#712)', () => {
+  it('validates sub-reply sheet dismiss reason & spring-back policy (#712)', () => {
+    // Intercept PRESS_BACK (0) and SLIDE (5), never TOUCH_OUTSIDE (1) or CLOSE_BUTTON (2) or SLIDE_DOWN (3)
+    assert.equal(shouldInterceptSubReplySheetDismissReason(0, 0, 5), true);
+    assert.equal(shouldInterceptSubReplySheetDismissReason(5, 0, 5), true);
+    assert.equal(shouldInterceptSubReplySheetDismissReason(1, 0, 5), false);
+    assert.equal(shouldInterceptSubReplySheetDismissReason(2, 0, 5), false);
+    assert.equal(shouldInterceptSubReplySheetDismissReason(3, 0, 5), false);
+
+    // Bottom sheet never triggers 700ms spring-back; side sheet springs back only when layered inner UI is open
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(false, true, true, 'fab', true), false);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(false, false, false, 'bar', false), false);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(true, true, false, 'bar', false), true);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(true, false, true, 'fab', false), true);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(true, false, true, 'bar', false), false);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(true, false, false, 'bar', true), true);
+    assert.equal(shouldSpringBackSubReplySheetOnDismiss(true, false, false, 'fab', false), false);
+  });
+
+  it('verifies all 5 comment hosts use TRANSLATE_AND_RESIZE + layered back onWillDismiss while preserving #682 GLASS_REGION_COMMENT (#712)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/SubReplyInputPolicy.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const articleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+
+    for (const [name, src] of [
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc],
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicDetailPage.ets', dynSrc],
+      ['MessagesPage.ets', msgSrc]
+    ] as const) {
+      assert.equal(src.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true, name + ' must set SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE on sub-reply sheet');
+      assert.equal(src.includes('onWillDismiss:') || src.includes('opts.onWillDismiss ='), true, name + ' must wire onWillDismiss on sub-reply sheet');
+      assert.equal(src.includes('onWillSpringBackWhenDismiss:') || src.includes('opts.onWillSpringBackWhenDismiss ='), true, name + ' must wire onWillSpringBackWhenDismiss on sub-reply sheet');
+    }
+
+    for (const [name, src] of [
+      ['PlayerPage.ets', playerSrc],
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicDetailPage.ets', dynSrc],
+      ['MessagesPage.ets', msgSrc]
+    ] as const) {
+      assert.equal(src.includes('isSubReplyFabMode,'), true, name + ' must retain isSubReplyFabMode import from SubReplyInputPolicy');
+      assert.equal(src.includes('shouldInterceptSubReplySheetDismissReason('), true, name + ' must delegate dismiss-reason check to SubReplyInputPolicy');
+      assert.equal(src.includes('shouldSpringBackSubReplySheetOnDismiss('), true, name + ' must delegate spring-back check to SubReplyInputPolicy');
+    }
+
+    // Preserve #682 per-region GLASS_REGION_COMMENT across the 3 refactored sibling hosts
+    for (const [name, src] of [
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicDetailPage.ets', dynSrc],
+      ['MessagesPage.ets', msgSrc]
+    ] as const) {
+      assert.equal(src.includes('GLASS_REGION_COMMENT'), true, name + ' must preserve #682 GLASS_REGION_COMMENT in refactored sheet options');
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(policySrc), false, 'SubReplyInputPolicy.ets must contain zero literal Emoji');
+  });
+});
+

@@ -535,6 +535,44 @@ export function composePortraitVideoTransform(
 /** 弹簧落位前判定已处于目标高度的容差（vp），避免拖至端点松手后仍发起零位移 animateTo 导致长时间锁滚与延迟提交 */
 export const PORTRAIT_EXPAND_SETTLE_EPSILON_VP: number = 0.5;
 
+export interface ExplicitVideoTransformAnimInput {
+  reduceMotion: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+  portraitExpandCompositing: boolean;
+  navPushTransitionActive: boolean;
+  videoCollapseCompositing?: boolean;
+}
+
+/**
+ * 判定离散视频缩放/复位/镜像变换是否应播放显式弹簧动画（#692 x #705 x #698）：
+ * - 严禁对 `XComponent`/`ColorSurfaceView` 挂载隐式 `.animation(...)`，改由本纯规则显式门控，
+ *   同时在竖屏半屏合成（`portraitExpandCompositing`）与视频收起/展开合成（`videoCollapseCompositing`）期禁用，
+ *   彻底杜绝布局提交瞬间触发额外缩放回弹闪屏。
+ */
+export function shouldAnimateExplicitVideoTransform(input: ExplicitVideoTransformAnimInput): boolean {
+  return !input.reduceMotion &&
+    !input.windowRotating &&
+    !input.orientationTransitioning &&
+    !input.portraitExpandCompositing &&
+    input.videoCollapseCompositing !== true &&
+    !input.navPushTransitionActive;
+}
+
+/**
+ * 判定竖屏拖拽松手时当前合成高度是否已抵达目标端点，可直接 0ms 原子提交而无需发起零位移弹簧（#705）。
+ */
+export function shouldCommitPortraitExpandImmediately(
+  compositing: boolean,
+  currentDragH: number,
+  targetH: number
+): boolean {
+  if (!compositing || !Number.isFinite(currentDragH) || currentDragH <= 0 || !Number.isFinite(targetH)) {
+    return false;
+  }
+  return Math.abs(targetH - currentDragH) < PORTRAIT_EXPAND_SETTLE_EPSILON_VP;
+}
+
 export type PortraitExpandSettleMode =
   | 'animate_from_idle'
   | 'animate_from_compositing'

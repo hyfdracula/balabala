@@ -20,7 +20,8 @@ export struct CachedAvatarImage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @State private displaySrc: string = '';
-  @State private isLocalUri: boolean = false;
+  private isLocalUri: boolean = false;
+  private lastResolvedUrl: string = '';
   private reqSeq: number = 0;
   private disposed: boolean = false;
   private fallbackTimer: number = -1;
@@ -44,7 +45,18 @@ export struct CachedAvatarImage {
   }
 
   private onSrcUrlChange(): void {
-    this.resolveAvatar();
+    const nextUrl: string = this.srcUrl.trim();
+    if (nextUrl === this.lastResolvedUrl) {
+      return;
+    }
+    const seq: number = ++this.reqSeq;
+    // 宿主 @Reusable 组件在 aboutToReuse 重建阶段同步更新 @Prop srcUrl 时，通过微任务提交 @State 更新，
+    // 规避 ArkUI `call markNeedUpdate in rebuild` 重入告警且在首帧合成前零延迟生效
+    Promise.resolve().then(() => {
+      if (!this.disposed && seq === this.reqSeq) {
+        this.resolveAvatar();
+      }
+    });
   }
 
   private resolveAvatar(): void {
@@ -52,19 +64,26 @@ export struct CachedAvatarImage {
     const seq: number = ++this.reqSeq;
     this.localFailed = false;
     const url: string = this.srcUrl.trim();
+    this.lastResolvedUrl = url;
     if (url === '') {
-      this.displaySrc = '';
+      if (this.displaySrc !== '') {
+        this.displaySrc = '';
+      }
       this.isLocalUri = false;
       return;
     }
     const localUri: string = AvatarCache.resolveLocal(url);
     if (localUri !== '') {
-      this.displaySrc = localUri;
+      if (this.displaySrc !== localUri) {
+        this.displaySrc = localUri;
+      }
       this.isLocalUri = true;
       return;
     }
     // 未命中磁盘缓存：先挂接 RCP 预取池（复用在途下载，不重复请求），弱网 900ms 未回落则兜底直连
-    this.displaySrc = '';
+    if (this.displaySrc !== '') {
+      this.displaySrc = '';
+    }
     this.isLocalUri = false;
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = -1;

@@ -435,26 +435,25 @@ export function playerCanShowTopStoryPill(input: PlayerTopStoryPillInput): boole
 }
 
 /**
- * 判断普通播放横屏视频时，信息区顶缘是否展示轻量化「下拉进入竖屏观看」拉手按钮（#631 x #582）：
+ * 判断普通播放横屏视频时，信息区顶缘是否应保持结构挂载「下拉进入竖屏观看」拉手按钮与 14vp 圆角顶缘（#631 x #582 x #707）：
  * - 与「竖屏视频下拉放大拉手」（#563 / #616）按画幅严格互斥分区：竖屏/方形视频归放大拉手，横屏视频归进 Story 下拉按钮；
- * - 仅受「半屏下拉进入竖屏观看」开关（`playerSwipeDownStory`）与会话能力边界（非直播/番剧/离线）控制，
- *   完全不依赖是否开启 Story 自动模式，也不与顶栏「竖屏刷」按钮互斥，同时不受中区全屏手势预设阻断；
- * - 全屏、平板/三折左右分栏、折叠屏下方双栏、Pura X 1:1 极矮外屏、视频收起态、听视频及转场旋转期自动隐藏。
+ * - 仅受「半屏下拉进入竖屏观看」开关（`playerSwipeDownStory`）、会话能力边界（非直播/番剧/离线）、冻结面板形态
+ *   （非左右分栏、非下方双栏、非 1:1 极矮外屏）与内容态（非收起视频、非纯音频）决定；
+ * - 严禁因 `isFullscreen`（保活子树隐藏期间）、`windowRotating`、`orientationTransitioning`、`heroActive` 临时卸载拉手或清零圆角，
+ *   否则进入/退出横屏全屏瞬间会把视频下方圆角卡片拍平为直角并造成 16vp 纵向跳变；过渡期仅由 `playerCanInteractPanelTopHandle`
+ *   门控触控交互，保持底部圆角卡片几何 100% 冻结不变形（#707）。
  */
 export function playerShouldShowLandscapeStoryHandle(input: PlayerLandscapeStoryHandleInput): boolean {
   if (!input.swipeDownStoryOn || !input.canEnterStory) {
     return false;
   }
-  if (input.isFullscreen || input.isWideSplit || input.isBottomDual || input.isCompactPanelHeight) {
+  if (input.isWideSplit || input.isBottomDual || input.isCompactPanelHeight) {
     return false;
   }
   if (input.isPortraitExpandEligible || isPortraitExpandableVideo(input.videoW, input.videoH)) {
     return false;
   }
   if (input.videoCollapsed || input.videoCollapseTransitionActive || input.audioOnlyMode) {
-    return false;
-  }
-  if (input.heroActive || input.windowRotating || input.orientationTransitioning) {
     return false;
   }
   return true;

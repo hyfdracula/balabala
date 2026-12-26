@@ -135,9 +135,11 @@ import {
   resolveSubReplyEmptyHint,
   resolveSubReplyFabAnchorLeft,
   resolveSubReplyListBottomPadVp,
+  shouldInterceptSubReplySheetDismissReason,
   shouldShowSubReplyFab,
   shouldShowSubReplyInlineBar,
   shouldShowSubReplyPopupComposer,
+  shouldSpringBackSubReplySheetOnDismiss,
   SubReplyBackStep
 } from '../../core/comment/SubReplyInputPolicy';
 import {
@@ -3263,6 +3265,48 @@ export struct DynamicDetailPage {
     return opts;
   }
 
+  private subReplySheetOpts(): SheetOptions {
+    const opts: SheetOptions = this.buildSheetOpts('74%', () => {
+      this.subSheetOpen = false;
+      this.collapseSubComposer();
+    }, GLASS_REGION_COMMENT);
+    const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
+      if (shouldSpringBackSubReplySheetOnDismiss(
+        isSideSheet,
+        this.subEmoteOpen,
+        this.subComposerOpen,
+        this.subReplyInputMode,
+        false
+      )) {
+        springBackAction.springBack();
+      }
+    };
+    opts.onWillDismiss = (action: DismissSheetAction) => {
+      if (shouldInterceptSubReplySheetDismissReason(action.reason, DismissReason.PRESS_BACK, DismissReason.SLIDE)) {
+        const step: SubReplyBackStep = resolveSubReplyBackStep(
+          this.subEmoteOpen,
+          this.subComposerOpen,
+          this.subReplyInputMode,
+          false
+        );
+        if (step === 'close_emote') {
+          Haptics.tick();
+          this.subEmoteOpen = false;
+          return;
+        }
+        if (step === 'close_composer') {
+          Haptics.tick();
+          this.collapseSubComposer();
+          return;
+        }
+      }
+      action.dismiss();
+    };
+    return opts;
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
@@ -4378,10 +4422,7 @@ export struct DynamicDetailPage {
         }
 
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.buildSheetOpts('74%', () => {
-            this.subSheetOpen = false;
-            this.collapseSubComposer();
-          }, GLASS_REGION_COMMENT))
+          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.subReplySheetOpts())
 
         Row().width(0).height(0)
           .bindSheet($$this.repostSheetOpen, this.repostDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {

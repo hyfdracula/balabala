@@ -11,11 +11,14 @@ import {
   playerComputeVolumeDragSpan,
   playerResolveVolPanelPostSessionUnmountMs,
   playerResolveVolPanelVerifyRetryMs,
+  playerShouldConfirmVolPanelWarmTimer,
   playerShouldKeepVolPanelWarm,
+  playerShouldPushPanelLevelNow,
   PlayerVolumeState,
   VOL_MAX_SYNC_RETRY_ATTEMPTS,
   VOL_PANEL_COLD_RETRY_DELAY_MS,
   VOL_PANEL_DRAG_LAG_NUDGE_MS,
+  VOL_PANEL_NUDGE_PULSE_MS,
   VOL_WARMUP_READY_MS,
   VolPanelWarmPolicyInput,
   VolumeApplyOutcome,
@@ -52,6 +55,7 @@ export class PlayerSystemVolumeController {
   private volManager: audio.AudioVolumeManager | null = null;
   private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
   private volPanelKeyboardSession: boolean = false;
+  private nudgePulseActive: boolean = false;
   private preMuteVolRatio: number = 0.7;
   private isKeyboardMuted: boolean = false;
 
@@ -66,6 +70,7 @@ export class PlayerSystemVolumeController {
   }
 
   clearSyncTimers(): void {
+    this.nudgePulseActive = false;
     const scope: PlayerSessionScope = this.host.getSessionScope();
     scope.cancelPage('vol.syncRetry');
     scope.cancelPage('vol.syncNudge');
@@ -95,7 +100,8 @@ export class PlayerSystemVolumeController {
       this.state.panelConfirmedReady = false;
       panel.mountAt(step);
       this.host.getSessionScope().schedulePage('vol.warmReady', VOL_WARMUP_READY_MS, () => {
-        if (!this.host.isPageDisposed() && this.host.getPanelModel().mounted) {
+        if (!this.host.isPageDisposed() && this.host.getPanelModel().mounted &&
+          playerShouldConfirmVolPanelWarmTimer(this.state.confirmedSysVol, this.state.targetSysVolStep)) {
           this.state.panelConfirmedReady = true;
         }
       });
@@ -249,9 +255,11 @@ export class PlayerSystemVolumeController {
         this.runVerifyCheck(90);
         return;
       }
-      // 冷挂载窗口或跨进程偶发丢包：先对齐真实档位，再推齐最新实时目标档位
+      // 冷挂载窗口或跨进程偶发丢包：保持 24ms 脉宽跨过单帧 VSync 防止拖动高频覆写吞掉跳变，再推齐最新实时目标档位
+      this.nudgePulseActive = true;
       panel.setLevel(res.actualSysVol);
-      this.host.getSessionScope().schedulePage('vol.syncNudge', 20, () => {
+      this.host.getSessionScope().schedulePage('vol.syncNudge', VOL_PANEL_NUDGE_PULSE_MS, () => {
+        this.nudgePulseActive = false;
         const latestPanel: PlayerVolumePanelModel = this.host.getPanelModel();
         if (this.host.isPageDisposed() || !latestPanel.mounted) {
           return;
@@ -307,7 +315,11 @@ export class PlayerSystemVolumeController {
   }
 
   updateSlideGesture(offsetY: number): void {
-    const dragSpan: number = playerComputeVolumeDragSpan(this.host.getStageH(), this.host.isFullscreen());
+    const dragSpan: number = playerComputeVolumeDragSpan(
+      this.host.getStageH(),
+      this.host.isFullscreen(),
+      PrefsStore.settings().volumeSlideSensitivity
+    );
     const vStep: ClampedVerticalDragStep = playerComputeClampedVerticalStep(
       this.state.volStartRatio,
       offsetY,
@@ -348,7 +360,9 @@ export class PlayerSystemVolumeController {
       ctrl.setVolume(out.playerGain);
     }
     if (out.useSystemPanel) {
-      panel.setLevel(out.targetPanelLevel);
+      if (playerShouldPushPanelLevelNow(this.nudgePulseActive)) {
+        panel.setLevel(out.targetPanelLevel);
+      }
       if (out.needsSyncVerify && !this.host.getSessionScope().hasPageTimer('vol.syncRetry')) {
         this.scheduleVerifySync(out.needsColdSyncRetry ? 100 : VOL_PANEL_DRAG_LAG_NUDGE_MS);
       }

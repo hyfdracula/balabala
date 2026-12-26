@@ -26,6 +26,18 @@ import {
   resolveAudioMiniBarTapAction
 } from '../player/PlayerAudioModeRules';
 import {
+  AUDIO_MINI_BAR_DOCK_GAP_VP,
+  AudioMiniBarGeometry,
+  AudioPlayerExpandPose,
+  computeAudioMiniBarGeometry,
+  computeAudioMiniSwipeExpandProgress,
+  computeAudioPlayerExpandPose,
+  resolveAudioMiniRingValue,
+  shouldCommitAudioMiniSwipeExpand,
+  shouldCommitAudioRightOrbSwipeExpand,
+  shouldKeepAudioMiniBarMounted
+} from './AudioMiniBarRules';
+import {
   AudioMiniOrbBounds,
   AudioMiniOrbCommitResult,
   AudioMiniOrbDragSession,
@@ -36,15 +48,18 @@ import {
   createIdleAudioMiniOrbDragSession,
   updateAudioMiniOrbDrag
 } from './AudioMiniOrbDragHelper';
+import { AudioQueueSheetView } from './AudioQueueSheetView';
 
 const MINI_AUTO_COLLAPSE_MS: number = 6500;
 
 /**
  * 全局悬浮迷你音频播放控件（挂载于 Index 根页面顶层，脱离视频播放页独立常驻）：
- * - 默认模式（audioMiniRightMode = false）：悬停于底栏胶囊正上方的全宽迷你播放条（底栏隐藏时平滑下沉贴底）；
+ * - 默认模式（audioMiniRightMode = false）：参考华为音乐官方样式收窄纵向高度（44/46/48vp），
+ *   悬停于底栏胶囊正上方，集成环形播放进度播放/暂停键、当前播放列表半屏快捷按钮、下一首与关闭键；
+ *   支持点击平滑形变展开与上滑跟手展开至全屏音乐台（动效可由「听视频播控栏展开动效」开关自由控制）；
  * - 右侧迷你模式（audioMiniRightMode = true）：收起为屏幕右侧边缘圆形迷你悬浮球，带环形播放进度与状态角标，
- *   支持上下拖动调位并记忆、点击向左展开紧凑播控胶囊（播放/暂停 · 下一首 · 关闭 · 收起，点封面/曲名进全屏音乐台），
- *   点空白区域、点收起键、右滑或空闲后自动收起，避免与底部导航栏形成双导航栏；
+ *   支持上下拖动调位并记忆、点击或左滑向左展开紧凑播控胶囊（播放/暂停进度环 · 播放列表 · 下一首 · 关闭 · 收起），
+ *   点空白区域、点收起键、右滑或空闲后自动收起，支持上滑直接展开全屏音乐台；
  * - 进入视频播放页、Story 竖屏连刷、全屏或大图预览时自动隐退，完整兼容沉浸光感液态玻璃与经典实色双皮肤、深浅色与 AMOLED 纯黑。
  */
 @Component
@@ -67,6 +82,10 @@ export struct AudioMiniBar {
     PrefsStore.settings().audioMiniRightMode;
   @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO) @Watch('onMiniRatioChanged') audioMiniRightYRatio: number =
     PrefsStore.settings().audioMiniRightYRatio;
+  @StorageLink(StorageKeys.AUDIO_MINI_EXPAND_ANIM_ON) audioMiniExpandAnimOn: boolean =
+    PrefsStore.settings().audioMiniExpandAnimOn;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS) audioExpandProgress: number = 0;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING) audioExpandDragging: boolean = false;
 
   @StorageLink('navStackDepth') @Watch('onMiniContextChanged') navStackDepth: number = 0;
   @StorageLink('navTopRoute') @Watch('onMiniContextChanged') navTopRoute: string = '';
@@ -98,6 +117,7 @@ export struct AudioMiniBar {
   onOpenVideo: (p: PlayerRouteParam) => void = () => {};
 
   @State private miniExpanded: boolean = false;
+  @State private queueSheetOpen: boolean = false;
   @State private draggingMini: boolean = false;
   @State private pressingMini: boolean = false;
   @State private dragTranslateY: number = 0;
@@ -108,7 +128,10 @@ export struct AudioMiniBar {
   private readonly miniExpandedModifier: CommonModifier = new CommonModifier().clip(false);
   private collapseTimer: number = -1;
   private dragResetTimer: number = -1;
+  private swipeResetTimer: number = -1;
   private dragMoved: boolean = false;
+  private swipeMoved: boolean = false;
+  private swipeExpandActive: boolean = false;
   private dragSession: AudioMiniOrbDragSession = createIdleAudioMiniOrbDragSession();
   private touchDownGlobalY: number = Number.NaN;
   private dockAnimUntilMs: number = 0;
@@ -117,6 +140,7 @@ export struct AudioMiniBar {
 
   aboutToAppear(): void {
     this.orbRestingBottomVp = this.miniRestingBottom();
+    this.syncMiniAnchorToStorage();
   }
 
   private isDockGlassOn(): boolean {
@@ -126,7 +150,9 @@ export struct AudioMiniBar {
   aboutToDisappear(): void {
     this.clearCollapseTimer();
     this.clearDragResetTimer();
+    this.clearSwipeResetTimer();
     this.resetTransientDragState();
+    this.resetSwipeExpandState();
   }
 
   private clearCollapseTimer(): void {
@@ -143,6 +169,22 @@ export struct AudioMiniBar {
     }
   }
 
+  private clearSwipeResetTimer(): void {
+    if (this.swipeResetTimer >= 0) {
+      clearTimeout(this.swipeResetTimer);
+      this.swipeResetTimer = -1;
+    }
+  }
+
+  private resetSwipeExpandState(): void {
+    this.clearSwipeResetTimer();
+    if (this.swipeExpandActive) {
+      this.swipeExpandActive = false;
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
+    this.swipeMoved = false;
+  }
+
   private resetTransientDragState(): void {
     this.clearDragResetTimer();
     this.dragSession = createIdleAudioMiniOrbDragSession();
@@ -151,6 +193,47 @@ export struct AudioMiniBar {
     this.dragTranslateY = 0;
     this.dragMoved = false;
     this.touchDownGlobalY = Number.NaN;
+  }
+
+  private barGeo(): AudioMiniBarGeometry {
+    return computeAudioMiniBarGeometry(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.barWidth(),
+      this.miniRightMargin()
+    );
+  }
+
+  private syncMiniAnchorToStorage(): void {
+    const geo: AudioMiniBarGeometry = this.barGeo();
+    const anchorBottom: number = this.audioMiniRightMode
+      ? this.orbLayoutBottom()
+      : this.resolvedBottomOffset();
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_MINI_ANCHOR_BOTTOM, anchorBottom);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_MINI_ANCHOR_HEIGHT, geo.heightVp);
+  }
+
+  private openQueueSheet(): void {
+    if (this.miniExpanded) {
+      this.closeMiniExpanded();
+    }
+    this.queueSheetOpen = true;
+  }
+
+  private queueSheetOptions(): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      SheetSize.MEDIUM,
+      () => {
+        this.queueSheetOpen = false;
+      },
+      false,
+      true,
+      false,
+      this.glassStrength
+    );
+    opts.detents = [SheetSize.MEDIUM, SheetSize.LARGE];
+    return opts;
   }
 
   private onExpandReqChanged(): void {
@@ -170,6 +253,7 @@ export struct AudioMiniBar {
   }
 
   private openMiniPrimaryTarget(): void {
+    this.syncMiniAnchorToStorage();
     if (resolveAudioMiniBarTapAction(this.audioVideoReturnMode) === 'open_video') {
       const param: PlayerRouteParam | null = AudioPlayerManager.shared().consumeVideoReturnToPlayer();
       if (param !== null) {
@@ -180,9 +264,70 @@ export struct AudioMiniBar {
     AppStorage.setOrCreate('audioPlayerSheetOpen', true);
   }
 
+  private startSwipeExpand(e: GestureEvent): void {
+    if (this.queueSheetOpen) {
+      return;
+    }
+    this.clearSwipeResetTimer();
+    this.swipeMoved = true;
+    this.swipeExpandActive = true;
+    this.syncMiniAnchorToStorage();
+    if (this.audioMiniExpandAnimOn) {
+      const progress: number = computeAudioMiniSwipeExpandProgress(e.offsetY, this.winHeightVp);
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, progress);
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, true);
+    }
+  }
+
+  private updateSwipeExpand(e: GestureEvent): void {
+    if (!this.swipeExpandActive || !this.audioMiniExpandAnimOn) {
+      return;
+    }
+    const progress: number = computeAudioMiniSwipeExpandProgress(e.offsetY, this.winHeightVp);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_PROGRESS, progress);
+  }
+
+  private endSwipeExpand(e: GestureEvent, fromRightCapsule: boolean): void {
+    if (!this.swipeExpandActive) {
+      return;
+    }
+    this.swipeExpandActive = false;
+    const commit: boolean = shouldCommitAudioMiniSwipeExpand(e.offsetY, e.velocityY, this.winHeightVp);
+    if (commit) {
+      Haptics.tap();
+      if (fromRightCapsule) {
+        this.closeMiniExpanded();
+      }
+      // 先提交打开态再释放拖拽态，保证 Index 在单次原子切换中衔接弹簧续展，零回弹闪断
+      AppStorage.setOrCreate('audioPlayerSheetOpen', true);
+    }
+    if (this.audioMiniExpandAnimOn) {
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
+    this.clearSwipeResetTimer();
+    this.swipeResetTimer = setTimeout(() => {
+      this.swipeResetTimer = -1;
+      this.swipeMoved = false;
+    }, 90);
+  }
+
+  private cancelSwipeExpand(): void {
+    if (!this.swipeExpandActive) {
+      return;
+    }
+    this.swipeExpandActive = false;
+    if (this.audioMiniExpandAnimOn) {
+      AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
+    }
+    this.swipeMoved = false;
+  }
+
   private onMiniContextChanged(): void {
     if (this.miniExpanded) {
       this.miniExpanded = false;
+    }
+    if (this.queueSheetOpen && (!this.audioActive || this.audioPlayerSheetOpen || !this.isBaseVisible())) {
+      this.queueSheetOpen = false;
     }
     this.resetTransientDragState();
     this.clearCollapseTimer();
@@ -193,6 +338,7 @@ export struct AudioMiniBar {
       this.openMiniExpanded();
     } else if (!this.audioActive) {
       this.pendingAutoExpand = false;
+      this.resetSwipeExpandState();
     }
   }
 
@@ -259,14 +405,24 @@ export struct AudioMiniBar {
     }
   }
 
-  private shouldShow(): boolean {
-    if (!this.audioActive || this.audioPlayerSheetOpen || this.playerFullscreenActive || this.bigImg !== '') {
+  private isBaseVisible(): boolean {
+    if (!this.audioActive || this.playerFullscreenActive || this.bigImg !== '') {
       return false;
     }
     if (this.navTopRoute === 'player' || this.navTopRoute === 'story' || this.navTopRoute === 'login') {
       return false;
     }
     return true;
+  }
+
+  private shouldShow(): boolean {
+    return shouldKeepAudioMiniBarMounted(
+      this.isBaseVisible(),
+      this.audioPlayerSheetOpen,
+      this.audioExpandDragging,
+      this.audioExpandProgress,
+      this.audioMiniExpandAnimOn
+    );
   }
 
   private resolvedBottomOffset(): number {
@@ -282,7 +438,7 @@ export struct AudioMiniBar {
     }
     const orbSize: number = (this.dockWidth === 'mini' || compact) ? 50 : 58;
     const dockMargin: number = resolveDockBottomMarginVp(this.bottomInset, compact, this.dockBottomOffsetVp);
-    return dockMargin + orbSize + 10;
+    return dockMargin + orbSize + AUDIO_MINI_BAR_DOCK_GAP_VP;
   }
 
   private progressRatio(): number {
@@ -325,13 +481,6 @@ export struct AudioMiniBar {
       return Math.max(14, resolvePagePad(this.winWidthVp));
     }
     return isCompactWidth(this.winWidthVp) ? 10 : 12;
-  }
-
-  private miniExpandedWidth(): number {
-    const rm: number = this.miniRightMargin();
-    const maxAvail: number = Math.max(248, this.winWidthVp - rm * 2);
-    const target: number = this.winWidthVp >= 600 ? 360 : (this.winWidthVp < 360 ? 304 : 336);
-    return Math.min(maxAvail, target);
   }
 
   private miniSafeMinBottom(): number {
@@ -489,184 +638,222 @@ export struct AudioMiniBar {
     return '#FFFFFF';
   }
 
+  private ringTrackColor(): ResourceColor {
+    if (this.isDockGlassOn()) {
+      return this.themeDark ? '#30FFFFFF' : '#1E000000';
+    }
+    return Tokens.line;
+  }
+
   private rightExpandTransition(): TransitionEffect {
+    if (!this.audioMiniExpandAnimOn) {
+      return TransitionEffect.IDENTITY;
+    }
     const enterAnim: AnimateParam = Motion.flagshipSnappy(0, this.animationSpeed);
-    const startScaleX: number = Motion.isFlagship(this.motionMode) ? 0.72 : 0.88;
+    const startScaleX: number = Motion.isFlagship(this.motionMode) ? 0.64 : 0.86;
     const exitFade: AnimateParam = Motion.fadeOpts(110, this.animationSpeed);
     return TransitionEffect.asymmetric(
       TransitionEffect.OPACITY.animation(Motion.fadeOpts(140, this.animationSpeed))
-        .combine(TransitionEffect.scale({ x: startScaleX, y: 0.92, centerX: '100%', centerY: '50%' }).animation(enterAnim))
-        .combine(TransitionEffect.translate({ x: Motion.isFlagship(this.motionMode) ? 10 : 4 }).animation(enterAnim)),
+        .combine(TransitionEffect.scale({ x: startScaleX, y: 0.90, centerX: '100%', centerY: '50%' }).animation(enterAnim))
+        .combine(TransitionEffect.translate({ x: Motion.isFlagship(this.motionMode) ? 14 : 6 }).animation(enterAnim)),
       TransitionEffect.OPACITY.animation(exitFade)
-        .combine(TransitionEffect.scale({ x: 0.84, y: 0.94, centerX: '100%', centerY: '50%' })
+        .combine(TransitionEffect.scale({ x: 0.80, y: 0.94, centerX: '100%', centerY: '50%' })
           .animation(exitFade))
     );
   }
 
   @Builder
+  queueSheetBuilder() {
+    AudioQueueSheetView({
+      idPrefix: 'audio_mini_queue',
+      showPadding: true,
+      onClose: () => {
+        this.queueSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
   miniBarCapsule() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Row({ space: 10 }) {
-        // 左侧圆角专辑封面 + 播放状态呼吸环
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.audioCover !== '') {
-            Image(this.audioCover)
-              .width(40)
-              .height(40)
-              .borderRadius(20)
-              .objectFit(ImageFit.Cover)
-          } else {
-            Row()
-              .width(40)
-              .height(40)
-              .borderRadius(20)
-              .backgroundColor(Tokens.surface3)
+    Row({ space: 8 }) {
+      // 左侧紧凑圆形专辑封面（对齐华为音乐轻盈比例，不加黑底遮挡封面主体）
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.audioCover !== '') {
+          Image(this.audioCover)
+            .width(this.barGeo().coverSizeVp)
+            .height(this.barGeo().coverSizeVp)
+            .borderRadius(this.barGeo().coverSizeVp / 2)
+            .objectFit(ImageFit.Cover)
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.headphones'))
+              .fontSize(15)
+              .maxFontScale(1.1)
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
           }
-          if (this.audioPlaying) {
-            Row()
-              .width(16)
-              .height(16)
-              .borderRadius(8)
-              .backgroundColor('#B30B0D12')
-            SymbolGlyph($r('sys.symbol.music_fill'))
-              .fontSize(10)
-              .maxFontScale(1.15)
-              .fontColor(['#FFFFFF'])
-          }
+          .width(this.barGeo().coverSizeVp)
+          .height(this.barGeo().coverSizeVp)
+          .borderRadius(this.barGeo().coverSizeVp / 2)
+          .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
         }
-        .width(42)
-        .height(42)
-        .borderRadius(21)
-        .flexShrink(0)
-        .border({
-          width: 1.5,
-          color: this.audioPlaying
+      }
+      .width(this.barGeo().coverRingSizeVp)
+      .height(this.barGeo().coverRingSizeVp)
+      .borderRadius(this.barGeo().coverRingSizeVp / 2)
+      .flexShrink(0)
+      .border({
+        width: 1.2,
+        color: this.audioError !== ''
+          ? Tokens.err
+          : (this.audioPlaying
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : (this.isDockGlassOn()
               ? (this.themeDark ? '#38FFFFFF' : '#24000000')
-              : Tokens.line)
+              : Tokens.line))
+      })
+
+      // 中部精炼双行曲名与副标题（高对比自动适配深浅色与沉浸光感）
+      Column({ space: 1 }) {
+        Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
+          .fontSize(this.barGeo().titleFontSizeVp)
+          .maxFontScale(1.14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(this.subtitleText())
+          .fontSize(this.barGeo().subtitleFontSizeVp)
+          .maxFontScale(1.12)
+          .fontColor(this.audioError !== ''
+            ? Tokens.err
+            : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
+      .alignItems(HorizontalAlign.Start)
+
+      // 右侧华为音乐风格播控组：环形进度播放/暂停 · 播放列表 · 下一首 · 关闭
+      Row({ space: 3 }) {
+        // 播放/暂停键 + 集成环形进度圈（参照华为音乐官方迷你条）
+        Stack({ alignContent: Alignment.Center }) {
+          if (!this.audioIsLive && this.audioDurMs > 0) {
+            Progress({
+              value: resolveAudioMiniRingValue(this.audioIsLive, this.audioPosMs, this.audioDurMs),
+              total: 1000,
+              type: ProgressType.Ring
+            })
+              .width(this.barGeo().playBtnSizeVp)
+              .height(this.barGeo().playBtnSizeVp)
+              .color(this.audioError !== '' ? Tokens.err : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+              .backgroundColor(this.ringTrackColor())
+              .style({ strokeWidth: 2.0, shadow: false })
+              .hitTestBehavior(HitTestMode.None)
+          } else {
+            Row()
+              .width(this.barGeo().playBtnSizeVp)
+              .height(this.barGeo().playBtnSizeVp)
+              .borderRadius(this.barGeo().playBtnSizeVp / 2)
+              .border({
+                width: 1.6,
+                color: this.audioPlaying
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : this.ringTrackColor()
+              })
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          if (this.audioBuffering) {
+            LoadingProgress()
+              .width(15)
+              .height(15)
+              .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          } else {
+            SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+              .fontSize(this.barGeo().playIconSizeVp)
+              .maxFontScale(1.12)
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+              .margin({ left: this.audioPlaying ? 0 : 1 })
+              .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
+          }
+        }
+        .id('audio_mini_play_pause_btn')
+        .width(this.barGeo().playBtnSizeVp)
+        .height(this.barGeo().playBtnSizeVp)
+        .borderRadius(this.barGeo().playBtnSizeVp / 2)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText(this.audioPlaying ? '暂停播放' : '继续播放')
+        .onClick(() => {
+          Haptics.tap();
+          AudioPlayerManager.shared().togglePlayPause();
         })
 
-        // 中部曲名与副标题（高强度原生光感开启自动反色时跟随系统反色资源，经典/低强度固定高对比色）
-        Column({ space: 2 }) {
-          Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
-            .fontSize(13.5)
-            .maxFontScale(1.18)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-          Text(this.subtitleText())
-            .fontSize(11)
-            .maxFontScale(1.15)
-            .fontColor(this.audioError !== ''
-              ? Tokens.err
-              : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+        // 播放列表快捷按钮（参照华为音乐官方入口，直接拉起当前队列半模态）
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.music_note_list'))
+            .fontSize(this.barGeo().actionIconSizeVp)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
-        .layoutWeight(1)
-        .constraintSize({ minWidth: 0 })
-        .alignItems(HorizontalAlign.Start)
+        .id('audio_mini_playlist_btn')
+        .width(this.barGeo().actionBtnSizeVp)
+        .height(this.barGeo().actionBtnSizeVp)
+        .borderRadius(this.barGeo().actionBtnSizeVp / 2)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('播放列表')
+        .onClick(() => {
+          Haptics.tap();
+          this.openQueueSheet();
+        })
 
-        // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭）
-        Row({ space: 4 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.audioBuffering) {
-              LoadingProgress()
-                .width(18)
-                .height(18)
-                .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            } else {
-              SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                .fontSize(17)
-                .maxFontScale(1.15)
-                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-                .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
-            }
-          }
-          .id('audio_mini_play_pause_btn')
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText(this.audioPlaying ? '暂停播放' : '继续播放')
-          .onClick(() => {
-            Haptics.tap();
-            AudioPlayerManager.shared().togglePlayPause();
-          })
-
+        if (this.barGeo().showNextBtn) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.forward_end_fill'))
-              .fontSize(16)
-              .maxFontScale(1.15)
+              .fontSize(this.barGeo().actionIconSizeVp - 1.5)
+              .maxFontScale(1.12)
               .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id('audio_mini_next_btn')
-          .width(32)
-          .height(32)
-          .borderRadius(16)
+          .width(this.barGeo().actionBtnSizeVp)
+          .height(this.barGeo().actionBtnSizeVp)
+          .borderRadius(this.barGeo().actionBtnSizeVp / 2)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('下一首')
           .onClick(() => {
             Haptics.tap();
             void AudioPlayerManager.shared().playNext(false);
           })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(13)
-              .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
-          }
-          .id('audio_mini_close_btn')
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .onClick(() => {
-            Haptics.soft();
-            AudioPlayerManager.shared().stopAndDismiss();
-          })
         }
-        .alignItems(VerticalAlign.Center)
-        .flexShrink(0)
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(this.barGeo().closeIconSizeVp)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+        .id('audio_mini_close_btn')
+        .width(this.barGeo().closeBtnSizeVp)
+        .height(this.barGeo().closeBtnSizeVp)
+        .borderRadius(this.barGeo().closeBtnSizeVp / 2)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('关闭音频播控条')
+        .onClick(() => {
+          Haptics.soft();
+          this.queueSheetOpen = false;
+          AudioPlayerManager.shared().stopAndDismiss();
+        })
       }
-      .width('100%')
-      .height('100%')
-      .padding({ left: 8, right: 10 })
       .alignItems(VerticalAlign.Center)
-
-      // 底部极细播放进度指示条
-      if (!this.audioIsLive && this.audioDurMs > 0) {
-        Row() {
-          Row() {
-            Row()
-              .width(String(Math.max(2, Math.round(this.progressRatio() * 1000) / 10)) + '%')
-              .height(2.5)
-              .borderRadius(1.25)
-              .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          }
-          .width('100%')
-          .height(2.5)
-          .borderRadius(1.25)
-          .backgroundColor(this.isDockGlassOn()
-            ? (this.themeDark ? '#2EFFFFFF' : '#1F000000')
-            : Tokens.line)
-          .clip(true)
-        }
-        .width('100%')
-        .height(2.5)
-        .padding({ left: 28, right: 28 })
-        .margin({ bottom: 2 })
-        .hitTestBehavior(HitTestMode.None)
-      }
+      .flexShrink(0)
     }
     .id('audio_mini_bar_capsule')
     .width('100%')
     .height('100%')
+    .padding({ left: this.barGeo().horizontalPadLeftVp, right: this.barGeo().horizontalPadRightVp })
+    .alignItems(VerticalAlign.Center)
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
     .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
@@ -674,9 +861,27 @@ export struct AudioMiniBar {
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
     .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .onClick(() => {
+      if (this.swipeMoved) {
+        return;
+      }
       Haptics.tap();
       this.openMiniPrimaryTarget();
     })
+    .gesture(
+      PanGesture({ direction: PanDirection.Up, distance: 6 })
+        .onActionStart((e: GestureEvent) => {
+          this.startSwipeExpand(e);
+        })
+        .onActionUpdate((e: GestureEvent) => {
+          this.updateSwipeExpand(e);
+        })
+        .onActionEnd((e: GestureEvent) => {
+          this.endSwipeExpand(e, false);
+        })
+        .onActionCancel(() => {
+          this.cancelSwipeExpand();
+        })
+    )
   }
 
   @Builder
@@ -801,206 +1006,213 @@ export struct AudioMiniBar {
 
   @Builder
   rightMiniExpandedCapsule() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Row({ space: 6 }) {
-        // 左侧封面与曲目信息区：点击进入全屏音乐台并自动收起悬浮条
-        Row({ space: 8 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.audioCover !== '') {
-              Image(this.audioCover)
-                .width(36)
-                .height(36)
-                .borderRadius(18)
-                .objectFit(ImageFit.Cover)
-            } else {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.headphones'))
-                  .fontSize(16)
-                  .maxFontScale(1.1)
-                  .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-              }
-              .width(36)
-              .height(36)
-              .borderRadius(18)
-              .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-            }
-            if (this.audioPlaying) {
-              Row()
-                .width(14)
-                .height(14)
-                .borderRadius(7)
-                .backgroundColor('#B30B0D12')
-              SymbolGlyph($r('sys.symbol.music_fill'))
-                .fontSize(9)
+    Row({ space: 5 }) {
+      // 左侧封面与曲目信息区：点击进入全屏音乐台并自动收起悬浮条
+      Row({ space: 7 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.audioCover !== '') {
+            Image(this.audioCover)
+              .width(this.barGeo().coverSizeVp - 2)
+              .height(this.barGeo().coverSizeVp - 2)
+              .borderRadius((this.barGeo().coverSizeVp - 2) / 2)
+              .objectFit(ImageFit.Cover)
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.headphones'))
+                .fontSize(14)
                 .maxFontScale(1.1)
-                .fontColor(['#FFFFFF'])
+                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
             }
+            .width(this.barGeo().coverSizeVp - 2)
+            .height(this.barGeo().coverSizeVp - 2)
+            .borderRadius((this.barGeo().coverSizeVp - 2) / 2)
+            .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
           }
-          .width(38)
-          .height(38)
-          .borderRadius(19)
-          .flexShrink(0)
-          .border({
-            width: 1.4,
-            color: this.audioPlaying
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : (this.isDockGlassOn()
-                ? (this.themeDark ? '#38FFFFFF' : '#24000000')
-                : Tokens.line)
-          })
-
-          Column({ space: 1.5 }) {
-            Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
-              .fontSize(13)
-              .maxFontScale(1.16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-            Text(this.subtitleText())
-              .fontSize(10.5)
-              .maxFontScale(1.14)
-              .fontColor(this.audioError !== ''
-                ? Tokens.err
-                : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-          }
-          .layoutWeight(1)
-          .constraintSize({ minWidth: 0 })
-          .alignItems(HorizontalAlign.Start)
         }
-        .id('audio_mini_right_open_btn')
-        .layoutWeight(1)
-        .constraintSize({ minWidth: 0 })
-        .height('100%')
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          Haptics.tap();
-          this.closeMiniExpanded();
-          this.openMiniPrimaryTarget();
+        .width(this.barGeo().coverSizeVp)
+        .height(this.barGeo().coverSizeVp)
+        .borderRadius(this.barGeo().coverSizeVp / 2)
+        .flexShrink(0)
+        .border({
+          width: 1.2,
+          color: this.audioPlaying
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : (this.isDockGlassOn()
+              ? (this.themeDark ? '#38FFFFFF' : '#24000000')
+              : Tokens.line)
         })
 
-        // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭 · 收起至右侧）
-        Row({ space: 2 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.audioBuffering) {
-              LoadingProgress()
-                .width(16)
-                .height(16)
-                .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            } else {
-              SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                .fontSize(16)
-                .maxFontScale(1.14)
-                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-                .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
-            }
-          }
-          .id('audio_mini_right_play_pause_btn')
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText(this.audioPlaying ? '暂停播放' : '继续播放')
-          .onClick(() => {
-            Haptics.tap();
-            this.scheduleAutoCollapse();
-            AudioPlayerManager.shared().togglePlayPause();
-          })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.forward_end_fill'))
-              .fontSize(15)
-              .maxFontScale(1.14)
-              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
-          }
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText('下一首')
-          .onClick(() => {
-            Haptics.tap();
-            this.scheduleAutoCollapse();
-            void AudioPlayerManager.shared().playNext(false);
-          })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(12)
-              .maxFontScale(1.14)
-              .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
-          }
-          .id('audio_mini_right_close_btn')
-          .width(26)
-          .height(26)
-          .borderRadius(13)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText('停止并关闭音频播放')
-          .onClick(() => {
-            Haptics.soft();
-            this.closeMiniExpanded();
-            AudioPlayerManager.shared().stopAndDismiss();
-          })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(13)
-              .maxFontScale(1.14)
-              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
-          }
-          .id('audio_mini_collapse_btn')
-          .width(26)
-          .height(26)
-          .borderRadius(13)
-          .backgroundColor(this.themeDark ? '#1AFFFFFF' : '#12000000')
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText('收起为右侧迷你悬浮球')
-          .onClick(() => {
-            Haptics.soft();
-            this.closeMiniExpanded();
-          })
+        Column({ space: 1 }) {
+          Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
+            .fontSize(12.5)
+            .maxFontScale(1.14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.subtitleText())
+            .fontSize(10)
+            .maxFontScale(1.12)
+            .fontColor(this.audioError !== ''
+              ? Tokens.err
+              : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
         }
-        .alignItems(VerticalAlign.Center)
-        .flexShrink(0)
+        .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
+        .alignItems(HorizontalAlign.Start)
       }
-      .width('100%')
+      .id('audio_mini_right_open_btn')
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .height('100%')
-      .padding({ left: 8, right: 6 })
       .alignItems(VerticalAlign.Center)
-
-      // 底部极细播放进度指示条
-      if (!this.audioIsLive && this.audioDurMs > 0) {
-        Row() {
-          Row() {
-            Row()
-              .width(String(Math.max(2, Math.round(this.progressRatio() * 1000) / 10)) + '%')
-              .height(2.5)
-              .borderRadius(1.25)
-              .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          }
-          .width('100%')
-          .height(2.5)
-          .borderRadius(1.25)
-          .backgroundColor(this.isDockGlassOn()
-            ? (this.themeDark ? '#2EFFFFFF' : '#1F000000')
-            : Tokens.line)
-          .clip(true)
+      .onClick(() => {
+        if (this.swipeMoved) {
+          return;
         }
-        .width('100%')
-        .height(2.5)
-        .padding({ left: 24, right: 24 })
-        .margin({ bottom: 2 })
-        .hitTestBehavior(HitTestMode.None)
+        Haptics.tap();
+        this.closeMiniExpanded();
+        this.openMiniPrimaryTarget();
+      })
+
+      // 右侧播控按钮组（环形进度播放/暂停 · 播放列表 · 下一首 · 关闭 · 收起至右侧）
+      Row({ space: 2 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (!this.audioIsLive && this.audioDurMs > 0) {
+            Progress({
+              value: resolveAudioMiniRingValue(this.audioIsLive, this.audioPosMs, this.audioDurMs),
+              total: 1000,
+              type: ProgressType.Ring
+            })
+              .width(30)
+              .height(30)
+              .color(this.audioError !== '' ? Tokens.err : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+              .backgroundColor(this.ringTrackColor())
+              .style({ strokeWidth: 1.9, shadow: false })
+              .hitTestBehavior(HitTestMode.None)
+          } else {
+            Row()
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .border({
+                width: 1.5,
+                color: this.audioPlaying
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : this.ringTrackColor()
+              })
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          if (this.audioBuffering) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          } else {
+            SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+              .fontSize(13.5)
+              .maxFontScale(1.12)
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+              .margin({ left: this.audioPlaying ? 0 : 1 })
+              .symbolEffect(Motion.replaceEffect(), this.audioPlaying ? 1 : 0)
+          }
+        }
+        .id('audio_mini_right_play_pause_btn')
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText(this.audioPlaying ? '暂停播放' : '继续播放')
+        .onClick(() => {
+          Haptics.tap();
+          this.scheduleAutoCollapse();
+          AudioPlayerManager.shared().togglePlayPause();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.music_note_list'))
+            .fontSize(15)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+        .id('audio_mini_right_playlist_btn')
+        .width(26)
+        .height(26)
+        .borderRadius(13)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('播放列表')
+        .onClick(() => {
+          Haptics.tap();
+          this.openQueueSheet();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.forward_end_fill'))
+            .fontSize(14)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+        .width(26)
+        .height(26)
+        .borderRadius(13)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('下一首')
+        .onClick(() => {
+          Haptics.tap();
+          this.scheduleAutoCollapse();
+          void AudioPlayerManager.shared().playNext(false);
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(11.5)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+        .id('audio_mini_right_close_btn')
+        .width(24)
+        .height(24)
+        .borderRadius(12)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('停止并关闭音频播放')
+        .onClick(() => {
+          Haptics.soft();
+          this.queueSheetOpen = false;
+          this.closeMiniExpanded();
+          AudioPlayerManager.shared().stopAndDismiss();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .maxFontScale(1.12)
+            .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+        .id('audio_mini_collapse_btn')
+        .width(24)
+        .height(24)
+        .borderRadius(12)
+        .backgroundColor(this.themeDark ? '#1AFFFFFF' : '#12000000')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('收起为右侧迷你悬浮球')
+        .onClick(() => {
+          Haptics.soft();
+          this.closeMiniExpanded();
+        })
       }
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
     }
     .id('audio_mini_right_expanded')
     .width('100%')
     .height('100%')
+    .padding({ left: 7, right: 6 })
+    .alignItems(VerticalAlign.Center)
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
     .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
@@ -1008,70 +1220,209 @@ export struct AudioMiniBar {
     .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
     .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .gesture(
-      PanGesture({ direction: PanDirection.Right, distance: 12 })
-        .onActionEnd((e: GestureEvent) => {
-          if (e.offsetX > 32) {
-            Haptics.soft();
-            this.closeMiniExpanded();
-          }
-        })
+      GestureGroup(
+        GestureMode.Exclusive,
+        PanGesture({ direction: PanDirection.Right, distance: 12 })
+          .onActionEnd((e: GestureEvent) => {
+            if (e.offsetX > 32) {
+              Haptics.soft();
+              this.closeMiniExpanded();
+            }
+          }),
+        PanGesture({ direction: PanDirection.Up, distance: 10 })
+          .onActionStart((e: GestureEvent) => {
+            this.startSwipeExpand(e);
+          })
+          .onActionUpdate((e: GestureEvent) => {
+            this.updateSwipeExpand(e);
+          })
+          .onActionEnd((e: GestureEvent) => {
+            this.endSwipeExpand(e, true);
+          })
+          .onActionCancel(() => {
+            this.cancelSwipeExpand();
+          })
+      )
     )
   }
 
-  build() {
-    if (this.shouldShow()) {
-      if (this.audioMiniRightMode) {
-        Stack({ alignContent: Alignment.BottomEnd }) {
-          // 展开态下点击外部任意空白区域即刻收起为右侧迷你球，收起态不挂载以 100% 透传页面触控
-          if (this.miniExpanded) {
-            Column()
-              .width('100%')
-              .height('100%')
-              .backgroundColor(Color.Transparent)
-              .hitTestBehavior(HitTestMode.Block)
-              .onClick(() => {
-                this.closeMiniExpanded();
-              })
-          }
+  private currentMiniExpandPose(): AudioPlayerExpandPose {
+    const geo: AudioMiniBarGeometry = this.barGeo();
+    return computeAudioPlayerExpandPose(
+      this.audioExpandProgress,
+      this.winHeightVp,
+      this.resolvedBottomOffset(),
+      geo.heightVp,
+      this.audioMiniExpandAnimOn,
+      Motion.isFlagship(this.motionMode)
+    );
+  }
 
-          if (this.miniExpanded) {
-            Stack() {
-              Tabs({ barPosition: BarPosition.End, barModifier: this.miniExpandedModifier }) {
-                TabContent() {
-                  Column()
+  build() {
+    if (this.audioActive) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        if (this.shouldShow()) {
+          if (this.audioMiniRightMode) {
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              // 展开态下点击外部任意空白区域即刻收起为右侧迷你球，收起态不挂载以 100% 透传页面触控
+              if (this.miniExpanded) {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.Block)
+                  .onClick(() => {
+                    this.closeMiniExpanded();
+                  })
+              }
+
+              if (this.miniExpanded) {
+                Stack() {
+                  Tabs({ barPosition: BarPosition.End, barModifier: this.miniExpandedModifier }) {
+                    TabContent() {
+                      Column()
+                        .width('100%')
+                        .height('100%')
+                        .backgroundColor(Color.Transparent)
+                        .hitTestBehavior(HitTestMode.None)
+                    }
+                    .tabBar(this.rightMiniExpandedCapsule())
+                  }
+                  .vertical(false)
+                  .scrollable(false)
+                  .barOverlap(true)
+                  .barBackgroundColor(Color.Transparent)
+                  .barBackgroundBlurStyle(BlurStyle.NONE)
+                  .barWidth('100%')
+                  .barHeight('100%')
+                  .divider(null)
+                  .width('100%')
+                  .height('100%')
+                  .clip(false)
+                  .expandSafeArea([], [])
+                  .backgroundColor(Color.Transparent)
+                }
+                .width(this.barGeo().rightExpandedWidthVp)
+                .height(this.barGeo().rightExpandedHeightVp)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+                .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
+                .transition(this.rightExpandTransition())
+              } else {
+                Stack({ alignContent: Alignment.Center }) {
+                  // 内层纯视觉缩放容器：与外层手势宿主及位移节点彻底解耦，避免 scale 干扰 PanGesture 坐标与距离判定
+                  Stack() {
+                    Tabs({ barPosition: BarPosition.End, barModifier: this.miniOrbModifier }) {
+                      TabContent() {
+                        Column()
+                          .width('100%')
+                          .height('100%')
+                          .backgroundColor(Color.Transparent)
+                          .hitTestBehavior(HitTestMode.None)
+                      }
+                      .tabBar(this.rightMiniOrb())
+                    }
+                    .vertical(false)
+                    .scrollable(false)
+                    .barOverlap(true)
+                    .barBackgroundColor(Color.Transparent)
+                    .barBackgroundBlurStyle(BlurStyle.NONE)
+                    .barWidth('100%')
+                    .barHeight('100%')
+                    .divider(null)
                     .width('100%')
                     .height('100%')
+                    .clip(false)
+                    .expandSafeArea([], [])
                     .backgroundColor(Color.Transparent)
                     .hitTestBehavior(HitTestMode.None)
+                  }
+                  .width('100%')
+                  .height('100%')
+                  .clip(false)
+                  .backgroundColor(Color.Transparent)
+                  .scale({ x: this.miniOrbVisualScale(), y: this.miniOrbVisualScale() })
+                  .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+                  .hitTestBehavior(HitTestMode.None)
                 }
-                .tabBar(this.rightMiniExpandedCapsule())
+                .id('audio_mini_right_orb')
+                .width(this.miniOrbSize())
+                .height(this.miniOrbSize())
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.Block)
+                .accessibilityText(this.audioTitle !== ''
+                  ? ('音频悬浮球，' + this.audioTitle + '，点击或左滑展开播控，上下拖动调整位置')
+                  : '音频悬浮球，点击或左滑展开播控，上下拖动调整位置')
+                .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
+                .translate({ x: 0, y: this.dragTranslateY })
+                .transition(Motion.fabTransition(this.motionMode, this.animationSpeed))
+                .onTouch((ev: TouchEvent) => {
+                  if (ev.type === TouchType.Down) {
+                    this.pressingMini = true;
+                    this.touchDownGlobalY = this.extractTouchWindowY(ev);
+                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                    this.pressingMini = false;
+                    if (!this.draggingMini) {
+                      this.touchDownGlobalY = Number.NaN;
+                    }
+                  }
+                })
+                .gesture(
+                  GestureGroup(
+                    GestureMode.Exclusive,
+                    PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+                      .onActionStart((e: GestureEvent) => {
+                        this.startMiniDrag(e);
+                      })
+                      .onActionUpdate((e: GestureEvent) => {
+                        this.updateMiniDrag(e);
+                      })
+                      .onActionEnd((e: GestureEvent) => {
+                        this.commitMiniDrag(e);
+                      })
+                      .onActionCancel(() => {
+                        this.cancelMiniDrag();
+                      }),
+                    PanGesture({ direction: PanDirection.Left, distance: 10 })
+                      .onActionEnd((e: GestureEvent) => {
+                        if (shouldCommitAudioRightOrbSwipeExpand(e.offsetX, e.velocityX)) {
+                          Haptics.tap();
+                          this.openMiniExpanded();
+                        }
+                      }),
+                    TapGesture({ count: 1 })
+                      .onAction(() => {
+                        if (this.dragMoved || this.draggingMini) {
+                          return;
+                        }
+                        Haptics.tap();
+                        this.openMiniExpanded();
+                      })
+                  )
+                )
               }
-              .vertical(false)
-              .scrollable(false)
-              .barOverlap(true)
-              .barBackgroundColor(Color.Transparent)
-              .barBackgroundBlurStyle(BlurStyle.NONE)
-              .barWidth('100%')
-              .barHeight('100%')
-              .divider(null)
-              .width('100%')
-              .height('100%')
-              .clip(false)
-              .expandSafeArea([], [])
-              .backgroundColor(Color.Transparent)
             }
-            .width(this.miniExpandedWidth())
-            .height(56)
-            .clip(false)
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
-            .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
-            .transition(this.rightExpandTransition())
+            .width('100%')
+            .height('100%')
+            .opacity(this.currentMiniExpandPose().miniBarOpacity)
+            .hitTestBehavior(this.miniExpanded ? HitTestMode.Default : HitTestMode.None)
           } else {
-            Stack({ alignContent: Alignment.Center }) {
-              // 内层纯视觉缩放容器：与外层手势宿主及位移节点彻底解耦，避免 scale 干扰 PanGesture 坐标与距离判定
+            Stack({ alignContent: Alignment.Bottom }) {
+              // 二级页悬浮底部音频横条时，按底部栏遮罩样式在播控条正下方铺设背底（主壳页由 ShellPage 统一铺底防双层叠加）
+              if (this.navStackDepth > 0 && this.bottomBarMaskStyle !== 'none') {
+                BottomBarBackdrop({
+                  maskHeightVp: resolveSubPageAudioBottomMaskHeightVp(this.bottomBarMaskStyle, this.bottomInset)
+                })
+                  .id('audio_mini_subpage_bottom_backdrop')
+                  .opacity(this.currentMiniExpandPose().miniBarOpacity)
+                  .hitTestBehavior(HitTestMode.None)
+                  .zIndex(0)
+              }
+              // 紧贴迷你音频条尺寸的横向 Tabs BarPosition.End 承载宿主：与下方 Dock 共享 API 26 原生 ImmersiveMaterial 液态折射作用域
               Stack() {
-                Tabs({ barPosition: BarPosition.End, barModifier: this.miniOrbModifier }) {
+                Tabs({ barPosition: BarPosition.End, barModifier: this.miniBarModifier }) {
                   TabContent() {
                     Column()
                       .width('100%')
@@ -1079,7 +1430,7 @@ export struct AudioMiniBar {
                       .backgroundColor(Color.Transparent)
                       .hitTestBehavior(HitTestMode.None)
                   }
-                  .tabBar(this.rightMiniOrb())
+                  .tabBar(this.miniBarCapsule())
                 }
                 .vertical(false)
                 .scrollable(false)
@@ -1094,118 +1445,41 @@ export struct AudioMiniBar {
                 .clip(false)
                 .expandSafeArea([], [])
                 .backgroundColor(Color.Transparent)
-                .hitTestBehavior(HitTestMode.None)
               }
-              .width('100%')
-              .height('100%')
+              .width(this.barWidth())
+              .height(this.barGeo().heightVp)
               .clip(false)
               .backgroundColor(Color.Transparent)
-              .scale({ x: this.miniOrbVisualScale(), y: this.miniOrbVisualScale() })
-              .animation(Motion.flagshipSnappy(0, this.animationSpeed))
-              .hitTestBehavior(HitTestMode.None)
+              .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+              .margin({ bottom: this.resolvedBottomOffset() })
+              .opacity(this.currentMiniExpandPose().miniBarOpacity)
+              .translate({ x: 0, y: this.currentMiniExpandPose().miniBarTranslateY })
+              .scale({
+                x: this.currentMiniExpandPose().miniBarScale,
+                y: this.currentMiniExpandPose().miniBarScale
+              })
+              .animation(this.audioExpandDragging
+                ? null
+                : (Motion.isFlagship(this.motionMode)
+                  ? Motion.baseElastic(0, this.animationSpeed)
+                  : Motion.readingOpts(this.animationSpeed)))
+              .transition(Motion.pillFloatTransition(this.animationSpeed))
             }
-            .id('audio_mini_right_orb')
-            .width(this.miniOrbSize())
-            .height(this.miniOrbSize())
-            .clip(false)
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.Block)
-            .accessibilityText(this.audioTitle !== ''
-              ? ('音频悬浮球，' + this.audioTitle + '，点击展开播控，上下拖动调整位置')
-              : '音频悬浮球，点击展开播控，上下拖动调整位置')
-            .margin({ right: this.miniRightMargin(), bottom: this.orbLayoutBottom() })
-            .translate({ x: 0, y: this.dragTranslateY })
-            .transition(Motion.fabTransition(this.motionMode, this.animationSpeed))
-            .onTouch((ev: TouchEvent) => {
-              if (ev.type === TouchType.Down) {
-                this.pressingMini = true;
-                this.touchDownGlobalY = this.extractTouchWindowY(ev);
-              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                this.pressingMini = false;
-                if (!this.draggingMini) {
-                  this.touchDownGlobalY = Number.NaN;
-                }
-              }
-            })
-            .gesture(
-              GestureGroup(
-                GestureMode.Exclusive,
-                PanGesture({ direction: PanDirection.Vertical, distance: 4 })
-                  .onActionStart((e: GestureEvent) => {
-                    this.startMiniDrag(e);
-                  })
-                  .onActionUpdate((e: GestureEvent) => {
-                    this.updateMiniDrag(e);
-                  })
-                  .onActionEnd((e: GestureEvent) => {
-                    this.commitMiniDrag(e);
-                  })
-                  .onActionCancel(() => {
-                    this.cancelMiniDrag();
-                  }),
-                TapGesture({ count: 1 })
-                  .onAction(() => {
-                    if (this.dragMoved || this.draggingMini) {
-                      return;
-                    }
-                    Haptics.tap();
-                    this.openMiniExpanded();
-                  })
-              )
-            )
-          }
-        }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(this.miniExpanded ? HitTestMode.Default : HitTestMode.None)
-      } else {
-        Stack({ alignContent: Alignment.Bottom }) {
-          // 二级页悬浮底部音频横条时，按底部栏遮罩样式在播控条正下方铺设背底（主壳页由 ShellPage 统一铺底防双层叠加）
-          if (this.navStackDepth > 0 && this.bottomBarMaskStyle !== 'none') {
-            BottomBarBackdrop({
-              maskHeightVp: resolveSubPageAudioBottomMaskHeightVp(this.bottomBarMaskStyle, this.bottomInset)
-            })
-              .id('audio_mini_subpage_bottom_backdrop')
-              .zIndex(0)
-          }
-          // 紧贴迷你音频条尺寸的横向 Tabs BarPosition.End 承载宿主：与下方 Dock 共享 API 26 原生 ImmersiveMaterial 液态折射作用域
-          Stack() {
-            Tabs({ barPosition: BarPosition.End, barModifier: this.miniBarModifier }) {
-              TabContent() {
-                Column()
-                  .width('100%')
-                  .height('100%')
-                  .backgroundColor(Color.Transparent)
-                  .hitTestBehavior(HitTestMode.None)
-              }
-              .tabBar(this.miniBarCapsule())
-            }
-            .vertical(false)
-            .scrollable(false)
-            .barOverlap(true)
-            .barBackgroundColor(Color.Transparent)
-            .barBackgroundBlurStyle(BlurStyle.NONE)
-            .barWidth('100%')
-            .barHeight('100%')
-            .divider(null)
             .width('100%')
             .height('100%')
-            .clip(false)
-            .expandSafeArea([], [])
-            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
           }
-          .width(this.barWidth())
-          .height(56)
-          .clip(false)
-          .backgroundColor(Color.Transparent)
-          .margin({ bottom: this.resolvedBottomOffset() })
-          .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic(0, this.animationSpeed) : Motion.readingOpts(this.animationSpeed))
-          .transition(Motion.pillFloatTransition(this.animationSpeed))
         }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
+
+        // 独立 0x0 锚点承载当前播放列表半模态（底部条与右侧悬浮球共用，关闭右侧胶囊时不会意外卸载）
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.queueSheetOpen, this.queueSheetBuilder(), this.queueSheetOptions())
       }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
     }
   }
 }

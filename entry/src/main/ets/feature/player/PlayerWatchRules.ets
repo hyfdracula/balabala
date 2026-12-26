@@ -122,6 +122,13 @@ export interface PortraitExpandHandleVisibleInput {
   orientationTransitioning: boolean;
 }
 
+export interface PanelTopHandleInteractInput {
+  isFullscreen: boolean;
+  heroActive: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+}
+
 /**
  * 评论页签数字：只信任“属于当前视频”的数据源，切视频后绝不残留上一个视频的评论数。
  * 优先级：已加载且属于当前视频的服务端总数 > 当前视频详情里的回复数 > 当前视频已加载条数。
@@ -338,12 +345,22 @@ export function playerShouldShowDualSplitResizeHandle(input: DualSplitResizeHand
 }
 
 /**
- * 竖屏视频信息区顶部下拉放大拉手是否应渲染：
- * 仅在竖屏/方形视频非全屏单栏可用态、且未收起视频/非转场旋转过渡期显示。
+ * 竖屏视频信息区顶部下拉放大拉手是否应保持结构挂载（含 14vp 圆角顶缘与 16vp 占位）：
+ * - 该结果直接驱动信息区外框 `borderRadius: { topLeft: 14, topRight: 14 }`、16vp 顶部拉手占位与顶栏内边距；
+ * - 严禁在 `windowRotating` / `orientationTransitioning` / `heroActive` 过渡帧临时卸载，否则进退横屏全屏与
+ *   Hero 转场瞬间会把圆角卡片拍平为直角矩形并造成 16vp 纵向跳变；过渡期仅通过 `playerCanInteractPanelTopHandle`
+ *   锁闭触控交互，保持面板几何 100% 冻结不变形（#707）。
  */
 export function playerShouldShowPortraitExpandHandle(input: PortraitExpandHandleVisibleInput): boolean {
-  return input.eligible &&
-    !input.videoCollapsed &&
+  return input.eligible && !input.videoCollapsed;
+}
+
+/**
+ * 信息区顶部拉手（竖屏放大 / 横屏进 Story）是否允许响应点击与下拉拖拽：
+ * - 结构挂载与圆角几何在全屏/旋转/Hero 过渡期保持冻结不变形，仅交互响应在此统一门控防误触（#707）。
+ */
+export function playerCanInteractPanelTopHandle(input: PanelTopHandleInteractInput): boolean {
+  return !input.isFullscreen &&
     !input.heroActive &&
     !input.windowRotating &&
     !input.orientationTransitioning;

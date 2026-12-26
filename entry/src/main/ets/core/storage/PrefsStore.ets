@@ -51,6 +51,8 @@ import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
 } from '../../feature/player/PlayerFsOrientSwitchRules';
+import { PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT } from '../../feature/player/PlayerVideoCollapseRules';
+import { AUDIO_MINI_EXPAND_ANIM_DEFAULT } from '../../feature/listen/AudioMiniBarRules';
 import {
   LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
   LONG_PRESS_HUD_AUTO_HIDE_OFF,
@@ -262,6 +264,10 @@ import {
   storyNormalizeVideoKey
 } from '../../feature/story/StoryFeedRules';
 import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
+import {
+  VOLUME_SLIDE_SENSITIVITY_DEFAULT,
+  normalizeVolumeSlideSensitivity
+} from '../../feature/player/PlayerVolumeRules';
 import { STORY_CARD_HERO_TRANSITION_DEFAULT } from '../../feature/story/StoryCardHeroPolicy';
 import {
   PINCH_FULLSCREEN_MODE_DEFAULT,
@@ -644,6 +650,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
   portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
   portraitVideoDefaultExpand: boolean; // 竖屏视频进入普通播放页时默认展开半屏舞台（默认开启，对齐官方体验；关闭后保持原 16:9 初始态）
+  playerCommentSwipeCollapse: boolean; // 视频详情页暂停时评论区上下滑动跟手收起/展开视频区域（默认开启；关闭后仅保留手动「收起/展开视频」按钮）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -741,6 +748,7 @@ export interface AppSettings extends DockCustomSnapshot {
   verticalGestureMode: string; // 'left_bright_right_vol' | 'left_vol_right_bright' | 'off'
   leftSlideBrightness: boolean;
   rightSlideVolume: boolean;
+  volumeSlideSensitivity: string; // 'fine' | 'standard' | 'high' | 'fast'
   centerSwipeFullscreen: string; // 'up_enter' | 'down_enter_up_exit' | 'down_enter' | 'off'
   swipeFullscreenOnRelease: boolean; // PiliNara 松手触发全屏切换（拉回取消）
   centerPlayBtn: boolean;
@@ -796,6 +804,7 @@ export interface AppSettings extends DockCustomSnapshot {
   listenEntryOn: boolean; // 底栏独立「听」音频入口（融合 BiliMusic 纯音频体验）
   audioMiniRightMode: boolean; // 独立听/听视频悬浮播控改用右侧迷你悬浮球（默认关闭保留底部条）
   audioMiniRightYRatio: number; // 右侧迷你悬浮球纵向位置比例（0..1，从底部安全区起算）
+  audioMiniExpandAnimOn: boolean; // 听视频/独立听播控栏滑动与点选展开动效（参考华为音乐样式，默认开启可自由关闭）
   audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
@@ -1075,6 +1084,7 @@ export function defaultAppSettings(): AppSettings {
     playerDualSplitRatio: 0,
     portraitVideoPullExpand: true,
     portraitVideoDefaultExpand: true,
+    playerCommentSwipeCollapse: PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1170,6 +1180,7 @@ export function defaultAppSettings(): AppSettings {
     verticalGestureMode: 'left_bright_right_vol',
     leftSlideBrightness: true,
     rightSlideVolume: true,
+    volumeSlideSensitivity: VOLUME_SLIDE_SENSITIVITY_DEFAULT,
     centerSwipeFullscreen: 'up_enter',
     swipeFullscreenOnRelease: true,
     centerPlayBtn: true,
@@ -1223,6 +1234,7 @@ export function defaultAppSettings(): AppSettings {
     listenEntryOn: true,
     audioMiniRightMode: false,
     audioMiniRightYRatio: 0.12,
+    audioMiniExpandAnimOn: AUDIO_MINI_EXPAND_ANIM_DEFAULT,
     audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
@@ -1429,9 +1441,12 @@ export class PrefsStore {
   private static homeSnapshotSyncHook: ((items: VideoCardItem[]) => void) | null = null;
   private static cachedProgressMap: Record<string, number> | null = null;
   private static progressFlushTimer: number = -1;
+  private static progressDirty: boolean = false;
   private static watchProgressRevSeq: number = 0;
   private static cachedLocalHistory: VideoCardItem[] | null = null;
   private static localHistoryFlushTimer: number = -1;
+  private static localHistoryDirty: boolean = false;
+  private static bgPrefFlushTimer: number = -1;
   private static recentSeenLoaded: boolean = false;
   private static recentSeenIdentity: string = '';
   private static recentSeenStory: Map<string, number> = new Map<string, number>();
@@ -1621,6 +1636,82 @@ export class PrefsStore {
       return typeof v === 'string' ? v : fallback;
     } catch (_e) {
       return fallback;
+    }
+  }
+
+  private static clearBgPrefFlushTimer(): void {
+    if (PrefsStore.bgPrefFlushTimer >= 0) {
+      clearTimeout(PrefsStore.bgPrefFlushTimer);
+      PrefsStore.bgPrefFlushTimer = -1;
+    }
+  }
+
+  private static writeDirtyBackgroundBuffersToPref(): boolean {
+    if (PrefsStore.pref === null) {
+      return false;
+    }
+    let wrote: boolean = false;
+    if (PrefsStore.progressDirty && PrefsStore.cachedProgressMap !== null) {
+      PrefsStore.progressDirty = false;
+      try {
+        PrefsStore.pref.putSync('watch_progress', JSON.stringify(PrefsStore.cachedProgressMap));
+        wrote = true;
+      } catch (_pe) {
+      }
+    }
+    if (PrefsStore.localHistoryDirty && PrefsStore.cachedLocalHistory !== null) {
+      PrefsStore.localHistoryDirty = false;
+      try {
+        PrefsStore.pref.putSync('local_history', JSON.stringify(PrefsStore.cachedLocalHistory));
+        wrote = true;
+      } catch (_he) {
+      }
+    }
+    if (PrefsStore.recentSeenDirty && PrefsStore.recentSeenLoaded) {
+      if (PrefsStore.writeRecentSeenToPrefOnly()) {
+        wrote = true;
+      }
+    }
+    return wrote;
+  }
+
+  /**
+   * 合并非关键高频后台持久化（观看进度、本地观看历史、近期曝光/已看去重表）为单次批写 + 单次异步 `pref.flush()`，
+   * 避免连续切换视频或连按返回时单秒触发 3~4 次整文件 `balabala_cfg` XML 重写阻塞磁盘 I/O。
+   */
+  private static scheduleCoalescedBgFlush(delayMs: number = 1400): void {
+    if (PrefsStore.pref === null) {
+      return;
+    }
+    PrefsStore.clearBgPrefFlushTimer();
+    PrefsStore.bgPrefFlushTimer = setTimeout(() => {
+      PrefsStore.bgPrefFlushTimer = -1;
+      if (PrefsStore.writeDirtyBackgroundBuffersToPref() && PrefsStore.pref !== null) {
+        try {
+          void PrefsStore.pref.flush();
+        } catch (_fe) {
+        }
+      }
+    }, delayMs);
+  }
+
+  /** 退后台、窗口隐藏或进程销毁前将全部挂起的进度/本地历史/去重脏数据一次同步落盘，确保零丢失。 */
+  static flushPendingBackgroundDataImmediate(): void {
+    if (PrefsStore.progressFlushTimer >= 0) {
+      clearTimeout(PrefsStore.progressFlushTimer);
+      PrefsStore.progressFlushTimer = -1;
+    }
+    if (PrefsStore.localHistoryFlushTimer >= 0) {
+      clearTimeout(PrefsStore.localHistoryFlushTimer);
+      PrefsStore.localHistoryFlushTimer = -1;
+    }
+    if (PrefsStore.recentSeenFlushTimer >= 0) {
+      clearTimeout(PrefsStore.recentSeenFlushTimer);
+      PrefsStore.recentSeenFlushTimer = -1;
+    }
+    PrefsStore.clearBgPrefFlushTimer();
+    if (PrefsStore.writeDirtyBackgroundBuffersToPref()) {
+      PrefsStore.flushPrefSync();
     }
   }
 
@@ -1844,6 +1935,7 @@ export class PrefsStore {
         out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
         out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
         out.portraitVideoDefaultExpand = mergeBool('portraitVideoDefaultExpand', def.portraitVideoDefaultExpand);
+        out.playerCommentSwipeCollapse = mergeBool('playerCommentSwipeCollapse', def.playerCommentSwipeCollapse);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -1984,6 +2076,9 @@ export class PrefsStore {
         out.verticalGestureMode = mergeStr('verticalGestureMode', def.verticalGestureMode);
         out.leftSlideBrightness = mergeBool('leftSlideBrightness', def.leftSlideBrightness);
         out.rightSlideVolume = mergeBool('rightSlideVolume', def.rightSlideVolume);
+        out.volumeSlideSensitivity = normalizeVolumeSlideSensitivity(
+          mergeStr('volumeSlideSensitivity', def.volumeSlideSensitivity)
+        );
         out.centerSwipeFullscreen = mergeStr('centerSwipeFullscreen', def.centerSwipeFullscreen);
         out.swipeFullscreenOnRelease = mergeBool('swipeFullscreenOnRelease', def.swipeFullscreenOnRelease);
         out.centerPlayBtn = mergeBool('centerPlayBtn', def.centerPlayBtn);
@@ -2074,6 +2169,7 @@ export class PrefsStore {
         out.audioMiniRightYRatio = Number.isFinite(rawAudioMiniY)
           ? Math.max(0, Math.min(1, rawAudioMiniY))
           : def.audioMiniRightYRatio;
+        out.audioMiniExpandAnimOn = mergeBool('audioMiniExpandAnimOn', def.audioMiniExpandAnimOn);
         out.dockCustomOn = mergeBool('dockCustomOn', def.dockCustomOn);
         out.dockSearchPos = normalizeDockSearchPos(mergeStr('dockSearchPos', def.dockSearchPos));
         const hasDockStoryPos: boolean = typeof parsed['dockStoryPos'] === 'string';
@@ -2752,6 +2848,7 @@ export class PrefsStore {
     if (next.speedLockUnlockMode !== 'slide_up' && next.speedLockUnlockMode !== 'slide_down') {
       next.speedLockUnlockMode = 'long_press';
     }
+    next.volumeSlideSensitivity = normalizeVolumeSlideSensitivity(next.volumeSlideSensitivity);
     next.longPressHudScalePct = normalizeLongPressHudScalePct(next.longPressHudScalePct);
     next.longPressHudAutoHideMode = normalizeLongPressHudAutoHideMode(next.longPressHudAutoHideMode);
     next.longPressHudAutoHideMs = normalizeLongPressHudAutoHideMs(next.longPressHudAutoHideMs);
@@ -3040,6 +3137,7 @@ export class PrefsStore {
     Haptics.enabled = cfg.haptics;
     AppStorage.setOrCreate(StorageKeys.BRIGHTNESS_HAPTICS, cfg.brightnessHaptics);
     AppStorage.setOrCreate(StorageKeys.SEEK_HAPTICS, cfg.seekHaptics);
+    AppStorage.setOrCreate(StorageKeys.VOLUME_SLIDE_SENSITIVITY, normalizeVolumeSlideSensitivity(cfg.volumeSlideSensitivity));
     DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale);
     AppStorage.setOrCreate('fontScale', cfg.fontScale);
     AppStorage.setOrCreate('uiScale', cfg.uiScale);
@@ -3118,6 +3216,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('listenEntryOn', cfg.listenEntryOn);
     AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_MODE, cfg.audioMiniRightMode);
     AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_RIGHT_Y_RATIO, cfg.audioMiniRightYRatio);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_MINI_EXPAND_ANIM_ON, cfg.audioMiniExpandAnimOn);
     AppStorage.setOrCreate('audioQualityPref', cfg.audioQualityPref);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
@@ -3164,6 +3263,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE, cfg.playerCommentSwipeCollapse);
     AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
@@ -4048,9 +4148,9 @@ export class PrefsStore {
     }
   }
 
-  private static writeRecentSeenToDisk(syncFlush: boolean = false): void {
+  private static writeRecentSeenToPrefOnly(): boolean {
     if (PrefsStore.pref === null || !PrefsStore.recentSeenLoaded) {
-      return;
+      return false;
     }
     const bucketId: string = PrefsStore.recentSeenIdentity !== '' ? PrefsStore.recentSeenIdentity : 'guest';
     PrefsStore.recentSeenDirty = false;
@@ -4075,6 +4175,17 @@ export class PrefsStore {
     try {
       PrefsStore.pref.putSync(PrefsStore.recentSeenStorageKey(bucketId), JSON.stringify(payload));
       PrefsStore.rememberRecentSeenIdentityOnDisk(bucketId);
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static writeRecentSeenToDisk(syncFlush: boolean = false): void {
+    if (!PrefsStore.writeRecentSeenToPrefOnly() || PrefsStore.pref === null) {
+      return;
+    }
+    try {
       if (syncFlush) {
         PrefsStore.flushPrefSync();
       } else {
@@ -4091,22 +4202,14 @@ export class PrefsStore {
     PrefsStore.recentSeenDirty = true;
     if (PrefsStore.recentSeenFlushTimer >= 0) {
       clearTimeout(PrefsStore.recentSeenFlushTimer);
-    }
-    PrefsStore.recentSeenFlushTimer = setTimeout(() => {
       PrefsStore.recentSeenFlushTimer = -1;
-      PrefsStore.writeRecentSeenToDisk(false);
-    }, 800);
+    }
+    PrefsStore.scheduleCoalescedBgFlush(1400);
   }
 
-  /** 离开 Story 页、退后台或进程销毁前立即同步落盘，杜绝异步 flush 未完成导致重进重复播放 */
+  /** 离开 Story 页、退后台或进程销毁前立即将挂起的去重表/断点进度/本地历史一次同步落盘，杜绝异步 flush 未完成导致重进重复播放 */
   static flushRecentSeenImmediate(): void {
-    if (PrefsStore.recentSeenFlushTimer >= 0) {
-      clearTimeout(PrefsStore.recentSeenFlushTimer);
-      PrefsStore.recentSeenFlushTimer = -1;
-    }
-    if (PrefsStore.recentSeenDirty) {
-      PrefsStore.writeRecentSeenToDisk(true);
-    }
+    PrefsStore.flushPendingBackgroundDataImmediate();
   }
 
   /** 读取指定推荐流（story / rcmd）在当前账号下的近期已展示/已看去重键集合 */
@@ -4399,16 +4502,10 @@ export class PrefsStore {
   private static scheduleFlushProgressMap(): void {
     if (PrefsStore.progressFlushTimer >= 0) {
       clearTimeout(PrefsStore.progressFlushTimer);
-    }
-    PrefsStore.progressFlushTimer = setTimeout(() => {
       PrefsStore.progressFlushTimer = -1;
-      if (PrefsStore.cachedProgressMap !== null) {
-        try {
-          PrefsStore.putStr('watch_progress', JSON.stringify(PrefsStore.cachedProgressMap));
-        } catch (_e) {
-        }
-      }
-    }, 180);
+    }
+    PrefsStore.progressDirty = true;
+    PrefsStore.scheduleCoalescedBgFlush(1400);
   }
 
   private static getLocalHistoryCache(): VideoCardItem[] {
@@ -4435,6 +4532,7 @@ export class PrefsStore {
       clearTimeout(PrefsStore.localHistoryFlushTimer);
       PrefsStore.localHistoryFlushTimer = -1;
     }
+    PrefsStore.localHistoryDirty = false;
     if (PrefsStore.cachedLocalHistory !== null) {
       try {
         PrefsStore.putStr('local_history', JSON.stringify(PrefsStore.cachedLocalHistory));
@@ -4446,16 +4544,10 @@ export class PrefsStore {
   private static scheduleFlushLocalHistory(): void {
     if (PrefsStore.localHistoryFlushTimer >= 0) {
       clearTimeout(PrefsStore.localHistoryFlushTimer);
-    }
-    PrefsStore.localHistoryFlushTimer = setTimeout(() => {
       PrefsStore.localHistoryFlushTimer = -1;
-      if (PrefsStore.cachedLocalHistory !== null) {
-        try {
-          PrefsStore.putStr('local_history', JSON.stringify(PrefsStore.cachedLocalHistory));
-        } catch (_e) {
-        }
-      }
-    }, 180);
+    }
+    PrefsStore.localHistoryDirty = true;
+    PrefsStore.scheduleCoalescedBgFlush(1400);
   }
 
   static bumpWatchProgressRev(): void {

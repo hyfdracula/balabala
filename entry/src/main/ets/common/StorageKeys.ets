@@ -107,8 +107,13 @@ export class StorageKeys {
   static readonly SLEEP_TIMER_DEADLINE_MS: string = 'sleepTimerDeadlineMs';
   static readonly AUDIO_MINI_RIGHT_MODE: string = 'audioMiniRightMode';
   static readonly AUDIO_MINI_RIGHT_Y_RATIO: string = 'audioMiniRightYRatio';
+  static readonly AUDIO_MINI_EXPAND_ANIM_ON: string = 'audioMiniExpandAnimOn';
   static readonly AUDIO_VIDEO_RETURN_MODE: string = 'audioVideoReturnMode';
   static readonly AUDIO_MINI_EXPAND_REQ: string = 'audioMiniExpandReq';
+  static readonly AUDIO_PLAYER_EXPAND_PROGRESS: string = 'audioPlayerExpandProgress';
+  static readonly AUDIO_PLAYER_EXPAND_DRAGGING: string = 'audioPlayerExpandDragging';
+  static readonly AUDIO_PLAYER_MINI_ANCHOR_BOTTOM: string = 'audioPlayerMiniAnchorBottom';
+  static readonly AUDIO_PLAYER_MINI_ANCHOR_HEIGHT: string = 'audioPlayerMiniAnchorHeight';
 
   // ===================== 消息未读与评论/AI 过滤偏好 =====================
   static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';
@@ -163,6 +168,7 @@ export class StorageKeys {
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
   static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
+  static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';
   static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
@@ -196,5 +202,6 @@ export class StorageKeys {
   static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';
   static readonly WIDGET_NAV_REQ: string = 'widgetNavReq';
   static readonly WIDGET_DATA_SOURCE: string = 'widgetDataSource';
+  static readonly VOLUME_SLIDE_SENSITIVITY: string = 'volumeSlideSensitivity';
   static readonly WINDOW_ACTIVE_TICK: string = 'windowActiveTick';
 }

@@ -12,17 +12,132 @@ export const VOL_MIN_ACTIVE_FINE_GAIN: number = 0.04;
 export const VOL_FINE_GAIN_EPS: number = 0.004;
 export const VOL_EXTERNAL_SYNC_IDLE_MS: number = 800;
 export const VOL_WARMUP_READY_MS: number = 650;
-export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 8;
+export const VOL_MAX_SYNC_RETRY_ATTEMPTS: number = 12;
 /** 按需冷挂载尚未确认就绪时的校验轮询间隔（ms），缩短至 100ms 使扩展就绪后中段立即追平。 */
 export const VOL_PANEL_COLD_RETRY_DELAY_MS: number = 100;
 /** 扩展已确认就绪后的稳态校验轮询间隔（ms）。 */
 export const VOL_PANEL_WARM_RETRY_DELAY_MS: number = 140;
+/** 推齐脉冲保持时长（ms）：跨过至少 1 个 ArkUI 渲染帧，防止拖动中高频 onActionUpdate 同帧覆写吞掉 actual -> target 跳变。 */
+export const VOL_PANEL_NUDGE_PULSE_MS: number = 24;
 /** 触摸音量手势确认落地后的延迟卸载时长（ms）：兼顾紧邻二次微调与尽快归还物理音量键原生条。 */
 export const VOL_PANEL_SYNCED_UNMOUNT_MS: number = 380;
 /** 外接键盘连续音量按键确认落地后的延迟卸载时长（ms）：保活连按手感，停手后自动卸载归还物理键。 */
 export const VOL_PANEL_KEYBOARD_SYNCED_UNMOUNT_MS: number = 900;
-/** 同步校验尚未确认落地时的保底最大驻留卸载时长（ms），杜绝 `AVVolumePanel` 异常常驻泄漏。 */
-export const VOL_PANEL_FALLBACK_UNMOUNT_MS: number = 1400;
+/** 同步校验尚未确认落地时的保底最大驻留卸载时长（ms），覆盖冷挂载扩展启动耗时并杜绝 `AVVolumePanel` 异常常驻泄漏。 */
+export const VOL_PANEL_FALLBACK_UNMOUNT_MS: number = 1600;
+
+export type VolumeSlideSensitivity = 'fine' | 'standard' | 'high' | 'fast';
+
+export const VOLUME_SLIDE_SENSITIVITY_FINE: VolumeSlideSensitivity = 'fine';
+export const VOLUME_SLIDE_SENSITIVITY_STANDARD: VolumeSlideSensitivity = 'standard';
+export const VOLUME_SLIDE_SENSITIVITY_HIGH: VolumeSlideSensitivity = 'high';
+export const VOLUME_SLIDE_SENSITIVITY_FAST: VolumeSlideSensitivity = 'fast';
+export const VOLUME_SLIDE_SENSITIVITY_DEFAULT: VolumeSlideSensitivity = VOLUME_SLIDE_SENSITIVITY_STANDARD;
+
+export const VOLUME_SLIDE_SENSITIVITY_MODES: VolumeSlideSensitivity[] = [
+  VOLUME_SLIDE_SENSITIVITY_FINE,
+  VOLUME_SLIDE_SENSITIVITY_STANDARD,
+  VOLUME_SLIDE_SENSITIVITY_HIGH,
+  VOLUME_SLIDE_SENSITIVITY_FAST
+];
+
+export function normalizeVolumeSlideSensitivity(raw: string | undefined): VolumeSlideSensitivity {
+  if (raw === VOLUME_SLIDE_SENSITIVITY_FINE ||
+    raw === VOLUME_SLIDE_SENSITIVITY_STANDARD ||
+    raw === VOLUME_SLIDE_SENSITIVITY_HIGH ||
+    raw === VOLUME_SLIDE_SENSITIVITY_FAST) {
+    return raw;
+  }
+  return VOLUME_SLIDE_SENSITIVITY_DEFAULT;
+}
+
+export function volumeSlideSensitivityScale(raw: string | undefined): number {
+  const mode: VolumeSlideSensitivity = normalizeVolumeSlideSensitivity(raw);
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FINE) {
+    return 0.7;
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_HIGH) {
+    return 1.5;
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FAST) {
+    return 2.0;
+  }
+  return 1.0;
+}
+
+export function volumeSlideSensitivityShortLabel(raw: string | undefined): string {
+  const mode: VolumeSlideSensitivity = normalizeVolumeSlideSensitivity(raw);
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FINE) {
+    return '精细 0.7x';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_HIGH) {
+    return '灵敏 1.5x';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FAST) {
+    return '高灵敏 2.0x';
+  }
+  return '标准 1.0x';
+}
+
+export function volumeSlideSensitivityLabel(raw: string | undefined): string {
+  const mode: VolumeSlideSensitivity = normalizeVolumeSlideSensitivity(raw);
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FINE) {
+    return '精细（0.7x）';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_HIGH) {
+    return '灵敏（1.5x）';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FAST) {
+    return '高灵敏（2.0x · 对齐按键）';
+  }
+  return '标准（默认 · 1.0x）';
+}
+
+export function volumeSlideSensitivityDesc(raw: string | undefined): string {
+  const mode: VolumeSlideSensitivity = normalizeVolumeSlideSensitivity(raw);
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FINE) {
+    return '缩小单次滑动变化幅度，适合夜间低音量精细微调';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_HIGH) {
+    return '放大单次滑动调节幅度（约 1.5 倍），短距离轻滑即可明显增减音量';
+  }
+  if (mode === VOLUME_SLIDE_SENSITIVITY_FAST) {
+    return '大幅提升滑动灵敏度（约 2 倍），轻滑即可获得接近实体音量键的调节幅度';
+  }
+  return '保持原有平滑阻尼，全屏竖滑约半屏可调满 0%~100%';
+}
+
+export function volumeSlideSensitivityToastText(raw: string | undefined): string {
+  return '滑动调音灵敏度：' + volumeSlideSensitivityLabel(raw);
+}
+
+/**
+ * 直播间无横向拖动进度场景下的待定方向阈值判定：
+ * 仅明显偏横向滑动（|dx| > |dy| * 1.25）才延后判别，避免拇指自然弧线竖滑被误吞掉 14vp+ 起手位移或直接丢弃。
+ */
+export function playerShouldLivePanWaitPending(offsetX: number, offsetY: number): boolean {
+  const absX: number = Number.isFinite(offsetX) ? Math.abs(offsetX) : 0;
+  const absY: number = Number.isFinite(offsetY) ? Math.abs(offsetY) : 0;
+  return absX > absY * 1.25;
+}
+
+/**
+ * 校验 `vol.warmReady` 定时兜底是否允许标记 `panelConfirmedReady`：
+ * 鸿蒙 `AVVolumeExtension` 冷启动实测可达 ~500-900ms；若当前已有未追平的目标档位（confirmedSysVol !== targetSysVolStep），
+ * 严禁在 650ms 定时器误判扩展已就绪，保持 100ms 加密重试直到真实收到系统确认。
+ */
+export function playerShouldConfirmVolPanelWarmTimer(confirmedSysVol: number, targetSysVolStep: number): boolean {
+  return confirmedSysVol === targetSysVolStep;
+}
+
+/**
+ * 判断拖动帧是否应立即向 `AVVolumePanel` 写入 `targetPanelLevel`：
+ * 当 `runVerifyCheck` 正在执行 `actualSysVol -> targetSysVolStep` 推齐脉冲（24ms）时，
+ * 跳过本帧面板写入，防止 120Hz `onActionUpdate` 在同一渲染帧内覆写 `actualSysVol` 导致 ArkUI 差分吞掉整次推齐。
+ */
+export function playerShouldPushPanelLevelNow(nudgePulseActive: boolean): boolean {
+  return !nudgePulseActive;
+}
 /** 无极音量相对震感步距（2% 触发一次轻点，消除 15 级固定网格 6.67% 起手死区并自带 ±2% 对称防抖滞回）。 */
 export const VOL_HAPTIC_STEP_RATIO: number = 0.02;
 export const VOL_HAPTIC_STEP_EPS: number = 1e-6;
@@ -129,13 +244,18 @@ export interface VolumeVerifyOutcome {
   playerGain: number;
 }
 
-/** 计算音量滑动手势满行程（0% -> 100% 所需竖直位移 vp）。 */
-export function playerComputeVolumeDragSpan(stageH: number, isFullscreen: boolean): number {
+/** 计算音量滑动手势满行程（0% -> 100% 所需竖直位移 vp），支持用户按灵敏度档位等比缩放（默认 'standard' 保持原值不变）。 */
+export function playerComputeVolumeDragSpan(
+  stageH: number,
+  isFullscreen: boolean,
+  sensitivity?: string
+): number {
   const safeH: number = Number.isFinite(stageH) && stageH > 0 ? stageH : 220;
-  if (isFullscreen) {
-    return Math.max(170, Math.min(250, safeH * 0.54));
-  }
-  return Math.max(132, Math.min(190, safeH * 0.72));
+  const baseSpan: number = isFullscreen
+    ? Math.max(170, Math.min(250, safeH * 0.54))
+    : Math.max(132, Math.min(190, safeH * 0.72));
+  const scale: number = volumeSlideSensitivityScale(sensitivity);
+  return scale === 1.0 ? baseSpan : (baseSpan / scale);
 }
 
 /** 将系统音量整数档位归一化到 [0, 1] 比例。 */

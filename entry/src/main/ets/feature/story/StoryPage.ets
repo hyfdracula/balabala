@@ -8430,12 +8430,14 @@ export struct StoryPage {
                           }
                         })
                         .onActionCancel(() => {
-                          if (this.storyPanMode === 'brightness') {
+                          const wasBright: boolean = this.storyPanMode === 'brightness';
+                          const wasVol: boolean = this.storyPanMode === 'volume';
+                          this.storyPanMode = '';
+                          if (wasBright) {
                             this.mediaCtrl.endBrightnessDrag();
-                          } else if (this.storyPanMode === 'volume') {
+                          } else if (wasVol) {
                             this.mediaCtrl.endVolumeDrag(true);
                           }
-                          this.storyPanMode = '';
                           if (this.vrPanning) {
                             this.vrPanning = false;
                             const slot: StoryPlayerSlot | null = this.activeSlot();

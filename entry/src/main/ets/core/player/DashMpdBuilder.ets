@@ -858,6 +858,44 @@ export class LocalMpdServer {
   }
 
   /**
+   * 主动中止并释放未绑定到任何活跃代理会话的孤儿首段预热槽（典型于连续点击推荐或连按返回时，
+   * 上一视频刚触发 `PlayPreloadCache.prewarmBundle` 尚未进入 `loadDashSession` 即被中止的场景），
+   * 防止 `pinned` 预热槽与上游 RCP 缓冲在原生堆累积触发 `Native reach limit` 掉帧/OOM。
+   */
+  cancelOrphanPrewarmSlots(keepKeys?: Set<string>): void {
+    if (this.headCache.size === 0) {
+      return;
+    }
+    const staleKeys: string[] = [];
+    this.headCache.forEach((slot: TrackHeadSlot, key: string) => {
+      if (slot.activeReaders > 0) {
+        return;
+      }
+      if (keepKeys !== undefined && keepKeys.has(key)) {
+        return;
+      }
+      if (this.isSlotReferencedByOtherSession(key, 0)) {
+        return;
+      }
+      slot.pinned = false;
+      if (!slot.done && slot.cancelFn !== null) {
+        slot.aborted = true;
+        slot.done = true;
+        slot.failed = true;
+        slot.cancelFn();
+      }
+      this.wakeSlotWaiters(slot);
+      staleKeys.push(key);
+    });
+    for (let i = 0; i < staleKeys.length; i++) {
+      this.removeSlotFromCache(staleKeys[i]);
+    }
+    if (this.headCache.size === 0) {
+      this.totalCachedBytes = 0;
+    }
+  }
+
+  /**
    * 当全部播放器已退出且无任何活跃会话/连接时，回收常驻 RAM 首段缓存（最高 14MB）与空闲 rcp 连接池，
    * 避免返回首页后长期滞留大块 ArrayBuffer 与数十条空闲 TLS/HTTP2 上游连接。
    */
@@ -2067,18 +2105,22 @@ export class LocalMpdServer {
     if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
       neededKeys.add(canonicalSlotKey(selectedAudio.baseUrl));
     }
-    // 新会话发布前解绑旧会话槽位并立即中止不再使用的在途预热下载，避免旧清晰度预热抢占 1080P 带宽
+    // 新会话发布前解绑旧会话槽位并立即中止/回收不再使用的非引用预热缓冲，避免连续切视频/连返时旧 2.5~4MB 槽滞留原生堆
     const staleKeys: string[] = [];
     this.headCache.forEach((s: TrackHeadSlot, k: string) => {
       if (s.activeReaders === 0) {
-        s.pinned = false;
-        if (!neededKeys.has(k) && !s.done && s.cancelFn !== null) {
-          s.aborted = true;
-          s.done = true;
-          s.failed = true;
-          s.cancelFn();
+        if (!neededKeys.has(k) && !this.isSlotReferencedByOtherSession(k, 0)) {
+          s.pinned = false;
+          if (!s.done && s.cancelFn !== null) {
+            s.aborted = true;
+            s.done = true;
+            s.failed = true;
+            s.cancelFn();
+          }
           this.wakeSlotWaiters(s);
           staleKeys.push(k);
+        } else {
+          s.pinned = false;
         }
       }
     });

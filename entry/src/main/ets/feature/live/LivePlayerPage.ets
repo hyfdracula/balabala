@@ -290,7 +290,10 @@ import {
   stepPinchSession
 } from '../player/PlayerPinchFullscreenRules';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
-import { VolPanelWarmPolicyInput } from '../player/PlayerVolumeRules';
+import {
+  playerShouldLivePanWaitPending,
+  VolPanelWarmPolicyInput
+} from '../player/PlayerVolumeRules';
 import {
   buildLiveSelfGiftChatMsg,
   buildLiveSelfStickerDanmakuBundle,
@@ -596,7 +599,7 @@ export struct LivePlayerPage {
     getStageH: (): number => this.effectiveStageH(),
     isFullscreen: (): boolean => this.isFullscreen,
     onVolumeHudRatio: (ratio: number): void => {
-      this.showHudTip('音量 ' + Math.round(ratio * 100) + '%');
+      this.showHudTip('音量 ' + Math.round(ratio * 100) + '%', this.gestureKind === 'vol' ? 0 : 950);
     }
   });
   private readonly pipCtrl: LiveSystemPipController = new LiveSystemPipController({
@@ -1112,7 +1115,7 @@ export struct LivePlayerPage {
       );
       this.gestureBaseVal = this.brightnessVal;
       this.brightHaptics.begin(this.brightnessVal);
-      this.showHudTip('亮度 ' + Math.round(this.brightnessVal * 100) + '%');
+      this.showHudTip('亮度 ' + Math.round(this.brightnessVal * 100) + '%', 0);
       return;
     }
     if (intent === 'volume') {
@@ -1651,11 +1654,19 @@ export struct LivePlayerPage {
     this.fsStatusModel.sync(flags, enabled, shouldRun, false);
   }
 
-  private showHudTip(text: string): void {
+  private showHudTip(text: string, autoHideMs: number = 950): void {
     this.hideZoomHudNow();
     this.hudLabel = text;
     this.hudVisible = true;
-    this.sessionScope.schedulePage('live_hud', 950, () => {
+    if (autoHideMs > 0) {
+      this.scheduleHideHudTip(autoHideMs);
+    } else {
+      this.sessionScope.cancelPage('live_hud');
+    }
+  }
+
+  private scheduleHideHudTip(delayMs: number = 650): void {
+    this.sessionScope.schedulePage('live_hud', delayMs, () => {
       if (!this.pageDisposed) {
         this.hudVisible = false;
       }
@@ -5195,7 +5206,7 @@ export struct LivePlayerPage {
                         this.gestureKind = '';
                         return;
                       }
-                      if (Math.abs(ev.offsetX) >= Math.abs(ev.offsetY) * 0.85) {
+                      if (playerShouldLivePanWaitPending(ev.offsetX, ev.offsetY)) {
                         this.gestureKind = 'pending';
                         this.panPendingStartX = startX;
                         this.panPendingStartY = startY;
@@ -5224,7 +5235,7 @@ export struct LivePlayerPage {
                       }
                       if (this.gestureKind === 'pending') {
                         if (Math.abs(ev.offsetX) >= 14 || Math.abs(ev.offsetY) >= 14) {
-                          if (Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 0.85) {
+                          if (!playerShouldLivePanWaitPending(ev.offsetX, ev.offsetY)) {
                             this.beginLiveVerticalGesture(
                               this.panPendingStartX,
                               this.panPendingStartY,
@@ -5256,28 +5267,40 @@ export struct LivePlayerPage {
                         if (this.brightHaptics.update(nextVal, brightCfg.haptics, brightCfg.brightnessHaptics)) {
                           Haptics.tick();
                         }
-                        this.showHudTip('亮度 ' + Math.round(nextVal * 100) + '%');
+                        this.showHudTip('亮度 ' + Math.round(nextVal * 100) + '%', 0);
                       } else if (this.gestureKind === 'vol') {
                         this.volCtrl.updateSlideGesture(ev.offsetY);
                       }
                     })
                     .onActionEnd(() => {
-                      if (this.gestureKind === 'vol') {
+                      const wasVol: boolean = this.gestureKind === 'vol';
+                      const wasBright: boolean = this.gestureKind === 'bright';
+                      const wasPan: boolean = this.gestureKind === 'pan';
+                      this.gestureKind = '';
+                      if (wasVol) {
                         this.volCtrl.finishPanelSession(true);
                       }
-                      if (this.gestureKind === 'pan' && !this.isPinching) {
+                      if (wasVol || wasBright) {
+                        this.scheduleHideHudTip(650);
+                      }
+                      if (wasPan && !this.isPinching) {
                         this.isZoomInteracting = false;
                       }
-                      this.gestureKind = '';
                       this.brightHaptics.reset();
                       this.volCtrl.resetGestureHaptics();
                     })
                     .onActionCancel(() => {
-                      this.volCtrl.finishPanelSession(this.gestureKind === 'vol');
-                      if (this.gestureKind === 'pan' && !this.isPinching) {
+                      const wasVol: boolean = this.gestureKind === 'vol';
+                      const wasBright: boolean = this.gestureKind === 'bright';
+                      const wasPan: boolean = this.gestureKind === 'pan';
+                      this.gestureKind = '';
+                      this.volCtrl.finishPanelSession(wasVol);
+                      if (wasVol || wasBright) {
+                        this.scheduleHideHudTip(450);
+                      }
+                      if (wasPan && !this.isPinching) {
                         this.isZoomInteracting = false;
                       }
-                      this.gestureKind = '';
                       this.brightHaptics.reset();
                       this.volCtrl.resetGestureHaptics();
                     })

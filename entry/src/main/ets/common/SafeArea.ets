@@ -13,6 +13,7 @@ import {
   LandscapeMultiWindowCoordinator,
   shouldEnableLandscapeMultiWindow
 } from './LandscapeMultiWindowGuard';
+import { isMultiWindowStatusCode, WindowStatusCache } from './WindowStatusCache';
 import { StorageKeys } from './StorageKeys';
 import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
 
@@ -137,6 +138,7 @@ export class SafeArea {
   private static mainWin: window.Window | null = null;
   private static avoidBound: boolean = false;
   private static rotationBound: boolean = false;
+  private static readonly windowStatusCache: WindowStatusCache = new WindowStatusCache();
   private static hasPendingBar: boolean = false;
   private static lastDark: boolean = false;
   private static lastBg: string = '#F4F6F9';
@@ -987,6 +989,40 @@ export class SafeArea {
     SafeArea.onRotationFinishedHook = fn;
   }
 
+  private static readonly onWindowStatusChange: (status: window.WindowStatusType) => void =
+    (status: window.WindowStatusType): void => {
+      SafeArea.windowStatusCache.updateFromEvent(isMultiWindowStatusCode(
+        status,
+        window.WindowStatusType.FLOATING,
+        window.WindowStatusType.SPLIT_SCREEN,
+        window.WindowStatusType.MAXIMIZE
+      ));
+    };
+
+  private static refreshWindowStatusCache(win: window.Window): boolean {
+    try {
+      if (!canIUse('SystemCapability.Window.SessionManager')) {
+        if (win === SafeArea.mainWin) {
+          SafeArea.windowStatusCache.seed(false);
+        }
+        return false;
+      }
+      const status: window.WindowStatusType = win.getWindowStatus();
+      const multi: boolean = isMultiWindowStatusCode(
+        status,
+        window.WindowStatusType.FLOATING,
+        window.WindowStatusType.SPLIT_SCREEN,
+        window.WindowStatusType.MAXIMIZE
+      );
+      if (win === SafeArea.mainWin) {
+        SafeArea.windowStatusCache.seed(multi);
+      }
+      return multi;
+    } catch (_e) {
+      return false;
+    }
+  }
+
   private static readonly onAvoidChange: (opts: window.AvoidAreaOptions) => void =
     (opts: window.AvoidAreaOptions): void => {
       if (SafeArea.mainWin === null) {
@@ -1422,8 +1458,25 @@ export class SafeArea {
         }
         SafeArea.rotationBound = false;
       }
+      if (SafeArea.windowStatusCache.isEventBound()) {
+        try {
+          SafeArea.mainWin.off('windowStatusChange', SafeArea.onWindowStatusChange);
+        } catch (_e) {
+        }
+      }
+      SafeArea.windowStatusCache.reset();
     }
     SafeArea.mainWin = win;
+    SafeArea.refreshWindowStatusCache(win);
+    if (!SafeArea.windowStatusCache.isEventBound()) {
+      try {
+        if (canIUse('SystemCapability.Window.SessionManager')) {
+          win.on('windowStatusChange', SafeArea.onWindowStatusChange);
+          SafeArea.windowStatusCache.markEventBound(true);
+        }
+      } catch (_e) {
+      }
+    }
     SafeArea.keepScreenOnCoord.markWindowChanged();
     SafeArea.landscapeMultiWinCoord.markWindowChanged();
     SafeArea.refreshInsets(win, true);
@@ -1477,7 +1530,14 @@ export class SafeArea {
         }
         SafeArea.rotationBound = false;
       }
+      if (SafeArea.windowStatusCache.isEventBound()) {
+        try {
+          SafeArea.mainWin.off('windowStatusChange', SafeArea.onWindowStatusChange);
+        } catch (_e) {
+        }
+      }
     }
+    SafeArea.windowStatusCache.reset();
     SafeArea.clearRotationGuardTimer();
     SafeArea.clearPostRotateOrientTimer();
     SafeArea.rotationInProgress = false;
@@ -1667,19 +1727,12 @@ export class SafeArea {
     return SafeArea.isNearSquareWindow(SafeArea.mainWin);
   }
 
-  /** 判定当前主窗口是否处于自由多窗 / 分屏 / 桌面最大化模式（系统接管窗口方向） */
+  /** 判定当前主窗口是否处于自由多窗 / 分屏 / 桌面最大化模式（优先读取事件驱动缓存，消除构建期同步 Binder IPC 风暴） */
   private static isMultiWindowMode(win: window.Window): boolean {
-    try {
-      if (!canIUse('SystemCapability.Window.SessionManager')) {
-        return false;
-      }
-      const status: window.WindowStatusType = win.getWindowStatus();
-      return status === window.WindowStatusType.FLOATING ||
-        status === window.WindowStatusType.SPLIT_SCREEN ||
-        status === window.WindowStatusType.MAXIMIZE;
-    } catch (_e) {
-      return false;
+    if (SafeArea.windowStatusCache.canUseCached(win === SafeArea.mainWin)) {
+      return SafeArea.windowStatusCache.isMultiWindow();
     }
+    return SafeArea.refreshWindowStatusCache(win);
   }
 
   static isCurrentMultiWindow(): boolean {

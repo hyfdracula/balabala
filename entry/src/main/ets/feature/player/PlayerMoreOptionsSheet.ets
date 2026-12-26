@@ -130,6 +130,15 @@ import {
   playerInfoBoxStyleToastText
 } from './PlayerInfoBoxStylePolicy';
 import {
+  VOLUME_SLIDE_SENSITIVITY_MODES,
+  VOLUME_SLIDE_SENSITIVITY_STANDARD,
+  VolumeSlideSensitivity,
+  normalizeVolumeSlideSensitivity,
+  volumeSlideSensitivityDesc,
+  volumeSlideSensitivityShortLabel,
+  volumeSlideSensitivityToastText
+} from './PlayerVolumeRules';
+import {
   CENTER_SWIPE_FS_MODES,
   formatCenterSwipeFsPillLabel,
   formatCenterSwipeFsShortLabel,
@@ -396,6 +405,31 @@ export struct PlayerMoreOptionsSheetView {
     Toast.playerInfo(formatPinchFullscreenToast(next.pinchFullscreenMode));
   }
 
+  private currentVolumeSlideSensitivity(): VolumeSlideSensitivity {
+    const revGuard: number = this.playbackRev;
+    const raw: string = revGuard >= 0
+      ? PrefsStore.settings().volumeSlideSensitivity
+      : PrefsStore.settings().volumeSlideSensitivity;
+    return normalizeVolumeSlideSensitivity(raw);
+  }
+
+  private isRightSlideVolumeEnabled(): boolean {
+    const revGuard: number = this.playbackRev;
+    const cfg: AppSettings = revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return cfg.verticalGestureMode !== 'off' && cfg.rightSlideVolume;
+  }
+
+  private applyVolumeSlideSensitivity(mode: VolumeSlideSensitivity): void {
+    const normalized: VolumeSlideSensitivity = normalizeVolumeSlideSensitivity(mode);
+    const next: AppSettings = PrefsStore.settings();
+    if (next.volumeSlideSensitivity !== normalized) {
+      next.volumeSlideSensitivity = normalized;
+      PrefsStore.saveSettings(next);
+    }
+    Haptics.tick();
+    Toast.playerInfo(volumeSlideSensitivityToastText(normalized));
+  }
+
   private currentLongPressHudCfg(): AppSettings {
     const revGuard: number = this.playbackRev;
     return revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
@@ -635,6 +669,43 @@ export struct PlayerMoreOptionsSheetView {
               .fontColor(Tokens.dim)
               .lineHeight(15)
           }.width('100%')
+        }
+
+        if (this.isRightSlideVolumeEnabled()) {
+          Column({ space: 7 }) {
+            Row({ space: 6 }) {
+              Text('滑动调音灵敏度').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+              Blank()
+              Text(volumeSlideSensitivityShortLabel(this.currentVolumeSlideSensitivity()))
+                .id((this.isLive ? 'live_more_' : 'player_more_') + 'vol_slide_sens_status')
+                .fontSize(11)
+                .fontColor(this.currentVolumeSlideSensitivity() !== VOLUME_SLIDE_SENSITIVITY_STANDARD
+                  ? Tokens.accent : Tokens.dim)
+            }.width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(VOLUME_SLIDE_SENSITIVITY_MODES, (m: VolumeSlideSensitivity) => {
+                Text(volumeSlideSensitivityShortLabel(m))
+                  .id((this.isLive ? 'live_more_' : 'player_more_') + 'vol_slide_sens_' + m)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.currentVolumeSlideSensitivity() === m ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.currentVolumeSlideSensitivity() === m ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.currentVolumeSlideSensitivity() === m ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.applyVolumeSlideSensitivity(m);
+                  })
+              }, (m: VolumeSlideSensitivity) => 'vss_' + m)
+            }.width('100%')
+            Text(volumeSlideSensitivityDesc(this.currentVolumeSlideSensitivity()))
+              .fontSize(11)
+              .fontColor(Tokens.dim)
+              .lineHeight(15)
+          }
+          .id((this.isLive ? 'live_more_' : 'player_more_') + 'vol_slide_sens_row')
+          .width('100%')
         }
       }.width('100%')
 

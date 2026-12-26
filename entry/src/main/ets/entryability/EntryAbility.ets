@@ -53,6 +53,7 @@ import { AudioPlayerManager } from '../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { PlayerInstanceHandoff } from '../core/player/PlayerInstanceHandoff';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
+import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { SleepTimerManager } from '../core/player/SleepTimerManager';
 import { AvatarCache } from '../core/storage/AvatarCache';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
@@ -97,10 +98,30 @@ export default class EntryAbility extends UIAbility {
 
   private configureImageMemoryCache(): void {
     try {
-      // ArkUI 默认不开启解码后内存图缓存（0），显式启用较大 LRU 内存与原始数据缓存以加速评论头像与封面复用
-      App.setImageCacheCount(260);
-      App.setImageRawDataCacheSize(48 * 1024 * 1024);
+      // 平衡多视频往返复用流畅度与原生堆上限：140 张解码图 + 24MB 原始数据缓存，防止连续进出多视频后 brk 膨胀触发 Native reach limit
+      App.setImageCacheCount(140);
+      App.setImageRawDataCacheSize(24 * 1024 * 1024);
     } catch (_e) {
+    }
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    DiagLog.record('MEM', 'onMemoryLevel=' + String(level));
+    PlayPreloadCache.cancelAllUnconfirmedTouchPrewarms();
+    LocalMpdServer.shared().cancelOrphanPrewarmSlots();
+    LocalMpdServer.shared().releaseIdleResources();
+    if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL) {
+      try {
+        App.setImageCacheCount(48);
+        App.setImageRawDataCacheSize(8 * 1024 * 1024);
+      } catch (_me) {
+      }
+    } else if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW) {
+      try {
+        App.setImageCacheCount(80);
+        App.setImageRawDataCacheSize(14 * 1024 * 1024);
+      } catch (_me) {
+      }
     }
   }
 

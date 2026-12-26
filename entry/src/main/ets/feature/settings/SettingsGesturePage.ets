@@ -15,6 +15,14 @@ import {
   formatPinchGestureSummaryText,
   normalizePinchFullscreenMode
 } from '../player/PlayerPinchFullscreenRules';
+import {
+  VOLUME_SLIDE_SENSITIVITY_MODES,
+  normalizeVolumeSlideSensitivity,
+  volumeSlideSensitivityDesc,
+  volumeSlideSensitivityLabel,
+  volumeSlideSensitivityShortLabel,
+  volumeSlideSensitivityToastText
+} from '../player/PlayerVolumeRules';
 import { LongPressHudConfigSheet } from './LongPressHudConfigSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsToast } from './SettingsSearchRules';
@@ -82,6 +90,12 @@ const VERT_GESTURE_OPTS: PickOption[] = [
   { id: 'left_vol_right_bright', label: '左半屏音量 / 右半屏亮度' },
   { id: 'off', label: '关闭竖向滑动手势' }
 ];
+
+const VOL_SLIDE_SENSITIVITY_OPTS: PickOption[] = VOLUME_SLIDE_SENSITIVITY_MODES.map((id: string): PickOption => ({
+  id: id,
+  label: volumeSlideSensitivityLabel(id),
+  desc: volumeSlideSensitivityDesc(id)
+}));
 
 const LONG_SPEED_OPTS: PickOption[] = [
   { id: '1.5', label: '1.5x' },
@@ -177,6 +191,7 @@ export struct SettingsGesturePage {
   private anchorScrolled: boolean = false;
   private slideCardY: number = -1;
   private centerSwipeFsRowY: number = -1;
+  private volumeSlideSensRowY: number = -1;
   private longZoomCardY: number = -1;
   private longPressHudRowY: number = -1;
   private pinchFsRowY: number = -1;
@@ -276,6 +291,11 @@ export struct SettingsGesturePage {
     if (this.anchorId === 'center_swipe_fs' && this.centerSwipeFsRowY >= 0) {
       this.anchorScrolled = true;
       const absY: number = this.slideCardY + this.centerSwipeFsRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'volume_slide_sensitivity' && this.volumeSlideSensRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.slideCardY + this.volumeSlideSensRowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
@@ -396,6 +416,19 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'volSlideSens') {
+      OptionSheetContent({
+        title: '滑动调节音量灵敏度',
+        options: VOL_SLIDE_SENSITIVITY_OPTS,
+        selectedId: normalizeVolumeSlideSensitivity(this.cfg.volumeSlideSensitivity),
+        onPick: (id: string) => {
+          const normalized: string = normalizeVolumeSlideSensitivity(id);
+          this.save((c: AppSettings) => { c.volumeSlideSensitivity = normalized; }, false);
+          this.sheetOpen = false;
+          Toast.ok(volumeSlideSensitivityToastText(normalized));
+        }
+      })
+        .id('settings_gesture_volume_slide_sensitivity_sheet')
     } else if (this.sheetKind === 'longSpeed') {
       OptionSheetContent({
         title: '长按倍速',
@@ -689,6 +722,34 @@ export struct SettingsGesturePage {
               })
                 .id('settings_gesture_swipe_down_story')
               SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.adapt_window_height'),
+                title: '评论区上下滑动收起/展开视频',
+                subtitle: '视频暂停时在评论区上滑可跟手缩小收起视频，下滑至顶部自动放大恢复（与「播放设置」同步；关闭后仅保留手动「收起/展开视频」按钮）',
+                isOn: this.cfg.playerCommentSwipeCollapse,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.playerCommentSwipeCollapse = v; }, false);
+                  Toast.ok(v ? '已开启评论区上下滑动收起/展开视频' : '已关闭评论区上下滑动改变视频大小（保留手动收起按钮）');
+                }
+              })
+                .id('settings_gesture_comment_swipe_collapse_toggle')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                title: '竖屏视频下拉放大视频区域',
+                subtitle: '普通播放页观看竖屏/方形视频时，下拉信息区或轻点顶缘拉手可平滑放大视频区域，上滑恢复 16:9（与「播放设置」同步）',
+                isOn: this.cfg.portraitVideoPullExpand,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.portraitVideoPullExpand = v; }, false);
+                  Toast.ok(v ? '已开启竖屏视频下拉放大视频区域' : '已关闭竖屏视频下拉放大');
+                }
+              })
+                .id('settings_gesture_portrait_pull_expand_toggle')
+              SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: '竖向滑动手势',
@@ -742,6 +803,29 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
               })
               SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
+                title: '滑动调节音量灵敏度',
+                subtitle: this.cfg.verticalGestureMode === 'off' || !this.cfg.rightSlideVolume
+                  ? '需先开启上方「竖向滑动手势」与「竖向滑动调节音量」'
+                  : '调节竖向滑动调音的变化幅度，与实体按键幅度有落差时可调高（播放页 / 直播 / Story 通用）',
+                valueText: volumeSlideSensitivityShortLabel(this.cfg.volumeSlideSensitivity),
+                showArrow: false,
+                disabled: this.cfg.verticalGestureMode === 'off' || !this.cfg.rightSlideVolume,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_slide', 200),
+                onTap: () => { this.openSheet('volSlideSens'); }
+              })
+                .id('settings_gesture_volume_slide_sensitivity')
+                .backgroundColor(this.highlightAnchor === 'volume_slide_sensitivity' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.volumeSlideSensRowY = rowY;
+                    this.tryScrollSlideRowAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.pause_circle'),
                 title: '暂停时显示中央暂停图标',
@@ -778,7 +862,7 @@ export struct SettingsGesturePage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide' || this.highlightAnchor === 'center_swipe_fs', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'slide' || this.highlightAnchor === 'center_swipe_fs' || this.highlightAnchor === 'volume_slide_sensitivity', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1173,6 +1257,7 @@ export struct SettingsGesturePage {
                   + ' · 浮层：' + this.longPressHudSummaryText())
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + formatPinchGestureSummaryText(this.cfg.pinchZoomOn, this.cfg.pinchFullscreenMode)).fontSize(12).fontColor(Tokens.dim)
+              Text('详情页缩放：评论区上下滑收起/展开（' + (this.cfg.playerCommentSwipeCollapse ? '开' : '关') + '）/ 竖屏视频下拉放大（' + (this.cfg.portraitVideoPullExpand ? '开' : '关') + '）').fontSize(12).fontColor(Tokens.dim)
               Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'
                 ? '画面左/右侧边缘上下滑调亮度与音量，中间上下滑切视频（更多操作内亦提供滑条）'
                 : '侧滑手势已关闭（可在 Story 更多操作内使用亮度与音量滑条）')).fontSize(12).fontColor(Tokens.dim)

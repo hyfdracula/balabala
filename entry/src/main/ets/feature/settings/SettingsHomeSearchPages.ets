@@ -751,6 +751,22 @@ export struct SettingsHomeFeedPage {
                   }
                 })
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.chevron_up_circle'),
+                  title: '听视频播控栏展开动效',
+                  subtitle: '参考华为音乐样式，开启后支持上滑播控条跟手展开、点选平滑形变展开与全屏下滑收起；关闭后切为轻快直开',
+                  isOn: this.cfg.audioMiniExpandAnimOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_entries', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => {
+                      c.audioMiniExpandAnimOn = v;
+                    });
+                    Toast.ok(v ? '已开启播控栏展开动效' : '已关闭播控栏展开动效');
+                  }
+                })
+                  .id('settings_home_audio_mini_expand_anim_toggle')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '导航栏自定义（自由拖拽画布 / 任意增删与编组）',

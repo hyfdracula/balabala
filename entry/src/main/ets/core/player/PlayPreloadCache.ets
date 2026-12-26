@@ -429,7 +429,7 @@ export class PlayPreloadCache {
         LocalMpdServer.shared().prewarmTrackUrl(
           aOrdered[0],
           aTrack.mimeType !== '' ? aTrack.mimeType : 'audio/mp4',
-          computeAudioPrewarmEnd(aTrack),
+          allowFastStart ? computeAudioPrewarmEnd(aTrack) : computeTrackSidxEnd(aTrack),
           aOrdered.slice(1),
           pinned
         );

@@ -119,6 +119,8 @@ export interface PlayerViewport {
   portraitStageDragHeightVp?: number;
   /** 是否启用竖屏视频下拉放大舞台（默认 true） */
   portraitStageExpandEnabled?: boolean;
+  /** 是否允许评论区上下滑动跟手收起/展开视频（默认 true） */
+  commentSwipeCollapseEnabled?: boolean;
   /** 是否处于纯音频听视频模式（纯音频态自动关闭竖屏下拉放大） */
   audioOnlyMode?: boolean;
   /** 是否处于下方双栏信息面板模式（双栏模式自动关闭单栏下拉放大） */
@@ -423,7 +425,21 @@ export function geoVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds 
     normalH: geoBasePortraitStageHeight(vp),
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
-    isLive: vp.isLive
+    isLive: vp.isLive,
+    enabled: vp.commentSwipeCollapseEnabled !== false
+  });
+}
+
+/**
+ * 计算手动「收起/展开视频」按钮使用的舞台折叠边界（无视评论区手势开关，保证关闭滑动缩放后手动按钮仍享受零重排 GPU 动效，#698 x #708）。
+ */
+export function geoManualVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds {
+  return resolveVideoCollapseBounds({
+    normalH: geoBasePortraitStageHeight(vp),
+    isFullscreen: vp.isFullscreen,
+    isWideSplit: geoIsWideSplitLayout(vp),
+    isLive: vp.isLive,
+    enabled: true
   });
 }
 
@@ -1265,6 +1281,51 @@ export function playerPanelMetricsEqual(a: PlayerPanelMetrics, b: PlayerPanelMet
     a.scrollableSortBar === b.scrollableSortBar &&
     a.relatedCols === b.relatedCols &&
     a.singleAvailW === b.singleAvailW;
+}
+
+/**
+ * 基于冻结信息区快照 `panelMetrics`（强制 `isFullscreen = false`）判定底部面板是否具备竖屏下拉放大结构资格：
+ * - 与实时舞台高度 `geoPortraitStageExpandBounds(layoutVp)` 解耦，防止竖屏视频进退全屏或旋转切换横屏全屏期间
+ *   因 `isFullscreen` / 实时横屏窗口尺寸变化导致隐藏保活面板误卸载顶部拉手、拍平 14vp 圆角并触发重排（#707）。
+ */
+export function geoIsPanelPortraitExpandEligible(
+  metrics: PlayerPanelMetrics,
+  isLive: boolean,
+  videoW: number,
+  videoH: number,
+  portraitStageExpandEnabled: boolean,
+  audioOnlyMode: boolean,
+  aspectMode: string = 'fit',
+  nonFsFillAdaptiveEnabled: boolean = true
+): boolean {
+  const default16x9H: number = geoPortraitStageHeight(metrics.winW, metrics.winH, metrics.topInset);
+  const adapted: NonFsFillAdaptiveStageResult = resolveNonFullscreenFillAdaptiveStageHeight({
+    winW: metrics.winW,
+    winH: metrics.winH,
+    topInset: metrics.topInset,
+    default16x9H: default16x9H,
+    isFullscreen: false,
+    isWideSplit: metrics.wideSplit,
+    audioOnlyMode: audioOnlyMode,
+    videoW: videoW,
+    videoH: videoH,
+    aspectMode: aspectMode,
+    adaptiveFillEnabled: nonFsFillAdaptiveEnabled
+  });
+  return resolvePortraitStageExpandBounds({
+    winW: metrics.winW,
+    winH: metrics.winH,
+    topInset: metrics.topInset,
+    normalH: adapted.stageH,
+    isFullscreen: false,
+    isWideSplit: metrics.wideSplit,
+    isBottomDual: metrics.bottomDual,
+    isLive: isLive,
+    videoW: videoW,
+    videoH: videoH,
+    enabled: portraitStageExpandEnabled,
+    audioOnlyMode: audioOnlyMode
+  }).eligible;
 }
 
 /**

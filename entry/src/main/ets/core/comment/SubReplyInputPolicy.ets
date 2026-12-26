@@ -196,3 +196,34 @@ export function resolveSubReplyBackStep(
   }
   return 'close_sheet';
 }
+
+/**
+ * 判定楼中楼 `bindSheet` 的 `onWillDismiss` 触发原因是否应走分层退栈（仅拦截返回键与侧滑返回，
+ * 不拦截点击关闭按钮、点遮罩与下滑关闭，避免下拉关闭被误拦截）。
+ */
+export function shouldInterceptSubReplySheetDismissReason(
+  reason: number,
+  pressBackReason: number,
+  slideReason: number
+): boolean {
+  return reason === pressBackReason || reason === slideReason;
+}
+
+/**
+ * 判定楼中楼 `bindSheet` 在 `onWillSpringBackWhenDismiss` 时是否应主动回弹归位：
+ * - 鸿蒙 API 26 注册 `onWillDismiss` 后，底部弹窗默认会在下滑松手时先回弹约 700ms 再退场导致抽搐；
+ * - 因此仅当侧边抽屉（`SheetType.SIDE`）处于表情栏/弹出回复栏/查看对话态（侧滑会被拦截不关闭）时返回 true 回弹归位，
+ *   底部弹窗统一返回 false 以保留跟手无回弹下滑关闭体验。
+ */
+export function shouldSpringBackSubReplySheetOnDismiss(
+  isSideSheet: boolean,
+  subEmoteOpen: boolean,
+  subComposerOpen: boolean,
+  rawMode: string | undefined | null,
+  subDialogOpen: boolean
+): boolean {
+  if (!isSideSheet) {
+    return false;
+  }
+  return subEmoteOpen || subDialogOpen || shouldShowSubReplyPopupComposer(rawMode, subComposerOpen);
+}

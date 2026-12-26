@@ -5,6 +5,9 @@
  *   同时保持竖屏视频下拉放大（normalH <-> expandedH）、播放中常驻不收起与手动按钮切换全部既有契约兼容。
  */
 
+/** 设置开关「评论区上下滑动收起/展开视频」默认值（默认开启，保持既有体验） */
+export const PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT: boolean = true;
+
 /** 视频收起态紧凑顶栏高度（vp），与 `PlayerLayoutGeometry.COLLAPSED_STAGE_HEIGHT_VP` 严格一致 */
 export const VIDEO_COLLAPSE_STAGE_HEIGHT_VP: number = 48;
 
@@ -46,6 +49,8 @@ export interface VideoCollapseBoundsInput {
   isFullscreen: boolean;
   isWideSplit: boolean;
   isLive: boolean;
+  /** 是否允许评论区上下滑动跟手收起/展开视频（默认 true；false 时禁用滑动缩放，仍保留手动按钮切换） */
+  enabled?: boolean;
 }
 
 export interface VideoCollapseBounds {
@@ -122,6 +127,36 @@ export interface VideoCollapseNonTouchScrollResult {
   reachedExpanded: boolean;
 }
 
+export interface VideoCollapseCompositorInput {
+  compositing: boolean;
+  bounds: VideoCollapseBounds;
+  availH: number;
+  progress: number;
+}
+
+export interface VideoCollapseCompositorPose {
+  active: boolean;
+  progress: number;
+  visualStageH: number;
+  stageLayoutH: number;
+  panelLayoutH: number;
+  panelMarginTop: number;
+  panelTranslateY: number;
+  fabTranslateY: number;
+  videoScale: number;
+  videoTranslateY: number;
+  videoOpacity: number;
+  controlsOpacity: number;
+  controlsScale: number;
+  centerOrbScale: number;
+  bottomOverlayTranslateY: number;
+  centerOverlayTranslateY: number;
+  collapsedBarOpacity: number;
+  collapsedBarOffsetY: number;
+  collapsedBarInteractive: boolean;
+  controlsInteractive: boolean;
+}
+
 function clampUnit(v: number): number {
   if (!Number.isFinite(v)) {
     return 0;
@@ -146,7 +181,7 @@ export function resolveVideoCollapseBounds(input: VideoCollapseBoundsInput): Vid
     ? Math.round(input.normalH)
     : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
   const spanVp: number = Math.max(0, safeNormalH - VIDEO_COLLAPSE_STAGE_HEIGHT_VP);
-  if (input.isFullscreen || input.isWideSplit || input.isLive || spanVp < VIDEO_COLLAPSE_MIN_SPAN_VP) {
+  if (input.enabled === false || input.isFullscreen || input.isWideSplit || input.isLive || spanVp < VIDEO_COLLAPSE_MIN_SPAN_VP) {
     return {
       eligible: false,
       normalH: safeNormalH,
@@ -160,6 +195,26 @@ export function resolveVideoCollapseBounds(input: VideoCollapseBoundsInput): Vid
     collapsedH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
     spanVp: spanVp
   };
+}
+
+/**
+ * 判定评论区惯性飞滑回顶或触发 `onReachStart` 时是否应自动展开已收起的视频舞台：
+ * 仅在开启「评论区上下滑动收起/展开视频」且无活跃触控/冷却冲突时触发，关闭手势后滚动评论绝不意外改变视频大小。
+ */
+export function shouldAutoExpandCollapsedOnCommentScroll(
+  swipeCollapseEnabled: boolean,
+  videoCollapsed: boolean,
+  scrolledDownAfterCollapse: boolean,
+  touchActive: boolean,
+  inPostDragFlingGuard: boolean,
+  inCooldown: boolean
+): boolean {
+  return swipeCollapseEnabled &&
+    videoCollapsed &&
+    scrolledDownAfterCollapse &&
+    !touchActive &&
+    !inPostDragFlingGuard &&
+    !inCooldown;
 }
 
 /** 根据完整舞台高度与连续收起进度计算实时舞台高度（vp）。 */
@@ -284,6 +339,230 @@ export function resolveVideoCollapseSettleBaseMs(
   return Math.max(115, Math.min(safeFull, raw));
 }
 
+/** 落位兜底提交超时（ms）：防系统打断漏发 animateTo onFinish 导致纯 GPU 合成态残留。 */
+export function resolveVideoCollapseSettleFallbackMs(scaledBaseMs: number): number {
+  const safeMs: number = Number.isFinite(scaledBaseMs) && scaledBaseMs > 80 ? scaledBaseMs : 250;
+  return Math.round(safeMs + 160);
+}
+
+const EMPTY_COLLAPSE_BOUNDS: VideoCollapseBounds = {
+  eligible: false,
+  normalH: 220,
+  collapsedH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+  spanVp: 0
+};
+
+const IDLE_EXPANDED_COLLAPSE_POSE: VideoCollapseCompositorPose = {
+  active: false,
+  progress: 0,
+  visualStageH: 220,
+  stageLayoutH: 0,
+  panelLayoutH: 0,
+  panelMarginTop: 0,
+  panelTranslateY: 0,
+  fabTranslateY: 0,
+  videoScale: 1,
+  videoTranslateY: 0,
+  videoOpacity: 1,
+  controlsOpacity: 1,
+  controlsScale: 1,
+  centerOrbScale: 1,
+  bottomOverlayTranslateY: 0,
+  centerOverlayTranslateY: 0,
+  collapsedBarOpacity: 0,
+  collapsedBarOffsetY: -6,
+  collapsedBarInteractive: false,
+  controlsInteractive: true
+};
+
+/**
+ * 纯 GPU 零重排视频收起/展开合成姿态解算器（拖拽期与落位动画期专用）：
+ * - 舞台容器锁定为完整 `normalH`，底部信息面板锁定为全展开态最大高度 `availH - 48vp` 并以 `marginTop = -spanVp` 锚定在 `48vp` 线，
+ *   两者主轴高度总和严格等于 `availH`（零溢出、零重排、收起至底不露底白、展开回落不裁视频）；
+ * - 拖拽与收尾动画全程仅驱动 GPU `translateY`（面板 / 悬浮发评键 / 播放列表条 / 底部与居中控条 / 视频画布）、`scale` 与 `opacity`，
+ *   彻底消除每帧 `Flex -> Swiper -> List -> Tabs` 全树重排、`layoutVp()` 百节点响应式风暴与重型控制条首帧挂载卡顿。
+ */
+export function resolveVideoCollapseCompositorPose(
+  input: VideoCollapseCompositorInput
+): VideoCollapseCompositorPose {
+  const bounds: VideoCollapseBounds = input.bounds;
+  if (!input.compositing || !bounds.eligible || bounds.spanVp <= 0) {
+    return IDLE_EXPANDED_COLLAPSE_POSE;
+  }
+  const safeCollapsed: number = Number.isFinite(bounds.collapsedH) && bounds.collapsedH > 0
+    ? bounds.collapsedH
+    : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
+  const safeNormal: number = Number.isFinite(bounds.normalH) && bounds.normalH > safeCollapsed
+    ? Math.round(bounds.normalH)
+    : (safeCollapsed + VIDEO_COLLAPSE_MIN_SPAN_VP);
+  const spanVp: number = safeNormal - safeCollapsed;
+  const p: number = clampUnit(input.progress);
+  const visualStageH: number = p <= 0
+    ? safeNormal
+    : (p >= 1 ? safeCollapsed : (safeNormal - spanVp * p));
+  const safeAvailH: number = Number.isFinite(input.availH) && input.availH > safeNormal
+    ? input.availH
+    : (safeNormal + 360);
+  const panelLayoutH: number = Math.max(120, Math.round(safeAvailH - safeCollapsed));
+  const panelShiftY: number = visualStageH - safeCollapsed;
+  const bottomOverlayTy: number = visualStageH - safeNormal;
+  const centerOverlayTy: number = bottomOverlayTy * 0.5;
+  const rawScale: number = safeNormal > 0 ? (visualStageH / safeNormal) : 1;
+  const videoScale: number = Math.max(VIDEO_COLLAPSE_MIN_VIDEO_SCALE, Math.min(1, rawScale));
+  const videoOpacity: number = p <= 0.50 ? 1 : clampUnit(1 - (p - 0.50) / 0.46);
+  const controlsFadeT: number = clampUnit(p / 0.24);
+  const controlsOpacity: number = 1 - controlsFadeT;
+  const controlsScale: number = 1 - 0.04 * controlsFadeT;
+  const centerOrbScale: number = 1 - 0.14 * controlsFadeT;
+  const collapsedBarOpacity: number = p <= 0.52 ? 0 : clampUnit((p - 0.52) / 0.48);
+  const collapsedBarOffsetY: number = collapsedBarOpacity >= 1 ? 0 : (-6 * (1 - collapsedBarOpacity));
+  return {
+    active: true,
+    progress: p,
+    visualStageH: visualStageH,
+    stageLayoutH: safeNormal,
+    panelLayoutH: panelLayoutH,
+    panelMarginTop: -spanVp,
+    panelTranslateY: panelShiftY === 0 ? 0 : panelShiftY,
+    fabTranslateY: panelShiftY === 0 ? 0 : -panelShiftY,
+    videoScale: videoScale,
+    videoTranslateY: centerOverlayTy === 0 ? 0 : centerOverlayTy,
+    videoOpacity: videoOpacity,
+    controlsOpacity: controlsOpacity,
+    controlsScale: controlsScale,
+    centerOrbScale: centerOrbScale,
+    bottomOverlayTranslateY: bottomOverlayTy === 0 ? 0 : bottomOverlayTy,
+    centerOverlayTranslateY: centerOverlayTy === 0 ? 0 : centerOverlayTy,
+    collapsedBarOpacity: collapsedBarOpacity,
+    collapsedBarOffsetY: collapsedBarOffsetY,
+    collapsedBarInteractive: p >= 0.82,
+    controlsInteractive: p <= 0.08
+  };
+}
+
+/**
+ * 播放页视频收起/展开纯 GPU 合成宿主状态控制器（零 SDK 依赖，独立于大宿主 `PlayerPage` 维护并可完整单测）：
+ * - 集中冻结拖拽/落位期几何快照、动画代次防串台与单次触控会话缓存（避免 120~240Hz TouchMove 反复求值 `layoutVp()` 与 `currentOffset()` IPC）；
+ * - 按帧缓存 `VideoCollapseCompositorPose`，单帧内 20+ 属性读取 O(1) 零分配命中，静息展开/收起态零 `layoutVp()` 依赖。
+ */
+export class VideoCollapseHostState {
+  compBounds: VideoCollapseBounds = EMPTY_COLLAPSE_BOUNDS;
+  compAvailH: number = 804;
+  animSeq: number = 0;
+  activeTouchBounds: VideoCollapseBounds | null = null;
+  activeTouchCanCollapse: boolean = false;
+  activeTouchCanExpand: boolean = false;
+  lastTouchListFromTop: number = 0;
+
+  private memoProgress: number = Number.NaN;
+  private memoBoundsRef: VideoCollapseBounds = EMPTY_COLLAPSE_BOUNDS;
+  private memoAvailH: number = -1;
+  private memoPose: VideoCollapseCompositorPose = IDLE_EXPANDED_COLLAPSE_POSE;
+  private collapsedNormalH: number = 220;
+  private collapsedIdlePose: VideoCollapseCompositorPose | null = null;
+
+  captureCompositor(
+    alreadyCompositing: boolean,
+    bounds: VideoCollapseBounds,
+    totalH: number,
+    topInset: number
+  ): number {
+    this.animSeq += 1;
+    if (!alreadyCompositing) {
+      this.compBounds = bounds;
+      const safeTotalH: number = Number.isFinite(totalH) && totalH > 100 ? totalH : 844;
+      const safeTop: number = Number.isFinite(topInset) && topInset >= 0 ? topInset : 0;
+      this.compAvailH = Math.max(bounds.normalH + 120, safeTotalH - safeTop);
+      this.collapsedNormalH = bounds.normalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP ? bounds.normalH : 220;
+      this.collapsedIdlePose = null;
+      this.memoProgress = Number.NaN;
+    }
+    return this.animSeq;
+  }
+
+  nextAnimSeq(): number {
+    this.animSeq += 1;
+    return this.animSeq;
+  }
+
+  panelLayoutHeight(): number {
+    const safeCollapsed: number = this.compBounds.collapsedH > 0
+      ? this.compBounds.collapsedH
+      : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
+    return Math.max(120, Math.round(this.compAvailH - safeCollapsed));
+  }
+
+  poseFor(
+    compositing: boolean,
+    videoCollapsed: boolean,
+    progress: number
+  ): VideoCollapseCompositorPose {
+    if (!compositing) {
+      if (!videoCollapsed) {
+        return IDLE_EXPANDED_COLLAPSE_POSE;
+      }
+      if (this.collapsedIdlePose === null) {
+        const safeNormal: number = this.collapsedNormalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP
+          ? this.collapsedNormalH
+          : 220;
+        const scale: number = Math.max(
+          VIDEO_COLLAPSE_MIN_VIDEO_SCALE,
+          Math.min(1, VIDEO_COLLAPSE_STAGE_HEIGHT_VP / safeNormal)
+        );
+        this.collapsedIdlePose = {
+          active: false,
+          progress: 1,
+          visualStageH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+          stageLayoutH: 0,
+          panelLayoutH: 0,
+          panelMarginTop: 0,
+          panelTranslateY: 0,
+          fabTranslateY: 0,
+          videoScale: scale,
+          videoTranslateY: 0,
+          videoOpacity: 0,
+          controlsOpacity: 0,
+          controlsScale: 0.96,
+          centerOrbScale: 0.86,
+          bottomOverlayTranslateY: 0,
+          centerOverlayTranslateY: 0,
+          collapsedBarOpacity: 1,
+          collapsedBarOffsetY: 0,
+          collapsedBarInteractive: true,
+          controlsInteractive: false
+        };
+      }
+      return this.collapsedIdlePose;
+    }
+    if (!this.compBounds.eligible || this.compBounds.spanVp <= 0) {
+      return IDLE_EXPANDED_COLLAPSE_POSE;
+    }
+    if (this.memoBoundsRef === this.compBounds &&
+      this.memoAvailH === this.compAvailH &&
+      this.memoProgress === progress) {
+      return this.memoPose;
+    }
+    const pose: VideoCollapseCompositorPose = resolveVideoCollapseCompositorPose({
+      compositing: true,
+      bounds: this.compBounds,
+      availH: this.compAvailH,
+      progress: progress
+    });
+    this.memoBoundsRef = this.compBounds;
+    this.memoAvailH = this.compAvailH;
+    this.memoProgress = progress;
+    this.memoPose = pose;
+    return pose;
+  }
+
+  resetTouchSession(): void {
+    this.activeTouchBounds = null;
+    this.activeTouchCanCollapse = false;
+    this.activeTouchCanExpand = false;
+    this.lastTouchListFromTop = 0;
+  }
+}
+
 type CollapseTrackerMode = 'idle' | 'undecided' | 'horizontal' | 'dragging' | 'list_scrolling';
 
 /**
@@ -314,6 +593,27 @@ export class VideoCollapseDragTracker {
 
   isDragging(): boolean {
     return this.mode === 'dragging';
+  }
+
+  isHorizontalLocked(): boolean {
+    return this.mode === 'horizontal';
+  }
+
+  /**
+   * 判定本次 TouchMove 是否需要跨桥查询 `scroller.currentOffset()`：
+   * - 未触摸、已锁横向切页，或已进入 `dragging`（列表滚动已被 `onWillScroll` 锁死，偏移恒定）时均无需查询，
+   *   彻底消除 120~240Hz 拖拽期每帧跨桥 IPC 开销。
+   */
+  needsListFromTopForTouchMove(): boolean {
+    return this.touchActive && (this.mode === 'undecided' || this.mode === 'list_scrolling');
+  }
+
+  /**
+   * 拖拽进行中、纯 GPU 合成落位中或余滑保护窗内的 O(1) 零 IPC 快路径锁滚判定，
+   * 避免高频 `onWillScroll` 反复查询 `scroller.currentOffset()` 与 `layoutVp()`。
+   */
+  shouldFastBlockListScroll(compositing: boolean, nowMs: number): boolean {
+    return this.mode === 'dragging' || compositing || this.isInPostDragFlingGuard(nowMs);
   }
 
   isInPostDragFlingGuard(nowMs: number): boolean {
@@ -474,7 +774,9 @@ export class VideoCollapseDragTracker {
       };
     }
 
-    const clampedH: number = Math.max(bounds.collapsedH, Math.min(bounds.normalH, Math.round(rawStageH)));
+    // 0.5vp 亚像素量化：整数输入保持精确整数，同时消除高刷屏慢速拖拽时 1vp（~3px）阶梯微抖
+    const quantizedH: number = Math.round(rawStageH * 2) / 2;
+    const clampedH: number = Math.max(bounds.collapsedH, Math.min(bounds.normalH, quantizedH));
     const nextProgress: number = clampUnit((bounds.normalH - clampedH) / bounds.spanVp);
     const shouldTickHaptic: boolean =
       (hitCollapsed && !this.lastHitCollapsed) ||
