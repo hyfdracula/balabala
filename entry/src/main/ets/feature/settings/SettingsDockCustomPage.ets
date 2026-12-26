@@ -2339,7 +2339,7 @@ export struct SettingsDockCustomPage {
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_canvas', 100), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
-    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_canvas', n); })
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_c_canvas', n); })
   }
 
   @Builder
@@ -2708,7 +2708,7 @@ export struct SettingsDockCustomPage {
       entered: this.entered,
       distanceVp: this.cardDist('dc_g_tpl', 620)
     })
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_g_tpl', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_g_tpl', n); })
     Column({ space: 9 }) {
       Row({ space: 9 }) {
         this.presetCardView(DOCK_PRESETS[0])
@@ -2737,7 +2737,7 @@ export struct SettingsDockCustomPage {
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tpl', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
       : null)
-    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tpl', n); })
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_c_tpl', n); })
   }
 
   @Builder
@@ -2867,7 +2867,7 @@ export struct SettingsDockCustomPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_master', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_master', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_c_master', n); })
 
               // 2. 所见即所得交互式编排画布
               this.liveCanvasCard()
@@ -2881,7 +2881,7 @@ export struct SettingsDockCustomPage {
                     entered: this.entered,
                     distanceVp: this.cardDist('dc_b_safe', 240)
                   })
-                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_b_safe', n); })
+                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_b_safe', n); })
                 }
 
                 // 3. 可用组件库（紧贴画布下方，支持同屏直接长按拖入画布或点击快加）
@@ -2917,7 +2917,7 @@ export struct SettingsDockCustomPage {
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomOpacityAnimByDist(this.cardDist('dc_g_tweaks', 420), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_g_tweaks', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_g_tweaks', n); })
 
                 Column() {
                   SettingsChipSelectorRow({
@@ -3227,7 +3227,7 @@ export struct SettingsDockCustomPage {
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('dc_c_tweaks', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('dc_c_tweaks', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('dc_c_tweaks', n); })
               }
 
               // 5. 原有 4 套快捷模板（始终可用，作为快速起步模板）

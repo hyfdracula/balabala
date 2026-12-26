@@ -151,12 +151,14 @@ export struct SettingsPage {
   @State private legalSheetOpen: boolean = false;
   @State private legalKind: LegalDocKind = 'privacy';
   @State private entered: boolean = true;
+  @State private bloomSettled: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private searchInputCtrl: TextInputController = new TextInputController();
   private readonly shortcutId: string = KeyboardShortcuts.allocId('settings_home');
   private enterTimer: number = -1;
+  private bloomSettleTimer: number = -1;
   private scrollTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -164,24 +166,51 @@ export struct SettingsPage {
   private aiGroupY: number = 0;
   private generalGroupY: number = 0;
 
+  private clearBloomSettleTimer(): void {
+    if (this.bloomSettleTimer >= 0) {
+      clearTimeout(this.bloomSettleTimer);
+      this.bloomSettleTimer = -1;
+    }
+  }
+
+  private settleBloomImmediately(): void {
+    this.clearBloomSettleTimer();
+    this.wave.markSettled();
+    if (!this.entered) {
+      this.entered = true;
+    }
+    if (!this.bloomSettled) {
+      this.bloomSettled = true;
+    }
+  }
+
   aboutToAppear(): void {
     this.syncFromStore();
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.entered = false;
-
+      this.bloomSettled = false;
       this.wave.armEnter(() => {
-
         this.entered = true;
-
+        this.clearBloomSettleTimer();
+        this.bloomSettleTimer = setTimeout(() => {
+          this.bloomSettleTimer = -1;
+          if (!this.pageDisposed) {
+            this.wave.markSettled();
+            this.bloomSettled = true;
+          }
+        }, Motion.scaleDuration(860, this.animationSpeed, 400));
       });
     } else {
       this.entered = true;
+      this.bloomSettled = true;
+      this.wave.markSettled();
     }
   }
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.wave.cancelEnter();
+    this.clearBloomSettleTimer();
     this.pageTrans.unbind();
     this.unregisterShortcutHandlers();
     if (this.enterTimer >= 0) {
@@ -284,12 +313,16 @@ export struct SettingsPage {
     return Motion.isFlagship(this.motionMode);
   }
 
+  private bloomAnimActive(): boolean {
+    return this.useBloom() && this.entered && !this.bloomSettled;
+  }
+
   private cardDist(key: string, fallback: number): number {
     return this.wave.distanceOf(key, fallback);
   }
 
   private cardDelayOf(key: string, fallback: number): number {
-    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY, this.animationSpeed);
   }
 
   private stopSearchEditing(): void {
@@ -1338,18 +1371,18 @@ export struct SettingsPage {
               }
               .width('100%')
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 centerY: this.wave.scaleCenterY('sg_search_guide')
               })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_search_guide', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_search_guide', n); })
 
               // 0. 置顶醒目入口：问小行 AI 助手（实时查设置入口 / 故障排查 / 修单进度）
               Row({ space: 12 }) {
@@ -1409,18 +1442,18 @@ export struct SettingsPage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
               .id('settings_top_xiaoxing_card')
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 centerY: this.wave.scaleCenterY('sg_xiaoxing')
               })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sg_xiaoxing', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_xiaoxing', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_xiaoxing', n); })
               .onClick(() => {
                 Haptics.tap();
                 this.stack.pushPathByName('xiaoxing_assistant', null);
@@ -1431,9 +1464,9 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: '外观与显示',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_appear', 0)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_appear', 0)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_appear', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_appear', n); })
 
                 Column() {
                   if (this.isRowVis('appearance')) {
@@ -1508,18 +1541,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_appear', 36), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_appear', 36), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_appear')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_appear', 36), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_appear', 36), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_appear', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_appear', n); })
               }
 
               // 2. 播放与手势
@@ -1527,9 +1560,9 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: this.isRowVis('gesture') ? '播放与手势' : '播放',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_play', 200)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_play', 200)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_play', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_play', n); })
 
                 Column() {
                   if (this.isRowVis('play_settings')) {
@@ -1605,18 +1638,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_play', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_play', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_play')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_play', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_play', 240), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_play', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_play', n); })
               }
 
               // 3. 首页与动态（收敛原一级页平铺的 17 项首页/搜索杂项，层级均衡）
@@ -1624,9 +1657,9 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: '首页与动态',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_home', 440)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_home', 440)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_home', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_home', n); })
 
                 Column() {
                   if (this.isRowVis('home_feed')) {
@@ -1682,18 +1715,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_home', 480), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_home', 480), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_home')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 480), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 480), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_home', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_home', n); })
               }
 
               // 4. AI 与效率（将原分散在「搜索与过滤」的 AI 总结与转写模型合二为一并归入直觉分组）
@@ -1701,14 +1734,10 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: 'AI 与效率',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_ai', 620)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_ai', 620)
                 })
-                  .onAreaChange((_o: Area, n: Area) => {
-                    this.wave.record('sg_ai', n);
-                    const y: number = Number(n.position.y);
-                    if (Number.isFinite(y) && y > 0) {
-                      this.aiGroupY = y;
-                    }
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                    this.wave.recordSize('sg_ai', n);
                   })
 
                 Column() {
@@ -1749,18 +1778,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_ai')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_ai', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_ai', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_ai', n); })
               }
 
               // 5. 过滤与屏蔽（首页筛选 / 大肥鱼 Pro / 黑白名单与备注，单一真相源）
@@ -1768,9 +1797,9 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: '过滤与屏蔽',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_filter', 800)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_filter', 800)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_filter', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_filter', n); })
 
                 Column() {
                   if (this.isRowVis('home_filter')) {
@@ -1825,18 +1854,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_filter')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_filter', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_filter', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_filter', n); })
               }
 
               // 6. 同步与通用
@@ -1847,14 +1876,10 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: '同步与通用',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_general', 1000)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_general', 1000)
                 })
-                  .onAreaChange((_o: Area, n: Area) => {
-                    this.wave.record('sg_general', n);
-                    const y: number = Number(n.position.y);
-                    if (Number.isFinite(y) && y > 0) {
-                      this.generalGroupY = y;
-                    }
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                    this.wave.recordSize('sg_general', n);
                   })
 
                 Column() {
@@ -2061,18 +2086,18 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_general')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_general', 1040), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_general', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_general', n); })
               }
 
               // 7. 关于
@@ -2080,9 +2105,9 @@ export struct SettingsPage {
                 SettingsGroupTitle({
                   label: '关于',
                   entered: this.entered,
-                  distanceVp: this.cardDist('sg_about', 1320)
+                  distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_about', 1320)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_about', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_about', n); })
 
                 Column() {
                   if (this.isRowVis('about')) {
@@ -2154,27 +2179,27 @@ export struct SettingsPage {
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .clip(true)
                 .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
                 .scale({
                   x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                   centerY: this.wave.scaleCenterY('sc_about')
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_about', 1360), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_about', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_about', n); })
               }
 
               // 8. 显示模式（底部固定入口：一级菜单直接开关简洁模式，点击左侧自定义显示项）
               SettingsGroupTitle({
                 label: '显示模式',
                 entered: this.entered,
-                distanceVp: this.cardDist('sg_mode', 1520)
+                distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_mode', 1520)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_mode', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_mode', n); })
 
               Column() {
                 SettingsSplitToggleRow({
@@ -2201,18 +2226,18 @@ export struct SettingsPage {
               .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
               .scale({
                 x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
                 centerY: this.wave.scaleCenterY('sc_mode')
               })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+              .animation(this.bloomAnimActive()
+                ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_mode', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_mode', n); })
 
               Text('设置仅保存在本机。纯血鸿蒙应用信息页无「默认应用」链接开关，从 QQ / 微信打开请点「用 BalaBala 打开哔哩哔哩链接」查看分享与粘贴直达引导。')
                 .fontSize(11.5)
@@ -2267,6 +2292,11 @@ export struct SettingsPage {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onScrollStart(() => {
+          if (!this.bloomSettled) {
+            this.settleBloomImmediately();
+          }
+        })
 
         // 独立 0x0 锚点隔离挂载多个 bindSheet，杜绝同节点互相覆盖
         Row()
@@ -2318,7 +2348,9 @@ export struct SettingsPage {
       this.pageTrans.bind(ctx);
     })
     .onShown(() => {
-      this.syncFromStore();
+      if (this.settingsRev !== this.lastRev || BiliHttp.hasLoginCookie() !== this.isLoggedIn) {
+        this.syncFromStore();
+      }
       this.registerShortcutHandlers();
     })
     .onHidden(() => {

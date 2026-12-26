@@ -285,6 +285,11 @@ export class BiliEmoteApi {
     return mid > 0 ? ('u_' + String(mid)) : 'login';
   }
 
+  static isRemoteLoaded(): boolean {
+    BiliEmoteApi.ensureInit();
+    return BiliEmoteApi.loadedAuthKey === BiliEmoteApi.currentAuthKey();
+  }
+
   static async ensureRemoteLoaded(): Promise<EmotePackage[]> {
     BiliEmoteApi.ensureInit();
     const authKey: string = BiliEmoteApi.currentAuthKey();

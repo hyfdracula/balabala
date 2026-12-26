@@ -366,7 +366,7 @@ export struct SettingsSimpleModePage {
                   this.stack.pushPathByName('settings_mine_display', null);
                 }
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_mine_rule', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('b_mine_rule', n); })
             }
 
             if (this.activeTab === 'settings') {
@@ -377,7 +377,7 @@ export struct SettingsSimpleModePage {
                     entered: this.entered,
                     distanceVp: this.cardDist('g_ss_' + gIdx, 60 + gIdx * 160)
                   })
-                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ss_' + gIdx, n); })
+                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ss_' + gIdx, n); })
                   Column() {
                     ForEach(grp.items, (item: SimpleItemSpec, idx: number) => {
                       if (idx > 0) {
@@ -414,7 +414,7 @@ export struct SettingsSimpleModePage {
                   .animation(this.useBloom() && this.entered
                     ? Motion.bloomTransformAnimByDist(this.cardDist('c_ss_' + gIdx, 100 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                     : null)
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_ss_' + gIdx, n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_ss_' + gIdx, n); })
                 }
                 .width('100%')
               }, (grp: SimpleGroupSpec) => 'ssg_' + grp.title)
@@ -426,7 +426,7 @@ export struct SettingsSimpleModePage {
                     entered: this.entered,
                     distanceVp: this.cardDist('g_sm_' + gIdx, 120 + gIdx * 160)
                   })
-                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_sm_' + gIdx, n); })
+                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_sm_' + gIdx, n); })
                   Column() {
                     ForEach(grp.items, (item: SimpleItemSpec, idx: number) => {
                       if (idx > 0) {
@@ -463,7 +463,7 @@ export struct SettingsSimpleModePage {
                   .animation(this.useBloom() && this.entered
                     ? Motion.bloomTransformAnimByDist(this.cardDist('c_sm_' + gIdx, 160 + gIdx * 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                     : null)
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_sm_' + gIdx, n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_sm_' + gIdx, n); })
                 }
                 .width('100%')
               }, (grp: SimpleGroupSpec) => 'smg_' + grp.title)

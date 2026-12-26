@@ -36,6 +36,13 @@ import {
   decideDanmakuTimeJump,
   evaluateDanmakuSyncWatchdog
 } from './DanmakuResilienceRules';
+import {
+  computePipDanmakuBaseFont,
+  PipDanmakuDensitySpec,
+  resolvePipDanmakuDensityCap,
+  resolvePipDanmakuTopMargin,
+  shouldStartDanmakuBgFallbackTimer
+} from './PipDanmakuRules';
 
 interface ActiveDanmaku {
   activeUid: number;
@@ -85,9 +92,11 @@ export interface DanmakuHitMatch {
 export class DanmakuHitBridge {
   hitTest: (x: number, y: number) => DanmakuItem | null = () => null;
   hitTestMatch: (x: number, y: number) => DanmakuHitMatch | null = () => null;
-  pushLive: (item: DanmakuItem) => void = () => {};
-  pushLocal: (item: DanmakuItem) => void = () => {};
-  clearLive: () => void = () => {};
+
+  private liveHandler: ((item: DanmakuItem) => void) | null = null;
+  private localHandler: ((item: DanmakuItem) => void) | null = null;
+  private clearLiveHandler: (() => void) | null = null;
+  private mirror: DanmakuHitBridge | null = null;
 
   private latestItems: DanmakuItem[] = [];
   private latestTimeMs: number = 0;
@@ -96,6 +105,53 @@ export class DanmakuHitBridge {
   private itemsListener: ((items: DanmakuItem[]) => void) | null = null;
   private speedListener: ((speed: number) => void) | null = null;
   private pinnedListener: ((item: DanmakuItem | null) => void) | null = null;
+
+  /** 挂载独立次级镜像桥（供系统画中画 customUIController 共享弹幕列表/进度/倍速/实时流，绝不干扰主播放页监听与点击命中） */
+  setMirror(mirror: DanmakuHitBridge | null): void {
+    this.mirror = mirror;
+    if (mirror !== null) {
+      mirror.setTimeMs(this.latestTimeMs);
+      mirror.setPlaybackSpeed(this.latestSpeed);
+      mirror.setItems(this.latestItems);
+    }
+  }
+
+  bindLiveHandlers(
+    onLive: (item: DanmakuItem) => void,
+    onLocal: (item: DanmakuItem) => void,
+    onClearLive: () => void
+  ): void {
+    this.liveHandler = onLive;
+    this.localHandler = onLocal;
+    this.clearLiveHandler = onClearLive;
+  }
+
+  pushLive(item: DanmakuItem): void {
+    if (this.liveHandler !== null) {
+      this.liveHandler(item);
+    }
+    if (this.mirror !== null) {
+      this.mirror.pushLive(item);
+    }
+  }
+
+  pushLocal(item: DanmakuItem): void {
+    if (this.localHandler !== null) {
+      this.localHandler(item);
+    }
+    if (this.mirror !== null) {
+      this.mirror.pushLocal(item);
+    }
+  }
+
+  clearLive(): void {
+    if (this.clearLiveHandler !== null) {
+      this.clearLiveHandler();
+    }
+    if (this.mirror !== null) {
+      this.mirror.clearLive();
+    }
+  }
 
   bindOverlay(
     onItems: (items: DanmakuItem[]) => void,
@@ -116,6 +172,9 @@ export class DanmakuHitBridge {
     this.itemsListener = null;
     this.speedListener = null;
     this.pinnedListener = null;
+    this.liveHandler = null;
+    this.localHandler = null;
+    this.clearLiveHandler = null;
   }
 
   setItems(items: DanmakuItem[]): void {
@@ -128,6 +187,9 @@ export class DanmakuHitBridge {
     }
     if (this.itemsListener !== null) {
       this.itemsListener(items);
+    }
+    if (this.mirror !== null) {
+      this.mirror.setItems(items);
     }
   }
 
@@ -143,7 +205,11 @@ export class DanmakuHitBridge {
   }
 
   setTimeMs(ms: number): void {
-    this.latestTimeMs = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+    const clean: number = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+    this.latestTimeMs = clean;
+    if (this.mirror !== null) {
+      this.mirror.setTimeMs(clean);
+    }
   }
 
   getTimeMs(): number {
@@ -158,6 +224,9 @@ export class DanmakuHitBridge {
     this.latestSpeed = clean;
     if (this.speedListener !== null) {
       this.speedListener(clean);
+    }
+    if (this.mirror !== null) {
+      this.mirror.setPlaybackSpeed(clean);
     }
   }
 
@@ -352,6 +421,8 @@ export struct DanmakuOverlay {
   @Prop isLive: boolean = false;
   @Prop @Watch('onPlayingChange') isPlaying: boolean = false;
   @Prop @Watch('onTransitionPauseChange') pausedForTransition: boolean = false;
+  @Prop allowInBackground: boolean = false;
+  @Prop @Watch('onStyleChanged') compactPipMode: boolean = false;
   @Prop @Watch('onEnabledChange') dmEnabled: boolean = true;
   @Prop @Watch('onSeekRevision') seekRevision: number = 0;
   @Prop @Watch('onStyleChanged') opacityLevel: number = 0.85;
@@ -407,6 +478,8 @@ export struct DanmakuOverlay {
   private framesSinceSyncStart: number = 0;
   private syncRestartAttempts: number = 0;
   private syncWatchdogTimer: number = -1;
+  private bgFallbackTimer: number = -1;
+  private pipDriverLogged: string = '';
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
@@ -721,51 +794,53 @@ export struct DanmakuOverlay {
       };
       this.hitBridge.hitTest = this.boundHitTest;
       this.hitBridge.hitTestMatch = this.boundHitTestMatch;
-      this.hitBridge.pushLive = (item: DanmakuItem): void => {
-        if (!this.mounted || !this.dmEnabled) {
-          return;
-        }
-        this.pendingLive.push(item);
-        if (this.pendingLive.length > 80) {
-          this.pendingLive.splice(0, this.pendingLive.length - 80);
-        }
-        this.updateLoopState();
-      };
-      this.hitBridge.pushLocal = (item: DanmakuItem): void => {
-        if (!this.mounted || !this.dmEnabled) {
-          return;
-        }
-        if (item.id !== '') {
-          this.rememberSpawnedId(item.id);
-        }
-        if (this.canvasW <= 0 || this.canvasH <= 0) {
-          if (this.isLive) {
-            this.pendingLive.push(item);
-            this.updateLoopState();
+      this.hitBridge.bindLiveHandlers(
+        (item: DanmakuItem): void => {
+          if (!this.mounted || !this.dmEnabled) {
+            return;
           }
-          return;
+          this.pendingLive.push(item);
+          if (this.pendingLive.length > 80) {
+            this.pendingLive.splice(0, this.pendingLive.length - 80);
+          }
+          this.updateLoopState();
+        },
+        (item: DanmakuItem): void => {
+          if (!this.mounted || !this.dmEnabled) {
+            return;
+          }
+          if (item.id !== '') {
+            this.rememberSpawnedId(item.id);
+          }
+          if (this.canvasW <= 0 || this.canvasH <= 0) {
+            if (this.isLive) {
+              this.pendingLive.push(item);
+              this.updateLoopState();
+            }
+            return;
+          }
+          const nowMs: number = this.isLive ? this.liveClockMs : this.effectiveCurrentMs();
+          const baseFont: number = this.currentBaseFont();
+          const lineHeight: number = this.currentLineHeight(baseFont);
+          const maxLanes: number = this.currentMaxLanes(lineHeight);
+          this.spawnSingleDanmaku(item, nowMs, baseFont, lineHeight, maxLanes, true);
+          this.renderCurrentFrame();
+          this.updateLoopState();
+        },
+        (): void => {
+          this.pendingLive = [];
+          this.releaseAllActiveSprites();
+          this.active = [];
+          this.clearPinnedState();
+          this.recentTexts.clear();
+          this.recentCounts.clear();
+          this.spawnedIds.clear();
+          this.liveClockMs = 0;
+          this.clearEmoteCache(false);
+          this.clearCanvas();
+          this.updateLoopState();
         }
-        const nowMs: number = this.isLive ? this.liveClockMs : this.effectiveCurrentMs();
-        const baseFont: number = this.currentBaseFont();
-        const lineHeight: number = this.currentLineHeight(baseFont);
-        const maxLanes: number = this.currentMaxLanes(lineHeight);
-        this.spawnSingleDanmaku(item, nowMs, baseFont, lineHeight, maxLanes, true);
-        this.renderCurrentFrame();
-        this.updateLoopState();
-      };
-      this.hitBridge.clearLive = (): void => {
-        this.pendingLive = [];
-        this.releaseAllActiveSprites();
-        this.active = [];
-        this.clearPinnedState();
-        this.recentTexts.clear();
-        this.recentCounts.clear();
-        this.spawnedIds.clear();
-        this.liveClockMs = 0;
-        this.clearEmoteCache(false);
-        this.clearCanvas();
-        this.updateLoopState();
-      };
+      );
       this.hitBridge.bindOverlay(
         (items: DanmakuItem[]) => {
           this.onBridgeItemsChange(items);
@@ -792,9 +867,6 @@ export struct DanmakuOverlay {
       this.hitBridge.unbindOverlay();
       this.hitBridge.hitTest = () => null;
       this.hitBridge.hitTestMatch = () => null;
-      this.hitBridge.pushLive = () => {};
-      this.hitBridge.pushLocal = () => {};
-      this.hitBridge.clearLive = () => {};
     }
     this.boundHitTest = null;
     this.boundHitTestMatch = null;
@@ -826,6 +898,34 @@ export struct DanmakuOverlay {
     task();
   }
 
+  private isBackgroundPaused(): boolean {
+    return !this.allowInBackground && this.appInBackground;
+  }
+
+  private clearBgFallbackTimer(): void {
+    if (this.bgFallbackTimer >= 0) {
+      clearInterval(this.bgFallbackTimer);
+      this.bgFallbackTimer = -1;
+    }
+  }
+
+  private startBgFallbackTimer(): void {
+    if (!this.allowInBackground || !this.mounted || this.bgFallbackTimer >= 0) {
+      return;
+    }
+    this.bgFallbackTimer = setInterval(() => {
+      if (!this.mounted || !this.shouldRunSyncNow()) {
+        this.clearBgFallbackTimer();
+        return;
+      }
+      this.runInUiContext(() => {
+        if (this.mounted) {
+          this.onFrame(Date.now() * 1000000, true);
+        }
+      });
+    }, 16);
+  }
+
   private clearSyncWatchdog(): void {
     if (this.syncWatchdogTimer >= 0) {
       clearTimeout(this.syncWatchdogTimer);
@@ -842,13 +942,14 @@ export struct DanmakuOverlay {
     } catch (_e) {
     }
     ds.on('frame', (info: displaySync.IntervalInfo) => {
-      this.onFrame(info.timestamp);
+      this.onFrame(info.timestamp, false);
     });
     this.sync = ds;
   }
 
   private disposeDisplaySync(): void {
     this.clearSyncWatchdog();
+    this.clearBgFallbackTimer();
     this.syncRunning = false;
     this.framesSinceSyncStart = 0;
     this.lastFrameNs = 0;
@@ -865,12 +966,23 @@ export struct DanmakuOverlay {
 
   private armSyncWatchdog(): void {
     this.clearSyncWatchdog();
+    const delayMs: number = this.allowInBackground ? 260 : 450;
     this.syncWatchdogTimer = setTimeout(() => {
       this.syncWatchdogTimer = -1;
-      if (!this.mounted || this.appInBackground) {
+      if (!this.mounted || this.isBackgroundPaused()) {
         return;
       }
       const wantRun: boolean = this.shouldRunSyncNow();
+      if (shouldStartDanmakuBgFallbackTimer(
+        this.allowInBackground,
+        wantRun,
+        this.syncRunning,
+        this.framesSinceSyncStart,
+        this.syncRestartAttempts
+      )) {
+        this.startBgFallbackTimer();
+        return;
+      }
       const action: DanmakuSyncWatchdogAction = evaluateDanmakuSyncWatchdog(
         wantRun,
         this.syncRunning,
@@ -888,7 +1000,7 @@ export struct DanmakuOverlay {
         this.createDisplaySync();
       }
       this.updateLoopState(true);
-    }, 450);
+    }, delayMs);
   }
 
   private rememberSpawnedId(id: string): void {
@@ -903,19 +1015,29 @@ export struct DanmakuOverlay {
   }
 
   private densitySpec(): DensitySpec {
+    let base: DensitySpec = { maxActive: 36, maxPerFrame: 4, gapPx: 32 };
     if (this.densityMode === 'sparse') {
-      return { maxActive: 18, maxPerFrame: 2, gapPx: 52 };
+      base = { maxActive: 18, maxPerFrame: 2, gapPx: 52 };
+    } else if (this.densityMode === 'dense') {
+      base = { maxActive: 65, maxPerFrame: 6, gapPx: 20 };
+    } else if (this.densityMode === 'unlimited') {
+      base = { maxActive: 100, maxPerFrame: 10, gapPx: 12 };
     }
-    if (this.densityMode === 'dense') {
-      return { maxActive: 65, maxPerFrame: 6, gapPx: 20 };
+    if (!this.compactPipMode) {
+      return base;
     }
-    if (this.densityMode === 'unlimited') {
-      return { maxActive: 100, maxPerFrame: 10, gapPx: 12 };
-    }
-    return { maxActive: 36, maxPerFrame: 4, gapPx: 32 };
+    const cap: PipDanmakuDensitySpec = resolvePipDanmakuDensityCap(this.densityMode, base.maxActive, base.gapPx);
+    return {
+      maxActive: cap.maxActive,
+      maxPerFrame: Math.min(base.maxPerFrame, 4),
+      gapPx: cap.gapPx
+    };
   }
 
   private currentBaseFont(): number {
+    if (this.compactPipMode) {
+      return computePipDanmakuBaseFont(this.canvasW, this.canvasH, this.fontScale, this.adaptiveSize);
+    }
     return computeDanmakuBaseFont(this.canvasW, this.canvasH, this.fontScale, this.adaptiveSize);
   }
 
@@ -925,11 +1047,15 @@ export struct DanmakuOverlay {
   }
 
   private currentTopPad(): number {
+    if (this.compactPipMode) {
+      return resolvePipDanmakuTopMargin(this.topMargin);
+    }
     return Math.max(0, Math.min(48, Math.round(Number.isFinite(this.topMargin) ? this.topMargin : 2)));
   }
 
   private currentBottomPad(): number {
-    return Math.max(6, Math.min(140, Math.round(Number.isFinite(this.bottomAvoid) ? this.bottomAvoid : 10)));
+    const minPad: number = this.compactPipMode ? 2 : 6;
+    return Math.max(minPad, Math.min(140, Math.round(Number.isFinite(this.bottomAvoid) ? this.bottomAvoid : 10)));
   }
 
   private currentMaxLanes(lineHeight: number): number {
@@ -1113,11 +1239,12 @@ export struct DanmakuOverlay {
   }
 
   private onAppBackgroundChange(): void {
-    if (!this.mounted) {
+    if (!this.mounted || this.allowInBackground) {
       return;
     }
     if (this.appInBackground) {
       this.clearSyncWatchdog();
+      this.clearBgFallbackTimer();
       this.syncRunning = false;
       this.framesSinceSyncStart = 0;
       this.lastFrameNs = 0;
@@ -1284,7 +1411,7 @@ export struct DanmakuOverlay {
       this.pendingLive.length,
       this.active.length,
       this.canvasDirty,
-      this.appInBackground
+      this.isBackgroundPaused()
     );
   }
 
@@ -1329,6 +1456,7 @@ export struct DanmakuOverlay {
       }
     } else {
       this.clearSyncWatchdog();
+      this.clearBgFallbackTimer();
       if (this.syncRunning) {
         this.syncRunning = false;
         this.framesSinceSyncStart = 0;
@@ -1407,15 +1535,29 @@ export struct DanmakuOverlay {
     return Math.round(baseFontPx * scale);
   }
 
-  private onFrame(timestampNs: number): void {
-    this.framesSinceSyncStart += 1;
-    if (this.syncWatchdogTimer >= 0) {
-      this.clearSyncWatchdog();
+  private onFrame(timestampNs: number, fromFallback: boolean = false): void {
+    if (!fromFallback) {
+      this.framesSinceSyncStart += 1;
+      if (this.bgFallbackTimer >= 0) {
+        this.clearBgFallbackTimer();
+      }
+      if (this.syncWatchdogTimer >= 0) {
+        this.clearSyncWatchdog();
+      }
+      if (this.syncRestartAttempts > 0) {
+        this.syncRestartAttempts = 0;
+      }
+      if (this.allowInBackground && this.pipDriverLogged !== 'displaySync') {
+        this.pipDriverLogged = 'displaySync';
+        DiagLog.record('DM', 'pip_dm_driver=displaySync canvas=' + Math.round(this.canvasW) + 'x' + Math.round(this.canvasH) +
+          ' items=' + String(this.liveItems.length));
+      }
+    } else if (this.allowInBackground && this.pipDriverLogged !== 'timer') {
+      this.pipDriverLogged = 'timer';
+      DiagLog.record('DM', 'pip_dm_driver=timer canvas=' + Math.round(this.canvasW) + 'x' + Math.round(this.canvasH) +
+        ' items=' + String(this.liveItems.length));
     }
-    if (this.syncRestartAttempts > 0) {
-      this.syncRestartAttempts = 0;
-    }
-    if (this.pausedForTransition || this.appInBackground || !this.dmEnabled || !this.isPlaying || this.canvasW <= 0 || this.canvasH <= 0) {
+    if (this.pausedForTransition || this.isBackgroundPaused() || !this.dmEnabled || !this.isPlaying || this.canvasW <= 0 || this.canvasH <= 0) {
       return;
     }
     let dtSec: number = 0.016;

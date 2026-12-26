@@ -1315,6 +1315,16 @@ import {
 } from '../entry/src/main/ets/core/player/SystemPipLifecycleRules.ets';
 import { decodeDanmakuSegmentChunked } from '../entry/src/main/ets/core/danmaku/DanmakuProto.ets';
 import {
+  computePipDanmakuBaseFont,
+  resolvePipDanmakuDensityCap,
+  resolvePipDanmakuTopMargin,
+  shouldEnablePipDanmaku,
+  shouldRebindPipControllerForCustomUi,
+  shouldRunSystemPipDanmakuOverlay,
+  shouldStartDanmakuBgFallbackTimer,
+  shouldSyncDanmakuClockInBackground
+} from '../entry/src/main/ets/core/danmaku/PipDanmakuRules.ets';
+import {
   BILI_COIN_ICON_FILL_RES_NAME,
   BILI_COIN_ICON_OUTLINE_RES_NAME,
   normalizeBiliCoinIconSizeVp,
@@ -1631,7 +1641,7 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import type { CommentItem, VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
 import { Format } from '../entry/src/main/ets/common/Format.ets';
-import { tokenizeRichText } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
+import { clearRichTextTokenCacheForTests, tokenizeRichText, tokenizeRichTextCached } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
 import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
 import {
   isPlayerSessionContentSwitch,
@@ -1988,6 +1998,20 @@ import {
   storyMergeUniqueComments,
   storyShouldReloadCommentsOnFilterChange
 } from '../entry/src/main/ets/feature/story/StoryCommentSheet.ets';
+import {
+  captureStoryCommentScrollSnapshot,
+  clearStoryCommentPaneScrollAnchor,
+  cloneStoryCommentScrollSnapshot,
+  computeStoryCommentScrollRefineDeltaVp,
+  createEmptyStoryCommentFeedCache,
+  createStoryCommentPaneScrollState,
+  resetStoryCommentPaneScrollState,
+  resolveStoryCommentCacheValidation,
+  resolveStoryCommentScrollRestoreTarget,
+  selectStoryCommentScrollSnapshotForSave,
+  STORY_COMMENT_CACHE_MAX_OIDS,
+  StoryCommentSessionStore
+} from '../entry/src/main/ets/feature/story/StoryCommentSessionCache.ets';
 import {
   STORY_COMMENT_DETENT_HALF,
   STORY_COMMENT_HALF_RATIO,
@@ -2580,13 +2604,15 @@ import {
   PAGE_SPEED_FAST,
   canUseCustomNavPageTransition,
   estimateSpringOvershootRatio,
+  isBloomEnterNavRoute,
   isDarkSurfaceNavRoute,
   resolveBloomCoordinatedDelayMs,
   resolveHeroSpringSpec,
   resolveNavPageChoreography,
   resolveShellTabChoreography,
   resolveSwiperSpringSpec,
-  resolveTransitionSettleWaitCapMs
+  resolveTransitionSettleWaitCapMs,
+  shouldEnableTransitionRenderGroup
 } from '../entry/src/main/ets/common/PageTransitionPolicy.ets';
 import {
   buildUnifiedBlockedUpRows,
@@ -14271,7 +14297,9 @@ describe('Suite 72: Story Comment Sheet Horizontal Swipe Sort Switching & Confli
     assert.ok(paneIdx > 0);
     const paneSrc = sheetSrc.slice(paneIdx);
     assert.equal(paneSrc.includes('StorageKeys.COMMENT_CARD_SPACING'), true, 'StoryCommentSortPane must bind COMMENT_CARD_SPACING (#388)');
-    assert.equal(paneSrc.includes('List({ space: this.mainSpacing().listSpace, scroller: this.scroller })'), true);
+    assert.equal(paneSrc.includes('space: this.mainSpacing().listSpace'), true);
+    assert.equal(paneSrc.includes('initialIndex: this.resolveInitialListIndex()'), true);
+    assert.equal(paneSrc.includes('scroller: this.scroller'), true);
 
     assert.equal(apiSrc.includes('static getLastCommentFetchMeta(oid: string, type: number = 1, sort?: number)'), true);
     assert.equal(apiSrc.includes('putCommentMetaForMode('), true);
@@ -20930,7 +20958,9 @@ describe('Suite 105: Relations Following UP Search & Dynamic/Article Main Commen
     assert.equal(dynSrc.includes('BiliVideoApi.getLastCommentFetchMeta(oid, ctype, reqSort)'), true);
     assert.equal(dynSrc.includes("loadMoreBtnId: 'dyn_comments_load_more_btn'"), true);
     assert.equal(dynSrc.includes("retryBtnId: 'dyn_comments_retry_more_btn'"), true);
-    assert.equal(dynSrc.includes('onScrollEdge((side: Edge)'), true);
+    assert.equal(dynSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(dynSrc.includes('.onReachEnd(() => {'), true);
+    assert.equal(dynSrc.includes('.onScrollIndex((_start: number, end: number) => {'), true);
 
     assert.equal(artSrc.includes('this.threadCtrl.resetMainPagination();'), true);
     assert.equal(artSrc.includes('this.threadCtrl.loadMoreMainComments({'), true);
@@ -23138,11 +23168,13 @@ describe('Suite 119: Comment & Sub-Reply Avatar / Nickname UpSpace Navigation Wi
     // Primary #466 bug: DynamicDetailPage sub-reply sheet avatars & nicknames must close subSheet and push up_space
     assert.equal(dynDetailSrc.includes('private openCommentAuthorSpace(c: CommentItem, closeSubSheet: boolean = false): void'), true);
     assert.equal(dynDetailSrc.includes(".id('dyn_sub_avatar_' + c.rpid)"), true);
-    assert.equal(dynDetailSrc.includes(".id('dyn_comment_avatar_' + c.rpid)"), true);
+    assert.equal(dynDetailSrc.includes(".id('dyn_comment_avatar_' + this.row.item.rpid)"), true);
     assert.ok((dynDetailSrc.match(/this\.openCommentAuthorSpace\(c, true\)/g) ?? []).length >= 2,
       'DynamicDetailPage sub-reply avatar and nickname must both call openCommentAuthorSpace(c, true)');
-    assert.ok((dynDetailSrc.match(/this\.openCommentAuthorSpace\(c, false\)/g) ?? []).length >= 2,
-      'DynamicDetailPage main comment avatar and nickname must both call openCommentAuthorSpace(c, false)');
+    assert.equal(dynDetailSrc.includes('this.openCommentAuthorSpace(c, false);'), true,
+      'DynamicDetailPage main comment handler must call openCommentAuthorSpace(c, false)');
+    assert.ok((dynDetailSrc.match(/this\.onOpenAuthor\(this\.row\.item\)/g) ?? []).length >= 2,
+      'DynamicDetailPage main comment @Reusable avatar and nickname must both invoke onOpenAuthor(this.row.item)');
 
     // Sibling DynamicTabPage quick comment sheet must close sheet and push up_space on avatar/nickname tap
     assert.equal(dynTabSrc.includes(".id('dyntab_comment_avatar_' + c.rpid)"), true);
@@ -23165,7 +23197,7 @@ describe('Suite 119: Comment & Sub-Reply Avatar / Nickname UpSpace Navigation Wi
     // PlayerPage / PlayerCommentTab / PlayerSubReplySheet must keep unified buildCommentUpSpaceRoute + fullscreen exit + avatar/nickname wiring
     assert.ok((playerPageSrc.match(/buildCommentUpSpaceRoute\(c\)/g) ?? []).length >= 2,
       'PlayerPage must use buildCommentUpSpaceRoute(c) on both PlayerSubReplySheetView and PlayerCommentTabView');
-    assert.ok((playerTabSrc.match(/this\.onOpenUpSpace\(row\.item\)/g) ?? []).length >= 2);
+    assert.ok((playerTabSrc.match(/this\.onOpenUpSpace\(this\.row\.item\)/g) ?? []).length >= 2);
     assert.ok((playerSubSrc.match(/this\.onOpenUpSpace\(c\)/g) ?? []).length >= 3);
     assert.ok((playerSubSrc.match(/this\.onOpenUpSpace\(dc\)/g) ?? []).length >= 2);
 
@@ -37510,19 +37542,14 @@ describe('Suite 198: Video Chapter / Segment Auto-Locate Across Sheet, Intro & A
     assert.equal(sheetSrc.includes("id('player_episode_sheet_chapters_list')"), true);
     assert.equal(sheetSrc.includes("id('player_episode_sheet_tab_chapters')"), true);
 
-    // Intro tab: both segment strip and chapter strip use List + LazyForEach + ListScroller + visibility-gated locate + settle verify
+    // Intro tab: unified chapter strip uses List + LazyForEach + ListScroller + visibility-gated locate + settle verify (#570 x #641)
     assert.equal(introSrc.includes("@Prop @Watch('onChaptersTrackChange') metaDataRev: number = 0;"), true);
     assert.equal(introSrc.includes("@Prop @Watch('onChaptersTrackChange') activeChapterIdx: number = -1;"), true);
     assert.equal(introSrc.includes("@Prop @Watch('onChapterLocateNonceChange') chapterLocateNonce: number = 0;"), true);
-    assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.segmentsListScroller })'), true);
     assert.equal(introSrc.includes('List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.chaptersListScroller })'), true);
-    assert.equal(introSrc.includes('this.segmentsListScroller.scrollToIndex('), true);
     assert.equal(introSrc.includes('this.chaptersListScroller.scrollToIndex('), true);
-    assert.equal(introSrc.includes('this.clearSegmentsLocateTimer()'), true);
     assert.equal(introSrc.includes('this.clearChaptersLocateTimer()'), true);
-    assert.equal(introSrc.includes('this.clearSegmentsVerifyTimer()'), true);
     assert.equal(introSrc.includes('this.clearChaptersVerifyTimer()'), true);
-    assert.equal(introSrc.includes("id('player_intro_segments_list')"), true);
     assert.equal(introSrc.includes("id('player_intro_chapters_list')"), true);
     assert.equal(introSrc.includes("id('player_intro_chapters_all_btn')"), true);
     assert.equal(introSrc.includes('shouldForceRelocateOnPanelVisible('), true);
@@ -42725,8 +42752,8 @@ describe('Suite 223: Global Official Continuous Style Across Player Intro, Dynam
     assert.equal(actionBarSrc.includes('StorageKeys.PLAYER_INFO_BOX_STYLE'), true);
     assert.equal(introTabSrc.includes('resolvePlayerIntroSectionStyle('), true);
     assert.equal(introTabSrc.includes('player_intro_parts_section'), true);
-    assert.equal(introTabSrc.includes('player_intro_segments_section'), true);
     assert.equal(introTabSrc.includes('player_intro_chapters_section'), true);
+    assert.equal(introTabSrc.includes('player_intro_segments_section'), false, '#641 must not render duplicate legacy segments section alongside chapters');
     assert.equal(introTabSrc.includes('player_season_preview_card'), true);
     assert.equal(introTabSrc.includes('player_season_compact_bar'), true);
     assert.equal(staffSrc.includes('resolvePlayerIntroSectionStyle('), true);
@@ -49132,5 +49159,612 @@ describe('Suite 260: HarmonyOS Native Desktop Service Widgets (Rcmd + Quick Card
     assert.equal(widgetPageSrc.includes("id('settings_widget_refresh_all_btn')"), true);
     assert.equal(widgetPageSrc.includes("id('settings_widget_source_auto_row')"), true);
     assert.equal(widgetPageSrc.includes("id('settings_widget_source_popular_row')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 261: Player Intro Single Chapter Section De-duplication (#641)
+// ============================================================================
+describe('Suite 261: Player Intro Single Chapter Section De-duplication (#641)', () => {
+  it('renders only one unified chapters section in PlayerIntroTab and removes legacy duplicate segments strip & dead timers (#641)', () => {
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerEpisodeShareSheets.ets'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+
+    // Legacy duplicate "视频分段" section, scroller, timers & callback must be completely absent
+    assert.equal(introSrc.includes("Text('视频分段（"), false);
+    assert.equal(introSrc.includes('player_intro_segments_section'), false);
+    assert.equal(introSrc.includes('player_intro_segments_list'), false);
+    assert.equal(introSrc.includes('segmentsListScroller'), false);
+    assert.equal(introSrc.includes('locateSegmentsCarousel'), false);
+    assert.equal(introSrc.includes('clearSegmentsLocateTimer'), false);
+    assert.equal(introSrc.includes('clearSegmentsVerifyTimer'), false);
+    assert.equal(introSrc.includes('onJumpViewPoint'), false);
+    assert.equal(playerSrc.includes('onJumpViewPoint'), false);
+
+    // Exactly one viewPoints section & one LazyForEach(this.chaptersSource, ...) binding in PlayerIntroTab
+    const vpGateMatches = introSrc.match(/if\s*\(\s*this\.introViewPoints\(\)\.length\s*>\s*0\s*\)/g) ?? [];
+    assert.equal(vpGateMatches.length, 1, 'PlayerIntroTab must render exactly one viewPoints section');
+    const chapterSourceMatches = introSrc.match(/LazyForEach\s*\(\s*this\.chaptersSource\s*,/g) ?? [];
+    assert.equal(chapterSourceMatches.length, 1, 'chaptersSource must bind to a single List instead of two duplicate strips');
+
+    // Unified chapters section preserves thumbnail cards, text-only pills, full-sheet trigger, upper-bound active index guard & seekToChapter
+    assert.equal(introSrc.includes("id('player_intro_chapters_section')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_list')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_all_btn')"), true);
+    assert.equal(introSrc.includes('this.activeChapterIdx >= 0 && this.activeChapterIdx < this.introViewPoints().length'), true);
+    assert.equal(introSrc.includes("if (entry.vp.imgUrl !== '')"), true);
+    assert.equal(introSrc.includes('this.onSeekToChapter(entry.vp);'), true);
+    assert.equal(introSrc.includes("this.onOpenEpisodePicker('chapters');"), true);
+    assert.equal(playerSrc.includes('onSeekToChapter: (vp: VideoViewPoint) => {\n        this.seekToChapter(vp, false);') ||
+      playerSrc.includes('onSeekToChapter: (vp: VideoViewPoint) => {\r\n        this.seekToChapter(vp, false);'), true);
+
+    // Sibling surfaces keep single chapter presentation with zero duplicate viewPoints renderers
+    const sheetChapterSourceMatches = sheetSrc.match(/LazyForEach\s*\(\s*this\.chaptersSource\s*,/g) ?? [];
+    assert.equal(sheetChapterSourceMatches.length, 1);
+    const audioChapterListMatches = audioSrc.match(/Text\('时间轴章节（/g) ?? [];
+    assert.equal(audioChapterListMatches.length, 1);
+
+    // Zero literal Emoji across touched & audited files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerEpisodeShareSheets.ets', sheetSrc],
+      ['AudioPlayerPage.ets', audioSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 262: PiP Danmaku Setting Consumption, System PiP CustomUI Overlay, Background Clock Sync & #645 Sleep Stop Fusion (#642)
+// ============================================================================
+describe('Suite 262: PiP Danmaku Setting Consumption, System PiP CustomUI Overlay & Background Clock Sync (#642)', () => {
+  it('enforces pipHideDanmaku default-on preservation and unlocks PiP danmaku only when pipHideDanmaku=false & danmakuOn=true (#642)', () => {
+    assert.equal(defaultAppSettings().pipHideDanmaku, true, 'default must preserve pipHideDanmaku=true');
+    assert.equal(classifyPrefsFieldDomain('pipHideDanmaku'), 'danmaku');
+    const prev = defaultAppSettings();
+    const next = { ...prev, pipHideDanmaku: false };
+    const diff = computeChangedPrefsDomains(prev, next);
+    assert.equal(diff.danmaku, true);
+    assert.equal(diff.playback, false);
+
+    // Core policy matrix
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: true, pipHideDanmaku: true, audioOnlyMode: false }), false);
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false }), true);
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: false, pipHideDanmaku: false, audioOnlyMode: false }), false);
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: true }), false);
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false, dataSaverHold: true }), false);
+    assert.equal(shouldEnablePipDanmaku({ danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false, isLive: true }), true);
+
+    // Background clock/segment sync only opens when System PiP is actually live & VOD PiP danmaku is allowed
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: false, danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false
+    }), false);
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: true, danmakuOn: true, pipHideDanmaku: true, audioOnlyMode: false
+    }), false);
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: true, danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false
+    }), true);
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: true, danmakuOn: false, pipHideDanmaku: false, audioOnlyMode: false
+    }), false);
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: true, danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: true
+    }), false);
+    assert.equal(shouldSyncDanmakuClockInBackground({
+      systemPipLive: true, danmakuOn: true, pipHideDanmaku: false, audioOnlyMode: false, isLive: true
+    }), false);
+
+    // Sidebar visibility & standby PiP controller rebinding
+    assert.equal(shouldRunSystemPipDanmakuOverlay(true, true), true);
+    assert.equal(shouldRunSystemPipDanmakuOverlay(true, false), false);
+    assert.equal(shouldRunSystemPipDanmakuOverlay(false, true), false);
+    assert.equal(shouldRebindPipControllerForCustomUi(false, false), false);
+    assert.equal(shouldRebindPipControllerForCustomUi(true, true), false);
+    assert.equal(shouldRebindPipControllerForCustomUi(false, true), true);
+    assert.equal(shouldRebindPipControllerForCustomUi(true, false), true);
+  });
+
+  it('computes compact PiP font scaling, top margin clamping, density caps & background fallback timer arbitration (#642)', () => {
+    assert.equal(computePipDanmakuBaseFont(200, 112, 0.9, true), 8);
+    assert.equal(computePipDanmakuBaseFont(260, 150, 0.9, true), 8);
+    assert.equal(computePipDanmakuBaseFont(350, 197, 1.05, true), 10);
+    assert.equal(computePipDanmakuBaseFont(480, 270, 0.9, true), 10);
+    assert.equal(computePipDanmakuBaseFont(200, 112, 0.5, true) >= 8, true);
+    assert.equal(computePipDanmakuBaseFont(480, 270, 1.6, true) <= 17, true);
+    assert.equal(computePipDanmakuBaseFont(200, 112, 1.0, false), 10);
+
+    assert.equal(resolvePipDanmakuTopMargin(-5), 0);
+    assert.equal(resolvePipDanmakuTopMargin(2), 2);
+    assert.equal(resolvePipDanmakuTopMargin(28), 6);
+
+    const balCap = resolvePipDanmakuDensityCap('balanced', 36, 32);
+    assert.equal(balCap.maxActive, 22);
+    assert.equal(balCap.gapPx < 32 && balCap.gapPx >= 14, true);
+    const sparseCap = resolvePipDanmakuDensityCap('sparse', 18, 52);
+    assert.equal(sparseCap.maxActive, 12);
+    const denseCap = resolvePipDanmakuDensityCap('dense', 65, 20);
+    assert.equal(denseCap.maxActive, 32);
+    const unlimCap = resolvePipDanmakuDensityCap('unlimited', 100, 12);
+    assert.equal(unlimCap.maxActive, 48);
+
+    assert.equal(shouldStartDanmakuBgFallbackTimer(false, true, true, 0, 3), false);
+    assert.equal(shouldStartDanmakuBgFallbackTimer(true, false, true, 0, 2), false);
+    assert.equal(shouldStartDanmakuBgFallbackTimer(true, true, true, 5, 2), false);
+    assert.equal(shouldStartDanmakuBgFallbackTimer(true, true, true, 0, 0), false);
+    assert.equal(shouldStartDanmakuBgFallbackTimer(true, true, true, 0, 1), true);
+  });
+
+  it('guards #642 cross-file wiring and #642 x #645 sleep-timer PiP danmaku pause fusion (#642)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/core/danmaku/PipDanmakuRules.ets');
+    const ctrlSrc = read('entry/src/main/ets/core/danmaku/SystemPipDanmakuController.ets');
+    const overlaySrc = read('entry/src/main/ets/core/danmaku/DanmakuOverlay.ets');
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const inAppSrc = read('entry/src/main/ets/common/InAppPip.ets');
+    const dmSetSrc = read('entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const presetsSrc = read('entry/src/main/ets/core/storage/PrefsPresets.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    // Settings & persistence closure
+    assert.equal(keysSrc.includes("PIP_HIDE_DANMAKU: string = 'pipHideDanmaku'"), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PIP_HIDE_DANMAKU, cfg.pipHideDanmaku'), true);
+    assert.equal(presetsSrc.includes('cfg.pipHideDanmaku = def.pipHideDanmaku;'), true);
+    assert.equal(dmSetSrc.includes(".id('settings_pip_hide_danmaku_toggle')"), true);
+    assert.equal(regSrc.includes('画中画小窗不加载弹幕'), true);
+
+    // SystemPipDanmakuController uses NodeController + BuilderNode + independent DanmakuHitBridge + HitTestMode.None
+    assert.equal(ctrlSrc.includes('extends NodeController'), true);
+    assert.equal(ctrlSrc.includes('new BuilderNode<'), true);
+    assert.equal(ctrlSrc.includes('allowInBackground: true'), true);
+    assert.equal(ctrlSrc.includes('compactPipMode: true'), true);
+    assert.equal(ctrlSrc.includes('.hitTestBehavior(HitTestMode.None)'), true);
+    assert.equal(ctrlSrc.includes('oldNode.dispose()'), true);
+
+    // DanmakuOverlay supports secondary mirror bridge, allowInBackground & compactPipMode
+    assert.equal(overlaySrc.includes('setMirror(mirror: DanmakuHitBridge | null)'), true);
+    assert.equal(overlaySrc.includes('@Prop allowInBackground: boolean = false;'), true);
+    assert.equal(overlaySrc.includes('@Prop @Watch(\'onStyleChanged\') compactPipMode: boolean = false;'), true);
+    assert.equal(overlaySrc.includes('shouldStartDanmakuBgFallbackTimer('), true);
+
+    // AvPlayerController wires customUIController & rebinds when it changes + activeStatusChange
+    assert.equal(avSrc.includes('pipCfg.customUIController = customUIController;'), true);
+    assert.equal(avSrc.includes('shouldRebindPipControllerForCustomUi('), true);
+    assert.equal(avSrc.includes("ctrl.on('activeStatusChange'"), true);
+    assert.equal(avSrc.includes("ctrl.off('activeStatusChange')"), true);
+
+    // PlayerPage wires pipDmCtrl mirror, background sync, rebind on danmaku settings change, #645 sleep pause & dispose
+    assert.equal(playerSrc.includes('this.dmHitBridge.setMirror(this.pipDmCtrl.getBridge());'), true);
+    assert.equal(playerSrc.includes('this.shouldSyncSystemPipDanmakuInBackground()'), true);
+    assert.equal(playerSrc.includes('this.resolveSystemPipCustomUi()'), true);
+    assert.equal(playerSrc.includes('this.pipDmCtrl.dispose();'), true);
+
+    // InAppPipOverlay consumes pipHideDanmaku for BOTH in-app mini-window DanmakuOverlay AND System PiP customUIController + #645 sleep badge/stop fusion
+    assert.equal(inAppSrc.includes('this.dmHitBridge.setMirror(this.pipDmCtrl.getBridge());'), true);
+    assert.equal(inAppSrc.includes(".id('pip_danmaku_overlay')"), true);
+    assert.equal(inAppSrc.includes(".id('pip_sleep_badge')"), true);
+    assert.equal(inAppSrc.includes('shouldEnablePipDanmaku({'), true);
+    assert.equal(inAppSrc.includes('shouldSyncDanmakuClockInBackground({'), true);
+    assert.equal(inAppSrc.includes('this.resolveSystemPipCustomUi()'), true);
+    assert.equal(inAppSrc.includes('this.pipDmCtrl.setPlaying(false);'), true, '#642 x #645 sleep-timer stop must pause System PiP danmaku in InAppPip');
+    assert.equal(inAppSrc.includes('this.pipDmCtrl.dispose();'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PipDanmakuRules.ets', rulesSrc],
+      ['SystemPipDanmakuController.ets', ctrlSrc],
+      ['DanmakuOverlay.ets', overlaySrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['InAppPip.ets', inAppSrc],
+      ['SettingsDanmakuPage.ets', dmSetSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes + All-23-Settings-Pages onSizeChange Sweep (#643)
+// ============================================================================
+describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', () => {
+  it('enables transition renderGroup only on static surfaces and disables it on live video or pushing bloom settings (#643)', () => {
+    assert.equal(isBloomEnterNavRoute('settings'), true);
+    assert.equal(isBloomEnterNavRoute('settings_appearance'), true);
+    assert.equal(isBloomEnterNavRoute('dynamic_detail'), false);
+    assert.equal(isBloomEnterNavRoute('player'), false);
+    assert.equal(isBloomEnterNavRoute(''), false);
+
+    // Live video routes must never be offscreen-rasterized via renderGroup
+    for (const liveRoute of ['player', 'story', 'live']) {
+      assert.equal(shouldEnableTransitionRenderGroup(liveRoute, true, false), false);
+      assert.equal(shouldEnableTransitionRenderGroup(liveRoute, true, true), false);
+      assert.equal(shouldEnableTransitionRenderGroup(liveRoute, false, false), false);
+      assert.equal(shouldEnableTransitionRenderGroup(liveRoute, false, true), false);
+    }
+
+    // Settings bloom pages: PUSH toSurface runs per-card bloom -> no renderGroup; POP fromSurface is static -> renderGroup on
+    assert.equal(shouldEnableTransitionRenderGroup('settings', true, false), false);
+    assert.equal(shouldEnableTransitionRenderGroup('settings_player', true, false), false);
+    assert.equal(shouldEnableTransitionRenderGroup('settings', false, true), true);
+    assert.equal(shouldEnableTransitionRenderGroup('settings_player', false, true), true);
+
+    // ShellPage ('') and static detail routes ('dynamic_detail', 'up_space'): cache offscreen bitmap on push & pop
+    assert.equal(shouldEnableTransitionRenderGroup('', true, true), true);
+    assert.equal(shouldEnableTransitionRenderGroup('', false, false), true);
+    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', true, false), true);
+    assert.equal(shouldEnableTransitionRenderGroup('dynamic_detail', false, true), true);
+    assert.equal(shouldEnableTransitionRenderGroup('up_space', true, false), true);
+
+    // Tightened spring choreography avoids sluggish tail while keeping vivid spring quality
+    const bal = resolveNavPageChoreography(PAGE_SPEED_BALANCED, PAGE_MOTION_VIVID, false);
+    const fast = resolveNavPageChoreography(PAGE_SPEED_FAST, PAGE_MOTION_VIVID, false);
+    const darkBal = resolveNavPageChoreography(PAGE_SPEED_BALANCED, PAGE_MOTION_VIVID, true);
+    assert.ok(bal.push.nominalMs <= 320, `balanced push nominal should be crisp, got ${bal.push.nominalMs}`);
+    assert.ok(bal.pop.nominalMs <= 300, `balanced pop nominal should be crisp, got ${bal.pop.nominalMs}`);
+    assert.ok(fast.push.nominalMs <= 180, `fast push nominal should be snappy, got ${fast.push.nominalMs}`);
+    assert.ok(bal.navTimeoutMs <= 1000, `balanced timeout should be compact, got ${bal.navTimeoutMs}`);
+    assert.ok(darkBal.enterSlideDamping >= 0.90, `dark surface slide damping should avoid tail jitter, got ${darkBal.enterSlideDamping}`);
+  });
+
+  it('supports zero-scroll-callback BloomWaveTracker.recordSize and post-settle short-circuit (#643)', () => {
+    const tracker = new BloomWaveTracker();
+    tracker.recordSize('c0', { width: 360, height: 100 });
+    tracker.recordSize('cTall', { width: 360, height: 520 });
+    assert.equal(tracker.isSettled(), false);
+    assert.equal(tracker.scaleCenterY('c0'), '50%');
+    assert.equal(tracker.scaleCenterY('cTall'), '180vp');
+
+    tracker.markSettled();
+    assert.equal(tracker.isSettled(), true);
+    tracker.recordSize('cLateTall', { width: 360, height: 640 });
+    tracker.record('cLate', { width: 360, height: 240, position: { x: 0, y: 0 }, globalPosition: { x: 0, y: 800 } } as Area);
+    assert.equal(tracker.scaleCenterY('cLateTall'), '50%');
+    assert.equal(tracker.distanceOf('cLate', 120), 120);
+
+    tracker.reset();
+    assert.equal(tracker.isSettled(), false);
+    assert.equal(tracker.scaleCenterY('cTall'), '50%');
+  });
+
+  it('memoizes tokenizeRichTextCached by content + emoteRev + jumpLinks and invalidates cleanly (#643)', () => {
+    clearRichTextTokenCacheForTests();
+    const links = [{ key: 'BV1xx411c7mD', title: 'BV1xx411c7mD', url: 'https://www.bilibili.com/video/BV1xx411c7mD', kind: 'video' }];
+    const t1 = tokenizeRichTextCached('你好 [doge] 看 BV1xx411c7mD', links, true, false, 0, 1);
+    const t2 = tokenizeRichTextCached('你好 [doge] 看 BV1xx411c7mD', links, true, false, 0, 1);
+    assert.equal(t1, t2, 'identical inputs must return cached token array reference in O(1)');
+
+    const t3 = tokenizeRichTextCached('你好 [doge] 看 BV1xx411c7mD', links, true, false, 0, 2);
+    assert.notEqual(t1, t3, 'emoteRev bump must invalidate cached tokens');
+    assert.deepEqual(t3, tokenizeRichText('你好 [doge] 看 BV1xx411c7mD', links, true, false, 0));
+
+    const tPlain = tokenizeRichTextCached('普通评论无链接', [], true, false, 0, 1);
+    assert.equal(tPlain, tokenizeRichTextCached('普通评论无链接', [], true, false, 0, 1));
+    clearRichTextTokenCacheForTests();
+  });
+
+  it('guards #643 anti-jank wiring across transitions, all 23 Settings pages, Home feed, avatars, comments & InAppPip (#643)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/common/PageTransitionPolicy.ets');
+    const engineSrc = read('entry/src/main/ets/common/PageTransitionEngine.ets');
+    const motionSrc = read('entry/src/main/ets/common/Motion.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const widgetsSrc = read('entry/src/main/ets/feature/settings/SettingsWidgets.ets');
+    const morphSrc = read('entry/src/main/ets/feature/home/MorphVideoCard.ets');
+    const homeSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const emoteApiSrc = read('entry/src/main/ets/core/api/BiliEmoteApi.ets');
+    const avatarSrc = read('entry/src/main/ets/common/CachedAvatarImage.ets');
+    const verifySrc = read('entry/src/main/ets/common/OfficialVerifyBadge.ets');
+    const linkSrc = read('entry/src/main/ets/common/CommentLinkHelper.ets');
+    const richSrc = read('entry/src/main/ets/common/RichEmoteText.ets');
+    const playerCmtSrc = read('entry/src/main/ets/feature/player/PlayerCommentTab.ets');
+    const dynDetailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+
+    // 1. PageTransitionEngine GPU rasterization & zero-SaveLayer dark push
+    assert.equal(engineSrc.includes('setRenderGroup(enabled: boolean): void'), true);
+    assert.equal(engineSrc.includes('this.attribute.renderGroup(enabled)'), true);
+    assert.equal(engineSrc.includes('shouldEnableTransitionRenderGroup('), true);
+    assert.equal(engineSrc.includes('fromSurface.setRenderGroup(false)'), true);
+    assert.equal(engineSrc.includes('toSurface.setRenderGroup(false)'), true);
+
+    // 2. SettingsPage zero scroll-frame onAreaChange + lightweight card shadow + bloom settle + ALL 22 sibling Settings pages pure wave.record -> recordSize sweep
+    assert.equal(settingsSrc.includes('.onAreaChange('), false, 'SettingsPage must replace all Scroll onAreaChange with onSizeChange');
+    assert.equal(settingsSrc.includes('this.wave.recordSize('), true);
+    assert.equal(settingsSrc.includes('bloomSettled'), true);
+    assert.equal(settingsSrc.includes('onScrollStart(() =>'), true);
+    assert.equal(widgetsSrc.includes('Mat.feedCardShadow('), true, 'settingsGroupShadow must use lightweight feedCardShadow');
+    assert.equal(widgetsSrc.includes('.onSizeChange('), true, 'SettingsHeader must use onSizeChange');
+
+    const pureWaveRecordRe = /\.onAreaChange\(\s*\([^)]*\)\s*=>\s*\{\s*this\.wave\.record\([^)]*\);\s*\}\s*\)/;
+    const settingsDir = path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings');
+    const settingsFiles = fs.readdirSync(settingsDir).filter((f) => f.endsWith('.ets'));
+    let sweptSubpageCount = 0;
+    for (const f of settingsFiles) {
+      const src = fs.readFileSync(path.join(settingsDir, f), 'utf8');
+      assert.equal(pureWaveRecordRe.test(src), false, `${f} must not keep pure wave.record onAreaChange callbacks (use onSizeChange + wave.recordSize)`);
+      if (src.includes('this.wave.recordSize(')) {
+        sweptSubpageCount += 1;
+      }
+    }
+    assert.ok(sweptSubpageCount >= 23, `expected all 23 Settings pages to use wave.recordSize, got ${sweptSubpageCount}`);
+
+    // 3. Home feed scroll-idle deferral & MorphVideoCard reuse guard + plan caches
+    assert.equal(morphSrc.includes('if (this.morphArmed || this.morphActive)'), true, 'MorphVideoCard reuse must only arm morph-suppression timer when a morph was active');
+    assert.equal(morphSrc.includes('HomeRcmdCache.isUserScrolling()'), true, 'MorphVideoCard must skip append enter animation while scrolling');
+    assert.equal(homeSrc.includes('flushPendingScrollMetaSync()'), true, 'HomeFeedCanvas must defer follow/pubdate/snapshot sync until scroll stops');
+    assert.equal(homeSrc.includes('pendingScrollPubdateItems'), true);
+
+    // 4. Avatar async decode + bounded sourceSize + rich text token cache + timestamp memoization
+    assert.equal(avatarSrc.includes('.syncLoad(this.isLocalUri)'), false, 'CachedAvatarImage must not force synchronous decode on main thread');
+    assert.equal(avatarSrc.includes('.syncLoad(false)'), true);
+    assert.equal(verifySrc.includes('.autoResize(true)'), true);
+    assert.equal(verifySrc.includes('.sourceSize({'), true);
+    assert.equal(emoteApiSrc.includes('static isRemoteLoaded(): boolean'), true);
+    assert.equal(richSrc.includes('tokenizeRichTextCached('), true);
+    assert.equal(richSrc.includes('.onAreaChange('), false, 'CommentTimestampBar must use onSizeChange instead of onAreaChange');
+
+    // 5. Video & Dynamic comment virtualization + @Reusable + PlayerPage fling fast-path & InAppPip defer
+    assert.equal(playerCmtSrc.includes('struct PlayerCommentRowCard'), true);
+    assert.equal(playerCmtSrc.includes(".reuseId('pcmt_row')"), true);
+    assert.equal(playerCmtSrc.includes('.cachedCount(8)'), true);
+    assert.equal(dynDetailSrc.includes('struct DynDetailCommentRowCard'), true);
+    assert.equal(dynDetailSrc.includes(".reuseId('dynd_cmt_row')"), true);
+    assert.equal(dynDetailSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(dynDetailSrc.includes('.cachedCount(8)'), true);
+    assert.equal(dynDetailSrc.includes('.onAreaChange('), false, 'DynamicDetailPage must replace Scroll onAreaChange with List onSizeChange');
+    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('pip.postPushSync'"), true, 'PlayerPage must defer post-push rotation/sensor IPC on InAppPip expand');
+    assert.equal(playerSrc.includes('scrollSource === ScrollSource.FLING || scrollSource === ScrollSource.SCROLL_BAR_FLING'), true);
+
+    // 6. Global zero-Emoji gate on all #643 touched files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PageTransitionPolicy.ets', policySrc],
+      ['PageTransitionEngine.ets', engineSrc],
+      ['Motion.ets', motionSrc],
+      ['SettingsPage.ets', settingsSrc],
+      ['SettingsWidgets.ets', widgetsSrc],
+      ['MorphVideoCard.ets', morphSrc],
+      ['HomeFeedCanvas.ets', homeSrc],
+      ['BiliEmoteApi.ets', emoteApiSrc],
+      ['CachedAvatarImage.ets', avatarSrc],
+      ['OfficialVerifyBadge.ets', verifySrc],
+      ['CommentLinkHelper.ets', linkSrc],
+      ['RichEmoteText.ets', richSrc],
+      ['PlayerCommentTab.ets', playerCmtSrc],
+      ['DynamicDetailPage.ets', dynDetailSrc]
+    ] as const) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 264: Story Comment Sheet Dismiss/Reopen Session Cache & Scroll Position Restore (#644)
+// ============================================================================
+describe('Suite 264: Story Comment Sheet Dismiss/Reopen Session Cache & Scroll Position Restore (#644)', () => {
+  const makeComment = (rpid: string, oid: string = 'aid100'): any => ({
+    rpid,
+    oid,
+    type: 1,
+    mid: 1001,
+    uname: 'u_' + rpid,
+    avatar: '',
+    content: 'comment_' + rpid,
+    likeCount: 1,
+    isLiked: false,
+    replyCount: 0,
+    ctime: 1700000000,
+    location: '',
+    level: 4,
+    isTop: false,
+    subReplies: []
+  });
+
+  const makeFilterCtx = (
+    loginCookieMid: number = 12345,
+    aiFilterMode: string = 'fold',
+    aiConfigSig: string = 'fold|70',
+    dropFilterSig: string = 'drop0',
+    blockedMids: number[] = []
+  ) => ({
+    loginCookieMid,
+    aiFilterMode,
+    aiConfigSig,
+    dropFilterSig,
+    blocklistSnap: buildLocalBlocklistSnapshot([], blockedMids)
+  });
+
+  it('captures semantic+geometric main-comment scroll snapshots with top deadzone, micro-scroll, deep anchor & footer support (#644)', () => {
+    const items = [makeComment('c0'), makeComment('c1'), makeComment('c2'), makeComment('c3')];
+
+    assert.equal(captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 0, true, 10, 0), null);
+    assert.equal(captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 0, true, -0.5, 0.5), null);
+    assert.equal(captureStoryCommentScrollSnapshot('  ', STORY_COMMENT_SORT_HOT, items, 2, true, -20, 300), null);
+    assert.equal(captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, [], 2, true, -20, 300), null);
+
+    const micro = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 0, true, 5, 5);
+    assert.ok(micro !== null);
+    assert.equal(micro!.anchorKind, 'comment');
+    assert.equal(micro!.anchorRpid, 'c0');
+    assert.equal(micro!.listIndex, 0);
+    assert.equal(micro!.itemTopY, 5);
+    assert.equal(micro!.yOffset, 5);
+
+    const deep = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_TIME, items, 2, true, -34, 420);
+    assert.ok(deep !== null);
+    assert.equal(deep!.oid, 'aid100');
+    assert.equal(deep!.sortMode, STORY_COMMENT_SORT_TIME);
+    assert.equal(deep!.anchorKind, 'comment');
+    assert.equal(deep!.anchorRpid, 'c2');
+    assert.equal(deep!.listIndex, 2);
+    assert.equal(deep!.hasItemTopY, true);
+    assert.equal(deep!.itemTopY, -34);
+
+    const footer = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 4, true, 0, 800);
+    assert.ok(footer !== null);
+    assert.equal(footer!.anchorKind, 'footer');
+    assert.equal(footer!.anchorRpid, '');
+  });
+
+  it('resolves restore target with exact rpid re-anchoring across mutations, safe deleted fallback, and strict oid/sort isolation (#644)', () => {
+    const items = [makeComment('c0'), makeComment('c1'), makeComment('c2'), makeComment('c3')];
+    const snap = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 2, true, -28, 380);
+    assert.ok(snap !== null);
+
+    assert.equal(resolveStoryCommentScrollRestoreTarget(snap, 'aid999', STORY_COMMENT_SORT_HOT, items).shouldRestore, false);
+    assert.equal(resolveStoryCommentScrollRestoreTarget(snap, 'aid100', STORY_COMMENT_SORT_TIME, items).shouldRestore, false);
+
+    const afterBlock = [makeComment('c1'), makeComment('c2'), makeComment('c3')];
+    const exact = resolveStoryCommentScrollRestoreTarget(snap, 'aid100', STORY_COMMENT_SORT_HOT, afterBlock);
+    assert.equal(exact.shouldRestore, true);
+    assert.equal(exact.targetIndex, 1);
+    assert.equal(exact.exactAnchorMatch, true);
+    assert.equal(exact.hasItemTopY, true);
+    assert.equal(exact.itemTopY, -28);
+
+    const afterDeleteAnchor = [makeComment('c0'), makeComment('c1')];
+    const fallback = resolveStoryCommentScrollRestoreTarget(snap, 'aid100', STORY_COMMENT_SORT_HOT, afterDeleteAnchor, true);
+    assert.equal(fallback.shouldRestore, true);
+    assert.equal(fallback.targetIndex, 2);
+    assert.equal(fallback.exactAnchorMatch, false);
+    assert.equal(fallback.hasItemTopY, false);
+
+    const micro = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 0, true, 5, 5);
+    const microTarget = resolveStoryCommentScrollRestoreTarget(micro, 'aid100', STORY_COMMENT_SORT_HOT, items);
+    assert.equal(microTarget.shouldRestore, true);
+    assert.equal(microTarget.targetIndex, 0);
+    assert.equal(microTarget.hasItemTopY, true);
+    assert.equal(microTarget.itemTopY, 5);
+
+    assert.equal(computeStoryCommentScrollRefineDeltaVp(10, -28, 120, 500), 38);
+    assert.equal(computeStoryCommentScrollRefineDeltaVp(10, 5, 120, 500), 5);
+    assert.equal(computeStoryCommentScrollRefineDeltaVp(10.3, 9.8, 120, 500), 0);
+    assert.equal(computeStoryCommentScrollRefineDeltaVp(0, -4000, 100, 460), 460);
+  });
+
+  it('preserves pendingRestore across rapid reopen/close, honors live scroll-back-to-top, and protects detached teardown (#644)', () => {
+    const items = [makeComment('c0'), makeComment('c1'), makeComment('c2')];
+    const snap = captureStoryCommentScrollSnapshot('aid100', STORY_COMMENT_SORT_HOT, items, 2, true, -24, 320);
+    const pane = createStoryCommentPaneScrollState();
+
+    pane.pendingRestore = cloneStoryCommentScrollSnapshot(snap);
+    pane.listViewportH = 500;
+    const preservedPending = selectStoryCommentScrollSnapshotForSave(pane, true, null);
+    assert.deepEqual(preservedPending, snap);
+
+    pane.pendingRestore = null;
+    pane.lastCaptured = cloneStoryCommentScrollSnapshot(snap);
+    assert.equal(selectStoryCommentScrollSnapshotForSave(pane, true, null), null);
+
+    assert.deepEqual(selectStoryCommentScrollSnapshotForSave(pane, false, null), snap);
+    pane.listViewportH = 0;
+    assert.deepEqual(selectStoryCommentScrollSnapshotForSave(pane, true, null), snap);
+
+    clearStoryCommentPaneScrollAnchor(pane);
+    assert.equal(pane.liveStartIndex, 0);
+    assert.equal(pane.pendingRestore, null);
+    assert.equal(pane.lastCaptured, null);
+    resetStoryCommentPaneScrollState(pane);
+    assert.equal(pane.listViewportH, 0);
+  });
+
+  it('validates cache against login/filter/blocklist changes and enforces bounded LRU per-oid isolation (#644)', () => {
+    const store = new StoryCommentSessionStore(STORY_COMMENT_CACHE_MAX_OIDS);
+    assert.equal(STORY_COMMENT_CACHE_MAX_OIDS, 3);
+
+    const makeSession = (oid: string, rpid: string, filterCtx = makeFilterCtx()) => {
+      const hot = createEmptyStoryCommentFeedCache(STORY_COMMENT_SORT_HOT);
+      hot.loaded = true;
+      hot.page = 2;
+      hot.comments = [makeComment(rpid + '_0', oid), makeComment(rpid + '_1', oid)];
+      hot.scroll = captureStoryCommentScrollSnapshot(oid, STORY_COMMENT_SORT_HOT, hot.comments, 1, true, -18, 160);
+      return {
+        oid,
+        hot,
+        time: createEmptyStoryCommentFeedCache(STORY_COMMENT_SORT_TIME),
+        commentServerTotal: 42,
+        commentClosed: false,
+        expandedCommentIds: ['sm_' + rpid + '_0'],
+        unfoldedAiCommentIds: [],
+        lastJumpedKey: '',
+        lastJumpedSec: -1,
+        filterCtx
+      };
+    };
+
+    const s1 = makeSession('oid_1', 'a');
+    store.put(s1);
+    s1.hot.comments.push(makeComment('mutated', 'oid_1'));
+    assert.equal(store.get('oid_1')!.hot.comments.length, 2);
+
+    store.put(makeSession('oid_2', 'b'));
+    store.put(makeSession('oid_3', 'c'));
+    assert.ok(store.get('oid_1') !== null);
+    store.put(makeSession('oid_4', 'd'));
+    assert.equal(store.size(), 3);
+    assert.equal(store.get('oid_2'), null);
+    assert.ok(store.get('oid_1') !== null);
+    assert.ok(store.get('oid_3') !== null);
+    assert.ok(store.get('oid_4') !== null);
+
+    const baseSession = makeSession('oid_v', 'v', makeFilterCtx(100, 'fold', 'fold|70', 'drop0', [10]));
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(100, 'fold', 'fold|70', 'drop0', [10])), 'reuse');
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(200, 'fold', 'fold|70', 'drop0', [10])), 'invalidate_reload');
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(100, 'fold', 'fold|70', 'drop0', [10, 20])), 'filter_local_blocks');
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(100, 'fold', 'fold|70', 'drop0', [])), 'invalidate_reload');
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(100, 'tag', 'tag|70', 'drop0', [10])), 'reapply_ai_filter');
+    assert.equal(resolveStoryCommentCacheValidation(baseSession, makeFilterCtx(100, 'fold', 'fold|70', 'drop1', [10])), 'invalidate_reload');
+
+    const ctrl = new StoryCommentSheetController();
+    let captureCount = 0;
+    const tok = ctrl.attach({
+      hasSubOrEmote: () => false,
+      handleDismissBackGesture: () => false,
+      handleBackPress: () => false,
+      resetOnDismiss: () => {},
+      captureBeforeDismiss: () => { captureCount += 1; }
+    });
+    ctrl.saveSession(baseSession);
+    ctrl.captureBeforeDismiss();
+    assert.equal(captureCount, 1);
+    ctrl.resetOnDismiss();
+    ctrl.detach(tok);
+    assert.ok(ctrl.getSession('oid_v') !== null);
+    ctrl.dispose();
+    assert.equal(ctrl.getSession('oid_v'), null);
+  });
+
+  it('wires StoryCommentSessionCache across StoryPage and StoryCommentSheet with zero Emoji (#644)', () => {
+    const cacheSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSessionCache.ets'), 'utf8');
+    const sheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(pageSrc.includes('this.commentCtrl.captureBeforeDismiss();'), true);
+    assert.equal(pageSrc.includes('this.commentCtrl.dispose();'), true);
+    assert.equal(sheetSrc.includes('restoreOrLoadForOid(this.oid)'), true);
+    assert.equal(sheetSrc.includes('captureSessionToController('), true);
+    assert.equal(sheetSrc.includes('initialIndex: this.resolveInitialListIndex()'), true);
+    assert.equal(sheetSrc.includes('.onScrollIndex((start: number, _end: number) => {'), true);
+    assert.equal(sheetSrc.includes('.onScrollStop(() => {'), true);
+    assert.equal(sheetSrc.includes('computeStoryCommentScrollRefineDeltaVp('), true);
+    assert.equal(sheetSrc.includes('resolveStoryCommentCacheValidation('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryCommentSessionCache.ets', cacheSrc],
+      ['StoryCommentSheet.ets', sheetSrc],
+      ['StoryPage.ets', pageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

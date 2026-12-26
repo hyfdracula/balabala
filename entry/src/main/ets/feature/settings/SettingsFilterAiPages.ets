@@ -1050,7 +1050,7 @@ export struct SettingsHomeFilterPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_master', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_master', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_master', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.funnel'),
@@ -1125,7 +1125,7 @@ export struct SettingsHomeFilterPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_quality', 160)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_quality', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_quality', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.star_trophy'),
@@ -1215,7 +1215,7 @@ export struct SettingsHomeFilterPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_scope', 360)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_scope', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_scope', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.flame'),
@@ -1317,14 +1317,14 @@ export struct SettingsHomeFilterPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_scope', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_scope', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_scope', n); })
 
             SettingsGroupTitle({
               label: 'UP 名单',
               entered: this.entered,
               distanceVp: this.cardDist('g_ups', 560)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ups', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ups', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.person_badge_nosign'),
@@ -1378,14 +1378,14 @@ export struct SettingsHomeFilterPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_ups', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_ups', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_ups', n); })
 
             SettingsGroupTitle({
               label: '标题与分区',
               entered: this.entered,
               distanceVp: this.cardDist('g_kw_zone', 720)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_kw_zone', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_kw_zone', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.doc_text_badge_nosign'),
@@ -1468,14 +1468,14 @@ export struct SettingsHomeFilterPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_kw_zone', 760), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_kw_zone', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_kw_zone', n); })
 
             SettingsGroupTitle({
               label: '筛选方案',
               entered: this.entered,
               distanceVp: this.cardDist('g_profile', 900)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_profile', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_profile', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.bookmark'),
@@ -1512,7 +1512,7 @@ export struct SettingsHomeFilterPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_profile', 940), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_profile', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_profile', n); })
 
             Blank().height(this.bottomInset + 24)
           }

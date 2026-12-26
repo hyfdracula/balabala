@@ -165,6 +165,7 @@ export class StorageKeys {
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
   static readonly STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku';
+  static readonly PIP_HIDE_DANMAKU: string = 'pipHideDanmaku';
   static readonly STORY_COMPLETE_MODE: string = 'storyCompleteMode';
   static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';

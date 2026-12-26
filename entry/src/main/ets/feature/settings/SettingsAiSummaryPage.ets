@@ -348,7 +348,7 @@ export struct SettingsAiSummaryPage {
                     this.setAiTabShown(true);
                   }
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_ai_tab_hidden', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('b_ai_tab_hidden', n); })
               }
 
               // 1. 总开关与播放页标签联动
@@ -357,7 +357,7 @@ export struct SettingsAiSummaryPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_ai_master', 20)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ai_master', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ai_master', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.wand_and_stars'),
@@ -461,7 +461,7 @@ export struct SettingsAiSummaryPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_ai_provider', 220)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ai_provider', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ai_provider', n); })
               Column() {
                 Row({ space: 10 }) {
                   VividSpinIcon({
@@ -543,7 +543,7 @@ export struct SettingsAiSummaryPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_ai_api', 380)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ai_api', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ai_api', n); })
               Column() {
                 Row({ space: 10 }) {
                   VividSpinIcon({
@@ -728,7 +728,7 @@ export struct SettingsAiSummaryPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_ai_prompt', 560)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ai_prompt', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ai_prompt', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_lightbulb_max'),
@@ -849,7 +849,7 @@ export struct SettingsAiSummaryPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_asr', 740)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_asr', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_asr', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.mic'),

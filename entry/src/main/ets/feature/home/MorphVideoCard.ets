@@ -128,15 +128,37 @@ export struct MorphVideoCard {
   private popupArmTimer: number = -1;
   private cachedRectKey: string = '';
   private cachedRect: CardRect | null = null;
+  private cachedBoxKey: string = '';
+  private cachedBox: HomeFeedCardBoxLayout | null = null;
+  private cachedTopLeftKey: string = '';
+  private cachedTopLeft: TopLeftBadgePlan | null = null;
+  private cachedPubTimeKey: string = '';
+  private cachedPubTime: CoverPubTimePlan | null = null;
+  private cachedViewCountKey: string = '';
+  private cachedViewCount: CoverViewCountPlan | null = null;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
+  private clearPlanCaches(): void {
+    this.cachedRectKey = '';
+    this.cachedRect = null;
+    this.cachedBoxKey = '';
+    this.cachedBox = null;
+    this.cachedTopLeftKey = '';
+    this.cachedTopLeft = null;
+    this.cachedPubTimeKey = '';
+    this.cachedPubTime = null;
+    this.cachedViewCountKey = '';
+    this.cachedViewCount = null;
+  }
+
   private armAppendEnterIfNeeded(): void {
     const order: number = this.lookupAppendOrder(this.item.id);
-    if (order >= 0 && order < 12 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
+    if (order >= 0 && order < 12 && !HomeRcmdCache.isUserScrolling() &&
+      Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
       this.appendOrder = order;
       this.appendRevealed = false;
       this.appendRevealTimer = setTimeout(() => {
@@ -182,22 +204,27 @@ export struct MorphVideoCard {
     this.latchedFaceSrc = '';
     this.appendOrder = -1;
     this.appendRevealed = true;
-    this.cachedRectKey = '';
-    this.cachedRect = null;
-    // 复用节点在原 RenderNode 上残留上一张被回收旧卡的绝对坐标；首帧必须禁掉 morph 隐式动画以瞬间贴位，
-    // 防止保留上次推荐刷新、删卡补位或切列扩容时卡片从旧位置（屏底/对列）跨屏飞行并引发大段空白回弹。
-    this.reuseMorphSuppressed = true;
-    this.reuseMorphClearTimer = setTimeout(() => {
-      this.reuseMorphClearTimer = -1;
+    this.clearPlanCaches();
+    // 仅在切列变形/重排动画期抑制复用节点的首帧位移动画；常规滚动期 morphArmed 本身为 false，
+    // 绝不无谓置位 @State reuseMorphSuppressed 并挂 48ms 定时器触发全卡二次重绘。
+    if (this.morphArmed || this.morphActive) {
+      this.reuseMorphSuppressed = true;
+      this.reuseMorphClearTimer = setTimeout(() => {
+        this.reuseMorphClearTimer = -1;
+        this.reuseMorphSuppressed = false;
+      }, 48);
+    } else if (this.reuseMorphSuppressed) {
       this.reuseMorphSuppressed = false;
-    }, 48);
+    }
     this.syncLatchedMedia(true, true);
     this.armAppendEnterIfNeeded();
   }
 
   aboutToRecycle(): void {
     this.clearAllTimers();
-    this.reuseMorphSuppressed = true;
+    if (this.morphArmed || this.morphActive) {
+      this.reuseMorphSuppressed = true;
+    }
     this.menuOpen = false;
     this.dislikeMenuOpen = false;
     this.touchWarmed = false;
@@ -239,8 +266,7 @@ export struct MorphVideoCard {
   }
 
   private onItemChange(): void {
-    this.cachedRectKey = '';
-    this.cachedRect = null;
+    this.clearPlanCaches();
     this.syncLatchedMedia(false, false);
   }
 
@@ -363,9 +389,9 @@ export struct MorphVideoCard {
   }
 
   private topLeftBadgePlan(): TopLeftBadgePlan {
-    const _fRev: number = this.followUpRev;
-    const _cRev: number = this.chargeVideoRev;
-    if (_fRev < -1 || _cRev < -1) {
+    const fRev: number = this.followUpRev;
+    const cRev: number = this.chargeVideoRev;
+    if (fRev < -1 || cRev < -1) {
       return {
         showCharge: false,
         chargeCompact: false,
@@ -374,8 +400,16 @@ export struct MorphVideoCard {
         secondaryBadgeText: ''
       };
     }
-    return FollowedUpLabel.resolveTopLeftBadges(this.item, {
-      authTag: BiliHttp.authIdentityTag(),
+    const cw: number = Math.round(this.coverWidthVp());
+    const authTag: string = BiliHttp.authIdentityTag();
+    const key: string = this.item.id + '|' + String(fRev) + '|' + String(cRev) + '|' + authTag + '|' +
+      (this.guestRcmdMode ? '1' : '0') + '|' + (this.showRcmdReason ? '1' : '0') + '|' +
+      (this.enableFollowBadge ? '1' : '0') + '|' + this.layoutMode + '|' + String(cw);
+    if (this.cachedTopLeft !== null && this.cachedTopLeftKey === key) {
+      return this.cachedTopLeft;
+    }
+    const plan: TopLeftBadgePlan = FollowedUpLabel.resolveTopLeftBadges(this.item, {
+      authTag: authTag,
       guestRcmdMode: this.guestRcmdMode,
       showRcmdReason: this.showRcmdReason,
       enableFollowBadge: this.enableFollowBadge,
@@ -383,8 +417,11 @@ export struct MorphVideoCard {
       isChargeBadgeText: ChargeContentLabel.isChargeBadgeText(this.item.badgeText),
       compactGrid: this.layoutMode === 'grid3',
       isCompactCover: this.isCompactCoverOverlay(),
-      coverWidthVp: this.coverWidthVp()
+      coverWidthVp: cw
     });
+    this.cachedTopLeftKey = key;
+    this.cachedTopLeft = plan;
+    return plan;
   }
 
   private hasTopLeftOverlay(): boolean {
@@ -420,26 +457,45 @@ export struct MorphVideoCard {
   }
 
   private coverPubTimePlan(): CoverPubTimePlan {
-    return resolveCoverPubTimePlan({
+    const pub: number = this.effectivePubdate();
+    const cw: number = Math.round(this.coverWidthVp());
+    const key: string = this.item.id + '|' + (this.showCoverPubTime ? '1' : '0') + '|' + String(pub) + '|' +
+      (this.item.isLive ? '1' : '0') + '|' + this.layoutMode + '|' + String(cw);
+    if (this.cachedPubTime !== null && this.cachedPubTimeKey === key) {
+      return this.cachedPubTime;
+    }
+    const plan: CoverPubTimePlan = resolveCoverPubTimePlan({
       enabled: this.showCoverPubTime,
-      pubdate: this.effectivePubdate(),
+      pubdate: pub,
       isLive: this.item.isLive,
       allowCoverPubTime: true,
-      coverWidthVp: this.coverWidthVp(),
+      coverWidthVp: cw,
       compactGrid: this.layoutMode === 'grid3',
       isCompactCover: this.isCompactCoverOverlay()
     });
+    this.cachedPubTimeKey = key;
+    this.cachedPubTime = plan;
+    return plan;
   }
 
   private coverViewCountPlan(): CoverViewCountPlan {
-    return resolveCoverViewCountPlan({
+    const cw: number = Math.round(this.coverWidthVp());
+    const key: string = this.item.id + '|' + (this.showCoverViewCount ? '1' : '0') + '|' +
+      String(this.item.viewCount) + '|' + (this.item.isLive ? '1' : '0') + '|' + this.layoutMode + '|' + String(cw);
+    if (this.cachedViewCount !== null && this.cachedViewCountKey === key) {
+      return this.cachedViewCount;
+    }
+    const plan: CoverViewCountPlan = resolveCoverViewCountPlan({
       enabled: this.showCoverViewCount,
       viewCount: this.item.viewCount,
       isLive: this.item.isLive,
-      coverWidthVp: this.coverWidthVp(),
+      coverWidthVp: cw,
       compactGrid: this.layoutMode === 'grid3',
       isCompactCover: this.isCompactCoverOverlay()
     });
+    this.cachedViewCountKey = key;
+    this.cachedViewCount = plan;
+    return plan;
   }
 
   private showBottomPubdateText(): boolean {
@@ -522,9 +578,19 @@ export struct MorphVideoCard {
   }
 
   private homeCardBox(): HomeFeedCardBoxLayout {
+    const winW: number = Math.round(this.feedWinWidthVp);
+    const key: string = this.playerInfoBoxStyle + '|' + this.layoutMode + '|' + String(winW);
+    if (this.cachedBox !== null && this.cachedBoxKey === key) {
+      return this.cachedBox;
+    }
     const basePad: number = resolvePagePad(this.feedWinWidthVp);
     const listCols: number = this.layoutMode === 'list' ? HomeLayoutCalc.colsFor('list', this.feedWinWidthVp) : 1;
-    return resolveHomeFeedCardBoxLayout(this.playerInfoBoxStyle, this.layoutMode, this.feedWinWidthVp, basePad, listCols);
+    const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(
+      this.playerInfoBoxStyle, this.layoutMode, this.feedWinWidthVp, basePad, listCols
+    );
+    this.cachedBoxKey = key;
+    this.cachedBox = box;
+    return box;
   }
 
   private cardShellBg(): ResourceColor {

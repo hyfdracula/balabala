@@ -1953,7 +1953,7 @@ export struct SettingsAppearancePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_theme', 0)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_theme', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_theme', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -2050,7 +2050,7 @@ export struct SettingsAppearancePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_scale', 110)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_scale', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_scale', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -2103,7 +2103,7 @@ export struct SettingsAppearancePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_motion', 140)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_motion', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_motion', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -2136,14 +2136,14 @@ export struct SettingsAppearancePage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_motion', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_motion', n); })
 
               SettingsGroupTitle({
                 label: '首页与卡片',
                 entered: this.entered,
                 distanceVp: this.cardDist('g_ui', 340)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_ui', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_ui', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -2212,7 +2212,7 @@ export struct SettingsAppearancePage {
                   entered: this.entered,
                   distanceVp: this.cardDist('g_dock', 500)
                 })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dock', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dock', n); })
 
                 Column() {
                   SettingsLinkRow({
@@ -2474,7 +2474,7 @@ export struct SettingsAppearancePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_hap', 700)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_hap', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_hap', n); })
 
               Column() {
                 SettingsToggleRow({

@@ -89,6 +89,7 @@ import {
   appendUniqueId,
   applyOptimisticCommentLike,
   buildCommentUpSpaceRoute,
+  buildLocalBlocklistSnapshot,
   buildSubDialogLocalSeed,
   buildSubReplyPreviewStateSig,
   cloneCommentWithReplyDelta,
@@ -118,7 +119,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
 import {
   StoryCommentBackStep,
@@ -128,6 +129,25 @@ import {
   storySheetBodyStartOpacity,
   StorySubReplyLayerStyle
 } from './StoryCommentMotion';
+import {
+  captureStoryCommentScrollSnapshot,
+  clearStoryCommentPaneScrollAnchor,
+  cloneStoryCommentScrollSnapshot,
+  computeStoryCommentScrollRefineDeltaVp,
+  createStoryCommentPaneScrollState,
+  resetStoryCommentPaneScrollState,
+  resolveStoryCommentCacheValidation,
+  resolveStoryCommentScrollRestoreTarget,
+  selectStoryCommentScrollSnapshotForSave,
+  StoryCommentCacheFilterContext,
+  StoryCommentCacheValidationAction,
+  StoryCommentFeedCacheEntry,
+  StoryCommentOidSession,
+  StoryCommentPaneScrollState,
+  StoryCommentScrollRestoreTarget,
+  StoryCommentScrollSnapshot,
+  StoryCommentSessionStore
+} from './StoryCommentSessionCache';
 import { StorySubDialogView } from './StorySubDialogView';
 import {
   computeStoryCommentSortDragProgress,
@@ -182,17 +202,20 @@ export interface StoryCommentSheetHooks {
   handleDismissBackGesture: () => boolean;
   handleBackPress: () => boolean;
   resetOnDismiss: () => void;
+  captureBeforeDismiss?: () => void;
 }
 
 /**
  * Story 评论抽屉桥接控制器：
  * - 让 `StoryPage` 的 `bindSheet` 返回手势 / 侧滑防回弹 / 物理返回键无需持有 25 个评论 `@State`；
- * - 持久化当前 Story 会话内用户手动切换的排序模式（热度/时间），跨抽屉开关保持一致。
+ * - 持久化当前 Story 会话内用户手动切换的排序模式（热度/时间），并按 `oid` 以有界 LRU 缓存在抽屉收起/重开间
+ *   存活的双页签已加载评论分页与滚动位置快照，避免 `bindSheet` 销毁重建导致直接回顶与重复首屏拉取。
  */
 export class StoryCommentSheetController {
   sortMode: number = 3;
   private activeToken: number = 0;
   private hooks: StoryCommentSheetHooks | null = null;
+  private readonly sessions: StoryCommentSessionStore = new StoryCommentSessionStore();
 
   attach(hooks: StoryCommentSheetHooks): number {
     this.activeToken += 1;
@@ -218,10 +241,37 @@ export class StoryCommentSheetController {
     return this.hooks !== null ? this.hooks.handleBackPress() : false;
   }
 
+  captureBeforeDismiss(): void {
+    if (this.hooks !== null && this.hooks.captureBeforeDismiss !== undefined) {
+      this.hooks.captureBeforeDismiss();
+    }
+  }
+
   resetOnDismiss(): void {
     if (this.hooks !== null) {
       this.hooks.resetOnDismiss();
     }
+  }
+
+  getSession(oid: string): StoryCommentOidSession | null {
+    return this.sessions.get(oid);
+  }
+
+  saveSession(session: StoryCommentOidSession): void {
+    this.sessions.put(session);
+  }
+
+  removeSession(oid: string): void {
+    this.sessions.remove(oid);
+  }
+
+  clearSessions(): void {
+    this.sessions.clear();
+  }
+
+  dispose(): void {
+    this.hooks = null;
+    this.sessions.clear();
   }
 }
 
@@ -382,6 +432,9 @@ export struct StoryCommentSheetView {
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('story');
   private readonly hotListScroller: Scroller = new Scroller();
   private readonly timeListScroller: Scroller = new Scroller();
+  private readonly hotScrollState: StoryCommentPaneScrollState = createStoryCommentPaneScrollState();
+  private readonly timeScrollState: StoryCommentPaneScrollState = createStoryCommentPaneScrollState();
+  private capturedForDismiss: boolean = false;
   private readonly sortSwiperCtrl: SwiperController = new SwiperController();
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -406,6 +459,234 @@ export struct StoryCommentSheetView {
 
   private scrollerFor(mode: number): Scroller {
     return mode === STORY_COMMENT_SORT_TIME ? this.timeListScroller : this.hotListScroller;
+  }
+
+  private scrollStateFor(mode: number): StoryCommentPaneScrollState {
+    return mode === STORY_COMMENT_SORT_TIME ? this.timeScrollState : this.hotScrollState;
+  }
+
+  private currentCacheFilterContext(): StoryCommentCacheFilterContext {
+    const cfg: AppSettings = PrefsStore.settings();
+    return {
+      loginCookieMid: BiliHttp.cookieMid(),
+      aiFilterMode: cfg.aiCommentFilterMode,
+      aiConfigSig: AiCommentGuard.configSignature(cfg),
+      dropFilterSig: AiCommentGuard.dropFilterSignature(cfg),
+      blocklistSnap: buildLocalBlocklistSnapshot(cfg.homeFilter.blockedUps, PrefsStore.loadBlockedMids())
+    };
+  }
+
+  private readLivePaneScrollSnapshot(mode: number): StoryCommentScrollSnapshot | null {
+    const normSort: number = storyNormalizeCommentSortMode(mode);
+    const feed: StoryCommentSortFeedModel = this.feedFor(normSort);
+    const paneState: StoryCommentPaneScrollState = this.scrollStateFor(normSort);
+    const scroller: Scroller = this.scrollerFor(normSort);
+    if (this.commentOid === '' || feed.comments.length === 0) {
+      return null;
+    }
+    const startIdx: number = paneState.liveStartIndex;
+    let hasItemTopY: boolean = false;
+    let itemTopY: number = 0;
+    let yOffset: number = 0;
+    try {
+      const off = scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset) && off.yOffset > 0) {
+        yOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    try {
+      const rect: RectResult = scroller.getItemRect(startIdx);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasItemTopY = true;
+        itemTopY = rect.y;
+      }
+    } catch (_e) {
+    }
+    return captureStoryCommentScrollSnapshot(
+      this.commentOid,
+      normSort,
+      feed.comments,
+      startIdx,
+      hasItemTopY,
+      itemTopY,
+      yOffset
+    );
+  }
+
+  private capturePaneScrollSnapshot(mode: number, allowLiveRead: boolean): StoryCommentScrollSnapshot | null {
+    const normSort: number = storyNormalizeCommentSortMode(mode);
+    const paneState: StoryCommentPaneScrollState = this.scrollStateFor(normSort);
+    const liveSnap: StoryCommentScrollSnapshot | null = (allowLiveRead && paneState.pendingRestore === null && paneState.listViewportH > 0)
+      ? this.readLivePaneScrollSnapshot(normSort)
+      : null;
+    // 楼中楼覆盖在主评论之上时主列表已被禁用交互，若底层 Scroller 在遮挡/退场态偶然返回 0，则沿用进楼中楼前记录的有效锚点
+    if (allowLiveRead && this.subPanelOpen && paneState.pendingRestore === null &&
+      paneState.lastCaptured !== null && liveSnap === null) {
+      return cloneStoryCommentScrollSnapshot(paneState.lastCaptured);
+    }
+    const chosen: StoryCommentScrollSnapshot | null = selectStoryCommentScrollSnapshotForSave(
+      paneState,
+      allowLiveRead,
+      liveSnap
+    );
+    if (paneState.pendingRestore === null) {
+      paneState.lastCaptured = cloneStoryCommentScrollSnapshot(chosen);
+    }
+    return chosen;
+  }
+
+  private buildFeedCacheEntry(mode: number, allowLiveRead: boolean): StoryCommentFeedCacheEntry {
+    const normSort: number = storyNormalizeCommentSortMode(mode);
+    const feed: StoryCommentSortFeedModel = this.feedFor(normSort);
+    return {
+      sortMode: normSort,
+      comments: feed.comments.slice(),
+      page: feed.page,
+      hasMore: feed.hasMore,
+      loaded: feed.loaded,
+      closed: feed.closed,
+      loadError: feed.loadError,
+      filteredOutCount: feed.filteredOutCount,
+      scroll: this.capturePaneScrollSnapshot(normSort, allowLiveRead)
+    };
+  }
+
+  private captureSessionToController(allowLiveRead: boolean): void {
+    const oid: string = this.commentOid.trim();
+    if (oid === '') {
+      return;
+    }
+    const hasAnyState: boolean =
+      this.hotFeed.loaded ||
+      this.timeFeed.loaded ||
+      this.hotFeed.comments.length > 0 ||
+      this.timeFeed.comments.length > 0 ||
+      this.commentClosed ||
+      this.commentServerTotal > 0;
+    if (!hasAnyState) {
+      return;
+    }
+    this.controller.saveSession({
+      oid: oid,
+      hot: this.buildFeedCacheEntry(STORY_COMMENT_SORT_HOT, allowLiveRead),
+      time: this.buildFeedCacheEntry(STORY_COMMENT_SORT_TIME, allowLiveRead),
+      commentServerTotal: this.commentServerTotal,
+      commentClosed: this.commentClosed,
+      expandedCommentIds: this.expandedCommentIds.slice(),
+      unfoldedAiCommentIds: this.unfoldedAiCommentIds.slice(),
+      lastJumpedKey: this.lastJumpedKey,
+      lastJumpedSec: this.lastJumpedSec,
+      filterCtx: this.currentCacheFilterContext()
+    });
+  }
+
+  private hydrateFeedFromCache(
+    mode: number,
+    entry: StoryCommentFeedCacheEntry,
+    action: StoryCommentCacheValidationAction
+  ): void {
+    const normSort: number = storyNormalizeCommentSortMode(mode);
+    const feed: StoryCommentSortFeedModel = this.feedFor(normSort);
+    const paneState: StoryCommentPaneScrollState = this.scrollStateFor(normSort);
+    let nextComments: CommentItem[] = entry.comments.slice();
+    if (action === 'filter_local_blocks') {
+      nextComments = HomeFilterEngine.filterLocalBlockedComments(nextComments);
+    } else if (action === 'reapply_ai_filter') {
+      nextComments = HomeFilterEngine.reapplyCommentFilter(nextComments, this.ownerMid, false);
+    }
+    feed.reqSeq += 1;
+    feed.comments = nextComments;
+    feed.loading = false;
+    feed.loadingMore = false;
+    feed.page = entry.page;
+    feed.hasMore = entry.hasMore;
+    feed.loaded = entry.loaded;
+    feed.closed = entry.closed;
+    feed.loadError = entry.loadError;
+    feed.filteredOutCount = (entry.comments.length > 0 && nextComments.length === 0)
+      ? entry.comments.length
+      : entry.filteredOutCount;
+    feed.savedScrollY = 0;
+
+    const target: StoryCommentScrollRestoreTarget = resolveStoryCommentScrollRestoreTarget(
+      entry.scroll,
+      this.commentOid,
+      normSort,
+      nextComments,
+      true
+    );
+    if (target.shouldRestore && entry.scroll !== null) {
+      paneState.pendingRestore = cloneStoryCommentScrollSnapshot(entry.scroll);
+      paneState.lastCaptured = cloneStoryCommentScrollSnapshot(entry.scroll);
+      paneState.liveStartIndex = target.targetIndex;
+    } else {
+      clearStoryCommentPaneScrollAnchor(paneState);
+    }
+  }
+
+  private restoreOrLoadForOid(nextOid: string): void {
+    const cleanOid: string = nextOid.trim();
+    if (cleanOid !== '') {
+      const cached: StoryCommentOidSession | null = this.controller.getSession(cleanOid);
+      if (cached !== null) {
+        const validation: StoryCommentCacheValidationAction = resolveStoryCommentCacheValidation(
+          cached,
+          this.currentCacheFilterContext()
+        );
+        if (validation !== 'invalidate_reload') {
+          this.commentOid = cleanOid;
+          this.threadCtrl.invalidateAllScopes();
+          this.resetSortSwipeTransientState();
+          this.commentDraft = '';
+          this.commentPics = [];
+          this.commentUploading = false;
+          this.commentEmoteOpen = false;
+          this.clearCommentScrollRestoreTimer();
+          this.subAnimSeq += 1;
+          this.clearSubExitFallbackTimer();
+          this.resetSubDialogState();
+          this.subPanelOpen = false;
+          this.subSlideProgress = 0;
+          this.commentTextSelecting = false;
+          this.subRoot = null;
+          this.subReplies = [];
+          this.subReplyTarget = null;
+          this.subReplyDraft = '';
+          this.subReplyPics = [];
+          this.subReplyUploading = false;
+          this.subEmoteOpen = false;
+          this.subLoading = false;
+          this.subLoadingMore = false;
+          this.subHasMore = true;
+          this.subSortMode = SUB_REPLY_SORT_DEFAULT;
+          this.threadCtrl.invalidateSubSession();
+
+          this.hydrateFeedFromCache(STORY_COMMENT_SORT_HOT, cached.hot, validation);
+          this.hydrateFeedFromCache(STORY_COMMENT_SORT_TIME, cached.time, validation);
+          this.commentClosed = cached.commentClosed;
+          this.commentServerTotal = cached.commentServerTotal;
+          this.expandedCommentIds = cached.expandedCommentIds.slice();
+          this.unfoldedAiCommentIds = validation === 'reapply_ai_filter' ? [] : cached.unfoldedAiCommentIds.slice();
+          this.lastJumpedKey = cached.lastJumpedKey;
+          this.lastJumpedSec = cached.lastJumpedSec;
+
+          const activeSort: number = storyNormalizeCommentSortMode(this.commentSortMode);
+          this.commentSortMode = activeSort;
+          this.sortSwiperInitIdx = storySortModeToIndex(activeSort);
+          this.syncActiveLoadedCount();
+
+          const activeFeed: StoryCommentSortFeedModel = this.feedFor(activeSort);
+          if (validation === 'reapply_ai_filter' && activeFeed.comments.length > 0) {
+            this.scheduleMainAvatarScan(activeSort, activeFeed.comments, true);
+          }
+          this.ensureSortPaneLoaded(activeSort);
+          return;
+        }
+        this.controller.removeSession(cleanOid);
+      }
+    }
+    this.resetAndLoadForOid(nextOid);
   }
 
   private inactiveSortMode(): number {
@@ -571,6 +852,9 @@ export struct StoryCommentSheetView {
 
   aboutToAppear(): void {
     this.disposed = false;
+    this.capturedForDismiss = false;
+    resetStoryCommentPaneScrollState(this.hotScrollState);
+    resetStoryCommentPaneScrollState(this.timeScrollState);
     const initSort: number = storyNormalizeCommentSortMode(this.controller.sortMode);
     this.commentSortMode = initSort;
     this.controller.sortMode = initSort;
@@ -585,6 +869,14 @@ export struct StoryCommentSheetView {
       },
       handleBackPress: (): boolean => {
         return this.handleCommentBackStep(false);
+      },
+      captureBeforeDismiss: (): void => {
+        if (this.disposed) {
+          return;
+        }
+        const allowLive: boolean = !this.capturedForDismiss;
+        this.captureSessionToController(allowLive);
+        this.capturedForDismiss = true;
       },
       resetOnDismiss: (): void => {
         this.subAnimSeq += 1;
@@ -611,7 +903,7 @@ export struct StoryCommentSheetView {
       }
     };
     this.ctrlToken = this.controller.attach(hooks);
-    this.resetAndLoadForOid(this.oid);
+    this.restoreOrLoadForOid(this.oid);
     this.clearSheetEnterTimer();
     this.sheetEnterTimer = setTimeout(() => {
       this.sheetEnterTimer = -1;
@@ -629,6 +921,8 @@ export struct StoryCommentSheetView {
   }
 
   aboutToDisappear(): void {
+    // 组件卸载阶段不再读取可能已解绑的 Scroller，仅落盘已捕获的滚动快照与最新评论数据变更
+    this.captureSessionToController(false);
     this.disposed = true;
     this.hotFeed.reqSeq += 1;
     this.timeFeed.reqSeq += 1;
@@ -650,7 +944,9 @@ export struct StoryCommentSheetView {
     if (this.disposed || this.oid === this.commentOid) {
       return;
     }
-    this.resetAndLoadForOid(this.oid);
+    this.captureSessionToController(!this.capturedForDismiss);
+    this.capturedForDismiss = false;
+    this.restoreOrLoadForOid(this.oid);
   }
 
   private notifyServerTotal(oid: string, total: number, closed: boolean): void {
@@ -667,6 +963,8 @@ export struct StoryCommentSheetView {
     this.resetSortSwipeTransientState();
     this.hotFeed.resetForOid();
     this.timeFeed.resetForOid();
+    clearStoryCommentPaneScrollAnchor(this.hotScrollState);
+    clearStoryCommentPaneScrollAnchor(this.timeScrollState);
     this.resetScrollerToTop(STORY_COMMENT_SORT_HOT);
     this.resetScrollerToTop(STORY_COMMENT_SORT_TIME);
     this.activeLoadedCount = 0;
@@ -734,6 +1032,7 @@ export struct StoryCommentSheetView {
     }
     if (res.needReload && this.commentOid !== '') {
       otherFeed.invalidateForReload();
+      clearStoryCommentPaneScrollAnchor(this.scrollStateFor(this.inactiveSortMode()));
       void this.loadCommentsForSort(activeSort, true);
       if (res.subRootBlocked !== true && this.subRoot !== null) {
         this.openSubReplies(this.subRoot, true);
@@ -755,6 +1054,7 @@ export struct StoryCommentSheetView {
         otherFeed.comments = HomeFilterEngine.filterLocalBlockedComments(otherFeed.comments);
       } else {
         otherFeed.invalidateForReload();
+        clearStoryCommentPaneScrollAnchor(this.scrollStateFor(this.inactiveSortMode()));
       }
     }
     if (res.subRootBlocked !== true && res.nextSub !== null) {
@@ -965,6 +1265,7 @@ export struct StoryCommentSheetView {
     if (reset) {
       reqSeq = ++feed.reqSeq;
       feed.savedScrollY = 0;
+      clearStoryCommentPaneScrollAnchor(this.scrollStateFor(reqSort));
       if (reqSort === this.subOpenedFromSortMode) {
         this.clearCommentScrollRestoreTimer();
       }
@@ -1266,6 +1567,10 @@ export struct StoryCommentSheetView {
         this.feedFor(curSort).savedScrollY = Number.isFinite(curY) && curY > 0 ? curY : 0;
       } catch (_e) {
         this.feedFor(curSort).savedScrollY = 0;
+      }
+      const paneState: StoryCommentPaneScrollState = this.scrollStateFor(curSort);
+      if (paneState.pendingRestore === null && paneState.listViewportH > 0) {
+        paneState.lastCaptured = this.readLivePaneScrollSnapshot(curSort);
       }
     }
     const prepareSubData = (): void => {
@@ -1840,6 +2145,7 @@ export struct StoryCommentSheetView {
         // 发评成功后重置非当前排序页签缓存，确保切到「按时间」时立即看到新发评论且锚点在顶部
         const otherMode: number = this.inactiveSortMode();
         this.feedFor(otherMode).invalidateForReload();
+        clearStoryCommentPaneScrollAnchor(this.scrollStateFor(otherMode));
         this.resetScrollerToTop(otherMode);
         void this.loadCommentsForSort(this.commentSortMode, true);
       }
@@ -2866,6 +3172,7 @@ export struct StoryCommentSheetView {
         StoryCommentSortPane({
           feed: this.hotFeed,
           scroller: this.hotListScroller,
+          scrollState: this.hotScrollState,
           getStack: this.getStack,
           oid: this.oid,
           ownerMid: this.ownerMid,
@@ -2902,6 +3209,7 @@ export struct StoryCommentSheetView {
         StoryCommentSortPane({
           feed: this.timeFeed,
           scroller: this.timeListScroller,
+          scrollState: this.timeScrollState,
           getStack: this.getStack,
           oid: this.oid,
           ownerMid: this.ownerMid,
@@ -3200,8 +3508,9 @@ export struct StoryCommentSheetView {
 struct StoryCommentSortPane {
   @ObjectLink feed: StoryCommentSortFeedModel;
   scroller: Scroller = new Scroller();
+  scrollState: StoryCommentPaneScrollState = createStoryCommentPaneScrollState();
   getStack: () => NavPathStack = () => new NavPathStack();
-  @Prop oid: string = '';
+  @Prop @Watch('onPaneOidChange') oid: string = '';
   @Prop ownerMid: number = 0;
   @Prop maxTimestampSec: number = 0;
   @Prop compact: boolean = false;
@@ -3236,11 +3545,185 @@ struct StoryCommentSortPane {
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private scrollRestoreTimer: number = -1;
+  private programmaticScrollUntilMs: number = 0;
+  private disposed: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
+  aboutToAppear(): void {
+    this.disposed = false;
+  }
+
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearScrollRestoreTimer();
+    this.scrollState.listViewportH = 0;
     resetCommentTapGuard(this.copyTapGuard);
     this.onTextSelectionActiveChange(false);
+  }
+
+  private clearScrollRestoreTimer(): void {
+    if (this.scrollRestoreTimer >= 0) {
+      clearTimeout(this.scrollRestoreTimer);
+      this.scrollRestoreTimer = -1;
+    }
+  }
+
+  private armProgrammaticScrollGuard(): void {
+    this.programmaticScrollUntilMs = Date.now() + 80;
+  }
+
+  private cancelPendingScrollRestore(): void {
+    this.clearScrollRestoreTimer();
+    this.scrollState.pendingRestore = null;
+  }
+
+  private onPaneOidChange(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.clearScrollRestoreTimer();
+    if (this.scrollState.pendingRestore !== null && this.scrollState.listViewportH > 0) {
+      this.scheduleScrollRestoreRetry(this.scrollState.listViewportH, 0);
+    }
+  }
+
+  private resolveScrollRestoreTarget(): StoryCommentScrollRestoreTarget {
+    return resolveStoryCommentScrollRestoreTarget(
+      this.scrollState.pendingRestore,
+      this.oid,
+      this.feed.sortMode,
+      this.feed.comments,
+      true
+    );
+  }
+
+  private resolveInitialListIndex(): number {
+    const target: StoryCommentScrollRestoreTarget = this.resolveScrollRestoreTarget();
+    return target.shouldRestore ? target.targetIndex : 0;
+  }
+
+  private scheduleScrollRestoreRetry(viewportH: number, attempt: number): void {
+    this.clearScrollRestoreTimer();
+    this.scrollRestoreTimer = setTimeout(() => {
+      this.scrollRestoreTimer = -1;
+      this.tryRestoreScroll(viewportH, attempt);
+    }, 32);
+  }
+
+  private tryRestoreScroll(viewportH: number, attempt: number): void {
+    if (this.disposed) {
+      return;
+    }
+    const pending: StoryCommentScrollSnapshot | null = this.scrollState.pendingRestore;
+    if (pending === null) {
+      return;
+    }
+    const target: StoryCommentScrollRestoreTarget = this.resolveScrollRestoreTarget();
+    if (!target.shouldRestore) {
+      this.scrollState.pendingRestore = null;
+      return;
+    }
+    let hasCurRect: boolean = false;
+    let curTopY: number = 0;
+    let curHeight: number = 0;
+    try {
+      const rect: RectResult = this.scroller.getItemRect(target.targetIndex);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasCurRect = true;
+        curTopY = rect.y;
+        curHeight = rect.height;
+      }
+    } catch (_e) {
+    }
+    const farOffTop: boolean = hasCurRect && target.targetIndex > 0 && target.hasItemTopY &&
+      Math.abs(curTopY - target.itemTopY) > Math.max(curHeight, viewportH);
+    if (!hasCurRect || farOffTop) {
+      if (attempt < 3) {
+        if (target.targetIndex > 0) {
+          this.armProgrammaticScrollGuard();
+          try {
+            this.scroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+          } catch (_se) {
+          }
+        }
+        this.scheduleScrollRestoreRetry(viewportH, attempt + 1);
+      } else {
+        this.armProgrammaticScrollGuard();
+        if (target.targetIndex > 0) {
+          try {
+            this.scroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+          } catch (_se) {
+          }
+        } else if (target.fallbackYOffset > 1) {
+          try {
+            this.scroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset, animation: false });
+          } catch (_se) {
+          }
+        }
+        this.scrollState.liveStartIndex = target.targetIndex;
+        this.scrollState.lastCaptured = cloneStoryCommentScrollSnapshot(pending);
+        this.scrollState.pendingRestore = null;
+      }
+      return;
+    }
+    if (target.hasItemTopY) {
+      const deltaVp: number = computeStoryCommentScrollRefineDeltaVp(curTopY, target.itemTopY, curHeight, viewportH);
+      if (deltaVp !== 0) {
+        this.armProgrammaticScrollGuard();
+        try {
+          this.scroller.scrollBy(0, deltaVp);
+        } catch (_se) {
+        }
+      }
+    } else if (target.targetIndex === 0 && target.fallbackYOffset > 1) {
+      this.armProgrammaticScrollGuard();
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset, animation: false });
+      } catch (_se) {
+      }
+    }
+    this.scrollState.liveStartIndex = target.targetIndex;
+    this.scrollState.lastCaptured = cloneStoryCommentScrollSnapshot(pending);
+    this.scrollState.pendingRestore = null;
+  }
+
+  private refreshLiveCapturedScroll(): void {
+    if (this.disposed || this.scrollState.pendingRestore !== null || this.scrollState.listViewportH <= 0) {
+      return;
+    }
+    if (this.oid === '' || this.feed.comments.length === 0) {
+      this.scrollState.lastCaptured = null;
+      return;
+    }
+    const startIdx: number = this.scrollState.liveStartIndex;
+    let hasItemTopY: boolean = false;
+    let itemTopY: number = 0;
+    let yOffset: number = 0;
+    try {
+      const off = this.scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset) && off.yOffset > 0) {
+        yOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    try {
+      const rect: RectResult = this.scroller.getItemRect(startIdx);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasItemTopY = true;
+        itemTopY = rect.y;
+      }
+    } catch (_e) {
+    }
+    this.scrollState.lastCaptured = captureStoryCommentScrollSnapshot(
+      this.oid,
+      this.feed.sortMode,
+      this.feed.comments,
+      startIdx,
+      hasItemTopY,
+      itemTopY,
+      yOffset
+    );
   }
 
   private mainSpacing(): FlatCommentSpacingMetrics {
@@ -3393,7 +3876,11 @@ struct StoryCommentSortPane {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: this.mainSpacing().listSpace, scroller: this.scroller }) {
+        List({
+          space: this.mainSpacing().listSpace,
+          initialIndex: this.resolveInitialListIndex(),
+          scroller: this.scroller
+        }) {
           ForEach(this.feed.comments, (c: CommentItem) => {
             ListItem() {
               if (this.isAiFolded(c, 'sm_' + c.rpid)) {
@@ -3747,6 +4234,31 @@ struct StoryCommentSortPane {
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onScrollIndex((start: number, _end: number) => {
+          this.scrollState.liveStartIndex = start;
+        })
+        .onScrollStop(() => {
+          this.refreshLiveCapturedScroll();
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Down) {
+            this.cancelPendingScrollRestore();
+          }
+        })
+        .onScrollStart(() => {
+          if (Date.now() > this.programmaticScrollUntilMs) {
+            this.cancelPendingScrollRestore();
+          }
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.scrollState.listViewportH = h;
+            if (this.scrollState.pendingRestore !== null) {
+              this.tryRestoreScroll(h, 0);
+            }
+          }
         })
         .onReachEnd(() => {
           this.onLoadMore();

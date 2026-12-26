@@ -278,7 +278,7 @@ export struct SettingsMineDisplayPage {
                   this.stack.pushPathByName('settings_simple_mode', makeSettingsAnchorParam('', 'mine'));
                 }
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_simple_mine', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('b_simple_mine', n); })
             }
 
             // 1. 顶部快捷入口自定义增删与排序
@@ -290,7 +290,7 @@ export struct SettingsMineDisplayPage {
                   distanceVp: this.cardDist('g_shortcuts', 40)
                 })
                   .layoutWeight(1)
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_shortcuts', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_shortcuts', n); })
                 Text('恢复默认')
                   .id('mine_shortcuts_reset_btn')
                   .fontSize(Tokens.fsCaption)
@@ -362,7 +362,7 @@ export struct SettingsMineDisplayPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_shortcuts', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_shortcuts', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_shortcuts', n); })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_shortcuts', n); })
@@ -376,7 +376,7 @@ export struct SettingsMineDisplayPage {
                   distanceVp: this.cardDist('g_modules', 240)
                 })
                   .layoutWeight(1)
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_modules', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_modules', n); })
                 Text('恢复默认')
                   .id('mine_modules_reset_btn')
                   .fontSize(Tokens.fsCaption)
@@ -448,7 +448,7 @@ export struct SettingsMineDisplayPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_modules', 280), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_modules', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_modules', n); })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('mine_modules', n); })
@@ -459,7 +459,7 @@ export struct SettingsMineDisplayPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_detail', 480)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_detail', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_detail', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.clock'),

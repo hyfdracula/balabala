@@ -1578,7 +1578,7 @@ export struct SettingsAdvancedVisualPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('av_c_power', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_power', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('av_c_power', n); })
 
             // 1. 皮肤与光感基础
             SettingsGroupTitle({
@@ -1586,7 +1586,7 @@ export struct SettingsAdvancedVisualPage {
               entered: this.entered,
               distanceVp: this.cardDist('av_g_skin', 40)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_skin', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('av_g_skin', n); })
 
             Column() {
               SettingsLinkRow({
@@ -1665,7 +1665,7 @@ export struct SettingsAdvancedVisualPage {
               entered: this.entered,
               distanceVp: this.cardDist('av_g_blur', 220)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_blur', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('av_g_blur', n); })
 
             Column() {
               SettingsLinkRow({
@@ -1744,7 +1744,7 @@ export struct SettingsAdvancedVisualPage {
               entered: this.entered,
               distanceVp: this.cardDist('av_g_player', 380)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_player', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('av_g_player', n); })
 
             Column() {
               SettingsLinkRow({
@@ -1862,7 +1862,7 @@ export struct SettingsAdvancedVisualPage {
               entered: this.entered,
               distanceVp: this.cardDist('av_g_motion', 520)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_motion', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('av_g_motion', n); })
 
             Column() {
               SettingsLinkRow({

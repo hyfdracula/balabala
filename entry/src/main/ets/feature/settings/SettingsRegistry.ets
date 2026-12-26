@@ -782,7 +782,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '弹幕显示、自定义弹幕字体（鸿蒙黑体 / 本地字体）、字号不透明度、区域与高能进度条',
     simpleTitle: '弹幕与字幕（默认开关 / 弹幕字体 / 点击弹幕 / 区域 / 字号 / 不透明度）',
     subtitle: '播放与手势 → 弹幕与字幕',
-    keywords: '弹幕 弹幕字体 自定义弹幕字体 字体 鸿蒙黑体 HarmonyOS Sans 衬线 等宽 TTF OTF 导入字体 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕',
+    keywords: '弹幕 弹幕字体 自定义弹幕字体 字体 鸿蒙黑体 HarmonyOS Sans 衬线 等宽 TTF OTF 导入字体 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕 画中画弹幕 画中画小窗不加载弹幕',
     group: '播放与手势',
     route: 'settings_danmaku',
     anchorId: 'dm_display',

@@ -905,3 +905,55 @@ export function tokenizeRichText(
   }
   return out;
 }
+
+const RICH_TEXT_CACHE_MAX: number = 256;
+const RICH_TEXT_SEG_CACHE: Map<string, RichTextSegment[]> = new Map<string, RichTextSegment[]>();
+
+function buildRichTextCacheKey(
+  raw: string,
+  jumpLinks: CommentJumpLink[],
+  enableLinks: boolean,
+  enableTimestamps: boolean,
+  maxDurationSec: number,
+  emoteRev: number
+): string {
+  let jlSig: string = '';
+  if (enableLinks && jumpLinks.length > 0) {
+    const parts: string[] = [];
+    for (let i = 0; i < jumpLinks.length; i++) {
+      parts.push(jumpLinks[i].key + '>' + jumpLinks[i].url + '>' + jumpLinks[i].title);
+    }
+    jlSig = '|j:' + parts.join(',');
+  }
+  return String(emoteRev) + '|' + (enableLinks ? '1' : '0') + '|' +
+    (enableTimestamps ? String(maxDurationSec) : '-1') + jlSig + '|' + raw;
+}
+
+/** 带容量上限 LRU 缓存的富文本分词入口（供评论区/动态流高频滚屏与节点复用 O(1) 命中，消除每帧重复正则扫描） */
+export function tokenizeRichTextCached(
+  raw: string,
+  jumpLinks: CommentJumpLink[],
+  enableLinks: boolean,
+  enableTimestamps: boolean = false,
+  maxDurationSec: number = 0,
+  emoteRev: number = 0
+): RichTextSegment[] {
+  const key: string = buildRichTextCacheKey(raw, jumpLinks, enableLinks, enableTimestamps, maxDurationSec, emoteRev);
+  const hit: RichTextSegment[] | undefined = RICH_TEXT_SEG_CACHE.get(key);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const segs: RichTextSegment[] = tokenizeRichText(raw, jumpLinks, enableLinks, enableTimestamps, maxDurationSec);
+  if (RICH_TEXT_SEG_CACHE.size >= RICH_TEXT_CACHE_MAX) {
+    const oldest = RICH_TEXT_SEG_CACHE.keys().next();
+    if (!oldest.done && oldest.value !== undefined) {
+      RICH_TEXT_SEG_CACHE.delete(oldest.value);
+    }
+  }
+  RICH_TEXT_SEG_CACHE.set(key, segs);
+  return segs;
+}
+
+export function clearRichTextTokenCacheForTests(): void {
+  RICH_TEXT_SEG_CACHE.clear();
+}

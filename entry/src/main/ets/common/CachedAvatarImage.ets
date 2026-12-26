@@ -104,7 +104,7 @@ export struct CachedAvatarImage {
             .borderRadius(this.avatarSize / 2)
             .objectFit(ImageFit.Cover)
             .backgroundColor(this.pal.surface2)
-            .syncLoad(this.isLocalUri)
+            .syncLoad(false)
             .sourceSize({ width: 96, height: 96 })
             .onError(() => {
               if (this.isLocalUri && !this.localFailed && this.srcUrl !== '') {
@@ -142,7 +142,7 @@ export struct CachedAvatarImage {
         .borderRadius(this.avatarSize / 2)
         .objectFit(ImageFit.Cover)
         .backgroundColor(this.pal.surface2)
-        .syncLoad(this.isLocalUri)
+        .syncLoad(false)
         .sourceSize({ width: 96, height: 96 })
         .flexShrink(0)
         .onError(() => {

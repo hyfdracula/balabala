@@ -780,7 +780,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_sync', 0)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_sync', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_sync', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_2_circlepath'),
@@ -836,7 +836,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_acc', 160)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_acc', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_acc', n); })
               Column({ space: 0 }) {
                 if (!this.loggedIn) {
                   Row({ space: 10 }) {
@@ -1111,7 +1111,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_ups', 320)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_ups', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_ups', n); })
               Column() {
                 Row({ space: 8 }) {
                   VividSpinIcon({
@@ -1319,7 +1319,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_white', 480)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_white', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_white', n); })
               Column() {
                 Row({ space: 8 }) {
                   VividSpinIcon({
@@ -1511,7 +1511,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_remarks', 640)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_remarks', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_remarks', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.square_and_pencil'),
@@ -1592,7 +1592,7 @@ export struct SettingsBlacklistPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_bl_kw', 800)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bl_kw', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bl_kw', n); })
               Column() {
                 Row({ space: 8 }) {
                   VividSpinIcon({

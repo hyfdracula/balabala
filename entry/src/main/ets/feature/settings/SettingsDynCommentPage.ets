@@ -699,7 +699,7 @@ export struct SettingsDynCommentPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_dyn', 0)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dyn', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dyn', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.person_2'),
@@ -840,7 +840,7 @@ export struct SettingsDynCommentPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_cmt_ui', 180)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_ui', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_cmt_ui', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.sort'),
@@ -1048,7 +1048,7 @@ export struct SettingsDynCommentPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_cmt_flt', 380)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_flt', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_cmt_flt', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_shield'),
@@ -1141,7 +1141,7 @@ export struct SettingsDynCommentPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_cmt_ex', 560)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_cmt_ex', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_cmt_ex', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.pin'),

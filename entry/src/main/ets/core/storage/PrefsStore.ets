@@ -2956,6 +2956,7 @@ export class PrefsStore {
     const resolvedPlayerGlassTier: PlayerGlassTier = normalizePlayerGlassTier(cfg.playerGlassTier);
     AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
+    AppStorage.setOrCreate(StorageKeys.PIP_HIDE_DANMAKU, cfg.pipHideDanmaku);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);

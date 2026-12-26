@@ -3029,7 +3029,7 @@ export struct SettingsPlayerPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_behavior', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_behavior', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_behavior', n); })
 
             Column() {
               SettingsToggleRow({
@@ -3719,7 +3719,7 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_screen', 200)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_screen', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_screen', n); })
 
               Column() {
                 SettingsToggleRow({
@@ -4071,7 +4071,7 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_panel', 360)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_panel', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_panel', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -4367,7 +4367,7 @@ export struct SettingsPlayerPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_pip', 520)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_pip', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_pip', n); })
 
             Column() {
               if (!this.simpleSettingsMode) {
@@ -4479,7 +4479,7 @@ export struct SettingsPlayerPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_quality', 680)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_quality', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_quality', n); })
 
             Column() {
               if (!this.simpleSettingsMode) {
@@ -4696,7 +4696,7 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_engine', 840)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_engine', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_engine', n); })
 
               Column() {
                 SettingsLinkRow({

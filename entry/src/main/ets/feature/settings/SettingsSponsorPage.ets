@@ -299,7 +299,7 @@ export struct SettingsSponsorPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_main', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_main', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_main', n); })
 
             Column() {
               SettingsToggleRow({
@@ -382,7 +382,7 @@ export struct SettingsSponsorPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_uid', 160)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_uid', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_uid', n); })
 
             Column({ space: 10 }) {
               Row({ space: 10 }) {
@@ -513,7 +513,7 @@ export struct SettingsSponsorPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_server', 320)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_server', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_server', n); })
 
             Column({ space: 10 }) {
               Row({ space: 10 }) {
@@ -619,7 +619,7 @@ export struct SettingsSponsorPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_status', 480)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_status', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_status', n); })
 
             Column() {
               Row({ space: 10 }) {
@@ -723,7 +723,7 @@ export struct SettingsSponsorPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_status', 520), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_status', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_status', n); })
 
             Blank().height(this.bottomInset + 24)
           }

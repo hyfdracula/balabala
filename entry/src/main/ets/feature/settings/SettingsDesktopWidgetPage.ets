@@ -904,7 +904,7 @@ export struct SettingsDesktopWidgetPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('wg_status', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_status', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_status', n); })
 
             // 2. 卡片一：哔哩推荐（2x2 / 2x4 / 4x4）
             SettingsGroupTitle({
@@ -912,7 +912,7 @@ export struct SettingsDesktopWidgetPage {
               entered: this.entered,
               distanceVp: this.cardDist('wg_rcmd_t', 120)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_rcmd_t', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_rcmd_t', n); })
 
             Column({ space: 12 }) {
               SlidingSegment({
@@ -968,7 +968,7 @@ export struct SettingsDesktopWidgetPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('wg_rcmd_c', 160), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_rcmd_c', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_rcmd_c', n); })
 
             // 3. 卡片二：快捷直达（搜索 + 热搜 + 四快捷入口）
             SettingsGroupTitle({
@@ -976,7 +976,7 @@ export struct SettingsDesktopWidgetPage {
               entered: this.entered,
               distanceVp: this.cardDist('wg_quick_t', 420)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_quick_t', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_quick_t', n); })
 
             Column({ space: 12 }) {
               SlidingSegment({
@@ -1032,7 +1032,7 @@ export struct SettingsDesktopWidgetPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('wg_quick_c', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_quick_c', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_quick_c', n); })
 
             // 4. 卡片推荐来源偏好
             SettingsGroupTitle({
@@ -1040,7 +1040,7 @@ export struct SettingsDesktopWidgetPage {
               entered: this.entered,
               distanceVp: this.cardDist('wg_src_t', 700)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_src_t', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_src_t', n); })
 
             Column() {
               Row({ space: 12 }) {
@@ -1138,7 +1138,7 @@ export struct SettingsDesktopWidgetPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('wg_src_c', 740), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('wg_src_c', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('wg_src_c', n); })
 
             // 5. 桌面手动添加与使用说明
             SettingsBannerCard({

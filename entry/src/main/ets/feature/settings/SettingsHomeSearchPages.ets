@@ -340,7 +340,7 @@ export struct SettingsHomeFeedPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_rcmd', 0)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_rcmd', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_rcmd', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.house'),
@@ -458,7 +458,7 @@ export struct SettingsHomeFeedPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_refresh', 160)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_refresh', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_refresh', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_clockwise'),
@@ -569,7 +569,7 @@ export struct SettingsHomeFeedPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_entries', 360)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_entries', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_entries', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.rectangle_stack'),
@@ -755,7 +755,7 @@ export struct SettingsHomeFeedPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_related', 560)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_related', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_related', n); })
               Column() {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.funnel'),
@@ -787,7 +787,7 @@ export struct SettingsHomeFeedPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_related', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_related', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_related', n); })
 
               Blank().height(this.bottomInset + 24)
             }

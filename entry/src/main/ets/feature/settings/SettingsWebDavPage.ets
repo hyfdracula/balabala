@@ -810,7 +810,7 @@ export struct SettingsWebDavPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_wd_json', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_json', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_json', n); })
             Column() {
               Column({ space: 10 }) {
                 Row({ space: 10 }) {
@@ -963,7 +963,7 @@ export struct SettingsWebDavPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_wd_lan', 170)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_lan', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_lan', n); })
             Column() {
               Column({ space: 10 }) {
                 Row({ space: 10 }) {
@@ -1069,7 +1069,7 @@ export struct SettingsWebDavPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_wd_preset', 260)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_preset', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_preset', n); })
               Flex({ wrap: FlexWrap.Wrap }) {
                 Text('坚果云')
                   .id('webdav_preset_jianguoyun')
@@ -1118,14 +1118,14 @@ export struct SettingsWebDavPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preset', 30), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_preset', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_wd_preset', n); })
 
               SettingsGroupTitle({
                 label: 'WebDAV 服务器配置',
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wd_server', 90)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_server', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_server', n); })
               Column() {
                 Row({ space: 10 }) {
                   VividSpinIcon({
@@ -1434,7 +1434,7 @@ export struct SettingsWebDavPage {
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_preview', 260), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_wd_preview', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_wd_preview', n); })
               }
 
               SettingsGroupTitle({
@@ -1442,7 +1442,7 @@ export struct SettingsWebDavPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wd_sync', 320)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wd_sync', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_sync', n); })
               Column() {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_fill'),

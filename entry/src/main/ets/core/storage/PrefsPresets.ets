@@ -134,6 +134,7 @@ export function resetDanmakuDefaultsTo(cfg: AppSettings): void {
   cfg.danmakuMergeScaleOn = def.danmakuMergeScaleOn;
   cfg.danmakuMergeThreshold = def.danmakuMergeThreshold;
   cfg.danmakuMergeRate = def.danmakuMergeRate;
+  cfg.pipHideDanmaku = def.pipHideDanmaku;
 }
 
 export function gesturePresetDisplayName(preset: string): string {

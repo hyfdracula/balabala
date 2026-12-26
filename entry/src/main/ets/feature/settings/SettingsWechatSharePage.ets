@@ -343,7 +343,7 @@ export struct SettingsWechatSharePage {
                 distanceVp: this.cardDist('b_wx_status', 0)
               })
                 .id('settings_wechat_share_banner')
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('b_wx_status', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('b_wx_status', n); })
 
               // 2. 微信分享卡片形态
               SettingsGroupTitle({
@@ -351,7 +351,7 @@ export struct SettingsWechatSharePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wx_style', 140)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wx_style', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wx_style', n); })
 
               Column() {
                 ForEach(WECHAT_STYLE_OPTIONS, (opt: WechatOptionItem, idx: number) => {
@@ -439,7 +439,7 @@ export struct SettingsWechatSharePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wx_scene', 320)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wx_scene', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wx_scene', n); })
 
               Column() {
                 ForEach(WECHAT_SCENE_OPTIONS, (opt: WechatOptionItem, idx: number) => {
@@ -527,7 +527,7 @@ export struct SettingsWechatSharePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wx_creds', 480)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wx_creds', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wx_creds', n); })
 
               Column() {
                 Row({ space: 10 }) {
@@ -737,7 +737,7 @@ export struct SettingsWechatSharePage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_wx_guide', 700)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_wx_guide', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wx_guide', n); })
 
               Column({ space: 10 }) {
                 this.guideStepRow(

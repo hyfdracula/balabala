@@ -1,5 +1,5 @@
 import { ClipboardLinkDetector } from './ClipboardLinkDetector';
-import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
+import { RichTextSegment, tokenizeRichTextCached } from './CommentLinkHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
@@ -94,7 +94,9 @@ export struct RichEmoteText {
   };
 
   aboutToAppear(): void {
-    void BiliEmoteApi.ensureRemoteLoaded();
+    if (!BiliEmoteApi.isRemoteLoaded()) {
+      void BiliEmoteApi.ensureRemoteLoaded();
+    }
   }
 
   private clearSelectionAndMenu(): void {
@@ -116,11 +118,11 @@ export struct RichEmoteText {
   }
 
   private segments(): RichTextSegment[] {
-    const _rev: number = this.emoteMapRev;
-    if (_rev < 0) {
+    const rev: number = this.emoteMapRev;
+    if (rev < 0) {
       return [];
     }
-    return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec);
+    return tokenizeRichTextCached(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec, rev);
   }
 
   private resolvedTextColor(): string {
@@ -387,6 +389,8 @@ export struct CommentTimestampBar {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   private readonly barScroller: Scroller = new Scroller();
+  private cachedPointsKey: string = '';
+  private cachedPoints: CommentTimestampPoint[] = [];
 
   aboutToAppear(): void {
     if (this.externalActiveSec >= 0) {
@@ -399,7 +403,13 @@ export struct CommentTimestampBar {
   }
 
   private points(): CommentTimestampPoint[] {
-    return Format.extractTimestamps(this.content, this.maxDurationSec);
+    const key: string = String(this.maxDurationSec) + '|' + this.content;
+    if (this.cachedPointsKey === key) {
+      return this.cachedPoints;
+    }
+    this.cachedPointsKey = key;
+    this.cachedPoints = Format.extractTimestamps(this.content, this.maxDurationSec);
+    return this.cachedPoints;
   }
 
   private canScrollHoriz(): boolean {
@@ -535,8 +545,8 @@ export struct CommentTimestampBar {
               }, (pt: CommentTimestampPoint, idx: number) => idx + '_' + pt.sec + '_' + pt.label + '_' + (this.lastJumpedSec === pt.sec ? '1' : '0') + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
             }
             .alignItems(VerticalAlign.Center)
-            .onAreaChange((_oldVal: Area, newVal: Area) => {
-              const w: number = Number(newVal.width);
+            .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+              const w: number = Number(newVal.width ?? 0);
               if (Number.isFinite(w) && w > 1 && Math.abs(w - this.barContentW) > 0.5) {
                 this.barContentW = w;
               }
@@ -551,8 +561,8 @@ export struct CommentTimestampBar {
             scrollForward: NestedScrollMode.SELF_FIRST,
             scrollBackward: NestedScrollMode.SELF_FIRST
           })
-          .onAreaChange((_oldVal: Area, newVal: Area) => {
-            const w: number = Number(newVal.width);
+          .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+            const w: number = Number(newVal.width ?? 0);
             if (Number.isFinite(w) && w > 1 && Math.abs(w - this.barViewportW) > 0.5) {
               this.barViewportW = w;
             }

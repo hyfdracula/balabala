@@ -612,7 +612,7 @@ export struct SettingsDafeiyuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_dfy_mode', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_mode', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dfy_mode', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.AI_shield'),
@@ -689,7 +689,7 @@ export struct SettingsDafeiyuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_dfy_engine', 180)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_engine', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dfy_engine', n); })
             Column() {
               ForEach(DFY_ENGINE_OPTS, (opt: PickOption, idx: number) => {
                 if (idx > 0) {
@@ -760,7 +760,7 @@ export struct SettingsDafeiyuPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_engine', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_engine', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dfy_engine', n); })
 
             // 3. 大肥鱼规则筛选 Pro 参数
             SettingsGroupTitle({
@@ -768,7 +768,7 @@ export struct SettingsDafeiyuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_dfy_pro', 360)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_pro', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dfy_pro', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
@@ -832,7 +832,7 @@ export struct SettingsDafeiyuPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_pro', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_pro', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dfy_pro', n); })
 
             // 4. 智能综合评分参数（原有系统）
             SettingsGroupTitle({
@@ -840,7 +840,7 @@ export struct SettingsDafeiyuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_dfy_smart', 540)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_smart', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dfy_smart', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
@@ -882,7 +882,7 @@ export struct SettingsDafeiyuPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_smart', 580), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_smart', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dfy_smart', n); })
 
             // 5. 评论区豁免与重置（4 项通用豁免已统一收归「动态与评论」，单一真相源无重叠）
             SettingsGroupTitle({
@@ -890,7 +890,7 @@ export struct SettingsDafeiyuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_dfy_exempt', 700)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dfy_exempt', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dfy_exempt', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.person_badge_checkmark'),
@@ -958,7 +958,7 @@ export struct SettingsDafeiyuPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_dfy_exempt', 740), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dfy_exempt', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dfy_exempt', n); })
 
             Text('规则筛选参考开源项目 bilibili-dafeiyu-blocker，全流程本机离线运行，共享 UP 白名单自动豁免。杀戮档会拦截含单字鱼/鲸及常见标点的正常评论，若误伤偏多可随时切回「标准」或「折叠疑似」模式。')
               .fontSize(12)

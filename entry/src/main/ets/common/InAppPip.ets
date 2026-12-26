@@ -26,7 +26,9 @@ import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import {
+  DanmakuItem,
   InAppPipPayload,
+  LiveDanmakuMsg,
   LivePlayInfo,
   OfflineCacheItem,
   PlayerRouteParam,
@@ -39,6 +41,21 @@ import {
 import { VideoGalleryHelper } from './VideoGalleryHelper';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
+import { DanmakuHitBridge, DanmakuOverlay } from '../core/danmaku/DanmakuOverlay';
+import {
+  DanmakuPrefsSnapshot,
+  danmakuEffectiveArea,
+  danmakuPrefsEqual,
+  danmakuPrefsFromSettings
+} from '../core/danmaku/DanmakuPrefsModel';
+import { BiliDanmakuApi, DanmakuSegmentResult } from '../core/danmaku/DanmakuProto';
+import {
+  resolvePipDanmakuTopMargin,
+  shouldEnablePipDanmaku,
+  shouldSyncDanmakuClockInBackground
+} from '../core/danmaku/PipDanmakuRules';
+import { SystemPipDanmakuController } from '../core/danmaku/SystemPipDanmakuController';
+import { LiveWsClient } from '../core/live/LiveWsClient';
 import { avToBv } from '../core/net/Md5';
 import { NetUtil } from '../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
@@ -76,8 +93,9 @@ import {
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { isResumePositionCompleted, isWatchProgressCompleted } from '../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../core/storage/WatchProgressSync';
-import { PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
-import { playerBuildSponsorConfigSig } from '../feature/player/PlayerPureHelpers';
+import { buildLiveWsOverlayDanmakuItem, isLiveDanmakuBlocked } from '../feature/live/LivePlayerHelpers';
+import { PlayerPipSessionSnapshot, PlayerPipSessionStore } from '../feature/player/PlayerPipSessionStore';
+import { playerBuildSponsorConfigSig, playerMergeDanmakuItems } from '../feature/player/PlayerPureHelpers';
 import { SponsorBarRenderSegment, buildSponsorBarSegments } from '../feature/player/PlayerSponsorBarRules';
 import { SponsorTrackSegmentsView } from '../feature/player/SponsorTrackSegmentsView';
 
@@ -364,6 +382,7 @@ export struct InAppPipOverlay {
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onKeepScreenOnDepChange') appInBackground: boolean = false;
   @StorageLink('playbackRev') @Watch('onSettingsRev') playbackRev: number = 0;
+  @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;
@@ -401,10 +420,23 @@ export struct InAppPipOverlay {
   @State private seekFeedbackLabel: string = '';
   @State private queueStatus: PipQueueStatus = resolvePipQueueStatus(undefined);
   @State private sponsorSegs: SponsorSegment[] = [];
+  @State private danmakuOn: boolean = PrefsStore.settings().danmakuOn;
+  @State private pipHideDanmaku: boolean = PrefsStore.settings().pipHideDanmaku;
+  @State private dmPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(PrefsStore.settings());
+  @State private danmakuSeekRev: number = 0;
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('pip_kso');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
+  private readonly dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
+  private readonly pipDmCtrl: SystemPipDanmakuController = new SystemPipDanmakuController();
+  private danmakus: DanmakuItem[] = [];
+  private loadedDmSegments: Set<number> = new Set<number>();
+  private loadingDmSegments: Set<number> = new Set<number>();
+  private dmSegFailAt: Map<number, number> = new Map<number, number>();
+  private dmBoundCid: number = 0;
+  private liveWs: LiveWsClient | null = null;
+  private liveWsRoomId: number = 0;
   private sleepStopUnsub: (() => void) | null = null;
 
   private xController: XComponentController = new XComponentController();
@@ -435,6 +467,8 @@ export struct InAppPipOverlay {
     this.showSeekBtns = cfg.inAppPipShowSeekBtns;
     this.showEpisodeBtns = cfg.inAppPipShowEpisodeBtns;
     this.showTimeInfo = cfg.inAppPipShowTimeInfo;
+    this.dmHitBridge.setMirror(this.pipDmCtrl.getBridge());
+    this.syncDanmakuSettingsFromPrefs(false);
     this.queueStatus = resolvePipQueueStatus(this.payload);
     this.syncPositionForOpen();
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
@@ -447,6 +481,7 @@ export struct InAppPipOverlay {
         this.avCtrl.pause();
       }
       this.isPlaying = false;
+      this.pipDmCtrl.setPlaying(false);
       this.isBuffering = false;
       this.controlsShown = true;
       this.syncKeepScreenOnState(false);
@@ -467,6 +502,9 @@ export struct InAppPipOverlay {
     this.clearHeroRevealGuardTimer();
     this.clearFgPipTimers();
     this.resetSeekFeedbackState();
+    this.resetPipDanmakuSession(true);
+    this.dmHitBridge.setMirror(null);
+    this.pipDmCtrl.dispose();
     this.colorHost.dispose();
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     void this.releasePlayer(true);
@@ -672,6 +710,7 @@ export struct InAppPipOverlay {
       return;
     }
     await ctrl.stopPiP('inapp_fg_return');
+    this.pipDmCtrl.onPipStopped();
     if (seq !== this.playSeq || this.avCtrl !== ctrl || this.payload === undefined ||
       this.expanding || this.appInBackground || AvPlayerController.isAppInBackground()) {
       return;
@@ -844,7 +883,227 @@ export struct InAppPipOverlay {
     );
   }
 
+  private onDanmakuSettingsRev(): void {
+    this.syncDanmakuSettingsFromPrefs(true);
+  }
+
+  private shouldEnablePipDanmakuNow(p: InAppPipPayload | undefined): boolean {
+    if (p === undefined) {
+      return false;
+    }
+    return shouldEnablePipDanmaku({
+      danmakuOn: this.danmakuOn,
+      pipHideDanmaku: this.pipHideDanmaku,
+      audioOnlyMode: false,
+      isLive: p.isLive === true
+    });
+  }
+
+  private shouldShowInAppPipDanmakuOverlay(): boolean {
+    return !this.systemPipActive && !this.heroHidden && this.shouldEnablePipDanmakuNow(this.payload);
+  }
+
+  private syncPipDanmakuControllerState(): void {
+    const p: InAppPipPayload | undefined = this.payload;
+    const isLive: boolean = p !== undefined && p.isLive === true;
+    const enabled: boolean = this.shouldEnablePipDanmakuNow(p);
+    this.pipDmCtrl.configure(isLive, enabled, this.isPlaying, this.dmPrefs);
+  }
+
+  private resolveSystemPipCustomUi(): SystemPipDanmakuController | null {
+    this.syncPipDanmakuControllerState();
+    return this.shouldEnablePipDanmakuNow(this.payload) ? this.pipDmCtrl : null;
+  }
+
+  private disconnectPipLiveWs(): void {
+    if (this.liveWs !== null) {
+      try {
+        this.liveWs.disconnect();
+      } catch (_de) {
+      }
+      this.liveWs = null;
+    }
+    this.liveWsRoomId = 0;
+  }
+
+  private resetPipDanmakuSession(clearBridge: boolean = true): void {
+    this.disconnectPipLiveWs();
+    this.danmakus = [];
+    this.loadedDmSegments.clear();
+    this.loadingDmSegments.clear();
+    this.dmSegFailAt.clear();
+    this.dmBoundCid = 0;
+    if (clearBridge) {
+      this.dmHitBridge.clearLive();
+      this.dmHitBridge.setItems([]);
+    }
+  }
+
+  private syncDanmakuSettingsFromPrefs(resyncActive: boolean): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (this.danmakuOn !== cfg.danmakuOn) {
+      this.danmakuOn = cfg.danmakuOn;
+    }
+    if (this.pipHideDanmaku !== cfg.pipHideDanmaku) {
+      this.pipHideDanmaku = cfg.pipHideDanmaku;
+    }
+    const nextPrefs: DanmakuPrefsSnapshot = danmakuPrefsFromSettings(cfg);
+    if (!danmakuPrefsEqual(this.dmPrefs, nextPrefs)) {
+      this.dmPrefs = nextPrefs;
+    }
+    this.syncPipDanmakuControllerState();
+    if (!resyncActive) {
+      return;
+    }
+    if (this.payload !== undefined) {
+      this.syncPipDanmakuForPayload(this.payload, this.playSeq);
+      this.syncAutoSystemPiP();
+    }
+  }
+
+  private syncPipDanmakuForPayload(p: InAppPipPayload, seq: number): void {
+    this.syncPipDanmakuControllerState();
+    if (!this.shouldEnablePipDanmakuNow(p)) {
+      this.resetPipDanmakuSession(true);
+      return;
+    }
+    if (p.isLive === true) {
+      const rid: number = p.roomId ?? 0;
+      if (rid <= 0) {
+        this.disconnectPipLiveWs();
+        return;
+      }
+      if (this.liveWs !== null && this.liveWsRoomId === rid) {
+        return;
+      }
+      this.disconnectPipLiveWs();
+      this.dmHitBridge.clearLive();
+      this.liveWsRoomId = rid;
+      const ws: LiveWsClient = new LiveWsClient({
+        onDanmaku: (msg: LiveDanmakuMsg) => {
+          if (seq !== this.playSeq || !this.shouldEnablePipDanmakuNow(this.payload)) {
+            return;
+          }
+          if (isLiveDanmakuBlocked(msg, this.dmPrefs.blockedWords, this.dmPrefs.blockedHashes)) {
+            return;
+          }
+          this.dmHitBridge.pushLive(buildLiveWsOverlayDanmakuItem(msg));
+        },
+        onSuperChat: () => {},
+        onPopularity: () => {}
+      });
+      this.liveWs = ws;
+      void ws.connect(rid);
+      return;
+    }
+    this.disconnectPipLiveWs();
+    if (p.cid <= 0) {
+      return;
+    }
+    if (this.dmBoundCid !== p.cid) {
+      this.danmakus = [];
+      this.loadedDmSegments.clear();
+      this.loadingDmSegments.clear();
+      this.dmSegFailAt.clear();
+      this.dmBoundCid = p.cid;
+      this.dmHitBridge.setItems([]);
+      const mediaKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, 0, p.epId ?? 0);
+      const snap: PlayerPipSessionSnapshot | null = PlayerPipSessionStore.peekSnapshot(mediaKey);
+      if (snap !== null && snap.cid === p.cid && snap.danmakus.length > 0) {
+        this.danmakus = snap.danmakus.slice();
+        for (let i = 0; i < snap.loadedDmSegments.length; i++) {
+          this.loadedDmSegments.add(snap.loadedDmSegments[i]);
+        }
+        this.dmHitBridge.setItems(this.danmakus);
+      }
+    }
+    const speed: number = this.avCtrl !== null ? this.avCtrl.getCurrentSpeed() : 1.0;
+    this.dmHitBridge.setPlaybackSpeed(speed);
+    const curMs: number = Math.max(0, this.currentMs > 0 ? this.currentMs : p.startMs);
+    this.dmHitBridge.setTimeMs(curMs);
+    this.ensurePipDanmakuForMs(p.cid, p.aid, curMs, seq, true);
+  }
+
+  private ensurePipDanmakuForMs(
+    cid: number,
+    aid: number,
+    ms: number,
+    seq: number,
+    preloadNext: boolean
+  ): void {
+    if (cid <= 0 || cid !== this.dmBoundCid || seq !== this.playSeq) {
+      return;
+    }
+    const safeMs: number = Math.max(0, Number.isFinite(ms) ? ms : 0);
+    const curSeg: number = Math.floor(safeMs / 360000) + 1;
+    if (!this.loadedDmSegments.has(curSeg) && !this.loadingDmSegments.has(curSeg)) {
+      void this.loadPipDanmakuSegment(cid, aid, curSeg, seq);
+    }
+    if (preloadNext) {
+      const offsetInSegMs: number = safeMs % 360000;
+      const nextSegStartMs: number = curSeg * 360000;
+      const hasNextSeg: boolean = this.durationMs <= 0 || nextSegStartMs < this.durationMs;
+      if (offsetInSegMs >= 270000 && hasNextSeg) {
+        const nextSeg: number = curSeg + 1;
+        if (!this.loadedDmSegments.has(nextSeg) && !this.loadingDmSegments.has(nextSeg)) {
+          void this.loadPipDanmakuSegment(cid, aid, nextSeg, seq);
+        }
+      }
+    }
+  }
+
+  private async loadPipDanmakuSegment(
+    cid: number,
+    aid: number,
+    segIdx: number,
+    seq: number
+  ): Promise<void> {
+    if (cid <= 0 || segIdx <= 0 || cid !== this.dmBoundCid || seq !== this.playSeq) {
+      return;
+    }
+    if (this.loadedDmSegments.has(segIdx) || this.loadingDmSegments.has(segIdx)) {
+      return;
+    }
+    const lastFailAt: number | undefined = this.dmSegFailAt.get(segIdx);
+    if (lastFailAt !== undefined && (Date.now() - lastFailAt) < 4000) {
+      return;
+    }
+    this.loadingDmSegments.add(segIdx);
+    let res: DanmakuSegmentResult = { ok: false, items: [], statusCode: 0 };
+    try {
+      res = await BiliDanmakuApi.fetchSegmentResult(
+        cid,
+        segIdx,
+        aid,
+        () => seq !== this.playSeq || cid !== this.dmBoundCid
+      );
+    } finally {
+      if (cid === this.dmBoundCid) {
+        this.loadingDmSegments.delete(segIdx);
+      }
+    }
+    if (seq !== this.playSeq || cid !== this.dmBoundCid || !this.shouldEnablePipDanmakuNow(this.payload)) {
+      return;
+    }
+    if (!res.ok) {
+      this.dmSegFailAt.set(segIdx, Date.now());
+      return;
+    }
+    this.dmSegFailAt.delete(segIdx);
+    this.loadedDmSegments.add(segIdx);
+    if (res.items.length > 0) {
+      const merged: DanmakuItem[] = playerMergeDanmakuItems(this.danmakus, res.items);
+      this.danmakus = merged;
+      this.dmHitBridge.setItems(merged);
+    }
+  }
+
   private bindAvPipStateListener(ctrl: AvPlayerController, seq: number): void {
+    ctrl.setPipVisibilityListener((visible: boolean) => {
+      if (seq === this.playSeq && this.avCtrl === ctrl) {
+        this.pipDmCtrl.setPipVisible(visible);
+      }
+    });
     ctrl.setPipStateListener((active: boolean, _reason: string) => {
       if (seq !== this.playSeq || this.avCtrl !== ctrl) {
         return;
@@ -852,12 +1111,18 @@ export struct InAppPipOverlay {
       this.systemPipActive = active;
       this.syncColorDisplayState();
       if (active) {
+        this.syncPipDanmakuControllerState();
+        this.pipDmCtrl.setPipVisible(true);
+        if (this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
+          this.syncPipDanmakuForPayload(this.payload, seq);
+        }
         this.pendingFgReturnAfterPipStop = false;
         this.clearHideTimer();
       } else {
         this.clearFgPipTimers();
         const pipSettled: boolean = !ctrl.hasLiveOrTransitioningPiP();
         if (pipSettled) {
+          this.pipDmCtrl.onPipStopped();
           SafeArea.scheduleSettledInsetsRefresh();
           if (this.pendingFgReturnAfterPipStop) {
             this.pendingFgReturnAfterPipStop = false;
@@ -906,7 +1171,8 @@ export struct InAppPipOverlay {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
-    void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, '');
+    const customUi: SystemPipDanmakuController | null = enable ? this.resolveSystemPipCustomUi() : null;
+    void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, '', customUi);
   }
 
   private cardSize(): InAppPipSize {
@@ -1049,6 +1315,12 @@ export struct InAppPipOverlay {
     this.seekPendingTargetMs = targetMs;
     this.seekGuardUntilTs = Date.now() + 450;
     this.currentMs = targetMs;
+    this.dmHitBridge.setTimeMs(targetMs);
+    this.danmakuSeekRev += 1;
+    this.pipDmCtrl.notifySeek(targetMs);
+    if (this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
+      this.ensurePipDanmakuForMs(this.payload.cid, this.payload.aid, targetMs, this.playSeq, true);
+    }
     this.seekFeedbackLabel = formatPipSeekDeltaLabel(this.seekAccumDeltaSec);
     this.avCtrl.seekTo(targetMs);
     this.avCtrl.syncExternalSeekPosition(targetMs);
@@ -1140,6 +1412,8 @@ export struct InAppPipOverlay {
       this.clearHeroRevealGuardTimer();
       this.clearFgPipTimers();
       this.resetSeekFeedbackState();
+      this.resetPipDanmakuSession(true);
+      this.pipDmCtrl.onPipStopped();
       this.queueStatus = resolvePipQueueStatus(undefined);
       this.suppressEnterAnim = false;
       this.heroControlsOpacity = 1;
@@ -1196,9 +1470,12 @@ export struct InAppPipOverlay {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
       old.setPipStateListener(null);
+      old.setPipVisibilityListener(null);
       old.silenceAndPauseNow(true);
       await old.release();
     }
+    this.pipDmCtrl.onPipStopped();
+    this.pipDmCtrl.setPlaying(false);
     this.handoffBundle = null;
     this.isPlaying = false;
     this.isBuffering = false;
@@ -1219,8 +1496,10 @@ export struct InAppPipOverlay {
         if (seq !== this.playSeq) {
           return;
         }
-        this.isPlaying = st === 'playing';
-        if (st === 'playing') {
+        const nextPlaying: boolean = st === 'playing';
+        this.isPlaying = nextPlaying;
+        this.pipDmCtrl.setPlaying(nextPlaying);
+        if (nextPlaying) {
           this.isBuffering = false;
           this.scheduleHideControls();
         }
@@ -1238,10 +1517,25 @@ export struct InAppPipOverlay {
           this.seekGuardUntilTs = 0;
         }
         if (AvPlayerController.isAppInBackground()) {
+          const pNow: InAppPipPayload | undefined = this.payload;
+          if (pNow !== undefined && shouldSyncDanmakuClockInBackground({
+            systemPipLive: this.systemPipActive || (this.avCtrl !== null && this.avCtrl.hasLiveOrTransitioningPiP()),
+            danmakuOn: this.danmakuOn,
+            pipHideDanmaku: this.pipHideDanmaku,
+            audioOnlyMode: false,
+            isLive: isLive
+          })) {
+            this.dmHitBridge.setTimeMs(ms);
+            this.ensurePipDanmakuForMs(pNow.cid, pNow.aid, ms, seq, true);
+          }
           this.checkSponsorSkip(ms);
           return;
         }
         this.currentMs = ms;
+        if (!isLive && this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
+          this.dmHitBridge.setTimeMs(ms);
+          this.ensurePipDanmakuForMs(this.payload.cid, this.payload.aid, ms, seq, true);
+        }
         this.checkSponsorSkip(ms);
       },
       onDuration: (durMs: number) => {
@@ -1265,6 +1559,7 @@ export struct InAppPipOverlay {
         this.recordCompletedProgress(this.payload);
         if (SleepTimerManager.shared().consumeAfterCurrentStop(this.payload !== undefined && this.payload.isLive === true, false)) {
           this.isPlaying = false;
+          this.pipDmCtrl.setPlaying(false);
           this.isBuffering = false;
           this.controlsShown = true;
           this.syncKeepScreenOnState(false);
@@ -1274,6 +1569,9 @@ export struct InAppPipOverlay {
         const dec: PipAutoCompleteDecision = resolvePipAutoComplete(this.payload, PrefsStore.settings().autoPlayNext);
         if (dec.action === 'replay' && this.avCtrl !== null) {
           this.currentMs = 0;
+          this.dmHitBridge.setTimeMs(0);
+          this.danmakuSeekRev += 1;
+          this.pipDmCtrl.notifySeek(0);
           this.avCtrl.seekTo(0);
           this.avCtrl.play();
           return;
@@ -1283,6 +1581,7 @@ export struct InAppPipOverlay {
           return;
         }
         this.isPlaying = false;
+        this.pipDmCtrl.setPlaying(false);
         this.controlsShown = true;
         this.syncAutoSystemPiP();
       },
@@ -1346,6 +1645,12 @@ export struct InAppPipOverlay {
           return;
         }
         this.currentMs = targetMs;
+        this.dmHitBridge.setTimeMs(targetMs);
+        this.danmakuSeekRev += 1;
+        this.pipDmCtrl.notifySeek(targetMs);
+        if (!isLive && this.payload !== undefined && this.shouldEnablePipDanmakuNow(this.payload)) {
+          this.ensurePipDanmakuForMs(this.payload.cid, this.payload.aid, targetMs, seq, true);
+        }
       }
     };
     if (!isLive) {
@@ -1520,6 +1825,7 @@ export struct InAppPipOverlay {
         this.scheduleHideControls();
       }
       ctrl.syncPipContentSize(this.videoW, this.videoH);
+      this.syncPipDanmakuForPayload(p, seq);
       this.syncAutoSystemPiP();
       this.queueStatus = resolvePipQueueStatus(p);
       this.scheduleReplenishRelated(p, seq);
@@ -1575,6 +1881,7 @@ export struct InAppPipOverlay {
       workP.cover,
       workP.duration * 1000
     );
+    this.syncPipDanmakuForPayload(workP, seq);
 
     if (workP.isLive === true && (workP.roomId ?? 0) > 0) {
       const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(workP.roomId ?? 0, PrefsStore.settings().liveQuality);
@@ -1654,6 +1961,7 @@ export struct InAppPipOverlay {
         if (this.payload !== null && this.payload.bvid === workP.bvid && this.payload.cid === oldCid) {
           this.payload.cid = authCidRes.cid;
         }
+        this.syncPipDanmakuForPayload(workP, seq);
         bundle = await BiliVideoApi.fetchPlayUrl(workP.bvid, workP.cid, workP.quality);
         if (seq !== this.playSeq || this.avCtrl !== ctrl) {
           return;
@@ -1755,6 +2063,9 @@ export struct InAppPipOverlay {
         this.colorPlan = this.colorHost.detachForHandoff(liveCtrl);
         SafeArea.leaveWideGamut(this.wideGamutToken);
         liveCtrl.setPipStateListener(null);
+        liveCtrl.setPipVisibilityListener(null);
+        this.resetPipDanmakuSession(true);
+        this.pipDmCtrl.onPipStopped();
         await liveCtrl.teardownPiPForExit('inapp_expand');
         liveCtrl.detachCallbacks();
         const key: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
@@ -2471,6 +2782,49 @@ export struct InAppPipOverlay {
                 }
               })
           }
+
+        if (this.shouldShowInAppPipDanmakuOverlay()) {
+          DanmakuOverlay({
+            isLive: this.payload.isLive === true,
+            isPlaying: this.isPlaying,
+            pausedForTransition: this.heroHidden || this.systemPipActive,
+            compactPipMode: true,
+            dmEnabled: this.shouldShowInAppPipDanmakuOverlay(),
+            seekRevision: this.danmakuSeekRev,
+            opacityLevel: this.dmPrefs.opacity,
+            fontScale: this.dmPrefs.fontScale,
+            displayArea: danmakuEffectiveArea(this.dmPrefs, this.payload.isLive === true),
+            speedScale: this.dmPrefs.speed,
+            lineHeightScale: this.dmPrefs.lineHeight,
+            strokeStyle: this.dmPrefs.strokeStyle,
+            strokeWidth: this.dmPrefs.strokeWidth,
+            fontWeightMode: this.dmPrefs.fontWeight,
+            fontFamily: this.dmPrefs.fontFamily,
+            topMargin: resolvePipDanmakuTopMargin(this.dmPrefs.topMargin),
+            bottomAvoid: 4,
+            densityMode: this.dmPrefs.density,
+            minWeight: this.dmPrefs.minWeight,
+            adaptiveSize: this.dmPrefs.adaptiveSize,
+            uniformWhite: this.dmPrefs.uniformWhite,
+            liveShowUser: this.dmPrefs.liveShowUser,
+            blockScroll: this.dmPrefs.blockScroll,
+            blockTop: this.dmPrefs.blockTop,
+            blockBottom: this.dmPrefs.blockBottom,
+            blockColor: this.dmPrefs.blockColor,
+            mergeDup: this.dmPrefs.mergeDup,
+            mergeScaleOn: this.dmPrefs.mergeScaleOn,
+            mergeThreshold: this.dmPrefs.mergeThreshold,
+            mergeRate: this.dmPrefs.mergeRate,
+            blockedWords: this.dmPrefs.blockedWords,
+            blockedHashes: this.dmPrefs.blockedHashes,
+            hitBridge: this.dmHitBridge
+          })
+            .id('pip_danmaku_overlay')
+            .width('100%')
+            .height('100%')
+            .opacity(this.controlsShown ? 0.55 : 1.0)
+            .hitTestBehavior(HitTestMode.None)
+        }
 
         if (this.isBuffering && !this.controlsShown && !this.systemPipActive) {
           LoadingProgress().width(24).height(24).color('#FFFFFF')

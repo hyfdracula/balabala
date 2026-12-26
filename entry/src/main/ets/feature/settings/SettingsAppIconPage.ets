@@ -503,7 +503,7 @@ export struct SettingsAppIconPage {
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_hero', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
       : null)
-    .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_hero', n); })
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_hero', n); })
   }
 
   @Builder
@@ -664,7 +664,7 @@ export struct SettingsAppIconPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_styles', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_styles', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_styles', n); })
 
       Column({ space: 10 }) {
         Row({ space: 8 }) {
@@ -786,7 +786,7 @@ export struct SettingsAppIconPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_bgs', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_bgs', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_bgs', n); })
     }
     .width('100%')
   }
@@ -917,7 +917,7 @@ export struct SettingsAppIconPage {
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_launch', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
       : null)
-    .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_launch', n); })
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_launch', n); })
   }
 
   @Builder
@@ -1004,7 +1004,7 @@ export struct SettingsAppIconPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_presets', 220), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_presets', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_presets', n); })
             } else {
               this.customStudioPanel()
             }
@@ -1058,7 +1058,7 @@ export struct SettingsAppIconPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_note', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('ic_c_note', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_note', n); })
 
             Blank().height(this.bottomInset + 24)
           }

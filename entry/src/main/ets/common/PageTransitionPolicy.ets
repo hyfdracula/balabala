@@ -81,9 +81,35 @@ export function isPageMotionVivid(mode?: string): boolean {
   return mode !== PAGE_MOTION_CLASSIC;
 }
 
-/** 判定是否为深色背景舞台路由（浅色主题下需收紧水平过冲防右侧露白边） */
+/** 判定是否为深色背景舞台路由（浅色主题下需收紧水平过冲防右侧露白边，且含实时视频 Surface 不启用整页离屏合批） */
 export function isDarkSurfaceNavRoute(routeName: string): boolean {
   return routeName === 'player' || routeName === 'story' || routeName === 'live';
+}
+
+/** 判定是否为带瀑布绽放入场的设置类路由（推入期子卡片自身带缩放旋正动画，避免推入侧反复失效离屏缓存） */
+export function isBloomEnterNavRoute(routeName: string): boolean {
+  return routeName === 'settings' || routeName.startsWith('settings_');
+}
+
+/**
+ * 判定页面转场期间是否对目标页面宿主启用 GPU 离屏合批（renderGroup）：
+ * - 实时视频舞台页（player / story / live）含活跃 XComponent Surface，始终禁用防黑帧与逐帧失效；
+ * - 设置类页在推入（PUSH）期存在子卡片瀑布入场，推入侧禁用，但退场（POP）与作为下层页时子树静止可安全合批；
+ * - 主壳 NavBar（空路由名）及常规详情/列表页在推入与弹出期间子树静止，开启 renderGroup(true) 后
+ *   整页阴影/文本/图标仅在首帧栅格化一次，后续 120Hz 物理弹簧帧纯纹理贴图合成，消除全局转场掉帧。
+ */
+export function shouldEnableTransitionRenderGroup(
+  routeName: string,
+  isPushLike: boolean,
+  isFromSurface: boolean
+): boolean {
+  if (isDarkSurfaceNavRoute(routeName)) {
+    return false;
+  }
+  if (isPushLike && !isFromSurface && isBloomEnterNavRoute(routeName)) {
+    return false;
+  }
+  return true;
 }
 
 /** 判定本次 Navigation 操作是否允许走全局物理弹簧转场 */
@@ -122,19 +148,19 @@ export function resolveNavPageChoreography(
   const s: string = normalizePageSpeed(speed);
   const vivid: boolean = isPageMotionVivid(mode);
 
-  const pushNom: number = s === PAGE_SPEED_FAST ? 205 : (s === PAGE_SPEED_ELEGANT ? 680 : 400);
-  const popNom: number = s === PAGE_SPEED_FAST ? 185 : (s === PAGE_SPEED_ELEGANT ? 620 : 365);
-  const pushResp: number = s === PAGE_SPEED_FAST ? 0.27 : (s === PAGE_SPEED_ELEGANT ? 0.78 : 0.48);
-  const popResp: number = s === PAGE_SPEED_FAST ? 0.25 : (s === PAGE_SPEED_ELEGANT ? 0.74 : 0.45);
-  const pushDamp: number = s === PAGE_SPEED_FAST ? 0.84 : (s === PAGE_SPEED_ELEGANT ? 0.77 : 0.79);
-  const popDamp: number = s === PAGE_SPEED_FAST ? 0.85 : (s === PAGE_SPEED_ELEGANT ? 0.78 : 0.80);
+  const pushNom: number = s === PAGE_SPEED_FAST ? 170 : (s === PAGE_SPEED_ELEGANT ? 540 : 310);
+  const popNom: number = s === PAGE_SPEED_FAST ? 155 : (s === PAGE_SPEED_ELEGANT ? 495 : 285);
+  const pushResp: number = s === PAGE_SPEED_FAST ? 0.21 : (s === PAGE_SPEED_ELEGANT ? 0.62 : 0.36);
+  const popResp: number = s === PAGE_SPEED_FAST ? 0.19 : (s === PAGE_SPEED_ELEGANT ? 0.58 : 0.33);
+  const pushDamp: number = s === PAGE_SPEED_FAST ? 0.85 : (s === PAGE_SPEED_ELEGANT ? 0.80 : 0.82);
+  const popDamp: number = s === PAGE_SPEED_FAST ? 0.86 : (s === PAGE_SPEED_ELEGANT ? 0.81 : 0.83);
 
   const enterSlideDamping: number = !vivid
     ? 1.0
-    : (darkSurface ? 0.90 : pushDamp);
+    : (darkSurface ? 0.92 : pushDamp);
 
-  const fadeMs: number = s === PAGE_SPEED_FAST ? 85 : (s === PAGE_SPEED_ELEGANT ? 260 : 155);
-  const navTimeoutMs: number = s === PAGE_SPEED_FAST ? 720 : (s === PAGE_SPEED_ELEGANT ? 2180 : 1280);
+  const fadeMs: number = s === PAGE_SPEED_FAST ? 70 : (s === PAGE_SPEED_ELEGANT ? 210 : 130);
+  const navTimeoutMs: number = s === PAGE_SPEED_FAST ? 580 : (s === PAGE_SPEED_ELEGANT ? 1680 : 960);
 
   return {
     push: {
@@ -142,14 +168,14 @@ export function resolveNavPageChoreography(
       response: pushResp,
       dampingFraction: pushDamp,
       nominalMs: pushNom,
-      fallbackMs: pushNom + (s === PAGE_SPEED_ELEGANT ? 520 : 360)
+      fallbackMs: pushNom + (s === PAGE_SPEED_ELEGANT ? 380 : 240)
     },
     pop: {
       useSpring: vivid,
       response: popResp,
       dampingFraction: popDamp,
       nominalMs: popNom,
-      fallbackMs: popNom + (s === PAGE_SPEED_ELEGANT ? 480 : 320)
+      fallbackMs: popNom + (s === PAGE_SPEED_ELEGANT ? 340 : 220)
     },
     enterSlideDamping: enterSlideDamping,
     enterStartXRatio: darkSurface ? 0.28 : 0.34,

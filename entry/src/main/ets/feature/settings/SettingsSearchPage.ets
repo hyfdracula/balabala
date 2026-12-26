@@ -221,7 +221,7 @@ export struct SettingsSearchPage {
                   distanceVp: this.cardDist('g_s_order', 0)
                 })
                   .layoutWeight(1)
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_order', n); })
+                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_s_order', n); })
 
                 Text('恢复默认')
                   .id('settings_search_order_reset_btn')
@@ -289,7 +289,7 @@ export struct SettingsSearchPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_order', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_s_order', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_s_order', n); })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('search_order', n); })
@@ -299,7 +299,7 @@ export struct SettingsSearchPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_s_disp', 220)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_disp', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_s_disp', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.eye_slash'),
@@ -355,7 +355,7 @@ export struct SettingsSearchPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_s_behav', 420)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_behav', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_s_behav', n); })
             Column() {
               SettingsToggleRow({
                 icon: $r('sys.symbol.magnifyingglass'),
@@ -421,7 +421,7 @@ export struct SettingsSearchPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_s_rel', 620)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_s_rel', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_s_rel', n); })
             Column() {
               SettingsLinkRow({
                 icon: $r('sys.symbol.sun_max'),
@@ -453,7 +453,7 @@ export struct SettingsSearchPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_s_rel', 660), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_s_rel', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_s_rel', n); })
 
             Blank().height(this.bottomInset + 24)
           }

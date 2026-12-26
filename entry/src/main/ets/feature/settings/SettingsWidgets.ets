@@ -291,7 +291,7 @@ export struct SettingsHeader {
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)
-    .onAreaChange(() => { this.onHeaderLaidOut(); })
+    .onSizeChange(() => { this.onHeaderLaidOut(); })
   }
 }
 
@@ -761,6 +761,7 @@ export struct SettingsBannerCard {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private useBloom(): boolean {
@@ -772,7 +773,7 @@ export struct SettingsBannerCard {
       return this.cardDelay;
     }
     if (this.distanceVp >= 0) {
-      return Motion.bloomDelayByDistance(this.distanceVp, this.baseDelay);
+      return Motion.bloomDelayByDistance(this.distanceVp, this.baseDelay, this.animationSpeed);
     }
     return 0;
   }
@@ -836,14 +837,14 @@ export struct SettingsBannerCard {
     .alignItems(VerticalAlign.Center)
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+      ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay, this.animationSpeed)
       : null)
     .scale({
       x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
       y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
     })
     .animation(this.useBloom() && this.entered
-      ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+      ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay, this.animationSpeed)
       : null)
   }
 }
@@ -1355,5 +1356,6 @@ export function settingsGroupShadow(
   if (isContinuousPlayerInfoBox(style)) {
     return undefined;
   }
-  return Mat.cardShadow(hdsOn, pal);
+  // 采用轻量化 8vp 高斯阴影（比 16vp 减少 75% GPU 采样面积），保留卡片层次感并保障 120Hz 大屏滚屏流畅
+  return Mat.feedCardShadow(hdsOn, pal);
 }

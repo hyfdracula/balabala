@@ -6,11 +6,13 @@ import {
   PageSpringSpec,
   canUseCustomNavPageTransition,
   isDarkSurfaceNavRoute,
-  resolveNavPageChoreography
+  resolveNavPageChoreography,
+  shouldEnableTransitionRenderGroup
 } from './PageTransitionPolicy';
 
 export interface NavTransitionSurface {
   isReady(): boolean;
+  setRenderGroup(enabled: boolean): void;
   setTransform(tx: number, scale: number, centerX: string, opacity: number): void;
   setSlideAndScale(tx: number, scale: number, centerX: string): void;
   setSlideOnly(tx: number): void;
@@ -92,6 +94,13 @@ export class NavPageTransitionHost extends AttributeUpdater<NavDestinationAttrib
     return !this.disposed && this.attribute !== undefined;
   }
 
+  setRenderGroup(enabled: boolean): void {
+    if (this.disposed || this.attribute === undefined) {
+      return;
+    }
+    this.attribute.renderGroup(enabled);
+  }
+
   setTransform(tx: number, scale: number, centerX: string, opacity: number): void {
     if (this.disposed || this.attribute === undefined) {
       return;
@@ -137,6 +146,7 @@ export class NavPageTransitionHost extends AttributeUpdater<NavDestinationAttrib
       return;
     }
     this.attribute
+      .renderGroup(false)
       .translate({ x: 0, y: 0 })
       .scale({ x: 1, y: 1, centerX: '50%', centerY: '50%' })
       .opacity(1);
@@ -165,6 +175,13 @@ export class NavBarTransitionHost extends AttributeUpdater<StackAttribute> imple
     return !this.disposed && this.attribute !== undefined;
   }
 
+  setRenderGroup(enabled: boolean): void {
+    if (this.disposed || this.attribute === undefined) {
+      return;
+    }
+    this.attribute.renderGroup(enabled);
+  }
+
   setTransform(tx: number, scale: number, centerX: string, opacity: number): void {
     if (this.disposed || this.attribute === undefined) {
       return;
@@ -210,6 +227,7 @@ export class NavBarTransitionHost extends AttributeUpdater<StackAttribute> imple
       return;
     }
     this.attribute
+      .renderGroup(false)
       .translate({ x: 0, y: 0 })
       .scale({ x: 1, y: 1, centerX: '50%', centerY: '50%' })
       .opacity(1);
@@ -396,8 +414,11 @@ export class PageTransitionEngine {
 
     const speed: string = Motion.currentAnimSpeed();
     const mode: string | undefined = AppStorage.get<string>('motionMode');
-    const toRoute: string = to.name !== undefined ? to.name : '';
+    const fromRoute: string = from.index === -1 ? '' : (from.name !== undefined ? from.name : '');
+    const toRoute: string = to.index === -1 ? '' : (to.name !== undefined ? to.name : '');
     const darkSurface: boolean = isPushLike && isDarkSurfaceNavRoute(toRoute);
+    const fromUseGroup: boolean = shouldEnableTransitionRenderGroup(fromRoute, isPushLike, true);
+    const toUseGroup: boolean = shouldEnableTransitionRenderGroup(toRoute, isPushLike, false);
     const spec: NavPageChoreographySpec = resolveNavPageChoreography(speed, mode, darkSurface);
     const winW: number = Math.max(280, HeroTransition.currentWinW());
     const enterStartX: number = Math.round(winW * spec.enterStartXRatio);
@@ -419,11 +440,19 @@ export class PageTransitionEngine {
         PageTransitionEngine.activeFinishFn = null;
       }
       Motion.endTransitionPriority('nav_page');
-      if (restoreTo && toSurface !== null) {
-        toSurface.resetIdentity();
+      if (toSurface !== null) {
+        if (restoreTo) {
+          toSurface.resetIdentity();
+        } else {
+          toSurface.setRenderGroup(false);
+        }
       }
-      if (restoreFrom && fromSurface !== null) {
-        fromSurface.resetIdentity();
+      if (fromSurface !== null) {
+        if (restoreFrom) {
+          fromSurface.resetIdentity();
+        } else {
+          fromSurface.setRenderGroup(false);
+        }
       }
       if (savedProxy !== null) {
         const p: NavigationTransitionProxy = savedProxy;
@@ -454,37 +483,40 @@ export class PageTransitionEngine {
         try {
           if (isPushLike) {
             uiCtx.animateToImmediately({ duration: 0 }, () => {
-              if (toSurface !== null) {
-                toSurface.setTransform(enterStartX, spec.enterStartScale, '0%', 0.01);
-              }
               if (fromSurface !== null) {
+                if (fromUseGroup) {
+                  fromSurface.setRenderGroup(true);
+                }
                 fromSurface.setTransform(0, 1, '50%', 1);
+              }
+              if (toSurface !== null) {
+                if (toUseGroup) {
+                  toSurface.setRenderGroup(true);
+                }
+                if (darkSurface) {
+                  // 深色视频舞台页（如应用内小窗还原至 PlayerPage）：保持不透明纯平移，避免活跃 XComponent 触发整屏 Alpha 离屏层
+                  toSurface.setTransform(enterStartX, 1, '0%', 1);
+                } else {
+                  toSurface.setTransform(enterStartX, spec.enterStartScale, '0%', 0.01);
+                }
               }
             });
 
             if (stepSpec.useSpring) {
               if (darkSurface) {
-                // 深色舞台页水平位移采用高阻尼收紧过冲防右侧露白，缩放沿用物理弹簧柔弹落位
+                // 单闭包高阻尼物理滑入（零平行 animateTo 竞争、零视频舞台缩放/透明重绘）
                 uiCtx.animateTo({
                   curve: Motion.navPagePushSlideCurve(speed, mode, true),
-                  expectedFrameRateRange: Motion.highPriorityFrameRate()
-                }, () => {
-                  if (toSurface !== null) {
-                    toSurface.setSlideOnly(0);
-                  }
-                  if (fromSurface !== null) {
-                    fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
-                  }
-                });
-                uiCtx.animateTo({
-                  curve: Motion.navPagePushCurve(speed, mode),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),
                   onFinish: () => {
                     finalize(true, true);
                   }
                 }, () => {
                   if (toSurface !== null) {
-                    toSurface.setScaleOnly(1, '0%');
+                    toSurface.setSlideOnly(0);
+                  }
+                  if (fromSurface !== null) {
+                    fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
                   }
                 });
               } else {
@@ -502,19 +534,19 @@ export class PageTransitionEngine {
                     fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
                   }
                 });
+                uiCtx.animateTo({
+                  duration: spec.fadeMs,
+                  curve: Motion.smoothDecelFor(speed),
+                  expectedFrameRateRange: Motion.highPriorityFrameRate()
+                }, () => {
+                  if (toSurface !== null) {
+                    toSurface.setOpacityOnly(1);
+                  }
+                  if (fromSurface !== null) {
+                    fromSurface.setOpacityOnly(spec.underlayOpacity);
+                  }
+                });
               }
-              uiCtx.animateTo({
-                duration: spec.fadeMs,
-                curve: Motion.smoothDecelFor(speed),
-                expectedFrameRateRange: Motion.highPriorityFrameRate()
-              }, () => {
-                if (toSurface !== null) {
-                  toSurface.setOpacityOnly(1);
-                }
-                if (fromSurface !== null) {
-                  fromSurface.setOpacityOnly(spec.underlayOpacity);
-                }
-              });
             } else {
               uiCtx.animateTo({
                 duration: stepSpec.nominalMs,
@@ -533,12 +565,18 @@ export class PageTransitionEngine {
               });
             }
           } else {
-            // POP：顶层页轻盈右滑淡出，下层页从左侧弹性回弹归位
+            // POP：顶层页轻盈右滑淡出，下层页从左侧弹性回弹归位（静止态双页启用 GPU 离屏合批，零逐帧阴影/重绘）
             uiCtx.animateToImmediately({ duration: 0 }, () => {
               if (fromSurface !== null) {
+                if (fromUseGroup) {
+                  fromSurface.setRenderGroup(true);
+                }
                 fromSurface.setTransform(0, 1, '50%', 1);
               }
               if (toSurface !== null) {
+                if (toUseGroup) {
+                  toSurface.setRenderGroup(true);
+                }
                 toSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
               }
             });

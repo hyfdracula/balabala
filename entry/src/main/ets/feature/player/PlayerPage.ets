@@ -201,6 +201,8 @@ import {
   DanmakuThumbupResult
 } from '../../core/danmaku/DanmakuProto';
 import { shouldResetDanmakuOnCidChange } from '../../core/danmaku/DanmakuResilienceRules';
+import { shouldEnablePipDanmaku, shouldSyncDanmakuClockInBackground } from '../../core/danmaku/PipDanmakuRules';
+import { SystemPipDanmakuController } from '../../core/danmaku/SystemPipDanmakuController';
 import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
@@ -1416,6 +1418,7 @@ export struct PlayerPage {
   private panStartOffsetY: number = 0;
   private bypassNetworkHold: boolean = false;
   private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
+  private pipDmCtrl: SystemPipDanmakuController = new SystemPipDanmakuController();
   private lastTouchX: number = 0;
   private lastTouchY: number = 0;
   private panDownX: number = 0;
@@ -2134,11 +2137,13 @@ export struct PlayerPage {
         if (this.switchingVideoSession && st !== 'playing') {
           this.isPlaying = false;
           this.playStartPending = false;
+          this.pipDmCtrl.setPlaying(false);
           this.syncAutoSystemPiP();
           return;
         }
         const nextPlaying: boolean = st === 'playing';
         this.isPlaying = nextPlaying;
+        this.pipDmCtrl.setPlaying(nextPlaying);
         if (nextPlaying) {
           this.pendingExitFullscreenOnFgReturn = false;
           this.playStartPending = false;
@@ -2190,7 +2195,12 @@ export struct PlayerPage {
         this.latestTimeUpdateMs = ms;
         this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
         // 退后台期间（含听视频/后台播放）静默跳过 10Hz 离屏 ArkUI @State 刷新与弹幕时间同步，仅保留断点心跳与空降自动跳，避免主线程积压导致切回前台假死
+        // 例外：当系统画中画存活且用户关闭了「画中画小窗不加载弹幕」时，持续喂送弹幕进度并按需拉取后续 6 分钟弹幕分片
         if (this.appBackgrounded || AvPlayerController.isAppInBackground()) {
+          if (this.shouldSyncSystemPipDanmakuInBackground()) {
+            this.dmHitBridge.setTimeMs(ms);
+            this.ensureDanmakuForMs(ms, true);
+          }
           this.onProgressTick(ms, true);
           return;
         }
@@ -2239,6 +2249,7 @@ export struct PlayerPage {
         this.cancelKeyboardRightHold(true);
         this.recordCompletedProgressNow();
         this.isPlaying = false;
+        this.pipDmCtrl.setPlaying(false);
         this.playStartPending = false;
         this.silentPausedByDoubleTap = false;
         this.controlsVisible = true;
@@ -2347,6 +2358,7 @@ export struct PlayerPage {
         this.avCtrl.pause();
       }
       this.isPlaying = false;
+      this.pipDmCtrl.setPlaying(false);
       this.playStartPending = false;
       this.controlsVisible = true;
       this.syncKeepScreenOnState(false);
@@ -2360,6 +2372,7 @@ export struct PlayerPage {
     this.restoredPipSnapshot = null;
     this.playerV2MetaLoadedCid = 0;
     const cfg: AppSettings = PrefsStore.settings();
+    this.dmHitBridge.setMirror(this.pipDmCtrl.getBridge());
     this.syncDanmakuStateFromPrefs();
     this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
     this.speedBeforeBoost = this.playbackSpeed;
@@ -2563,13 +2576,25 @@ export struct PlayerPage {
 
     this.armHeroPushIfAvailable();
 
-    if (!this.heroPushSurfaceDeferred) {
+    if (!this.heroPushSurfaceDeferred && !adoptedOk) {
       if (!this.isFullscreen) {
         void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, this.isPortraitVideo());
       }
       this.syncGravitySensorWatch();
     } else {
       this.deferredPostPushShownSync = true;
+      if (!this.heroPushSurfaceDeferred && adoptedOk) {
+        // 应用内小窗恢复进页跳过 Hero 转场，延后旋转策略与重力监听同步至推入落位后执行，避免与首帧 XComponent 接管争抢主线程
+        this.sessionScope.schedulePage('pip.postPushSync', 260, () => {
+          if (!this.pageDisposed && this.pageActive && !this.popCommitted && this.deferredPostPushShownSync) {
+            void Motion.awaitTransitionSettle(320).then(() => {
+              if (!this.pageDisposed && this.pageActive && !this.popCommitted && this.deferredPostPushShownSync) {
+                this.flushPostHeroDeferredWork();
+              }
+            });
+          }
+        });
+      }
     }
 
     this.syncKeepScreenOnState(true);
@@ -2979,7 +3004,9 @@ export struct PlayerPage {
     this.comments = [];
     this.danmakus = [];
     this.dismissPickedDanmaku();
+    this.dmHitBridge.setMirror(null);
     this.dmHitBridge.setItems([]);
+    this.pipDmCtrl.dispose();
     this.streamBundle = null;
     this.panelData.clear();
     WatchProgressSync.clearLiveProgress();
@@ -6185,6 +6212,11 @@ export struct PlayerPage {
     if (this.shouldBlockPanelScrollForPortraitExpand(scrollOffset, scrollSource)) {
       return true;
     }
+    // 惯性飞滑帧且视频未处于折叠/跟手缩放态时直接快路径放行，避免每帧重复计算几何与查询 currentOffset() IPC
+    if (!this.videoCollapsed && this.videoCollapseProgress <= 0.001 && !this.videoCollapseTracker.isTouchActive() &&
+      (scrollSource === ScrollSource.FLING || scrollSource === ScrollSource.SCROLL_BAR_FLING)) {
+      return false;
+    }
     const now: number = Date.now();
     const bounds: VideoCollapseBounds = this.videoCollapseBounds();
     const isUserDrag: boolean = scrollSource === ScrollSource.DRAG || scrollSource === ScrollSource.OTHER_USER_INPUT;
@@ -6233,9 +6265,14 @@ export struct PlayerPage {
       return;
     }
     this.ensureAutoHideArmedIfNeeded();
+    const immersiveHeaderTracking: boolean =
+      this.isPlayerPanelImmersiveActive() && !this.isBottomDualColumnPanel() && this.activeTab === 'comments';
+    if (!immersiveHeaderTracking && !this.videoCollapsed) {
+      return;
+    }
     const fromTop: number = this.commentListScrolledFromTop();
     // 信息区沉浸光感单栏评论模式：下滑浏览评论时自动收起顶部悬浮胶囊行避免遮挡视野，上滑或回顶立即恢复（双栏保持固定）
-    if (this.isPlayerPanelImmersiveActive() && !this.isBottomDualColumnPanel() && this.activeTab === 'comments') {
+    if (immersiveHeaderTracking) {
       if (stepCommentHeaderScroll(this.commentHeaderScroll, fromTop, scrollOffset, Date.now())) {
         this.commentPanelHeaderHidden = this.commentHeaderScroll.hidden;
       }
@@ -8669,6 +8706,7 @@ export struct PlayerPage {
       return;
     }
     await ctrl.stopPiP('fg_return');
+    this.pipDmCtrl.onPipStopped();
     if (this.pageDisposed || !this.pageActive || this.appBackgrounded || this.popCommitted ||
       this.openingInAppPip || this.avCtrl !== ctrl) {
       return;
@@ -8909,6 +8947,8 @@ export struct PlayerPage {
       (turnedOn || this.danmakus.length === 0)) {
       this.ensureDanmakuForMs(Math.max(0, this.currentMs), true);
     }
+    this.syncPipDanmakuConfig();
+    this.syncAutoSystemPiP();
   }
 
   private resetDanmakuForCidChange(): void {
@@ -10003,6 +10043,7 @@ export struct PlayerPage {
       this.syncActiveChapterIndex(clamped);
     }
     this.danmakuSeekRev += 1;
+    this.pipDmCtrl.notifySeek(clamped);
     if (this.danmakuOn && this.currentCid > 0) {
       this.ensureDanmakuForMs(clamped, true);
     }
@@ -10025,6 +10066,7 @@ export struct PlayerPage {
     const maxMs: number = this.durationMs > 0 ? this.durationMs : Math.max(0, rawTarget);
     const targetMs: number = Math.max(0, Math.min(maxMs, rawTarget));
     this.seekAndSync(targetMs);
+    this.pipDmCtrl.notifySeek(targetMs);
     if (this.avCtrl !== null) {
       this.avCtrl.syncExternalSeekPosition(targetMs);
     }
@@ -12417,6 +12459,8 @@ export struct PlayerPage {
         // 移交前复原无极流内增益为 1.0，避免此前手势压低流增益后小窗按物理音量键无声
         handoffCtrl = this.avCtrl;
         this.avCtrl = null;
+        handoffCtrl.setPipVisibilityListener(null);
+        this.pipDmCtrl.onPipStopped();
         if (this.volState.sysVolReady && this.volState.hasSteplessVol) {
           handoffCtrl.setVolume(1.0);
         }
@@ -16750,10 +16794,51 @@ export struct PlayerPage {
     });
   }
 
+  private shouldEnableSystemPipDanmaku(): boolean {
+    return shouldEnablePipDanmaku({
+      danmakuOn: this.danmakuOn,
+      pipHideDanmaku: PrefsStore.settings().pipHideDanmaku,
+      audioOnlyMode: this.audioOnlyMode,
+      isLive: this.param.isLive === true,
+      dataSaverHold: this.dataSaverHold
+    });
+  }
+
+  private shouldSyncSystemPipDanmakuInBackground(): boolean {
+    return shouldSyncDanmakuClockInBackground({
+      systemPipLive: this.isSystemPipInFlight(),
+      danmakuOn: this.danmakuOn,
+      pipHideDanmaku: PrefsStore.settings().pipHideDanmaku,
+      audioOnlyMode: this.audioOnlyMode,
+      isLive: this.param.isLive === true,
+      dataSaverHold: this.dataSaverHold
+    });
+  }
+
+  private syncPipDanmakuConfig(): void {
+    const enabled: boolean = this.shouldEnableSystemPipDanmaku();
+    this.pipDmCtrl.configure(
+      this.param.isLive === true,
+      enabled,
+      this.isPlaying,
+      this.dmPrefs
+    );
+  }
+
+  private resolveSystemPipCustomUi(): SystemPipDanmakuController | null {
+    this.syncPipDanmakuConfig();
+    return this.shouldEnableSystemPipDanmaku() ? this.pipDmCtrl : null;
+  }
+
   private bindAvPipStateListener(): void {
     if (this.avCtrl === null) {
       return;
     }
+    this.avCtrl.setPipVisibilityListener((visible: boolean) => {
+      if (!this.pageDisposed) {
+        this.pipDmCtrl.setPipVisible(visible);
+      }
+    });
     this.avCtrl.setPipStateListener((active: boolean, _reason: string) => {
       if (this.pageDisposed) {
         return;
@@ -16761,6 +16846,13 @@ export struct PlayerPage {
       const inFlight: boolean = active || this.isSystemPipInFlight();
       this.enteringPip = inFlight;
       if (active) {
+        this.syncPipDanmakuConfig();
+        this.pipDmCtrl.setPipVisible(true);
+        if (this.shouldEnableSystemPipDanmaku() && this.param.isLive !== true && this.currentCid > 0) {
+          const curMs: number = this.avCtrl !== null ? Math.max(this.latestTimeUpdateMs, this.avCtrl.getCurrentPosMs()) : this.latestTimeUpdateMs;
+          this.dmHitBridge.setTimeMs(Math.max(0, curMs));
+          this.ensureDanmakuForMs(Math.max(0, curMs), true);
+        }
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
         this.tryAbortPendingExitFsInBgOrPip(true, 'pip_start');
       } else {
@@ -16769,6 +16861,7 @@ export struct PlayerPage {
         const pipSettled: boolean = !this.isSystemPipInFlight();
         if (pipSettled) {
           this.enteringPip = false;
+          this.pipDmCtrl.onPipStopped();
           SafeArea.scheduleSettledInsetsRefresh();
           if (this.pageActive && !this.appBackgrounded && !AvPlayerController.isAppInBackground() && !this.popCommitted) {
             this.reconcileForegroundOrPipSettledLayout('pip_settled');
@@ -16810,7 +16903,8 @@ export struct PlayerPage {
       return;
     }
     this.deferredPipSyncAfterTransition = false;
-    void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, 'balabala_nav_root');
+    const customUi: SystemPipDanmakuController | null = enable ? this.resolveSystemPipCustomUi() : null;
+    void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, 'balabala_nav_root', customUi);
   }
 
   private toggleAutoSystemPipSetting(): void {
@@ -16845,7 +16939,8 @@ export struct PlayerPage {
     this.enteringPip = true;
     this.unmountVolPanel();
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
-    void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
+    const customUi: SystemPipDanmakuController | null = this.resolveSystemPipCustomUi();
+    void this.avCtrl.startPiP(this.xController, 'balabala_nav_root', customUi).then((ok: boolean) => {
       if (this.pageDisposed) {
         return;
       }
@@ -22734,12 +22829,6 @@ export struct PlayerPage {
       },
       onSwitchPart: (pt: VideoPagePart) => {
         this.switchPart(pt);
-      },
-      onJumpViewPoint: (vp: VideoViewPoint) => {
-        Haptics.tick();
-        this.chapterLocateNonce += 1;
-        this.seekAndSync(vp.fromSec * 1000, true);
-        Toast.playerInfo('跳转分段：' + vp.content);
       },
       onSeekToChapter: (vp: VideoViewPoint) => {
         this.seekToChapter(vp, false);

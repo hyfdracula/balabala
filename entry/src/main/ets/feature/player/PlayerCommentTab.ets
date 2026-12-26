@@ -50,6 +50,552 @@ interface PlayerCommentRow {
   key: string;
 }
 
+const EMPTY_PLAYER_COMMENT_ITEM: CommentItem = {
+  rpid: '', oid: '', type: 1, mid: 0, uname: '', avatar: '', level: 0,
+  content: '', ctime: 0, likeCount: 0, replyCount: 0, isLiked: false,
+  isUpOwner: false, isTop: false, location: '', subReplies: []
+};
+
+const EMPTY_PLAYER_COMMENT_ROW: PlayerCommentRow = {
+  item: EMPTY_PLAYER_COMMENT_ITEM,
+  index: 0,
+  key: ''
+};
+
+/** 播放页主评论区 AI 折叠行复用组件（@Reusable 消除快滑销毁重建开销） */
+@Reusable
+@Component
+struct PlayerCommentFoldRowCard {
+  @Prop row: PlayerCommentRow = EMPTY_PLAYER_COMMENT_ROW;
+  @Prop foldBarOuterPadH: number = 0;
+  @Prop foldBarOuterPadV: number = 0;
+  @Prop showBottomDivider: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  onUnfold: (rpid: string) => void = () => {};
+  onBlock: (c: CommentItem) => void = () => {};
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextRow: PlayerCommentRow | undefined = params['row'] as PlayerCommentRow | undefined;
+    if (nextRow !== undefined) {
+      this.row = nextRow;
+    }
+    const nextPadH: number | undefined = params['foldBarOuterPadH'] as number | undefined;
+    if (nextPadH !== undefined) {
+      this.foldBarOuterPadH = nextPadH;
+    }
+    const nextPadV: number | undefined = params['foldBarOuterPadV'] as number | undefined;
+    if (nextPadV !== undefined) {
+      this.foldBarOuterPadV = nextPadV;
+    }
+    const nextDiv: boolean | undefined = params['showBottomDivider'] as boolean | undefined;
+    if (nextDiv !== undefined) {
+      this.showBottomDivider = nextDiv;
+    }
+  }
+
+  build() {
+    Row() {
+      AiCommentFoldBar({
+        reason: this.row.item.aiBotReason ?? '',
+        score: this.row.item.aiBotScore ?? 0,
+        isRuleHit: this.row.item.aiBotRuleHit === true,
+        canBlock: this.row.item.mid > 0,
+        onExpand: () => {
+          this.onUnfold(this.row.item.rpid);
+        },
+        onBlock: () => {
+          this.onBlock(this.row.item);
+        }
+      })
+    }
+    .width('100%')
+    .padding({
+      left: this.foldBarOuterPadH,
+      right: this.foldBarOuterPadH,
+      top: this.foldBarOuterPadV,
+      bottom: this.foldBarOuterPadV
+    })
+    .border(this.showBottomDivider
+      ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+      : { width: 0, color: Color.Transparent })
+  }
+}
+
+/**
+ * 播放页主评论区单条评论复用组件（@Reusable）：
+ * - 配合 LazyForEach + reuseId('pcmt_row') 与稳定无闭包回调，快速上下滑屏时直接复用既有 ArkUI 节点树；
+ * - 规避每行重复调用 spacingMetrics / boxLayout / PrefsStore.settings() 与整树销毁重建，稳定 120Hz 评论滑动帧率。
+ */
+@Reusable
+@Component
+struct PlayerCommentRowCard {
+  @Prop row: PlayerCommentRow = EMPTY_PLAYER_COMMENT_ROW;
+  @Prop officialVerify: number = -1;
+  @Prop isLive: boolean = false;
+  @Prop isCompactSplit: boolean = false;
+  @Prop isCompactHeight: boolean = false;
+  @Prop isShortPanel: boolean = false;
+  @Prop videoDurationSec: number = 0;
+  @Prop ownerMid: number = 0;
+  @Prop highlightMainRpid: string = '';
+  @Prop aiCommentFilterMode: string = 'off';
+  @Prop aiCommentThreshold: number = 0;
+  @Prop isExpandedFlag: boolean = false;
+  @Prop isUpFlag: boolean = false;
+  @Prop hasUpRepliedFlag: boolean = false;
+  @Prop lastJumpedSecForRow: number = -1;
+  @Prop commentFoldLines: number = 0;
+  @Prop swapLikeDislike: boolean = false;
+  @Prop canDeleteFlag: boolean = false;
+  @Prop canBlockFlag: boolean = false;
+  @Prop hasTimestampsFlag: boolean = false;
+  @Prop boxLayoutVal: PlayerCommentBoxLayout = resolvePlayerCommentBoxLayout('card', 'standard', false, false, Tokens.pagePad);
+  @Prop spacingVal: PlayerCommentSpacingMetrics = resolvePlayerCommentSpacing('standard', false, false, Tokens.pagePad);
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+
+  copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  isUpCommentFn: (c: CommentItem) => boolean = () => false;
+  onOpenUpSpace: (c: CommentItem) => void = () => {};
+  onOpenCommentLink: (link: CommentJumpLink) => void = () => {};
+  onToggleCommentExpanded: (rpid: string) => void = () => {};
+  onTriggerTimestampJump: (rpid: string, sec: number, label: string) => void = () => {};
+  onLikeComment: (c: CommentItem, cIdx: number) => void = () => {};
+  onDislikeComment: (c: CommentItem, cIdx: number) => void = () => {};
+  onDeleteComment: (c: CommentItem, cIdx: number) => void = () => {};
+  onBlockCommentUser: (c: CommentItem) => void = () => {};
+  onOpenSubRepliesRow: (row: PlayerCommentRow, targetSub?: CommentItem) => void = () => {};
+  onTapCommentCard: (c: CommentItem) => void = () => {};
+  onLongPressCopyComment: (c: CommentItem) => void = () => {};
+  onTextSelectionActiveChange: (active: boolean) => void = () => {};
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextRow: PlayerCommentRow | undefined = params['row'] as PlayerCommentRow | undefined;
+    if (nextRow !== undefined) {
+      this.row = nextRow;
+    }
+    const nextVerify: number | undefined = params['officialVerify'] as number | undefined;
+    if (nextVerify !== undefined) {
+      this.officialVerify = nextVerify;
+    }
+    const nextExp: boolean | undefined = params['isExpandedFlag'] as boolean | undefined;
+    if (nextExp !== undefined) {
+      this.isExpandedFlag = nextExp;
+    }
+    const nextUp: boolean | undefined = params['isUpFlag'] as boolean | undefined;
+    if (nextUp !== undefined) {
+      this.isUpFlag = nextUp;
+    }
+    const nextUpRep: boolean | undefined = params['hasUpRepliedFlag'] as boolean | undefined;
+    if (nextUpRep !== undefined) {
+      this.hasUpRepliedFlag = nextUpRep;
+    }
+    const nextJump: number | undefined = params['lastJumpedSecForRow'] as number | undefined;
+    if (nextJump !== undefined) {
+      this.lastJumpedSecForRow = nextJump;
+    }
+    const nextDel: boolean | undefined = params['canDeleteFlag'] as boolean | undefined;
+    if (nextDel !== undefined) {
+      this.canDeleteFlag = nextDel;
+    }
+    const nextBlk: boolean | undefined = params['canBlockFlag'] as boolean | undefined;
+    if (nextBlk !== undefined) {
+      this.canBlockFlag = nextBlk;
+    }
+    const nextTs: boolean | undefined = params['hasTimestampsFlag'] as boolean | undefined;
+    if (nextTs !== undefined) {
+      this.hasTimestampsFlag = nextTs;
+    }
+    const nextBox: PlayerCommentBoxLayout | undefined = params['boxLayoutVal'] as PlayerCommentBoxLayout | undefined;
+    if (nextBox !== undefined) {
+      this.boxLayoutVal = nextBox;
+    }
+    const nextSp: PlayerCommentSpacingMetrics | undefined = params['spacingVal'] as PlayerCommentSpacingMetrics | undefined;
+    if (nextSp !== undefined) {
+      this.spacingVal = nextSp;
+    }
+  }
+
+  private itemBg(): ResourceColor {
+    const highlighted: boolean = this.highlightMainRpid !== '' && this.row.item.rpid === this.highlightMainRpid;
+    if (!this.boxLayoutVal.showCardChrome) {
+      return highlighted ? this.pal.accentTintCard : Color.Transparent;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private itemBorder(): BorderOptions {
+    const highlighted: boolean = this.highlightMainRpid !== '' && this.row.item.rpid === this.highlightMainRpid;
+    if (!this.boxLayoutVal.showCardChrome) {
+      return {
+        width: { bottom: 0.5 },
+        color: highlighted ? this.pal.accent : this.pal.lineSoft
+      };
+    }
+    return highlighted
+      ? { width: 1.2, color: this.pal.accent }
+      : Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
+  build() {
+    Row({ space: this.spacingVal.rowGap }) {
+      CachedAvatarImage({
+        srcUrl: this.row.item.avatar,
+        avatarSize: this.spacingVal.avatarSize,
+        officialVerify: this.officialVerify,
+        onTap: () => {
+          if (this.row.item.mid > 0) {
+            Haptics.tap();
+            this.onOpenUpSpace(this.row.item);
+          }
+        }
+      })
+      Column({ space: this.spacingVal.contentGap }) {
+        Row({ space: 6 }) {
+          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+            Text(PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+              .onClick(() => {
+                if (this.row.item.mid > 0) {
+                  Haptics.tap();
+                  this.onOpenUpSpace(this.row.item);
+                }
+              })
+            if (this.isUpFlag) {
+              Text('UP')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accent)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.level > 0) {
+              Text('LV' + this.row.item.level)
+                .fontSize(9)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.levelBg)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.isTop) {
+              Text('置顶')
+                .fontSize(9.5)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.upLiked === true) {
+              Text('UP赞过')
+                .fontSize(9.5)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.highlightMainRpid !== '' && this.row.item.rpid === this.highlightMainRpid) {
+              Text('定位评论')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (AiCommentGuard.shouldShowAiTag(this.row.item, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+              AiCommentTagBadge({
+                reason: this.row.item.aiBotReason ?? '',
+                score: this.row.item.aiBotScore ?? 0,
+                isRuleHit: this.row.item.aiBotRuleHit === true
+              })
+            }
+          }
+          .layoutWeight(1)
+          Text(Format.relativeTime(this.row.item.ctime) + (this.row.item.location !== '' ? (' · ' + this.row.item.location.replace('IP属地：', '')) : ''))
+            .fontSize(10.5)
+            .fontColor(this.pal.dim2)
+            .maxLines(1)
+            .flexShrink(0)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        RichEmoteText({
+          content: this.row.item.content,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: this.pal.fg,
+          lineHeightVal: 20,
+          maxLinesVal: this.commentFoldLines > 0 && isLongCommentText(this.row.item.content) && !this.isExpandedFlag
+            ? this.commentFoldLines : 0,
+          enableLinks: true,
+          jumpLinks: this.row.item.jumpLinks ?? [],
+          enableTimestamps: !this.isLive,
+          maxTimestampSec: this.videoDurationSec,
+          copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+          onSelectionActiveChange: (active: boolean) => {
+            markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
+            this.onTextSelectionActiveChange(active);
+          },
+          onCopyText: (_copied: string) => {
+            markCommentTextCopied(this.copyTapGuard, Date.now());
+            this.onTextSelectionActiveChange(false);
+          },
+          onLinkClick: (link: CommentJumpLink) => {
+            this.onOpenCommentLink(link);
+          },
+          onTimestampClick: (sec: number, label: string) => {
+            if (!this.isLive) {
+              this.onTriggerTimestampJump(this.row.item.rpid, sec, label);
+            }
+          }
+        })
+
+        if (this.commentFoldLines > 0 && isLongCommentText(this.row.item.content)) {
+          Text(this.isExpandedFlag ? '收起' : '展开全文')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.accent)
+            .padding({ top: 2, bottom: 2 })
+            .onClick(() => {
+              this.onToggleCommentExpanded(this.row.item.rpid);
+            })
+        }
+
+        if (this.hasTimestampsFlag) {
+          CommentTimestampBar({
+            content: this.row.item.content,
+            maxDurationSec: this.videoDurationSec,
+            externalActiveSec: this.lastJumpedSecForRow,
+            onJump: (sec: number, label: string) => {
+              this.onTriggerTimestampJump(this.row.item.rpid, sec, label);
+            }
+          })
+        }
+
+        if (this.row.item.images !== undefined && this.row.item.images.length > 0) {
+          CommentImageStrip({
+            images: this.row.item.images,
+            thumbSize: 84,
+            keyPrefix: 'pcmt_' + this.row.item.rpid
+          })
+        }
+
+        Row({ space: 2 }) {
+          if (this.swapLikeDislike) {
+            Row() {
+              SymbolGlyph(this.row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                .fontSize(15.5)
+                .fontColor([this.row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
+            }
+            .id('comment_dislike_btn_' + this.row.item.rpid)
+            .accessibilityText(this.row.item.isDisliked === true ? '取消点踩' : '点踩评论')
+            .constraintSize({ minWidth: 34, minHeight: this.spacingVal.actionMinHeight })
+            .padding({ left: 7, right: 7, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+            .margin({ left: -8 })
+            .borderRadius(Tokens.rSm)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.onDislikeComment(this.row.item, this.row.index);
+            })
+          }
+
+          Row({ space: 4 }) {
+            SymbolGlyph(this.row.item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(15.5)
+              .fontColor([this.row.item.isLiked ? this.pal.accent : this.pal.dim2])
+            Text(this.row.item.likeCount > 0 ? Format.count(this.row.item.likeCount) : '赞')
+              .fontSize(12)
+              .fontWeight(this.row.item.isLiked ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.row.item.isLiked ? this.pal.accent : this.pal.dim2)
+              .contentTransition(Motion.numTransitionIfPos(this.row.item.likeCount))
+          }
+          .id('comment_like_btn_' + this.row.item.rpid)
+          .accessibilityText(this.row.item.isLiked ? '取消点赞' : '点赞评论')
+          .constraintSize({ minWidth: 50, minHeight: this.spacingVal.actionMinHeight })
+          .padding({ left: 8, right: 10, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+          .margin({ left: this.swapLikeDislike ? 0 : -8 })
+          .borderRadius(Tokens.rSm)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.onLikeComment(this.row.item, this.row.index);
+          })
+
+          if (!this.swapLikeDislike) {
+            Row() {
+              SymbolGlyph(this.row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                .fontSize(15.5)
+                .fontColor([this.row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
+            }
+            .id('comment_dislike_btn_' + this.row.item.rpid)
+            .accessibilityText(this.row.item.isDisliked === true ? '取消点踩' : '点踩评论')
+            .constraintSize({ minWidth: 34, minHeight: this.spacingVal.actionMinHeight })
+            .padding({ left: 7, right: 7, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+            .borderRadius(Tokens.rSm)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.onDislikeComment(this.row.item, this.row.index);
+            })
+          }
+
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.message'))
+              .fontSize(14)
+              .fontColor([this.pal.dim2])
+            Text('回复')
+              .fontSize(12)
+              .fontColor(this.pal.dim2)
+          }
+          .id('comment_reply_btn_' + this.row.item.rpid)
+          .accessibilityText('回复该评论')
+          .constraintSize({ minWidth: 48, minHeight: this.spacingVal.actionMinHeight })
+          .padding({ left: 6, right: 6, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+          .borderRadius(Tokens.rSm)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.onOpenSubRepliesRow(this.row);
+          })
+
+          if (this.canBlockFlag || this.canDeleteFlag) {
+            Blank()
+          }
+
+          if (this.canBlockFlag) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.nosign'))
+                .fontSize(13.5)
+                .fontColor([this.pal.dim2])
+            }
+            .id('comment_block_btn_' + this.row.item.rpid)
+            .accessibilityText('拉黑该用户')
+            .constraintSize({ minWidth: 28, minHeight: this.spacingVal.actionMinHeight })
+            .padding({ left: 5, right: 4, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+            .borderRadius(Tokens.rSm)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              Haptics.tap();
+              this.onBlockCommentUser(this.row.item);
+            })
+          }
+
+          if (this.canDeleteFlag) {
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(13)
+                .fontColor([this.pal.dim2])
+              Text('删除')
+                .fontSize(11.5)
+                .fontColor(this.pal.dim2)
+            }
+            .id('comment_delete_btn_' + this.row.item.rpid)
+            .constraintSize({ minHeight: this.spacingVal.actionMinHeight })
+            .padding({ left: 8, right: 6, top: this.spacingVal.actionPadV, bottom: this.spacingVal.actionPadV })
+            .borderRadius(Tokens.rSm)
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.onDeleteComment(this.row.item, this.row.index);
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.row.item.replyCount > 0 || this.row.item.subReplies.length > 0) {
+          SubReplyPreviewCard({
+            rootRpid: this.row.item.rpid,
+            subReplies: this.row.item.subReplies,
+            replyCount: this.row.item.replyCount,
+            upReplied: this.hasUpRepliedFlag,
+            ownerMid: this.ownerMid,
+            idPrefix: 'comment',
+            compact: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
+            isUpCommentFn: this.isUpCommentFn,
+            onOpenSubReplies: (targetSub?: CommentItem) => {
+              this.onOpenSubRepliesRow(this.row, targetSub);
+            }
+          })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({
+      left: this.boxLayoutVal.itemPadH,
+      right: this.boxLayoutVal.itemPadH,
+      top: this.boxLayoutVal.itemPadTop,
+      bottom: this.boxLayoutVal.itemPadBottom
+    })
+    .borderRadius(this.boxLayoutVal.itemRadius)
+    .backgroundColor(this.itemBg())
+    .border(this.itemBorder())
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        markCommentCardTouchDown(this.copyTapGuard);
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+      }
+    })
+    .onClick(() => {
+      if (shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
+        return;
+      }
+      this.onTapCommentCard(this.row.item);
+    })
+    .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+      if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+        return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+          ? GestureJudgeResult.CONTINUE
+          : GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
+    .parallelGesture(
+      LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+        .onAction(() => {
+          if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+            return;
+          }
+          markCommentLongPressStart(this.copyTapGuard, Date.now());
+          this.onLongPressCopyComment(this.row.item);
+        })
+        .onActionCancel(() => {
+          markCommentLongPressEnd(this.copyTapGuard, Date.now());
+        })
+    )
+  }
+}
+
 /** 播放页评论区排序与快捷操作条（按热度 / 按时间 / 记笔记 / 矮屏写评论） */
 @Component
 export struct PlayerCommentSortBarView {
@@ -315,6 +861,14 @@ export struct PlayerCommentTabView {
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private readonly cbTriggerTimestampJump: (rpid: string, sec: number, label: string) => void =
+    (rpid: string, sec: number, label: string): void => {
+      this.triggerTimestampJump(rpid, sec, label);
+    };
+  private readonly cbOpenSubRepliesRow: (row: PlayerCommentRow, targetSub?: CommentItem) => void =
+    (row: PlayerCommentRow, targetSub?: CommentItem): void => {
+      this.onOpenSubReplies(row.item, targetSub);
+    };
 
   private boxLayout(): PlayerCommentBoxLayout {
     return resolvePlayerCommentBoxLayout(
@@ -599,386 +1153,55 @@ export struct PlayerCommentTabView {
           LazyForEach(this.commentSource, (row: PlayerCommentRow) => {
             ListItem() {
               if (this.isAiFolded(row.item, row.item.rpid) && row.item.rpid !== this.highlightMainRpid) {
-                Row() {
-                  AiCommentFoldBar({
-                    reason: row.item.aiBotReason ?? '',
-                    score: row.item.aiBotScore ?? 0,
-                    isRuleHit: row.item.aiBotRuleHit === true,
-                    canBlock: row.item.mid > 0,
-                    onExpand: () => {
-                      this.onUnfoldAiComment(row.item.rpid);
-                    },
-                    onBlock: () => {
-                      this.onBlockAiCommentUser(row.item);
-                    }
-                  })
-                }
-                .width('100%')
-                .padding({
-                  left: this.boxLayout().foldBarOuterPadH,
-                  right: this.boxLayout().foldBarOuterPadH,
-                  top: this.boxLayout().foldBarOuterPadV,
-                  bottom: this.boxLayout().foldBarOuterPadV
+                PlayerCommentFoldRowCard({
+                  row: row,
+                  foldBarOuterPadH: this.boxLayout().foldBarOuterPadH,
+                  foldBarOuterPadV: this.boxLayout().foldBarOuterPadV,
+                  showBottomDivider: this.boxLayout().showBottomDivider,
+                  onUnfold: this.onUnfoldAiComment,
+                  onBlock: this.onBlockAiCommentUser
                 })
-                .border(this.boxLayout().showBottomDivider
-                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-                  : { width: 0, color: Color.Transparent })
+                  .reuseId('pcmt_fold')
               } else {
-                Row({ space: this.spacingMetrics().rowGap }) {
-                  CachedAvatarImage({
-                    srcUrl: row.item.avatar,
-                    avatarSize: this.spacingMetrics().avatarSize,
-                    officialVerify: row.item.officialVerify ?? -1,
-                    onTap: () => {
-                      if (row.item.mid > 0) {
-                        Haptics.tap();
-                        this.onOpenUpSpace(row.item);
-                      }
-                    }
-                  })
-                  Column({ space: this.spacingMetrics().contentGap }) {
-                    Row({ space: 6 }) {
-                      Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                        Text(PrefsStore.formatUpName(row.item.mid, row.item.uname))
-                          .fontSize(Tokens.fsCaption)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.pal.dim)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .flexShrink(1)
-                          .onClick(() => {
-                            if (row.item.mid > 0) {
-                              Haptics.tap();
-                              this.onOpenUpSpace(row.item);
-                            }
-                          })
-                        if (this.isUpCommentFn(row.item)) {
-                          Text('UP')
-                            .fontSize(9.5)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor('#FFFFFF')
-                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                            .borderRadius(4)
-                            .backgroundColor(this.pal.accent)
-                            .margin({ left: 5 })
-                            .flexShrink(0)
-                        }
-                        if (row.item.level > 0) {
-                          Text('LV' + row.item.level)
-                            .fontSize(9)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor('#FFFFFF')
-                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                            .borderRadius(4)
-                            .backgroundColor(this.pal.levelBg)
-                            .margin({ left: 5 })
-                            .flexShrink(0)
-                        }
-                        if (row.item.isTop) {
-                          Text('置顶')
-                            .fontSize(9.5)
-                            .fontColor(this.pal.accent)
-                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                            .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
-                            .margin({ left: 5 })
-                            .flexShrink(0)
-                        }
-                        if (row.item.upLiked === true) {
-                          Text('UP赞过')
-                            .fontSize(9.5)
-                            .fontColor(this.pal.accent)
-                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                            .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
-                            .margin({ left: 5 })
-                            .flexShrink(0)
-                        }
-                        if (this.highlightMainRpid !== '' && row.item.rpid === this.highlightMainRpid) {
-                          Text('定位评论')
-                            .fontSize(9.5)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.pal.accent)
-                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                            .borderRadius(4)
-                            .backgroundColor(this.pal.accentSoft)
-                            .margin({ left: 5 })
-                            .flexShrink(0)
-                        }
-                        if (AiCommentGuard.shouldShowAiTag(row.item, this.aiCommentFilterMode, this.aiCommentThreshold)) {
-                          AiCommentTagBadge({
-                            reason: row.item.aiBotReason ?? '',
-                            score: row.item.aiBotScore ?? 0,
-                            isRuleHit: row.item.aiBotRuleHit === true
-                          })
-                        }
-                      }
-                      .layoutWeight(1)
-                      Text(Format.relativeTime(row.item.ctime) + (row.item.location !== '' ? (' · ' + row.item.location.replace('IP属地：', '')) : ''))
-                        .fontSize(10.5)
-                        .fontColor(this.pal.dim2)
-                        .maxLines(1)
-                        .flexShrink(0)
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    RichEmoteText({
-                      content: row.item.content,
-                      fontSizeVal: Tokens.fsBody,
-                      fontColorVal: this.pal.fg,
-                      lineHeightVal: 20,
-                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(row.item.content) && !this.isExpanded(row.item.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0,
-                      enableLinks: true,
-                      jumpLinks: row.item.jumpLinks ?? [],
-                      enableTimestamps: !this.isLive,
-                      maxTimestampSec: this.videoDurationSec,
-                      copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
-                      onSelectionActiveChange: (active: boolean) => {
-                        markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
-                        this.onTextSelectionActiveChange(active);
-                      },
-                      onCopyText: (_copied: string) => {
-                        markCommentTextCopied(this.copyTapGuard, Date.now());
-                        this.onTextSelectionActiveChange(false);
-                      },
-                      onLinkClick: (link: CommentJumpLink) => {
-                        this.onOpenCommentLink(link);
-                      },
-                      onTimestampClick: (sec: number, label: string) => {
-                        if (!this.isLive) {
-                          this.triggerTimestampJump(row.item.rpid, sec, label);
-                        }
-                      }
-                    })
-
-                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(row.item.content)) {
-                      Text(this.isExpanded(row.item.rpid) ? '收起' : '展开全文')
-                        .fontSize(11.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.pal.accent)
-                        .padding({ top: 2, bottom: 2 })
-                        .onClick(() => {
-                          this.onToggleCommentExpanded(row.item.rpid);
-                        })
-                    }
-
-                    // 评论内单个/多个时间点快捷空降跳转栏（支持半角/全角冒号与多章节横滑切换）
-                    if (!this.isLive && Format.extractTimestampSec(row.item.content, this.videoDurationSec) >= 0) {
-                      CommentTimestampBar({
-                        content: row.item.content,
-                        maxDurationSec: this.videoDurationSec,
-                        externalActiveSec: this.lastJumpedRpid === row.item.rpid ? this.lastJumpedSec : -1,
-                        onJump: (sec: number, label: string) => {
-                          this.triggerTimestampJump(row.item.rpid, sec, label);
-                        }
-                      })
-                    }
-
-                    // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）
-                    if (row.item.images !== undefined && row.item.images.length > 0) {
-                      CommentImageStrip({
-                        images: row.item.images,
-                        thumbSize: 84,
-                        keyPrefix: 'pcmt_' + row.item.rpid
-                      })
-                    }
-
-                    Row({ space: 2 }) {
-                      if (PrefsStore.settings().swapCommentLikeDislike) {
-                        Row() {
-                          SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(15.5)
-                            .fontColor([row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
-                        }
-                        .id('comment_dislike_btn_' + row.item.rpid)
-                        .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 34, minHeight: this.spacingMetrics().actionMinHeight })
-                        .padding({ left: 7, right: 7, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                        .margin({ left: -8 })
-                        .borderRadius(Tokens.rSm)
-                        .justifyContent(FlexAlign.Center)
-                        .alignItems(VerticalAlign.Center)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                        .onClick(() => {
-                          this.onDislikeComment(row.item, row.index);
-                        })
-                      }
-
-                      Row({ space: 4 }) {
-                        SymbolGlyph(row.item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(15.5)
-                          .fontColor([row.item.isLiked ? this.pal.accent : this.pal.dim2])
-                        Text(row.item.likeCount > 0 ? Format.count(row.item.likeCount) : '赞')
-                          .fontSize(12)
-                          .fontWeight(row.item.isLiked ? FontWeight.Medium : FontWeight.Normal)
-                          .fontColor(row.item.isLiked ? this.pal.accent : this.pal.dim2)
-                          .contentTransition(Motion.numTransitionIfPos(row.item.likeCount))
-                      }
-                      .id('comment_like_btn_' + row.item.rpid)
-                      .accessibilityText(row.item.isLiked ? '取消点赞' : '点赞评论')
-                      .constraintSize({ minWidth: 50, minHeight: this.spacingMetrics().actionMinHeight })
-                      .padding({ left: 8, right: 10, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                      .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
-                      .borderRadius(Tokens.rSm)
-                      .alignItems(VerticalAlign.Center)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                      .onClick(() => {
-                        this.onLikeComment(row.item, row.index);
-                      })
-
-                      if (!PrefsStore.settings().swapCommentLikeDislike) {
-                        Row() {
-                          SymbolGlyph(row.item.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(15.5)
-                            .fontColor([row.item.isDisliked === true ? this.pal.accent : this.pal.dim2])
-                        }
-                        .id('comment_dislike_btn_' + row.item.rpid)
-                        .accessibilityText(row.item.isDisliked === true ? '取消点踩' : '点踩评论')
-                        .constraintSize({ minWidth: 34, minHeight: this.spacingMetrics().actionMinHeight })
-                        .padding({ left: 7, right: 7, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                        .borderRadius(Tokens.rSm)
-                        .justifyContent(FlexAlign.Center)
-                        .alignItems(VerticalAlign.Center)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                        .onClick(() => {
-                          this.onDislikeComment(row.item, row.index);
-                        })
-                      }
-
-                      Row({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(14)
-                          .fontColor([this.pal.dim2])
-                        Text('回复')
-                          .fontSize(12)
-                          .fontColor(this.pal.dim2)
-                      }
-                      .id('comment_reply_btn_' + row.item.rpid)
-                      .accessibilityText('回复该评论')
-                      .constraintSize({ minWidth: 48, minHeight: this.spacingMetrics().actionMinHeight })
-                      .padding({ left: 6, right: 6, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                      .borderRadius(Tokens.rSm)
-                      .justifyContent(FlexAlign.Center)
-                      .alignItems(VerticalAlign.Center)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                      .onClick(() => {
-                        this.onOpenSubReplies(row.item);
-                      })
-
-                      if ((row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid()) ||
-                        BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
-                        Blank()
-                      }
-
-                      if (row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid()) {
-                        Stack({ alignContent: Alignment.Center }) {
-                          SymbolGlyph($r('sys.symbol.nosign'))
-                            .fontSize(13.5)
-                            .fontColor([this.pal.dim2])
-                        }
-                        .id('comment_block_btn_' + row.item.rpid)
-                        .accessibilityText('拉黑该用户')
-                        .constraintSize({ minWidth: 28, minHeight: this.spacingMetrics().actionMinHeight })
-                        .padding({ left: 5, right: 4, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                        .borderRadius(Tokens.rSm)
-                        .flexShrink(0)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          this.onBlockCommentUser(row.item);
-                        })
-                      }
-
-                      if (BiliVideoApi.canDeleteComment(row.item, this.ownerMid)) {
-                        Row({ space: 3 }) {
-                          SymbolGlyph($r('sys.symbol.trash'))
-                            .fontSize(13)
-                            .fontColor([this.pal.dim2])
-                          Text('删除')
-                            .fontSize(11.5)
-                            .fontColor(this.pal.dim2)
-                        }
-                        .id('comment_delete_btn_' + row.item.rpid)
-                        .constraintSize({ minHeight: this.spacingMetrics().actionMinHeight })
-                        .padding({ left: 8, right: 6, top: this.spacingMetrics().actionPadV, bottom: this.spacingMetrics().actionPadV })
-                        .borderRadius(Tokens.rSm)
-                        .alignItems(VerticalAlign.Center)
-                        .flexShrink(0)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                        .onClick(() => {
-                          this.onDeleteComment(row.item, row.index);
-                        })
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    if (row.item.replyCount > 0 || row.item.subReplies.length > 0) {
-                      SubReplyPreviewCard({
-                        rootRpid: row.item.rpid,
-                        subReplies: row.item.subReplies,
-                        replyCount: row.item.replyCount,
-                        upReplied: this.hasUpReplied(row.item),
-                        ownerMid: this.ownerMid,
-                        idPrefix: 'comment',
-                        compact: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
-                        isUpCommentFn: this.isUpCommentFn,
-                        onOpenSubReplies: (targetSub?: CommentItem) => {
-                          this.onOpenSubReplies(row.item, targetSub);
-                        }
-                      })
-                    }
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Top)
-                .padding({
-                  left: this.boxLayout().itemPadH,
-                  right: this.boxLayout().itemPadH,
-                  top: this.boxLayout().itemPadTop,
-                  bottom: this.boxLayout().itemPadBottom
+                PlayerCommentRowCard({
+                  row: row,
+                  officialVerify: row.item.officialVerify ?? -1,
+                  isLive: this.isLive,
+                  isCompactSplit: this.isCompactSplit,
+                  isCompactHeight: this.isCompactHeight,
+                  isShortPanel: this.isShortPanel,
+                  videoDurationSec: this.videoDurationSec,
+                  ownerMid: this.ownerMid,
+                  highlightMainRpid: this.highlightMainRpid,
+                  aiCommentFilterMode: this.aiCommentFilterMode,
+                  aiCommentThreshold: this.aiCommentThreshold,
+                  isExpandedFlag: this.isExpanded(row.item.rpid),
+                  isUpFlag: this.isUpCommentFn(row.item),
+                  hasUpRepliedFlag: this.hasUpReplied(row.item),
+                  lastJumpedSecForRow: this.lastJumpedRpid === row.item.rpid ? this.lastJumpedSec : -1,
+                  commentFoldLines: PrefsStore.settings().commentFoldLines,
+                  swapLikeDislike: PrefsStore.settings().swapCommentLikeDislike,
+                  canDeleteFlag: BiliVideoApi.canDeleteComment(row.item, this.ownerMid),
+                  canBlockFlag: row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid(),
+                  hasTimestampsFlag: !this.isLive && Format.extractTimestampSec(row.item.content, this.videoDurationSec) >= 0,
+                  boxLayoutVal: this.boxLayout(),
+                  spacingVal: this.spacingMetrics(),
+                  copyTapGuard: this.copyTapGuard,
+                  isUpCommentFn: this.isUpCommentFn,
+                  onOpenUpSpace: this.onOpenUpSpace,
+                  onOpenCommentLink: this.onOpenCommentLink,
+                  onToggleCommentExpanded: this.onToggleCommentExpanded,
+                  onTriggerTimestampJump: this.cbTriggerTimestampJump,
+                  onLikeComment: this.onLikeComment,
+                  onDislikeComment: this.onDislikeComment,
+                  onDeleteComment: this.onDeleteComment,
+                  onBlockCommentUser: this.onBlockCommentUser,
+                  onOpenSubRepliesRow: this.cbOpenSubRepliesRow,
+                  onTapCommentCard: this.onTapCommentCard,
+                  onLongPressCopyComment: this.onLongPressCopyComment,
+                  onTextSelectionActiveChange: this.onTextSelectionActiveChange
                 })
-                .borderRadius(this.boxLayout().itemRadius)
-                .backgroundColor(this.commentItemBg(row.item.rpid))
-                .border(this.commentItemBorder(row.item.rpid))
-                .onTouch((ev: TouchEvent) => {
-                  if (ev.type === TouchType.Down) {
-                    markCommentCardTouchDown(this.copyTapGuard);
-                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                    markCommentCardTouchFinish(this.copyTapGuard, Date.now());
-                  }
-                })
-                .onClick(() => {
-                  if (shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
-                    return;
-                  }
-                  this.onTapCommentCard(row.item);
-                })
-                .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
-                  if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
-                    return shouldEnableWholeCommentLongPress(this.commentCopyMode)
-                      ? GestureJudgeResult.CONTINUE
-                      : GestureJudgeResult.REJECT;
-                  }
-                  return GestureJudgeResult.CONTINUE;
-                })
-                .parallelGesture(
-                  LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
-                    .onAction(() => {
-                      if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
-                        return;
-                      }
-                      markCommentLongPressStart(this.copyTapGuard, Date.now());
-                      this.onLongPressCopyComment(row.item);
-                    })
-                    .onActionCancel(() => {
-                      markCommentLongPressEnd(this.copyTapGuard, Date.now());
-                    })
-                )
+                  .reuseId('pcmt_row')
               }
             }
           }, (row: PlayerCommentRow) => row.key)
@@ -1014,7 +1237,7 @@ export struct PlayerCommentTabView {
         .id('player_comment_list')
         .layoutWeight(1)
         .width('100%')
-        .cachedCount(6)
+        .cachedCount(8)
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
           left: this.boxLayout().listPadH,

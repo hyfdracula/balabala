@@ -4180,6 +4180,9 @@ export struct StoryPage {
   }
 
   private closeStoryCommentSheet(): void {
+    if (this.commentSheetOpen) {
+      this.commentCtrl.captureBeforeDismiss();
+    }
     if (this.commentHost.requestClose(
       this.commentSheetOpen,
       (): boolean => this.pageDisposed,
@@ -4273,6 +4276,7 @@ export struct StoryPage {
       }
     };
     opts.onWillDisappear = (): void => {
+      this.commentCtrl.captureBeforeDismiss();
       if (sessionGen === this.commentHost.sessionGen && !this.commentHost.dismissing) {
         this.beginStoryCommentDismiss(true);
       }
@@ -4282,6 +4286,7 @@ export struct StoryPage {
       if (isBackGesture && this.commentCtrl.handleDismissBackGesture()) {
         return;
       }
+      this.commentCtrl.captureBeforeDismiss();
       this.beginStoryCommentDismiss(false);
       action.dismiss();
       this.commentSheetOpen = false;
@@ -5283,6 +5288,7 @@ export struct StoryPage {
     this.clearSingleTapTimer();
     this.clearLockHintTimer();
     this.commentHost.dispose();
+    this.commentCtrl.dispose();
     this.subCtrl.dispose();
     this.sponsorCtrl.dispose();
     this.onlineCtrl.dispose();

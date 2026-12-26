@@ -35,9 +35,75 @@ export class BloomWaveTracker {
   private enterCallback: (() => void) | null = null;
   private enterTimer: number = -1;
   private fallbackTimer: number = -1;
+  private settleTimer: number = -1;
   private enterDelayMs: number = 40;
+  private settled: boolean = false;
+
+  private triggerArmedEnterIfNeeded(): void {
+    if (this.enterCallback === null || this.enterTimer >= 0) {
+      return;
+    }
+    if (this.fallbackTimer >= 0) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = -1;
+    }
+    const cb: (() => void) | null = this.enterCallback;
+    this.enterCallback = null;
+    const effectiveDelay: number = resolveBloomCoordinatedDelayMs(
+      this.enterDelayMs,
+      Motion.remainingTransitionMs('nav_page')
+    );
+    this.enterTimer = setTimeout(() => {
+      this.enterTimer = -1;
+      if (cb !== null) {
+        cb();
+      }
+      this.scheduleSettleSoon();
+    }, effectiveDelay);
+  }
+
+  private scheduleSettleSoon(): void {
+    if (this.settleTimer >= 0) {
+      clearTimeout(this.settleTimer);
+    }
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = -1;
+      this.settled = true;
+    }, 120);
+  }
+
+  isSettled(): boolean {
+    return this.settled;
+  }
+
+  markSettled(): void {
+    if (this.settleTimer >= 0) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = -1;
+    }
+    this.settled = true;
+  }
+
+  /**
+   * 仅响应尺寸变化（配合 `.onSizeChange` 使用）：
+   * 滚动期间零触发，彻底消除 Scroll 内数十个 `.onAreaChange` 在 120Hz 滚动帧率下反复跨桥回调造成的设置页掉帧；
+   * 仍完整记录超长卡片高度（> 420vp 收束缩放中心至 180vp）并在首帧真实布局后准时触发入场动效。
+   */
+  recordSize(key: string, size: SizeOptions): void {
+    if (this.settled) {
+      return;
+    }
+    const h: number = Number(size.height ?? 0);
+    if (Number.isFinite(h) && h > 0) {
+      this.heights.set(key, h);
+    }
+    this.triggerArmedEnterIfNeeded();
+  }
 
   record(key: string, area: Area): void {
+    if (this.settled) {
+      return;
+    }
     const gy: number = Number(area.globalPosition.y);
     const h: number = Number(area.height);
     if (!Number.isFinite(gy) || !Number.isFinite(h)) {
@@ -47,32 +113,16 @@ export class BloomWaveTracker {
     const effectiveH: number = h > 240 ? 240 : (h > 0 ? h : 0);
     const centerY: number = gy + effectiveH * 0.5;
     this.centers.set(key, centerY);
-    if (this.enterCallback !== null && this.enterTimer < 0) {
-      if (this.fallbackTimer >= 0) {
-        clearTimeout(this.fallbackTimer);
-        this.fallbackTimer = -1;
-      }
-      const cb: (() => void) | null = this.enterCallback;
-      this.enterCallback = null;
-      const effectiveDelay: number = resolveBloomCoordinatedDelayMs(
-        this.enterDelayMs,
-        Motion.remainingTransitionMs('nav_page')
-      );
-      this.enterTimer = setTimeout(() => {
-        this.enterTimer = -1;
-        if (cb !== null) {
-          cb();
-        }
-      }, effectiveDelay);
-    }
+    this.triggerArmedEnterIfNeeded();
   }
 
   /**
-   * 延后至首帧真实布局完成（首个 onAreaChange 上报）后再触发 entered = true：
+   * 延后至首帧真实布局完成（首个 onSizeChange / onAreaChange 上报）后再触发 entered = true：
    * 彻底杜绝重型设置子页（如 80+ 行的播放设置）在同步构建期超过 36ms 导致定时器提前触发、吞掉首帧飞入动画的问题。
    */
   armEnter(onFire: () => void, postLayoutDelayMs: number = 40): void {
     this.reset();
+    this.settled = false;
     this.enterCallback = onFire;
     this.enterDelayMs = postLayoutDelayMs;
     this.fallbackTimer = setTimeout(() => {
@@ -82,6 +132,7 @@ export class BloomWaveTracker {
       if (cb !== null) {
         cb();
       }
+      this.scheduleSettleSoon();
     }, 520);
   }
 
@@ -95,10 +146,15 @@ export class BloomWaveTracker {
       clearTimeout(this.fallbackTimer);
       this.fallbackTimer = -1;
     }
+    if (this.settleTimer >= 0) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = -1;
+    }
   }
 
   reset(): void {
     this.cancelEnter();
+    this.settled = false;
     this.centers.clear();
     this.heights.clear();
   }
@@ -219,16 +275,16 @@ export class Motion {
   static readonly parallaxSpringBalanced: ICurve = curves.springMotion(0.38, 0.90);
   static readonly parallaxSpringElegant: ICurve = curves.springMotion(0.66, 0.88);
   static readonly parallaxSpringFast: ICurve = curves.springMotion(0.20, 0.92);
-  /** 全站页面切换 / Swiper 切页 / 底栏切页物理回弹弹簧曲线（三档速度独立标定，欠阻尼柔韧回弹） */
-  static readonly navPushSpringBalanced: ICurve = curves.springMotion(0.48, 0.79);
-  static readonly navPushSpringElegant: ICurve = curves.springMotion(0.78, 0.77);
-  static readonly navPushSpringFast: ICurve = curves.springMotion(0.27, 0.84);
-  static readonly navPushDarkSlideBalanced: ICurve = curves.springMotion(0.48, 0.90);
-  static readonly navPushDarkSlideElegant: ICurve = curves.springMotion(0.78, 0.90);
-  static readonly navPushDarkSlideFast: ICurve = curves.springMotion(0.27, 0.90);
-  static readonly navPopSpringBalanced: ICurve = curves.springMotion(0.45, 0.80);
-  static readonly navPopSpringElegant: ICurve = curves.springMotion(0.74, 0.78);
-  static readonly navPopSpringFast: ICurve = curves.springMotion(0.25, 0.85);
+  /** 全站页面切换 / Swiper 切页 / 底栏切页物理回弹弹簧曲线（三档速度独立标定，轻快利落且保留柔韧回弹） */
+  static readonly navPushSpringBalanced: ICurve = curves.springMotion(0.36, 0.82);
+  static readonly navPushSpringElegant: ICurve = curves.springMotion(0.62, 0.80);
+  static readonly navPushSpringFast: ICurve = curves.springMotion(0.21, 0.85);
+  static readonly navPushDarkSlideBalanced: ICurve = curves.springMotion(0.36, 0.92);
+  static readonly navPushDarkSlideElegant: ICurve = curves.springMotion(0.62, 0.90);
+  static readonly navPushDarkSlideFast: ICurve = curves.springMotion(0.21, 0.94);
+  static readonly navPopSpringBalanced: ICurve = curves.springMotion(0.33, 0.83);
+  static readonly navPopSpringElegant: ICurve = curves.springMotion(0.58, 0.81);
+  static readonly navPopSpringFast: ICurve = curves.springMotion(0.19, 0.86);
   static readonly swiperSpringBalanced: ICurve = curves.springMotion(0.46, 0.79);
   static readonly swiperSpringElegant: ICurve = curves.springMotion(0.76, 0.77);
   static readonly swiperSpringFast: ICurve = curves.springMotion(0.28, 0.84);

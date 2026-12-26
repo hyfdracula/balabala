@@ -986,14 +986,14 @@ export struct SettingsDanmakuPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_dm_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dm_preview', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dm_preview', n); })
 
             SettingsGroupTitle({
               label: '弹幕显示与排版',
               entered: this.entered,
               distanceVp: this.cardDist('g_dm_display', 160)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dm_display', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dm_display', n); })
 
             Column() {
               SettingsToggleRow({
@@ -1130,12 +1130,13 @@ export struct SettingsDanmakuPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.smal_window_playback'),
                   title: '画中画小窗不加载弹幕',
-                  subtitle: '开启小窗播放时自动隐藏弹幕，画面更干净',
+                  subtitle: '开启系统画中画与应用内小窗时自动隐藏弹幕，关闭后小窗同步显示弹幕',
                   isOn: this.cfg.pipHideDanmaku,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_dm_display', 200),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pipHideDanmaku = v; }); }
                 })
+                  .id('settings_pip_hide_danmaku_toggle')
               }
               SettingsDivider()
 
@@ -1286,7 +1287,7 @@ export struct SettingsDanmakuPage {
                 entered: this.entered,
                 distanceVp: this.cardDist('g_dm_live', 360)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dm_live', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dm_live', n); })
 
               Column() {
                 SettingsLinkRow({
@@ -1369,14 +1370,14 @@ export struct SettingsDanmakuPage {
               .animation(this.useBloom() && this.entered
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_dm_live', 400), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dm_live', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_dm_live', n); })
 
               SettingsGroupTitle({
                 label: 'Pakku 弹幕聚合与类型屏蔽',
                 entered: this.entered,
                 distanceVp: this.cardDist('g_dm_pakku', 520)
               })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dm_pakku', n); })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dm_pakku', n); })
 
               Column() {
                 Column({ space: 6 }) {
@@ -1556,7 +1557,7 @@ export struct SettingsDanmakuPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_subtitle', 680)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_subtitle', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_subtitle', n); })
 
             Column() {
               // 实时字幕预览画布 + 一键风格预设 + 重置

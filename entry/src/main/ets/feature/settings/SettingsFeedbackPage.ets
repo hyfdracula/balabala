@@ -728,7 +728,7 @@ export struct SettingsFeedbackPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_fb_kind', 0)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_kind', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_fb_kind', n); })
       Column({ space: 8 }) {
         Row({ space: 10 }) {
           VividSpinIcon({
@@ -789,7 +789,7 @@ export struct SettingsFeedbackPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_kind', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_kind', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_kind', n); })
 
       // 2. 问题描述
       SettingsGroupTitle({
@@ -797,7 +797,7 @@ export struct SettingsFeedbackPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_fb_body', 160)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_body', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_fb_body', n); })
       Column({ space: 6 }) {
         Row({ space: 10 }) {
           VividSpinIcon({
@@ -862,7 +862,7 @@ export struct SettingsFeedbackPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_body', 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_body', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_body', n); })
 
       // 3. 截图与录屏附件
       SettingsGroupTitle({
@@ -870,7 +870,7 @@ export struct SettingsFeedbackPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_fb_media', 340)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_media', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_fb_media', n); })
       Column({ space: 10 }) {
         Row({ space: 10 }) {
           VividSpinIcon({
@@ -1010,7 +1010,7 @@ export struct SettingsFeedbackPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_media', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_media', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_media', n); })
 
       // 4. 运行环境与诊断日志
       SettingsGroupTitle({
@@ -1018,7 +1018,7 @@ export struct SettingsFeedbackPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_fb_log', 500)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_log', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_fb_log', n); })
       Column() {
         Column({ space: 4 }) {
           Row({ space: 10 }) {
@@ -1121,7 +1121,7 @@ export struct SettingsFeedbackPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_log', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_log', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_log', n); })
 
       // 5. 可选联系方式
       SettingsGroupTitle({
@@ -1129,7 +1129,7 @@ export struct SettingsFeedbackPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_fb_contact', 680)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_fb_contact', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_fb_contact', n); })
       Row({ space: 10 }) {
         VividSpinIcon({
           symbol: $r('sys.symbol.envelope'),
@@ -1175,7 +1175,7 @@ export struct SettingsFeedbackPage {
       .animation(this.useBloom() && this.entered
         ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_contact', 720), this.motionMode, Motion.BASE_DELAY_SECONDARY)
         : null)
-      .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_contact', n); })
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_contact', n); })
 
       if (this.submitErr !== '') {
         Row({ space: 8 }) {
@@ -1339,7 +1339,7 @@ export struct SettingsFeedbackPage {
         .animation(this.useBloom() && this.entered
           ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_empty', 80), this.motionMode, Motion.BASE_DELAY_SECONDARY)
           : null)
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_empty', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_empty', n); })
       } else {
         ForEach(this.tickets, (t: FeedbackTicket, idx: number) => {
           Column({ space: 6 }) {
@@ -1414,7 +1414,7 @@ export struct SettingsFeedbackPage {
           .animation(this.useBloom() && this.entered
             ? Motion.bloomTransformAnimByDist(this.cardDist('c_fb_t_' + idx, 80 + idx * 110), this.motionMode, Motion.BASE_DELAY_SECONDARY)
             : null)
-          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_fb_t_' + idx, n); })
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_fb_t_' + idx, n); })
           .onClick(() => {
             Haptics.tap();
             this.detailTicket = t;

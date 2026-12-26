@@ -2,7 +2,7 @@ import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { PiPWindow } from '@kit.ArkUI';
+import { NodeController, PiPWindow } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppCtx } from '../../common/AppCtx';
@@ -11,6 +11,7 @@ import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
+import { shouldRebindPipControllerForCustomUi } from '../danmaku/PipDanmakuRules';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -433,10 +434,12 @@ export class AvPlayerController implements SystemMediaHost {
   private pipStopWaiters: Array<() => void> = [];
   private pipComponentController: XComponentController | null = null;
   private pipNavigationId: string = '';
+  private pipCustomUiController: NodeController | null = null;
   private pipInitPromise: Promise<PiPWindow.PiPController | null> | null = null;
   private pipEpoch: number = 0;
   private pipFallbackPauseTimer: number = -1;
   private pipStateListener: ((active: boolean, reason: string) => void) | null = null;
+  private pipVisibilityListener: ((visible: boolean) => void) | null = null;
   private remoteCastActive: boolean = false;
   private disposed: boolean = false;
   private surfaceId: string = '';
@@ -1953,6 +1956,10 @@ export class AvPlayerController implements SystemMediaHost {
 
   setPipStateListener(listener: ((active: boolean, reason: string) => void) | null): void {
     this.pipStateListener = listener;
+  }
+
+  setPipVisibilityListener(listener: ((visible: boolean) => void) | null): void {
+    this.pipVisibilityListener = listener;
   }
 
   private clearPipFallbackPauseTimer(): void {
@@ -6155,11 +6162,16 @@ export class AvPlayerController implements SystemMediaHost {
       ctrl.off('controlPanelActionEvent');
     } catch (_ce) {
     }
+    try {
+      ctrl.off('activeStatusChange');
+    } catch (_ae2) {
+    }
   }
 
   private async ensurePipController(
     xController: XComponentController,
-    navigationId: string
+    navigationId: string,
+    customUIController: NodeController | null = null
   ): Promise<PiPWindow.PiPController | null> {
     if (this.disposed) {
       return null;
@@ -6183,14 +6195,21 @@ export class AvPlayerController implements SystemMediaHost {
       return null;
     }
     if (this.pipCtrl !== null) {
-      if (this.pipComponentController === xController && this.pipNavigationId === navigationId) {
+      const sameCustomUi: boolean = this.pipCustomUiController === customUIController &&
+        !shouldRebindPipControllerForCustomUi(this.pipCustomUiController !== null, customUIController !== null);
+      if (this.pipComponentController === xController && this.pipNavigationId === navigationId && sameCustomUi) {
         return this.pipCtrl;
       }
       await this.stopPiP('rebind_controller');
     }
     if (this.pipInitPromise !== null) {
       const existing: PiPWindow.PiPController | null = await this.pipInitPromise;
-      if (!this.disposed && existing !== null && this.pipCtrl === existing && this.pipComponentController === xController) {
+      if (!this.disposed &&
+        existing !== null &&
+        this.pipCtrl === existing &&
+        this.pipComponentController === xController &&
+        this.pipNavigationId === navigationId &&
+        this.pipCustomUiController === customUIController) {
         return existing;
       }
       return null;
@@ -6209,6 +6228,9 @@ export class AvPlayerController implements SystemMediaHost {
         };
         if (navigationId !== '') {
           pipCfg.navigationId = navigationId;
+        }
+        if (customUIController !== null) {
+          pipCfg.customUIController = customUIController;
         }
         const ctrl: PiPWindow.PiPController = await PiPWindow.create(pipCfg);
         if (this.disposed || createEpoch !== this.pipEpoch) {
@@ -6307,9 +6329,21 @@ export class AvPlayerController implements SystemMediaHost {
             this.handleSessionPlayPrevious();
           }
         });
+        try {
+          ctrl.on('activeStatusChange', (visible: boolean) => {
+            if (this.pipVisibilityListener !== null) {
+              try {
+                this.pipVisibilityListener(visible);
+              } catch (_ve) {
+              }
+            }
+          });
+        } catch (_asErr) {
+        }
         this.pipCtrl = ctrl;
         this.pipComponentController = xController;
         this.pipNavigationId = navigationId;
+        this.pipCustomUiController = customUIController;
         return ctrl;
       } catch (e) {
         const be: BusinessError = e as BusinessError;
@@ -6389,7 +6423,8 @@ export class AvPlayerController implements SystemMediaHost {
   async setAutoPiPEnabled(
     enabled: boolean,
     xController: XComponentController | null,
-    navigationId: string
+    navigationId: string,
+    customUIController: NodeController | null = null
   ): Promise<boolean> {
     if (!enabled) {
       this.disarmAutoPiPNow(true);
@@ -6406,11 +6441,12 @@ export class AvPlayerController implements SystemMediaHost {
       this.pipCtrl !== null &&
       this.pipComponentController === xController &&
       this.pipNavigationId === navigationId &&
+      this.pipCustomUiController === customUIController &&
       AvPlayerController.activeAutoPipCtrl === this.pipCtrl &&
       AvPlayerController.activeAutoPipOwner === this) {
       return true;
     }
-    const ctrl: PiPWindow.PiPController | null = await this.ensurePipController(xController, navigationId);
+    const ctrl: PiPWindow.PiPController | null = await this.ensurePipController(xController, navigationId, customUIController);
     const stillPlaying: boolean = !this.userPausedIntent && this.getState() === 'playing';
     if (ctrl === null || this.disposed || !this.pipAutoStartDesired || this.audioOnlyActive || this.pipCtrl !== ctrl || !stillPlaying) {
       this.pipAutoStartDesired = false;
@@ -6476,6 +6512,7 @@ export class AvPlayerController implements SystemMediaHost {
       this.pipCtrl = null;
       this.pipComponentController = null;
       this.pipNavigationId = '';
+      this.pipCustomUiController = null;
       this.detachPipControllerListeners(ctrl);
     } else if (this.pipCtrl !== null) {
       const needDisable: boolean = this.pipAutoStartWrittenTrue || AvPlayerController.activeAutoPipCtrl === this.pipCtrl;
@@ -6523,9 +6560,13 @@ export class AvPlayerController implements SystemMediaHost {
   }
 
   /** 启动鸿蒙原生画中画小窗（PiPWindow） */
-  async startPiP(xController: XComponentController, navigationId: string): Promise<boolean> {
+  async startPiP(
+    xController: XComponentController,
+    navigationId: string,
+    customUIController: NodeController | null = null
+  ): Promise<boolean> {
     try {
-      const ctrl: PiPWindow.PiPController | null = await this.ensurePipController(xController, navigationId);
+      const ctrl: PiPWindow.PiPController | null = await this.ensurePipController(xController, navigationId, customUIController);
       if (ctrl === null) {
         return false;
       }
@@ -6545,6 +6586,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.pipCtrl = null;
         this.pipComponentController = null;
         this.pipNavigationId = '';
+        this.pipCustomUiController = null;
         this.detachPipControllerListeners(failedCtrl);
       }
       return false;
@@ -6595,6 +6637,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.pipCtrl = null;
     this.pipComponentController = null;
     this.pipNavigationId = '';
+    this.pipCustomUiController = null;
     if (!liveOrTransitioning) {
       this.pipRestoring = false;
       this.pipActive = false;
@@ -6672,6 +6715,7 @@ export class AvPlayerController implements SystemMediaHost {
   async release(): Promise<void> {
     this.remoteCastActive = false;
     this.pipStateListener = null;
+    this.pipVisibilityListener = null;
     this.clearPipFallbackPauseTimer();
     this.clearMetadataSyncTimer();
     this.detachCallbacks();

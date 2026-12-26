@@ -417,7 +417,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_preset', 0)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_preset', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_preset', n); })
 
             Column() {
               SettingsLinkRow({
@@ -502,7 +502,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_slide', 160)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_slide', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_slide', n); })
 
             Column() {
               SettingsToggleRow({
@@ -729,7 +729,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_long_zoom', 320)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_long_zoom', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_long_zoom', n); })
 
             Column() {
               SettingsToggleRow({
@@ -860,7 +860,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_story', 480)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_story', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_story', n); })
 
             Column() {
               SettingsToggleRow({
@@ -945,7 +945,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_grip', 640)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_grip', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_grip', n); })
 
             Column() {
               SettingsToggleRow({
@@ -1003,7 +1003,7 @@ export struct SettingsGesturePage {
               entered: this.entered,
               distanceVp: this.cardDist('g_help', 800)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_help', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_help', n); })
 
             Column({ space: 5 }) {
               Row({ space: 8 }) {
@@ -1075,7 +1075,7 @@ export struct SettingsGesturePage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_help', 840), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_help', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_help', n); })
 
             Text('双击与滑动在直播中受限：直播仅保留单击显隐控制栏，双击与横滑不响应。')
               .fontSize(11.5)

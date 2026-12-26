@@ -93,6 +93,11 @@ export struct VerifiedAvatarView {
           .height(this.avatarSize)
           .borderRadius(this.avatarSize / 2)
           .objectFit(ImageFit.Cover)
+          .autoResize(true)
+          .sourceSize({
+            width: Math.min(160, Math.max(96, Math.round(this.avatarSize * 3))),
+            height: Math.min(160, Math.max(96, Math.round(this.avatarSize * 3)))
+          })
           .backgroundColor(this.onDarkSurface ? '#33FFFFFF' : this.pal.surface2)
           .border(this.ringWidth > 0 ? { width: this.ringWidth, color: this.ringColor !== '' ? this.ringColor : '#CCFFFFFF' } : { width: 0 })
           .onError(() => {

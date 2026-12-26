@@ -351,7 +351,6 @@ export struct PlayerIntroTabView {
   onAddWatchLater: () => void = () => {};
   onOpenEpisodePicker: (kind: string) => void = () => {};
   onSwitchPart: (pt: VideoPagePart) => void = () => {};
-  onJumpViewPoint: (vp: VideoViewPoint) => void = () => {};
   onSeekToChapter: (vp: VideoViewPoint) => void = () => {};
   onSwitchSeasonEpisode: (ep: VideoSeasonEpisode) => void = () => {};
   onToggleEpisodeSort: () => void = () => {};
@@ -391,41 +390,32 @@ export struct PlayerIntroTabView {
   private lastChapterItems: ChapterListEntry[] = [];
   private partsListScroller: ListScroller = new ListScroller();
   private seasonListScroller: ListScroller = new ListScroller();
-  private segmentsListScroller: ListScroller = new ListScroller();
   private chaptersListScroller: ListScroller = new ListScroller();
   private disposed: boolean = false;
   private partsListReady: boolean = false;
   private seasonListReady: boolean = false;
-  private segmentsListReady: boolean = false;
   private chaptersListReady: boolean = false;
   private lastLocatedPartSig: string = '';
   private lastLocatedSeasonSig: string = '';
-  private lastLocatedSegmentSig: string = '';
   private lastLocatedChapterSig: string = '';
   private partsVisibleStart: number = -1;
   private partsVisibleEnd: number = -1;
   private seasonVisibleStart: number = -1;
   private seasonVisibleEnd: number = -1;
-  private segmentsVisibleStart: number = -1;
-  private segmentsVisibleEnd: number = -1;
   private chaptersVisibleStart: number = -1;
   private chaptersVisibleEnd: number = -1;
   private lastPartsListWidthVp: number = 0;
   private lastSeasonListWidthVp: number = 0;
-  private lastSegmentsListWidthVp: number = 0;
   private lastChaptersListWidthVp: number = 0;
   private partsHiddenResized: boolean = false;
   private seasonHiddenResized: boolean = false;
-  private segmentsHiddenResized: boolean = false;
   private chaptersHiddenResized: boolean = false;
   private pendingSeasonSortReset: boolean = false;
   private partsLocateTimer: number = -1;
   private seasonLocateTimer: number = -1;
-  private segmentsLocateTimer: number = -1;
   private chaptersLocateTimer: number = -1;
   private partsVerifyTimer: number = -1;
   private seasonVerifyTimer: number = -1;
-  private segmentsVerifyTimer: number = -1;
   private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private chaptersVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
@@ -446,37 +436,29 @@ export struct PlayerIntroTabView {
     this.resetIntroDescSelection();
     this.clearPartsLocateTimer();
     this.clearSeasonLocateTimer();
-    this.clearSegmentsLocateTimer();
     this.clearChaptersLocateTimer();
     this.clearPartsVerifyTimer();
     this.clearSeasonVerifyTimer();
-    this.clearSegmentsVerifyTimer();
     this.clearChaptersVerifyTimer();
     this.clearSeasonSortResetTimer();
     this.partsListReady = false;
     this.seasonListReady = false;
-    this.segmentsListReady = false;
     this.chaptersListReady = false;
     this.partsVisibleStart = -1;
     this.partsVisibleEnd = -1;
     this.seasonVisibleStart = -1;
     this.seasonVisibleEnd = -1;
-    this.segmentsVisibleStart = -1;
-    this.segmentsVisibleEnd = -1;
     this.chaptersVisibleStart = -1;
     this.chaptersVisibleEnd = -1;
     this.lastPartsListWidthVp = 0;
     this.lastSeasonListWidthVp = 0;
-    this.lastSegmentsListWidthVp = 0;
     this.lastChaptersListWidthVp = 0;
     this.partsHiddenResized = false;
     this.seasonHiddenResized = false;
-    this.segmentsHiddenResized = false;
     this.chaptersHiddenResized = false;
     this.pendingSeasonSortReset = false;
     this.lastLocatedPartSig = '';
     this.lastLocatedSeasonSig = '';
-    this.lastLocatedSegmentSig = '';
     this.lastLocatedChapterSig = '';
   }
 
@@ -508,24 +490,10 @@ export struct PlayerIntroTabView {
     }
   }
 
-  private clearSegmentsLocateTimer(): void {
-    if (this.segmentsLocateTimer >= 0) {
-      clearTimeout(this.segmentsLocateTimer);
-      this.segmentsLocateTimer = -1;
-    }
-  }
-
   private clearChaptersLocateTimer(): void {
     if (this.chaptersLocateTimer >= 0) {
       clearTimeout(this.chaptersLocateTimer);
       this.chaptersLocateTimer = -1;
-    }
-  }
-
-  private clearSegmentsVerifyTimer(): void {
-    if (this.segmentsVerifyTimer >= 0) {
-      clearTimeout(this.segmentsVerifyTimer);
-      this.segmentsVerifyTimer = -1;
     }
   }
 
@@ -605,7 +573,6 @@ export struct PlayerIntroTabView {
     this.clearSeasonSortResetTimer();
     this.schedulePartsLocate(true);
     this.scheduleSeasonLocate(true);
-    this.scheduleSegmentsLocate(true);
     this.scheduleChaptersLocate(true);
   }
 
@@ -616,13 +583,11 @@ export struct PlayerIntroTabView {
 
   private onChaptersTrackChange(): void {
     this.syncChaptersSource();
-    this.scheduleSegmentsLocate(true);
     this.scheduleChaptersLocate(true);
   }
 
   private onChapterLocateNonceChange(): void {
     this.syncChaptersSource();
-    this.scheduleSegmentsLocate(true);
     this.scheduleChaptersLocate(true);
   }
 
@@ -646,11 +611,9 @@ export struct PlayerIntroTabView {
       this.resetIntroDescSelection();
       this.clearPartsLocateTimer();
       this.clearSeasonLocateTimer();
-      this.clearSegmentsLocateTimer();
       this.clearChaptersLocateTimer();
       this.clearPartsVerifyTimer();
       this.clearSeasonVerifyTimer();
-      this.clearSegmentsVerifyTimer();
       this.clearChaptersVerifyTimer();
       this.clearSeasonSortResetTimer();
       return;
@@ -669,16 +632,6 @@ export struct PlayerIntroTabView {
 
     const chaptersTotal: number = this.panelData.viewPoints.length;
     const chaptersDisplayIdx: number = resolveEpisodeDisplayIndex(this.activeChapterIdx, chaptersTotal, false);
-    const forceSegments: boolean = shouldForceRelocateOnPanelVisible(
-      this.segmentsHiddenResized,
-      chaptersDisplayIdx,
-      chaptersTotal,
-      this.segmentsVisibleStart,
-      this.segmentsVisibleEnd
-    );
-    this.segmentsHiddenResized = false;
-    this.scheduleSegmentsLocate(false, 48, forceSegments);
-
     const forceChapters: boolean = shouldForceRelocateOnPanelVisible(
       this.chaptersHiddenResized,
       chaptersDisplayIdx,
@@ -760,40 +713,11 @@ export struct PlayerIntroTabView {
     }, delayMs);
   }
 
-  private scheduleSegmentsLocate(smooth: boolean, delayMs: number = 16, forceRelocate: boolean = false): void {
-    this.clearSegmentsLocateTimer();
-    this.segmentsLocateTimer = setTimeout(() => {
-      this.segmentsLocateTimer = -1;
-      this.locateSegmentsCarousel(smooth, forceRelocate);
-    }, delayMs);
-  }
-
   private scheduleChaptersLocate(smooth: boolean, delayMs: number = 16, forceRelocate: boolean = false): void {
     this.clearChaptersLocateTimer();
     this.chaptersLocateTimer = setTimeout(() => {
       this.chaptersLocateTimer = -1;
       this.locateChaptersCarousel(smooth, forceRelocate);
-    }, delayMs);
-  }
-
-  private scheduleSegmentsLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
-    this.clearSegmentsVerifyTimer();
-    this.segmentsVerifyTimer = setTimeout(() => {
-      this.segmentsVerifyTimer = -1;
-      if (this.disposed || !this.segmentsListReady || !this.isPanelVisible || this.lastLocatedSegmentSig !== targetSig) {
-        return;
-      }
-      if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.segmentsVisibleStart, this.segmentsVisibleEnd)) {
-        return;
-      }
-      try {
-        this.segmentsListScroller.scrollToIndex(
-          displayIdx,
-          false,
-          displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
-        );
-      } catch (_e) {
-      }
     }, delayMs);
   }
 
@@ -900,49 +824,6 @@ export struct PlayerIntroTabView {
       (it: ChapterListEntry) => it.stableId,
       (a: ChapterListEntry, b: ChapterListEntry) => a === b || (a.key === b.key && a.vp === b.vp)
     );
-  }
-
-  private locateSegmentsCarousel(smooth: boolean, forceRelocate: boolean = false): void {
-    if (this.disposed || !this.segmentsListReady || !this.isPanelVisible) {
-      return;
-    }
-    const total: number = this.panelData.viewPoints.length;
-    const displayIdx: number = resolveEpisodeDisplayIndex(this.activeChapterIdx, total, false);
-    if (displayIdx < 0) {
-      return;
-    }
-    const sig: string = buildEpisodeLocateSig(
-      this.currentBvid,
-      this.currentCid,
-      this.panelData.viewPointsDataRev,
-      displayIdx,
-      total,
-      this.chapterLocateNonce
-    );
-    const forceLocate: boolean = forceRelocate || this.chapterLocateNonce > 0;
-    const prevSig: string = forceRelocate ? '' : this.lastLocatedSegmentSig;
-    if (!shouldScrollToEpisodeLocate(sig, prevSig, displayIdx, total, forceLocate)) {
-      this.lastLocatedSegmentSig = sig;
-      return;
-    }
-    const useSmooth: boolean = shouldUseSmoothEpisodeScroll(
-      displayIdx,
-      this.segmentsVisibleStart,
-      this.segmentsVisibleEnd,
-      smooth,
-      EPISODE_SMOOTH_SCROLL_MAX_DISTANCE
-    );
-    this.clearSegmentsVerifyTimer();
-    try {
-      this.segmentsListScroller.scrollToIndex(
-        displayIdx,
-        useSmooth,
-        displayIdx === 0 ? ScrollAlign.START : ScrollAlign.CENTER
-      );
-      this.lastLocatedSegmentSig = sig;
-      this.scheduleSegmentsLocateVerify(sig, displayIdx, total, useSmooth ? 340 : 180);
-    } catch (_e) {
-    }
   }
 
   private locateChaptersCarousel(smooth: boolean, forceRelocate: boolean = false): void {
@@ -1758,110 +1639,7 @@ export struct PlayerIntroTabView {
           .alignItems(HorizontalAlign.Start)
         }
 
-        // UP 主分段章节（view_points 点击直达进度，List + LazyForEach 虚拟化与自动定位当前分段）
-        if (this.introViewPoints().length > 0) {
-          Column({ space: 6 }) {
-            Text('视频分段（' + this.introViewPoints().length + ' 节）')
-              .fontSize(Tokens.fsFoot)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.pal.fg)
-            List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.segmentsListScroller }) {
-              LazyForEach(this.chaptersSource, (entry: ChapterListEntry) => {
-                ListItem() {
-                  Row({ space: 5 }) {
-                    Text(Format.duration(entry.vp.fromSec))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(entry.active ? this.pal.accentInk : this.pal.accent)
-                      .padding(entry.active ? { left: 5, right: 5, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
-                      .borderRadius(entry.active ? 4 : 0)
-                      .backgroundColor(entry.active ? this.pal.accent : Color.Transparent)
-                    Text(entry.vp.content)
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(entry.active ? FontWeight.Bold : FontWeight.Normal)
-                      .fontColor(entry.active ? this.pal.accent : this.pal.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .constraintSize({ maxWidth: 160 })
-                  }
-                  .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                  .borderRadius(this.introSecStyle().chipRadius)
-                  .backgroundColor(entry.active
-                    ? (this.introSecStyle().continuous ? this.pal.accentSoft : this.pal.accentTintCard)
-                    : (this.introSecStyle().chipTransparentBg ? Color.Transparent : this.pal.surface2))
-                  .border({
-                    width: entry.active
-                      ? this.introSecStyle().chipActiveBorderWidth
-                      : this.introSecStyle().chipBorderWidth,
-                    color: entry.active
-                      ? (this.introSecStyle().continuous ? this.pal.accent : this.pal.accentTintBorder)
-                      : this.pal.line
-                  })
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                  .onClick(() => {
-                    this.onJumpViewPoint(entry.vp);
-                  })
-                }
-              }, (entry: ChapterListEntry) => 'seg_' + entry.key)
-            }
-            .id('player_intro_segments_list')
-            .listDirection(Axis.Horizontal)
-            .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
-            .cachedCount(6)
-            .width('100%')
-            .height(38)
-            .onScrollIndex((start: number, end: number) => {
-              this.segmentsVisibleStart = start;
-              this.segmentsVisibleEnd = end;
-            })
-            .onTouch((ev: TouchEvent) => {
-              if (ev.type === TouchType.Down) {
-                this.clearSegmentsVerifyTimer();
-              }
-            })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              const w: number = Number(newArea.width);
-              if (Number.isFinite(w) && w > 0) {
-                const prevW: number = this.lastSegmentsListWidthVp;
-                this.lastSegmentsListWidthVp = w;
-                const resized: boolean = shouldRelocateEpisodeOnWidthChange(prevW, w, this.panelData.viewPoints.length);
-                this.segmentsListReady = true;
-                if (this.isPanelVisible) {
-                  if (resized || this.segmentsHiddenResized) {
-                    this.segmentsHiddenResized = false;
-                    this.scheduleSegmentsLocate(false, 32, true);
-                  } else {
-                    this.locateSegmentsCarousel(false);
-                  }
-                } else if (resized) {
-                  this.segmentsHiddenResized = true;
-                }
-              } else {
-                this.segmentsListReady = false;
-              }
-            })
-            .onDisAppear(() => {
-              this.clearSegmentsLocateTimer();
-              this.clearSegmentsVerifyTimer();
-              this.segmentsListReady = false;
-              this.segmentsVisibleStart = -1;
-              this.segmentsVisibleEnd = -1;
-              this.lastSegmentsListWidthVp = 0;
-              this.lastLocatedSegmentSig = '';
-            })
-          }
-          .id('player_intro_segments_section')
-          .width('100%')
-          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
-          .border(this.introSecStyle().sectionBottomDivider
-            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
-            : { width: 0, color: Color.Transparent })
-          .alignItems(HorizontalAlign.Start)
-        }
-
-        // UP 主分段章节（view_points 节点标记 + 缩略图/胶囊卡片 + 完整章节面板入口，List + LazyForEach 自动定位当前章节）
+        // UP 主分段章节（唯一章节入口：view_points 节点标记 + 缩略图/胶囊卡片自适应 + 完整章节面板入口，List + LazyForEach 自动定位当前章节）
         if (this.introViewPoints().length > 0) {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
@@ -1874,7 +1652,7 @@ export struct PlayerIntroTabView {
                 .fontColor(this.pal.fg)
               Blank()
               Row({ space: 2 }) {
-                Text(this.activeChapterIdx >= 0
+                Text(this.activeChapterIdx >= 0 && this.activeChapterIdx < this.introViewPoints().length
                   ? ('第 ' + (this.activeChapterIdx + 1) + '/' + this.introViewPoints().length + ' 节 · 全部')
                   : '全部章节')
                   .fontSize(11.5)

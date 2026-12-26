@@ -304,6 +304,9 @@ export struct HomeFeedCanvas {
   private cachedProbeGapY: number = 11;
   private cachedProbeCols: number = 2;
   private refreshDividerCount: number = 0;
+  private pendingScrollFollowItems: VideoCardItem[] = [];
+  private pendingScrollPubdateItems: VideoCardItem[] = [];
+  private pendingScrollSnapshotCtx: string = '';
 
   private readonly cbLookupIndex: (id: string) => number = (id: string): number => this.lookupCardIndex(id);
   private readonly cbLookupAppendOrder: (id: string) => number = (id: string): number => this.lookupAppendOrder(id);
@@ -391,6 +394,9 @@ export struct HomeFeedCanvas {
       this.lastScrollActiveFlag = false;
       HomeRcmdCache.setScrollActive(false);
     }
+    this.pendingScrollFollowItems = [];
+    this.pendingScrollPubdateItems = [];
+    this.pendingScrollSnapshotCtx = '';
     this.clearRefreshFinishTimer();
     this.clearBloomTimers();
     if (this.morphTimer >= 0) {
@@ -1127,6 +1133,36 @@ export struct HomeFeedCanvas {
    * - 命中内存缓存时同步回填，零网络请求；
    * - 存在缺失项时发起一次批量补全，并在返回后将补齐后的发布时间回写至会话与冷启动快照。
    */
+  private flushPendingScrollMetaSync(): void {
+    if (this.tabId !== 'rcmd') {
+      this.pendingScrollFollowItems = [];
+      this.pendingScrollPubdateItems = [];
+      this.pendingScrollSnapshotCtx = '';
+      return;
+    }
+    if (this.pendingScrollFollowItems.length > 0) {
+      const followBatch: VideoCardItem[] = this.pendingScrollFollowItems.slice();
+      this.pendingScrollFollowItems = [];
+      this.syncRcmdFollowStatesAsync(followBatch);
+    }
+    if (this.pendingScrollPubdateItems.length > 0) {
+      const pubBatch: VideoCardItem[] = this.pendingScrollPubdateItems.slice();
+      this.pendingScrollPubdateItems = [];
+      this.syncRcmdPubdatesAsync(pubBatch);
+    }
+    if (this.pendingScrollSnapshotCtx !== '' && this.items.length > 0) {
+      const ctx: string = this.pendingScrollSnapshotCtx;
+      this.pendingScrollSnapshotCtx = '';
+      if (HomeRcmdCache.snapshotContextKey() === ctx) {
+        const session: VideoCardItem[] = HomeRcmdCache.getSessionItems();
+        if (session.length > 0 && session[0].id === this.items[0].id) {
+          PrefsStore.saveHomeSnapshot(this.items, ctx);
+          HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
+        }
+      }
+    }
+  }
+
   private syncRcmdPubdatesAsync(items: VideoCardItem[]): void {
     if (this.tabId !== 'rcmd' || items.length === 0) {
       return;
@@ -1144,6 +1180,11 @@ export struct HomeFeedCanvas {
         return;
       }
       VideoPubdateCache.applyCachedPubdates(this.items);
+      // 滑动或转场在途时延后落盘，避免主线程同步 JSON.stringify 引发掉帧
+      if (this.lastScrollActiveFlag || HomeRcmdCache.isUserScrolling() || Motion.isTransitionPriorityActive()) {
+        this.pendingScrollSnapshotCtx = ctxAtStart;
+        return;
+      }
       const session: VideoCardItem[] = HomeRcmdCache.getSessionItems();
       if (session.length > 0 && session[0].id === this.items[0].id) {
         PrefsStore.saveHomeSnapshot(this.items, ctxAtStart);
@@ -1208,6 +1249,9 @@ export struct HomeFeedCanvas {
       this.morphArmed = false;
       this.morphActive = false;
     }
+    this.pendingScrollFollowItems = [];
+    this.pendingScrollPubdateItems = [];
+    this.pendingScrollSnapshotCtx = '';
     this.items = stabilized;
     this.syncDividerAfterIdx();
     this.indexMapRev += 1;
@@ -1242,7 +1286,8 @@ export struct HomeFeedCanvas {
       merged.push(it);
       normalizedAdded.push(it);
     }
-    if (animateAppend) {
+    const scrollingNow: boolean = this.lastScrollActiveFlag || HomeRcmdCache.isUserScrolling();
+    if (animateAppend && !scrollingNow) {
       this.markAppendedCards(normalizedAdded);
     } else {
       this.appendOrderMap.clear();
@@ -1251,8 +1296,16 @@ export struct HomeFeedCanvas {
     this.syncDividerAfterIdx();
     this.syncViewportWindow(this.lastScrollY, false);
     if (this.tabId === 'rcmd') {
-      this.syncRcmdFollowStatesAsync(normalizedAdded);
-      this.syncRcmdPubdatesAsync(normalizedAdded);
+      VideoPubdateCache.applyCachedPubdates(normalizedAdded);
+      if (scrollingNow) {
+        for (let i = 0; i < normalizedAdded.length; i++) {
+          this.pendingScrollFollowItems.push(normalizedAdded[i]);
+          this.pendingScrollPubdateItems.push(normalizedAdded[i]);
+        }
+      } else {
+        this.syncRcmdFollowStatesAsync(normalizedAdded);
+        this.syncRcmdPubdatesAsync(normalizedAdded);
+      }
     }
   }
 
@@ -3143,6 +3196,7 @@ export struct HomeFeedCanvas {
         if (this.isActive && !this.morphActive) {
           this.syncViewportWindow(y, false);
         }
+        this.flushPendingScrollMetaSync();
         this.maybeTriggerBottomLoadMore(y, false);
       })
       .onScrollEdge((edge: Edge) => {

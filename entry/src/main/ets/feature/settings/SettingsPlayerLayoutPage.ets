@@ -854,7 +854,7 @@ export struct SettingsPlayerLayoutPage {
     .animation(this.useBloom() && this.entered
       ? Motion.bloomTransformAnimByDist(this.cardDist('c_preview', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
       : null)
-    .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_preview', n); })
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_preview', n); })
   }
 
   @Builder
@@ -916,7 +916,7 @@ export struct SettingsPlayerLayoutPage {
         entered: this.entered,
         distanceVp: this.cardDist('g_presets', 160)
       })
-        .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_presets', n); })
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_presets', n); })
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(PRESET_IDS, (pid: PlayerLayoutPresetId) => {
@@ -979,7 +979,7 @@ export struct SettingsPlayerLayoutPage {
           .animation(this.useBloom() && this.entered
             ? Motion.bloomTransformAnimByDist(this.cardDist('c_preset_' + pid, 200), this.motionMode, Motion.BASE_DELAY_SECONDARY)
             : null)
-          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_preset_' + pid, n); })
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_preset_' + pid, n); })
         }, (pid: PlayerLayoutPresetId) => 'plp_' + pid + '_' +
           (detectPlayerLayoutPreset(this.layout(), this.cfg.playerControlBarStyle) === pid ? '1' : '0'))
       }
@@ -1026,7 +1026,7 @@ export struct SettingsPlayerLayoutPage {
           .animation(this.useBloom() && this.entered
             ? Motion.bloomTransformAnimByDist(this.cardDist('c_seg', 300), this.motionMode, Motion.BASE_DELAY_SECONDARY)
             : null)
-          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_seg', n); })
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_seg', n); })
 
           if (this.activeTab === 'bars') {
             SettingsGroupTitle({
@@ -1034,7 +1034,7 @@ export struct SettingsPlayerLayoutPage {
               entered: this.entered,
               distanceVp: this.cardDist('g_size_chrome', 320)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_size_chrome', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_size_chrome', n); })
 
             Column() {
               Column({ space: 8 }) {
@@ -1243,14 +1243,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_size_chrome', 350), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_size_chrome', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_size_chrome', n); })
 
             SettingsGroupTitle({
               label: '顶栏空间位置',
               entered: this.entered,
               distanceVp: this.cardDist('g_top_bar', 340)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_top_bar', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_top_bar', n); })
 
             Column() {
               // 横屏全屏顶栏距顶（解决 #400 核心入口）
@@ -1420,14 +1420,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_top_bar', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_top_bar', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_top_bar', n); })
 
             SettingsGroupTitle({
               label: '底栏空间位置与排布',
               entered: this.entered,
               distanceVp: this.cardDist('g_bot_bar', 500)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_bot_bar', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bot_bar', n); })
 
             Column() {
               Column({ space: 6 }) {
@@ -1586,14 +1586,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_bot_bar', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_bot_bar', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_bot_bar', n); })
           } else if (this.activeTab === 'slots') {
             SettingsGroupTitle({
               label: '全屏 / 宽屏按钮位置自由分配',
               entered: this.entered,
               distanceVp: this.cardDist('g_slots', 340)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_slots', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_slots', n); })
 
             Column() {
               SettingsChipSelectorRow({
@@ -1774,14 +1774,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_slots', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_slots', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_slots', n); })
           } else if (this.activeTab === 'side') {
             SettingsGroupTitle({
               label: '全屏锁屏按钮位置',
               entered: this.entered,
               distanceVp: this.cardDist('g_lock_pos', 340)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_lock_pos', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_lock_pos', n); })
 
             Column() {
               SettingsToggleRow({
@@ -1915,14 +1915,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_lock_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_lock_pos', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_lock_pos', n); })
 
             SettingsGroupTitle({
               label: '空降跳过胶囊位置',
               entered: this.entered,
               distanceVp: this.cardDist('g_sponsor_pos', 500)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_sponsor_pos', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_sponsor_pos', n); })
 
             Column() {
               SettingsChipSelectorRow({
@@ -1996,14 +1996,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_sponsor_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_sponsor_pos', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_sponsor_pos', n); })
           } else {
             SettingsGroupTitle({
               label: '全屏时间 / 电量 / 网络胶囊位置',
               entered: this.entered,
               distanceVp: this.cardDist('g_status_pos', 340)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_status_pos', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_status_pos', n); })
 
             Column() {
               SettingsChipSelectorRow({
@@ -2112,14 +2112,14 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_status_pos', 380), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_status_pos', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_status_pos', n); })
 
             SettingsGroupTitle({
               label: '同时在看人数位置',
               entered: this.entered,
               distanceVp: this.cardDist('g_online_pos', 500)
             })
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_online_pos', n); })
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_online_pos', n); })
 
             Column() {
               SettingsToggleRow({
@@ -2166,7 +2166,7 @@ export struct SettingsPlayerLayoutPage {
             .animation(this.useBloom() && this.entered
               ? Motion.bloomTransformAnimByDist(this.cardDist('c_online_pos', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
               : null)
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_online_pos', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_online_pos', n); })
           }
 
           SettingsGroupTitle({
@@ -2174,7 +2174,7 @@ export struct SettingsPlayerLayoutPage {
             entered: this.entered,
             distanceVp: this.cardDist('g_rel_custom', 660)
           })
-            .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_rel_custom', n); })
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_rel_custom', n); })
 
           Column() {
             SettingsLinkRow({
@@ -2216,7 +2216,7 @@ export struct SettingsPlayerLayoutPage {
           .animation(this.useBloom() && this.entered
             ? Motion.bloomTransformAnimByDist(this.cardDist('c_rel_custom', 700), this.motionMode, Motion.BASE_DELAY_SECONDARY)
             : null)
-          .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_rel_custom', n); })
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_rel_custom', n); })
 
             Blank().height(this.bottomInset + 24)
           }
