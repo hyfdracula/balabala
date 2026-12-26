@@ -10,6 +10,7 @@ import {
   buildShareCardCopy
 } from './ShareCardRules';
 import { ShareHelper } from './ShareHelper';
+import { resolveRuntimeBundleName } from './StartupResiliencePolicy';
 import { Toast } from './Toast';
 import {
   ResolvedWechatShareConfig,
@@ -132,7 +133,7 @@ export class WechatShareHelper {
 
   /** 读取当前安装包的包名与 AGC `appIdentifier`（供开发者在微信开放平台填写和排错） */
   static getSelfAppSignatureInfo(): WechatAppSignatureInfo {
-    let bundleName: string = 'com.balabala.app';
+    let bundleName: string = resolveRuntimeBundleName(AppCtx.bundleName());
     let appIdentifier: string = '';
     try {
       const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(

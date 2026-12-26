@@ -1,7 +1,10 @@
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { DynamicQaJumpInfo } from '../../common/Types';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 
 const EMPTY_QA: DynamicQaJumpInfo = {
   url: '',
@@ -26,6 +29,11 @@ export struct DynamicUpowerQaCard {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private isContinuous(): boolean {
+    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
+  }
 
   private cardBg(): string {
     if (this.themeDark === undefined) {
@@ -82,7 +90,7 @@ export struct DynamicUpowerQaCard {
       }
       .width(this.dense ? 22 : (this.compact ? 28 : 34))
       .height(this.dense ? 22 : (this.compact ? 28 : 34))
-      .borderRadius(this.dense ? 7 : (this.compact ? 9 : 11))
+      .borderRadius(this.isContinuous() ? 4 : (this.dense ? 7 : (this.compact ? 9 : 11)))
       .backgroundColor(this.badgeBg())
       .flexShrink(0)
 
@@ -125,7 +133,7 @@ export struct DynamicUpowerQaCard {
         top: this.dense ? 3 : 5,
         bottom: this.dense ? 3 : 5
       })
-      .borderRadius(Tokens.rPill)
+      .borderRadius(this.isContinuous() ? 4 : Tokens.rPill)
       .backgroundColor(this.badgeBg())
       .alignItems(VerticalAlign.Center)
       .flexShrink(0)
@@ -137,7 +145,7 @@ export struct DynamicUpowerQaCard {
       top: this.dense ? 6 : (this.compact ? 7 : 9),
       bottom: this.dense ? 6 : (this.compact ? 7 : 9)
     })
-    .borderRadius(this.dense ? Tokens.rSm : Tokens.rMd)
+    .borderRadius(this.isContinuous() ? 4 : (this.dense ? Tokens.rSm : Tokens.rMd))
     .backgroundColor(this.cardBg())
     .border({ width: 0.5, color: this.cardBorderColor() })
     .alignItems(VerticalAlign.Center)

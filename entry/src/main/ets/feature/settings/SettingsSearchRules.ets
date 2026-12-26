@@ -17,7 +17,8 @@ export type SettingsSearchSheetTarget =
   | 'exit_confirm'
   | 'about'
   | 'privacy'
-  | 'link_guide';
+  | 'link_guide'
+  | 'reset_defaults';
 
 export type SettingsMainSectionTarget =
   | 'none'
@@ -212,6 +213,18 @@ export function resolveSettingsSearchHitPlan(route: string): SettingsSearchHitPl
       shouldDismissKeyboard: true,
       nextAutoFocus: false,
       sheetTarget: 'link_guide',
+      mainSectionTarget: 'none',
+      pushRoute: ''
+    };
+  }
+  if (clean === '__reset_defaults__') {
+    return {
+      kind: 'open_sheet',
+      keepSearchOpen: true,
+      clearSearchQuery: false,
+      shouldDismissKeyboard: true,
+      nextAutoFocus: false,
+      sheetTarget: 'reset_defaults',
       mainSectionTarget: 'none',
       pushRoute: ''
     };

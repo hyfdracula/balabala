@@ -29,6 +29,7 @@ export const AI_HDR_PROBE_TIER_EXACT: number = 2;
 
 export type ColorSurfaceKind = 'direct' | 'vpe';
 export type ColorHdrKind = 'default' | 'aihdr';
+export type SdrColorStatusTone = 'active' | 'warn' | 'muted';
 
 /**
  * 将鸿蒙 `display.colorSpaces` (`colorSpaceManager.ColorSpace`) 数值集合归并为易读广色域标签（按 BT.2020 / Display P3 / sRGB 排序去重）：
@@ -370,20 +371,159 @@ export function sdrFullColorToolboxStatusHint(
   if (!hasAnySdrColorHardwareSupport(caps)) {
     return sel === SDR_FULL_COLOR_OFF ? '当前设备不支持硬件全彩管线' : '当前设备不支持，已回退关闭';
   }
-  if (sel === SDR_FULL_COLOR_VPE_BT2020 && caps.vpeHardwareSupported && !isVpeResolutionEligible(videoW, videoH)) {
-    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
-      return '超 3000px 自动回退 AI-HDR';
+  const tooLarge: boolean = isVpeResolutionTooLarge(videoW, videoH);
+  const tooSmall: boolean = isVpeResolutionTooSmall(videoW, videoH);
+  if (sel === SDR_FULL_COLOR_VPE_BT2020) {
+    if (!caps.vpeHardwareSupported) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+        return '设备不支持 VPE · AI-HDR 未激活';
+      }
+      return sdrFullColorStatusHint(selectedMode, effectiveMode, nativeHdrActive);
+    }
+    if (tooLarge) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+        return '超 3000px 自动回退 AI-HDR';
+      }
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+        return '超 3000px 暂停 VPE（系统 AI-HDR 未激活）';
+      }
+      return '超 3000px 暂停 VPE（\u22643000px 生效）';
+    }
+    if (tooSmall) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+        return '低于 300px 自动回退 AI-HDR';
+      }
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+        return '低于 300px 暂停 VPE（系统 AI-HDR 未激活）';
+      }
+      return '低于 300px 暂停 VPE（\u2265300px 生效）';
     }
     if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
-      return '超 3000px 暂停 VPE（系统 AI-HDR 未激活）';
+      return 'VPE 暂不可用 · 当前原生 SDR';
     }
-    return '超 3000px 暂停 VPE（\u22643000px 生效）';
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+      return 'VPE 暂不可用 · 已回退 AI-HDR';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_OFF) {
+      return 'VPE 暂不可用 · 已回退原生 SDR';
+    }
   }
   if (sel === SDR_FULL_COLOR_AI_HDR && effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE &&
-    caps.vpeHardwareSupported && !isVpeResolutionEligible(videoW, videoH)) {
-    return '系统 AI-HDR 未激活（超 3000px 暂无法转 VPE）';
+    caps.vpeHardwareSupported) {
+    if (tooLarge) {
+      return '系统 AI-HDR 未激活（超 3000px 暂无法转 VPE）';
+    }
+    if (tooSmall) {
+      return '系统 AI-HDR 未激活（低于 300px 暂无法转 VPE）';
+    }
+    return '未生效 · VPE 与 AI-HDR 均未激活';
   }
   return sdrFullColorStatusHint(selectedMode, effectiveMode, nativeHdrActive);
+}
+
+/**
+ * 判定播放工具箱「SDR 全彩增强」状态文案的语义色档：
+ * - `active`：原生 HDR 或当前全彩增强管线（系统 AI-HDR / 硬件 VPE BT.2020）确实处于生效态；
+ * - `warn`：用户已开启全彩增强，但当前未能生效（如 VPE 不可用 / AI-HDR 未激活 / 分辨率超界回退原生 SDR）；
+ * - `muted`：默认关闭或无增强状态。
+ */
+export function sdrFullColorToolboxHintTone(
+  selectedMode: string,
+  effectiveMode: string,
+  nativeHdrActive: boolean
+): SdrColorStatusTone {
+  if (nativeHdrActive ||
+    effectiveMode === 'native_hdr' ||
+    effectiveMode === SDR_FULL_COLOR_AI_HDR ||
+    effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+    return 'active';
+  }
+  if (normalizeSdrFullColorMode(selectedMode) === SDR_FULL_COLOR_OFF) {
+    return 'muted';
+  }
+  return 'warn';
+}
+
+/**
+ * 生成播放工具箱「SDR 全彩增强」胶囊下方的补充说明：
+ * - 正常关闭、原生 HDR 优先或所选模式直接生效时返回空串，保持面板简洁；
+ * - 仅在发生回退、未激活或自动桥接时输出 1 句清晰白话，明确告知用户「当前是否已增强 / 为何未生效 / 可尝试的操作」，
+ *   彻底消除「已选 VPE BT.2020 却仅见红字提示系统 AI-HDR 未激活」的理解歧义。
+ */
+export function sdrFullColorToolboxExplainNote(
+  selectedMode: string,
+  effectiveMode: string,
+  nativeHdrActive: boolean,
+  caps: SdrColorCapabilities,
+  videoW: number,
+  videoH: number,
+  isLive: boolean = false
+): string {
+  if (nativeHdrActive || effectiveMode === 'native_hdr') {
+    return '';
+  }
+  const sel: string = normalizeSdrFullColorMode(selectedMode);
+  if (sel === SDR_FULL_COLOR_OFF) {
+    return '';
+  }
+  const streamWord: string = isLive ? '直播流' : '视频';
+  if (!hasAnySdrColorHardwareSupport(caps)) {
+    return '当前设备未开放 SDR 硬件全彩管线，当前以原生 SDR 播放（未增强；原生 HDR 视频不受影响）。';
+  }
+  const tooLarge: boolean = isVpeResolutionTooLarge(videoW, videoH);
+  const tooSmall: boolean = isVpeResolutionTooSmall(videoW, videoH);
+  if (sel === SDR_FULL_COLOR_AI_HDR) {
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+      return '';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+      return '系统侧未激活 AI-HDR，已自动桥接硬件 VPE BT.2020 实时增强。';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+      if (caps.vpeHardwareSupported && tooLarge) {
+        return '系统 AI-HDR 未激活，且当前' + streamWord + '分辨率超 3000px 暂无法转 VPE，当前以原生 SDR 播放（未增强）；可在系统「显示和亮度」检查画质增强开关。';
+      }
+      if (caps.vpeHardwareSupported && tooSmall) {
+        return '系统 AI-HDR 未激活，且当前' + streamWord + '分辨率低于 300px 暂无法转 VPE，当前以原生 SDR 播放（未增强）。';
+      }
+      if (caps.vpeHardwareSupported) {
+        return '系统 AI-HDR 未激活，自动桥接硬件 VPE 亦未能生效，当前以原生 SDR 播放（未增强）；可切换清晰度重试或在系统「显示和亮度」检查画质增强开关。';
+      }
+      return '已请求系统 AI-HDR 但系统侧暂未激活，当前以原生 SDR 播放（未增强）；请在系统「显示和亮度」检查画质增强开关。';
+    }
+    return '当前设备暂不支持系统 AI-HDR，当前以原生 SDR 播放（未增强）。';
+  }
+  if (sel === SDR_FULL_COLOR_VPE_BT2020) {
+    if (effectiveMode === SDR_FULL_COLOR_VPE_BT2020) {
+      return '';
+    }
+    if (!caps.vpeHardwareSupported) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+        return '当前设备不支持硬件 VPE 升转，已自动回退系统 AI-HDR 生效。';
+      }
+      return '当前设备不支持硬件 VPE 升转，且系统 AI-HDR 未激活，当前以原生 SDR 播放（未增强）。';
+    }
+    if (tooLarge) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+        return '当前' + streamWord + '分辨率超 3000px，已暂停 VPE 并自动回退系统 AI-HDR 生效。';
+      }
+      return '当前' + streamWord + '分辨率超 3000px 暂不支持 VPE（仅 \u22643000px 生效），当前以原生 SDR 播放（未增强）。';
+    }
+    if (tooSmall) {
+      if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+        return '当前' + streamWord + '分辨率低于 300px，已暂停 VPE 并自动回退系统 AI-HDR 生效。';
+      }
+      return '当前' + streamWord + '分辨率低于 300px 暂不支持 VPE（需 \u2265300px 生效），当前以原生 SDR 播放（未增强）。';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR) {
+      return '当前' + streamWord + '未能启用硬件 VPE 升转，已自动回退系统 AI-HDR 生效。';
+    }
+    if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+      return '当前' + streamWord + '或设备未能启用硬件 VPE 升转，回退系统 AI-HDR 亦未激活，当前以原生 SDR 播放（未增强）；可切换清晰度或点「VPE BT.2020」重试，或在系统「显示和亮度」检查画质增强开关。';
+    }
+    return '当前' + streamWord + '或设备未能启用硬件 VPE 升转，当前以原生 SDR 播放（未增强）；可切换清晰度或点「VPE BT.2020」重试。';
+  }
+  return '';
 }
 
 export function normalizeSdrFullColorMode(raw: string): string {
@@ -435,6 +575,9 @@ export function sdrFullColorStatusHint(
     return '系统 AI-HDR 未激活 · 已切 VPE BT.2020';
   }
   if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+    if (sel === SDR_FULL_COLOR_VPE_BT2020) {
+      return 'VPE 暂不可用 · 当前原生 SDR';
+    }
     return '系统 AI-HDR 未激活（请检查系统画质增强开关）';
   }
   if (effectiveMode !== '' && effectiveMode !== sel && effectiveMode !== 'native_hdr') {
@@ -459,6 +602,9 @@ export function formatSdrColorApplyToast(
     return '系统 AI-HDR 未激活，已自动切换硬件 VPE BT.2020 升转';
   }
   if (effectiveMode === SDR_FULL_COLOR_AI_HDR_INACTIVE) {
+    if (sel === SDR_FULL_COLOR_VPE_BT2020) {
+      return '当前画面暂不支持 VPE 升转，且系统 AI-HDR 未激活，已保持原生 SDR';
+    }
     return '已发送 AI-HDR 请求（系统侧暂未激活，请在系统显示设置开启画质增强）';
   }
   if (effectiveMode !== sel) {
@@ -483,8 +629,35 @@ export function formatSdrColorFallbackToast(
   return '硬件 VPE 升转不可用，已回退原生画面';
 }
 
+/**
+ * 判断当前视频宽高是否仍为未收到播放器真实分辨率前的占位宽高比（0 / 16×9 / 9×16）：
+ * - 点播/直播/小窗默认以 16×9 初始化、Story 默认以 9×16 初始化；
+ * - 若把占位值当成真实像素边长（< 300px）拦截 VPE，会导致冷启先挂直连 Surface 起播、
+ *   待首帧 onVideoSize 到达后再在解码中途强行热切 VPE Surface，诱发直播流 VPE 报错回退与画面闪黑。
+ */
+export function isPlaceholderVideoDimensions(videoW: number, videoH: number): boolean {
+  if (!Number.isFinite(videoW) || !Number.isFinite(videoH) || videoW <= 0 || videoH <= 0) {
+    return true;
+  }
+  return (videoW === 16 && videoH === 9) || (videoW === 9 && videoH === 16);
+}
+
+export function isVpeResolutionTooSmall(videoW: number, videoH: number): boolean {
+  if (isPlaceholderVideoDimensions(videoW, videoH)) {
+    return false;
+  }
+  return videoW < VPE_SDR2HDR_MIN_EDGE || videoH < VPE_SDR2HDR_MIN_EDGE;
+}
+
+export function isVpeResolutionTooLarge(videoW: number, videoH: number): boolean {
+  if (isPlaceholderVideoDimensions(videoW, videoH)) {
+    return false;
+  }
+  return videoW > VPE_SDR2HDR_MAX_EDGE || videoH > VPE_SDR2HDR_MAX_EDGE;
+}
+
 export function isVpeResolutionEligible(videoW: number, videoH: number): boolean {
-  if (videoW <= 0 || videoH <= 0) {
+  if (isPlaceholderVideoDimensions(videoW, videoH)) {
     return true;
   }
   return videoW >= VPE_SDR2HDR_MIN_EDGE &&

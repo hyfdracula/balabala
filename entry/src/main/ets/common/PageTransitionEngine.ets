@@ -1,5 +1,5 @@
 import { AttributeUpdater, UIContext } from '@kit.ArkUI';
-import { HeroTransition } from './HeroTransition';
+import { HeroTransition, HeroUnderlaySurface } from './HeroTransition';
 import { Motion } from './Motion';
 import {
   NavPageChoreographySpec,
@@ -11,7 +11,7 @@ import {
   shouldEnableTransitionRenderGroup
 } from './PageTransitionPolicy';
 
-export interface NavTransitionSurface {
+export interface NavTransitionSurface extends HeroUnderlaySurface {
   isReady(): boolean;
   setRenderGroup(enabled: boolean): void;
   setTransform(tx: number, scale: number, centerX: string, opacity: number): void;
@@ -401,6 +401,11 @@ export class PageTransitionEngine {
     return null;
   }
 
+  /** 供根 Navigation 一镜到底转场查询底层承托面（主壳 NavBar 或前一级页面），实现零重绘景深微缩联动 */
+  static resolveHeroUnderlaySurface(info: NavContentInfo): HeroUnderlaySurface | null {
+    return PageTransitionEngine.resolveSurface(info, false);
+  }
+
   static isTransitionInFlight(): boolean {
     return PageTransitionEngine.activeFinishFn !== null;
   }
@@ -450,12 +455,15 @@ export class PageTransitionEngine {
     }
 
     PageTransitionEngine.flushActiveTransition();
+    HeroTransition.clearHiddenSourceNode();
+    HeroTransition.resetActiveUnderlay();
 
     const speed: string = Motion.currentAnimSpeed();
     const mode: string | undefined = AppStorage.get<string>('motionMode');
     const fromRoute: string = from.index === -1 ? '' : (from.name !== undefined ? from.name : '');
     const toRoute: string = to.index === -1 ? '' : (to.name !== undefined ? to.name : '');
     const darkSurface: boolean = isPushLike && isDarkSurfaceNavRoute(toRoute);
+    const darkPopSurface: boolean = isPop && isDarkSurfaceNavRoute(fromRoute);
     const fromUseGroup: boolean = shouldEnableTransitionRenderGroup(fromRoute, isPushLike, true);
     const toUseGroup: boolean = shouldEnableTransitionRenderGroup(toRoute, isPushLike, false);
     const spec: NavPageChoreographySpec = resolveNavPageChoreography(speed, mode, darkSurface);
@@ -639,7 +647,46 @@ export class PageTransitionEngine {
               }
             });
 
-            if (stepSpec.useSpring) {
+            if (darkPopSurface) {
+              // 深色视频舞台页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零活跃 XComponent Alpha 离屏混叠闪黑），
+              // 底层首页同步平滑归位，彻底消除关闭一镜到底或页内切视频后返回时的闪黑硬切。
+              if (stepSpec.useSpring) {
+                uiCtx.animateTo({
+                  curve: Motion.navPagePushSlideCurve(speed, mode, true),
+                  expectedFrameRateRange: Motion.highPriorityFrameRate(),
+                  onFinish: () => {
+                    finalize(false, true);
+                  }
+                }, () => {
+                  if (fromSurface !== null) {
+                    fromSurface.setSlideOnly(winW);
+                  }
+                  if (toSurface !== null) {
+                    toSurface.setSlideAndScale(0, 1, '50%');
+                  }
+                });
+              } else {
+                uiCtx.animateTo({
+                  duration: stepSpec.nominalMs,
+                  curve: Motion.smoothDecelFor(speed),
+                  expectedFrameRateRange: Motion.highPriorityFrameRate(),
+                  onFinish: () => {
+                    finalize(false, true);
+                  }
+                }, () => {
+                  if (fromSurface !== null) {
+                    fromSurface.setSlideOnly(winW);
+                  }
+                  if (toSurface !== null) {
+                    if (animateUnderlayOpacity) {
+                      toSurface.setTransform(0, 1, '50%', 1);
+                    } else {
+                      toSurface.setSlideAndScale(0, 1, '50%');
+                    }
+                  }
+                });
+              }
+            } else if (stepSpec.useSpring) {
               uiCtx.animateTo({
                 curve: Motion.navPagePopCurve(speed, mode),
                 expectedFrameRateRange: Motion.highPriorityFrameRate(),

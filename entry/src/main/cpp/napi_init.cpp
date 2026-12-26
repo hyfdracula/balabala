@@ -274,6 +274,21 @@ napi_value HasColorSessionErrorNapi(napi_env env, napi_callback_info info) {
     return result;
 }
 
+napi_value GetColorSessionErrorCodeNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t errCode = 0;
+    if (argc >= 1) {
+        int32_t sessionId = 0;
+        napi_get_value_int32(env, args[0], &sessionId);
+        errCode = balabala_color::ColorSessionManager::Instance().LastError(sessionId);
+    }
+    napi_value result = nullptr;
+    napi_create_int32(env, errCode, &result);
+    return result;
+}
+
 napi_value DestroyColorSessionNapi(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {nullptr};
@@ -722,6 +737,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"resizeColorSession", nullptr, ResizeColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setColorPaused", nullptr, SetColorPausedNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hasColorSessionError", nullptr, HasColorSessionErrorNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getColorSessionErrorCode", nullptr, GetColorSessionErrorCodeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyColorSession", nullptr, DestroyColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transcodeAudioToAac", nullptr, TranscodeAudioToAacNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"muxDashToMp4", nullptr, MuxDashToMp4Napi, nullptr, nullptr, nullptr, napi_default, nullptr},

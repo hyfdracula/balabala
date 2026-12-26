@@ -144,8 +144,12 @@ import { avToBv, bvToAv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  SubReplySheetBoxLayout,
+  SubReplySheetChromePolicy,
   VideoListBoxLayout,
   resolvePlayerPanelUsesSurfaceBg,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome,
   resolveVideoListBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
 
@@ -1683,7 +1687,7 @@ export struct MessagesPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal.accent)
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.threadCommentBox().chipRadius)
             .backgroundColor(this.pal.accentSoft)
             .onClick(() => {
               const src: MessageFeedItem | null = this.threadSourceMsg;
@@ -1708,7 +1712,12 @@ export struct MessagesPage {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .padding({
+        left: this.threadCommentBox().continuous ? this.threadCommentBox().padH : 16,
+        right: this.threadCommentBox().continuous ? this.threadCommentBox().padH : 16,
+        top: this.threadCommentBox().continuous ? 16 : 20,
+        bottom: this.threadCommentBox().continuous ? 10 : 12
+      })
       .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (!this.threadLoading && this.threadRoot !== null && this.threadError === '') {
@@ -1742,7 +1751,7 @@ export struct MessagesPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.threadCommentSpacing().listSpace, scroller: this.threadScroller }) {
+        List({ space: this.threadCommentBox().listSpace, scroller: this.threadScroller }) {
           ListItem() {
             SubReplyRootBlock({
               root: this.threadRoot,
@@ -1812,10 +1821,10 @@ export struct MessagesPage {
 
           ForEach(this.threadReplies, (c: CommentItem, idx: number) => {
             ListItem() {
-              Row({ space: this.threadCommentSpacing().rowGap }) {
+              Row({ space: this.threadCommentBox().rowGap }) {
                 VerifiedAvatarView({
                   srcUrl: c.avatar,
-                  avatarSize: this.threadCommentSpacing().avatarSize,
+                  avatarSize: this.threadCommentBox().avatarSize,
                   officialVerify: c.officialVerify ?? -1,
                   onTap: () => {
                     this.openThreadCommentAuthorSpace(c);
@@ -1823,7 +1832,7 @@ export struct MessagesPage {
                 })
                   .id('msg_sub_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                Column({ space: this.threadCommentSpacing().contentGap }) {
+                Column({ space: this.threadCommentBox().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -1989,12 +1998,15 @@ export struct MessagesPage {
               }
               .width('100%')
               .padding({
-                left: this.threadCommentSpacing().padH,
-                right: this.threadCommentSpacing().padH,
-                top: this.threadCommentSpacing().padTop,
-                bottom: this.threadCommentSpacing().padBottom
+                left: this.threadCommentBox().padH,
+                right: this.threadCommentBox().padH,
+                top: this.threadCommentBox().padTop,
+                bottom: this.threadCommentBox().padBottom
               })
               .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? this.pal.accentSoft : Color.Transparent)
+              .border(this.threadCommentBox().showBottomDivider
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onTouch((ev: TouchEvent) => {
                 if (ev.type === TouchType.Down) {
@@ -2292,7 +2304,12 @@ export struct MessagesPage {
       top: popup ? 12 : 8,
       bottom: this.bottomInset + 14
     })
-    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .borderRadius(popup ? {
+      topLeft: this.threadCommentBox().popupComposerTopRadius,
+      topRight: this.threadCommentBox().popupComposerTopRadius,
+      bottomLeft: 0,
+      bottomRight: 0
+    } : 0)
     .backgroundColor(popup ? subReplyPopupCardBg(this.isCommentGlassOn(), this.materialQuality, this.pal) : this.pal.bg)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.glassStrength) : undefined)
     .border(popup ? subReplyPopupCardBorder(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
@@ -2304,6 +2321,10 @@ export struct MessagesPage {
 
   private threadCommentSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
+  }
+
+  private threadCommentBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
   }
 
   private feedKindLabel(kind: string): string {
@@ -3781,7 +3802,14 @@ export struct MessagesPage {
       return {};
     }
     const glassOn: boolean = region === GLASS_REGION_COMMENT ? this.isCommentGlassOn() : this.hdsOn;
-    return Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
+    const opts: SheetOptions = Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
+    if (region === GLASS_REGION_COMMENT && height !== SheetSize.FIT_CONTENT) {
+      const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
+      if (sheetChrome.overrideRadius) {
+        opts.radius = { topLeft: sheetChrome.topRadiusVp, topRight: sheetChrome.topRadiusVp, bottomLeft: 0, bottomRight: 0 };
+      }
+    }
+    return opts;
   }
 
   private threadSheetOpts(): SheetOptions {

@@ -2094,7 +2094,7 @@ export struct SearchPage {
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .padding({ top: 11, bottom: 9 })
-          .borderRadius(Tokens.rMd)
+          .borderRadius(this.searchListLayout().flatContinuous ? 4 : Tokens.rMd)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
           .onClick(() => {
             this.openHotRankingSheet();
@@ -2102,10 +2102,12 @@ export struct SearchPage {
         }
       }
       .width('100%')
-      .padding(6)
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .padding(this.searchListLayout().flatContinuous ? { left: 0, right: 0, top: 4, bottom: 4 } : 6)
+      .borderRadius(this.searchListLayout().flatContinuous ? 4 : Tokens.rCard)
+      .backgroundColor(this.searchListLayout().flatContinuous ? Color.Transparent : Mat.cardBg(this.hdsOn, this.pal))
+      .border(this.searchListLayout().flatContinuous
+        ? { width: { top: 0.5, bottom: 0.5 }, color: this.pal.lineSoft }
+        : Mat.cardBorder(this.hdsOn, this.pal))
     }
     .id('search_hot_section')
     .width('100%')

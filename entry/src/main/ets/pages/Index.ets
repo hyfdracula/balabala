@@ -52,7 +52,7 @@ import {
 import { Format } from '../common/Format';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
-import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } from '../common/HeroTransition';
+import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition, HeroUnderlaySurface } from '../common/HeroTransition';
 import {
   ImageBatchSaveProgress,
   ImageBatchSaveResult,
@@ -4294,12 +4294,16 @@ struct Index {
             const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId, true);
             if (handler !== undefined && handler.canPush()) {
               PageTransitionEngine.flushActiveTransition();
+              const underlay: HeroUnderlaySurface | null = PageTransitionEngine.resolveHeroUnderlaySurface(from);
               const anim: NavigationAnimatedTransition = {
                 timeout: Motion.navTransitionTimeoutMs(),
                 transition: (proxy: NavigationTransitionProxy) => {
+                  HeroTransition.setActiveUnderlay(underlay);
                   handler.runPush(proxy);
                 },
                 onTransitionEnd: (_ok: boolean) => {
+                  HeroTransition.resetActiveUnderlay();
+                  HeroTransition.clearHiddenSourceNode();
                   handler.onPushEnded();
                 }
               };
@@ -4310,12 +4314,16 @@ struct Index {
             const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId, false);
             if (handler !== undefined && handler.canPop()) {
               PageTransitionEngine.flushActiveTransition();
+              const underlay: HeroUnderlaySurface | null = PageTransitionEngine.resolveHeroUnderlaySurface(to);
               const anim: NavigationAnimatedTransition = {
                 timeout: Motion.navTransitionTimeoutMs(),
                 transition: (proxy: NavigationTransitionProxy) => {
+                  HeroTransition.setActiveUnderlay(underlay);
                   handler.runPop(proxy);
                 },
                 onTransitionEnd: (ok: boolean) => {
+                  HeroTransition.resetActiveUnderlay();
+                  HeroTransition.clearHiddenSourceNode();
                   handler.onPopEnded(ok);
                 }
               };
@@ -4358,12 +4366,16 @@ struct Index {
             const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(to.navDestinationId, true);
             if (handler !== undefined && handler.canPush()) {
               PageTransitionEngine.flushActiveTransition();
+              const underlay: HeroUnderlaySurface | null = PageTransitionEngine.resolveHeroUnderlaySurface(from);
               const anim: NavigationAnimatedTransition = {
                 timeout: Motion.navTransitionTimeoutMs(),
                 transition: (proxy: NavigationTransitionProxy) => {
+                  HeroTransition.setActiveUnderlay(underlay);
                   handler.runPush(proxy);
                 },
                 onTransitionEnd: (_ok: boolean) => {
+                  HeroTransition.resetActiveUnderlay();
+                  HeroTransition.clearHiddenSourceNode();
                   handler.onPushEnded();
                 }
               };
@@ -4374,12 +4386,16 @@ struct Index {
             const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(from.navDestinationId, false);
             if (handler !== undefined && handler.canPop()) {
               PageTransitionEngine.flushActiveTransition();
+              const underlay: HeroUnderlaySurface | null = PageTransitionEngine.resolveHeroUnderlaySurface(to);
               const anim: NavigationAnimatedTransition = {
                 timeout: Motion.navTransitionTimeoutMs(),
                 transition: (proxy: NavigationTransitionProxy) => {
+                  HeroTransition.setActiveUnderlay(underlay);
                   handler.runPop(proxy);
                 },
                 onTransitionEnd: (ok: boolean) => {
+                  HeroTransition.resetActiveUnderlay();
+                  HeroTransition.clearHiddenSourceNode();
                   handler.onPopEnded(ok);
                 }
               };

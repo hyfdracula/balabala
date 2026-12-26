@@ -1005,3 +1005,19 @@ export function tokenizeRichTextCached(
 export function clearRichTextTokenCacheForTests(): void {
   RICH_TEXT_SEG_CACHE.clear();
 }
+
+/**
+ * 判定富文本内普通站内/网页链接段（`link_text`）是否应绑定点击跳转事件。
+ */
+export function shouldBindRichTextLinkClick(clickableLinks: boolean, hasLinkHandler: boolean): boolean {
+  return clickableLinks && hasLinkHandler;
+}
+
+/**
+ * 判定富文本内 `@提及` 蓝字段（`mention_text`）是否应绑定点击跳转事件：
+ * 与普通链接独立控制，便于外层楼中楼预览（`SubReplyPreviewCard`）在保持 `clickableLinks: false`
+ * 防止误触视频/外链的同时，允许蓝色 `@id` 直接点击跳转用户主页。
+ */
+export function shouldBindRichTextMentionClick(clickableMentions: boolean, hasLinkHandler: boolean): boolean {
+  return clickableMentions && hasLinkHandler;
+}

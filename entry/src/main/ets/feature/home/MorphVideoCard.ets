@@ -117,6 +117,7 @@ export struct MorphVideoCard {
   @State private appendRevealed: boolean = true;
   @State private appendOrder: number = -1;
   @State private reuseMorphSuppressed: boolean = false;
+  @State private heroCoverHidden: boolean = false;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
   private coverNeedsFade: boolean = false;
@@ -141,6 +142,11 @@ export struct MorphVideoCard {
   private touchWarmed: boolean = false;
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
+  private readonly onHeroSourceVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
+    if (this.heroCoverHidden !== hidden) {
+      this.heroCoverHidden = hidden;
+    }
+  };
 
   private clearPlanCaches(): void {
     this.cachedRectKey = '';
@@ -173,6 +179,7 @@ export struct MorphVideoCard {
   }
 
   aboutToAppear(): void {
+    HeroTransition.registerSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.syncLatchedMedia(true, false);
     this.armAppendEnterIfNeeded();
   }
@@ -204,6 +211,7 @@ export struct MorphVideoCard {
     this.latchedFaceSrc = '';
     this.appendOrder = -1;
     this.appendRevealed = true;
+    this.heroCoverHidden = false;
     this.clearPlanCaches();
     // 仅在切列变形/重排动画期抑制复用节点的首帧位移动画；常规滚动期 morphArmed 本身为 false，
     // 绝不无谓置位 @State reuseMorphSuppressed 并挂 48ms 定时器触发全卡二次重绘。
@@ -228,9 +236,12 @@ export struct MorphVideoCard {
     this.menuOpen = false;
     this.dislikeMenuOpen = false;
     this.touchWarmed = false;
+    this.heroCoverHidden = false;
   }
 
   aboutToDisappear(): void {
+    HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
+    this.heroCoverHidden = false;
     this.clearAllTimers();
   }
 
@@ -1242,6 +1253,7 @@ export struct MorphVideoCard {
           }
         }
         .id(this.heroCoverId)
+        .opacity(this.heroCoverHidden ? 0 : 1)
         .position({
           x: this.layoutMode === 'list' ? this.homeCardBox().listPadH : 0,
           y: this.layoutMode === 'list' ? this.homeCardBox().listPadV : 0

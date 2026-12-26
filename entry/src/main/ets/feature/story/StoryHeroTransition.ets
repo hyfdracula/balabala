@@ -346,9 +346,15 @@ export class StoryHeroFlyModel {
     this.revealing = false;
   }
 
-  armCardPushStart(coverSrc: string, srcRect: HeroRectVp, dstRect: HeroRectVp, plan: StoryCardFlyerPlan): void {
+  armCardPushStart(
+    coverSrc: string,
+    srcRect: HeroRectVp,
+    dstRect: HeroRectVp,
+    plan: StoryCardFlyerPlan,
+    memoryDecodedReady: boolean = false
+  ): void {
     this.coverSrc = coverSrc;
-    this.syncLoadCover = coverSrc.startsWith('file://');
+    this.syncLoadCover = coverSrc !== '' && (coverSrc.startsWith('file://') || memoryDecodedReady);
     this.useBoxMorph = plan.useBoxMorph;
     this.fit = plan.fit;
     this.boxW = plan.useBoxMorph ? srcRect.width : dstRect.width;
@@ -376,9 +382,14 @@ export class StoryHeroFlyModel {
     this.radius = 0;
   }
 
-  armCardPopStart(coverSrc: string, startRect: HeroRectVp, plan: StoryCardFlyerPlan): void {
+  armCardPopStart(
+    coverSrc: string,
+    startRect: HeroRectVp,
+    plan: StoryCardFlyerPlan,
+    memoryDecodedReady: boolean = false
+  ): void {
     this.coverSrc = coverSrc;
-    this.syncLoadCover = coverSrc.startsWith('file://');
+    this.syncLoadCover = coverSrc !== '' && (coverSrc.startsWith('file://') || memoryDecodedReady);
     this.useBoxMorph = plan.useBoxMorph;
     this.fit = plan.fit;
     this.boxW = startRect.width;
@@ -430,8 +441,8 @@ export function runStoryCardPushAnim(
   cb: StoryCardPushCallbacks
 ): number {
   const pushDurMs: number = HeroTransition.playerOpenDuration();
-  const pageRevealDurMs: number = Math.max(95, Math.round(pushDurMs * 0.72));
-  const pageRevealDelayMs: number = Math.max(16, Math.round(pushDurMs * 0.14));
+  const pageRevealDurMs: number = Math.max(105, Math.round(pushDurMs * 0.68));
+  const pageRevealDelayMs: number = Math.max(20, Math.round(pushDurMs * 0.22));
   const useSpring: boolean = Motion.isFlagship();
   const handoff: HeroPushHandoffSpec = resolveHeroPushHandoffSpec(
     Motion.currentAnimSpeed(),
@@ -453,7 +464,8 @@ export function runStoryCardPushAnim(
       }
     }, () => {
       fly.applyCardPushEnd(dstRect);
-      cb.setScrim(0.45);
+      cb.setScrim(0.28);
+      HeroTransition.applyActiveUnderlayScale(0.972);
     });
     uiCtx.animateTo({
       duration: pageRevealDurMs,
@@ -479,8 +491,8 @@ export function runStoryCardPopAnim(
   cb: StoryCardPopCallbacks
 ): number {
   const closeDurMs: number = HeroTransition.playerCloseDuration(false);
-  const pageExitDurMs: number = Math.max(65, Math.round(closeDurMs * 0.46));
-  const flyTailDurMs: number = Math.max(44, Math.round(closeDurMs * 0.22));
+  const pageExitDurMs: number = Math.max(95, Math.round(closeDurMs * 0.62));
+  const flyTailDurMs: number = Math.max(42, Math.round(closeDurMs * 0.16));
   const useSpring: boolean = Motion.isFlagship();
   try {
     uiCtx.animateTo(useSpring ? {
@@ -499,6 +511,7 @@ export function runStoryCardPopAnim(
     }, () => {
       fly.applyCardPopEnd(targetRect, targetRadius, plan);
       cb.setScrim(0);
+      HeroTransition.applyActiveUnderlayScale(1.0);
     });
     uiCtx.animateTo({
       duration: pageExitDurMs,
@@ -509,7 +522,7 @@ export function runStoryCardPopAnim(
     });
     uiCtx.animateTo({
       duration: flyTailDurMs,
-      delay: Math.max(0, Math.round(closeDurMs * 0.78)),
+      delay: Math.max(0, Math.round(closeDurMs * 0.86)),
       curve: Motion.std,
       expectedFrameRateRange: Motion.highPriorityFrameRate()
     }, () => {
@@ -546,7 +559,7 @@ export struct StoryHeroFlyOverlay {
       }
       .width(this.fly.boxW)
       .height(this.fly.boxH)
-      .backgroundColor('#121212')
+      .backgroundColor('#1A1A1E')
       .borderRadius(this.fly.radius)
       .clip(true)
       .scale({ x: this.fly.scaleX, y: this.fly.scaleY, centerX: 0, centerY: 0 })

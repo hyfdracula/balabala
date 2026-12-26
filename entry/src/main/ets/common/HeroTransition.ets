@@ -49,6 +49,13 @@ export interface HeroPlayerHandler {
   onPopEnded: (ok?: boolean) => void;
 }
 
+/** 一镜到底期间被承托的底层页面最小 GPU 变换接口（避免与 PageTransitionEngine 循环依赖） */
+export interface HeroUnderlaySurface {
+  isReady(): boolean;
+  setScaleOnly(scale: number, centerX: string): void;
+  resetIdentity(): void;
+}
+
 /** 底部搜索圆钮跳转搜索页时捕获的源按钮快照 */
 export interface HeroSearchSnapshot {
   nodeId: string;
@@ -106,21 +113,24 @@ export class HeroTransition {
   private static pendingStoryHandler: PendingPlayerRegistration | null = null;
   private static activeNavFinish: (() => void) | null = null;
   private static activeNavKind: string = '';
+  private static sourceVisListeners: Map<string, (hidden: boolean) => void> = new Map<string, (hidden: boolean) => void>();
+  private static hiddenSourceNodeId: string = '';
+  private static activeUnderlay: HeroUnderlaySurface | null = null;
 
-  /** 卡片展开至播放页的舒展弹簧（欠阻尼柔弹，适度延长缓冲期供首帧加载） */
+  /** 卡片展开至播放页的舒展弹簧（临界阻尼柔顺收敛，零过冲撞边） */
   static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 29.5);
-  /** 播放页一镜到底灵动档三档物理回弹曲线 */
-  static readonly playerOpenSpring: ICurve = curves.springMotion(0.46, 0.80);
-  static readonly playerOpenSpringElegant: ICurve = curves.springMotion(0.76, 0.78);
-  static readonly playerOpenSpringFast: ICurve = curves.springMotion(0.27, 0.85);
+  /** 播放页一镜到底灵动档三档临界阻尼物理曲线（零过冲回弹，柔顺收束，避免撞边与拖尾阻塞首帧） */
+  static readonly playerOpenSpring: ICurve = curves.springMotion(0.38, 0.96);
+  static readonly playerOpenSpringElegant: ICurve = curves.springMotion(0.62, 0.95);
+  static readonly playerOpenSpringFast: ICurve = curves.springMotion(0.24, 0.97);
   /** 播放页一镜到底经典档非线性变速进场曲线 */
   static readonly playerOpenCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly playerOpenCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.30, 1.0);
   static readonly playerOpenCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
-  /** 播放页内切换推荐视频与返回上一视频的物理回弹 / 经典非线性曲线 */
-  static readonly switchSpring: ICurve = curves.springMotion(0.42, 0.82);
-  static readonly switchSpringElegant: ICurve = curves.springMotion(0.70, 0.80);
-  static readonly switchSpringFast: ICurve = curves.springMotion(0.25, 0.86);
+  /** 播放页内切换推荐视频与返回上一视频的柔顺临界阻尼 / 经典非线性曲线 */
+  static readonly switchSpring: ICurve = curves.springMotion(0.36, 0.96);
+  static readonly switchSpringElegant: ICurve = curves.springMotion(0.58, 0.95);
+  static readonly switchSpringFast: ICurve = curves.springMotion(0.23, 0.97);
   static readonly switchCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly switchCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.32, 1.0);
   static readonly switchCurveFast: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.34, 1.0);
@@ -131,10 +141,10 @@ export class HeroTransition {
   static readonly searchOpenClassic: ICurve = curves.interpolatingSpring(0, 1, 340, 36.9);
   static readonly searchOpenClassicElegant: ICurve = curves.interpolatingSpring(0, 1, 128, 22.6);
   static readonly searchOpenClassicFast: ICurve = curves.interpolatingSpring(0, 1, 960, 62.0);
-  /** 播放页 / 搜索页 / Story / 大图归位至源元素的物理轻弹 / 经典收敛曲线 */
-  static readonly closeSpring: ICurve = curves.springMotion(0.40, 0.84);
-  static readonly closeSpringElegant: ICurve = curves.springMotion(0.68, 0.82);
-  static readonly closeSpringFast: ICurve = curves.springMotion(0.24, 0.87);
+  /** 播放页 / 搜索页 / Story / 大图归位至源元素的柔顺临界阻尼 / 经典收敛曲线 */
+  static readonly closeSpring: ICurve = curves.springMotion(0.34, 0.97);
+  static readonly closeSpringElegant: ICurve = curves.springMotion(0.56, 0.96);
+  static readonly closeSpringFast: ICurve = curves.springMotion(0.22, 0.98);
   static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.88, 0.30, 1.0);
   static readonly closeCurveElegant: ICurve = curves.cubicBezierCurve(0.24, 0.80, 0.32, 1.0);
   static readonly closeCurveFast: ICurve = curves.cubicBezierCurve(0.24, 0.90, 0.34, 1.0);
@@ -304,6 +314,109 @@ export class HeroTransition {
     }
   }
 
+  /** O(1) 注册视频卡片源封面显隐监听，转场在途仅隐藏单个源卡片杜绝重影，零全列表广播开销 */
+  static registerSourceVisibility(nodeId: string, cb: (hidden: boolean) => void): void {
+    if (nodeId === '') {
+      return;
+    }
+    HeroTransition.sourceVisListeners.set(nodeId, cb);
+    if (HeroTransition.hiddenSourceNodeId === nodeId) {
+      try {
+        cb(true);
+      } catch (_e) {
+      }
+    }
+  }
+
+  static unregisterSourceVisibility(nodeId: string, cb?: (hidden: boolean) => void): void {
+    if (nodeId === '') {
+      return;
+    }
+    if (cb === undefined || HeroTransition.sourceVisListeners.get(nodeId) === cb) {
+      HeroTransition.sourceVisListeners.delete(nodeId);
+    }
+    if (HeroTransition.hiddenSourceNodeId === nodeId) {
+      HeroTransition.hiddenSourceNodeId = '';
+    }
+  }
+
+  static setSourceNodeHidden(nodeId: string, hidden: boolean): void {
+    if (!hidden) {
+      if (nodeId === '' || HeroTransition.hiddenSourceNodeId === nodeId) {
+        HeroTransition.clearHiddenSourceNode();
+      } else {
+        const listener: ((h: boolean) => void) | undefined = HeroTransition.sourceVisListeners.get(nodeId);
+        if (listener !== undefined) {
+          try {
+            listener(false);
+          } catch (_e) {
+          }
+        }
+      }
+      return;
+    }
+    if (nodeId === '') {
+      return;
+    }
+    if (HeroTransition.hiddenSourceNodeId !== '' && HeroTransition.hiddenSourceNodeId !== nodeId) {
+      HeroTransition.clearHiddenSourceNode();
+    }
+    HeroTransition.hiddenSourceNodeId = nodeId;
+    const listener: ((h: boolean) => void) | undefined = HeroTransition.sourceVisListeners.get(nodeId);
+    if (listener !== undefined) {
+      try {
+        listener(true);
+      } catch (_e) {
+      }
+    }
+  }
+
+  static clearHiddenSourceNode(): void {
+    const prevId: string = HeroTransition.hiddenSourceNodeId;
+    HeroTransition.hiddenSourceNodeId = '';
+    if (prevId !== '') {
+      const listener: ((h: boolean) => void) | undefined = HeroTransition.sourceVisListeners.get(prevId);
+      if (listener !== undefined) {
+        try {
+          listener(false);
+        } catch (_e) {
+        }
+      }
+    }
+  }
+
+  /** 绑定一镜到底期间的下层承托页（主壳或上一级 NavDestination），仅做纯 GPU scale 景深联动（零 opacity SaveLayer） */
+  static setActiveUnderlay(surface: HeroUnderlaySurface | null): void {
+    if (HeroTransition.activeUnderlay !== null && HeroTransition.activeUnderlay !== surface) {
+      try {
+        HeroTransition.activeUnderlay.resetIdentity();
+      } catch (_e) {
+      }
+    }
+    HeroTransition.activeUnderlay = surface;
+  }
+
+  static applyActiveUnderlayScale(scale: number): void {
+    const s: HeroUnderlaySurface | null = HeroTransition.activeUnderlay;
+    if (s !== null && s.isReady()) {
+      try {
+        s.setScaleOnly(scale, '50%');
+      } catch (_e) {
+      }
+    }
+  }
+
+  static resetActiveUnderlay(): void {
+    const s: HeroUnderlaySurface | null = HeroTransition.activeUnderlay;
+    HeroTransition.activeUnderlay = null;
+    if (s !== null) {
+      try {
+        s.resetIdentity();
+      } catch (_e) {
+      }
+    }
+  }
+
   static isPopInFlight(): boolean {
     return HeroTransition.activeNavKind === 'pop' && HeroTransition.activeNavFinish !== null;
   }
@@ -314,6 +427,8 @@ export class HeroTransition {
 
   /** 立即温和收敛当前在途自定义转场（返回 true 表示刚收敛了一段在途转场，新 push 可让出 1 帧避免框架跳过转场） */
   static flushActiveNavTransition(): boolean {
+    HeroTransition.clearHiddenSourceNode();
+    HeroTransition.resetActiveUnderlay();
     const fn: (() => void) | null = HeroTransition.activeNavFinish;
     if (fn === null) {
       return false;

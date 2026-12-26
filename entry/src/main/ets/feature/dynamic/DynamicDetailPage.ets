@@ -105,9 +105,14 @@ import {
 import {
   DetailBodyBoxLayout,
   SiblingCommentBoxLayout,
+  SubReplySheetBoxLayout,
+  SubReplySheetChromePolicy,
+  resolveCommentChipRadius,
   resolveDetailBodyBoxLayout,
   resolvePlayerPanelUsesSurfaceBg,
-  resolveSiblingCommentBoxLayout
+  resolveSiblingCommentBoxLayout,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
   COMMENT_LONG_PRESS_DURATION_MS,
@@ -558,7 +563,8 @@ struct DynDetailCommentRowCard {
               idPrefix: 'dyn_comment',
               onOpenSubReplies: (targetSub?: CommentItem) => {
                 this.onOpenSub(this.row.item, targetSub);
-              }
+              },
+              onLinkClick: this.onOpenCommentLink
             })
           }
         }
@@ -694,6 +700,10 @@ export struct DynamicDetailPage {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
   }
 
+  private subCommentBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
+  }
+
   @State @Watch('syncCommentSource') private dyn: DynamicFeedItem = this.param.item;
   @State @Watch('syncCommentSource') private comments: CommentItem[] = [];
   @State @Watch('updateEstimatedScrollContentH') private commentsLoading: boolean = true;
@@ -788,6 +798,9 @@ export struct DynamicDetailPage {
   };
 
   private readonly handleOpenMainSubReplies = (c: CommentItem, targetSub?: CommentItem): void => {
+    if (this.handleShouldIgnoreCommentCardTap()) {
+      return;
+    }
     this.openSubReplies(c, false, targetSub);
   };
 
@@ -2309,7 +2322,7 @@ export struct DynamicDetailPage {
           .accessibilityText(this.subTarget.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
           .height(34)
           .padding({ left: 11, right: 12 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.subCommentBox().chipRadius)
           .backgroundColor(this.subTarget.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
@@ -2333,7 +2346,12 @@ export struct DynamicDetailPage {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .padding({
+        left: this.subCommentBox().continuous ? this.subCommentBox().padH : 16,
+        right: this.subCommentBox().continuous ? this.subCommentBox().padH : 16,
+        top: this.subCommentBox().continuous ? 16 : 20,
+        bottom: this.subCommentBox().continuous ? 10 : 12
+      })
       .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (this.subTarget !== null) {
@@ -2364,7 +2382,7 @@ export struct DynamicDetailPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.subCommentSpacing().listSpace, scroller: this.subListScroller }) {
+        List({ space: this.subCommentBox().listSpace, scroller: this.subListScroller }) {
           if (shouldShowSubReplyRoot(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
             ListItem() {
               SubReplyRootBlock({
@@ -2442,12 +2460,20 @@ export struct DynamicDetailPage {
                   })
                 }
                 .width('100%')
-                .padding({ left: this.subCommentSpacing().padH, right: this.subCommentSpacing().padH, top: 2, bottom: 2 })
+                .padding({
+                  left: this.subCommentBox().padH,
+                  right: this.subCommentBox().padH,
+                  top: this.subCommentBox().continuous ? 6 : 2,
+                  bottom: this.subCommentBox().continuous ? 6 : 2
+                })
+                .border(this.subCommentBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                  : { width: 0, color: Color.Transparent })
               } else {
-              Row({ space: this.subCommentSpacing().rowGap }) {
+              Row({ space: this.subCommentBox().rowGap }) {
                 VerifiedAvatarView({
                   srcUrl: c.avatar,
-                  avatarSize: this.subCommentSpacing().avatarSize,
+                  avatarSize: this.subCommentBox().avatarSize,
                   officialVerify: c.officialVerify ?? -1,
                   onTap: () => {
                     this.openCommentAuthorSpace(c, true);
@@ -2455,7 +2481,7 @@ export struct DynamicDetailPage {
                 })
                   .id('dyn_sub_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                Column({ space: this.subCommentSpacing().contentGap }) {
+                Column({ space: this.subCommentBox().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -2658,12 +2684,15 @@ export struct DynamicDetailPage {
               }
               .width('100%')
               .padding({
-                left: this.subCommentSpacing().padH,
-                right: this.subCommentSpacing().padH,
-                top: this.subCommentSpacing().padTop,
-                bottom: this.subCommentSpacing().padBottom
+                left: this.subCommentBox().padH,
+                right: this.subCommentBox().padH,
+                top: this.subCommentBox().padTop,
+                bottom: this.subCommentBox().padBottom
               })
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
+              .border(this.subCommentBox().showBottomDivider
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onTouch((ev: TouchEvent) => {
                 if (ev.type === TouchType.Down) {
@@ -2950,7 +2979,12 @@ export struct DynamicDetailPage {
       top: popup ? 12 : 8,
       bottom: Math.max(20, this.bottomInset + 10)
     })
-    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .borderRadius(popup ? {
+      topLeft: this.subCommentBox().popupComposerTopRadius,
+      topRight: this.subCommentBox().popupComposerTopRadius,
+      bottomLeft: 0,
+      bottomRight: 0
+    } : 0)
     .backgroundColor(popup ? subReplyPopupCardBg(this.isCommentGlassOn(), this.materialQuality, this.pal) : Color.Transparent)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.glassStrength) : undefined)
     .border(popup ? subReplyPopupCardBorder(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
@@ -3261,6 +3295,11 @@ export struct DynamicDetailPage {
     const opts: SheetOptions = Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
     if (height === SheetSize.FIT_CONTENT) {
       opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    } else if (region === GLASS_REGION_COMMENT) {
+      const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
+      if (sheetChrome.overrideRadius) {
+        opts.radius = { topLeft: sheetChrome.topRadiusVp, topRight: sheetChrome.topRadiusVp, bottomLeft: 0, bottomRight: 0 };
+      }
     }
     return opts;
   }
@@ -4058,7 +4097,7 @@ export struct DynamicDetailPage {
                   }
                   .width('100%')
                   .padding(12)
-                  .borderRadius(Tokens.rMd)
+                  .borderRadius(this.detailBodyBox().repostRadius)
                   .backgroundColor(this.pal.surface2)
                   .alignItems(HorizontalAlign.Start)
                   .clickEffect(this.canOpenOrigDetail() && !this.isLongCommentText(this.dyn.origText)
@@ -4153,7 +4192,7 @@ export struct DynamicDetailPage {
                       .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(resolveCommentChipRadius(this.playerInfoBoxStyle))
                       .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
                       .onClick(() => {
                         if (this.commentSortMode !== 3) {
@@ -4168,7 +4207,7 @@ export struct DynamicDetailPage {
                       .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(resolveCommentChipRadius(this.playerInfoBoxStyle))
                       .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
                       .onClick(() => {
                         if (this.commentSortMode !== 2) {

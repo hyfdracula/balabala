@@ -9,6 +9,8 @@ import { ThemePalette } from './Tokens';
 import { UploadedDynPic } from './Types';
 import { BiliUserApi } from '../core/api/BiliUserApi';
 import { BiliHttp } from '../core/net/BiliHttp';
+import { PrefsStore } from '../core/storage/PrefsStore';
+import { resolveCommentThumbRadius } from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
  * 评论区选图并上传至 B 站 BFS 图床的通用助手：
@@ -78,6 +80,11 @@ export struct CommentPicStrip {
   onRemove: (idx: number) => void = () => {};
   onAddMore: () => void = () => {};
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private thumbRadius(): number {
+    return resolveCommentThumbRadius(this.playerInfoBoxStyle);
+  }
 
   build() {
     if (this.pics.length > 0 || this.uploading) {
@@ -88,7 +95,7 @@ export struct CommentPicStrip {
               Image(pic.imgSrc)
                 .width(60)
                 .height(60)
-                .borderRadius(8)
+                .borderRadius(this.thumbRadius())
                 .objectFit(ImageFit.Cover)
                 .orientation(Format.imageOrientation(pic.imgSrc))
                 .backgroundColor(this.pal.surface2)
@@ -119,7 +126,7 @@ export struct CommentPicStrip {
             }
             .width(60)
             .height(60)
-            .borderRadius(8)
+            .borderRadius(this.thumbRadius())
             .backgroundColor(this.pal.surface2)
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
@@ -134,7 +141,7 @@ export struct CommentPicStrip {
             }
             .width(60)
             .height(60)
-            .borderRadius(8)
+            .borderRadius(this.thumbRadius())
             .backgroundColor(this.pal.surface2)
             .border({ width: 0.5, color: this.pal.line })
             .justifyContent(FlexAlign.Center)
@@ -168,10 +175,15 @@ export struct CommentImageStrip {
   @Prop thumbSize: number = 76;
   @Prop keyPrefix: string = 'cimg';
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private readonly heroPrefix: string = HeroTransition.allocId('cimg');
   private readonly stripScroller: Scroller = new Scroller();
   @State private stripWidthVp: number = 0;
+
+  private thumbRadius(): number {
+    return resolveCommentThumbRadius(this.playerInfoBoxStyle);
+  }
 
   private contentWidthVp(): number {
     const count: number = this.images.length;
@@ -248,7 +260,7 @@ export struct CommentImageStrip {
               .id(this.heroPrefix + '_' + imgIdx)
               .width(this.thumbSize)
               .height(this.thumbSize)
-              .borderRadius(8)
+              .borderRadius(this.thumbRadius())
               .objectFit(ImageFit.Cover)
               .orientation(Format.imageOrientation(imgUrl))
               .backgroundColor(this.pal.surface2)
@@ -269,7 +281,7 @@ export struct CommentImageStrip {
                   this.images,
                   imgIdx,
                   ids,
-                  8,
+                  this.thumbRadius(),
                   this.heroPrefix + '_strip'
                 );
               })

@@ -124,7 +124,8 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
       { id: 'exit_confirm', title: '退出应用二次确认', subtitle: '自由切换确认弹框、连续两次侧滑退出或直接退出' },
-      { id: 'clear_cache', title: '清除缓存' }
+      { id: 'clear_cache', title: '清除缓存' },
+      { id: 'reset_defaults', title: '恢复默认设置', subtitle: '一键重置全部偏好为出厂默认（可选保留屏蔽规则与密钥，不退出账号）' }
     ]
   },
   {
@@ -725,9 +726,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_panel_tabs',
-    title: '信息面板标签页、左右滑动调节评论区大小、大屏分栏与下方双栏布局',
+    title: '信息面板标签页、左右滑动调节评论区大小与大屏自适应分栏布局',
     subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
-    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方双栏比例 大屏双栏 PC PC端 PC双栏 电脑 电脑双栏 2in1 桌面 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 合集系列 默认收起 折叠合集 折叠标签 标签换行 换行显示 隐藏标签 视频标签 发现视频音乐 视频音乐 配乐 BGM 相关推荐 在看人数',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 下方单栏 左右分栏 自适应 自适应布局 自动适配 窗口宽度 动态切换 平板分屏 多窗布局 大屏播放页布局 下方双栏比例 大屏双栏 PC PC端 PC双栏 电脑 电脑双栏 2in1 桌面 折叠屏 三折叠 三折叠屏 平板分栏 分栏比例 评论区占比 评论区宽度 评论区大小 左右滑动 滑动调节 调节评论区 拖拽调节 拖拽手柄 恢复默认 视频区比例 拖动调节 左简介右评论 展开简介 合集 合集预览 精简横条 合集系列 默认收起 折叠合集 折叠标签 标签换行 换行显示 隐藏标签 视频标签 发现视频音乐 视频音乐 配乐 BGM 相关推荐 在看人数',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'panel_tabs',
@@ -1620,6 +1621,16 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: '__exit_confirm__',
     basic: true,
     simpleId: 'exit_confirm'
+  },
+  {
+    id: 'sr_reset_defaults',
+    title: '恢复默认设置（一键重置全部偏好为出厂默认）',
+    simpleTitle: '恢复默认设置（一键还原默认偏好）',
+    subtitle: '同步与通用 → 恢复默认设置（可选保留屏蔽规则与密钥，不退出账号）',
+    keywords: '恢复默认 恢复默认设置 重置 重置设置 一键重置 一键恢复 还原 还原默认 还原设置 出厂 出厂设置 初始化 清空设置 全部恢复 改回 默认设置 默认值 复原 reset default',
+    group: '同步与通用',
+    route: '__reset_defaults__',
+    basic: true
   },
 
   // ===== 7. 关于与显示模式 =====

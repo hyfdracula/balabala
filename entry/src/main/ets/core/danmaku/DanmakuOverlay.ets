@@ -39,6 +39,11 @@ import {
   evaluateDanmakuSyncWatchdog
 } from './DanmakuResilienceRules';
 import {
+  DanmakuVerticalBand,
+  resolveDanmakuVerticalBand,
+  stepSmoothTopControlsAvoid
+} from './DanmakuTopAvoidRules';
+import {
   computePipDanmakuBaseFont,
   PipDanmakuDensitySpec,
   resolvePipDanmakuDensityCap,
@@ -439,6 +444,7 @@ export struct DanmakuOverlay {
   @StorageLink(StorageKeys.DANMAKU_FONT_REV) @Watch('onStyleChanged') danmakuFontRev: number = 0;
   @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBackgroundChange') appInBackground: boolean = false;
   @Prop @Watch('onStyleChanged') topMargin: number = 2;
+  @Prop @Watch('onTopControlsAvoidChange') topControlsAvoid: number = 0;
   @Prop @Watch('onStyleChanged') bottomAvoid: number = 10;
   @Prop @Watch('onStyleChanged') densityMode: string = 'balanced';
   @Prop @Watch('onStyleChanged') minWeight: number = 0;
@@ -499,6 +505,7 @@ export struct DanmakuOverlay {
   private emoteFailed: Set<string> = new Set<string>();
   private emoteReleaseTimers: Set<number> = new Set<number>();
   private spriteCount: number = 0;
+  private animatedTopControlsAvoid: number = 0;
 
   private releaseActiveSprite(a: ActiveDanmaku): void {
     const bmp: ImageBitmap | null | undefined = a.sprite;
@@ -806,6 +813,7 @@ export struct DanmakuOverlay {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.animatedTopControlsAvoid = this.resolveTargetControlsAvoid();
     this.lastStyleFingerprint = this.computeStyleFingerprint();
     this.lastGlyphFingerprint = this.computeGlyphFingerprint();
     if (this.hitBridge !== null) {
@@ -1070,11 +1078,35 @@ export struct DanmakuOverlay {
     return Math.max(baseFont + 2, Math.round(baseFont * lhScale));
   }
 
-  private currentTopPad(): number {
+  private currentUserTopPad(): number {
     if (this.compactPipMode) {
       return resolvePipDanmakuTopMargin(this.topMargin);
     }
     return Math.max(0, Math.min(48, Math.round(Number.isFinite(this.topMargin) ? this.topMargin : 2)));
+  }
+
+  private resolveTargetControlsAvoid(): number {
+    if (this.compactPipMode) {
+      return 0;
+    }
+    const raw: number = Number.isFinite(this.topControlsAvoid) && this.topControlsAvoid > 0
+      ? Math.round(this.topControlsAvoid)
+      : 0;
+    return Math.min(180, raw);
+  }
+
+  private currentVerticalBand(lineHeight: number, useTargetAvoid: boolean = false): DanmakuVerticalBand {
+    const avoidVp: number = useTargetAvoid
+      ? this.resolveTargetControlsAvoid()
+      : (this.compactPipMode ? 0 : this.animatedTopControlsAvoid);
+    return resolveDanmakuVerticalBand(
+      this.canvasH,
+      this.displayArea,
+      lineHeight,
+      this.currentUserTopPad(),
+      avoidVp,
+      this.currentBottomPad()
+    );
   }
 
   private currentBottomPad(): number {
@@ -1083,13 +1115,11 @@ export struct DanmakuOverlay {
   }
 
   private currentMaxLanes(lineHeight: number): number {
-    const areaRatio: number = Math.max(0.15, Math.min(1.0, Number.isFinite(this.displayArea) ? this.displayArea : 0.35));
-    const usableH: number = Math.max(lineHeight, this.canvasH * areaRatio - this.currentTopPad());
-    return Math.max(1, Math.floor(usableH / lineHeight));
+    return this.currentVerticalBand(lineHeight, true).maxLanes;
   }
 
   private computeLaneY(mode: number, lane: number, lineHeight: number, fontPx: number): number {
-    const topPad: number = this.currentTopPad();
+    const topPad: number = this.currentVerticalBand(lineHeight, false).topPadVp;
     const vertInset: number = Math.max(0, Math.round((lineHeight - fontPx) * 0.5));
     if (mode === 4) {
       const botPad: number = this.currentBottomPad();
@@ -1097,6 +1127,48 @@ export struct DanmakuOverlay {
       return Math.max(topPad, rawY);
     }
     return topPad + lane * lineHeight + vertInset;
+  }
+
+  private repositionActiveLanesY(): void {
+    if (this.active.length === 0 || this.canvasH <= 0) {
+      return;
+    }
+    const baseFont: number = this.currentBaseFont();
+    const lineHeight: number = this.currentLineHeight(baseFont);
+    for (let i = 0; i < this.active.length; i++) {
+      const a: ActiveDanmaku = this.active[i];
+      if (this.isActivePinned(a)) {
+        continue;
+      }
+      a.y = this.computeLaneY(a.item.mode, a.lane, lineHeight, a.fontPx);
+    }
+  }
+
+  private pruneOverflowLanesForTargetAvoid(): void {
+    if (this.active.length === 0 || this.canvasH <= 0) {
+      return;
+    }
+    const baseFont: number = this.currentBaseFont();
+    const lineHeight: number = this.currentLineHeight(baseFont);
+    const maxLanes: number = this.currentMaxLanes(lineHeight);
+    let writeIdx: number = 0;
+    for (let i = 0; i < this.active.length; i++) {
+      const a: ActiveDanmaku = this.active[i];
+      if (!this.isActivePinned(a) && (
+        (a.item.mode !== 4 && a.lane >= maxLanes) ||
+        (a.item.mode === 4 && a.lane >= Math.min(maxLanes, 4))
+      )) {
+        this.releaseActiveSprite(a);
+        continue;
+      }
+      if (writeIdx !== i) {
+        this.active[writeIdx] = a;
+      }
+      writeIdx += 1;
+    }
+    if (writeIdx !== this.active.length) {
+      this.active.length = writeIdx;
+    }
   }
 
   private formatBaseText(item: DanmakuItem): string {
@@ -1258,7 +1330,41 @@ export struct DanmakuOverlay {
   }
 
   private onPlayingChange(): void {
+    if (!this.isPlaying) {
+      const target: number = this.resolveTargetControlsAvoid();
+      if (Math.abs(this.animatedTopControlsAvoid - target) > 0.01) {
+        this.animatedTopControlsAvoid = target;
+        if (this.mounted && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
+          this.relayoutActive(false);
+          this.renderCurrentFrame();
+        }
+      }
+    }
     this.syncRestartAttempts = 0;
+    this.updateLoopState();
+  }
+
+  private onTopControlsAvoidChange(): void {
+    if (!this.mounted) {
+      return;
+    }
+    const target: number = this.resolveTargetControlsAvoid();
+    if (!this.dmEnabled || this.canvasW <= 0 || this.canvasH <= 0 || this.active.length === 0) {
+      this.animatedTopControlsAvoid = target;
+      return;
+    }
+    if (this.pausedForTransition) {
+      this.animatedTopControlsAvoid = target;
+      this.needsRelayoutAfterTransition = true;
+      return;
+    }
+    if (!this.isPlaying) {
+      this.animatedTopControlsAvoid = target;
+      this.relayoutActive(false);
+      this.renderCurrentFrame();
+      return;
+    }
+    this.pruneOverflowLanesForTargetAvoid();
     this.updateLoopState();
   }
 
@@ -1311,6 +1417,7 @@ export struct DanmakuOverlay {
     }
     if (this.needsRelayoutAfterTransition && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0) {
       this.needsRelayoutAfterTransition = false;
+      this.animatedTopControlsAvoid = this.resolveTargetControlsAvoid();
       this.lastStyleFingerprint = this.computeStyleFingerprint();
       const nextGlyphFp: string = this.computeGlyphFingerprint();
       const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
@@ -1603,6 +1710,17 @@ export struct DanmakuOverlay {
       dtSec = Math.min(0.05, (timestampNs - this.lastFrameNs) / 1000000000);
     }
     this.lastFrameNs = timestampNs;
+
+    const targetAvoid: number = this.resolveTargetControlsAvoid();
+    if (Math.abs(this.animatedTopControlsAvoid - targetAvoid) > 0.01) {
+      this.animatedTopControlsAvoid = stepSmoothTopControlsAvoid(
+        this.animatedTopControlsAvoid,
+        targetAvoid,
+        dtSec,
+        this.active.length === 0
+      );
+      this.repositionActiveLanesY();
+    }
 
     if (this.isLive) {
       this.liveClockMs += dtSec * 1000;
@@ -2218,6 +2336,7 @@ export struct DanmakuOverlay {
           return;
         }
         if (this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
+          this.animatedTopControlsAvoid = this.resolveTargetControlsAvoid();
           const nextGlyphFp: string = this.computeGlyphFingerprint();
           const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
           this.lastGlyphFingerprint = nextGlyphFp;
@@ -2240,6 +2359,7 @@ export struct DanmakuOverlay {
             return;
           }
           if (this.dmEnabled && w > 0 && h > 0 && this.active.length > 0) {
+            this.animatedTopControlsAvoid = this.resolveTargetControlsAvoid();
             const nextGlyphFp: string = this.computeGlyphFingerprint();
             const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
             this.lastGlyphFingerprint = nextGlyphFp;

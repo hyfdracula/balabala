@@ -162,6 +162,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'autoRotatePlayerMigratedV2',
   'autoRotateIgnoreSysLock',
   'autoRotateLargeScreenFullscreen',
+  'playerPanelLayoutMode',
   'playerBottomDualColumn',
   'playerWideSplitRatio',
   'playerSplitDragResizeOn',

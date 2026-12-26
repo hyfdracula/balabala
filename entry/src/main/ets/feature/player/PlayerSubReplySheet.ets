@@ -97,6 +97,11 @@ import {
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  SubReplySheetBoxLayout,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome
+} from './PlayerInfoBoxStylePolicy';
 import { shouldSubReplySheetDefaultFocusAnchor } from './PlayerKeyboardSpeedBoost';
 import { EMPTY_COMMENT_ITEM } from './PlayerModels';
 
@@ -122,6 +127,7 @@ export struct PlayerSubReplySheetView {
   @Prop @Watch('onSubEmoteOpenChange') subEmoteOpen: boolean = false;
   @Prop @Watch('onSubComposerOpenChange') subComposerOpen: boolean = false;
   @Prop compactSheet: boolean = false;
+  @Prop flushBelowVideo: boolean = false;
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
   @Prop @Watch('onSubDialogOpenChange') subDialogOpen: boolean = false;
@@ -195,6 +201,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = 390;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
@@ -619,8 +626,16 @@ export struct PlayerSubReplySheetView {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 18, 8, 6, 4, 32, 38, 8);
   }
 
-  private dialogSpacing(): FlatCommentSpacingMetrics {
-    return resolveFlatCommentSpacing(this.commentCardSpacing, 18, 10, 6, 4, 32, 38, 8);
+  private subBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 18, 8, 6, 4, 32, 38, 8);
+  }
+
+  private dialogBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 18, 10, 6, 4, 32, 38, 8);
+  }
+
+  private headerTopPad(): number {
+    return resolveSubReplySheetChrome(this.playerInfoBoxStyle, this.flushBelowVideo, false).headerPadTop;
   }
 
   private shouldShowAiTag(c: CommentItem, foldKey: string): boolean {
@@ -725,7 +740,7 @@ export struct PlayerSubReplySheetView {
           .accessibilityText(this.subRoot.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
           .height(34)
           .padding({ left: 11, right: 12 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.subBox().chipRadius)
           .backgroundColor(this.subRoot.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
@@ -750,7 +765,12 @@ export struct PlayerSubReplySheetView {
         })
       }
       .width('100%')
-      .padding({ left: this.subDialogOpen ? 14 : 18, right: 16, top: 20, bottom: 12 })
+      .padding({
+        left: this.subDialogOpen ? Math.max(12, this.subBox().padH - 2) : (this.subBox().continuous ? this.subBox().padH : 18),
+        right: this.subBox().continuous ? this.subBox().padH : 16,
+        top: this.headerTopPad(),
+        bottom: this.subBox().continuous ? 10 : 12
+      })
       .alignItems(VerticalAlign.Center)
       .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
@@ -785,7 +805,7 @@ export struct PlayerSubReplySheetView {
         .justifyContent(FlexAlign.Center)
       } else {
         List({
-          space: this.subSpacing().listSpace,
+          space: this.subBox().listSpace,
           initialIndex: this.resolveInitialMainListIndex(),
           scroller: this.scroller
         }) {
@@ -876,18 +896,26 @@ export struct PlayerSubReplySheetView {
                   })
                 }
                 .width('100%')
-                .padding({ left: this.subSpacing().padH, right: this.subSpacing().padH, top: 2, bottom: 2 })
+                .padding({
+                  left: this.subBox().padH,
+                  right: this.subBox().padH,
+                  top: this.subBox().continuous ? 6 : 2,
+                  bottom: this.subBox().continuous ? 6 : 2
+                })
+                .border(this.subBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                  : { width: 0, color: Color.Transparent })
               } else {
-                Row({ space: this.subSpacing().rowGap }) {
+                Row({ space: this.subBox().rowGap }) {
                   CachedAvatarImage({
                     srcUrl: c.avatar,
-                    avatarSize: this.subSpacing().avatarSize,
+                    avatarSize: this.subBox().avatarSize,
                     officialVerify: c.officialVerify ?? -1,
                     onTap: () => {
                       this.onOpenUpSpace(c);
                     }
                   })
-                  Column({ space: this.subSpacing().contentGap }) {
+                  Column({ space: this.subBox().contentGap }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                         Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -1118,7 +1146,7 @@ export struct PlayerSubReplySheetView {
                         .id('sub_view_dialog_btn_' + c.rpid)
                         .constraintSize({ minHeight: 32 })
                         .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                        .borderRadius(Tokens.rPill)
+                        .borderRadius(this.subBox().chipRadius)
                         .backgroundColor(this.pal.accentSoft)
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1182,12 +1210,15 @@ export struct PlayerSubReplySheetView {
                 }
                 .width('100%')
                 .padding({
-                  left: this.subSpacing().padH,
-                  right: this.subSpacing().padH,
-                  top: this.subSpacing().padTop,
-                  bottom: this.subSpacing().padBottom
+                  left: this.subBox().padH,
+                  right: this.subBox().padH,
+                  top: this.subBox().padTop,
+                  bottom: this.subBox().padBottom
                 })
                 .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
+                .border(this.subBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                  : { width: 0, color: Color.Transparent })
                 .alignItems(VerticalAlign.Top)
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
@@ -1298,7 +1329,7 @@ export struct PlayerSubReplySheetView {
               .justifyContent(FlexAlign.Center)
             } else {
               List({
-                space: this.dialogSpacing().listSpace,
+                space: this.dialogBox().listSpace,
                 initialIndex: this.resolveInitialDialogListIndex(),
                 scroller: this.dialogScroller
               }) {
@@ -1320,13 +1351,18 @@ export struct PlayerSubReplySheetView {
                         }
                       }
                       .width('100%')
-                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
+                      .padding(this.dialogBox().bannerFullBleed
+                        ? { left: this.dialogBox().padH, right: this.dialogBox().padH, top: 8, bottom: 8 }
+                        : { left: 12, right: 12, top: 8, bottom: 8 })
+                      .borderRadius(this.dialogBox().bannerFullBleed ? 0 : Tokens.rMd)
                       .backgroundColor(this.pal.surface2)
+                      .border(this.dialogBox().bannerFullBleed
+                        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                        : { width: 0, color: Color.Transparent })
                       .alignItems(VerticalAlign.Center)
                     }
                     .width('100%')
-                    .padding({ left: 16, right: 16, top: 8, bottom: 2 })
+                    .padding(this.dialogBox().bannerFullBleed ? { left: 0, right: 0, top: 0, bottom: 0 } : { left: 16, right: 16, top: 8, bottom: 2 })
                   }
                 }
 
@@ -1345,13 +1381,21 @@ export struct PlayerSubReplySheetView {
                         })
                       }
                       .width('100%')
-                      .padding({ left: this.dialogSpacing().padH, right: this.dialogSpacing().padH, top: 2, bottom: 2 })
+                      .padding({
+                        left: this.dialogBox().padH,
+                        right: this.dialogBox().padH,
+                        top: this.dialogBox().continuous ? 6 : 2,
+                        bottom: this.dialogBox().continuous ? 6 : 2
+                      })
+                      .border(this.dialogBox().showBottomDivider
+                        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                        : { width: 0, color: Color.Transparent })
                     } else {
-                      Row({ space: this.dialogSpacing().rowGap }) {
+                      Row({ space: this.dialogBox().rowGap }) {
                         Column({ space: 4 }) {
                           CachedAvatarImage({
                             srcUrl: dc.avatar,
-                            avatarSize: this.dialogSpacing().avatarSize,
+                            avatarSize: this.dialogBox().avatarSize,
                             officialVerify: dc.officialVerify ?? -1,
                             onTap: () => {
                               this.onOpenUpSpace(dc);
@@ -1367,7 +1411,7 @@ export struct PlayerSubReplySheetView {
                         }
                         .alignItems(HorizontalAlign.Center)
 
-                        Column({ space: this.dialogSpacing().contentGap }) {
+                        Column({ space: this.dialogBox().contentGap }) {
                           Row({ space: 6 }) {
                             Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                               Text(PrefsStore.formatUpName(dc.mid, dc.uname))
@@ -1522,8 +1566,8 @@ export struct PlayerSubReplySheetView {
                               }
                               .id('dlg_dislike_btn_' + dc.rpid)
                               .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
-                              .constraintSize({ minWidth: 42, minHeight: this.dialogSpacing().actionMinHeight })
-                              .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 10, right: 10 })
+                              .constraintSize({ minWidth: 42, minHeight: this.dialogBox().actionMinHeight })
+                              .padding({ top: this.dialogBox().actionPadV, bottom: this.dialogBox().actionPadV, left: 10, right: 10 })
                               .margin({ left: -8 })
                               .borderRadius(Tokens.rSm)
                               .justifyContent(FlexAlign.Center)
@@ -1545,8 +1589,8 @@ export struct PlayerSubReplySheetView {
                             }
                             .id('dlg_like_btn_' + dc.rpid)
                             .accessibilityText(dc.isLiked ? '取消点赞' : '点赞对话')
-                            .constraintSize({ minWidth: 50, minHeight: this.dialogSpacing().actionMinHeight })
-                            .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 8, right: 12 })
+                            .constraintSize({ minWidth: 50, minHeight: this.dialogBox().actionMinHeight })
+                            .padding({ top: this.dialogBox().actionPadV, bottom: this.dialogBox().actionPadV, left: 8, right: 12 })
                             .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
                             .borderRadius(Tokens.rSm)
                             .alignItems(VerticalAlign.Center)
@@ -1563,8 +1607,8 @@ export struct PlayerSubReplySheetView {
                               }
                               .id('dlg_dislike_btn_' + dc.rpid)
                               .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
-                              .constraintSize({ minWidth: 42, minHeight: this.dialogSpacing().actionMinHeight })
-                              .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 10, right: 10 })
+                              .constraintSize({ minWidth: 42, minHeight: this.dialogBox().actionMinHeight })
+                              .padding({ top: this.dialogBox().actionPadV, bottom: this.dialogBox().actionPadV, left: 10, right: 10 })
                               .borderRadius(Tokens.rSm)
                               .justifyContent(FlexAlign.Center)
                               .alignItems(VerticalAlign.Center)
@@ -1584,8 +1628,8 @@ export struct PlayerSubReplySheetView {
                             }
                             .id('dlg_reply_btn_' + dc.rpid)
                             .accessibilityText('回复该对话')
-                            .constraintSize({ minWidth: 62, minHeight: this.dialogSpacing().actionMinHeight })
-                            .padding({ top: this.dialogSpacing().actionPadV, bottom: this.dialogSpacing().actionPadV, left: 10, right: 12 })
+                            .constraintSize({ minWidth: 62, minHeight: this.dialogBox().actionMinHeight })
+                            .padding({ top: this.dialogBox().actionPadV, bottom: this.dialogBox().actionPadV, left: 10, right: 12 })
                             .borderRadius(Tokens.rSm)
                             .justifyContent(FlexAlign.Center)
                             .alignItems(VerticalAlign.Center)
@@ -1609,8 +1653,8 @@ export struct PlayerSubReplySheetView {
                               }
                               .id('dlg_comment_block_btn_' + dc.rpid)
                               .accessibilityText('拉黑该用户')
-                              .constraintSize({ minWidth: 30, minHeight: this.dialogSpacing().secondaryActionMinHeight })
-                              .padding({ top: this.dialogSpacing().secondaryActionPadV, bottom: this.dialogSpacing().secondaryActionPadV, left: 6, right: 6 })
+                              .constraintSize({ minWidth: 30, minHeight: this.dialogBox().secondaryActionMinHeight })
+                              .padding({ top: this.dialogBox().secondaryActionPadV, bottom: this.dialogBox().secondaryActionPadV, left: 6, right: 6 })
                               .borderRadius(Tokens.rSm)
                               .flexShrink(0)
                               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -1630,8 +1674,8 @@ export struct PlayerSubReplySheetView {
                                   .fontColor(this.pal.dim2)
                               }
                               .id('dlg_comment_delete_btn_' + dc.rpid)
-                              .constraintSize({ minHeight: this.dialogSpacing().secondaryActionMinHeight })
-                              .padding({ top: this.dialogSpacing().secondaryActionPadV, bottom: this.dialogSpacing().secondaryActionPadV, left: 8, right: 6 })
+                              .constraintSize({ minHeight: this.dialogBox().secondaryActionMinHeight })
+                              .padding({ top: this.dialogBox().secondaryActionPadV, bottom: this.dialogBox().secondaryActionPadV, left: 8, right: 6 })
                               .borderRadius(Tokens.rSm)
                               .alignItems(VerticalAlign.Center)
                               .flexShrink(0)
@@ -1650,12 +1694,15 @@ export struct PlayerSubReplySheetView {
                       }
                       .width('100%')
                       .padding({
-                        left: this.dialogSpacing().padH,
-                        right: this.dialogSpacing().padH,
-                        top: this.dialogSpacing().padTop,
-                        bottom: this.dialogSpacing().padBottom
+                        left: this.dialogBox().padH,
+                        right: this.dialogBox().padH,
+                        top: this.dialogBox().padTop,
+                        bottom: this.dialogBox().padBottom
                       })
                       .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? this.pal.accentSoft : Color.Transparent)
+                      .border(this.dialogBox().showBottomDivider
+                        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                        : { width: 0, color: Color.Transparent })
                       .alignItems(VerticalAlign.Top)
                       .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                         if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
@@ -1963,7 +2010,12 @@ export struct PlayerSubReplySheetView {
       top: popup ? 12 : 8,
       bottom: popup ? Math.max(20, this.bottomInset + 10) : 20
     })
-    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .borderRadius(popup ? {
+      topLeft: this.subBox().popupComposerTopRadius,
+      topRight: this.subBox().popupComposerTopRadius,
+      bottomLeft: 0,
+      bottomRight: 0
+    } : 0)
     .backgroundColor(popup
       ? subReplyPopupCardBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn), this.materialQuality, this.pal)
       : Color.Transparent)

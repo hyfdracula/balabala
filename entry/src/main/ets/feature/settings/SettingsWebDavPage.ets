@@ -23,7 +23,12 @@ import {
   hasAnyConfiguredApiKey,
   maskApiKeyPreview
 } from '../../core/storage/PrefsBackupHelper';
-import { AppSettings, CloudBackupImportResult, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  AppSettings,
+  CloudBackupImportResult,
+  PrefsStore,
+  formatResetModifiedBadge
+} from '../../core/storage/PrefsStore';
 import {
   BackupFileReadResult,
   BackupFileSaveResult,
@@ -31,6 +36,7 @@ import {
 } from '../../core/storage/SettingsBackupFileHelper';
 import { SettingsJsonBackupSheet } from './SettingsBackupSheet';
 import { SettingsLanSyncSheet } from './SettingsLanSyncSheet';
+import { SettingsResetSheet } from './SettingsResetSheet';
 import {
   SettingsBottomSpacer,
   SettingsDivider,
@@ -89,6 +95,8 @@ export struct SettingsWebDavPage {
   @State private secretShowPass: boolean = false;
   @State private secretError: string = '';
   @State private secretWorking: boolean = false;
+  @State private resetSheetOpen: boolean = false;
+  @State private modifiedSettingsCount: number = 0;
   @State private entered: boolean = true;
   @State private highlightAnchor: string = '';
 
@@ -150,6 +158,7 @@ export struct SettingsWebDavPage {
 
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
     this.lastRev = this.settingsRev;
   }
 
@@ -166,6 +175,7 @@ export struct SettingsWebDavPage {
     PrefsStore.saveSettings(s);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+    this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
   }
 
   private scheduleHighlightClear(): void {
@@ -785,6 +795,19 @@ export struct SettingsWebDavPage {
       },
       onClose: () => {
         this.lanSyncSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  resetDefaultsSheet() {
+    SettingsResetSheet({
+      showBackupShortcut: false,
+      onResetDone: () => {
+        this.syncFromStore();
+      },
+      onClose: () => {
+        this.resetSheetOpen = false;
       }
     })
   }
@@ -1522,6 +1545,50 @@ export struct SettingsWebDavPage {
                 this.recordAnchor('webdav_apikey', n);
               })
 
+              SettingsGroupTitle({
+                label: '重置与初始化',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_wd_reset', 520)
+              })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_wd_reset', n); })
+              Column() {
+                Row() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.arrow_counterclockwise'),
+                    title: '恢复默认设置',
+                    subtitle: '一键将全部偏好还原为出厂默认（可选保留屏蔽规则与密钥，不退出账号）',
+                    valueText: formatResetModifiedBadge(this.modifiedSettingsCount),
+                    danger: true,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_wd_reset', 560),
+                    onTap: () => {
+                      this.resetSheetOpen = true;
+                    }
+                  })
+                }
+                .id('webdav_reset_defaults_row')
+                .width('100%')
+              }
+              .width('100%')
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_wd_reset', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_wd_reset')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_wd_reset', 560), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_wd_reset', n); })
+
               SettingsBottomSpacer()
             }
             .width('100%')
@@ -1561,6 +1628,13 @@ export struct SettingsWebDavPage {
             this.secretSheetOpen = false;
             this.pendingWebDavBody = '';
             this.resetSecretSheetUi();
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.resetSheetOpen, this.resetDefaultsSheet(), this.buildBottomSheetOpts(() => {
+            this.resetSheetOpen = false;
           }))
       }
       .width('100%')

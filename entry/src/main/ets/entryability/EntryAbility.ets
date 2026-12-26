@@ -34,6 +34,7 @@ import {
   reconcileAlternateIconStateAsync
 } from '../common/LaunchIconResolver';
 import { SafeArea } from '../common/SafeArea';
+import { runStartupStepSafe } from '../common/StartupResiliencePolicy';
 import { StorageKeys } from '../common/StorageKeys';
 import { WechatShareHelper } from '../common/WechatShareHelper';
 import {
@@ -125,50 +126,93 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private runInitStep(stepName: string, fn: () => void): void {
+    runStartupStepSafe(stepName, fn, (step: string, errText: string) => {
+      hilog.error(0x0000, TAG, 'startup step failed step=%{public}s err=%{public}s', step, errText);
+      DiagLog.record('ERR', 'startup_' + step + ': ' + errText);
+    });
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'EntryAbility onCreate launchReason=%{public}d', launchParam.launchReason);
     this.configureImageMemoryCache();
     AppCtx.bindAbility(this.context);
-    PrefsStore.init(this.context);
-    WidgetSyncBridge.init(this.context);
-    DiagLog.installObservers();
-    DiagLog.record('APP', 'onCreate');
-    BiliHttp.initCookies();
-    HomeRcmdCache.init(this.context);
-    AvatarCache.init(this.context);
-    EmoteImageCache.init(this.context);
-    if (PrefsStore.isPrivacyAccepted()) {
-      void BiliHttp.ensureBuvid();
-      void BiliHttp.getWbiMixinKey(false);
-    }
-    AvPlayerController.warmPool();
-    void LocalMpdServer.shared().warmUp();
-    SleepTimerManager.shared().registerStopHandler('core_av_player', () => {
-      AvPlayerController.pauseActivePlayback();
+    this.runInitStep('prefs_init', () => {
+      PrefsStore.init(this.context);
     });
-    SleepTimerManager.shared().registerStopHandler('core_audio_player', () => {
-      AudioPlayerManager.shared().pauseForSleepTimer();
+    // 先安装全局崩溃观察器，确保后续冷启动任意模块异常都能落盘可诊断，且非核心初始化单点失败绝不拖垮冷启动
+    this.runInitStep('diag_observers', () => {
+      DiagLog.installObservers();
+      DiagLog.record('APP', 'onCreate');
     });
-    SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
-      void CastManager.shared().pauseIfPlaying();
+    this.runInitStep('widget_sync_init', () => {
+      WidgetSyncBridge.init(this.context);
+    });
+    this.runInitStep('http_cookies', () => {
+      BiliHttp.initCookies();
+    });
+    this.runInitStep('home_rcmd_cache', () => {
+      HomeRcmdCache.init(this.context);
+    });
+    this.runInitStep('avatar_cache', () => {
+      AvatarCache.init(this.context);
+    });
+    this.runInitStep('emote_cache', () => {
+      EmoteImageCache.init(this.context);
+    });
+    this.runInitStep('http_warm', () => {
+      if (PrefsStore.isPrivacyAccepted()) {
+        void BiliHttp.ensureBuvid();
+        void BiliHttp.getWbiMixinKey(false);
+      }
+    });
+    this.runInitStep('player_warm', () => {
+      AvPlayerController.warmPool();
+      void LocalMpdServer.shared().warmUp();
+    });
+    this.runInitStep('sleep_timer_bind', () => {
+      SleepTimerManager.shared().registerStopHandler('core_av_player', () => {
+        AvPlayerController.pauseActivePlayback();
+      });
+      SleepTimerManager.shared().registerStopHandler('core_audio_player', () => {
+        AudioPlayerManager.shared().pauseForSleepTimer();
+      });
+      SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
+        void CastManager.shared().pauseIfPlaying();
+      });
     });
     const cfg: AppSettings = PrefsStore.settings();
-    DisplayScale.setDensityRefreshCallback(() => {
-      Adaptive.refreshFromWindow(true, false);
+    this.runInitStep('display_scale', () => {
+      DisplayScale.setDensityRefreshCallback(() => {
+        Adaptive.refreshFromWindow(true, false);
+      });
+      DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale);
     });
-    DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale);
-    DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
-    PrefsStore.syncRuntimeAppStorage(cfg);
-    applyAccentColor(cfg.accentId);
-    AppCtx.syncMissionContinueState(cfg.appContinueOn);
+    this.runInitStep('danmaku_font', () => {
+      DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
+    });
+    this.runInitStep('prefs_sync_storage', () => {
+      PrefsStore.syncRuntimeAppStorage(cfg);
+      applyAccentColor(cfg.accentId);
+      AppCtx.syncMissionContinueState(cfg.appContinueOn);
+    });
 
-    if (this.context.config !== undefined && this.context.config.colorMode !== undefined) {
-      AppStorage.setOrCreate('sysDark',
-        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
-    }
-    reconcileAlternateIconStateAsync();
-    this.coldLaunchIncomingPending = this.handleIncomingLink(want);
-    this.handleContinuationLaunch(want, launchParam, true);
+    this.runInitStep('sys_color_mode', () => {
+      if (this.context.config !== undefined && this.context.config.colorMode !== undefined) {
+        AppStorage.setOrCreate('sysDark',
+          this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+      }
+    });
+    this.runInitStep('reconcile_alt_icon', () => {
+      reconcileAlternateIconStateAsync();
+    });
+    this.coldLaunchIncomingPending = false;
+    this.runInitStep('incoming_link', () => {
+      this.coldLaunchIncomingPending = this.handleIncomingLink(want);
+    });
+    this.runInitStep('continuation_launch', () => {
+      this.handleContinuationLaunch(want, launchParam, true);
+    });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -764,22 +808,31 @@ export default class EntryAbility extends UIAbility {
     try {
       const win: window.Window = windowStage.getMainWindowSync();
       AppCtx.bindWindow(win);
-      SafeArea.preloadSavedInsets(this.context);
+      this.runInitStep('safe_area_preload', () => {
+        SafeArea.preloadSavedInsets(this.context);
+      });
 
       const sysDark: boolean = AppStorage.get<boolean>('sysDark') === true;
       const cfg: AppSettings = PrefsStore.settings();
-      applyAccentColor(cfg.accentId);
-      applyTheme(cfg.themeMode, sysDark);
+      this.runInitStep('window_theme_early', () => {
+        applyAccentColor(cfg.accentId);
+        applyTheme(cfg.themeMode, sysDark);
+      });
       const pendingIncoming: string = AppStorage.get<string>('incomingLinkReq') ?? '';
       const pendingWidgetNav: string = AppStorage.get<string>(StorageKeys.WIDGET_NAV_REQ) ?? '';
       const hasIncomingLaunch: boolean = pendingIncoming !== '' || this.coldLaunchIncomingPending || pendingWidgetNav !== '';
       this.coldLaunchIncomingPending = false;
-      armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch, Tokens.isDark);
+      // 隔离冷启动图标预备，杜绝 HDS/主题图标解码在改包名或异构系统主题下抛错阻断 loadContent('pages/Index')
+      this.runInitStep('cold_launch_splash', () => {
+        armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch, Tokens.isDark);
+      });
       try {
         win.setWindowBackgroundColor(Tokens.bg);
       } catch (_e) {
       }
-      SafeArea.attach(win);
+      this.runInitStep('safe_area_attach_pre', () => {
+        SafeArea.attach(win);
+      });
 
       const initTasks: Array<Promise<void>> = [
         win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
@@ -793,12 +846,18 @@ export default class EntryAbility extends UIAbility {
       if (gen !== this.windowStageGen) {
         return;
       }
-      await SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg, true);
+      try {
+        await SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg, true);
+      } catch (sbe) {
+        hilog.warn(0x0000, TAG, 'syncSystemBarAsync pre-load failed: %{public}s', String(sbe));
+      }
       if (gen !== this.windowStageGen) {
         return;
       }
-      SafeArea.refreshInsets(win);
-      Adaptive.attach(win);
+      this.runInitStep('window_insets_adaptive_pre', () => {
+        SafeArea.refreshInsets(win);
+        Adaptive.attach(win);
+      });
 
       windowStage.loadContent('pages/Index', (err) => {
         if (gen !== this.windowStageGen) {
@@ -811,14 +870,16 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         this.mainContentLoaded = true;
-        AppCtx.bindWindow(win);
-        this.configureImageMemoryCache();
-        SafeArea.attach(win);
-        SafeArea.syncWindowBackground(Tokens.bg, true);
-        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
-        Adaptive.attach(win);
-        DisplayScale.attachWindowStage(windowStage, win);
-        SafeArea.setKeyboardResize(win);
+        this.runInitStep('post_load_chrome', () => {
+          AppCtx.bindWindow(win);
+          this.configureImageMemoryCache();
+          SafeArea.attach(win);
+          SafeArea.syncWindowBackground(Tokens.bg, true);
+          SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+          Adaptive.attach(win);
+          DisplayScale.attachWindowStage(windowStage, win);
+          SafeArea.setKeyboardResize(win);
+        });
       });
     } catch (err) {
       if (gen === this.windowStageGen) {

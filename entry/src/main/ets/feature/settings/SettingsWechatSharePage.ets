@@ -1,4 +1,5 @@
 import { resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -108,7 +109,7 @@ export struct SettingsWechatSharePage {
   @State private appIdDraft: string = PrefsStore.settings().wechatShareAppId;
   @State private wechatInstalled: boolean = false;
   @State private openSdkLinkReady: boolean = false;
-  @State private selfBundleName: string = 'com.balabala.app';
+  @State private selfBundleName: string = AppCtx.bundleName();
   @State private selfAppIdentifier: string = '';
   @State private checkFeedback: string = '';
   @State private checkDetail: string = '';

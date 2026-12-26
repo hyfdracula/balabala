@@ -14,9 +14,11 @@ import {
   COMMENT_SPACING_RELAXED,
   COMMENT_SPACING_TIGHT,
   CommentCardSpacingMode,
+  FlatCommentSpacingMetrics,
   PlayerCommentSpacingMetrics,
   normalizeCommentCardSpacing,
   resolveCardCommentSpacing,
+  resolveFlatCommentSpacing,
   resolvePlayerCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 
@@ -44,7 +46,7 @@ export const PLAYER_INFO_BOX_STYLE_OPTIONS: PlayerInfoBoxStyleOption[] = [
     id: PLAYER_INFO_BOX_CONTINUOUS,
     label: '官方接续式',
     shortLabel: '官方接续式',
-    desc: '全局统一对齐官方 App 方形接续风格：动态、我的、设置、播放页简介（三连/选集/分段/章节/合集）、评论、推荐与搜索切为通栏细线与紧凑方角'
+    desc: '全局统一对齐官方 App 方形接续风格：动态、我的、设置、播放页简介（三连/选集/分段/章节/合集）、评论与楼中楼、AI 总结、推荐与搜索切为通栏细线与紧凑方角'
   }
 ];
 
@@ -183,15 +185,304 @@ export function playerInfoBoxStyleToastText(raw: string | undefined | null): str
     : '已恢复圆角卡片式排版';
 }
 
-/** 外层楼中楼摘要块圆角（Story HDS 玻璃保持 rMd；官方接续式收紧为 6vp 利落方角）。 */
+/** 外层楼中楼摘要预览块样式规格（统一覆盖播放页、Story、动态详情与专栏详情四端） */
+export interface SubReplyPreviewBoxStyle {
+  continuous: boolean;
+  /** 含预览子回复条目时的浅色容器圆角（card: 10 / 玻璃 12；continuous: 4 利落方角） */
+  boxRadius: number;
+  /** 单行「共 N 条回复」入口圆角（card: 8；continuous: 4） */
+  entryRadius: number;
+  /** 单行入口（非 UP 回复高亮时）是否去圆角卡片底框化为干净内联文字行 */
+  entryFlatLink: boolean;
+}
+
+/**
+ * 结算外层评论列表内嵌楼中楼摘要块（SubReplyPreviewCard）样式规格（#717）：
+ * - `'card'` 模式 100% 保持原 10vp（Story 玻璃 12vp）圆角卡片与 8vp 单行胶囊入口；
+ * - `'continuous'` 模式统一收紧为官方 4vp 利落方角摘要块（含 Story 玻璃态），无预览条时去卡片底框转为清爽内联入口。
+ */
+export function resolveSubReplyPreviewStyle(
+  rawStyle: string | undefined | null,
+  forceGlass: boolean
+): SubReplyPreviewBoxStyle {
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      boxRadius: forceGlass ? 12 : 10,
+      entryRadius: 8,
+      entryFlatLink: false
+    };
+  }
+  return {
+    continuous: true,
+    boxRadius: 4,
+    entryRadius: 4,
+    entryFlatLink: true
+  };
+}
+
+/** 外层楼中楼摘要块圆角（兼容旧调用方，直接委托 `resolveSubReplyPreviewStyle`）。 */
 export function resolveSubReplyPreviewRadius(
   rawStyle: string | undefined | null,
   forceGlass: boolean
 ): number {
-  if (forceGlass) {
-    return 12;
+  return resolveSubReplyPreviewStyle(rawStyle, forceGlass).boxRadius;
+}
+
+/** 评论内嵌配图缩略图圆角（card: 8vp；continuous: 4vp 利落方角）。 */
+export function resolveCommentThumbRadius(rawStyle: string | undefined | null): number {
+  return isContinuousPlayerInfoBox(rawStyle) ? 4 : 8;
+}
+
+/** 评论排序 / 筛选 / 轻操作芯片圆角（card: 999 胶囊；continuous: 4vp 利落方角）。 */
+export function resolveCommentChipRadius(rawStyle: string | undefined | null): number {
+  return isContinuousPlayerInfoBox(rawStyle) ? 4 : 999;
+}
+
+/** 楼中楼抽屉 / 对话链 / 评论浮层（播放页、Story、动态、专栏、消息）统一接续式排版规格 */
+export interface SubReplySheetBoxLayout {
+  continuous: boolean;
+  listSpace: number;
+  padH: number;
+  padTop: number;
+  padBottom: number;
+  rowGap: number;
+  avatarSize: number;
+  contentGap: number;
+  actionMinHeight: number;
+  actionPadV: number;
+  secondaryActionMinHeight: number;
+  secondaryActionPadV: number;
+  showBottomDivider: boolean;
+  chipRadius: number;
+  bannerRadius: number;
+  bannerFullBleed: boolean;
+  popupComposerTopRadius: number;
+  imageThumbRadius: number;
+}
+
+/**
+ * 结算楼中楼抽屉、查看对话链与评论浮层的统一排版规格（#717）：
+ * - `'card'` 模式 100% 透传 `resolveFlatCommentSpacing` 原始数值，零漂移；
+ * - `'continuous'` 模式清零 `listSpace` 并为每条回复/对话附加通栏 0.5vp 底部分隔线，
+ *   左右内边距与主评论区严格对齐，排序/赞楼主/查看对话/折叠条与弹出回复栏同步切为官方紧凑方角。
+ */
+export function resolveSubReplySheetBoxLayout(
+  rawStyle: string | undefined | null,
+  rawSpacing: string | undefined | null,
+  basePadH: number,
+  baseListSpace: number,
+  basePadTop: number,
+  basePadBottom: number,
+  baseAvatarSize: number,
+  baseActionMinH: number = 38,
+  baseActionPadV: number = 8
+): SubReplySheetBoxLayout {
+  const base: FlatCommentSpacingMetrics = resolveFlatCommentSpacing(
+    rawSpacing,
+    basePadH,
+    baseListSpace,
+    basePadTop,
+    basePadBottom,
+    baseAvatarSize,
+    baseActionMinH,
+    baseActionPadV
+  );
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      listSpace: base.listSpace,
+      padH: base.padH,
+      padTop: base.padTop,
+      padBottom: base.padBottom,
+      rowGap: base.rowGap,
+      avatarSize: base.avatarSize,
+      contentGap: base.contentGap,
+      actionMinHeight: base.actionMinHeight,
+      actionPadV: base.actionPadV,
+      secondaryActionMinHeight: base.secondaryActionMinHeight,
+      secondaryActionPadV: base.secondaryActionPadV,
+      showBottomDivider: false,
+      chipRadius: 999,
+      bannerRadius: 12,
+      bannerFullBleed: false,
+      popupComposerTopRadius: 20,
+      imageThumbRadius: 8
+    };
   }
-  return isContinuousPlayerInfoBox(rawStyle) ? 6 : 10;
+
+  const spMode: CommentCardSpacingMode = normalizeCommentCardSpacing(rawSpacing);
+  const safeBasePadH: number = Number.isFinite(basePadH) && basePadH >= 10 ? basePadH : 14;
+  const stdPadH: number = Math.min(Math.max(12, safeBasePadH), 14);
+  let padH: number = stdPadH;
+  let padTop: number = 10;
+  let padBottom: number = 8;
+  if (spMode === COMMENT_SPACING_TIGHT) {
+    padH = 10;
+    padTop = 6;
+    padBottom = 5;
+  } else if (spMode === COMMENT_SPACING_COMPACT) {
+    padH = 12;
+    padTop = 8;
+    padBottom = 6;
+  } else if (spMode === COMMENT_SPACING_RELAXED) {
+    padH = Math.max(stdPadH + 2, 16);
+    padTop = 13;
+    padBottom = 11;
+  }
+
+  return {
+    continuous: true,
+    listSpace: 0,
+    padH: padH,
+    padTop: padTop,
+    padBottom: padBottom,
+    rowGap: base.rowGap,
+    avatarSize: base.avatarSize,
+    contentGap: base.contentGap,
+    actionMinHeight: base.actionMinHeight,
+    actionPadV: base.actionPadV,
+    secondaryActionMinHeight: base.secondaryActionMinHeight,
+    secondaryActionPadV: base.secondaryActionPadV,
+    showBottomDivider: true,
+    chipRadius: 4,
+    bannerRadius: 4,
+    bannerFullBleed: true,
+    popupComposerTopRadius: 8,
+    imageThumbRadius: 4
+  };
+}
+
+/** 结算楼中楼顶栏、排序栏与楼主原评块在官方接续式下的对齐水平内边距。 */
+export function resolveSubReplyHeaderPadH(
+  rawStyle: string | undefined | null,
+  rawSpacing: string | undefined | null,
+  baseHorizontalPad: number = 16
+): number {
+  return resolveSubReplySheetBoxLayout(
+    rawStyle,
+    rawSpacing,
+    baseHorizontalPad,
+    8,
+    6,
+    4,
+    32
+  ).padH;
+}
+
+/** 楼中楼半模态宿主外框圆角与拖拽条规格 */
+export interface SubReplySheetChromePolicy {
+  continuous: boolean;
+  overrideRadius: boolean;
+  topRadiusVp: number;
+  showDragBar: boolean;
+  suppressSideBorder: boolean;
+  headerPadTop: number;
+}
+
+/**
+ * 结算楼中楼/评论半模态宿主外框策略（#717）：
+ * - `'card'` 模式不覆写系统默认大圆角，保留原有拖拽条与圆角抽屉观感；
+ * - `'continuous'` 模式：
+ *   - 播放页竖屏 16:9 视频正下方贴合楼中楼（`isBelowVideoFlush`）采用 `0vp` 直角顶边 + 隐藏拖拽条，与视频底边无缝齐平；
+ *   - 其余底部抽屉（动态详情 / 专栏详情 / 消息 / Story / 全屏兜底）收紧为 `8vp` 利落微圆角顶边；
+ *   - 宽屏侧栏抽屉保持无圆角与隐藏拖拽条。
+ */
+export function resolveSubReplySheetChrome(
+  rawStyle: string | undefined | null,
+  isBelowVideoFlush: boolean,
+  isSideSheet: boolean
+): SubReplySheetChromePolicy {
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      overrideRadius: false,
+      topRadiusVp: 24,
+      showDragBar: !isSideSheet,
+      suppressSideBorder: false,
+      headerPadTop: 20
+    };
+  }
+  if (isSideSheet) {
+    return {
+      continuous: true,
+      overrideRadius: false,
+      topRadiusVp: 0,
+      showDragBar: false,
+      suppressSideBorder: false,
+      headerPadTop: 16
+    };
+  }
+  if (isBelowVideoFlush) {
+    return {
+      continuous: true,
+      overrideRadius: true,
+      topRadiusVp: 0,
+      showDragBar: false,
+      suppressSideBorder: true,
+      headerPadTop: 12
+    };
+  }
+  return {
+    continuous: true,
+    overrideRadius: true,
+    topRadiusVp: 8,
+    showDragBar: true,
+    suppressSideBorder: false,
+    headerPadTop: 16
+  };
+}
+
+/** 播放页 AI 总结 Tab（总结卡片 / 大纲章节 / 字幕时间节点）布局规格 */
+export interface PlayerAiTabBoxLayout {
+  continuous: boolean;
+  outerPadH: number;
+  sectionSpace: number;
+  sectionPadH: number;
+  sectionPadV: number;
+  cardRadius: number;
+  showCardChrome: boolean;
+  showBottomDivider: boolean;
+  chipRadius: number;
+  timeBadgeRadius: number;
+}
+
+/**
+ * 结算播放页 AI 总结 Tab 布局规格（#717）：
+ * - `'card'` 模式 100% 保持原 16vp 圆角独立卡片与 12vp 分区间隔；
+ * - `'continuous'` 模式切为通栏 0 圆角分区 + 0.5vp 底部分隔线 + 4vp 时间标签与操作按钮，与同页简介/评论 Tab 彻底统一。
+ */
+export function resolvePlayerAiTabBoxLayout(
+  rawStyle: string | undefined | null,
+  basePagePad: number = 14
+): PlayerAiTabBoxLayout {
+  const safePad: number = Number.isFinite(basePagePad) && basePagePad >= 8 ? basePagePad : 14;
+  if (!isContinuousPlayerInfoBox(rawStyle)) {
+    return {
+      continuous: false,
+      outerPadH: safePad,
+      sectionSpace: 12,
+      sectionPadH: 14,
+      sectionPadV: 14,
+      cardRadius: 16,
+      showCardChrome: true,
+      showBottomDivider: false,
+      chipRadius: 999,
+      timeBadgeRadius: 8
+    };
+  }
+  return {
+    continuous: true,
+    outerPadH: 0,
+    sectionSpace: 0,
+    sectionPadH: safePad,
+    sectionPadV: 13,
+    cardRadius: 0,
+    showCardChrome: false,
+    showBottomDivider: true,
+    chipRadius: 4,
+    timeBadgeRadius: 4
+  };
 }
 
 /**

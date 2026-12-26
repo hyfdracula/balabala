@@ -279,9 +279,9 @@ export class Motion {
   static readonly navPushSpringBalanced: ICurve = curves.springMotion(0.36, 0.82);
   static readonly navPushSpringElegant: ICurve = curves.springMotion(0.62, 0.80);
   static readonly navPushSpringFast: ICurve = curves.springMotion(0.21, 0.85);
-  static readonly navPushDarkSlideBalanced: ICurve = curves.springMotion(0.36, 0.92);
-  static readonly navPushDarkSlideElegant: ICurve = curves.springMotion(0.62, 0.90);
-  static readonly navPushDarkSlideFast: ICurve = curves.springMotion(0.21, 0.94);
+  static readonly navPushDarkSlideBalanced: ICurve = curves.springMotion(0.36, 0.96);
+  static readonly navPushDarkSlideElegant: ICurve = curves.springMotion(0.62, 0.95);
+  static readonly navPushDarkSlideFast: ICurve = curves.springMotion(0.21, 0.97);
   static readonly navPopSpringBalanced: ICurve = curves.springMotion(0.33, 0.83);
   static readonly navPopSpringElegant: ICurve = curves.springMotion(0.58, 0.81);
   static readonly navPopSpringFast: ICurve = curves.springMotion(0.19, 0.86);

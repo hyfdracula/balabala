@@ -2,6 +2,12 @@ import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { formInfo, formProvider } from '@kit.FormKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { AppCtx } from '../common/AppCtx';
+import {
+  extractSafeHomeSnapshotCard,
+  resolveRuntimeBundleName,
+  SafeHomeSnapshotCard
+} from '../common/StartupResiliencePolicy';
 import { VideoCardItem } from '../common/Types';
 import { PrefsStore } from '../core/storage/PrefsStore';
 import { SearchHotItem } from '../feature/search/SearchHotRules';
@@ -62,18 +68,23 @@ export class WidgetSyncBridge {
   private static lastPushAtMs: number = 0;
 
   static init(ctx: common.Context): void {
-    WidgetSyncBridge.hostCtx = ctx;
-    const mode: WidgetDataSource = normalizeWidgetDataSource(PrefsStore.settings().widgetDataSource);
-    WidgetDataStore.saveDataSourcePref(ctx, mode);
-    PrefsStore.setHomeSnapshotSyncHook((items: VideoCardItem[]) => {
-      WidgetSyncBridge.scheduleSyncHomeVideos(items);
-    });
-    const existingSnap: WidgetSnapshot = WidgetDataStore.loadSnapshot(ctx);
-    if (existingSnap.videos.length === 0) {
-      const homeSnap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
-      if (homeSnap.length > 0 && mode !== WIDGET_DATA_SOURCE_POPULAR) {
-        WidgetSyncBridge.scheduleSyncHomeVideos(homeSnap);
+    try {
+      WidgetSyncBridge.hostCtx = ctx;
+      const mode: WidgetDataSource = normalizeWidgetDataSource(PrefsStore.settings().widgetDataSource);
+      WidgetDataStore.saveDataSourcePref(ctx, mode);
+      PrefsStore.setHomeSnapshotSyncHook((items: VideoCardItem[]) => {
+        WidgetSyncBridge.scheduleSyncHomeVideos(items);
+      });
+      const existingSnap: WidgetSnapshot = WidgetDataStore.loadSnapshot(ctx);
+      if (existingSnap.videos.length === 0) {
+        const homeSnap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
+        if (homeSnap.length > 0 && mode !== WIDGET_DATA_SOURCE_POPULAR) {
+          WidgetSyncBridge.scheduleSyncHomeVideos(homeSnap);
+        }
       }
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'init failed code=%{public}d msg=%{public}s', err.code ?? -1, err.message ?? '');
     }
   }
 
@@ -143,25 +154,21 @@ export class WidgetSyncBridge {
     const out: WidgetVideoItem[] = [];
     const seen: Set<string> = new Set<string>();
     for (let i = 0; i < items.length && out.length < WIDGET_MAX_POOL_VIDEOS; i++) {
-      const it: VideoCardItem = items[i];
-      if (it.isLive || it.bvid === '' || !/^BV1[0-9A-Za-z]{9}$/i.test(it.bvid) || it.title.trim() === '') {
+      const safe: SafeHomeSnapshotCard | null = extractSafeHomeSnapshotCard(items[i] as Object);
+      if (safe === null || seen.has(safe.bvid)) {
         continue;
       }
-      const bvid: string = 'BV1' + it.bvid.substring(3);
-      if (seen.has(bvid)) {
-        continue;
-      }
-      seen.add(bvid);
+      seen.add(safe.bvid);
       out.push({
-        bvid: bvid,
-        aid: it.aid > 0 ? Math.floor(it.aid) : 0,
-        cid: it.cid > 0 ? Math.floor(it.cid) : 0,
-        title: it.title.trim(),
-        ownerName: it.ownerName.trim() !== '' ? it.ownerName.trim() : 'UP主',
-        coverUrl: normalizeWidgetCoverUrl(it.cover),
-        viewCount: it.viewCount > 0 ? Math.floor(it.viewCount) : 0,
-        durationSec: it.duration > 0 ? Math.floor(it.duration) : 0,
-        badge: it.badgeText !== '' ? it.badgeText : it.tname
+        bvid: safe.bvid,
+        aid: safe.aid,
+        cid: safe.cid,
+        title: safe.title,
+        ownerName: safe.ownerName,
+        coverUrl: normalizeWidgetCoverUrl(safe.cover),
+        viewCount: safe.viewCount,
+        durationSec: safe.duration,
+        badge: safe.badgeText !== '' ? safe.badgeText : safe.tname
       });
     }
     return out;
@@ -171,17 +178,23 @@ export class WidgetSyncBridge {
     const out: WidgetHotItem[] = [];
     const seen: Set<string> = new Set<string>();
     for (let i = 0; i < items.length && out.length < WIDGET_MAX_HOT_ITEMS; i++) {
-      const it: SearchHotItem = items[i];
-      const kw: string = it.keyword.trim() !== '' ? it.keyword.trim() : it.showName.trim();
-      const show: string = it.showName.trim() !== '' ? it.showName.trim() : kw;
+      const it: SearchHotItem | undefined | null = items[i];
+      if (it === null || it === undefined) {
+        continue;
+      }
+      const rawKw: string = typeof it.keyword === 'string' ? it.keyword.trim() : '';
+      const rawShow: string = typeof it.showName === 'string' ? it.showName.trim() : '';
+      const rawIcon: string = typeof it.icon === 'string' ? it.icon.toLowerCase() : '';
+      const kw: string = rawKw !== '' ? rawKw : rawShow;
+      const show: string = rawShow !== '' ? rawShow : kw;
       if (kw === '' || seen.has(kw)) {
         continue;
       }
       seen.add(kw);
       let badge: string = '';
-      if (it.icon.toLowerCase().indexOf('hot') >= 0) {
+      if (rawIcon.indexOf('hot') >= 0) {
         badge = '热';
-      } else if (it.icon.toLowerCase().indexOf('new') >= 0) {
+      } else if (rawIcon.indexOf('new') >= 0) {
         badge = '新';
       } else if (out.length < 2) {
         badge = '热';
@@ -428,7 +441,8 @@ export class WidgetSyncBridge {
 
   /** 调用鸿蒙 Form Kit API 18+ `openFormManager` 一键拉起系统卡片加桌预览页 */
   static openSystemFormManager(formName: string, dimensionStr: string): OpenFormManagerResult {
-    const spec: WidgetFormManagerSpec = buildOpenFormManagerSpec(formName, dimensionStr);
+    const runtimeBundle: string = resolveRuntimeBundleName(AppCtx.bundleName());
+    const spec: WidgetFormManagerSpec = buildOpenFormManagerSpec(formName, dimensionStr, runtimeBundle);
     const want: Want = {
       bundleName: spec.bundleName,
       abilityName: spec.abilityName,

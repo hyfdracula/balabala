@@ -36,6 +36,7 @@ export const createColorSession: (
 export const resizeColorSession: (sessionId: number, widthPx: number, heightPx: number) => void;
 export const setColorPaused: (sessionId: number, paused: boolean) => void;
 export const hasColorSessionError: (sessionId: number) => boolean;
+export const getColorSessionErrorCode: (sessionId: number) => number;
 export interface AudioTranscodeResult {
   ok: boolean;
   outputBytes: number;

@@ -1,5 +1,10 @@
 import { ClipboardLinkDetector } from './ClipboardLinkDetector';
-import { RichTextSegment, tokenizeRichTextCached } from './CommentLinkHelper';
+import {
+  RichTextSegment,
+  shouldBindRichTextLinkClick,
+  shouldBindRichTextMentionClick,
+  tokenizeRichTextCached
+} from './CommentLinkHelper';
 import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
@@ -41,6 +46,7 @@ export struct RichEmoteText {
   @Prop maxWidthVal: number = 0;
   @Prop @Watch('onOverflowDepsChange') enableLinks: boolean = false;
   @Prop clickableLinks: boolean = true;
+  @Prop clickableMentions: boolean = true;
   @Prop linkColorVal: string = '';
   @Prop mentionColorVal: string = '';
   @Prop underlineLinks: boolean = false;
@@ -366,7 +372,7 @@ export struct RichEmoteText {
           SymbolSpan(this.linkSymbolOf(seg.linkKind))
             .fontSize(Math.max(12, this.fontSizeVal - 0.5))
             .fontColor([this.linkAccentColor()])
-        } else if (seg.segKind === 'link_text' && this.clickableLinks && this.onLinkClick !== undefined) {
+        } else if (seg.segKind === 'link_text' && shouldBindRichTextLinkClick(this.clickableLinks, this.onLinkClick !== undefined)) {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
@@ -385,7 +391,7 @@ export struct RichEmoteText {
             .decoration(this.underlineLinks
               ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
               : { type: TextDecorationType.None })
-        } else if (seg.segKind === 'mention_text' && this.clickableLinks && this.onLinkClick !== undefined) {
+        } else if (seg.segKind === 'mention_text' && shouldBindRichTextMentionClick(this.clickableMentions, this.onLinkClick !== undefined)) {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
@@ -419,7 +425,7 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontColor(this.resolvedTextColor())
         }
-      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.resolvedMentionColor())
+      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.resolvedMentionColor() + '_' + (this.clickableLinks ? '1' : '0') + (this.clickableMentions ? '1' : '0'))
     }
     .fontSize(this.fontSizeVal)
     .lineHeight(this.lineHeightVal)

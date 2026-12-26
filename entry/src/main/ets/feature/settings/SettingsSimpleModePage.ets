@@ -146,6 +146,7 @@ export struct SettingsSimpleModePage {
     if (id === 'quick_fav') { return $r('sys.symbol.star_fill'); }
     if (id === 'exit_confirm') { return $r('sys.symbol.exclamationmark_circle_fill'); }
     if (id === 'clear_cache') { return $r('sys.symbol.trash'); }
+    if (id === 'reset_defaults') { return $r('sys.symbol.arrow_counterclockwise'); }
     if (id === 'about') { return $r('sys.symbol.info_circle'); }
     if (id === 'privacy') { return $r('sys.symbol.lock_shield_fill'); }
     if (id === 'feedback') { return $r('sys.symbol.message_fill'); }

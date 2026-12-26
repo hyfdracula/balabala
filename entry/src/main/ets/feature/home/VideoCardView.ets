@@ -38,7 +38,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { EMPTY_WATCH_PROGRESS_DISPLAY, WatchProgressDisplay } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { VideoDetailPreview } from './VideoDetailPreviewHost';
-import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard } from './VideoCardLayoutHelper';
+import { VideoNotInterestedReason, applyVideoNotInterested, isPortraitVideoCard, markCoverDecodedReady } from './VideoCardLayoutHelper';
 
 export { VideoNotInterestedReason, applyVideoNotInterested, filterListAfterNotInterested, isPortraitVideoCard, CardRect, HomeLayoutCalc } from './VideoCardLayoutHelper';
 export { VideoCoverMoreButton } from './VideoCoverMoreButton';
@@ -108,6 +108,7 @@ export struct VideoCardView {
   @State private failedLocalFaceUrl: string = '';
   @State private latchedCoverSrc: string = '';
   @State private latchedFaceSrc: string = '';
+  @State private heroCoverHidden: boolean = false;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
   private touchDownX: number = 0;
@@ -115,8 +116,14 @@ export struct VideoCardView {
   private touchWarmed: boolean = false;
   private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
+  private readonly onHeroSourceVisChange: (hidden: boolean) => void = (hidden: boolean): void => {
+    if (this.heroCoverHidden !== hidden) {
+      this.heroCoverHidden = hidden;
+    }
+  };
 
   aboutToAppear(): void {
+    HeroTransition.registerSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.syncLatchedMedia(true);
   }
 
@@ -201,6 +208,7 @@ export struct VideoCardView {
     this.boundFaceRemote = '';
     this.latchedCoverSrc = '';
     this.latchedFaceSrc = '';
+    this.heroCoverHidden = false;
     this.syncLatchedMedia(true);
   }
 
@@ -208,6 +216,12 @@ export struct VideoCardView {
     this.menuOpen = false;
     this.dislikeMenuOpen = false;
     this.touchWarmed = false;
+    this.heroCoverHidden = false;
+  }
+
+  aboutToDisappear(): void {
+    HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
+    this.heroCoverHidden = false;
   }
 
   private onItemChange(): void {
@@ -801,6 +815,11 @@ export struct VideoCardView {
         .draggable(false)
         .backgroundColor(this.pal.surface2)
         .borderRadius(radius)
+        .onComplete((ev) => {
+          if (ev === undefined || ev.loadingStatus === 1) {
+            markCoverDecodedReady(this.resolvedCoverSrc());
+          }
+        })
         .onError(() => {
           this.handleCoverLoadError();
         })
@@ -1011,6 +1030,7 @@ export struct VideoCardView {
       }
     }
     .width('100%')
+    .opacity(this.heroCoverHidden ? 0 : 1)
   }
 
   private enterStartScale(): number {

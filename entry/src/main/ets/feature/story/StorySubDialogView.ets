@@ -47,6 +47,10 @@ import { isCommentByOwner } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  SubReplySheetBoxLayout,
+  resolveSubReplySheetBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 
 /**
  * Story 竖屏评论区「查看对话」时间线视图：
@@ -93,6 +97,7 @@ export struct StorySubDialogView {
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
 
   private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
@@ -107,6 +112,10 @@ export struct StorySubDialogView {
 
   private dialogSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 30, 36, 7);
+  }
+
+  private dialogBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 10, 4, 4, 30, 36, 7);
   }
 
   private dimColor(): string {
@@ -191,7 +200,7 @@ export struct StorySubDialogView {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.dialogSpacing().listSpace, scroller: this.scroller }) {
+        List({ space: this.dialogBox().listSpace, scroller: this.scroller }) {
           if (this.hasSubRoot) {
             ListItem() {
               Row() {
@@ -210,14 +219,20 @@ export struct StorySubDialogView {
                   }
                 }
                 .width('100%')
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .borderRadius(Tokens.rMd)
+                .padding(this.dialogBox().bannerFullBleed
+                  ? { left: this.dialogBox().padH, right: this.dialogBox().padH, top: 8, bottom: 8 }
+                  : { left: 12, right: 12, top: 8, bottom: 8 })
+                .borderRadius(this.dialogBox().bannerFullBleed ? 0 : Tokens.rMd)
                 .backgroundColor(this.ctrlBg())
-                .border(this.glassBorder())
+                .border(this.dialogBox().bannerFullBleed
+                  ? { width: { bottom: 0.5 }, color: this.dividerColor() }
+                  : this.glassBorder())
                 .alignItems(VerticalAlign.Center)
               }
               .width('100%')
-              .padding({ left: this.compact ? 14 : 16, right: this.compact ? 14 : 16, top: 8, bottom: 2 })
+              .padding(this.dialogBox().bannerFullBleed
+                ? { left: 0, right: 0, top: 0, bottom: 0 }
+                : { left: this.compact ? 14 : 16, right: this.compact ? 14 : 16, top: 8, bottom: 2 })
             }
           }
 
@@ -236,13 +251,21 @@ export struct StorySubDialogView {
                   })
                 }
                 .width('100%')
-                .padding({ left: this.dialogSpacing().padH, right: this.dialogSpacing().padH, top: 2, bottom: 2 })
+                .padding({
+                  left: this.dialogBox().padH,
+                  right: this.dialogBox().padH,
+                  top: this.dialogBox().continuous ? 6 : 2,
+                  bottom: this.dialogBox().continuous ? 6 : 2
+                })
+                .border(this.dialogBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.dividerColor() }
+                  : { width: 0, color: Color.Transparent })
               } else {
-                Row({ space: this.dialogSpacing().rowGap }) {
+                Row({ space: this.dialogBox().rowGap }) {
                   Column({ space: 4 }) {
                     CachedAvatarImage({
                       srcUrl: dc.avatar,
-                      avatarSize: this.dialogSpacing().avatarSize,
+                      avatarSize: this.dialogBox().avatarSize,
                       officialVerify: dc.officialVerify ?? -1,
                       onTap: () => {
                         this.onOpenAuthorSpace(dc);
@@ -258,7 +281,7 @@ export struct StorySubDialogView {
                   }
                   .alignItems(HorizontalAlign.Center)
 
-                  Column({ space: this.dialogSpacing().contentGap }) {
+                  Column({ space: this.dialogBox().contentGap }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                         Text(PrefsStore.formatUpName(dc.mid, dc.uname))
@@ -500,12 +523,15 @@ export struct StorySubDialogView {
                 }
                 .width('100%')
                 .padding({
-                  left: this.dialogSpacing().padH,
-                  right: this.dialogSpacing().padH,
-                  top: this.dialogSpacing().padTop,
-                  bottom: this.dialogSpacing().padBottom
+                  left: this.dialogBox().padH,
+                  right: this.dialogBox().padH,
+                  top: this.dialogBox().padTop,
+                  bottom: this.dialogBox().padBottom
                 })
                 .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? this.pal.accentSoft : Color.Transparent)
+                .border(this.dialogBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.dividerColor() }
+                  : { width: 0, color: Color.Transparent })
                 .alignItems(VerticalAlign.Top)
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {

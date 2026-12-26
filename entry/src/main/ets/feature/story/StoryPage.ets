@@ -163,7 +163,7 @@ import {
   StoryNotInterestedPlan,
   VideoNotInterestedReason
 } from '../../common/VideoNotInterestedPolicy';
-import { applyVideoNotInterested, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
+import { applyVideoNotInterested, COVER_MEMORY_READY, setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import { StoryLockOverlay } from './StoryLockOverlay';
 import { StoryMoreSheetView, storyCopyVideoLink, storyToggleWatchLaterAction } from './StoryMoreSheet';
 import {
@@ -265,6 +265,10 @@ import {
   storyScaledTopBarHostHeight
 } from '../player/PlayerControlLayout';
 import {
+  SubReplySheetChromePolicy,
+  resolveSubReplySheetChrome
+} from '../player/PlayerInfoBoxStylePolicy';
+import {
   PlayerStoryReturnBridge,
   storyCanShowMoreLandscapeFsAction,
   storyComputeLandscapeFsBtnTopY,
@@ -352,6 +356,7 @@ export struct StoryPage {
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink(StorageKeys.GLASS_STORY_RAIL_ON) glassStoryRailOn: boolean = GLASS_STORY_RAIL_ON_DEFAULT;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
@@ -545,6 +550,7 @@ export struct StoryPage {
   private heroEarlyRevealTimer: number = -1;
   private heroVisualSettleTimer: number = -1;
   private heroRevealFinishTimer: number = -1;
+  private heroPhaseTimers: number[] = [];
   private heroPopSnapSeq: number = 0;
   private popCommitted: boolean = false;
   private rootBoxW: number = 0;
@@ -4332,7 +4338,7 @@ export struct StoryPage {
       return this.commentSheetOptsCache;
     }
     const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark ||
-      this.materialQuality !== '' || this.glassStrength >= 0 || this.glassCommentOn;
+      this.materialQuality !== '' || this.glassStrength >= 0 || this.glassCommentOn || this.playerInfoBoxStyle !== '';
     const fresh: SheetOptions = _themeGuard ? this.storyCommentSheetOpts() : this.storyCommentSheetOpts();
     this.commentSheetOptsCache = fresh;
     return fresh;
@@ -4362,14 +4368,23 @@ export struct StoryPage {
     }, false, !expandedFull, true, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
     opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
     if (expandedFull) {
       const vpW: number = this.storyViewportWidth();
       if (vpW >= BREAKPOINT_SM_END) {
         opts.width = vpW;
       }
-      const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
+      const r: number = sheetChrome.overrideRadius ? sheetChrome.topRadiusVp : (this.isCompactStoryCommentSheet() ? 16 : 20);
       const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
       opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
+    } else if (sheetChrome.overrideRadius) {
+      const bottomR: number = this.isSquareOrWideCommentMode() ? sheetChrome.topRadiusVp : 0;
+      opts.radius = {
+        topLeft: sheetChrome.topRadiusVp,
+        topRight: sheetChrome.topRadiusVp,
+        bottomLeft: bottomR,
+        bottomRight: bottomR
+      };
     }
     const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
     opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
@@ -4575,6 +4590,23 @@ export struct StoryPage {
       clearTimeout(this.heroRevealFinishTimer);
       this.heroRevealFinishTimer = -1;
     }
+    if (this.heroPhaseTimers.length > 0) {
+      for (let i = 0; i < this.heroPhaseTimers.length; i++) {
+        clearTimeout(this.heroPhaseTimers[i]);
+      }
+      this.heroPhaseTimers = [];
+    }
+  }
+
+  private scheduleHeroPhaseTimer(delayMs: number, fn: () => void): void {
+    const tid: number = setTimeout(() => {
+      const idx: number = this.heroPhaseTimers.indexOf(tid);
+      if (idx >= 0) {
+        this.heroPhaseTimers.splice(idx, 1);
+      }
+      fn();
+    }, delayMs);
+    this.heroPhaseTimers.push(tid);
   }
 
   private releaseHeroPopSnap(): void {
@@ -4745,6 +4777,11 @@ export struct StoryPage {
     this.heroActive = false;
     this.heroPushSurfaceDeferred = false;
     this.heroFly.reset();
+    HeroTransition.clearHiddenSourceNode();
+    HeroTransition.resetActiveUnderlay();
+    if (!this.pageDisposed && !this.popCommitted) {
+      SafeArea.enterDarkSurface(this.darkBarToken);
+    }
     const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
     const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
     this.resetHeroShellFullWindow(winW, winH, 0, 1, 1);
@@ -4983,8 +5020,8 @@ export struct StoryPage {
       const dstRect: HeroRectVp = this.computeCardHeroStageRect(first, winW, winH, cardSnap.rect);
       const plan: StoryCardFlyerPlan = storyComputeCardFlyerPlan(cardSnap.rect, cardSnap.radiusVp, dstRect);
       const coverSrc: string = this.resolvedSlideCover(first);
-      this.resetHeroShellFullWindow(winW, winH, 0, 0, 0.96);
-      this.heroFly.armCardPushStart(coverSrc, cardSnap.rect, dstRect, plan);
+      this.resetHeroShellFullWindow(winW, winH, 0, 0, 1.0);
+      this.heroFly.armCardPushStart(coverSrc, cardSnap.rect, dstRect, plan, COVER_MEMORY_READY.has(coverSrc));
       this.heroPushSurfaceDeferred = true;
       this.heroPushStarted = false;
       this.heroPushRunning = false;
@@ -5094,6 +5131,14 @@ export struct StoryPage {
           this.heroFly.active = true;
           this.heroFly.revealing = false;
           this.heroPushLanded = false;
+          HeroTransition.setSourceNodeHidden(cardSnap.nodeId, true);
+          const pushDurMs: number = HeroTransition.playerOpenDuration();
+          const darkBarDelayMs: number = Math.max(32, Math.round(pushDurMs * 0.40));
+          this.scheduleHeroPhaseTimer(darkBarDelayMs, () => {
+            if (!this.pageDisposed && !this.popCommitted) {
+              SafeArea.enterDarkSurface(this.darkBarToken);
+            }
+          });
           const handoff: HeroPushHandoffSpec = resolveHeroPushHandoffSpec(
             Motion.currentAnimSpeed(),
             AppStorage.get<string>('motionMode')
@@ -5214,16 +5259,28 @@ export struct StoryPage {
           const startRect: HeroRectVp = this.computeCardHeroStageRect(curItem, winW, winH, targetRect);
           const plan: StoryCardFlyerPlan = storyComputeCardFlyerPlan(targetRect, targetRadius, startRect);
           const coverSrc: string = this.currentResolvedStoryCover();
+          const closeDurMs: number = HeroTransition.playerCloseDuration(false);
+          HeroTransition.setSourceNodeHidden(cardSnap.nodeId, true);
 
           this.flushStartFrame(() => {
-            this.resetHeroShellFullWindow(winW, winH, 0.40, 1, 1);
-            this.heroFly.armCardPopStart(coverSrc, startRect, plan);
+            HeroTransition.applyActiveUnderlayScale(0.972);
+            this.resetHeroShellFullWindow(winW, winH, 0.26, 1, 1);
+            this.heroFly.armCardPopStart(coverSrc, startRect, plan, COVER_MEMORY_READY.has(coverSrc));
             this.heroActive = true;
+          });
+
+          this.scheduleHeroPhaseTimer(Math.max(0, Math.round(closeDurMs * 0.82)), () => {
+            HeroTransition.clearHiddenSourceNode();
+          });
+          this.scheduleHeroPhaseTimer(Math.max(28, Math.round(closeDurMs * 0.36)), () => {
+            if (!this.pageDisposed && this.popCommitted) {
+              SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+            }
           });
 
           const fallbackMs: number = runStoryCardPopAnim(this.getUIContext(), this.heroFly, targetRect, targetRadius, plan, {
             setScrim: (a: number) => { this.heroScrimAlpha = a; },
-            hideContent: () => { this.heroContentOpacity = 0; this.heroContentScale = 0.96; },
+            hideContent: () => { this.heroContentOpacity = 0; this.heroContentScale = 1; },
             onDone: () => { done(); }
           });
           if (!finished) {
@@ -5276,7 +5333,10 @@ export struct StoryPage {
           this.heroPopDoneFn = null;
         }
         this.clearHeroTimers();
+        HeroTransition.clearHiddenSourceNode();
+        HeroTransition.resetActiveUnderlay();
         if (ok === false && this.isStillTopDestination() && !this.pageDisposed) {
+          SafeArea.enterDarkSurface(this.darkBarToken);
           this.popCommitted = false;
           this.heroPopFrozen = false;
           this.pageActive = true;
@@ -5322,7 +5382,9 @@ export struct StoryPage {
       InAppPipManager.close();
     }
     AudioPlayerManager.shared().pauseForVideoPlayerEntry();
-    SafeArea.enterDarkSurface(this.darkBarToken);
+    if (!this.heroActive || this.heroMode !== STORY_HERO_MODE_CARD) {
+      SafeArea.enterDarkSurface(this.darkBarToken);
+    }
     SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
     this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('story_' + this.keepScreenOnToken, () => {

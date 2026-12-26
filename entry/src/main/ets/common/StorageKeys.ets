@@ -164,6 +164,7 @@ export class StorageKeys {
   static readonly PLAYER_AUDIO_QUICK_TARGET: string = 'playerAudioQuickTarget';
   static readonly REMEMBER_AUDIO_ONLY_MODE: string = 'rememberAudioOnlyMode';
   static readonly AUTO_BG_LISTEN_ON_LEAVE: string = 'autoBgListenOnLeave';
+  static readonly PLAYER_PANEL_LAYOUT_MODE: string = 'playerPanelLayoutMode';
   static readonly PLAYER_SPLIT_DRAG_RESIZE_ON: string = 'playerSplitDragResizeOn';
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';

@@ -93,57 +93,63 @@ export default class EntryFormAbility extends FormExtensionAbility {
   }
 
   onAddForm(want: Want): formBindingData.FormBindingData {
-    const formId: string = this.extractParamStr(want, formInfo.FormParam.IDENTITY_KEY);
-    const formName: string = normalizeWidgetFormName(
-      want.parameters !== undefined ? want.parameters[formInfo.FormParam.NAME_KEY] : undefined
-    );
-    const dimension: string = normalizeWidgetDimension(
-      want.parameters !== undefined ? want.parameters[formInfo.FormParam.DIMENSION_KEY] : undefined,
-      WIDGET_DIM_2X4
-    );
-    const isTemp: boolean = this.isTemporaryWant(want);
+    try {
+      const formId: string = this.extractParamStr(want, formInfo.FormParam.IDENTITY_KEY);
+      const formName: string = normalizeWidgetFormName(
+        want.parameters !== undefined ? want.parameters[formInfo.FormParam.NAME_KEY] : undefined
+      );
+      const dimension: string = normalizeWidgetDimension(
+        want.parameters !== undefined ? want.parameters[formInfo.FormParam.DIMENSION_KEY] : undefined,
+        WIDGET_DIM_2X4
+      );
+      const isTemp: boolean = this.isTemporaryWant(want);
 
-    hilog.info(
-      DOMAIN,
-      TAG,
-      'onAddForm formId=%{public}s name=%{public}s dim=%{public}s temp=%{public}s',
-      formId,
-      formName,
-      dimension,
-      String(isTemp)
-    );
+      hilog.info(
+        DOMAIN,
+        TAG,
+        'onAddForm formId=%{public}s name=%{public}s dim=%{public}s temp=%{public}s',
+        formId,
+        formName,
+        dimension,
+        String(isTemp)
+      );
 
-    const existing: WidgetFormRecord | null = formId !== '' ? WidgetDataStore.findFormRecord(this.context, formId) : null;
-    const offset: number = existing !== null ? existing.pageOffset : 0;
-    if (formId !== '' && !isTemp) {
-      WidgetDataStore.upsertFormRecord(this.context, {
-        formId: formId,
-        formName: formName,
-        dimension: dimension,
-        pageOffset: offset,
-        updatedAtMs: Date.now()
-      });
-    }
-
-    const snap: WidgetSnapshot = WidgetDataStore.loadSnapshot(this.context);
-    const built: BuiltFormBinding = WidgetDataStore.buildFormBinding(
-      this.context,
-      formName,
-      dimension,
-      snap,
-      offset,
-      false
-    );
-    this.holdAddFormFiles(built.openFiles);
-
-    // 若本地快照为空/已过期，或当前可见视频尚无本地封面，异步补拉并回推 updateForm
-    if (formId !== '') {
-      const needsRefresh: boolean = this.shouldHydrateAsync(formName, dimension, snap, offset);
-      if (needsRefresh) {
-        void this.refreshFormAsync(formId, formName, dimension, offset, false);
+      const existing: WidgetFormRecord | null = formId !== '' ? WidgetDataStore.findFormRecord(this.context, formId) : null;
+      const offset: number = existing !== null ? existing.pageOffset : 0;
+      if (formId !== '' && !isTemp) {
+        WidgetDataStore.upsertFormRecord(this.context, {
+          formId: formId,
+          formName: formName,
+          dimension: dimension,
+          pageOffset: offset,
+          updatedAtMs: Date.now()
+        });
       }
+
+      const snap: WidgetSnapshot = WidgetDataStore.loadSnapshot(this.context);
+      const built: BuiltFormBinding = WidgetDataStore.buildFormBinding(
+        this.context,
+        formName,
+        dimension,
+        snap,
+        offset,
+        false
+      );
+      this.holdAddFormFiles(built.openFiles);
+
+      // 若本地快照为空/已过期，或当前可见视频尚无本地封面，异步补拉并回推 updateForm
+      if (formId !== '') {
+        const needsRefresh: boolean = this.shouldHydrateAsync(formName, dimension, snap, offset);
+        if (needsRefresh) {
+          void this.refreshFormAsync(formId, formName, dimension, offset, false);
+        }
+      }
+      return built.bindingData;
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'onAddForm fallback err code=%{public}d msg=%{public}s', err.code ?? -1, err.message ?? '');
+      return formBindingData.createFormBindingData({});
     }
-    return built.bindingData;
   }
 
   private shouldHydrateAsync(formName: string, dimension: string, snap: WidgetSnapshot, offset: number): boolean {

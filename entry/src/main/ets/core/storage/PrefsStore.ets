@@ -1,5 +1,6 @@
 import preferences from '@ohos.data.preferences';
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import {
   AccountProfile,
@@ -194,6 +195,14 @@ import {
   ExitConfirmMode,
   normalizeExitConfirmMode
 } from '../../common/ExitConfirmPolicy';
+import {
+  PLAYER_PANEL_LAYOUT_AUTO,
+  PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
+  PLAYER_PANEL_LAYOUT_DEFAULT,
+  PlayerPanelLayoutMode,
+  normalizePlayerPanelLayoutMode,
+  playerPanelLayoutModeToLegacyBool
+} from '../../feature/player/PlayerPanelLayoutPolicy';
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
 import {
@@ -213,6 +222,7 @@ import {
   normalizeShowControlsOnAutoPlay
 } from '../../feature/player/PlayerControlsVisibilityPolicy';
 import { Haptics } from '../../common/Haptics';
+import { filterValidHomeSnapshotRecords } from '../../common/StartupResiliencePolicy';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
   GLASS_COMMENT_ON_DEFAULT,
@@ -220,6 +230,7 @@ import {
   GLASS_SHEET_ON_DEFAULT,
   GLASS_STORY_RAIL_ON_DEFAULT,
   GLASS_TOP_BAR_ON_DEFAULT,
+  Mat,
   PLAYER_GLASS_TIER_DEFAULT,
   PlayerGlassTier,
   TOP_BAR_MASK_DEFAULT,
@@ -328,10 +339,28 @@ import {
   sanitizeBackupFontPath,
   serializeAudioQueueSnapshot
 } from './PrefsBackupHelper';
+import {
+  PrefsResetOptions,
+  PrefsResetSummary,
+  buildResetAppSettings,
+  defaultPrefsResetOptions,
+  formatResetCategoryBreakdown,
+  formatResetModifiedBadge,
+  formatResetResultToast,
+  normalizePrefsResetOptions,
+  summarizeResetImpact
+} from './PrefsResetHelper';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from '../../common/Mat';
 export { BottomBarMaskStyle, BOTTOM_BAR_MASK_DEFAULT, normalizeBottomBarMaskStyle } from '../../common/SafeAreaReservePolicy';
 export { StorageKeys } from '../../common/StorageKeys';
+export {
+  PrefsResetOptions,
+  PrefsResetSummary,
+  defaultPrefsResetOptions,
+  formatResetCategoryBreakdown,
+  formatResetModifiedBadge
+} from './PrefsResetHelper';
 export {
   applyDanmakuPresetTo,
   detectDanmakuPreset,
@@ -358,6 +387,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'wifi_download',
   'exit_confirm',
   'clear_cache',
+  'reset_defaults',
   'about',
   'privacy',
   'feedback',
@@ -371,7 +401,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download',
-  'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache',
+  'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
 
@@ -450,6 +480,18 @@ export interface CloudBackupImportResult {
   errorMsg: string;
   warningMsg?: string;
   strategy?: BackupImportStrategy;
+}
+
+export interface PrefsResetExecutionResult {
+  ok: boolean;
+  resetFieldCount: number;
+  clearedExternalRules: boolean;
+  iconResetAttempted: boolean;
+  iconResetOk: boolean;
+  iconResetErrorCode: number;
+  widgetDataSourceChanged: boolean;
+  nextWidgetDataSource: WidgetDataSource;
+  toastText: string;
 }
 
 export interface BlockedUpEntry extends LocalBlacklistRecordLike {
@@ -644,7 +686,8 @@ export interface AppSettings extends DockCustomSnapshot {
   autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
   autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
-  playerBottomDualColumn: boolean; // 折叠屏/大屏展开态视频下方启用双栏排版：左简介与推荐、右评论区（默认关闭）
+  playerPanelLayoutMode: PlayerPanelLayoutMode; // 大屏/折叠屏播放页信息区布局模式：'auto' 按窗口宽度三态自适应（默认）| 'bottom_dual' 宽屏优先下方双栏 | 'single' 仅宽屏分栏（关闭下方双栏）
+  playerBottomDualColumn: boolean; // 兼容旧版派生字段（与 playerPanelLayoutMode === 'bottom_dual' 同步）
   playerWideSplitRatio: number; // 三折叠/平板横屏左右分栏时左侧视频区宽度占比（0=自动对齐官方 67.5%，否则 [0.48, 0.78]）
   playerSplitDragResizeOn: boolean; // 左右分栏与下方双栏交界处显示可拖拽分割手柄，按住左右滑动实时调节评论区大小（默认关闭，保持原有静态分栏）
   playerDualSplitRatio: number; // 折叠屏/大屏下方双栏左侧简介区宽度占比（0=默认 48%:52%，否则 [0.34, 0.64]）
@@ -1078,6 +1121,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotatePlayerMigratedV2: true,
     autoRotateIgnoreSysLock: false,
     autoRotateLargeScreenFullscreen: false,
+    playerPanelLayoutMode: PLAYER_PANEL_LAYOUT_DEFAULT,
     playerBottomDualColumn: false,
     playerWideSplitRatio: 0,
     playerSplitDragResizeOn: false,
@@ -1436,6 +1480,7 @@ export class PrefsStore {
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
   private static cachedBlockedMids: number[] | null = null;
+  private static cachedBlockedKeywords: string[] | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
   private static homeSnapshotSyncHook: ((items: VideoCardItem[]) => void) | null = null;
@@ -1491,6 +1536,7 @@ export class PrefsStore {
     PrefsStore.cachedProgressMap = null;
     PrefsStore.cachedLocalHistory = null;
     PrefsStore.cachedBlockedMids = null;
+    PrefsStore.cachedBlockedKeywords = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
 
@@ -1930,6 +1976,12 @@ export class PrefsStore {
           def.autoRotateLargeScreenFullscreen
         );
         out.playerBottomDualColumn = mergeBool('playerBottomDualColumn', def.playerBottomDualColumn);
+        const rawPanelLayoutMode: Object | undefined = parsed['playerPanelLayoutMode'];
+        out.playerPanelLayoutMode = normalizePlayerPanelLayoutMode(
+          typeof rawPanelLayoutMode === 'string' ? rawPanelLayoutMode : undefined,
+          out.playerBottomDualColumn
+        );
+        out.playerBottomDualColumn = playerPanelLayoutModeToLegacyBool(out.playerPanelLayoutMode);
         out.playerWideSplitRatio = normalizeWideSplitRatio(mergeNum('playerWideSplitRatio', def.playerWideSplitRatio));
         out.playerSplitDragResizeOn = mergeBool('playerSplitDragResizeOn', def.playerSplitDragResizeOn);
         out.playerDualSplitRatio = normalizeDualSplitRatio(mergeNum('playerDualSplitRatio', def.playerDualSplitRatio));
@@ -2871,6 +2923,19 @@ export class PrefsStore {
     next.pinchFullscreenMode = normalizePinchFullscreenMode(next.pinchFullscreenMode);
     next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
     next.localBlacklistSort = normalizeLocalBlacklistSort(next.localBlacklistSort);
+    const prevLayoutMode: PlayerPanelLayoutMode = PrefsStore.cachedSettings.playerPanelLayoutMode;
+    const prevDualBool: boolean = PrefsStore.cachedSettings.playerBottomDualColumn;
+    if (next.playerPanelLayoutMode === prevLayoutMode && next.playerBottomDualColumn !== prevDualBool) {
+      next.playerPanelLayoutMode = next.playerBottomDualColumn
+        ? PLAYER_PANEL_LAYOUT_BOTTOM_DUAL
+        : PLAYER_PANEL_LAYOUT_AUTO;
+    } else {
+      next.playerPanelLayoutMode = normalizePlayerPanelLayoutMode(
+        next.playerPanelLayoutMode,
+        next.playerBottomDualColumn
+      );
+    }
+    next.playerBottomDualColumn = playerPanelLayoutModeToLegacyBool(next.playerPanelLayoutMode);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
     next.playerDualSplitRatio = normalizeDualSplitRatio(next.playerDualSplitRatio);
     next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
@@ -3257,7 +3322,12 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
     AppStorage.setOrCreate(StorageKeys.PIP_HIDE_DANMAKU, cfg.pipHideDanmaku);
-    AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
+    const resolvedPanelLayoutMode: PlayerPanelLayoutMode = normalizePlayerPanelLayoutMode(
+      cfg.playerPanelLayoutMode,
+      cfg.playerBottomDualColumn
+    );
+    AppStorage.setOrCreate(StorageKeys.PLAYER_PANEL_LAYOUT_MODE, resolvedPanelLayoutMode);
+    AppStorage.setOrCreate('playerBottomDualColumn', playerPanelLayoutModeToLegacyBool(resolvedPanelLayoutMode));
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
@@ -3700,8 +3770,8 @@ export class PrefsStore {
       return [];
     }
     try {
-      const arr = JSON.parse(raw) as VideoCardItem[];
-      const out: VideoCardItem[] = Array.isArray(arr) ? arr : [];
+      const arr = JSON.parse(raw) as Object;
+      const out: VideoCardItem[] = filterValidHomeSnapshotRecords<VideoCardItem>(arr);
       PrefsStore.cachedHomeSnap = out;
       PrefsStore.cachedHomeSnapCtx = savedCtx;
       return out.slice();
@@ -3855,20 +3925,30 @@ export class PrefsStore {
   }
 
   static loadBlockedKeywords(): string[] {
+    if (PrefsStore.cachedBlockedKeywords !== null) {
+      return PrefsStore.cachedBlockedKeywords.slice();
+    }
     const raw: string = PrefsStore.getStr('blocked_keywords', '');
     if (raw === '') {
+      PrefsStore.cachedBlockedKeywords = [];
       return [];
     }
     try {
       const arr = JSON.parse(raw) as string[];
-      return Array.isArray(arr) ? arr : [];
+      const out: string[] = Array.isArray(arr) ? arr.slice() : [];
+      PrefsStore.cachedBlockedKeywords = out;
+      return out.slice();
     } catch (_e) {
+      PrefsStore.cachedBlockedKeywords = [];
       return [];
     }
   }
 
   static saveBlockedKeywords(list: string[]): void {
-    PrefsStore.putStr('blocked_keywords', JSON.stringify(list));
+    const clean: string[] = Array.isArray(list) ? list.slice() : [];
+    PrefsStore.cachedBlockedKeywords = clean.slice();
+    PrefsStore.putStr('blocked_keywords', JSON.stringify(clean));
+    PrefsStore.flushPrefSync();
   }
 
   static videoFeedbackKey(item: VideoCardItem): string {
@@ -5102,17 +5182,120 @@ export class PrefsStore {
     return Object.keys(defaultAppSettings());
   }
 
-  private static applyImportedVisualState(prev: AppSettings, restored: AppSettings): void {
-    if (restored.accentId !== prev.accentId) {
-      applyAccentColor(restored.accentId);
+  private static applyImportedVisualState(prev: AppSettings, next: AppSettings): void {
+    const materialChanged: boolean = next.materialQuality !== prev.materialQuality ||
+      next.hdsOn !== prev.hdsOn ||
+      next.dockGlassStrength !== prev.dockGlassStrength ||
+      next.playerGlassTier !== prev.playerGlassTier ||
+      next.topBarMaskStyle !== prev.topBarMaskStyle ||
+      next.glassTopBarOn !== prev.glassTopBarOn ||
+      next.glassDockOn !== prev.glassDockOn ||
+      next.glassStoryRailOn !== prev.glassStoryRailOn ||
+      next.glassCommentOn !== prev.glassCommentOn ||
+      next.glassSheetOn !== prev.glassSheetOn;
+    if (materialChanged) {
+      Mat.invalidate();
     }
-    if (restored.pureBlackDark !== prev.pureBlackDark) {
-      applyPureBlackDark(restored.pureBlackDark);
+    if (next.accentId !== prev.accentId) {
+      applyAccentColor(next.accentId);
+    }
+    if (next.pureBlackDark !== prev.pureBlackDark) {
+      applyPureBlackDark(next.pureBlackDark);
     }
     const prevMode: string = normalizeThemeMode(prev.themeMode);
-    const nextMode: string = normalizeThemeMode(restored.themeMode);
+    const nextMode: string = normalizeThemeMode(next.themeMode);
     if (nextMode !== prevMode) {
       AppStorage.setOrCreate('themeReq', nextMode + '|' + Date.now());
+    }
+  }
+
+  /** 统计当前偏好配置偏离出厂默认值的项数与分域明细，供设置页角标与恢复确认抽屉实时展示 */
+  static inspectResetDefaults(options?: PrefsResetOptions): PrefsResetSummary {
+    const opts: PrefsResetOptions = normalizePrefsResetOptions(options);
+    return summarizeResetImpact(
+      PrefsStore.settings(),
+      defaultAppSettings(),
+      opts,
+      PrefsStore.loadBlockedMids().length,
+      PrefsStore.loadBlockedKeywords().length
+    );
+  }
+
+  /**
+   * 同步恢复默认设置（绝不退出登录、绝不删除观看历史/离线缓存/笔记/AI 总结记录/歌单/隐私同意状态）：
+   * - 默认保留个人黑白名单、屏蔽词、UP 备注与 WebDAV/API 密钥，可通过 options 按需一并清空；
+   * - 同步复位辅助 UI 偏好键并即时刷新主题、强调色、纯黑模式、材质缓存与全局缩放，免重启秒生效。
+   */
+  static resetToDefaults(options?: PrefsResetOptions): PrefsResetExecutionResult {
+    const opts: PrefsResetOptions = normalizePrefsResetOptions(options);
+    const prev: AppSettings = JSON.parse(JSON.stringify(PrefsStore.settings())) as AppSettings;
+    const prevWidgetSource: WidgetDataSource = normalizeWidgetDataSource(prev.widgetDataSource);
+    const summary: PrefsResetSummary = PrefsStore.inspectResetDefaults(opts);
+    const next: AppSettings = buildResetAppSettings(prev, defaultAppSettings(), opts);
+
+    let clearedExternalRules: boolean = false;
+    if (!opts.keepPersonalRules) {
+      const hadExt: boolean = PrefsStore.loadBlockedMids().length > 0 || PrefsStore.loadBlockedKeywords().length > 0;
+      PrefsStore.saveBlockedMids([]);
+      PrefsStore.saveBlockedKeywords([]);
+      clearedExternalRules = hadExt;
+    }
+
+    // 同步复位散落于 app_settings_v2 之外的轻量界面偏好键（不触碰登录态、历史、缓存、笔记与歌单）
+    PrefsStore.saveBangumiEpisodeSortDesc(false);
+    PrefsStore.saveHistoryLocalOnly(false);
+    PrefsStore.saveBigImgQuality('orig');
+
+    PrefsStore.saveSettings(next);
+    const saved: AppSettings = PrefsStore.settings();
+    PrefsStore.applyImportedVisualState(prev, saved);
+    const nextWidgetSource: WidgetDataSource = normalizeWidgetDataSource(saved.widgetDataSource);
+
+    return {
+      ok: true,
+      resetFieldCount: summary.totalModified,
+      clearedExternalRules: clearedExternalRules,
+      iconResetAttempted: false,
+      iconResetOk: true,
+      iconResetErrorCode: 0,
+      widgetDataSourceChanged: nextWidgetSource !== prevWidgetSource,
+      nextWidgetDataSource: nextWidgetSource,
+      toastText: formatResetResultToast(summary, opts, false)
+    };
+  }
+
+  /**
+   * 异步恢复默认设置：在同步重置全部应用内设置的基础上，若当前使用了自定义桌面图标，
+   * 同步尝试通过系统 API 切回经典默认图标；若受系统自定义主题或分身限制失败则如实保持 appIcon 字段并给出提示。
+   */
+  static async resetToDefaultsAsync(options?: PrefsResetOptions): Promise<PrefsResetExecutionResult> {
+    const opts: PrefsResetOptions = normalizePrefsResetOptions(options);
+    const prevIcon: string = PrefsStore.settings().appIcon.trim();
+    const summaryBefore: PrefsResetSummary = PrefsStore.inspectResetDefaults(opts);
+    const res: PrefsResetExecutionResult = PrefsStore.resetToDefaults(opts);
+    if (prevIcon === '') {
+      return res;
+    }
+    res.iconResetAttempted = true;
+    try {
+      await bundleManager.setAlternateIcon('');
+      res.iconResetOk = true;
+      return res;
+    } catch (e) {
+      const err = e as BusinessError;
+      if (err.code === 17700309) {
+        res.iconResetOk = true;
+        return res;
+      }
+      res.iconResetOk = false;
+      res.iconResetErrorCode = err.code !== undefined ? err.code : -1;
+      const cur: AppSettings = PrefsStore.settings();
+      if (cur.appIcon !== prevIcon) {
+        cur.appIcon = prevIcon;
+        PrefsStore.saveSettings(cur);
+      }
+      res.toastText = formatResetResultToast(summaryBefore, opts, true);
+      return res;
     }
   }
 

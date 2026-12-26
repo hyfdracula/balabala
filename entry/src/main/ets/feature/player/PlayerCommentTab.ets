@@ -53,6 +53,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   PlayerCommentBoxLayout,
+  resolveCommentChipRadius,
   resolvePlayerCommentBoxLayout
 } from './PlayerInfoBoxStylePolicy';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -557,7 +558,8 @@ struct PlayerCommentRowCard {
             isUpCommentFn: this.isUpCommentFn,
             onOpenSubReplies: (targetSub?: CommentItem) => {
               this.onOpenSubRepliesRow(this.row, targetSub);
-            }
+            },
+            onLinkClick: this.onOpenCommentLink
           })
         }
       }
@@ -645,6 +647,10 @@ export struct PlayerCommentSortBarView {
     );
   }
 
+  private sortChipRadius(): number {
+    return resolveCommentChipRadius(this.playerInfoBoxStyle);
+  }
+
   build() {
     Row({ space: 6 }) {
       Row({ space: this.isCompactSplit ? 4 : 6 }) {
@@ -655,7 +661,7 @@ export struct PlayerCommentSortBarView {
           .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.sortChipRadius())
           .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
           .flexShrink(0)
           .onClick(() => {
@@ -671,7 +677,7 @@ export struct PlayerCommentSortBarView {
           .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.sortChipRadius())
           .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
           .flexShrink(0)
           .onClick(() => {
@@ -711,7 +717,7 @@ export struct PlayerCommentSortBarView {
             .padding(this.isCompactSplit
               ? 0
               : { left: 8, right: 9, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.sortChipRadius())
             .backgroundColor((this.videoCollapsed || this.isShortPanel) ? this.pal.accentSoft : this.pal.surface2)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -744,7 +750,7 @@ export struct PlayerCommentSortBarView {
             .padding(this.isCompactSplit
               ? 0
               : { left: 8, right: 9, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.sortChipRadius())
             .backgroundColor(this.pal.accentSoft)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -769,7 +775,7 @@ export struct PlayerCommentSortBarView {
                 .maxLines(1)
             }
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.sortChipRadius())
             .backgroundColor(this.pal.accentSoft)
             .flexShrink(0)
             .alignItems(VerticalAlign.Center)

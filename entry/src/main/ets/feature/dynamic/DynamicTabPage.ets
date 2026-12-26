@@ -65,8 +65,7 @@ import {
   resolveChargedCommentToastText
 } from '../../core/comment/ChargedCommentRules';
 import {
-  FlatCommentSpacingMetrics,
-  resolveFlatCommentSpacing
+  normalizeCommentCardSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   COMMENT_LONG_PRESS_DURATION_MS,
@@ -107,8 +106,12 @@ import {
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 import {
   DynamicFeedBoxLayout,
+  SubReplySheetBoxLayout,
+  SubReplySheetChromePolicy,
   resolveDynamicFeedBoxLayout,
-  resolvePlayerPanelUsesSurfaceBg
+  resolvePlayerPanelUsesSurfaceBg,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import { cloneDynamicItemWithStat, computeResolvedLikeCount, DynamicStatStore } from './DynamicStatStore';
 import { DynamicUnreadCoordinator } from './DynamicUnreadCoordinator';
@@ -3697,7 +3700,7 @@ export struct DynamicTabPage {
 
   @Builder
   commentSheetBuilder() {
-    Column({ space: 10 }) {
+    Column({ space: this.commentSheetBox().continuous ? 0 : 10 }) {
       Row({ space: 8 }) {
         Text('动态评论')
           .fontSize(Tokens.fsSection)
@@ -3710,7 +3713,7 @@ export struct DynamicTabPage {
             .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(this.commentSortMode === 3 ? this.pal.accent : this.pal.dim2)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.commentSheetBox().chipRadius)
             .backgroundColor(this.commentSortMode === 3 ? this.pal.accentSoft : this.pal.surface2)
             .onClick(() => {
               if (this.commentSortMode !== 3 && this.commentTarget !== null) {
@@ -3724,7 +3727,7 @@ export struct DynamicTabPage {
             .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(this.commentSortMode === 2 ? this.pal.accent : this.pal.dim2)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.commentSheetBox().chipRadius)
             .backgroundColor(this.commentSortMode === 2 ? this.pal.accentSoft : this.pal.surface2)
             .onClick(() => {
               if (this.commentSortMode !== 2 && this.commentTarget !== null) {
@@ -3736,7 +3739,15 @@ export struct DynamicTabPage {
         }
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 6 })
+      .padding({
+        left: this.commentSheetBox().continuous ? this.commentSheetBox().padH : 16,
+        right: this.commentSheetBox().continuous ? this.commentSheetBox().padH : 16,
+        top: 6,
+        bottom: this.commentSheetBox().continuous ? 10 : 0
+      })
+      .border(this.commentSheetBox().showBottomDivider
+        ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+        : { width: 0, color: Color.Transparent })
 
       if (this.commentTarget !== null) {
         DafeiyuCommentBanner({
@@ -3770,7 +3781,7 @@ export struct DynamicTabPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.commentSheetSpacing().listSpace }) {
+        List({ space: this.commentSheetBox().listSpace }) {
           LazyForEach(this.commentsDs, (c: CommentItem) => {
             ListItem() {
               if (this.isAiFolded(c)) {
@@ -3785,12 +3796,20 @@ export struct DynamicTabPage {
                   })
                 }
                 .width('100%')
-                .padding({ left: this.commentSheetSpacing().padH, right: this.commentSheetSpacing().padH, top: 2, bottom: 2 })
+                .padding({
+                  left: this.commentSheetBox().padH,
+                  right: this.commentSheetBox().padH,
+                  top: this.commentSheetBox().continuous ? 6 : 2,
+                  bottom: this.commentSheetBox().continuous ? 6 : 2
+                })
+                .border(this.commentSheetBox().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                  : { width: 0, color: Color.Transparent })
               } else {
-              Row({ space: this.commentSheetSpacing().rowGap }) {
+              Row({ space: this.commentSheetBox().rowGap }) {
                 VerifiedAvatarView({
                   srcUrl: c.avatar,
-                  avatarSize: this.commentSheetSpacing().avatarSize,
+                  avatarSize: this.commentSheetBox().avatarSize,
                   officialVerify: c.officialVerify ?? -1,
                   onTap: () => {
                     this.openCommentSheetAuthorSpace(c);
@@ -3798,7 +3817,7 @@ export struct DynamicTabPage {
                 })
                   .id('dyntab_comment_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                Column({ space: this.commentSheetSpacing().contentGap }) {
+                Column({ space: this.commentSheetBox().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -3977,11 +3996,14 @@ export struct DynamicTabPage {
               .width('100%')
               .alignItems(VerticalAlign.Top)
               .padding({
-                left: this.commentSheetSpacing().padH,
-                right: this.commentSheetSpacing().padH,
-                top: this.commentSheetSpacing().padTop,
-                bottom: this.commentSheetSpacing().padBottom
+                left: this.commentSheetBox().padH,
+                right: this.commentSheetBox().padH,
+                top: this.commentSheetBox().padTop,
+                bottom: this.commentSheetBox().padBottom
               })
+              .border(this.commentSheetBox().showBottomDivider
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : { width: 0, color: Color.Transparent })
               .onTouch((ev: TouchEvent) => {
                 if (ev.type === TouchType.Down) {
                   markCommentCardTouchDown(this.quickCommentCopyTapGuard);
@@ -4232,8 +4254,18 @@ export struct DynamicTabPage {
     .alignItems(HorizontalAlign.Start)
   }
 
-  private commentSheetSpacing(): FlatCommentSpacingMetrics {
-    return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 34, 34, 6);
+  private commentSheetBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(
+      this.playerInfoBoxStyle,
+      normalizeCommentCardSpacing(this.commentCardSpacing),
+      16,
+      10,
+      4,
+      4,
+      34,
+      34,
+      6
+    );
   }
 
   private liveBannerUpForSlot(slotId: number): DynamicUpItem | null {
@@ -5037,14 +5069,21 @@ export struct DynamicTabPage {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
   }
 
-  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void, isCommentSheet: boolean = false): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
     const _sheet: boolean = this.glassSheetOn;
     if (_dark && _qual === '__unused__' && !_sheet) {
       return {};
     }
-    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    if (isCommentSheet) {
+      const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
+      if (sheetChrome.overrideRadius) {
+        opts.radius = { topLeft: sheetChrome.topRadiusVp, topRight: sheetChrome.topRadiusVp, bottomLeft: 0, bottomRight: 0 };
+      }
+    }
+    return opts;
   }
 
   build() {
@@ -5409,7 +5448,7 @@ export struct DynamicTabPage {
           this.commentSheetBuilder(),
           this.buildSheetOpts('68%', () => {
             this.commentSheetOpen = false;
-          })
+          }, true)
         )
 
       // 独立 0x0 锚点挂载发动态 / 转发半模态

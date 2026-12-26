@@ -35,6 +35,7 @@ public:
     virtual void Resize(int32_t widthPx, int32_t heightPx) = 0;
     virtual void SetPaused(bool paused) = 0;
     virtual bool HasError() const = 0;
+    virtual int32_t LastError() const = 0;
     virtual void StopAndCleanup() = 0;
 };
 
@@ -47,6 +48,7 @@ public:
     void Resize(int32_t widthPx, int32_t heightPx) override;
     void SetPaused(bool paused) override;
     bool HasError() const override;
+    int32_t LastError() const override;
     void StopAndCleanup() override;
 
 private:
@@ -85,6 +87,7 @@ public:
     void ResizeSession(int32_t sessionId, int32_t widthPx, int32_t heightPx);
     void SetPaused(int32_t sessionId, bool paused);
     bool HasError(int32_t sessionId);
+    int32_t LastError(int32_t sessionId);
     void DestroySession(int32_t sessionId);
 
 private:

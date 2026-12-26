@@ -38,6 +38,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import {
   AppSettings,
+  formatResetModifiedBadge,
   gesturePresetDisplayName,
   PrefsStore
 } from '../../core/storage/PrefsStore';
@@ -79,6 +80,7 @@ import {
   shouldShowSettingsHeaderSearchBtn,
   StoryAutoModeToggleUpdate
 } from './SettingsSearchRules';
+import { SettingsResetSheet } from './SettingsResetSheet';
 import {
   OptionSheetContent,
   PickOption,
@@ -162,6 +164,8 @@ export struct SettingsPage {
   @State private linkGuideSheetOpen: boolean = false;
   @State private legalSheetOpen: boolean = false;
   @State private legalKind: LegalDocKind = 'privacy';
+  @State private resetSheetOpen: boolean = false;
+  @State private modifiedSettingsCount: number = 0;
   @State private entered: boolean = true;
   @State private bloomSettled: boolean = true;
 
@@ -255,7 +259,8 @@ export struct SettingsPage {
       this.exitConfirmSheetOpen ||
       this.aboutSheetOpen ||
       this.linkGuideSheetOpen ||
-      this.legalSheetOpen;
+      this.legalSheetOpen ||
+      this.resetSheetOpen;
   }
 
   private closeAllSheets(): void {
@@ -264,6 +269,7 @@ export struct SettingsPage {
     this.aboutSheetOpen = false;
     this.linkGuideSheetOpen = false;
     this.legalSheetOpen = false;
+    this.resetSheetOpen = false;
   }
 
   private tryConsumeInPageBack(): boolean {
@@ -291,6 +297,7 @@ export struct SettingsPage {
 
   private syncFromStore(): void {
     this.cfg = PrefsStore.settings();
+    this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
     this.lastRev = this.settingsRev;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
     const cachedBytes: number = NetUtil.peekCachedCacheBytes();
@@ -319,6 +326,7 @@ export struct SettingsPage {
     PrefsStore.saveSettings(s);
     this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+    this.modifiedSettingsCount = PrefsStore.inspectResetDefaults().totalModified;
   }
 
   private useBloom(): boolean {
@@ -531,6 +539,7 @@ export struct SettingsPage {
     this.cacheSheetOpen = false;
     this.aboutSheetOpen = false;
     this.linkGuideSheetOpen = false;
+    this.resetSheetOpen = false;
     this.getUIContext().animateTo(Motion.readingOpts(this.animationSpeed), () => {
       this.simpleSettingsMode = v;
     });
@@ -624,6 +633,8 @@ export struct SettingsPage {
         this.legalSheetOpen = true;
       } else if (plan.sheetTarget === 'link_guide') {
         this.linkGuideSheetOpen = true;
+      } else if (plan.sheetTarget === 'reset_defaults') {
+        this.resetSheetOpen = true;
       }
       return;
     }
@@ -983,6 +994,22 @@ export struct SettingsPage {
   }
 
   @Builder
+  resetDefaultsSheet() {
+    SettingsResetSheet({
+      showBackupShortcut: true,
+      onOpenBackup: () => {
+        this.stack.pushPathByName('settings_webdav', null);
+      },
+      onResetDone: () => {
+        this.syncFromStore();
+      },
+      onClose: () => {
+        this.resetSheetOpen = false;
+      }
+    })
+  }
+
+  @Builder
   pageTopBar() {
     SettingsHeader({
       title: '设置',
@@ -1128,6 +1155,19 @@ export struct SettingsPage {
                         }
                       })
                         .id('settings_search_exit_confirm_row')
+                    } else if (it.route === '__reset_defaults__') {
+                      SettingsLinkRow({
+                        icon: $r('sys.symbol.arrow_counterclockwise'),
+                        title: '恢复默认设置',
+                        subtitle: '一键重置全部偏好为出厂默认（可选保留屏蔽规则与密钥，不退出账号）',
+                        valueText: formatResetModifiedBadge(this.modifiedSettingsCount),
+                        danger: true,
+                        showArrow: true,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        }
+                      })
+                        .id('settings_search_reset_defaults_row')
                     } else {
                       SettingsLinkRow({
                         icon: $r('sys.symbol.magnifyingglass'),
@@ -1895,7 +1935,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
-                'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'
+                'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
               ])) {
                 SettingsGroupTitle({
                   label: '同步与通用',
@@ -2103,6 +2143,24 @@ export struct SettingsPage {
                         Toast.ok('已清理应用缓存与临时快照');
                       }
                     })
+                  }
+                  if (this.isRowVis('reset_defaults')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.arrow_counterclockwise'),
+                      title: '恢复默认设置',
+                      subtitle: '一键重置全部偏好为出厂默认（不退出账号、不删历史与缓存）',
+                      valueText: formatResetModifiedBadge(this.modifiedSettingsCount),
+                      danger: true,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onTap: () => {
+                        this.resetSheetOpen = true;
+                      }
+                    })
+                      .id('settings_reset_defaults_row')
                   }
                 }
                 .width('100%')
@@ -2365,6 +2423,13 @@ export struct SettingsPage {
           .bindSheet($$this.legalSheetOpen, this.legalDocSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, () => {
             this.legalSheetOpen = false;
           }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.resetSheetOpen, this.resetDefaultsSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.resetSheetOpen = false;
+          }, false, true, false, undefined, this.pal))
       }
       .width('100%')
       .height('100%')

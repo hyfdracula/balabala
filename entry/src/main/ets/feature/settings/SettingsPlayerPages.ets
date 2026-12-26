@@ -141,6 +141,17 @@ import {
   formatIntroWrapChipsSubtitle,
   formatIntroWrapChipsToast
 } from '../player/PlayerIntroChipLayoutHelpers';
+import {
+  PLAYER_PANEL_LAYOUT_AUTO,
+  PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
+  PLAYER_PANEL_LAYOUT_SINGLE,
+  PlayerPanelLayoutMode,
+  normalizePlayerPanelLayoutMode,
+  playerPanelLayoutModeShortLabel,
+  playerPanelLayoutModeSubtitle,
+  playerPanelLayoutModeToast,
+  playerPanelLayoutModeToLegacyBool
+} from '../player/PlayerPanelLayoutPolicy';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsShortLabel } from './SettingsSearchRules';
@@ -150,6 +161,7 @@ import {
   PickOption,
   qualityShortName,
   SettingsBottomSpacer,
+  SettingsChipSelectorRow,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -230,6 +242,12 @@ const DUAL_SPLIT_RATIO_OPTS: PickOption[] = [
   { id: '0.42', label: '宽评论区（42% : 58%）', desc: '适度加宽评论区，兼顾左侧简介与相关推荐可读性' },
   { id: '0.52', label: '均衡（52% : 48%）', desc: '简介与评论区接近等宽展示' },
   { id: '0.58', label: '宽简介区（58% : 42%）', desc: '加宽左侧简介与相关推荐，右侧评论区紧凑展示' }
+];
+
+const PLAYER_PANEL_LAYOUT_MODE_OPTS: PickOption[] = [
+  { id: PLAYER_PANEL_LAYOUT_AUTO, label: playerPanelLayoutModeShortLabel(PLAYER_PANEL_LAYOUT_AUTO) },
+  { id: PLAYER_PANEL_LAYOUT_BOTTOM_DUAL, label: playerPanelLayoutModeShortLabel(PLAYER_PANEL_LAYOUT_BOTTOM_DUAL) },
+  { id: PLAYER_PANEL_LAYOUT_SINGLE, label: playerPanelLayoutModeShortLabel(PLAYER_PANEL_LAYOUT_SINGLE) }
 ];
 
 const ASPECT_MODE_OPTS: PickOption[] = [
@@ -4313,19 +4331,27 @@ export struct SettingsPlayerPage {
                 })
                   .id('settings_hide_triple_btn_toggle')
                 SettingsDivider()
-                SettingsToggleRow({
+                SettingsChipSelectorRow({
                   icon: $r('sys.symbol.uiwindow_split_1x2'),
-                  title: '大屏 / 折叠屏下方双栏布局',
-                  subtitle: '展开屏、平板或 PC 宽视口下视频区下方采用双栏：左简介与推荐、右评论区；关闭时宽横屏保持左右分栏（默认关闭，单屏窄视口、极矮窗与直播间不受影响）',
-                  isOn: this.cfg.playerBottomDualColumn,
+                  title: '大屏 / 折叠屏播放页布局',
+                  subtitle: playerPanelLayoutModeSubtitle(
+                    normalizePlayerPanelLayoutMode(this.cfg.playerPanelLayoutMode, this.cfg.playerBottomDualColumn)
+                  ),
+                  options: PLAYER_PANEL_LAYOUT_MODE_OPTS,
+                  selectedId: normalizePlayerPanelLayoutMode(this.cfg.playerPanelLayoutMode, this.cfg.playerBottomDualColumn),
+                  idPrefix: 'settings_panel_layout_mode',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.playerBottomDualColumn = v; });
-                    Toast.ok(v ? '已开启大屏/PC下方双栏布局' : '已关闭下方双栏，宽横屏恢复左右分栏');
+                  onPick: (id: string) => {
+                    const nextMode: PlayerPanelLayoutMode = normalizePlayerPanelLayoutMode(id, false);
+                    this.save((c: AppSettings) => {
+                      c.playerPanelLayoutMode = nextMode;
+                      c.playerBottomDualColumn = playerPanelLayoutModeToLegacyBool(nextMode);
+                    });
+                    Toast.ok(playerPanelLayoutModeToast(nextMode));
                   }
                 })
-                  .id('settings_bottom_dual_column_toggle')
+                  .id('settings_player_panel_layout_mode')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
@@ -4388,7 +4414,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
                   title: '大屏分栏视频区比例',
-                  subtitle: '三折叠展开态、平板与 PC 横屏左右分栏时视频与评论区宽度占比（未开启下方双栏时生效；开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
+                  subtitle: '三折叠展开态、平板与 PC 宽横屏左右分栏时视频与评论区宽度占比（自动适配与仅宽屏分栏模式下生效；开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
                   valueText: this.wideSplitRatioSummaryText(),
                   showArrow: false,
                   entered: this.entered,
@@ -4400,7 +4426,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.uiwindow_split_1x2'),
                   title: '下方双栏评论区比例',
-                  subtitle: '折叠屏、平板与 PC 下方双栏时左简介与右评论宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
+                  subtitle: '折叠屏、平板与 PC 下方双栏时左简介与右评论宽度占比（自动适配中宽视口或优先下方双栏时生效；开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
                   valueText: this.dualSplitRatioSummaryText(),
                   showArrow: false,
                   entered: this.entered,

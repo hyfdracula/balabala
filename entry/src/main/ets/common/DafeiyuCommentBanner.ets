@@ -13,6 +13,10 @@ import { ThemePalette, Tokens } from './Tokens';
 import { AiCommentGuard, CommentHitUser, ScopeCleanSnapshot } from '../core/filter/AiCommentGuard';
 import { DafeiyuRuleEngine } from '../core/filter/DafeiyuRuleEngine';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import {
+  isContinuousPlayerInfoBox,
+  resolveCommentChipRadius
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 interface QuickChoiceItem {
   id: string;
@@ -89,6 +93,15 @@ export struct DafeiyuCommentBanner {
   @StorageLink('dafeiyuSubMode') dafeiyuSubMode: string = PrefsStore.settings().dafeiyuSubMode;
   @StorageLink('dafeiyuShowCount') dafeiyuShowCount: boolean = PrefsStore.settings().dafeiyuShowCount;
   @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private isContinuous(): boolean {
+    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
+  }
+
+  private bannerChipRadius(): number {
+    return this.floatingGlass ? Tokens.rPill : resolveCommentChipRadius(this.playerInfoBoxStyle);
+  }
 
   @State private quickSheetOpen: boolean = false;
   @State private inlineExpanded: boolean = false;
@@ -624,7 +637,7 @@ export struct DafeiyuCommentBanner {
                   ? this.pal.accentInk
                   : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : this.pal.dim))
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                .borderRadius(Tokens.rPill)
+                .borderRadius(this.bannerChipRadius())
                 .backgroundColor(this.aiCommentFilterMode === 'hide'
                   ? this.pal.accent
                   : (this.floatingGlass ? (this.themeDark ? '#26FFFFFF' : '#16000000') : this.pal.surface))
@@ -644,7 +657,7 @@ export struct DafeiyuCommentBanner {
                 ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
                 : this.pal.accent)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
+              .borderRadius(this.bannerChipRadius())
               .backgroundColor(this.floatingGlass
                 ? (this.themeDark ? '#26FFFFFF' : '#16000000')
                 : this.pal.accentSoft)
@@ -679,7 +692,7 @@ export struct DafeiyuCommentBanner {
             top: this.compact ? 5 : (this.floatingGlass ? 6 : 6),
             bottom: this.compact ? 5 : (this.floatingGlass ? 6 : 6)
           })
-          .borderRadius(this.floatingGlass ? Tokens.rPill : Tokens.rMd)
+          .borderRadius(this.floatingGlass ? Tokens.rPill : (this.isContinuous() ? 4 : Tokens.rMd))
           .backgroundColor(this.floatingGlass
             ? Mat.floatingBg(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality)
             : this.pal.surface2)
@@ -688,7 +701,7 @@ export struct DafeiyuCommentBanner {
             : undefined)
           .border(this.floatingGlass
             ? Mat.floatingBorder(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
-            : { width: 0.5, color: this.pal.lineSoft })
+            : (this.isContinuous() ? { width: 0, color: Color.Transparent } : { width: 0.5, color: this.pal.lineSoft }))
           .shadow(this.floatingGlass
             ? Mat.floatingShadow(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality)
             : undefined)
@@ -712,7 +725,7 @@ export struct DafeiyuCommentBanner {
               this.quickPanelContent(false)
             }
             .width('100%')
-            .borderRadius(Tokens.rCard)
+            .borderRadius(this.isContinuous() ? 6 : Tokens.rCard)
             .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
             .border(Mat.cardBorder(this.hdsOn, this.pal))
             .clip(true)

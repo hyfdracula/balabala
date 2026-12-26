@@ -2,6 +2,11 @@ import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
+import { PrefsStore } from '../core/storage/PrefsStore';
+import {
+  isContinuousPlayerInfoBox,
+  resolveCommentChipRadius
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
  * 疑似 AI / 大肥鱼评论单行低干扰折叠灰条：
@@ -22,6 +27,15 @@ export struct AiCommentFoldBar {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private isContinuous(): boolean {
+    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
+  }
+
+  private actionChipRadius(): number {
+    return resolveCommentChipRadius(this.playerInfoBoxStyle);
+  }
 
   private labelText(): string {
     const r: string = this.reason !== '' ? this.reason : (this.isRuleHit ? '命中大肥鱼规则' : '疑似AI特征');
@@ -46,7 +60,7 @@ export struct AiCommentFoldBar {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.pal.accent)
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-        .borderRadius(Tokens.rPill)
+        .borderRadius(this.actionChipRadius())
         .backgroundColor(this.pal.accentSoft)
         .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -61,7 +75,7 @@ export struct AiCommentFoldBar {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal.err)
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.actionChipRadius())
           .backgroundColor(this.pal.surface3)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -78,9 +92,11 @@ export struct AiCommentFoldBar {
       top: this.compact ? 7 : 9,
       bottom: this.compact ? 7 : 9
     })
-    .borderRadius(this.compact ? Tokens.rMd : Tokens.rCard)
+    .borderRadius(this.isContinuous() ? 4 : (this.compact ? Tokens.rMd : Tokens.rCard))
     .backgroundColor(this.pal.surface2)
-    .border({ width: 0.5, color: this.pal.lineSoft })
+    .border(this.isContinuous()
+      ? { width: 0, color: Color.Transparent }
+      : { width: 0.5, color: this.pal.lineSoft })
     .alignItems(VerticalAlign.Center)
   }
 }

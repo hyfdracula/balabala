@@ -15,6 +15,10 @@ import {
   shouldEnableWholeCommentLongPress
 } from '../core/comment/CommentCopyPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import {
+  isContinuousPlayerInfoBox,
+  resolveSubReplyHeaderPadH
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 import { GLASS_COMMENT_ON_DEFAULT, resolveRegionGlassActive } from './GlassRegionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
@@ -86,9 +90,17 @@ export struct SubReplyRootBlock {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private spacingMetrics(): SubReplyRootSpacingMetrics {
     return resolveSubReplyRootSpacing(this.commentCardSpacing, this.horizontalPad);
+  }
+
+  private resolvedPadH(): number {
+    if (isContinuousPlayerInfoBox(this.playerInfoBoxStyle)) {
+      return resolveSubReplyHeaderPadH(this.playerInfoBoxStyle, this.commentCardSpacing, this.horizontalPad);
+    }
+    return this.spacingMetrics().padH;
   }
 
   private accentColor(): string {
@@ -437,8 +449,8 @@ export struct SubReplyRootBlock {
       }
       .width('100%')
       .padding({
-        left: this.spacingMetrics().padH,
-        right: this.spacingMetrics().padH,
+        left: this.resolvedPadH(),
+        right: this.resolvedPadH(),
         top: this.spacingMetrics().rootPadTop,
         bottom: this.spacingMetrics().rootPadBottom
       })
@@ -489,8 +501,8 @@ export struct SubReplyRootBlock {
       }
       .width('100%')
       .padding({
-        left: this.spacingMetrics().padH,
-        right: this.spacingMetrics().padH,
+        left: this.resolvedPadH(),
+        right: this.resolvedPadH(),
         top: this.spacingMetrics().sectionPadTop,
         bottom: this.spacingMetrics().sectionPadBottom
       })

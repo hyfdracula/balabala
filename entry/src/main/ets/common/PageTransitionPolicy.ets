@@ -191,7 +191,7 @@ export function resolveNavPageChoreography(
 
   const enterSlideDamping: number = !vivid
     ? 1.0
-    : (darkSurface ? 0.92 : pushDamp);
+    : (darkSurface ? 0.96 : pushDamp);
 
   const fadeMs: number = s === PAGE_SPEED_FAST ? 70 : (s === PAGE_SPEED_ELEGANT ? 210 : 130);
   const navTimeoutMs: number = s === PAGE_SPEED_FAST ? 580 : (s === PAGE_SPEED_ELEGANT ? 1680 : 960);
@@ -212,7 +212,9 @@ export function resolveNavPageChoreography(
       fallbackMs: popNom + (s === PAGE_SPEED_ELEGANT ? 340 : 220)
     },
     enterSlideDamping: enterSlideDamping,
-    enterStartXRatio: darkSurface ? 0.28 : 0.34,
+    // 深色视频舞台页（player / story / live）在非 Hero 场景以不透明纯平移切入，必须从屏右外沿（1.0）滑入，
+    // 彻底消除此前 x=0.28 首帧直接硬切覆盖 72% 屏幕的突兀闪屏。
+    enterStartXRatio: darkSurface ? 1.0 : 0.34,
     enterStartScale: vivid ? 0.945 : 0.98,
     underlayShiftXRatio: -0.18,
     underlayScale: vivid ? 0.955 : 0.985,

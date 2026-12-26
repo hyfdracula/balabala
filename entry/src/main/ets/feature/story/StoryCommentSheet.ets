@@ -139,6 +139,10 @@ import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  SubReplySheetBoxLayout,
+  resolveSubReplySheetBoxLayout
+} from '../player/PlayerInfoBoxStylePolicy';
 import { storyResolveCommentSheetTotal } from './StoryActionCountRules';
 import {
   StoryCommentBackStep,
@@ -384,6 +388,7 @@ export struct StoryCommentSheetView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private hotFeed: StoryCommentSortFeedModel = new StoryCommentSortFeedModel(STORY_COMMENT_SORT_HOT);
   @State private timeFeed: StoryCommentSortFeedModel = new StoryCommentSortFeedModel(STORY_COMMENT_SORT_TIME);
@@ -844,6 +849,10 @@ export struct StoryCommentSheetView {
 
   private subSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 2, 2, 30, 36, 7);
+  }
+
+  private subBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 12, 2, 2, 30, 36, 7);
   }
 
   private handleCommentBackStep(withHaptics: boolean): boolean {
@@ -2377,7 +2386,7 @@ export struct StoryCommentSheetView {
             .accessibilityText(this.subRoot.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
             .height(32)
             .padding({ left: 10, right: 11 })
-            .borderRadius(Tokens.rPill)
+            .borderRadius(this.subBox().chipRadius)
             .backgroundColor(this.subRoot.isLiked ? this.pal.accentSoft : this.ctrlBg())
             .border(this.subRoot.isLiked ? { width: 0, color: Color.Transparent } : this.glassBorder())
             .alignItems(VerticalAlign.Center)
@@ -2463,7 +2472,7 @@ export struct StoryCommentSheetView {
           .width('100%')
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: this.subSpacing().listSpace, scroller: this.subListScroller }) {
+          List({ space: this.subBox().listSpace, scroller: this.subListScroller }) {
             if (shouldShowSubReplyRoot(this.subRoot !== null, false, this.subReplyShowRoot) && this.subRoot !== null) {
               ListItem() {
                 SubReplyRootBlock({
@@ -2561,18 +2570,26 @@ export struct StoryCommentSheetView {
                     })
                   }
                   .width('100%')
-                  .padding({ left: this.subSpacing().padH, right: this.subSpacing().padH, top: 2, bottom: 2 })
+                  .padding({
+                    left: this.subBox().padH,
+                    right: this.subBox().padH,
+                    top: this.subBox().continuous ? 6 : 2,
+                    bottom: this.subBox().continuous ? 6 : 2
+                  })
+                  .border(this.subBox().showBottomDivider
+                    ? { width: { bottom: 0.5 }, color: this.dividerColor() }
+                    : { width: 0, color: Color.Transparent })
                 } else {
-                  Row({ space: this.subSpacing().rowGap }) {
+                  Row({ space: this.subBox().rowGap }) {
                     CachedAvatarImage({
                       srcUrl: sc.avatar,
-                      avatarSize: this.subSpacing().avatarSize,
+                      avatarSize: this.subBox().avatarSize,
                       officialVerify: sc.officialVerify ?? -1,
                       onTap: () => {
                         this.openCommentAuthorSpace(sc);
                       }
                     })
-                    Column({ space: this.subSpacing().contentGap }) {
+                    Column({ space: this.subBox().contentGap }) {
                       Row({ space: 6 }) {
                         Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                           Text(PrefsStore.formatUpName(sc.mid, sc.uname))
@@ -2769,7 +2786,7 @@ export struct StoryCommentSheetView {
                           .accessibilityText('查看回复对话')
                           .constraintSize({ minHeight: 32 })
                           .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                          .borderRadius(Tokens.rPill)
+                          .borderRadius(this.subBox().chipRadius)
                           .backgroundColor(this.pal.accentSoft)
                           .alignItems(VerticalAlign.Center)
                           .flexShrink(0)
@@ -2832,12 +2849,15 @@ export struct StoryCommentSheetView {
                   }
                   .width('100%')
                   .padding({
-                    left: this.subSpacing().padH,
-                    right: this.subSpacing().padH,
-                    top: this.subSpacing().padTop,
-                    bottom: this.subSpacing().padBottom
+                    left: this.subBox().padH,
+                    right: this.subBox().padH,
+                    top: this.subBox().padTop,
+                    bottom: this.subBox().padBottom
                   })
                   .backgroundColor(this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
+                  .border(this.subBox().showBottomDivider
+                    ? { width: { bottom: 0.5 }, color: this.dividerColor() }
+                    : { width: 0, color: Color.Transparent })
                   .alignItems(VerticalAlign.Top)
                   .onTouch((ev: TouchEvent) => {
                     if (ev.type === TouchType.Down) {
@@ -3229,7 +3249,12 @@ export struct StoryCommentSheetView {
       top: popup ? 12 : 6,
       bottom: popup ? Math.max(this.compact ? 12 : 18, this.bottomInset + 8) : (this.compact ? 10 : 18)
     })
-    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .borderRadius(popup ? {
+      topLeft: this.subBox().popupComposerTopRadius,
+      topRight: this.subBox().popupComposerTopRadius,
+      bottomLeft: 0,
+      bottomRight: 0
+    } : 0)
     .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : Color.Transparent)
     .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
     .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.dividerColor() })
@@ -3254,7 +3279,7 @@ export struct StoryCommentSheetView {
             Row()
               .width(this.currentSortPillRect().w)
               .height(this.currentSortPillRect().h)
-              .borderRadius(Tokens.rPill)
+              .borderRadius(this.subBox().chipRadius)
               .backgroundColor(this.pal.accentSoft)
               .translate({ x: this.currentSortPillRect().x })
               .animation(this.sortDragProgress >= 0
@@ -3273,7 +3298,7 @@ export struct StoryCommentSheetView {
               .fontWeight(this.visualSortMode() === STORY_COMMENT_SORT_HOT ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_HOT ? this.pal.accent : this.dim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .borderRadius(Tokens.rPill)
+              .borderRadius(this.subBox().chipRadius)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_HOT
                 ? this.pal.accentSoft : Color.Transparent)
               .onAreaChange((_o: Area, n: Area) => {
@@ -3295,7 +3320,7 @@ export struct StoryCommentSheetView {
               .fontWeight(this.visualSortMode() === STORY_COMMENT_SORT_TIME ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.visualSortMode() === STORY_COMMENT_SORT_TIME ? this.pal.accent : this.dim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .borderRadius(Tokens.rPill)
+              .borderRadius(this.subBox().chipRadius)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_TIME
                 ? this.pal.accentSoft : Color.Transparent)
               .onAreaChange((_o: Area, n: Area) => {
@@ -3800,6 +3825,7 @@ struct StoryCommentSortPane {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
@@ -3844,6 +3870,23 @@ struct StoryCommentSortPane {
     if (this.scrollState.pendingRestore !== null && this.scrollState.listViewportH > 0) {
       this.scheduleScrollRestoreRetry(this.scrollState.listViewportH, 0);
     }
+  }
+
+  private handleOpenCommentLink(link: CommentJumpLink): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
+    this.onMarkLinkTap();
+    void BiliLinkNavigator.open({
+      stack: this.getStack(),
+      rawUrl: link.url !== '' ? link.url : link.key,
+      titleHint: link.title,
+      linkKind: link.kind,
+      isPlayerOrStoryTop: true,
+      onBeforeNavigate: () => {
+        this.onRequestClose();
+      }
+    });
   }
 
   private resolveScrollRestoreTarget(): StoryCommentScrollRestoreTarget {
@@ -3984,8 +4027,15 @@ struct StoryCommentSortPane {
     );
   }
 
-  private mainSpacing(): FlatCommentSpacingMetrics {
-    return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 14, 2, 2, 32, 36, 7);
+  private mainSpacing(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 14, 2, 2, 32, 36, 7);
+  }
+
+  private rowDividerColor(): ResourceColor {
+    if (!this.hdsOn) {
+      return this.pal.lineSoft;
+    }
+    return this.themeDark ? '#26FFFFFF' : '#240F172A';
   }
 
   private dimColor(): string {
@@ -4153,7 +4203,15 @@ struct StoryCommentSortPane {
                   })
                 }
                 .width('100%')
-                .padding({ left: this.mainSpacing().padH, right: this.mainSpacing().padH, top: 2, bottom: 2 })
+                .padding({
+                  left: this.mainSpacing().padH,
+                  right: this.mainSpacing().padH,
+                  top: this.mainSpacing().continuous ? 6 : 2,
+                  bottom: this.mainSpacing().continuous ? 6 : 2
+                })
+                .border(this.mainSpacing().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.rowDividerColor() }
+                  : { width: 0, color: Color.Transparent })
               } else {
                 Row({ space: this.mainSpacing().rowGap }) {
                   CachedAvatarImage({
@@ -4279,17 +4337,7 @@ struct StoryCommentSortPane {
                         this.onTextSelectionActiveChange(false);
                       },
                       onLinkClick: (link: CommentJumpLink) => {
-                        this.onMarkLinkTap();
-                        void BiliLinkNavigator.open({
-                          stack: this.getStack(),
-                          rawUrl: link.url !== '' ? link.url : link.key,
-                          titleHint: link.title,
-                          linkKind: link.kind,
-                          isPlayerOrStoryTop: true,
-                          onBeforeNavigate: () => {
-                            this.onRequestClose();
-                          }
-                        });
+                        this.handleOpenCommentLink(link);
                       },
                       onTimestampClick: (sec: number, label: string) => {
                         this.onTriggerTimestampJump(this.oid + '_main_' + c.rpid, sec, label);
@@ -4410,9 +4458,12 @@ struct StoryCommentSortPane {
                         forceGlass: this.hdsOn,
                         glassDark: this.themeDark,
                         onOpenSubReplies: (targetSub?: CommentItem) => {
-                          if (!this.isSwipeClickBlocked()) {
+                          if (!this.isSwipeClickBlocked() && !this.isLinkTapRecent()) {
                             this.onOpenSubReplies(c, targetSub);
                           }
+                        },
+                        onLinkClick: (link: CommentJumpLink) => {
+                          this.handleOpenCommentLink(link);
                         }
                       })
                     }
@@ -4427,6 +4478,9 @@ struct StoryCommentSortPane {
                   top: this.mainSpacing().padTop,
                   bottom: this.mainSpacing().padBottom
                 })
+                .border(this.mainSpacing().showBottomDivider
+                  ? { width: { bottom: 0.5 }, color: this.rowDividerColor() }
+                  : { width: 0, color: Color.Transparent })
                 .alignItems(VerticalAlign.Top)
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {

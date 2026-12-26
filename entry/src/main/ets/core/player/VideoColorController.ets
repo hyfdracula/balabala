@@ -14,8 +14,11 @@ import {
   hasAnySdrColorHardwareSupport,
   hasDisplayBt2020ColorSpace,
   isNativeSystemAiHdrConfirmedReady,
+  isPlaceholderVideoDimensions,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
+  isVpeResolutionTooLarge,
+  isVpeResolutionTooSmall,
   NativeHdrBoostDecisionInput,
   normalizeSdrFullColorMode,
   PureColorPlan,
@@ -32,6 +35,7 @@ import {
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
+  SdrColorStatusTone,
   sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
@@ -40,6 +44,8 @@ import {
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
+  sdrFullColorToolboxExplainNote,
+  sdrFullColorToolboxHintTone,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
   shouldProbeSystemAiHdr,
@@ -63,8 +69,11 @@ export {
   hasAnySdrColorHardwareSupport,
   hasDisplayBt2020ColorSpace,
   isNativeSystemAiHdrConfirmedReady,
+  isPlaceholderVideoDimensions,
   isSdrColorModeSelectable,
   isVpeResolutionEligible,
+  isVpeResolutionTooLarge,
+  isVpeResolutionTooSmall,
   NativeHdrBoostDecisionInput,
   normalizeSdrFullColorMode,
   PureColorPlan,
@@ -81,6 +90,7 @@ export {
   SDR_FULL_COLOR_OFF,
   SDR_FULL_COLOR_VPE_BT2020,
   SdrColorCapabilities,
+  SdrColorStatusTone,
   sdrColorAiHdrProbeStatusText,
   sdrColorModeUnavailableReason,
   sdrColorOptionBadge,
@@ -89,6 +99,8 @@ export {
   sdrFullColorSettingsValueText,
   sdrFullColorShortLabel,
   sdrFullColorStatusHint,
+  sdrFullColorToolboxExplainNote,
+  sdrFullColorToolboxHintTone,
   sdrFullColorToolboxStatusHint,
   shouldBypassVideoStageBlurForHdr,
   shouldProbeSystemAiHdr,
@@ -607,7 +619,14 @@ export class VideoColorController {
         if (vrRender.hasColorSessionError(sid)) {
           this.errNotified = true;
           this.stopErrorWatch();
-          DiagLog.record('COLOR', 'runtime error detected kind=' + kind + ' sid=' + String(sid));
+          let errCode: number = 0;
+          try {
+            if (typeof vrRender.getColorSessionErrorCode === 'function') {
+              errCode = vrRender.getColorSessionErrorCode(sid);
+            }
+          } catch (_ce) {
+          }
+          DiagLog.record('COLOR', 'runtime error detected kind=' + kind + ' sid=' + String(sid) + ' code=' + String(errCode));
           if (this.onRuntimeErrorCb !== null) {
             this.onRuntimeErrorCb(kind);
           }

@@ -80,6 +80,10 @@ import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import {
+  resolveLiveDanmakuBottomAvoid,
+  resolveLiveDanmakuTopControlsAvoid
+} from '../../core/danmaku/DanmakuTopAvoidRules';
+import {
   DanmakuPrefsSnapshot,
   danmakuEffectiveArea,
   danmakuPrefsEqual,
@@ -1382,9 +1386,11 @@ export struct LivePlayerPage {
     }
     this.resetTransientGestureState();
     this.ensureLiveWsAliveOnResume();
+    refreshSystemAiHdrOnForeground(PrefsStore.settings().sdrFullColorMode);
+    this.syncColorDisplayState();
     const fgPipAction: SystemPipForegroundAction = this.pipCtrl.onForegroundResume();
     if (this.avCtrl !== null) {
-      this.queryLiveSurfaceId();
+      const liveSid: string = this.queryLiveSurfaceId();
       const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
       this.isPlaying = effectivePlaying;
       this.pipCtrl.setPlayingForDanmaku(effectivePlaying);
@@ -1392,7 +1398,7 @@ export struct LivePlayerPage {
         this.isBuffering = false;
       }
       this.avCtrl.reconcileUiStateNow();
-      void this.avCtrl.handleForegroundReturn(this.colorHost.effectiveSurfaceId(this.surfaceId));
+      void this.avCtrl.handleForegroundReturn(liveSid);
     }
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg(), false);
     this.reconcileForegroundLayout(false);
@@ -1635,6 +1641,28 @@ export struct LivePlayerPage {
       vp: this.viewportSnapshot(),
       cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
     });
+  }
+
+  /** 直播顶栏控件可见时的弹幕画布顶部动态避让高度（vp），防密集弹幕与顶栏工具重叠 */
+  private danmakuTopControlsAvoidVp(): number {
+    const layout: PlayerControlLayoutConfig = this.liveLayout();
+    return resolveLiveDanmakuTopControlsAvoid({
+      controlsVisible: this.controlsVisible && !this.screenLocked,
+      stageH: this.effectiveStageH(),
+      danmakuTopSafePadVp: this.danmakuTopSafePad(),
+      topBarPadTopVp: resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, layout),
+      topBarBtnSizeVp: this.lm().btnSize
+    });
+  }
+
+  private danmakuBottomAvoidVp(): number {
+    return resolveLiveDanmakuBottomAvoid(
+      this.controlsVisible && !this.screenLocked,
+      this.isFullscreen || this.isWideSplitLayout(),
+      this.isLandscapeFullscreen(),
+      this.bottomInset,
+      this.lm().btnSize
+    );
   }
 
   private syncFsStatusTimer(): void {
@@ -2806,6 +2834,8 @@ export struct LivePlayerPage {
       return;
     }
     this.currentLiveQn = qn;
+    this.colorHost.resetVpeFailure();
+    this.syncColorDisplayState();
     Haptics.tick();
     Toast.playerInfo('切换直播画质：' + resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn));
     await this.startLivePlayback(rid, true, true);
@@ -4959,8 +4989,12 @@ export struct LivePlayerPage {
                 hdrTypeVal: this.colorPlan.hdrType,
                 onVideoSurfaceReady: (vSid: string, dSid: string) => {
                   this.colorHost.onVideoSurfaceReady(vSid, dSid);
+                  if (this.colorHost.isDirect()) {
+                    return;
+                  }
+                  this.colorHost.setPausedIfActive(this.audioOnlyMode || this.appInBackground);
                   if (this.avCtrl !== null && !this.avCtrl.isDisposed() && vSid !== '') {
-                    this.avCtrl.updateSurface(vSid, true);
+                    this.avCtrl.updateSurface(vSid);
                   }
                 },
                 onVideoSurfaceDestroyed: (vSid: string) => {
@@ -4995,7 +5029,7 @@ export struct LivePlayerPage {
                   applyOpaqueVideoSurfaceConfig(this.xController);
                   this.surfaceId = this.xController.getXComponentSurfaceId();
                   if (this.colorPlan.surfaceKind === 'direct' && this.avCtrl !== null && !this.avCtrl.isDisposed() && this.surfaceId !== '') {
-                    this.avCtrl.updateSurface(this.surfaceId, true);
+                    this.avCtrl.updateSurface(this.surfaceId);
                   }
                   this.syncAutoSystemPiP();
                 })
@@ -5081,7 +5115,8 @@ export struct LivePlayerPage {
               fontWeightMode: this.dmPrefs.fontWeight,
               fontFamily: this.dmPrefs.fontFamily,
               topMargin: this.dmPrefs.topMargin,
-              bottomAvoid: 0,
+              topControlsAvoid: this.danmakuTopControlsAvoidVp(),
+              bottomAvoid: this.danmakuBottomAvoidVp(),
               densityMode: this.dmPrefs.density,
               minWeight: this.dmPrefs.minWeight,
               adaptiveSize: this.dmPrefs.adaptiveSize,
@@ -5102,6 +5137,8 @@ export struct LivePlayerPage {
               .width('100%')
               .height('100%')
               .padding({ top: this.danmakuTopSafePad() })
+              .opacity((this.controlsVisible && !this.screenLocked) ? 0.55 : 1.0)
+              .animation((this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.fadeOpts(160, this.animationSpeed))
               .hitTestBehavior(HitTestMode.None)
           }
 

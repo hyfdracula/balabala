@@ -27,7 +27,10 @@ import {
   SDR_FULL_COLOR_MODES,
   SDR_FULL_COLOR_OFF,
   SdrColorCapabilities,
+  SdrColorStatusTone,
   sdrFullColorShortLabel,
+  sdrFullColorToolboxExplainNote,
+  sdrFullColorToolboxHintTone,
   sdrFullColorToolboxStatusHint,
   shouldShowPlayerToolboxSdrColor
 } from '../../core/player/VideoColorRules';
@@ -487,6 +490,41 @@ export struct PlayerMoreOptionsSheetView {
     };
   }
 
+  private sdrColorStatusHintColor(): string {
+    const tone: SdrColorStatusTone = sdrFullColorToolboxHintTone(
+      this.sdrFullColorMode,
+      this.sdrFullColorEffective,
+      this.isHdrActive
+    );
+    if (tone === 'active') {
+      return Tokens.accent;
+    }
+    if (tone === 'warn') {
+      return Tokens.warn;
+    }
+    return Tokens.dim;
+  }
+
+  private sdrColorStatusHintBold(): boolean {
+    return sdrFullColorToolboxHintTone(
+      this.sdrFullColorMode,
+      this.sdrFullColorEffective,
+      this.isHdrActive
+    ) === 'warn';
+  }
+
+  private sdrColorExplainNote(): string {
+    return sdrFullColorToolboxExplainNote(
+      this.sdrFullColorMode,
+      this.sdrFullColorEffective,
+      this.isHdrActive,
+      this.sdrColorCaps(),
+      this.videoW,
+      this.videoH,
+      this.isLive
+    );
+  }
+
   build() {
     Column({ space: 16 }) {
       if (this.notInterestedOpen && this.showNotInterested) {
@@ -853,9 +891,12 @@ export struct PlayerMoreOptionsSheetView {
       if (!this.audioOnlyMode && !this.vrModeActive) {
         if (shouldShowPlayerToolboxSdrColor(this.sdrFullColorMode, this.sdrColorCaps())) {
           Column({ space: 8 }) {
-            Row() {
-              Text('SDR 全彩增强').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
-              Blank()
+            Row({ space: 8 }) {
+              Text('SDR 全彩增强')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .flexShrink(0)
               Text(sdrFullColorToolboxStatusHint(
                 this.sdrFullColorMode,
                 this.sdrFullColorEffective,
@@ -864,9 +905,17 @@ export struct PlayerMoreOptionsSheetView {
                 this.videoW,
                 this.videoH
               ))
+                .id('player_more_sdr_color_status')
                 .fontSize(11)
-                .fontColor(normalizeSdrFullColorMode(this.sdrFullColorMode) !== SDR_FULL_COLOR_OFF || this.isHdrActive ? Tokens.accent : Tokens.dim)
-            }.width('100%')
+                .fontWeight(this.sdrColorStatusHintBold() ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.sdrColorStatusHintColor())
+                .textAlign(TextAlign.End)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(SDR_FULL_COLOR_MODES, (cm: string) => {
                 Text(isSdrColorModeSelectable(cm, this.sdrColorCaps())
@@ -891,6 +940,14 @@ export struct PlayerMoreOptionsSheetView {
                   })
               }, (cm: string) => 'sdrfc_' + cm)
             }.width('100%')
+            if (this.sdrColorExplainNote() !== '') {
+              Text(this.sdrColorExplainNote())
+                .id('player_more_sdr_color_note')
+                .fontSize(11)
+                .fontColor(Tokens.dim)
+                .lineHeight(15.5)
+                .width('100%')
+            }
           }.width('100%')
         }
 

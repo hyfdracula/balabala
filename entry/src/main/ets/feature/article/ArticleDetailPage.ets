@@ -85,9 +85,14 @@ import {
 import {
   DetailBodyBoxLayout,
   SiblingCommentBoxLayout,
+  SubReplySheetBoxLayout,
+  SubReplySheetChromePolicy,
+  resolveCommentChipRadius,
   resolveDetailBodyBoxLayout,
   resolvePlayerPanelUsesSurfaceBg,
-  resolveSiblingCommentBoxLayout
+  resolveSiblingCommentBoxLayout,
+  resolveSubReplySheetBoxLayout,
+  resolveSubReplySheetChrome
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
   INTRO_TITLE_LONG_PRESS_DURATION_MS,
@@ -299,6 +304,10 @@ export struct ArticleDetailPage {
 
   private subCommentSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
+  }
+
+  private subCommentBox(): SubReplySheetBoxLayout {
+    return resolveSubReplySheetBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
   }
 
   @State private title: string = '';
@@ -2036,7 +2045,7 @@ export struct ArticleDetailPage {
           .accessibilityText(this.subTarget.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
           .height(34)
           .padding({ left: 11, right: 12 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.subCommentBox().chipRadius)
           .backgroundColor(this.subTarget.isLiked ? this.pal.accentSoft : this.pal.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
@@ -2060,7 +2069,12 @@ export struct ArticleDetailPage {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .padding({
+        left: this.subCommentBox().continuous ? this.subCommentBox().padH : 16,
+        right: this.subCommentBox().continuous ? this.subCommentBox().padH : 16,
+        top: this.subCommentBox().continuous ? 16 : 20,
+        bottom: this.subCommentBox().continuous ? 10 : 12
+      })
       .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
       if (this.subTarget !== null) {
@@ -2091,7 +2105,7 @@ export struct ArticleDetailPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: this.subCommentSpacing().listSpace, scroller: this.subListScroller }) {
+        List({ space: this.subCommentBox().listSpace, scroller: this.subListScroller }) {
           if (shouldShowSubReplyRoot(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot) && this.subTarget !== null) {
             ListItem() {
               SubReplyRootBlock({
@@ -2152,10 +2166,10 @@ export struct ArticleDetailPage {
           }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
-              Row({ space: this.subCommentSpacing().rowGap }) {
+              Row({ space: this.subCommentBox().rowGap }) {
                 VerifiedAvatarView({
                   srcUrl: c.avatar,
-                  avatarSize: this.subCommentSpacing().avatarSize,
+                  avatarSize: this.subCommentBox().avatarSize,
                   officialVerify: c.officialVerify ?? -1,
                   onTap: () => {
                     this.openCommentAuthorSpace(c, true);
@@ -2163,7 +2177,7 @@ export struct ArticleDetailPage {
                 })
                   .id('article_sub_avatar_' + c.rpid)
                   .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                Column({ space: this.subCommentSpacing().contentGap }) {
+                Column({ space: this.subCommentBox().contentGap }) {
                   Row({ space: 6 }) {
                     Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -2334,12 +2348,15 @@ export struct ArticleDetailPage {
               }
               .width('100%')
               .padding({
-                left: this.subCommentSpacing().padH,
-                right: this.subCommentSpacing().padH,
-                top: this.subCommentSpacing().padTop,
-                bottom: this.subCommentSpacing().padBottom
+                left: this.subCommentBox().padH,
+                right: this.subCommentBox().padH,
+                top: this.subCommentBox().padTop,
+                bottom: this.subCommentBox().padBottom
               })
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
+              .border(this.subCommentBox().showBottomDivider
+                ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+                : { width: 0, color: Color.Transparent })
               .alignItems(VerticalAlign.Top)
               .onTouch((ev: TouchEvent) => {
                 if (ev.type === TouchType.Down) {
@@ -2638,7 +2655,12 @@ export struct ArticleDetailPage {
       top: popup ? 12 : 8,
       bottom: this.bottomInset + 14
     })
-    .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
+    .borderRadius(popup ? {
+      topLeft: this.subCommentBox().popupComposerTopRadius,
+      topRight: this.subCommentBox().popupComposerTopRadius,
+      bottomLeft: 0,
+      bottomRight: 0
+    } : 0)
     .backgroundColor(popup
       ? subReplyPopupCardBg(this.isCommentGlassOn(), this.materialQuality, this.pal)
       : (!this.isCommentGlassOn() ? this.pal.bg : Color.Transparent))
@@ -2670,6 +2692,11 @@ export struct ArticleDetailPage {
     const opts: SheetOptions = Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
     if (height === SheetSize.FIT_CONTENT) {
       opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    } else if (region === GLASS_REGION_COMMENT) {
+      const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
+      if (sheetChrome.overrideRadius) {
+        opts.radius = { topLeft: sheetChrome.topRadiusVp, topRight: sheetChrome.topRadiusVp, bottomLeft: 0, bottomRight: 0 };
+      }
     }
     return opts;
   }
@@ -2912,7 +2939,7 @@ export struct ArticleDetailPage {
                             ? this.pal.accent
                             : this.pal.dim2)
                           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
+                          .borderRadius(resolveCommentChipRadius(this.playerInfoBoxStyle))
                           .backgroundColor(this.commentSortMode === 3
                             ? this.pal.accentSoft
                             : this.pal.surface2)
@@ -2924,7 +2951,7 @@ export struct ArticleDetailPage {
                             ? this.pal.accent
                             : this.pal.dim2)
                           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
+                          .borderRadius(resolveCommentChipRadius(this.playerInfoBoxStyle))
                           .backgroundColor(this.commentSortMode === 2
                             ? this.pal.accentSoft
                             : this.pal.surface2)
@@ -3202,7 +3229,13 @@ export struct ArticleDetailPage {
                             ownerMid: this.authorMid,
                             idPrefix: 'article_comment',
                             onOpenSubReplies: (targetSub?: CommentItem) => {
+                              if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
+                                return;
+                              }
                               this.openSubReplies(c, false, targetSub);
+                            },
+                            onLinkClick: (link: CommentJumpLink) => {
+                              this.openCommentLink(link, false);
                             }
                           })
                         }

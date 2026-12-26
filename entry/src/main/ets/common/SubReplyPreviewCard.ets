@@ -4,7 +4,7 @@ import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { AccentPreset, ThemePalette, Tokens } from './Tokens';
-import { CommentItem } from './Types';
+import { CommentItem, CommentJumpLink } from './Types';
 import {
   isChargedComment,
   resolveChargedCommentBadgeText
@@ -15,6 +15,7 @@ import {
   isCommentByOwner,
   resolveSubReplyPreviewPlan,
   shouldFoldSubReplyPreview,
+  shouldIgnoreSubReplyPreviewOpenAfterLinkTap,
   shouldTagSubReplyPreview,
   SubReplyPreviewPlan
 } from '../core/comment/CommentThreadHelpers';
@@ -23,13 +24,17 @@ import {
   SubReplyPreviewSpacingMetrics
 } from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
-import { resolveSubReplyPreviewRadius } from '../feature/player/PlayerInfoBoxStylePolicy';
+import {
+  SubReplyPreviewBoxStyle,
+  resolveSubReplyPreviewRadius,
+  resolveSubReplyPreviewStyle
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
  * 外层评论列表统一楼中楼摘要预览卡片（复用于播放页、Story、动态详情、专栏详情四端）：
  * - 零额外网络请求，直接复用主评论响应附带的 `subReplies` 精选摘要；
  * - 响应全局 `commentSubPreviewCount`（0 关闭仅保留单行入口 / 2 条默认 / 3 条），新旧体验自由切换；
- * - 完整支持 UP 徽章、UP 本地备注昵称、B 站内联表情（禁外层链接误触）、带图 `[图片]` 提示、
+ * - 完整支持 UP 徽章、UP 本地备注昵称、B 站内联表情（外层普通链接保持防误触，蓝色 `@` 提及直达用户空间）、带图 `[图片]` 提示、
  *   大肥鱼 / AI 折叠与仅标标签模式，以及浅色 / 深色 / 纯黑 OLED / Story HDS 玻璃态自适应。
  */
 @Component
@@ -45,6 +50,9 @@ export struct SubReplyPreviewCard {
   @Prop glassDark: boolean = false;
   isUpCommentFn?: (c: CommentItem) => boolean;
   onOpenSubReplies: (targetSub?: CommentItem) => void = () => {};
+  onLinkClick?: (link: CommentJumpLink) => void;
+
+  private lastLinkTapAt: number = 0;
 
   @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -157,12 +165,26 @@ export struct SubReplyPreviewCard {
     return this.themeDark ? '#2BF5B83D' : '#1FE59500';
   }
 
+  private handlePreviewLinkClick(link: CommentJumpLink): void {
+    this.lastLinkTapAt = Date.now();
+    if (this.onLinkClick !== undefined) {
+      this.onLinkClick(link);
+    }
+  }
+
   private triggerOpen(targetSub?: CommentItem): void {
+    if (shouldIgnoreSubReplyPreviewOpenAfterLinkTap(this.lastLinkTapAt, Date.now())) {
+      return;
+    }
     this.onOpenSubReplies(targetSub);
   }
 
   private spacingMetrics(): SubReplyPreviewSpacingMetrics {
     return resolveSubReplyPreviewSpacing(this.commentCardSpacing, this.compact);
+  }
+
+  private previewStyle(): SubReplyPreviewBoxStyle {
+    return resolveSubReplyPreviewStyle(this.playerInfoBoxStyle, this.forceGlass);
   }
 
   build() {
@@ -237,8 +259,12 @@ export struct SubReplyPreviewCard {
                       maxLinesVal: 2,
                       enableLinks: true,
                       clickableLinks: false,
+                      clickableMentions: true,
                       mentionColorVal: this.forceGlass ? this.resolvedGlassMentionColor() : '',
-                      jumpLinks: sr.jumpLinks ?? []
+                      jumpLinks: sr.jumpLinks ?? [],
+                      onLinkClick: this.onLinkClick !== undefined ? (link: CommentJumpLink) => {
+                        this.handlePreviewLinkClick(link);
+                      } : undefined
                     })
                   }
                   .layoutWeight(1)
@@ -328,16 +354,29 @@ export struct SubReplyPreviewCard {
           }
           .id(this.idPrefix + '_sub_preview_' + this.rootRpid)
           .accessibilityText(this.resolvePlan().entryLabel + '，点击查看全部楼中楼回复')
-          .padding({
-            left: this.spacingMetrics().entryPadLeft,
-            right: this.spacingMetrics().entryPadRight,
-            top: this.spacingMetrics().entryPadV,
-            bottom: this.spacingMetrics().entryPadV
-          })
+          .padding(this.previewStyle().entryFlatLink && !this.resolvePlan().upReplied
+            ? {
+                left: 0,
+                right: 6,
+                top: this.spacingMetrics().entryPadV,
+                bottom: this.spacingMetrics().entryPadV
+              }
+            : {
+                left: this.spacingMetrics().entryPadLeft,
+                right: this.spacingMetrics().entryPadRight,
+                top: this.spacingMetrics().entryPadV,
+                bottom: this.spacingMetrics().entryPadV
+              })
           .margin({ top: this.spacingMetrics().topMargin })
-          .borderRadius(resolveSubReplyPreviewRadius(this.playerInfoBoxStyle, this.forceGlass) === 6 ? 6 : Tokens.rSm)
-          .backgroundColor(this.resolvePlan().upReplied ? this.accentSoftColor() : this.cardBgColor())
-          .border(this.resolvePlan().upReplied ? { width: 0, color: Color.Transparent } : this.cardBorderStyle())
+          .borderRadius(this.previewStyle().entryFlatLink && !this.resolvePlan().upReplied
+            ? 0
+            : this.previewStyle().entryRadius)
+          .backgroundColor(this.resolvePlan().upReplied
+            ? this.accentSoftColor()
+            : (this.previewStyle().entryFlatLink ? Color.Transparent : this.cardBgColor()))
+          .border((this.resolvePlan().upReplied || this.previewStyle().entryFlatLink)
+            ? { width: 0, color: Color.Transparent }
+            : this.cardBorderStyle())
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
           .onClick(() => {

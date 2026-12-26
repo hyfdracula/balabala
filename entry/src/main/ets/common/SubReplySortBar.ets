@@ -12,6 +12,11 @@ import {
 } from '../core/comment/CommentThreadHelpers';
 import { resolveSubReplyRootSpacing } from '../core/comment/CommentSpacingPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import {
+  isContinuousPlayerInfoBox,
+  resolveCommentChipRadius,
+  resolveSubReplyHeaderPadH
+} from '../feature/player/PlayerInfoBoxStylePolicy';
 
 /**
  * 评论楼中楼统一排序工具条（复用于播放页、Story、动态详情、专栏详情、消息快捷回复）：
@@ -35,9 +40,17 @@ export struct SubReplySortBar {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.SUB_REPLY_TIME_ASC) subReplyTimeAsc: boolean = PrefsStore.settings().subReplyTimeAsc;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private resolvedPadH(): number {
+    if (isContinuousPlayerInfoBox(this.playerInfoBoxStyle)) {
+      return resolveSubReplyHeaderPadH(this.playerInfoBoxStyle, this.commentCardSpacing, this.horizontalPad);
+    }
     return resolveSubReplyRootSpacing(this.commentCardSpacing, this.horizontalPad).padH;
+  }
+
+  private chipRadius(): number {
+    return resolveCommentChipRadius(this.playerInfoBoxStyle);
   }
 
   private isTimeMode(): boolean {
@@ -122,7 +135,7 @@ export struct SubReplySortBar {
           .fontWeight(this.sortMode === SUB_REPLY_SORT_DEFAULT ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? this.pal.accent : this.chipInactiveFg())
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.chipRadius())
           .backgroundColor(this.sortMode === SUB_REPLY_SORT_DEFAULT ? this.pal.accentSoft : this.chipInactiveBg())
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
@@ -140,7 +153,7 @@ export struct SubReplySortBar {
           .fontWeight(this.sortMode === SUB_REPLY_SORT_HOT ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.sortMode === SUB_REPLY_SORT_HOT ? this.pal.accent : this.chipInactiveFg())
           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
+          .borderRadius(this.chipRadius())
           .backgroundColor(this.sortMode === SUB_REPLY_SORT_HOT ? this.pal.accentSoft : this.chipInactiveBg())
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
@@ -165,7 +178,7 @@ export struct SubReplySortBar {
         .id(this.idPrefix + '_sub_sort_time')
         .accessibilityText(this.timePillA11y())
         .padding({ left: 10, right: 9, top: 5, bottom: 5 })
-        .borderRadius(Tokens.rPill)
+        .borderRadius(this.chipRadius())
         .backgroundColor(this.isTimeMode() ? this.pal.accentSoft : this.chipInactiveBg())
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })

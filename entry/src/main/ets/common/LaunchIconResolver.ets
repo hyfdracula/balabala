@@ -13,7 +13,9 @@ import { image } from '@kit.ImageKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { hdsDrawable } from '@kit.UIDesignKit';
+import { AppCtx } from './AppCtx';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+import { resolveRuntimeBundleName } from './StartupResiliencePolicy';
 import {
   classifyIconCornerMask,
   computeIconCornerProbeInset,
@@ -28,7 +30,6 @@ import {
 } from './LaunchSplashPolicy';
 
 const TAG: string = 'LaunchIconRes';
-const APP_BUNDLE_NAME: string = 'com.balabala.app';
 
 export type ResolvedLaunchIconSourceKind =
   | 'theme_hds_layered'
@@ -78,13 +79,25 @@ export function releaseLaunchSplashIcon(icon: PreparedLaunchSplashIcon | null | 
   icon.pixelMap = null;
 }
 
+function resolveEffectiveBundleName(ctx: common.Context | null): string {
+  try {
+    if (ctx !== null && ctx.applicationInfo !== undefined && typeof ctx.applicationInfo.name === 'string' &&
+      ctx.applicationInfo.name.trim() !== '') {
+      return resolveRuntimeBundleName(ctx.applicationInfo.name);
+    }
+  } catch (_e) {
+  }
+  return resolveRuntimeBundleName(AppCtx.bundleName());
+}
+
 function tryProcessLayeredWithHds(
+  bundleName: string,
   desc: LayeredDrawableDescriptor,
   sizeVp: number,
   hasBorder: boolean
 ): image.PixelMap | null {
   try {
-    return hdsDrawable.getHdsLayeredIcon(APP_BUNDLE_NAME, desc, sizeVp, hasBorder);
+    return hdsDrawable.getHdsLayeredIcon(bundleName, desc, sizeVp, hasBorder);
   } catch (e) {
     const be = e as BusinessError;
     hilog.warn(0x0000, TAG, 'hdsDrawable.getHdsLayeredIcon err=%{public}d %{public}s',
@@ -150,6 +163,7 @@ function sampleIconCornerAlpha(pm: image.PixelMap): IconCornerAlphaSample | null
 }
 
 function tryProcessSingleWithHds(
+  bundleName: string,
   rm: resourceManager.ResourceManager,
   rawPm: image.PixelMap,
   sizeVp: number,
@@ -158,10 +172,10 @@ function tryProcessSingleWithHds(
   let maskPm: image.PixelMap | null = null;
   try {
     const defDesc: DrawableDescriptor = rm.getDrawableDescriptorByName('layered_image', 0, 0);
-    if (defDesc instanceof LayeredDrawableDescriptor) {
+    if (defDesc !== null && defDesc !== undefined && defDesc instanceof LayeredDrawableDescriptor) {
       const maskDesc: DrawableDescriptor = defDesc.getMask();
       maskPm = maskDesc.getPixelMap();
-      return hdsDrawable.getHdsIcon(APP_BUNDLE_NAME, rawPm, sizeVp, maskPm, hasBorder);
+      return hdsDrawable.getHdsIcon(bundleName, rawPm, sizeVp, maskPm, hasBorder);
     }
   } catch (e) {
     const be = e as BusinessError;
@@ -180,6 +194,7 @@ function tryProcessSingleWithHds(
  * - 若系统蒙版复核后仍不对称或不可用，则切回 usesSystemMask=false 由组件执行四角严格对称圆角裁切。
  */
 function finalizeResolvedPixelMap(
+  bundleName: string,
   rm: resourceManager.ResourceManager,
   candidatePm: image.PixelMap,
   sizeVp: number,
@@ -206,7 +221,7 @@ function finalizeResolvedPixelMap(
     };
   }
   if ((verdict === 'unmasked_square' || verdict === 'asymmetric_corners') && allowHdsReMask) {
-    const reMaskedPm: image.PixelMap | null = tryProcessSingleWithHds(rm, candidatePm, sizeVp, hasBorder);
+    const reMaskedPm: image.PixelMap | null = tryProcessSingleWithHds(bundleName, rm, candidatePm, sizeVp, hasBorder);
     if (reMaskedPm !== null) {
       const reSample: IconCornerAlphaSample | null = sampleIconCornerAlpha(reMaskedPm);
       const reVerdict: IconCornerMaskVerdict | 'unknown' =
@@ -291,6 +306,7 @@ export function resolveLaunchSplashIconSync(
 
   const sizeVp: number = Math.max(64, Math.min(144, Math.round(targetSizeVp)));
   const useHdsBorder: boolean = shouldUseHdsBorderForLaunchIcon(plan.isLightBg, isDarkSurface);
+  const effectiveBundleName: string = resolveEffectiveBundleName(ctx);
   if (ctx !== null && ctx.resourceManager !== undefined) {
     const rm: resourceManager.ResourceManager = ctx.resourceManager;
 
@@ -301,34 +317,38 @@ export function resolveLaunchSplashIconSync(
         try {
           // type = 1：优先读取系统主题资源包中的当前应用图标
           const themeDesc: DrawableDescriptor = rm.getDrawableDescriptor(appIconId, 0, 1);
-          if (themeDesc instanceof LayeredDrawableDescriptor) {
-            const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(themeDesc, sizeVp, false);
-            if (hdsPm !== null) {
-              const fin: FinalizedIconPixelMap = finalizeResolvedPixelMap(rm, hdsPm, sizeVp, false, true, true);
+          if (themeDesc !== null && themeDesc !== undefined) {
+            if (themeDesc instanceof LayeredDrawableDescriptor) {
+              const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(effectiveBundleName, themeDesc, sizeVp, false);
+              if (hdsPm !== null) {
+                const fin: FinalizedIconPixelMap = finalizeResolvedPixelMap(effectiveBundleName, rm, hdsPm, sizeVp, false, true, true);
+                return {
+                  pixelMap: fin.pixelMap,
+                  usesSystemMask: fin.usesSystemMask,
+                  fallbackStyleId: plan.styleId,
+                  fallbackBgId: plan.bgId,
+                  isLightBg: plan.isLightBg,
+                  iconName: '',
+                  sourceKind: fin.reMasked ? 'theme_hds_single' : 'theme_hds_layered',
+                  isPreview: isPreview
+                };
+              }
+            }
+            const rawPm: image.PixelMap = themeDesc.getPixelMap();
+            if (rawPm !== null && rawPm !== undefined) {
+              const finRaw: FinalizedIconPixelMap = finalizeResolvedPixelMap(effectiveBundleName, rm, rawPm, sizeVp, false, false, true);
               return {
-                pixelMap: fin.pixelMap,
-                usesSystemMask: fin.usesSystemMask,
+                pixelMap: finRaw.pixelMap,
+                usesSystemMask: finRaw.usesSystemMask,
                 fallbackStyleId: plan.styleId,
                 fallbackBgId: plan.bgId,
                 isLightBg: plan.isLightBg,
                 iconName: '',
-                sourceKind: fin.reMasked ? 'theme_hds_single' : 'theme_hds_layered',
+                sourceKind: finRaw.reMasked ? 'theme_hds_single' : 'theme_drawable_raw',
                 isPreview: isPreview
               };
             }
           }
-          const rawPm: image.PixelMap = themeDesc.getPixelMap();
-          const finRaw: FinalizedIconPixelMap = finalizeResolvedPixelMap(rm, rawPm, sizeVp, false, false, true);
-          return {
-            pixelMap: finRaw.pixelMap,
-            usesSystemMask: finRaw.usesSystemMask,
-            fallbackStyleId: plan.styleId,
-            fallbackBgId: plan.bgId,
-            isLightBg: plan.isLightBg,
-            iconName: '',
-            sourceKind: finRaw.reMasked ? 'theme_hds_single' : 'theme_drawable_raw',
-            isPreview: isPreview
-          };
         } catch (te) {
           const be = te as BusinessError;
           hilog.warn(0x0000, TAG, 'theme type=1 icon fallback err=%{public}d %{public}s',
@@ -338,10 +358,10 @@ export function resolveLaunchSplashIconSync(
       // 主题读取不可用时回退本应用默认分层图标 + HDS 超椭圆遮罩
       try {
         const defDesc: DrawableDescriptor = rm.getDrawableDescriptorByName('layered_image', 0, 0);
-        if (defDesc instanceof LayeredDrawableDescriptor) {
-          const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(defDesc, sizeVp, false);
+        if (defDesc !== null && defDesc !== undefined && defDesc instanceof LayeredDrawableDescriptor) {
+          const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(effectiveBundleName, defDesc, sizeVp, false);
           if (hdsPm !== null) {
-            const finDef: FinalizedIconPixelMap = finalizeResolvedPixelMap(rm, hdsPm, sizeVp, false, true, false);
+            const finDef: FinalizedIconPixelMap = finalizeResolvedPixelMap(effectiveBundleName, rm, hdsPm, sizeVp, false, true, false);
             return {
               pixelMap: finDef.pixelMap,
               usesSystemMask: finDef.usesSystemMask,
@@ -362,48 +382,54 @@ export function resolveLaunchSplashIconSync(
     if (plan.kind === 'alternate' && plan.layeredResName !== '') {
       try {
         const altDesc: DrawableDescriptor = rm.getDrawableDescriptorByName(plan.layeredResName, 0, 0);
-        if (altDesc instanceof LayeredDrawableDescriptor) {
-          const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(altDesc, sizeVp, useHdsBorder);
-          if (hdsPm !== null) {
-            const finAlt: FinalizedIconPixelMap = finalizeResolvedPixelMap(
+        if (altDesc !== null && altDesc !== undefined) {
+          if (altDesc instanceof LayeredDrawableDescriptor) {
+            const hdsPm: image.PixelMap | null = tryProcessLayeredWithHds(effectiveBundleName, altDesc, sizeVp, useHdsBorder);
+            if (hdsPm !== null) {
+              const finAlt: FinalizedIconPixelMap = finalizeResolvedPixelMap(
+                effectiveBundleName,
+                rm,
+                hdsPm,
+                sizeVp,
+                useHdsBorder,
+                true,
+                true
+              );
+              return {
+                pixelMap: finAlt.pixelMap,
+                usesSystemMask: finAlt.usesSystemMask,
+                fallbackStyleId: plan.styleId,
+                fallbackBgId: plan.bgId,
+                isLightBg: plan.isLightBg,
+                iconName: plan.iconName,
+                sourceKind: 'alternate_hds_layered',
+                isPreview: isPreview
+              };
+            }
+          }
+          const rawAltPm: image.PixelMap = altDesc.getPixelMap();
+          if (rawAltPm !== null && rawAltPm !== undefined) {
+            const finAltRaw: FinalizedIconPixelMap = finalizeResolvedPixelMap(
+              effectiveBundleName,
               rm,
-              hdsPm,
+              rawAltPm,
               sizeVp,
               useHdsBorder,
-              true,
+              false,
               true
             );
             return {
-              pixelMap: finAlt.pixelMap,
-              usesSystemMask: finAlt.usesSystemMask,
+              pixelMap: finAltRaw.pixelMap,
+              usesSystemMask: finAltRaw.usesSystemMask,
               fallbackStyleId: plan.styleId,
               fallbackBgId: plan.bgId,
               isLightBg: plan.isLightBg,
               iconName: plan.iconName,
-              sourceKind: 'alternate_hds_layered',
+              sourceKind: finAltRaw.reMasked ? 'alternate_hds_layered' : 'alternate_drawable_raw',
               isPreview: isPreview
             };
           }
         }
-        const rawAltPm: image.PixelMap = altDesc.getPixelMap();
-        const finAltRaw: FinalizedIconPixelMap = finalizeResolvedPixelMap(
-          rm,
-          rawAltPm,
-          sizeVp,
-          useHdsBorder,
-          false,
-          true
-        );
-        return {
-          pixelMap: finAltRaw.pixelMap,
-          usesSystemMask: finAltRaw.usesSystemMask,
-          fallbackStyleId: plan.styleId,
-          fallbackBgId: plan.bgId,
-          isLightBg: plan.isLightBg,
-          iconName: plan.iconName,
-          sourceKind: finAltRaw.reMasked ? 'alternate_hds_layered' : 'alternate_drawable_raw',
-          isPreview: isPreview
-        };
       } catch (ae) {
         const be = ae as BusinessError;
         hilog.warn(0x0000, TAG, 'alternate icon decode fallback res=%{public}s err=%{public}d',

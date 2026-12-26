@@ -310,7 +310,9 @@ bool VpeColorSession::Start(std::string& outVideoSurfaceId) {
         }
 
         if (attemptOk) {
-            // Best-effort default SDR colorspace on input surface for videos missing VUI color primaries.
+            // Best-effort default SDR colorspace + metadata on input surface for live/VOD streams missing VUI tags.
+            uint8_t inMetaNone = static_cast<uint8_t>(OH_VIDEO_NONE);
+            (void)OH_NativeWindow_SetMetadataValue(inWindow_, OH_HDR_METADATA_TYPE, sizeof(uint8_t), &inMetaNone);
             (void)OH_NativeWindow_SetColorSpace(inWindow_, profile.inColorSpace);
             if (OH_NativeWindow_GetSurfaceId(inWindow_, &inSid) != 0 || inSid == 0) {
                 OH_LOG_Print(LOG_APP, LOG_ERROR, kColorLogDomain, kColorLogTag,
@@ -384,6 +386,10 @@ void VpeColorSession::SetPaused(bool /*paused*/) {
 
 bool VpeColorSession::HasError() const {
     return hasError_.load();
+}
+
+int32_t VpeColorSession::LastError() const {
+    return lastError_.load();
 }
 
 void VpeColorSession::StopAndCleanup() {
@@ -481,6 +487,11 @@ void ColorSessionManager::SetPaused(int32_t sessionId, bool paused) {
 bool ColorSessionManager::HasError(int32_t sessionId) {
     auto s = Find(sessionId);
     return s ? s->HasError() : false;
+}
+
+int32_t ColorSessionManager::LastError(int32_t sessionId) {
+    auto s = Find(sessionId);
+    return s ? s->LastError() : 0;
 }
 
 void ColorSessionManager::DestroySession(int32_t sessionId) {

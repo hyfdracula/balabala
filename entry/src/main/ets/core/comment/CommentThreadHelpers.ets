@@ -1114,6 +1114,27 @@ export function buildSubReplyPreviewStateSig(
   return sig;
 }
 
+export const SUB_REPLY_PREVIEW_LINK_GUARD_MS: number = 280;
+
+/**
+ * 判定外层楼中楼摘要预览卡片的展开动作是否应因刚点击过内联蓝色 `@提及` 而被拦截，
+ * 避免 ArkUI `Span.onClick` 向父级 `Row`/`Column` 冒泡导致「跳转用户空间的同时又弹出楼中楼抽屉」。
+ */
+export function shouldIgnoreSubReplyPreviewOpenAfterLinkTap(
+  lastLinkTapAtMs: number,
+  nowMs: number,
+  cooldownMs: number = SUB_REPLY_PREVIEW_LINK_GUARD_MS
+): boolean {
+  if (!Number.isFinite(lastLinkTapAtMs) || lastLinkTapAtMs <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(nowMs)) {
+    return false;
+  }
+  const elapsed: number = nowMs - lastLinkTapAtMs;
+  return elapsed >= 0 && elapsed < Math.max(0, cooldownMs);
+}
+
 // ============================================================================
 // Main Comment Feed Pagination (主评论分页与滚动触底加载) Pure Helpers
 // ============================================================================

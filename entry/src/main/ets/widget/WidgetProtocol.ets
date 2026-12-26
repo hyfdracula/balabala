@@ -175,14 +175,21 @@ export function normalizeWidgetFormName(raw: Object | undefined | null): string 
   return WIDGET_FORM_RCMD;
 }
 
-export function buildOpenFormManagerSpec(formName: string, dimensionStr: string): WidgetFormManagerSpec {
+export function buildOpenFormManagerSpec(
+  formName: string,
+  dimensionStr: string,
+  runtimeBundleName?: string
+): WidgetFormManagerSpec {
   const safeName: string = normalizeWidgetFormName(formName);
   let safeDim: string = normalizeWidgetDimension(dimensionStr, WIDGET_DIM_2X4);
   if (safeName === WIDGET_FORM_QUICK && safeDim === WIDGET_DIM_4X4) {
     safeDim = WIDGET_DIM_2X4;
   }
+  const cleanBundle: string = typeof runtimeBundleName === 'string' && runtimeBundleName.trim() !== ''
+    ? runtimeBundleName.trim()
+    : WIDGET_BUNDLE_NAME;
   return {
-    bundleName: WIDGET_BUNDLE_NAME,
+    bundleName: cleanBundle,
     abilityName: WIDGET_ABILITY_NAME,
     moduleName: WIDGET_MODULE_NAME,
     formName: safeName,

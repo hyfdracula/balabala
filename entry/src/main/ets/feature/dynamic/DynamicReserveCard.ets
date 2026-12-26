@@ -1,11 +1,14 @@
 import { AppCtx } from '../../common/AppCtx';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { DynamicReserveInfo } from '../../common/Types';
 import { BiliUserApi, DynamicReserveClickResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 
 interface ReserveOverrideEntry {
   btnStatus: number;
@@ -256,6 +259,11 @@ export struct DynamicReserveCard {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('dynReserveRev') reserveRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private isContinuous(): boolean {
+    return isContinuousPlayerInfoBox(this.playerInfoBoxStyle);
+  }
 
   private resolved(): DynamicReserveInfo {
     const _rev: number = this.reserveRev;
@@ -473,7 +481,7 @@ export struct DynamicReserveCard {
       top: this.dense ? 5 : (this.compact ? 6 : 7.5),
       bottom: this.dense ? 5 : (this.compact ? 6 : 7.5)
     })
-    .borderRadius(Tokens.rPill)
+    .borderRadius(this.isContinuous() ? 4 : Tokens.rPill)
     .backgroundColor(this.buttonBgColor(this.resolved()))
     .opacity(DynamicReserveStore.isPending(this.resolved()) ? 0.72 : (this.resolved().btnDisable && !this.isCanJump(this.resolved()) ? 0.65 : 1))
     .flexShrink(0)
@@ -524,7 +532,7 @@ export struct DynamicReserveCard {
       top: this.dense ? 7 : (this.compact ? 8 : 10),
       bottom: this.dense ? 7 : (this.compact ? 8 : 10)
     })
-    .borderRadius(this.dense ? Tokens.rSm : Tokens.rMd)
+    .borderRadius(this.isContinuous() ? 4 : (this.dense ? Tokens.rSm : Tokens.rMd))
     .backgroundColor(this.cardBgColor())
     .border({ width: 0.5, color: this.cardBorderColor(this.resolved().desc3 !== '') })
     .onClick(() => {

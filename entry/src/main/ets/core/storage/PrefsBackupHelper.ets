@@ -258,7 +258,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'longPressSpeed', 'longPressHudScalePct', 'longPressHudShowSpeeds', 'longPressHudShowHint', 'longPressHudAutoHideMode', 'longPressHudAutoHideMs', 'sponsorBlockOn', 'sponsorShowBarSegments', 'homeFilter', 'dynLayout', 'dynSwipeMode', 'dynDetailTopBarAutoHide', 'blockDynLive', 'dynLotteryFilterMode',
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
-  'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
+  'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity'
@@ -903,6 +903,9 @@ export function mergeBackupSettingsJsonPayload(
   }
 
   // 处理旧版单字段到新版枚举字段的耦合同步，防止本机旧派生键反压导入值
+  if (typeof importedObj['playerBottomDualColumn'] === 'boolean' && importedObj['playerPanelLayoutMode'] === undefined) {
+    merged['playerPanelLayoutMode'] = (importedObj['playerBottomDualColumn'] as boolean) ? 'bottom_dual' : 'auto';
+  }
   if (typeof importedObj['exitConfirmDialog'] === 'boolean' && importedObj['exitConfirmMode'] === undefined) {
     merged['exitConfirmMode'] = (importedObj['exitConfirmDialog'] as boolean) ? 'dialog' : 'direct';
   }

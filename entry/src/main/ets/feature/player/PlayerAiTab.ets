@@ -9,7 +9,12 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue } from '../../common/Types';
 import { looksLikeAiSummaryJson, normalizeAiSummaryItem } from '../../core/api/AiSummaryParser';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
+import {
+  PlayerAiTabBoxLayout,
+  resolvePlayerAiTabBoxLayout
+} from './PlayerInfoBoxStylePolicy';
 import { AI_SUB_TABS } from './PlayerModels';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 
@@ -152,6 +157,22 @@ export struct PlayerAiTabView {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private aiBox(): PlayerAiTabBoxLayout {
+    return resolvePlayerAiTabBoxLayout(this.playerInfoBoxStyle, Tokens.pagePad);
+  }
+
+  private aiSectionBg(): ResourceColor {
+    return this.aiBox().showCardChrome ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent;
+  }
+
+  private aiSectionBorder(): BorderOptions {
+    if (this.aiBox().showCardChrome) {
+      return Mat.cardBorder(this.hdsOn, this.pal);
+    }
+    return { width: { bottom: 0.5 }, color: this.pal.lineSoft };
+  }
 
   @State private subtitleTimelineExpanded: boolean = false;
   @State private subtitleVisibleLimit: number = 60;
@@ -305,7 +326,7 @@ export struct PlayerAiTabView {
               .fontSize(11)
               .fontColor(this.pal.accent)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .borderRadius(Tokens.rPill)
+              .borderRadius(this.aiBox().chipRadius)
               .backgroundColor(this.pal.accentSoft)
               .onClick(() => {
                 Haptics.tap();
@@ -314,7 +335,10 @@ export struct PlayerAiTabView {
           }
         }
         .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.aiBox().continuous ? 7 : 4 })
+        .border(this.aiBox().showBottomDivider
+          ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+          : { width: 0, color: Color.Transparent })
       }
 
       if (this.aiSubMode === 'chat') {
@@ -352,10 +376,10 @@ export struct PlayerAiTabView {
           .width('100%')
       } else {
         Scroll(this.scroller) {
-          Column({ space: 12 }) {
+          Column({ space: this.aiBox().sectionSpace }) {
             if (this.aiLoading) {
               Stack({ alignContent: Alignment.Center }) {
-                AiFlowGlow({ radius: Tokens.rCard })
+                AiFlowGlow({ radius: this.aiBox().cardRadius })
                 Column({ space: 10 }) {
                   LoadingProgress().width(30).height(30).color(this.pal.accent)
                   Text(this.aiLoadingHint !== '' ? this.aiLoadingHint : '正在获取视频 AI 总结与章节要点...')
@@ -369,9 +393,9 @@ export struct PlayerAiTabView {
                 .alignItems(HorizontalAlign.Center)
               }
               .width('100%')
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .borderRadius(this.aiBox().cardRadius)
+              .backgroundColor(this.aiSectionBg())
+              .border(this.aiSectionBorder())
               .clip(true)
             } else if (this.hasAiSummary) {
               Column({ space: 8 }) {
@@ -389,7 +413,7 @@ export struct PlayerAiTabView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.pal.accent)
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(this.aiBox().chipRadius)
                       .backgroundColor(this.pal.accentSoft)
                   }
                   Blank()
@@ -399,7 +423,7 @@ export struct PlayerAiTabView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.pal.dim)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(this.aiBox().chipRadius)
                       .backgroundColor(this.pal.surface2)
                       .onClick(() => {
                         Haptics.tap();
@@ -423,10 +447,17 @@ export struct PlayerAiTabView {
                   .width('100%')
               }
               .width('100%')
-              .padding(14)
-              .borderRadius(Tokens.rCard)
+              .padding({
+                left: this.aiBox().sectionPadH,
+                right: this.aiBox().sectionPadH,
+                top: this.aiBox().sectionPadV,
+                bottom: this.aiBox().sectionPadV
+              })
+              .borderRadius(this.aiBox().cardRadius)
               .backgroundColor(this.pal.accentTintCard)
-              .border({ width: 1, color: this.pal.accentTintBorder })
+              .border(this.aiBox().showCardChrome
+                ? { width: 1, color: this.pal.accentTintBorder }
+                : { width: { bottom: 0.5 }, color: this.pal.accentTintBorder })
               .alignItems(HorizontalAlign.Start)
 
               ForEach(this.effectiveSummaryView().outline, (part: AiOutlinePart, idx: number) => {
@@ -437,7 +468,7 @@ export struct PlayerAiTabView {
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.pal.accent)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(this.aiBox().chipRadius)
                       .backgroundColor(this.pal.accentSoft)
                       .flexShrink(0)
                     Text(part.title)
@@ -462,7 +493,7 @@ export struct PlayerAiTabView {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.pal.accent)
                           .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                          .borderRadius(Tokens.rSm)
+                          .borderRadius(this.aiBox().timeBadgeRadius)
                           .backgroundColor(this.pal.accentSoft)
                           .margin({ top: 1 })
                           .flexShrink(0)
@@ -502,7 +533,7 @@ export struct PlayerAiTabView {
                     }
                     .width('100%')
                     .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-                    .borderRadius(Tokens.rSm)
+                    .borderRadius(this.aiBox().timeBadgeRadius)
                     .alignItems(VerticalAlign.Top)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onClick(() => {
@@ -513,10 +544,15 @@ export struct PlayerAiTabView {
                   }, (pt: ResolvedOutlinePoint, pi: number) => idx + '_' + pi + '_' + pt.timestamp + '_' + pt.text.length)
                 }
                 .width('100%')
-                .padding(14)
-                .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-                .border(Mat.cardBorder(this.hdsOn, this.pal))
+                .padding({
+                  left: this.aiBox().sectionPadH,
+                  right: this.aiBox().sectionPadH,
+                  top: this.aiBox().sectionPadV,
+                  bottom: this.aiBox().sectionPadV
+                })
+                .borderRadius(this.aiBox().cardRadius)
+                .backgroundColor(this.aiSectionBg())
+                .border(this.aiSectionBorder())
                 .alignItems(HorizontalAlign.Start)
               }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx + '_' + this.aiSubtitleList().length)
             } else if (!this.aiSummaryEnabled) {
@@ -562,7 +598,7 @@ export struct PlayerAiTabView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.pal.accentInk)
                     .padding({ left: 18, right: 18, top: 9, bottom: 9 })
-                    .borderRadius(Tokens.rPill)
+                    .borderRadius(this.aiBox().chipRadius)
                     .backgroundColor(this.pal.accent)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
@@ -573,10 +609,15 @@ export struct PlayerAiTabView {
                 .width('100%')
               }
               .width('100%')
-              .padding(this.isCompactHeight ? 14 : 16)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .padding({
+                left: this.aiBox().sectionPadH,
+                right: this.aiBox().sectionPadH,
+                top: this.isCompactHeight ? 12 : this.aiBox().sectionPadV,
+                bottom: this.isCompactHeight ? 12 : this.aiBox().sectionPadV
+              })
+              .borderRadius(this.aiBox().cardRadius)
+              .backgroundColor(this.aiSectionBg())
+              .border(this.aiSectionBorder())
               .alignItems(HorizontalAlign.Start)
             } else {
               Column({ space: 12 }) {
@@ -670,7 +711,7 @@ export struct PlayerAiTabView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.pal.accent)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(this.aiBox().chipRadius)
                       .backgroundColor(this.pal.accentSoft)
                       .flexShrink(0)
                       .onClick(() => {
@@ -695,7 +736,7 @@ export struct PlayerAiTabView {
                       .maxLines(1)
                   }
                   .padding({ left: 18, right: 18, top: 10, bottom: 10 })
-                  .borderRadius(Tokens.rPill)
+                  .borderRadius(this.aiBox().chipRadius)
                   .backgroundColor(this.pal.accent)
                   .alignItems(VerticalAlign.Center)
                   .flexShrink(0)
@@ -711,7 +752,7 @@ export struct PlayerAiTabView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.pal.fg)
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                      .borderRadius(Tokens.rPill)
+                      .borderRadius(this.aiBox().chipRadius)
                       .backgroundColor(this.pal.surface2)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -727,10 +768,15 @@ export struct PlayerAiTabView {
                 .alignItems(VerticalAlign.Center)
               }
               .width('100%')
-              .padding(this.isCompactHeight ? 14 : 16)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .padding({
+                left: this.aiBox().sectionPadH,
+                right: this.aiBox().sectionPadH,
+                top: this.isCompactHeight ? 12 : this.aiBox().sectionPadV,
+                bottom: this.isCompactHeight ? 12 : this.aiBox().sectionPadV
+              })
+              .borderRadius(this.aiBox().cardRadius)
+              .backgroundColor(this.aiSectionBg())
+              .border(this.aiSectionBorder())
               .alignItems(HorizontalAlign.Start)
             }
             // 可折叠原文静音/CC 字幕时间节点列表（点击任意字幕行直接空降视频位置，便于核对原文）
@@ -777,7 +823,7 @@ export struct PlayerAiTabView {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.pal.accent)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(Tokens.rSm)
+                          .borderRadius(this.aiBox().timeBadgeRadius)
                           .backgroundColor(this.pal.accentSoft)
                           .flexShrink(0)
                         Text(cue.content)
@@ -788,7 +834,7 @@ export struct PlayerAiTabView {
                       }
                       .width('100%')
                       .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rSm)
+                      .borderRadius(this.aiBox().timeBadgeRadius)
                       .alignItems(VerticalAlign.Top)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                       .onClick(() => {
@@ -804,7 +850,7 @@ export struct PlayerAiTabView {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.pal.accent)
                           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                          .borderRadius(Tokens.rPill)
+                          .borderRadius(this.aiBox().chipRadius)
                           .backgroundColor(this.pal.accentSoft)
                           .onClick(() => {
                             Haptics.tick();
@@ -820,17 +866,26 @@ export struct PlayerAiTabView {
                 }
               }
               .width('100%')
-              .padding(14)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-              .border(Mat.cardBorder(this.hdsOn, this.pal))
+              .padding({
+                left: this.aiBox().sectionPadH,
+                right: this.aiBox().sectionPadH,
+                top: this.aiBox().sectionPadV,
+                bottom: this.aiBox().sectionPadV
+              })
+              .borderRadius(this.aiBox().cardRadius)
+              .backgroundColor(this.aiSectionBg())
+              .border(this.aiSectionBorder())
               .alignItems(HorizontalAlign.Start)
             }
 
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.isPanelImmersive ? this.contentTopPad : 6 })
+          .padding({
+            left: this.aiBox().outerPadH,
+            right: this.aiBox().outerPadH,
+            top: this.isPanelImmersive ? this.contentTopPad : (this.aiBox().continuous ? 0 : 6)
+          })
         }
         .layoutWeight(1)
         .align(Alignment.Top)
