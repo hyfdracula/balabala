@@ -2,7 +2,8 @@ import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
@@ -99,6 +100,7 @@ export struct AudioPlayerPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -153,14 +155,19 @@ export struct AudioPlayerPage {
   private readonly transportRowModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly utilRowModifier: CommonModifier = new CommonModifier().clip(false);
 
+  private isChromeGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   private capsuleBg(active: boolean): ResourceColor {
-    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality)) {
+    const glassOn: boolean = this.isChromeGlassOn();
+    if (Mat.useNativeGlass(glassOn, true, this.materialQuality)) {
       return Color.Transparent;
     }
     if (active) {
       return this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft;
     }
-    return Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality);
+    return Mat.floatingBg(glassOn, true, this.themeDark, this.materialQuality);
   }
 
   private actionSheetOptions(): SheetOptions {
@@ -649,16 +656,16 @@ export struct AudioPlayerPage {
         SymbolGlyph($r('sys.symbol.chevron_down'))
           .fontSize(20)
           .maxFontScale(1.15)
-          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          .fontColor([Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       .width(38)
       .height(38)
       .borderRadius(19)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         Haptics.soft();
@@ -676,22 +683,22 @@ export struct AudioPlayerPage {
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         if (!this.audioIsLive) {
           SymbolGlyph($r('sys.symbol.chevron_down'))
             .fontSize(10)
             .maxFontScale(1.15)
-            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingSubIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
       }
       .height(34)
       .padding({ left: 12, right: 12 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
@@ -719,10 +726,10 @@ export struct AudioPlayerPage {
       .padding({ left: 12, right: 13 })
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.capsuleBg(true))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
@@ -1210,23 +1217,23 @@ export struct AudioPlayerPage {
           .maxFontScale(1.15)
           .fontColor([this.audioLoopMode === 'single'
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            : Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         Text(this.audioLoopMode === 'single' ? '单曲' : (this.audioLoopMode === 'random' ? '随机' : '循环'))
           .fontSize(9.5)
           .maxFontScale(1.1)
           .maxLines(1)
           .fontColor(this.audioLoopMode === 'single'
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            : Mat.floatingSubFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       }
       .width(46)
       .height(46)
       .borderRadius(23)
       .backgroundColor(this.capsuleBg(this.audioLoopMode === 'single'))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
@@ -1242,16 +1249,16 @@ export struct AudioPlayerPage {
         SymbolGlyph($r('sys.symbol.backward_end_fill'))
           .fontSize(22)
           .maxFontScale(1.15)
-          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          .fontColor([Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       .width(48)
       .height(48)
       .borderRadius(24)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         Haptics.tap();
@@ -1298,16 +1305,16 @@ export struct AudioPlayerPage {
         SymbolGlyph($r('sys.symbol.forward_end_fill'))
           .fontSize(22)
           .maxFontScale(1.15)
-          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          .fontColor([Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       .width(48)
       .height(48)
       .borderRadius(24)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         Haptics.tap();
@@ -1320,21 +1327,21 @@ export struct AudioPlayerPage {
         SymbolGlyph($r('sys.symbol.list_bullet'))
           .fontSize(18)
           .maxFontScale(1.15)
-          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          .fontColor([Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         Text(String(this.queueList.length))
           .fontSize(9.5)
           .maxFontScale(1.1)
           .maxLines(1)
-          .fontColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingSubFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       }
       .width(46)
       .height(46)
       .borderRadius(23)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
@@ -1363,7 +1370,7 @@ export struct AudioPlayerPage {
             .fontWeight(this.audioSpeed !== 1.0 ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.audioSpeed !== 1.0
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              : Mat.floatingFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         }
         .height(34)
         .layoutWeight(1)
@@ -1371,10 +1378,10 @@ export struct AudioPlayerPage {
         .alignItems(VerticalAlign.Center)
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.capsuleBg(this.audioSpeed !== 1.0))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
           AudioPlayerManager.shared().prewarmSpeedAudio();
@@ -1388,7 +1395,7 @@ export struct AudioPlayerPage {
           .maxFontScale(1.15)
           .fontColor([this.audioSleepMode !== 0
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            : Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         Text(this.sleepShortLabel())
           .fontSize(12)
           .maxFontScale(1.15)
@@ -1396,7 +1403,7 @@ export struct AudioPlayerPage {
           .fontWeight(this.audioSleepMode !== 0 ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.audioSleepMode !== 0
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            : Mat.floatingFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       }
       .height(34)
       .layoutWeight(1)
@@ -1404,10 +1411,10 @@ export struct AudioPlayerPage {
       .alignItems(VerticalAlign.Center)
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.capsuleBg(this.audioSleepMode !== 0))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         this.openSheet('sleep');
@@ -1417,24 +1424,24 @@ export struct AudioPlayerPage {
         SymbolGlyph($r('sys.symbol.plus'))
           .fontSize(13)
           .maxFontScale(1.15)
-          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          .fontColor([Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         Text('加歌单')
           .fontSize(12)
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       }
       .height(34)
       .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         this.openSheet('playlist');
@@ -1447,7 +1454,7 @@ export struct AudioPlayerPage {
             .maxFontScale(1.15)
             .fontColor([this.liked
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           Text(this.liked ? '已赞' : '点赞')
             .fontSize(12)
             .maxFontScale(1.15)
@@ -1455,7 +1462,7 @@ export struct AudioPlayerPage {
             .fontWeight(this.liked ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.liked
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              : Mat.floatingFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         }
         .height(34)
         .layoutWeight(1)
@@ -1463,10 +1470,10 @@ export struct AudioPlayerPage {
         .alignItems(VerticalAlign.Center)
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.capsuleBg(this.liked))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
           void this.handleLikeCurrent();

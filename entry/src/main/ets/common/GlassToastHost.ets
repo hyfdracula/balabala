@@ -1,6 +1,6 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, normalizeDockBottomOffset } from './DockConfig';
-import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { StorageKeys } from './StorageKeys';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
@@ -22,6 +22,7 @@ export struct GlassToastHost {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -81,6 +82,10 @@ export struct GlassToastHost {
     return Tokens.accent;
   }
 
+  private isToastGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
+  }
+
   @Builder
   toastPillTabBar() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -96,7 +101,7 @@ export struct GlassToastHost {
           .fontSize(Tokens.fsBody)
           .maxFontScale(1.22)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .fontColor(Mat.floatingFg(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ minWidth: 0 })
@@ -105,11 +110,11 @@ export struct GlassToastHost {
       .constraintSize({ maxWidth: Math.max(220, Math.min(340, this.winWidthVp - 32)) })
       .padding({ left: 15, right: 17, top: 10, bottom: 10 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isToastGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isToastGlassOn(), true, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isToastGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isToastGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
     }

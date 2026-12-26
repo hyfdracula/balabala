@@ -15,6 +15,7 @@ import {
   shouldEnableWholeCommentLongPress
 } from '../core/comment/CommentCopyPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { GLASS_COMMENT_ON_DEFAULT, resolveRegionGlassActive } from './GlassRegionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
 import { CachedAvatarImage } from './CachedAvatarImage';
@@ -79,6 +80,8 @@ export struct SubReplyRootBlock {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
+  @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -97,7 +100,7 @@ export struct SubReplyRootBlock {
   }
 
   private isGlassSurface(): boolean {
-    return this.forceGlass || this.hdsOn;
+    return this.forceGlass || resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
   }
 
   private dividerBandColor(): string {

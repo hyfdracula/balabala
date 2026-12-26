@@ -16,7 +16,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
@@ -154,6 +154,7 @@ export struct SearchPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -3321,13 +3322,13 @@ export struct SearchPage {
             Row()
               .width(1)
               .height(14)
-              .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .backgroundColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
               .opacity(0.28)
           } else {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(16)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
 
           TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
@@ -3338,8 +3339,8 @@ export struct SearchPage {
             .fontSize(Tokens.fsBody)
             .placeholderFont({ size: Tokens.fsBody })
             .maxFontScale(1.18)
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .enterKeyType(EnterKeyType.Search)
             .defaultFocus(this.autoFocusInput)
@@ -3380,7 +3381,7 @@ export struct SearchPage {
               .id('search_clear_btn')
               .fontSize(16)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
                 this.returnToSearchLanding(true, false);
@@ -3391,11 +3392,11 @@ export struct SearchPage {
         .height(40)
         .padding({ left: 12, right: 12 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
         .alignItems(VerticalAlign.Center)
 
         FloatingTextPill({
@@ -3423,7 +3424,7 @@ export struct SearchPage {
                   .fontWeight(this.videoOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.videoOrder === o.id
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                    : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.videoOrder === o.id
@@ -3443,7 +3444,7 @@ export struct SearchPage {
                 .width(1)
                 .height(14)
                 .margin({ left: 4, right: 4 })
-                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .backgroundColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .opacity(0.28)
 
               ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
@@ -3454,7 +3455,7 @@ export struct SearchPage {
                   .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(String(this.videoDuration) === d.id
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                    : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(String(this.videoDuration) === d.id
@@ -3475,7 +3476,7 @@ export struct SearchPage {
                 .width(1)
                 .height(14)
                 .margin({ left: 4, right: 4 })
-                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .backgroundColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .opacity(0.28)
 
               Row({ space: 4 }) {
@@ -3484,7 +3485,7 @@ export struct SearchPage {
                   .maxFontScale(1.15)
                   .fontColor([this.isWordFilterActive()
                     ? Tokens.accentInk
-                    : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                    : Mat.floatingIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
                 Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
                   .fontSize(Tokens.fsCaption)
                   .maxFontScale(1.18)
@@ -3492,7 +3493,7 @@ export struct SearchPage {
                   .fontWeight(this.isWordFilterActive() ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.isWordFilterActive()
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                    : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
               }
               .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
               .borderRadius(Tokens.rPill)
@@ -3512,11 +3513,11 @@ export struct SearchPage {
           .constraintSize({ maxWidth: '100%' })
           .padding(3)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -3535,7 +3536,7 @@ export struct SearchPage {
                   .fontWeight(this.articleOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.articleOrder === o.id
                     ? this.pal.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                    : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.articleOrder === o.id ? this.pal.accent : Color.Transparent)
@@ -3553,7 +3554,7 @@ export struct SearchPage {
                 .width(1)
                 .height(14)
                 .margin({ left: 4, right: 4 })
-                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .backgroundColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .opacity(0.28)
 
               ForEach(SEARCH_ARTICLE_CATEGORIES, (c: SearchArticleCategoryOption) => {
@@ -3565,7 +3566,7 @@ export struct SearchPage {
                   .fontWeight(this.articleCategoryId === c.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.articleCategoryId === c.id
                     ? this.pal.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                    : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.articleCategoryId === c.id ? this.pal.accent : Color.Transparent)
@@ -3586,11 +3587,11 @@ export struct SearchPage {
           .constraintSize({ maxWidth: '100%' })
           .padding(3)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -3607,8 +3608,8 @@ export struct SearchPage {
               .fontSize(Tokens.fsCaption)
               .placeholderFont({ size: Tokens.fsCaption })
               .maxFontScale(1.15)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .onChange((v: string) => { this.includeKw = v; })
@@ -3617,11 +3618,11 @@ export struct SearchPage {
           .height(36)
           .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
 
           Row() {
@@ -3631,8 +3632,8 @@ export struct SearchPage {
               .fontSize(Tokens.fsCaption)
               .placeholderFont({ size: Tokens.fsCaption })
               .maxFontScale(1.15)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .onChange((v: string) => { this.excludeKw = v; })
@@ -3641,11 +3642,11 @@ export struct SearchPage {
           .height(36)
           .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
 
           if (this.includeKw !== '' || this.excludeKw !== '') {
@@ -3660,11 +3661,11 @@ export struct SearchPage {
             .height(36)
             .padding({ left: 12, right: 12 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {

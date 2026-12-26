@@ -17,7 +17,7 @@ import {
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -188,6 +188,7 @@ export struct PersonalHubPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1535,11 +1536,11 @@ export struct PersonalHubPage {
             .height(34)
             .padding({ left: 12, right: 14 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {

@@ -63,7 +63,18 @@ import {
   KEY_SPACE,
   KeyboardShortcuts
 } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_SHEET,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  GlassRegion,
+  Mat,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PlayerGlassTier,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import {
   playerRouteSignature,
@@ -590,8 +601,9 @@ import {
   playerCanSwitchFsOrientation, PlayerCenterFsSwipeAction, PlayerCenterFsSwipeOutcome,
   playerComputePortraitFsLandscapeBtnTopY, playerCountBottomExtraPills, PlayerFsOrientationOverride,
   playerResolveCenterFsSwipeIntent, playerResolveEffectivePortraitFs, playerResolveStoryHandoffResumeMs,
-  playerShouldShowLandscapeStoryHandle, playerShouldShowOrientBtnLabel, PlayerStoryReturnBridge,
-  StoryFsReturnBridge, StoryFsReturnPayload
+  playerResolveStoryReturnDecision, playerShouldShowLandscapeStoryHandle, playerShouldShowOrientBtnLabel,
+  PlayerStoryReturnBridge, PlayerStoryReturnDecision, PlayerStoryReturnPayload,
+  StoryFsReturnBridge
 } from './PlayerFsOrientSwitchRules';
 import { PlayerSplitResizeHandle, persistDualSplitRatioPref } from './PlayerSplitDivider';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -859,6 +871,8 @@ export struct PlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = PrefsStore.settings().topBarMaskStyle;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
@@ -8166,17 +8180,18 @@ export struct PlayerPage {
       ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
       : this.currentMs;
     const resumeMs: number = playerResolveStoryHandoffResumeMs(livePosMs, this.durationMs);
+    const canFallbackParam: boolean = !this.switchedInPlace || this.param.bvid === this.currentBvid;
     const card: VideoCardItem = {
       id: 'story_from_player_' + this.currentBvid,
       bvid: this.currentBvid,
-      aid: d !== null ? d.aid : this.param.aid,
+      aid: (d !== null && d.aid > 0) ? d.aid : (this.currentAid > 0 ? this.currentAid : (canFallbackParam ? this.param.aid : 0)),
       cid: this.currentCid,
-      title: d !== null ? d.title : this.param.title,
-      cover: d !== null && d.cover !== '' ? d.cover : this.param.cover,
-      ownerName: d !== null && d.ownerName !== '' ? d.ownerName : this.param.ownerName,
-      ownerMid: d !== null && d.ownerMid > 0 ? d.ownerMid : this.param.ownerMid,
-      ownerFace: d !== null && d.ownerFace !== '' ? d.ownerFace : this.param.ownerFace,
-      viewCount: d !== null && d.viewCount > 0 ? d.viewCount : (this.param.viewCount ?? 0),
+      title: d !== null ? d.title : (canFallbackParam ? this.param.title : ''),
+      cover: d !== null && d.cover !== '' ? d.cover : (canFallbackParam ? this.param.cover : ''),
+      ownerName: d !== null && d.ownerName !== '' ? d.ownerName : (canFallbackParam ? this.param.ownerName : ''),
+      ownerMid: d !== null && d.ownerMid > 0 ? d.ownerMid : (canFallbackParam ? this.param.ownerMid : 0),
+      ownerFace: d !== null && d.ownerFace !== '' ? d.ownerFace : (canFallbackParam ? this.param.ownerFace : ''),
+      viewCount: d !== null && d.viewCount > 0 ? d.viewCount : (canFallbackParam ? (this.param.viewCount ?? 0) : 0),
       danmakuCount: d !== null ? d.danmakuCount : 0,
       likeCount: this.likeCount > 0 ? this.likeCount : (d !== null ? d.likeCount : 0),
       replyCount: this.commentServerTotal > 0
@@ -13372,7 +13387,8 @@ export struct PlayerPage {
     hasRestoredSnap: boolean,
     restoredSnap: PlayerPipSessionSnapshot | null,
     sessionSeq: number,
-    netConnected: boolean
+    netConnected: boolean,
+    suppressAutoPlay: boolean = false
   ): Promise<void> {
     const hyd: OfflineSessionHydration = prepareOfflineSessionHydration(
       decision, allCaches, bvid, preferredCid, this.currentCid, resolvedAidInit, this.param
@@ -13432,7 +13448,7 @@ export struct PlayerPage {
       const tAuthor: string = this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
       const tCover: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
       this.avCtrl.setMetadata(this.resolveAvSessionTitle(), tAuthor, tCover, this.durationMs);
-      const allowAutoPlay: boolean = (forceAutoPlay || cfg.autoPlayOnEnter) && this.isPlaybackPermitted();
+      const allowAutoPlay: boolean = !suppressAutoPlay && (forceAutoPlay || cfg.autoPlayOnEnter) && this.isPlaybackPermitted();
       this.revealControlsIfSessionBlocked(allowAutoPlay);
       this.switchingVideoSession = false;
       this.isBuffering = true;
@@ -13467,7 +13483,8 @@ export struct PlayerPage {
     forceStartZero: boolean = false,
     forceAutoPlay: boolean = false,
     overrideResumeMs: number = -1,
-    overridePageIndex: number = 0
+    overridePageIndex: number = 0,
+    suppressAutoPlay: boolean = false
   ): Promise<void> {
     const prevBvid: string = this.currentBvid;
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
@@ -13597,7 +13614,8 @@ export struct PlayerPage {
       if (offlineDecision.shouldPlayLocal) {
         await this.startLocalOfflineSession(
           offlineDecision, offlineCachesNow, bvid, effPreferredCid, resolvedAidInit,
-          forceStartZero, forceAutoPlay, overrideResumeMs, adoptingLive, hasRestoredSnap, restoredSnap, sessionSeq, netConnectedNow
+          forceStartZero, forceAutoPlay, overrideResumeMs, adoptingLive, hasRestoredSnap, restoredSnap, sessionSeq, netConnectedNow,
+          suppressAutoPlay
         );
         return;
       }
@@ -14040,7 +14058,7 @@ export struct PlayerPage {
       const tTitle: string = this.resolveAvSessionTitle();
       const tAuthor: string = detailMatchesNow && this.detail !== null ? this.detail.ownerName : this.param.ownerName;
       const tCover: string = detailMatchesNow && this.detail !== null ? this.detail.cover : this.param.cover;
-      const allowAutoPlay: boolean = (forceAutoPlay || (cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
+      const allowAutoPlay: boolean = !suppressAutoPlay && (forceAutoPlay || (cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
       willAutoPlay = allowAutoPlay;
       this.revealControlsIfSessionBlocked(allowAutoPlay);
       if (detailMatchesNow || !this.switchedInPlace) {
@@ -15657,7 +15675,9 @@ export struct PlayerPage {
     forceAutoPlay: boolean = false,
     prevPlaylistIdx?: number,
     overrideResumeMs: number = -1,
-    overridePageIndex: number = 0
+    overridePageIndex: number = 0,
+    suppressAutoPlay: boolean = false,
+    skipSwitchAnim: boolean = false
   ): void {
     const targetBvid: string = item.bvid !== '' ? item.bvid : (item.aid > 0 ? avToBv(item.aid) : '');
     if (targetBvid === '') {
@@ -15768,8 +15788,21 @@ export struct PlayerPage {
     if (!keepTab) {
       this.selectPanelTab('intro', false);
     }
-    this.startForwardVideoSwitchAnim(prevCoverForAnim, item.cover, switchSnap);
-    void this.loadVideoSession(targetBvid, item.cid, item.aid, false, forceAutoPlay, overrideResumeMs, overridePageIndex);
+    if (!skipSwitchAnim) {
+      this.startForwardVideoSwitchAnim(prevCoverForAnim, item.cover, switchSnap);
+    } else {
+      this.resetInPlaceSwitchAnim();
+    }
+    void this.loadVideoSession(
+      targetBvid,
+      item.cid,
+      item.aid,
+      false,
+      forceAutoPlay,
+      overrideResumeMs,
+      overridePageIndex,
+      suppressAutoPlay
+    );
   }
 
   private switchPart(part: VideoPagePart, forceAutoPlay: boolean = false): void {
@@ -20637,9 +20670,9 @@ export struct PlayerPage {
       const prev: SheetOptions | undefined = this.sheetOptsCache.get(key);
       return prev !== undefined ? prev : IDLE_SHEET_OPTS;
     }
-    // 打开态显式订阅 themeDark / pal / materialQuality / glassStrength，确保深浅色或纯黑切换时半模态宿主底色与材质同步更新
+    // 打开态显式订阅 themeDark / pal / materialQuality / glassStrength / 分区域光感开关，确保深浅色、纯黑或区域开关切换时半模态宿主底色与材质同步更新
     const _openThemeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark ||
-      this.materialQuality !== '' || this.glassStrength >= 0;
+      this.materialQuality !== '' || this.glassStrength >= 0 || this.glassCommentOn || this.glassSheetOn;
     const fresh: SheetOptions = _openThemeGuard ? build() : build();
     const origDisappear: (() => void) | undefined = fresh.onDisappear;
     fresh.onDisappear = () => {
@@ -20713,8 +20746,11 @@ export struct PlayerPage {
   }
 
   /** 短输入表单类弹窗（笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
-  private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen, this.glassStrength, this.pal);
+  private modalFitSheetOpts(onDisappear: () => void, region: GlassRegion = GLASS_REGION_SHEET): SheetOptions {
+    const glassOn: boolean = region === GLASS_REGION_COMMENT
+      ? resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn)
+      : this.hdsOn;
+    const opts: SheetOptions = Mat.sheetOpts(glassOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen, this.glassStrength, this.pal, region);
     opts.preferType = SheetType.BOTTOM;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     return opts;
@@ -20734,7 +20770,7 @@ export struct PlayerPage {
   }
 
   /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：全屏横屏右侧全高抽屉，其余统一底部展开 */
-  private listSheetOpts(onDisappear: () => void, portraitRatio: number): SheetOptions {
+  private listSheetOpts(onDisappear: () => void, portraitRatio: number, region: GlassRegion = GLASS_REGION_SHEET): SheetOptions {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
     const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
@@ -20743,7 +20779,10 @@ export struct PlayerPage {
       : (h < 460
         ? Math.max(220, Math.round(h * 0.86))
         : Math.max(300, Math.min(640, Math.round(h * portraitRatio))));
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide, this.isFullscreen, this.glassStrength, this.pal);
+    const glassOn: boolean = region === GLASS_REGION_COMMENT
+      ? resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn)
+      : this.hdsOn;
+    const opts: SheetOptions = Mat.sheetOpts(glassOn, targetH, onDisappear, false, !landscapeSide, this.isFullscreen, this.glassStrength, this.pal, region);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -20780,10 +20819,11 @@ export struct PlayerPage {
     };
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
+    const commentGlass: boolean = resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
     let opts: SheetOptions;
     if (!this.isFullscreen && this.isWideSplitLayout()) {
       const rightPanelW: number = geoSplitSubReplySheetWidth(w, this.splitStageWidth());
-      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, false, this.glassStrength, this.pal);
+      opts = Mat.sheetOpts(commentGlass, SheetSize.LARGE, onDisappear, false, false, false, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = rightPanelW;
@@ -20793,22 +20833,22 @@ export struct PlayerPage {
       const totalH: number = (this.rootBoxH > 100 && Math.abs(this.rootBoxH - h) <= 48) ? this.rootBoxH : h;
       const belowVideoH: number = Math.floor(totalH - this.topInset - this.activePortraitStageHeight());
       if (belowVideoH >= 240) {
-        opts = Mat.sheetOpts(this.hdsOn, belowVideoH, onDisappear, false, true, false, this.glassStrength, this.pal);
+        opts = Mat.sheetOpts(commentGlass, belowVideoH, onDisappear, false, true, false, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
         opts.preferType = SheetType.BOTTOM;
         opts.maskColor = Color.Transparent;
         opts.enableOutsideInteractive = true;
       } else {
-        opts = this.listSheetOpts(onDisappear, 0.62);
+        opts = this.listSheetOpts(onDisappear, 0.62, GLASS_REGION_COMMENT);
       }
     } else if (this.isFsCommentSplitActive()) {
-      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false, true, this.glassStrength, this.pal);
+      opts = Mat.sheetOpts(commentGlass, SheetSize.LARGE, onDisappear, false, false, true, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = this.fsCommentDrawerWidth();
       opts.maskColor = Color.Transparent;
       opts.enableOutsideInteractive = true;
     } else {
-      opts = this.listSheetOpts(onDisappear, 0.74);
+      opts = this.listSheetOpts(onDisappear, 0.74, GLASS_REGION_COMMENT);
     }
     const isSideSheet: boolean = opts.preferType === SheetType.SIDE;
     opts.onWillSpringBackWhenDismiss = (springBackAction: SpringBackAction) => {
@@ -26991,7 +27031,7 @@ export struct PlayerPage {
           Row().width(0).height(0)
             .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.cachedSheetOpts('commentCompose', this.commentComposeOpen, () => this.modalFitSheetOpts(() => {
               this.commentComposeOpen = false;
-            })))
+            }, GLASS_REGION_COMMENT)))
             .onAppear(() => {
               this.mountedSheetsMask |= 1024;
             })
@@ -27294,6 +27334,14 @@ export struct PlayerPage {
       if (!reboundOnShow && (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted)) {
         this.resetHeroExitState();
       }
+      const storyRetPayload: PlayerStoryReturnPayload | null = (!reboundOnShow && !this.switchingVideoSession && !this.pageDisposed && !this.popCommitted)
+        ? PlayerStoryReturnBridge.consume()
+        : null;
+      const storyRetDecision: PlayerStoryReturnDecision = playerResolveStoryReturnDecision(
+        this.currentBvid,
+        storyRetPayload
+      );
+      const willSwitchFromStory: boolean = storyRetDecision.action === 'switch_video' && storyRetDecision.targetCard !== null;
       if (!reboundOnShow && !this.pageDisposed && !this.popCommitted && (this.avCtrl === null || this.avCtrl.isDisposed())) {
         // 兜底：若系统复用旧实例或取消退场导致 avCtrl 已被释放/置 disposed，立即重建控制器并绑定最新 Surface 重载当前内容，彻底杜绝二次重进黑屏卡死
         this.resetHeroExitState();
@@ -27302,10 +27350,25 @@ export struct PlayerPage {
         }
         this.ensureLiveAvCtrl();
         DiagLog.record('NAV', 'player_onShown_revive bv=' + this.currentBvid);
-        if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
-          void this.loadBangumiSession(this.param.seasonId ?? 0, this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0));
-        } else if (this.currentBvid !== '') {
-          void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+        if (!willSwitchFromStory) {
+          if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
+            void this.loadBangumiSession(this.param.seasonId ?? 0, this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0));
+          } else if (this.currentBvid !== '') {
+            const reviveResumeMs: number = storyRetDecision.action === 'sync_same'
+              ? playerResolveStoryHandoffResumeMs(storyRetDecision.posMs, this.durationMs)
+              : -1;
+            const reviveSuppressAuto: boolean = storyRetDecision.action === 'sync_same' && !storyRetDecision.wasPlaying;
+            void this.loadVideoSession(
+              this.currentBvid,
+              this.currentCid,
+              this.currentAid,
+              false,
+              storyRetDecision.action === 'sync_same' && storyRetDecision.wasPlaying,
+              reviveResumeMs,
+              0,
+              reviveSuppressAuto
+            );
+          }
         }
       }
       if (InAppPipManager.isActive()) {
@@ -27323,84 +27386,106 @@ export struct PlayerPage {
       refreshSystemAiHdrOnForeground(PrefsStore.settings().sdrFullColorMode);
       this.syncColorDisplayState();
       if (this.avCtrl !== null) {
-        if (!this.switchingVideoSession && !this.isDraggingSlider &&
-          this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {
-          this.lastUiTimeSyncTs = Date.now();
-          this.currentMs = this.latestTimeUpdateMs;
-          if (this.viewPoints.length > 0) {
-            this.syncActiveChapterIndex(this.latestTimeUpdateMs);
+        if (willSwitchFromStory && storyRetDecision.targetCard !== null) {
+          this.restoreVideoFromAutoBgListenIfNeeded();
+          const liveSidSwitch: string = this.queryLiveSurfaceId();
+          if (liveSidSwitch !== '') {
+            this.avCtrl.updateSurface(liveSidSwitch, true);
           }
-          if (!this.audioOnlyMode) {
-            this.dmHitBridge.setTimeMs(this.latestTimeUpdateMs);
-          }
-        }
-        const rebuiltVideoOnShown: boolean = this.restoreVideoFromAutoBgListenIfNeeded();
-        const liveSid: string = this.queryLiveSurfaceId();
-        if (!rebuiltVideoOnShown) {
-          const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
-          this.isPlaying = effectivePlaying;
-          if (effectivePlaying || this.avCtrl.isUserPaused()) {
-            this.playStartPending = false;
-            this.silentPausedByDoubleTap = false;
-          }
-          if (!effectivePlaying) {
-            this.isBuffering = false;
-          }
-          this.avCtrl.reconcileUiStateNow();
-        } else if (liveSid !== '') {
-          this.avCtrl.updateSurface(liveSid, true);
-        }
-        const storyRet: StoryFsReturnPayload | null = (!this.switchingVideoSession && this.currentBvid !== '')
-          ? PlayerStoryReturnBridge.consumeFor(this.currentBvid)
-          : null;
-        let storyRetPosMs: number = 0;
-        if (storyRet !== null) {
-          storyRetPosMs = this.durationMs > 0
-            ? Math.max(0, Math.min(this.durationMs, storyRet.posMs))
-            : Math.max(0, storyRet.posMs);
-          this.currentMs = storyRetPosMs;
-          this.latestTimeUpdateMs = storyRetPosMs;
-          this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
-          this.dmHitBridge.setTimeMs(storyRetPosMs);
-          this.syncActiveChapterIndex(storyRetPosMs);
-          this.danmakuSeekRev += 1;
-          if (this.danmakuOn && this.currentCid > 0) {
-            this.ensureDanmakuForMs(storyRetPosMs, true);
-          }
-        }
-        const fgReturnTask: Promise<void> = rebuiltVideoOnShown
-          ? Promise.resolve()
-          : this.avCtrl.handleForegroundReturn(liveSid);
-        if (storyRet !== null) {
-          const retTargetCtrl: AvPlayerController = this.avCtrl;
-          const retPosSnap: number = storyRetPosMs;
-          const retPlaySnap: boolean = storyRet.wasPlaying;
-          void fgReturnTask.then(() => {
-            if (this.pageDisposed || !this.pageActive || this.popCommitted || this.enteringPip || this.avCtrl !== retTargetCtrl) {
-              return;
+          this.avCtrl.setAvSessionEnabled(true);
+          this.resumeOnNavReturn = false;
+          const retCard: VideoCardItem = storyRetDecision.targetCard;
+          const retDurMs: number = retCard.duration > 0 ? retCard.duration * 1000 : 0;
+          const retResumeMs: number = playerResolveStoryHandoffResumeMs(storyRetDecision.posMs, retDurMs);
+          this.switchToVideo(
+            retCard,
+            false,
+            false,
+            storyRetDecision.wasPlaying,
+            undefined,
+            retResumeMs,
+            0,
+            !storyRetDecision.wasPlaying,
+            true
+          );
+        } else {
+          if (!this.switchingVideoSession && !this.isDraggingSlider &&
+            this.latestTimeUpdateSessionSeq === this.videoSessionSeq && this.latestTimeUpdateMs >= 0) {
+            this.lastUiTimeSyncTs = Date.now();
+            this.currentMs = this.latestTimeUpdateMs;
+            if (this.viewPoints.length > 0) {
+              this.syncActiveChapterIndex(this.latestTimeUpdateMs);
             }
-            if (retPosSnap > 0) {
-              retTargetCtrl.seekTo(retPosSnap);
+            if (!this.audioOnlyMode) {
+              this.dmHitBridge.setTimeMs(this.latestTimeUpdateMs);
             }
-            if (retPlaySnap && !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
-              retTargetCtrl.setAvSessionEnabled(true);
-              if (!retTargetCtrl.play()) {
+          }
+          const rebuiltVideoOnShown: boolean = this.restoreVideoFromAutoBgListenIfNeeded();
+          const liveSid: string = this.queryLiveSurfaceId();
+          if (!rebuiltVideoOnShown) {
+            const effectivePlaying: boolean = this.avCtrl.isEffectiveUiPlaying();
+            this.isPlaying = effectivePlaying;
+            if (effectivePlaying || this.avCtrl.isUserPaused()) {
+              this.playStartPending = false;
+              this.silentPausedByDoubleTap = false;
+            }
+            if (!effectivePlaying) {
+              this.isBuffering = false;
+            }
+            this.avCtrl.reconcileUiStateNow();
+          } else if (liveSid !== '') {
+            this.avCtrl.updateSurface(liveSid, true);
+          }
+          const storyRetSame: boolean = storyRetDecision.action === 'sync_same';
+          let storyRetPosMs: number = 0;
+          if (storyRetSame) {
+            storyRetPosMs = this.durationMs > 0
+              ? Math.max(0, Math.min(this.durationMs, storyRetDecision.posMs))
+              : Math.max(0, storyRetDecision.posMs);
+            this.currentMs = storyRetPosMs;
+            this.latestTimeUpdateMs = storyRetPosMs;
+            this.latestTimeUpdateSessionSeq = this.videoSessionSeq;
+            this.dmHitBridge.setTimeMs(storyRetPosMs);
+            this.syncActiveChapterIndex(storyRetPosMs);
+            this.danmakuSeekRev += 1;
+            if (this.danmakuOn && this.currentCid > 0) {
+              this.ensureDanmakuForMs(storyRetPosMs, true);
+            }
+          }
+          const fgReturnTask: Promise<void> = rebuiltVideoOnShown
+            ? Promise.resolve()
+            : this.avCtrl.handleForegroundReturn(liveSid);
+          if (storyRetSame) {
+            const retTargetCtrl: AvPlayerController = this.avCtrl;
+            const retPosSnap: number = storyRetPosMs;
+            const retPlaySnap: boolean = storyRetDecision.wasPlaying;
+            void fgReturnTask.then(() => {
+              if (this.pageDisposed || !this.pageActive || this.popCommitted || this.enteringPip || this.avCtrl !== retTargetCtrl) {
+                return;
+              }
+              if (retPosSnap > 0) {
+                retTargetCtrl.seekTo(retPosSnap);
+              }
+              if (retPlaySnap && !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
+                retTargetCtrl.setAvSessionEnabled(true);
+                if (!retTargetCtrl.play()) {
+                  this.handleUserPlayPause(true);
+                }
+              }
+            });
+          } else {
+            void fgReturnTask;
+          }
+          const shouldResumeNavReturn: boolean = this.resumeOnNavReturn && !storyRetSame;
+          this.resumeOnNavReturn = false;
+          if (shouldResumeNavReturn && !this.pageDisposed && !this.popCommitted && !this.enteringPip &&
+            !this.avCtrl.isUserPaused() &&
+            !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
+            if (!this.avCtrl.isEffectiveUiPlaying()) {
+              const resumed: boolean = this.avCtrl.play();
+              if (!resumed) {
                 this.handleUserPlayPause(true);
               }
-            }
-          });
-        } else {
-          void fgReturnTask;
-        }
-        const shouldResumeNavReturn: boolean = this.resumeOnNavReturn && storyRet === null;
-        this.resumeOnNavReturn = false;
-        if (shouldResumeNavReturn && !this.pageDisposed && !this.popCommitted && !this.enteringPip &&
-          !this.avCtrl.isUserPaused() &&
-          !this.dataSaverHold && !this.cellularConfirmHold && this.castState.protocol === 'none') {
-          if (!this.avCtrl.isEffectiveUiPlaying()) {
-            const resumed: boolean = this.avCtrl.play();
-            if (!resumed) {
-              this.handleUserPlayPause(true);
             }
           }
         }

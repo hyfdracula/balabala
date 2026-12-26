@@ -31,8 +31,65 @@ import {
   videoStageGlassTintAlpha,
   VideoSymbolShadowSpec
 } from './GlassPolicy';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_DOCK_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_COUNT,
+  GLASS_REGION_DOCK,
+  GLASS_REGION_OPTIONS,
+  GLASS_REGION_SHEET,
+  GLASS_REGION_STORY_RAIL,
+  GLASS_REGION_TOP_BAR,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STORY_RAIL_ON_DEFAULT,
+  GLASS_TOP_BAR_ON_DEFAULT,
+  GlassRegion,
+  GlassRegionFlags,
+  GlassRegionMeta,
+  countDisabledGlassRegions,
+  countEnabledGlassRegions,
+  defaultGlassRegionFlags,
+  glassRegionMeta,
+  glassRegionToggleToast,
+  glassRegionsSignature,
+  isGlassRegionEnabledInFlags,
+  normalizeGlassRegionFlag,
+  resolveRegionGlassActive,
+  summarizeGlassRegionsSubtitle,
+  summarizeGlassRegionsValue
+} from './GlassRegionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { ThemePalette, Tokens } from './Tokens';
+
+export {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_DOCK_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_COUNT,
+  GLASS_REGION_DOCK,
+  GLASS_REGION_OPTIONS,
+  GLASS_REGION_SHEET,
+  GLASS_REGION_STORY_RAIL,
+  GLASS_REGION_TOP_BAR,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STORY_RAIL_ON_DEFAULT,
+  GLASS_TOP_BAR_ON_DEFAULT,
+  GlassRegion,
+  GlassRegionFlags,
+  GlassRegionMeta,
+  countDisabledGlassRegions,
+  countEnabledGlassRegions,
+  defaultGlassRegionFlags,
+  glassRegionMeta,
+  glassRegionToggleToast,
+  glassRegionsSignature,
+  isGlassRegionEnabledInFlags,
+  normalizeGlassRegionFlag,
+  resolveRegionGlassActive,
+  summarizeGlassRegionsSubtitle,
+  summarizeGlassRegionsValue
+} from './GlassRegionPolicy';
 
 export {
   darkFloatingGlassTintAlpha,
@@ -398,6 +455,30 @@ export class Mat {
     }
     const q: string = Mat.resolveQuality(quality);
     return q !== 'smooth';
+  }
+
+  /** 读取指定分区域沉浸光感独立开关（未初始化默认 true，与老用户默认体验保持一致） */
+  static isRegionEnabled(region: GlassRegion): boolean {
+    let key: string = StorageKeys.GLASS_SHEET_ON;
+    if (region === GLASS_REGION_DOCK) {
+      key = StorageKeys.GLASS_DOCK_ON;
+    } else if (region === GLASS_REGION_TOP_BAR) {
+      key = StorageKeys.GLASS_TOP_BAR_ON;
+    } else if (region === GLASS_REGION_COMMENT) {
+      key = StorageKeys.GLASS_COMMENT_ON;
+    } else if (region === GLASS_REGION_STORY_RAIL) {
+      key = StorageKeys.GLASS_STORY_RAIL_ON;
+    }
+    const stored: boolean | undefined = AppStorage.get<boolean>(key);
+    return stored !== false;
+  }
+
+  /** 将全局沉浸光感状态与分区域独立开关合成为最终区域生效值 */
+  static resolveRegionGlass(glass: boolean, region: GlassRegion): boolean {
+    if (!glass) {
+      return false;
+    }
+    return Mat.isRegionEnabled(region);
   }
 
   static isImmersiveReady(): boolean {
@@ -1699,12 +1780,14 @@ export class Mat {
     radius: number = 20,
     transition?: TransitionEffect,
     strength?: number,
-    pal?: ThemePalette
+    pal?: ThemePalette,
+    region: GlassRegion = GLASS_REGION_SHEET
   ): CustomPopupOptions {
+    const effectiveGlass: boolean = Mat.resolveRegionGlass(glass, region);
     const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
     const surfaceBg: string = pal !== undefined ? pal.surface : Tokens.surface;
-    const native: boolean = Mat.useNativeGlass(glass, true);
-    const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
+    const native: boolean = Mat.useNativeGlass(effectiveGlass, true);
+    const smoothOff: boolean = effectiveGlass && Mat.resolveQuality('') === 'smooth';
     const s: number = Mat.resolveGlassStrength(strength);
     const t: number = s / 100;
     const fallbackPopupBg: string = dark
@@ -1713,10 +1796,10 @@ export class Mat {
     const opts: CustomPopupOptions = {
       builder: builder,
       placement: placement,
-      popupColor: (!glass || smoothOff)
+      popupColor: (!effectiveGlass || smoothOff)
         ? surfaceBg
         : (native ? Color.Transparent : fallbackPopupBg),
-      backgroundBlurStyle: (!glass || native || smoothOff)
+      backgroundBlurStyle: (!effectiveGlass || native || smoothOff)
         ? BlurStyle.NONE
         : (s >= 85 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK),
       systemMaterial: native ? Mat.sheetMaterial(true, dark, '', false, s) : uiMaterial.Material.empty,
@@ -1741,13 +1824,15 @@ export class Mat {
     dragBar: boolean = true,
     overVideo: boolean = false,
     strength?: number,
-    pal?: ThemePalette
+    pal?: ThemePalette,
+    region: GlassRegion = GLASS_REGION_SHEET
   ): SheetOptions {
+    const effectiveGlass: boolean = Mat.resolveRegionGlass(glass, region);
     const dark: boolean = pal !== undefined ? pal.isDark : Tokens.isDark;
     const surfaceBg: string = pal !== undefined ? pal.surface : Tokens.surface;
     const lineColor: string = pal !== undefined ? pal.line : Tokens.line;
-    const native: boolean = Mat.useNativeGlass(glass, true);
-    const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
+    const native: boolean = Mat.useNativeGlass(effectiveGlass, true);
+    const smoothOff: boolean = effectiveGlass && Mat.resolveQuality('') === 'smooth';
     const s: number = Mat.resolveGlassStrength(strength);
     const t: number = s / 100;
     const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
@@ -1764,19 +1849,19 @@ export class Mat {
       dragBar: dragBar,
       showClose: showClose,
       enableOutsideInteractive: false,
-      backgroundColor: (!glass || smoothOff)
+      backgroundColor: (!effectiveGlass || smoothOff)
         ? surfaceBg
         : (native ? Color.Transparent : fallbackGlassBg),
-      blurStyle: (!glass || native || smoothOff)
+      blurStyle: (!effectiveGlass || native || smoothOff)
         ? BlurStyle.NONE
         : (overVideo
           ? (s >= 90 ? BlurStyle.COMPONENT_THICK : BlurStyle.COMPONENT_ULTRA_THICK)
           : (s >= 90 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK)),
-      maskColor: glass
+      maskColor: effectiveGlass
         ? (dark ? '#2B000000' : (overVideo ? '#24000000' : '#140F172A'))
         : (dark ? '#73000000' : '#400F172A'),
       borderWidth: 1,
-      borderColor: glass ? Mat.floatBorderColor(true, pal) : lineColor,
+      borderColor: effectiveGlass ? Mat.floatBorderColor(true, pal) : lineColor,
       systemMaterial: native ? Mat.sheetMaterial(true, dark, '', overVideo, s) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };

@@ -1,5 +1,5 @@
 import { Haptics } from './Haptics';
-import { Mat } from './Mat';
+import { GLASS_COMMENT_ON_DEFAULT, Mat, resolveRegionGlassActive } from './Mat';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
@@ -90,6 +90,7 @@ export struct SubReplyFloatingFab {
   onOpen: () => void = () => {};
 
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
@@ -97,22 +98,26 @@ export struct SubReplyFloatingFab {
   @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: string = 'balanced';
 
+  private isFabGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
   private orbSize(): number {
     return resolveSubReplyFabSizeVp(this.compact);
   }
 
   private orbBg(): ResourceColor {
-    if (this.hdsOn && this.materialQuality !== 'smooth') {
+    if (this.isFabGlassOn()) {
       return Color.Transparent;
     }
-    if (this.hdsOn && this.materialQuality === 'smooth') {
+    if (this.hdsOn && this.glassCommentOn && this.materialQuality === 'smooth') {
       return this.themeDark ? '#E6222938' : '#F2FFFFFF';
     }
     return this.themeDark ? '#FF222836' : '#FFFFFFFF';
   }
 
   private orbEffect(): BackgroundEffectOptions | undefined {
-    if (!this.hdsOn || this.materialQuality === 'smooth') {
+    if (!this.isFabGlassOn()) {
       return undefined;
     }
     const isSoft: boolean = this.materialQuality === 'soft';
@@ -136,7 +141,7 @@ export struct SubReplyFloatingFab {
   }
 
   private orbBorder(): BorderOptions {
-    if (this.hdsOn && this.materialQuality !== 'smooth') {
+    if (this.isFabGlassOn()) {
       return {
         width: 1,
         color: this.themeDark ? '#4DFFFFFF' : '#D9FFFFFF'
@@ -159,7 +164,7 @@ export struct SubReplyFloatingFab {
 
   private orbIconColor(): ResourceColor {
     return Mat.floatingIcon(
-      this.hdsOn,
+      this.isFabGlassOn(),
       false,
       this.themeDark,
       this.materialQuality,

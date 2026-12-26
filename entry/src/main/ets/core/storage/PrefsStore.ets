@@ -212,12 +212,19 @@ import {
 import { Haptics } from '../../common/Haptics';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_DOCK_ON_DEFAULT,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STORY_RAIL_ON_DEFAULT,
+  GLASS_TOP_BAR_ON_DEFAULT,
   PLAYER_GLASS_TIER_DEFAULT,
   PlayerGlassTier,
   TOP_BAR_MASK_DEFAULT,
   TopBarMaskStyle,
+  glassRegionsSignature,
   isValidTopBarMaskStyle,
   normalizeDockGlassStrength,
+  normalizeGlassRegionFlag,
   normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
 } from '../../common/Mat';
@@ -547,6 +554,11 @@ export interface AppSettings extends DockCustomSnapshot {
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   dockGlassStrength: number; // 0~100 全局沉浸光感强度（兼容沿用 dockGlassStrength 键名；默认 80，≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
+  glassDockOn: boolean; // 分区域沉浸光感开关：底部导航栏、平板侧边栏与迷你音频条（默认开启）
+  glassTopBarOn: boolean; // 分区域沉浸光感开关：顶部悬浮导航栏、返回/操作圆钮与标题/分段胶囊（默认开启）
+  glassCommentOn: boolean; // 分区域沉浸光感开关：五端评论区与楼中楼抽屉、悬浮回复钮与弹出回复栏（默认开启）
+  glassSheetOn: boolean; // 分区域沉浸光感开关：半模态弹窗、锚点下拉/卡片菜单、轻提示与悬浮浮卡（默认开启）
+  glassStoryRailOn: boolean; // 分区域沉浸光感开关：竖屏连刷互动圆钮与全屏查看大图浮层（默认开启）
   motionMode: string; // 'vivid' | 'classic'
   animationSpeed: string; // 'elegant' | 'balanced' | 'fast'（优雅 / 均衡 / 快速）
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
@@ -972,6 +984,11 @@ export function defaultAppSettings(): AppSettings {
     hdsOn: true,
     materialQuality: 'exquisite',
     dockGlassStrength: DOCK_GLASS_STRENGTH_DEFAULT,
+    glassDockOn: GLASS_DOCK_ON_DEFAULT,
+    glassTopBarOn: GLASS_TOP_BAR_ON_DEFAULT,
+    glassCommentOn: GLASS_COMMENT_ON_DEFAULT,
+    glassSheetOn: GLASS_SHEET_ON_DEFAULT,
+    glassStoryRailOn: GLASS_STORY_RAIL_ON_DEFAULT,
     motionMode: MOTION_VIVID,
     animationSpeed: ANIM_SPEED_BALANCED,
     longTakeTransitionOn: true,
@@ -1698,6 +1715,11 @@ export class PrefsStore {
         out.materialQuality = mergeStr('materialQuality', def.materialQuality);
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
         out.dockGlassStrength = normalizeDockGlassStrength(mergeNum('dockGlassStrength', def.dockGlassStrength));
+        out.glassDockOn = mergeBool('glassDockOn', def.glassDockOn);
+        out.glassTopBarOn = mergeBool('glassTopBarOn', def.glassTopBarOn);
+        out.glassCommentOn = mergeBool('glassCommentOn', def.glassCommentOn);
+        out.glassSheetOn = mergeBool('glassSheetOn', def.glassSheetOn);
+        out.glassStoryRailOn = mergeBool('glassStoryRailOn', def.glassStoryRailOn);
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
         out.reduceMotion = out.motionMode === MOTION_CLASSIC;
@@ -2644,6 +2666,11 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
+    next.glassDockOn = normalizeGlassRegionFlag(next.glassDockOn, GLASS_DOCK_ON_DEFAULT);
+    next.glassTopBarOn = normalizeGlassRegionFlag(next.glassTopBarOn, GLASS_TOP_BAR_ON_DEFAULT);
+    next.glassCommentOn = normalizeGlassRegionFlag(next.glassCommentOn, GLASS_COMMENT_ON_DEFAULT);
+    next.glassSheetOn = normalizeGlassRegionFlag(next.glassSheetOn, GLASS_SHEET_ON_DEFAULT);
+    next.glassStoryRailOn = normalizeGlassRegionFlag(next.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
     next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
@@ -2989,6 +3016,16 @@ export class PrefsStore {
     AppStorage.setOrCreate('hdsOn', cfg.hdsOn);
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('dockGlassStrength', normalizeDockGlassStrength(cfg.dockGlassStrength));
+    const resolvedGlassDockOn: boolean = normalizeGlassRegionFlag(cfg.glassDockOn, GLASS_DOCK_ON_DEFAULT);
+    const resolvedGlassTopBarOn: boolean = normalizeGlassRegionFlag(cfg.glassTopBarOn, GLASS_TOP_BAR_ON_DEFAULT);
+    const resolvedGlassCommentOn: boolean = normalizeGlassRegionFlag(cfg.glassCommentOn, GLASS_COMMENT_ON_DEFAULT);
+    const resolvedGlassSheetOn: boolean = normalizeGlassRegionFlag(cfg.glassSheetOn, GLASS_SHEET_ON_DEFAULT);
+    const resolvedGlassStoryRailOn: boolean = normalizeGlassRegionFlag(cfg.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
+    AppStorage.setOrCreate(StorageKeys.GLASS_DOCK_ON, resolvedGlassDockOn);
+    AppStorage.setOrCreate(StorageKeys.GLASS_TOP_BAR_ON, resolvedGlassTopBarOn);
+    AppStorage.setOrCreate(StorageKeys.GLASS_COMMENT_ON, resolvedGlassCommentOn);
+    AppStorage.setOrCreate(StorageKeys.GLASS_SHEET_ON, resolvedGlassSheetOn);
+    AppStorage.setOrCreate(StorageKeys.GLASS_STORY_RAIL_ON, resolvedGlassStoryRailOn);
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
     AppStorage.setOrCreate('animationSpeed', Motion.normalizeAnimSpeed(cfg.animationSpeed));
     AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
@@ -3229,6 +3266,13 @@ export class PrefsStore {
       materialQuality: cfg.materialQuality,
       dockGlassStrength: normalizeDockGlassStrength(cfg.dockGlassStrength),
       playerGlassTier: resolvedPlayerGlassTier,
+      glassRegionsSig: glassRegionsSignature({
+        glassDockOn: resolvedGlassDockOn,
+        glassTopBarOn: resolvedGlassTopBarOn,
+        glassCommentOn: resolvedGlassCommentOn,
+        glassSheetOn: resolvedGlassSheetOn,
+        glassStoryRailOn: resolvedGlassStoryRailOn
+      }),
       accentId: cfg.accentId,
       topBarMaskStyle: resolvedMaskStyle
     });

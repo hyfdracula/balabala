@@ -6,7 +6,8 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
@@ -39,6 +40,7 @@ export struct WhisperChatPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -791,8 +793,12 @@ export struct WhisperChatPage {
     return this.inputBarMeasuredH > 40 ? this.inputBarMeasuredH : (58 + this.bottomInset);
   }
 
+  private isBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
+  }
+
   private inputFieldBg(): ResourceColor {
-    if (this.hdsOn && this.materialQuality !== 'smooth') {
+    if (this.isBarGlassOn()) {
       return this.themeDark ? '#24FFFFFF' : '#12000000';
     }
     return Tokens.surface2;
@@ -803,9 +809,9 @@ export struct WhisperChatPage {
     Row()
       .width('100%')
       .height('100%')
-      .backgroundColor(Mat.barBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.barEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .systemMaterial(Mat.barMaterial(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.barBg(this.isBarGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.barEffect(this.isBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.barMaterial(this.isBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .hitTestBehavior(HitTestMode.None)
   }
 

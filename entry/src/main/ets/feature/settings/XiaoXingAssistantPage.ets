@@ -11,7 +11,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MarkdownTextView } from '../../common/MarkdownText';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -55,6 +55,7 @@ export struct XiaoXingAssistantPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
@@ -730,8 +731,8 @@ export struct XiaoXingAssistantPage {
       top: 10,
       bottom: Math.max(12, this.bottomInset + 8)
     })
-    .backgroundColor(this.hdsOn
-      ? Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality)
+    .backgroundColor(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn)
+      ? Mat.floatingBg(true, false, this.themeDark, this.materialQuality)
       : this.pal.surface)
     .border({ width: { top: 0.5 }, color: this.pal.lineSoft })
   }

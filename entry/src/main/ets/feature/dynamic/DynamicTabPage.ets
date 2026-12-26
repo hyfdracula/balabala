@@ -35,7 +35,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar } from '../../common/RichEmoteText';
@@ -182,6 +182,7 @@ export struct DynamicTabPage {
   @StorageLink('playerRouteActive') @Watch('onDynVisibilityDepChange') playerRouteActive: boolean = false;
   @StorageLink('navStackDepth') @Watch('onDynVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -4781,18 +4782,18 @@ export struct DynamicTabPage {
             .fontSize(13)
             .fontColor([this.dragArmed
               ? this.pal.accent
-              : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              : Mat.floatingSubIcon(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
       }
       .padding({ left: 10, right: 12, top: 8, bottom: 8 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.floatingBg(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.isSheetGlassOn(), true, true, this.themeDark, this.materialQuality, this.glassStrength))
       .border(this.dragArmed
         ? { width: 1.5, color: this.pal.accent }
-        : Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        : Mat.floatingBorder(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.isSheetGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .alignItems(VerticalAlign.Center)
       .scale({
         x: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900)),
@@ -5032,10 +5033,15 @@ export struct DynamicTabPage {
     })
   }
 
+  private isSheetGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
+  }
+
   private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
-    if (_dark && _qual === '__unused__') {
+    const _sheet: boolean = this.glassSheetOn;
+    if (_dark && _qual === '__unused__' && !_sheet) {
       return {};
     }
     return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);

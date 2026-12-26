@@ -4,7 +4,7 @@ import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRich
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier, resolveRegionGlassActive } from '../../common/Mat';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -337,6 +337,7 @@ export struct PlayerLivePanelView {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
@@ -512,9 +513,9 @@ export struct PlayerLivePanelView {
     Row()
       .width('100%')
       .height('100%')
-      .backgroundColor(Mat.barBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.barEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .systemMaterial(Mat.barMaterial(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .backgroundColor(Mat.barBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn), true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.barEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.barMaterial(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn), true, this.themeDark, this.materialQuality, this.glassStrength))
       .hitTestBehavior(HitTestMode.None)
   }
 

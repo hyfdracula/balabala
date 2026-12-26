@@ -7,7 +7,7 @@ import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -125,6 +125,7 @@ export struct VideoDetailPreviewModal {
 
   @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -355,25 +356,31 @@ export struct VideoDetailPreviewModal {
     return this.cardMeasuredH > 120 ? this.cardMeasuredH : Math.min(this.cardMaxHeightVp(), 440);
   }
 
+  private isPreviewGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
+  }
+
   private cardShellBg(): ResourceColor {
-    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality)) {
+    const glassOn: boolean = this.isPreviewGlassOn();
+    if (Mat.useNativeGlass(glassOn, true, this.materialQuality)) {
       return Color.Transparent;
     }
-    if (!this.hdsOn || this.materialQuality === 'smooth') {
+    if (!glassOn) {
       return Tokens.surface;
     }
     return Color.Transparent;
   }
 
   private cardShellEffect(): BackgroundEffectOptions | undefined {
-    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality) || !this.hdsOn || this.materialQuality === 'smooth') {
+    const glassOn: boolean = this.isPreviewGlassOn();
+    if (Mat.useNativeGlass(glassOn, true, this.materialQuality) || !glassOn) {
       return undefined;
     }
     return Mat.glassEffect(true, true, this.themeDark, this.materialQuality, this.glassStrength);
   }
 
   private cardInnerSurfaceBg(): ResourceColor {
-    if (this.hdsOn && this.materialQuality !== 'smooth') {
+    if (this.isPreviewGlassOn()) {
       return this.themeDark ? '#24FFFFFF' : '#10000000';
     }
     return Tokens.surface2;
@@ -387,9 +394,9 @@ export struct VideoDetailPreviewModal {
       .borderRadius(Tokens.rLg)
       .backgroundColor(this.cardShellBg())
       .backgroundEffect(this.cardShellEffect())
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.sheetMaterial(this.hdsOn, this.themeDark, this.materialQuality, false, this.glassStrength))
+      .border(Mat.floatingBorder(this.isPreviewGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.isPreviewGlassOn(), true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.sheetMaterial(this.isPreviewGlassOn(), this.themeDark, this.materialQuality, false, this.glassStrength))
       .hitTestBehavior(HitTestMode.None)
   }
 

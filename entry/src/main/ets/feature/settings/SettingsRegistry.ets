@@ -74,7 +74,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '外观与显示',
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
-      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
+      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 60 款样式配色自由定制（含纯线单色）' },
       { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
     ]
@@ -298,13 +298,25 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_advanced_visual',
-    title: '高级视觉与光感（视觉皮肤 / 材质档位 / 全局光感强度 / 一键省电）',
+    title: '高级视觉与光感（视觉皮肤 / 材质档位 / 全局光感强度 / 分区域光感控制 / 一键省电）',
     simpleTitle: '高级视觉与光感（功耗相关视觉选项）',
     subtitle: '外观与显示 → 高级视觉与光感',
-    keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 全局光感 沉浸光感 液态玻璃 毛玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 顶栏 强度 光效 光圈 按压光圈 触控光效 流光 按压 关闭 关闭光感 关闭沉浸光感 关闭液态玻璃 关掉 取消 禁用 停用',
+    keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 全局光感 沉浸光感 液态玻璃 毛玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 顶栏 强度 分区域 区域开关 光效 光圈 按压光圈 触控光效 流光 按压 关闭 关闭光感 关闭沉浸光感 关闭液态玻璃 关掉 取消 禁用 停用',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'skin',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_glass_regions',
+    title: '沉浸光感分区域控制（底栏 / 顶栏 / 评论楼中楼 / 弹窗 / 连刷圆钮单独开关）',
+    simpleTitle: '沉浸光感分区域控制（底栏 / 评论楼中楼等单独关闭）',
+    subtitle: '外观与显示 → 高级视觉与光感 → 皮肤与光感档位',
+    keywords: '光感 沉浸光感 分区域 分别控制 单独开关 单独关闭 区域开关 底部导航栏 底栏光感 关闭底栏光感 侧边栏光感 迷你音频条 顶部栏 顶栏光感 标题胶囊 评论 评论区 楼中楼 评论楼中楼 楼中楼光感 关闭评论光感 按压光圈 光圈 半模态 弹窗光感 轻提示 连刷圆钮 互动圆钮 大图浮层 液态玻璃',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'glass_regions',
     basic: false,
     simpleId: 'advanced_visual'
   },
@@ -404,7 +416,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '播放行为（后台播放 / 仅音频听音乐 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / 竖屏模式 Story 连刷 / 省流）',
     simpleTitle: '播放设置（竖屏模式 / 后台播放 / 仅音频听音乐 / 自动播放 / 倍速）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 竖屏模式 关闭竖屏 关闭竖屏模式 竖屏连刷 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 普通播放页 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
+    keywords: '播放 后台 后台播放 仅音频 纯音频 听视频 听音乐 转听音乐 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 直播画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 竖屏模式 关闭竖屏 关闭竖屏模式 竖屏连刷 自动竖屏 所有视频 不限比例 无论比例 横屏进Story 默认进Story 沉浸刷 连刷 普通播放页 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 不感兴趣 切下一个 立即切换 负反馈 重置倍速 跳过片头 番剧',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',

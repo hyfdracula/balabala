@@ -31,6 +31,7 @@ import {
   subReplyPopupCardEffect,
   subReplyPopupCardShadow
 } from '../../common/SubReplyComposerUi';
+import { GLASS_COMMENT_ON_DEFAULT, resolveRegionGlassActive } from '../../common/GlassRegionPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -182,6 +183,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
   @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
   @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
   @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
@@ -1961,9 +1963,15 @@ export struct PlayerSubReplySheetView {
       bottom: popup ? Math.max(20, this.bottomInset + 10) : 20
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
-    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : Color.Transparent)
-    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
+    .backgroundColor(popup
+      ? subReplyPopupCardBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn), this.materialQuality, this.pal)
+      : Color.Transparent)
+    .backgroundEffect(popup
+      ? subReplyPopupCardEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn), this.themeDark, this.materialQuality, this.glassStrength)
+      : undefined)
+    .border(popup
+      ? subReplyPopupCardBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn), this.themeDark, this.materialQuality, this.pal)
+      : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {

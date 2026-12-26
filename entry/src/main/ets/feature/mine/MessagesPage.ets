@@ -32,7 +32,15 @@ import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_SHEET,
+  GLASS_SHEET_ON_DEFAULT,
+  GlassRegion,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -376,6 +384,8 @@ export struct MessagesPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -2273,9 +2283,9 @@ export struct MessagesPage {
       bottom: this.bottomInset + 14
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
-    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : this.pal.bg)
-    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
+    .backgroundColor(popup ? subReplyPopupCardBg(this.isCommentGlassOn(), this.materialQuality, this.pal) : this.pal.bg)
+    .backgroundEffect(popup ? subReplyPopupCardEffect(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+    .border(popup ? subReplyPopupCardBorder(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {
@@ -3741,13 +3751,19 @@ export struct MessagesPage {
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
-  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+  private isCommentGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void, region: GlassRegion = GLASS_REGION_SHEET): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
-    if (_dark && _qual === '__unused__') {
+    const _regionGuard: boolean = region === GLASS_REGION_COMMENT ? this.glassCommentOn : this.glassSheetOn;
+    if (_dark && _qual === '__unused__' && !_regionGuard) {
       return {};
     }
-    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const glassOn: boolean = region === GLASS_REGION_COMMENT ? this.isCommentGlassOn() : this.hdsOn;
+    return Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
   }
 
   build() {
@@ -3940,7 +3956,7 @@ export struct MessagesPage {
           .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), this.buildSheetOpts('74%', () => {
             this.threadSheetOpen = false;
             this.collapseThreadComposer();
-          }))
+          }, GLASS_REGION_COMMENT))
       }
       .width('100%')
       .height('100%')

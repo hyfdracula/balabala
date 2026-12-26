@@ -3116,7 +3116,7 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.dual_view_PIP'),
                 title: '退至后台自动开启系统画中画',
-                subtitle: '视频播放中（含应用内悬浮小窗）切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
+                subtitle: '视频与直播播放中（含应用内悬浮小窗）切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
                 isOn: this.cfg.autoSystemPipOnBackground,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),

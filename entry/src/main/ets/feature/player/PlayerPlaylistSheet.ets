@@ -3,10 +3,12 @@ import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContent
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import {
+  GLASS_SHEET_ON_DEFAULT,
   GLASS_STRENGTH_DEFAULT,
   Mat,
   PLAYER_GLASS_TIER_DEFAULT,
-  PlayerGlassTier
+  PlayerGlassTier,
+  resolveRegionGlassActive
 } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -60,11 +62,16 @@ export struct PlayerPlaylistFloatingBar {
 
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
+
+  private isFallbackBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
+  }
 
   private useNativeBarGlass(): boolean {
     return this.immersive && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
@@ -167,16 +174,16 @@ export struct PlayerPlaylistFloatingBar {
     .borderRadius(16)
     .backgroundColor(inNativeScope
       ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-      : (this.hdsOn ? Color.Transparent : this.pal.surface))
+      : (this.isFallbackBarGlassOn() ? Color.Transparent : this.pal.surface))
     .backgroundEffect(inNativeScope
       ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength)
-      : Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      : Mat.glassEffect(this.isFallbackBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .border(inNativeScope
       ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-      : Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
+      : Mat.glassRimBorder(this.isFallbackBarGlassOn(), this.themeDark, this.glassStrength))
     .shadow(inNativeScope
       ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
-      : Mat.glassFloatShadow(this.hdsOn, this.themeDark))
+      : Mat.glassFloatShadow(this.isFallbackBarGlassOn(), this.themeDark))
     .systemMaterial(inNativeScope
       ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength, true, this.playerGlassTier)
       : Mat.empty())

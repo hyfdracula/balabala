@@ -16,7 +16,16 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  evaluateUpSpaceDockTransition,
+  listInactiveUpSpaceTabIds,
+  resolveUpSpaceEffectiveProfileH,
+  resolveUpSpaceMainTabBarH,
+  resolveUpSpaceTabContentStartOffset,
+  shouldResetUpSpaceTabOnSwitch,
+  UpSpaceDockTransition
+} from './UpSpaceScrollRules';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -138,6 +147,7 @@ export struct UpSpacePage {
   @StorageLink('winWidthVp') @Watch('syncAllUpDataSources') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -508,7 +518,7 @@ export struct UpSpacePage {
       return;
     }
     this.mainTab = id;
-    if (this.isSpaceImmersiveActive() && !this.mainTabsDocked) {
+    if (shouldResetUpSpaceTabOnSwitch(this.isSpaceImmersiveActive(), this.mainTabsDocked)) {
       this.resetTabScroller(id);
     }
     this.programmaticTargetIdx = idx;
@@ -524,7 +534,7 @@ export struct UpSpacePage {
     const changed: boolean = this.mainTab !== id;
     if (changed) {
       this.mainTab = id;
-      if (this.isSpaceImmersiveActive() && !this.mainTabsDocked) {
+      if (shouldResetUpSpaceTabOnSwitch(this.isSpaceImmersiveActive(), this.mainTabsDocked)) {
         this.resetTabScroller(id);
       }
       if (withHaptic) {
@@ -1016,10 +1026,7 @@ export struct UpSpacePage {
     this.colDetailVideos = [];
     this.colDetailTotal = col.total;
     this.primeSeasonSubscribeState('detail', col);
-    try {
-      this.collectionScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
-    } catch (_e) {
-    }
+    this.resetTabScroller('collection');
     void this.loadCollectionDetailVideos(true);
   }
 
@@ -2146,11 +2153,11 @@ export struct UpSpacePage {
   }
 
   private effectiveProfileH(): number {
-    return this.profileCardH > 40 ? Math.round(this.profileCardH) : 160;
+    return resolveUpSpaceEffectiveProfileH(this.profileCardH);
   }
 
   private resolvedMainTabBarH(): number {
-    return this.mainTabBarH > 28 ? Math.round(this.mainTabBarH) : 47;
+    return resolveUpSpaceMainTabBarH(this.mainTabBarH);
   }
 
   private upSpaceTitleH(): number {
@@ -2166,52 +2173,63 @@ export struct UpSpacePage {
   }
 
   private tabPaneContentTopPad(): number {
-    if (this.isSpaceImmersiveActive()) {
-      return FloatingBarSpec.contentTopPad(this.topInset, false) + this.resolvedMainTabBarH() + 2;
+    return resolveUpSpaceTabContentStartOffset(
+      this.isSpaceImmersiveActive(),
+      FloatingBarSpec.contentTopPad(this.topInset, false),
+      this.mainTabBarH
+    );
+  }
+
+  private scrollerForTab(tabId: string): Scroller | null {
+    if (tabId === 'video') {
+      return this.videoScroller;
     }
-    return 2;
+    if (tabId === 'dynamic') {
+      return this.dynScroller;
+    }
+    if (tabId === 'article') {
+      return this.articleScroller;
+    }
+    if (tabId === 'collection') {
+      return this.collectionScroller;
+    }
+    return null;
   }
 
   private resetTabScroller(tabId: string): void {
+    const scroller: Scroller | null = this.scrollerForTab(tabId);
+    if (scroller === null) {
+      return;
+    }
+    // 四个页签 List 均设置了 contentStartOffset，严禁调用 scrollTo({ yOffset: 0 }) 跳过起始偏移导致内容钻入资料卡/分栏条背后
     try {
-      if (tabId === 'video') {
-        this.videoScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
-      } else if (tabId === 'dynamic') {
-        this.dynScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
-      } else if (tabId === 'article') {
-        this.articleScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
-      } else if (tabId === 'collection') {
-        this.collectionScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
-      }
+      scroller.scrollEdge(Edge.Top);
     } catch (_e) {
     }
   }
 
   private resetInactiveTabScrollers(): void {
+    const allIds: string[] = [];
     for (let i = 0; i < UP_MAIN_TABS.length; i++) {
-      const id: string = UP_MAIN_TABS[i].id;
-      if (id !== this.mainTab) {
-        this.resetTabScroller(id);
-      }
+      allIds.push(UP_MAIN_TABS[i].id);
+    }
+    const inactive: string[] = listInactiveUpSpaceTabIds(allIds, this.mainTab);
+    for (let i = 0; i < inactive.length; i++) {
+      this.resetTabScroller(inactive[i]);
     }
   }
 
   private syncDockedState(y: number): void {
-    if (!this.isSpaceImmersiveActive()) {
-      if (this.mainTabsDocked) {
-        this.mainTabsDocked = false;
-      }
-      this.lastOuterY = y;
-      return;
+    const trans: UpSpaceDockTransition = evaluateUpSpaceDockTransition(
+      this.isSpaceImmersiveActive(),
+      y,
+      this.lastOuterY,
+      this.profileCardH
+    );
+    if (trans.docked !== this.mainTabsDocked) {
+      this.mainTabsDocked = trans.docked;
     }
-    const effP: number = this.effectiveProfileH();
-    const dockThreshold: number = Math.max(1, effP - 2);
-    const nextDocked: boolean = y >= dockThreshold;
-    if (nextDocked !== this.mainTabsDocked) {
-      this.mainTabsDocked = nextDocked;
-    }
-    const resetThreshold: number = Math.max(0, effP - 6);
-    if (y < resetThreshold && this.lastOuterY >= resetThreshold) {
+    if (trans.shouldResetInactiveTabs) {
       this.resetInactiveTabScrollers();
     }
     this.lastOuterY = y;
@@ -2398,7 +2416,7 @@ export struct UpSpacePage {
               SymbolGlyph($r('sys.symbol.magnifyingglass'))
                 .fontSize(15)
                 .maxFontScale(1.15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .fontColor([Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .flexShrink(0)
               TextInput({
                 text: this.searchDraft,
@@ -2412,8 +2430,8 @@ export struct UpSpacePage {
                 .placeholderFont({ size: Tokens.fsFoot })
                 .maxFontScale(1.18)
                 .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-                .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .fontColor(Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+                .placeholderColor(Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .backgroundColor(Color.Transparent)
                 .enterKeyType(EnterKeyType.Search)
                 .onChange((v: string) => {
@@ -2430,7 +2448,7 @@ export struct UpSpacePage {
                 SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                   .fontSize(15)
                   .maxFontScale(1.15)
-                  .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  .fontColor([Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
                   .accessibilityText('清空搜索')
                   .onClick(() => {
                     this.clearSearchKeyword();
@@ -2441,11 +2459,11 @@ export struct UpSpacePage {
             .height(40)
             .padding({ left: 12, right: 10 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
 
             Row() {
@@ -2455,17 +2473,17 @@ export struct UpSpacePage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim()
                   ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  : Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .maxLines(1)
             }
             .height(40)
             .padding({ left: 13, right: 13 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2511,7 +2529,7 @@ export struct UpSpacePage {
                 .maxFontScale(1.15)
                 .fontColor([this.searchKeyword.trim() !== ''
                   ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  : Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .flexShrink(0)
 
               Text(this.searchKeyword.trim() !== ''
@@ -2521,8 +2539,8 @@ export struct UpSpacePage {
                 .maxFontScale(1.15)
                 .fontWeight(this.searchKeyword.trim() !== '' ? FontWeight.Medium : FontWeight.Normal)
                 .fontColor(this.searchKeyword.trim() !== ''
-                  ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
-                  : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  ? Mat.floatingFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)
+                  : Mat.floatingSubFg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({
@@ -2534,7 +2552,7 @@ export struct UpSpacePage {
               if (this.searchKeyword.trim() !== '') {
                 SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                   .fontSize(14)
-                  .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  .fontColor([Mat.floatingSubIcon(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength)])
                   .flexShrink(0)
                   .accessibilityText('清除搜索')
                   .onClick(() => {
@@ -2545,11 +2563,11 @@ export struct UpSpacePage {
             .height(40)
             .padding({ left: 12, right: this.searchKeyword.trim() !== '' ? 10 : 13 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn), true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2573,6 +2591,7 @@ export struct UpSpacePage {
               dragProgress: this.tabDragProgress,
               compact: true,
               floatingGlass: true,
+              ignoreTopBarRegion: true,
               inMaterialScope: true,
               equalWidth: this.winWidthVp < 540,
               onSelect: (id: string) => {
@@ -2856,6 +2875,7 @@ export struct UpSpacePage {
                 scrollable: true,
                 sizePreset: this.winWidthVp < 360 ? 'compact' : '',
                 floatingGlass: this.isSpaceImmersiveActive(),
+                ignoreTopBarRegion: true,
                 inMaterialScope: false,
                 onSelect: (id: string) => {
                   this.sortBy = id;
@@ -2961,6 +2981,7 @@ export struct UpSpacePage {
                 scrollable: true,
                 sizePreset: this.winWidthVp < 360 ? 'compact' : '',
                 floatingGlass: this.isSpaceImmersiveActive(),
+                ignoreTopBarRegion: true,
                 inMaterialScope: false,
                 onSelect: (id: string) => {
                   if (this.videoFilterOrder !== id) {

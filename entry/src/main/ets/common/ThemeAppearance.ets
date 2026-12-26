@@ -9,6 +9,10 @@ import {
   normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
 } from './Mat';
+import {
+  defaultGlassRegionFlags,
+  glassRegionsSignature
+} from './GlassRegionPolicy';
 import { StorageKeys } from './StorageKeys';
 import { ThemePalette, Tokens, resolveThemePalette, themePaletteEqual } from './Tokens';
 
@@ -27,6 +31,7 @@ export interface ThemeAppearanceSnapshot {
   materialQuality: string;
   dockGlassStrength: number;
   playerGlassTier: PlayerGlassTier;
+  glassRegionsSig: string;
   accentId: string;
   accentHex: string;
   topBarMaskStyle: TopBarMaskStyle;
@@ -42,6 +47,7 @@ export interface ThemeAppearanceInput {
   materialQuality?: string;
   dockGlassStrength?: number;
   playerGlassTier?: PlayerGlassTier;
+  glassRegionsSig?: string;
   accentId?: string;
   accentHex?: string;
   topBarMaskStyle?: TopBarMaskStyle;
@@ -80,6 +86,9 @@ export function buildThemeAppearanceSnapshot(
   const baseQuality: string = prev !== null ? prev.materialQuality : 'exquisite';
   const baseGlass: number = prev !== null ? prev.dockGlassStrength : GLASS_STRENGTH_DEFAULT;
   const basePlayerGlassTier: PlayerGlassTier = prev !== null ? prev.playerGlassTier : PLAYER_GLASS_TIER_DEFAULT;
+  const baseGlassRegionsSig: string = prev !== null
+    ? prev.glassRegionsSig
+    : glassRegionsSignature(defaultGlassRegionFlags());
   const baseAccentId: string = prev !== null ? prev.accentId : Tokens.accentId;
   const baseAccentHex: string = prev !== null ? prev.accentHex : Tokens.accent;
   const baseMask: TopBarMaskStyle = prev !== null ? prev.topBarMaskStyle : TOP_BAR_MASK_DEFAULT;
@@ -101,6 +110,9 @@ export function buildThemeAppearanceSnapshot(
   const playerGlassTier: PlayerGlassTier = patch.playerGlassTier !== undefined
     ? normalizePlayerGlassTier(patch.playerGlassTier)
     : basePlayerGlassTier;
+  const glassRegionsSig: string = patch.glassRegionsSig !== undefined && patch.glassRegionsSig.trim() !== ''
+    ? patch.glassRegionsSig.trim()
+    : baseGlassRegionsSig;
   const accentId: string = patch.accentId !== undefined && patch.accentId.trim() !== ''
     ? patch.accentId.trim()
     : baseAccentId;
@@ -123,6 +135,7 @@ export function buildThemeAppearanceSnapshot(
     prev.materialQuality !== materialQuality ||
     prev.dockGlassStrength !== dockGlassStrength ||
     prev.playerGlassTier !== playerGlassTier ||
+    prev.glassRegionsSig !== glassRegionsSig ||
     prev.accentId !== accentId ||
     prev.accentHex !== accentHex ||
     prev.topBarMaskStyle !== topBarMaskStyle ||
@@ -137,6 +150,7 @@ export function buildThemeAppearanceSnapshot(
     materialQuality: materialQuality,
     dockGlassStrength: dockGlassStrength,
     playerGlassTier: playerGlassTier,
+    glassRegionsSig: glassRegionsSig,
     accentId: accentId,
     accentHex: accentHex,
     topBarMaskStyle: topBarMaskStyle,
@@ -157,6 +171,7 @@ export function themeAppearanceEqual(a: ThemeAppearanceSnapshot | null, b: Theme
     a.materialQuality === b.materialQuality &&
     a.dockGlassStrength === b.dockGlassStrength &&
     a.playerGlassTier === b.playerGlassTier &&
+    a.glassRegionsSig === b.glassRegionsSig &&
     a.accentId === b.accentId &&
     a.accentHex === b.accentHex &&
     a.topBarMaskStyle === b.topBarMaskStyle &&
@@ -220,7 +235,8 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
       prev.materialQuality !== next.materialQuality ||
       prev.hdsOn !== next.hdsOn ||
       prev.dockGlassStrength !== next.dockGlassStrength ||
-      prev.playerGlassTier !== next.playerGlassTier
+      prev.playerGlassTier !== next.playerGlassTier ||
+      prev.glassRegionsSig !== next.glassRegionsSig
     )) {
       Mat.invalidate();
     }

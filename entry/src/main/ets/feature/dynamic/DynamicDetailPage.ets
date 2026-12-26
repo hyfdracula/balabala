@@ -25,7 +25,16 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { MainCommentEmptyStateView, MainCommentPaginationFooter } from '../../common/MainCommentStateViews';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_SHEET,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  GlassRegion,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -630,6 +639,8 @@ export struct DynamicDetailPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -2937,9 +2948,9 @@ export struct DynamicDetailPage {
       bottom: Math.max(20, this.bottomInset + 10)
     })
     .borderRadius(popup ? { topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 } : 0)
-    .backgroundColor(popup ? subReplyPopupCardBg(this.hdsOn, this.materialQuality, this.pal) : Color.Transparent)
-    .backgroundEffect(popup ? subReplyPopupCardEffect(this.hdsOn, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
-    .border(popup ? subReplyPopupCardBorder(this.hdsOn, this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
+    .backgroundColor(popup ? subReplyPopupCardBg(this.isCommentGlassOn(), this.materialQuality, this.pal) : Color.Transparent)
+    .backgroundEffect(popup ? subReplyPopupCardEffect(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+    .border(popup ? subReplyPopupCardBorder(this.isCommentGlassOn(), this.themeDark, this.materialQuality, this.pal) : { width: { top: 0.5 }, color: this.pal.lineSoft })
     .shadow(popup ? subReplyPopupCardShadow(this.themeDark) : undefined)
     .clip(popup)
     .onClick(() => {
@@ -3192,22 +3203,26 @@ export struct DynamicDetailPage {
     .padding({ left: 16, right: 16, top: 20, bottom: 26 })
   }
 
+  private isCommentGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
   @Builder
   commentFabTabBar() {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
         .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
         .maxFontScale(1.15)
-        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        .fontColor([Mat.floatingIcon(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
     }
     .width('100%')
     .height('100%')
     .borderRadius(this.commentFabSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .backgroundColor(Mat.floatingBg(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.isCommentGlassOn(), true, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .accessibilityText('发表评论')
     .onClick(() => {
@@ -3232,13 +3247,15 @@ export struct DynamicDetailPage {
     })
   }
 
-  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void): SheetOptions {
+  private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void, region: GlassRegion = GLASS_REGION_SHEET): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
-    if (_dark && _qual === '__unused__') {
+    const _regionGuard: boolean = region === GLASS_REGION_COMMENT ? this.glassCommentOn : this.glassSheetOn;
+    if (_dark && _qual === '__unused__' && !_regionGuard) {
       return {};
     }
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const glassOn: boolean = region === GLASS_REGION_COMMENT ? this.isCommentGlassOn() : this.hdsOn;
+    const opts: SheetOptions = Mat.sheetOpts(glassOn, height, onDisappear, false, true, false, this.glassStrength, this.pal, region);
     if (height === SheetSize.FIT_CONTENT) {
       opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     }
@@ -4363,7 +4380,7 @@ export struct DynamicDetailPage {
           .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.buildSheetOpts('74%', () => {
             this.subSheetOpen = false;
             this.collapseSubComposer();
-          }))
+          }, GLASS_REGION_COMMENT))
 
         Row().width(0).height(0)
           .bindSheet($$this.repostSheetOpen, this.repostDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
@@ -4377,7 +4394,7 @@ export struct DynamicDetailPage {
             this.replyToTarget = null;
             this.commentMentionQuery = null;
             this.commentMentionDismissedStart = -1;
-          }))
+          }, GLASS_REGION_COMMENT))
       }
       .width('100%')
       .height('100%')

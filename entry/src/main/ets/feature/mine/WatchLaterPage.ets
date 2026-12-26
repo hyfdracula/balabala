@@ -11,7 +11,7 @@ import {
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -52,6 +52,7 @@ export struct WatchLaterPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -229,6 +230,10 @@ export struct WatchLaterPage {
     return Math.max(120, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
+  private isTopBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
@@ -321,7 +326,7 @@ export struct WatchLaterPage {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({ text: this.keyword, placeholder: '搜索稍后再看标题或 UP 主...' })
               .layoutWeight(1)
               .height(36)
@@ -329,15 +334,15 @@ export struct WatchLaterPage {
               .placeholderFont({ size: Tokens.fsFoot })
               .maxFontScale(1.18)
               .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .onChange((v: string) => { this.keyword = v; })
             if (this.keyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
                 .maxFontScale(1.15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .onClick(() => {
                   Haptics.tap();
                   this.keyword = '';
@@ -348,11 +353,11 @@ export struct WatchLaterPage {
           .height(38)
           .padding({ left: 12, right: 12 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
           .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }

@@ -17,6 +17,11 @@ export class StorageKeys {
   static readonly ITEM_ENTER_ANIM: string = 'itemEnterAnim';
   static readonly DOCK_GLASS_STRENGTH: string = 'dockGlassStrength';
   static readonly PLAYER_GLASS_TIER: string = 'playerGlassTier';
+  static readonly GLASS_DOCK_ON: string = 'glassDockOn';
+  static readonly GLASS_TOP_BAR_ON: string = 'glassTopBarOn';
+  static readonly GLASS_COMMENT_ON: string = 'glassCommentOn';
+  static readonly GLASS_SHEET_ON: string = 'glassSheetOn';
+  static readonly GLASS_STORY_RAIL_ON: string = 'glassStoryRailOn';
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';

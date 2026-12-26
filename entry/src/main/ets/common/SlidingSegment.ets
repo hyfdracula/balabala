@@ -1,5 +1,5 @@
 import { Haptics } from './Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from './Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier, resolveRegionGlassActive } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
 import { computeSegmentScrollTarget } from './SlidingSegmentHelpers';
 import { StorageKeys } from './StorageKeys';
@@ -31,6 +31,7 @@ export struct SlidingSegment {
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
   @Prop stableGlass: boolean = false;
+  @Prop ignoreTopBarRegion: boolean = false;
   @Prop glassOpacity: number = 1;
   @Prop glassScale: number = 1;
   @Prop interactionDisabled: boolean = false;
@@ -46,6 +47,7 @@ export struct SlidingSegment {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -364,16 +366,23 @@ export struct SlidingSegment {
     return this.equalWidth ? '100%' : undefined;
   }
 
+  private isEffectiveGlass(): boolean {
+    if (this.stableGlass || this.ignoreTopBarRegion) {
+      return this.hdsOn;
+    }
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   private trackBg(): ResourceColor {
     if (this.floatingGlass) {
-      return Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality);
+      return Mat.floatingBg(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality);
     }
     return this.themeDark ? '#20FFFFFF' : '#100F172A';
   }
 
   private trackBorder(): BorderOptions {
     if (this.floatingGlass) {
-      return Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength);
+      return Mat.floatingBorder(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength);
     }
     const b: BorderOptions = {
       width: 0.5,
@@ -418,7 +427,7 @@ export struct SlidingSegment {
                   .fontColor(this.visualSelectedId() === opt.id
                     ? this.pal.accentInk
                     : (this.floatingGlass
-                      ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
+                      ? Mat.floatingFg(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
                       : (this.themeDark ? '#A0A9B8' : '#61666D')))
                   .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140, this.animationSpeed))
 
@@ -461,7 +470,7 @@ export struct SlidingSegment {
                 .fontColor(this.visualSelectedId() === opt.id
                   ? this.pal.accentInk
                   : (this.floatingGlass
-                    ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
+                    ? Mat.floatingFg(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined)
                     : (this.themeDark ? '#A0A9B8' : '#61666D')))
                 .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140, this.animationSpeed))
                 .padding({
@@ -635,10 +644,10 @@ export struct SlidingSegment {
       .constraintSize({ maxWidth: '100%' })
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
-      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.isEffectiveGlass(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
       .border(this.trackBorder())
-      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
-      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined) : Mat.empty())
+      .shadow(this.floatingGlass ? Mat.floatingShadow(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined) : Mat.empty())
       .opacity(this.glassOpacity * (this.disabled ? 0.6 : 1))
       .scale({ x: this.glassScale, y: this.glassScale, centerX: '50%', centerY: '50%' })
       .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)
@@ -651,10 +660,10 @@ export struct SlidingSegment {
       .padding(this.trackPad())
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
-      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
+      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.isEffectiveGlass(), this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength) : undefined)
       .border(this.trackBorder())
-      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
-      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined) : Mat.empty())
+      .shadow(this.floatingGlass ? Mat.floatingShadow(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.isEffectiveGlass(), this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength, this.stableGlass, this.stableGlass ? this.playerGlassTier : undefined) : Mat.empty())
       .opacity(this.glassOpacity * (this.disabled ? 0.6 : 1))
       .scale({ x: this.glassScale, y: this.glassScale, centerX: '50%', centerY: '50%' })
       .hitTestBehavior(this.interactionDisabled ? HitTestMode.None : HitTestMode.Default)

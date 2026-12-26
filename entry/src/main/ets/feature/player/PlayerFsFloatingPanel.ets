@@ -1,5 +1,6 @@
 import { Haptics } from '../../common/Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import { StorageKeys } from '../../common/StorageKeys';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
@@ -73,15 +74,16 @@ export struct PlayerFsFloatingPanel {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   private isGlassActive(): boolean {
-    return this.glassStrength >= 0 && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
   }
 
   private useNativePanelGlass(): boolean {
-    return this.isGlassActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+    return this.isGlassActive() && Mat.useNativeGlass(this.isGlassActive(), true, this.materialQuality);
   }
 
   private panelWidth(): number {

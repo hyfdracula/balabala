@@ -102,7 +102,9 @@ import {
 import {
   isSystemPipLiveOrTransitioningState,
   resolveSystemPipTeardownMode,
+  resolveSystemPipTemplateSpec,
   shouldPausePlaybackOnSystemPipStopped,
+  shouldRebindSystemPipController,
   shouldRetryStopPipAfterStartError,
   shouldWaitForPipStoppedSignal,
   SYSTEM_PIP_STATE_ABOUT_TO_RESTORE,
@@ -113,7 +115,8 @@ import {
   SYSTEM_PIP_STATE_STOPPED,
   SYSTEM_PIP_STOP_RETRY_WAIT_MS,
   SYSTEM_PIP_STOP_SETTLE_WAIT_MS,
-  SystemPipTeardownMode
+  SystemPipTeardownMode,
+  SystemPipTemplateSpec
 } from './SystemPipLifecycleRules';
 
 export { computeVideoRenderBox, VideoRenderBox } from './PlaybackTransport';
@@ -458,6 +461,7 @@ export class AvPlayerController implements SystemMediaHost {
   private pipStopWaiters: Array<() => void> = [];
   private pipComponentController: XComponentController | null = null;
   private pipNavigationId: string = '';
+  private pipTemplateLiveMode: boolean = false;
   private pipCustomUiController: NodeController | null = null;
   private pipInitPromise: Promise<PiPWindow.PiPController | null> | null = null;
   private pipEpoch: number = 0;
@@ -6457,7 +6461,13 @@ export class AvPlayerController implements SystemMediaHost {
     if (this.pipCtrl !== null) {
       const sameCustomUi: boolean = this.pipCustomUiController === customUIController &&
         !shouldRebindPipControllerForCustomUi(this.pipCustomUiController !== null, customUIController !== null);
-      if (this.pipComponentController === xController && this.pipNavigationId === navigationId && sameCustomUi) {
+      if (sameCustomUi && !shouldRebindSystemPipController(
+        this.pipComponentController === xController,
+        this.pipNavigationId,
+        navigationId,
+        this.pipTemplateLiveMode,
+        this.liveStreamMode
+      )) {
         return this.pipCtrl;
       }
       await this.stopPiP('rebind_controller');
@@ -6467,9 +6477,14 @@ export class AvPlayerController implements SystemMediaHost {
       if (!this.disposed &&
         existing !== null &&
         this.pipCtrl === existing &&
-        this.pipComponentController === xController &&
-        this.pipNavigationId === navigationId &&
-        this.pipCustomUiController === customUIController) {
+        this.pipCustomUiController === customUIController &&
+        !shouldRebindSystemPipController(
+          this.pipComponentController === xController,
+          this.pipNavigationId,
+          navigationId,
+          this.pipTemplateLiveMode,
+          this.liveStreamMode
+        )) {
         return existing;
       }
       return null;
@@ -6477,15 +6492,21 @@ export class AvPlayerController implements SystemMediaHost {
     const contentW: number = this.videoWidth > 0 ? Math.round(this.videoWidth) : 1920;
     const contentH: number = this.videoHeight > 0 ? Math.round(this.videoHeight) : 1080;
     const createEpoch: number = this.pipEpoch;
+    const templateSpec: SystemPipTemplateSpec = resolveSystemPipTemplateSpec(this.liveStreamMode);
     const task: Promise<PiPWindow.PiPController | null> = (async () => {
       try {
         const pipCfg: PiPWindow.PiPConfiguration = {
           context: ctx,
           componentController: xController,
-          templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
+          templateType: templateSpec.templateMode === 'live'
+            ? PiPWindow.PiPTemplateType.VIDEO_LIVE
+            : PiPWindow.PiPTemplateType.VIDEO_PLAY,
           contentWidth: contentW,
           contentHeight: contentH
         };
+        if (templateSpec.useLivePlayPauseControl) {
+          pipCfg.controlGroups = [PiPWindow.VideoLiveControlGroup.VIDEO_PLAY_PAUSE];
+        }
         if (navigationId !== '') {
           pipCfg.navigationId = navigationId;
         }
@@ -6603,6 +6624,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.pipCtrl = ctrl;
         this.pipComponentController = xController;
         this.pipNavigationId = navigationId;
+        this.pipTemplateLiveMode = templateSpec.templateMode === 'live';
         this.pipCustomUiController = customUIController;
         return ctrl;
       } catch (e) {
@@ -6699,9 +6721,14 @@ export class AvPlayerController implements SystemMediaHost {
     // 幂等去重：HarmonyOS WMSPiP 对同一 controller 重复调用 setAutoStartEnabled(true) 会引发 DetachAutoStartController 脱钩
     if (this.pipAutoStartArmed &&
       this.pipCtrl !== null &&
-      this.pipComponentController === xController &&
-      this.pipNavigationId === navigationId &&
       this.pipCustomUiController === customUIController &&
+      !shouldRebindSystemPipController(
+        this.pipComponentController === xController,
+        this.pipNavigationId,
+        navigationId,
+        this.pipTemplateLiveMode,
+        this.liveStreamMode
+      ) &&
       AvPlayerController.activeAutoPipCtrl === this.pipCtrl &&
       AvPlayerController.activeAutoPipOwner === this) {
       return true;
@@ -6772,6 +6799,7 @@ export class AvPlayerController implements SystemMediaHost {
       this.pipCtrl = null;
       this.pipComponentController = null;
       this.pipNavigationId = '';
+      this.pipTemplateLiveMode = false;
       this.pipCustomUiController = null;
       this.detachPipControllerListeners(ctrl);
     } else if (this.pipCtrl !== null) {
@@ -6846,6 +6874,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.pipCtrl = null;
         this.pipComponentController = null;
         this.pipNavigationId = '';
+        this.pipTemplateLiveMode = false;
         this.pipCustomUiController = null;
         this.detachPipControllerListeners(failedCtrl);
       }
@@ -6897,6 +6926,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.pipCtrl = null;
     this.pipComponentController = null;
     this.pipNavigationId = '';
+    this.pipTemplateLiveMode = false;
     this.pipCustomUiController = null;
     if (!liveOrTransitioning) {
       this.pipRestoring = false;

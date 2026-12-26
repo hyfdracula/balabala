@@ -8,7 +8,7 @@ import {
 } from '../../common/DockConfig';
 import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_DOCK_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
@@ -81,6 +81,7 @@ export struct AudioMiniBar {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -109,6 +110,10 @@ export struct AudioMiniBar {
 
   aboutToAppear(): void {
     this.orbRestingBottomVp = this.miniRestingBottom();
+  }
+
+  private isDockGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassDockOn);
   }
 
   aboutToDisappear(): void {
@@ -530,7 +535,7 @@ export struct AudioMiniBar {
           width: 1.5,
           color: this.audioPlaying
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : (this.hdsOn && this.materialQuality !== 'smooth'
+            : (this.isDockGlassOn()
               ? (this.themeDark ? '#38FFFFFF' : '#24000000')
               : Tokens.line)
         })
@@ -541,7 +546,7 @@ export struct AudioMiniBar {
             .fontSize(13.5)
             .maxFontScale(1.18)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -550,7 +555,7 @@ export struct AudioMiniBar {
             .maxFontScale(1.15)
             .fontColor(this.audioError !== ''
               ? Tokens.err
-              : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -591,7 +596,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.forward_end_fill'))
               .fontSize(16)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id('audio_mini_next_btn')
           .width(32)
@@ -607,7 +612,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(13)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id('audio_mini_close_btn')
           .width(28)
@@ -640,7 +645,7 @@ export struct AudioMiniBar {
           .width('100%')
           .height(2.5)
           .borderRadius(1.25)
-          .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+          .backgroundColor(this.isDockGlassOn()
             ? (this.themeDark ? '#2EFFFFFF' : '#1F000000')
             : Tokens.line)
           .clip(true)
@@ -656,11 +661,11 @@ export struct AudioMiniBar {
     .width('100%')
     .height('100%')
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .onClick(() => {
       Haptics.tap();
       this.openMiniPrimaryTarget();
@@ -680,7 +685,7 @@ export struct AudioMiniBar {
           .width(this.miniOrbSize() - 4)
           .height(this.miniOrbSize() - 4)
           .color(this.audioError !== '' ? Tokens.err : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
-          .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+          .backgroundColor(this.isDockGlassOn()
             ? (this.themeDark ? '#33FFFFFF' : '#1F000000')
             : Tokens.line)
           .style({ strokeWidth: 2.2, shadow: false })
@@ -753,7 +758,7 @@ export struct AudioMiniBar {
           ? Tokens.err
           : (this.audioPlaying
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : (this.hdsOn && this.materialQuality !== 'smooth'
+            : (this.isDockGlassOn()
               ? (this.themeDark ? '#38FFFFFF' : '#24000000')
               : Tokens.line))
       })
@@ -779,11 +784,11 @@ export struct AudioMiniBar {
     .width('100%')
     .height('100%')
     .borderRadius(this.miniOrbSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -832,7 +837,7 @@ export struct AudioMiniBar {
             width: 1.4,
             color: this.audioPlaying
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : (this.hdsOn && this.materialQuality !== 'smooth'
+              : (this.isDockGlassOn()
                 ? (this.themeDark ? '#38FFFFFF' : '#24000000')
                 : Tokens.line)
           })
@@ -842,7 +847,7 @@ export struct AudioMiniBar {
               .fontSize(13)
               .maxFontScale(1.16)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -851,7 +856,7 @@ export struct AudioMiniBar {
               .maxFontScale(1.14)
               .fontColor(this.audioError !== ''
                 ? Tokens.err
-                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                : Mat.floatingSubFg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -904,7 +909,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.forward_end_fill'))
               .fontSize(15)
               .maxFontScale(1.14)
-              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .width(28)
           .height(28)
@@ -921,7 +926,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(12)
               .maxFontScale(1.14)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id('audio_mini_right_close_btn')
           .width(26)
@@ -939,7 +944,7 @@ export struct AudioMiniBar {
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(13)
               .maxFontScale(1.14)
-              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingIcon(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id('audio_mini_collapse_btn')
           .width(26)
@@ -974,7 +979,7 @@ export struct AudioMiniBar {
           .width('100%')
           .height(2.5)
           .borderRadius(1.25)
-          .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+          .backgroundColor(this.isDockGlassOn()
             ? (this.themeDark ? '#2EFFFFFF' : '#1F000000')
             : Tokens.line)
           .clip(true)
@@ -990,11 +995,11 @@ export struct AudioMiniBar {
     .width('100%')
     .height('100%')
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.isDockGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .gesture(
       PanGesture({ direction: PanDirection.Right, distance: 12 })
         .onActionEnd((e: GestureEvent) => {

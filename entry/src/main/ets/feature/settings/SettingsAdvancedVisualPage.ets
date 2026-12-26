@@ -5,10 +5,17 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import {
   GLASS_INVERT_THRESHOLD,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_DOCK,
+  GLASS_REGION_SHEET,
+  GLASS_REGION_STORY_RAIL,
+  GLASS_REGION_TOP_BAR,
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
   GLASS_STRENGTH_PRESETS,
+  GlassRegion,
+  GlassRegionFlags,
   GlassStrengthPreset,
   Mat,
   PLAYER_GLASS_TIER_BALANCED,
@@ -22,6 +29,7 @@ import {
   TOP_BAR_MASK_STYLES,
   TopBarMaskStyle,
   TopBarMaskStyleMeta,
+  glassRegionToggleToast,
   glassStrengthSummary,
   glassStrengthTierLabel,
   isTopBarMaskPowerHeavy,
@@ -31,6 +39,8 @@ import {
   playerGlassTierShortLabel,
   playerPanelGlassInvertAllowed,
   playerPanelGlassTintAlpha,
+  summarizeGlassRegionsSubtitle,
+  summarizeGlassRegionsValue,
   topBarMaskStyleMeta,
   videoStageGlassTintAlpha
 } from '../../common/Mat';
@@ -50,6 +60,7 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { SettingsGlassRegionsSheet } from './SettingsGlassRegionsSheet';
 import {
   storyCardHeroStatusSubtitle,
   storyCardHeroToggleToast
@@ -167,7 +178,7 @@ export struct SettingsAdvancedVisualPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim' | 'animSpeed' | 'topMask' | 'playerGlassTier'
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'glassRegions' | 'anim' | 'animSpeed' | 'topMask' | 'playerGlassTier'
   @State private sheetOpen: boolean = false;
   @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   private dockGlowSliding: boolean = false;
@@ -307,6 +318,46 @@ export struct SettingsAdvancedVisualPage {
 
   private dockGlowActive(): boolean {
     return this.hdsOn && this.cfg.materialQuality !== 'smooth';
+  }
+
+  private currentGlassRegionFlags(): GlassRegionFlags {
+    return {
+      glassDockOn: this.cfg.glassDockOn,
+      glassTopBarOn: this.cfg.glassTopBarOn,
+      glassCommentOn: this.cfg.glassCommentOn,
+      glassSheetOn: this.cfg.glassSheetOn,
+      glassStoryRailOn: this.cfg.glassStoryRailOn
+    };
+  }
+
+  private updateGlassRegion(region: GlassRegion, nextOn: boolean): void {
+    Mat.invalidate();
+    this.save((c: AppSettings) => {
+      if (region === GLASS_REGION_DOCK) {
+        c.glassDockOn = nextOn;
+      } else if (region === GLASS_REGION_TOP_BAR) {
+        c.glassTopBarOn = nextOn;
+      } else if (region === GLASS_REGION_COMMENT) {
+        c.glassCommentOn = nextOn;
+      } else if (region === GLASS_REGION_SHEET) {
+        c.glassSheetOn = nextOn;
+      } else if (region === GLASS_REGION_STORY_RAIL) {
+        c.glassStoryRailOn = nextOn;
+      }
+    });
+    Toast.ok(glassRegionToggleToast(region, nextOn, this.dockGlowActive()));
+  }
+
+  private setAllGlassRegions(nextOn: boolean): void {
+    Mat.invalidate();
+    this.save((c: AppSettings) => {
+      c.glassDockOn = nextOn;
+      c.glassTopBarOn = nextOn;
+      c.glassCommentOn = nextOn;
+      c.glassSheetOn = nextOn;
+      c.glassStoryRailOn = nextOn;
+    });
+    Toast.ok(nextOn ? '已开启全部 5 项区域沉浸光感' : '已单独关闭全部 5 项区域沉浸光感');
   }
 
   private openSheet(kind: string): void {
@@ -878,6 +929,23 @@ export struct SettingsAdvancedVisualPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.activeSheet === 'glassRegions') {
+      SettingsGlassRegionsSheet({
+        onToggleRegion: (region: GlassRegion, nextOn: boolean) => {
+          this.updateGlassRegion(region, nextOn);
+        },
+        onSetAllRegions: (nextOn: boolean) => {
+          this.setAllGlassRegions(nextOn);
+        },
+        onEnableGlobalGlass: () => {
+          Mat.invalidate();
+          this.save((c: AppSettings) => {
+            c.hdsOn = true;
+            c.materialQuality = 'exquisite';
+          });
+          Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
+        }
+      })
     } else if (this.activeSheet === 'playerGlassTier') {
       Scroll() {
         Column({ space: 12 }) {
@@ -1639,11 +1707,23 @@ export struct SettingsAdvancedVisualPage {
                 cardDelay: this.cardDelayOf('av_c_skin', 80),
                 onTap: () => { this.openSheet('dockGlass'); }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.square_grid_2x2'),
+                title: '沉浸光感分区域控制',
+                subtitle: summarizeGlassRegionsSubtitle(this.currentGlassRegionFlags(), this.dockGlowActive()),
+                valueText: summarizeGlassRegionsValue(this.currentGlassRegionFlags(), this.dockGlowActive()),
+                showArrow: true,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onTap: () => { this.openSheet('glassRegions'); }
+              })
+                .id('settings_av_glass_regions_row')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'skin', this.winWidthVp, this.pal))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'skin' || this.highlightAnchor === 'glass_regions', this.winWidthVp, this.pal))
             .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
@@ -1661,6 +1741,7 @@ export struct SettingsAdvancedVisualPage {
             .onAreaChange((_o: Area, n: Area) => {
               this.wave.record('av_c_skin', n);
               this.recordAnchor('skin', n);
+              this.recordAnchor('glass_regions', n);
             })
 
             // 2. 全局与二级界面羽化模糊（功耗相关）
@@ -1981,13 +2062,13 @@ export struct SettingsAdvancedVisualPage {
         Row()
           .width(0)
           .height(0)
-          .bindSheet($$this.sheetOpen, this.pickerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.sheetOpen, this.pickerSheet(), Mat.sheetOpts(this.hdsOn && this.cfg.glassSheetOn, SheetSize.FIT_CONTENT, () => {
             this.dockGlowSliding = false;
             if (this.activeSheet === 'dockGlass' && this.dockGlowSlider !== this.cfg.dockGlassStrength) {
               this.commitDockGlassStrength(this.dockGlowSlider, false);
             }
             this.sheetOpen = false;
-          }))
+          }, false, true, false, this.cfg.dockGlassStrength, this.pal, GLASS_REGION_SHEET))
       }
       .width('100%')
       .height('100%')

@@ -14,7 +14,7 @@ import {
 } from '../../common/DynamicUnreadPolicy';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -64,6 +64,7 @@ export struct SettingsHeader {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -133,6 +134,10 @@ export struct SettingsHeader {
     return Motion.isFlagship(this.motionMode);
   }
 
+  private isTopBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   private titlePillMaxW(): number {
     const rightReserve: number = this.showSearch ? 54 : 12;
     const pad: number = resolvePagePad(this.winWidthVp);
@@ -190,8 +195,8 @@ export struct SettingsHeader {
             .placeholderFont({ size: Tokens.fsBody })
             .maxFontScale(1.18)
             .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .enterKeyType(EnterKeyType.Search)
             .defaultFocus(this.searchAutoFocus)
@@ -214,7 +219,7 @@ export struct SettingsHeader {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(14)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .id(this.searchGeoId !== '' ? this.searchGeoId + '_close_btn' : 'settings_header_search_close_btn')
           .accessibilityText(this.searchQuery !== '' ? '清空搜索词' : '关闭搜索')
@@ -231,11 +236,11 @@ export struct SettingsHeader {
         .height(40)
         .padding({ left: 14, right: 10 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
         .alignItems(VerticalAlign.Center)
       } else {

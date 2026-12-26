@@ -12,7 +12,7 @@ import {
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -74,6 +74,7 @@ export struct FavDetailPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -758,6 +759,10 @@ export struct FavDetailPage {
     return Math.max(108, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
+  private isTopBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
@@ -817,7 +822,7 @@ export struct FavDetailPage {
                   .fontSize(12)
                   .maxFontScale(1.15)
                   .fontColor([this.subActive
-                    ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                    ? Mat.floatingIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
                     : Tokens.accentInk])
                 Text(this.subActive ? '已订阅' : (this.isSubscribedSeason() ? '订阅合集' : '订阅'))
                   .fontSize(Tokens.fsCaption)
@@ -825,7 +830,7 @@ export struct FavDetailPage {
                   .maxLines(1)
                   .fontWeight(this.subActive ? FontWeight.Medium : FontWeight.Bold)
                   .fontColor(this.subActive
-                    ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                    ? Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
                     : Tokens.accentInk)
               }
               .id('fav_detail_season_sub_btn')
@@ -833,16 +838,16 @@ export struct FavDetailPage {
               .padding({ left: 11, right: 12 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.subActive
-                ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                ? Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality)
                 : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
               .backgroundEffect(this.subActive
-                ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength)
+                ? Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength)
                 : undefined)
               .border(this.subActive
-                ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                ? Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
                 : { width: 0, color: Color.Transparent })
-              .shadow(this.subActive ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality) : undefined)
-              .systemMaterial(this.subActive ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Mat.empty())
+              .shadow(this.subActive ? Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality) : undefined)
+              .systemMaterial(this.subActive ? Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength) : Mat.empty())
               .opacity(this.subPending ? 0.6 : 1)
               .enabled(!this.subPending)
               .alignItems(VerticalAlign.Center)
@@ -938,23 +943,23 @@ export struct FavDetailPage {
                   .fontSize(Tokens.fsCaption)
                   .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                  .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .constraintSize({ maxWidth: 112 })
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(11.5)
                   .maxFontScale(1.15)
-                  .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  .fontColor([Mat.floatingIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
               }
               .height(32)
               .padding({ left: 11, right: 10 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .alignItems(VerticalAlign.Center)
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -973,22 +978,22 @@ export struct FavDetailPage {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(12.5)
                 .maxFontScale(1.15)
-                .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .fontColor([Mat.floatingIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
               Text('编辑')
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
                 .maxLines(1)
             }
             .height(32)
             .padding({ left: 11, right: 12 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
             .id('fav_detail_edit_btn')
             .alignItems(VerticalAlign.Center)
             .flexShrink(0)
@@ -1013,7 +1018,7 @@ export struct FavDetailPage {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
             .maxFontScale(1.15)
-            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
           TextInput({ text: this.keyword, placeholder: this.isSubscribedSeason() ? '合集内搜索...' : '夹内搜索...' })
             .layoutWeight(1)
             .height(36)
@@ -1021,8 +1026,8 @@ export struct FavDetailPage {
             .placeholderFont({ size: Tokens.fsFoot })
             .maxFontScale(1.18)
             .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .onChange((v: string) => {
               this.keyword = v;
@@ -1041,7 +1046,7 @@ export struct FavDetailPage {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(15)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
                 this.keyword = '';
@@ -1057,11 +1062,11 @@ export struct FavDetailPage {
         .height(38)
         .padding({ left: 12, right: 12 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')

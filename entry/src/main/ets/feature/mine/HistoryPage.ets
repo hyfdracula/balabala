@@ -11,7 +11,7 @@ import {
 } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -86,6 +86,7 @@ export struct HistoryPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.GLASS_TOP_BAR_ON) glassTopBarOn: boolean = GLASS_TOP_BAR_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1478,6 +1479,10 @@ export struct HistoryPage {
     .height('100%')
   }
 
+  private isTopBarGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassTopBarOn);
+  }
+
   @Builder
   localOnlyFilterPill() {
     Row({ space: 4 }) {
@@ -1486,14 +1491,14 @@ export struct HistoryPage {
         .maxFontScale(1.15)
         .fontColor([this.localOnly
           ? this.pal.accentInk
-          : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          : Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
       Text('仅本机')
         .fontSize(Tokens.fsCaption)
         .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.localOnly
           ? this.pal.accentInk
-          : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          : Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
         .maxLines(1)
     }
     .id('history_local_only_btn')
@@ -1502,19 +1507,19 @@ export struct HistoryPage {
     .borderRadius(Tokens.rPill)
     .backgroundColor(this.localOnly
       ? this.pal.accent
-      : Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      : Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
     .backgroundEffect(this.localOnly
       ? undefined
-      : Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      : Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
     .border(this.localOnly
       ? { width: 0, color: Color.Transparent }
-      : Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      : Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(this.localOnly
       ? (Motion.isFlagship(this.motionMode)
         ? { radius: 10, color: this.pal.accentGlow, offsetY: 2 }
-        : Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      : Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.localOnly ? false : this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        : Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+      : Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.localOnly ? false : this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .flexShrink(0)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1591,11 +1596,11 @@ export struct HistoryPage {
               .height(40)
               .padding({ left: 13, right: 14 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .accessibilityText(this.mutationPlan().clearAccessibilityText)
@@ -1642,7 +1647,7 @@ export struct HistoryPage {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({
               text: this.draftKeyword,
               placeholder: '搜索历史标题或 UP 主...',
@@ -1655,8 +1660,8 @@ export struct HistoryPage {
               .placeholderFont({ size: Tokens.fsFoot })
               .maxFontScale(1.18)
               .padding({ left: 2, right: 2, top: 0, bottom: 0 })
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .fontColor(Mat.floatingFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .enterKeyType(EnterKeyType.Search)
               .onFocus(() => {
@@ -1680,7 +1685,7 @@ export struct HistoryPage {
             if (this.draftKeyword !== '' || this.appliedKeyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .accessibilityText('清空搜索关键词')
                 .onClick(() => {
                   Haptics.tap();
@@ -1707,11 +1712,11 @@ export struct HistoryPage {
           .height(38)
           .padding({ left: 12, right: this.draftKeyword.trim() !== '' ? 8 : 12 })
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .backgroundColor(Mat.floatingBg(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.isTopBarGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
           .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
         }

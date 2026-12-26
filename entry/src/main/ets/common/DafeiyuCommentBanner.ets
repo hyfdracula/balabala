@@ -1,5 +1,11 @@
 import { Haptics } from './Haptics';
-import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from './Mat';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { Toast } from './Toast';
@@ -71,6 +77,7 @@ export struct DafeiyuCommentBanner {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
@@ -199,16 +206,21 @@ export struct DafeiyuCommentBanner {
     Toast.ok('已将 ' + mids.length + ' 位命中账号加入本地黑名单');
   }
 
+  private isCommentGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
   private quickSheetOpts(): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
-    if (_dark && _qual === '__unused__') {
+    const _cmtGlass: boolean = this.glassCommentOn;
+    if (_dark && _qual === '__unused__' && !_cmtGlass) {
       return {};
     }
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+    const opts: SheetOptions = Mat.sheetOpts(this.isCommentGlassOn(), SheetSize.FIT_CONTENT, () => {
       this.quickSheetOpen = false;
       this.confirmBatchBlock = false;
-    }, false, true, false, this.glassStrength, this.pal);
+    }, false, true, false, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
     opts.preferType = SheetType.BOTTOM;
     return opts;
   }
@@ -643,7 +655,7 @@ export struct DafeiyuCommentBanner {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(this.compact ? 11 : 12)
                   .fontColor([this.floatingGlass
-                    ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                    ? Mat.floatingSubIcon(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
                     : this.pal.dim2])
               }
               .width(this.compact ? 24 : 26)
@@ -669,19 +681,19 @@ export struct DafeiyuCommentBanner {
           })
           .borderRadius(this.floatingGlass ? Tokens.rPill : Tokens.rMd)
           .backgroundColor(this.floatingGlass
-            ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+            ? Mat.floatingBg(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality)
             : this.pal.surface2)
           .backgroundEffect(this.floatingGlass
-            ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength)
+            ? Mat.floatingEffect(this.isCommentGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength)
             : undefined)
           .border(this.floatingGlass
-            ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+            ? Mat.floatingBorder(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
             : { width: 0.5, color: this.pal.lineSoft })
           .shadow(this.floatingGlass
-            ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
+            ? Mat.floatingShadow(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality)
             : undefined)
           .systemMaterial(this.floatingGlass
-            ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+            ? Mat.capsule(this.isCommentGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)
             : Mat.empty())
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })

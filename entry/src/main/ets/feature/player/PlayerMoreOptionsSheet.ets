@@ -1033,6 +1033,7 @@ export struct PlayerMoreOptionsSheetView {
               this.onOpenInAppMiniWindow();
             }
           })
+          .id(this.isLive ? 'live_more_inapp_pip_tile' : 'player_more_inapp_pip_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.picture_on_square'),
             label: '系统画中画',
@@ -1041,6 +1042,7 @@ export struct PlayerMoreOptionsSheetView {
               this.onTriggerPiP();
             }
           })
+          .id(this.isLive ? 'live_more_system_pip_tile' : 'player_more_system_pip_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.rectangle_on_rectangle'),
             label: this.autoSystemPipEnabled ? '自动画中画' : '退后台浮窗',
@@ -1049,6 +1051,7 @@ export struct PlayerMoreOptionsSheetView {
               this.onToggleAutoSystemPip();
             }
           })
+          .id(this.isLive ? 'live_more_auto_system_pip_tile' : 'player_more_auto_system_pip_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.arrowshape_turn_up_right'),
             label: '转发分享',

@@ -1,4 +1,6 @@
+import { VideoCardItem } from '../../common/Types';
 import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
+import { storyNormalizeVideoKey } from '../story/StoryFeedRules';
 import { ResolvedPlayerControlSlots } from './PlayerControlLayout';
 import { geoIsPortraitVideo } from './PlayerLayoutGeometry';
 import { isPortraitExpandableVideo } from './PlayerPortraitExpandRules';
@@ -172,6 +174,22 @@ export interface StoryFsReturnPayload {
   posMs: number;
   wasPlaying: boolean;
   savedAtMs: number;
+}
+
+export interface PlayerStoryReturnPayload extends StoryFsReturnPayload {
+  /** Story 退出时当前视频的完整卡片快照，供普通播放页跨视频原位切播（#685） */
+  item?: VideoCardItem;
+}
+
+export type PlayerStoryReturnAction = 'none' | 'sync_same' | 'switch_video';
+
+export interface PlayerStoryReturnDecision {
+  action: PlayerStoryReturnAction;
+  bvid: string;
+  cid: number;
+  posMs: number;
+  wasPlaying: boolean;
+  targetCard: VideoCardItem | null;
 }
 
 export const STORY_FS_RETURN_TTL_MS: number = 15000;
@@ -683,14 +701,23 @@ export class StoryFsReturnBridge {
 }
 
 /**
- * 普通播放页经下拉或「竖屏刷」进入 Story 后，按返回键回到原播放页时的轻量级进度同步桥（#582）。
- * 一次性消费 + 15 秒有效期 + 严格 BV 号匹配（若在 Story 中已上滑切至其他视频则不误跳原视频进度）。
+ * 普通播放页经下拉或「竖屏刷」进入 Story 后，退出返回普通播放页时的轻量级视频与进度接力桥（#582 x #685）。
+ * - 一次性消费 + 15 秒有效期防呆；
+ * - 携带当前视频完整卡片快照：留在原视频时平滑同步进度与播停态；若在 Story 中已上滑切换至新视频，
+ *   则由普通播放页原位切播当前视频并衔接播放进度，不再退回入口首个视频。
  */
 export class PlayerStoryReturnBridge {
-  private static pending: StoryFsReturnPayload | null = null;
+  private static pending: PlayerStoryReturnPayload | null = null;
 
-  static setPending(bvid: string, cid: number, posMs: number, wasPlaying: boolean, nowMs: number = Date.now()): void {
-    const cleanBv: string = bvid.trim();
+  static setPending(
+    bvid: string,
+    cid: number,
+    posMs: number,
+    wasPlaying: boolean,
+    nowMs: number = Date.now(),
+    item?: VideoCardItem
+  ): void {
+    const cleanBv: string = storyNormalizeVideoKey(bvid);
     if (cleanBv === '') {
       PlayerStoryReturnBridge.pending = null;
       return;
@@ -700,20 +727,33 @@ export class PlayerStoryReturnBridge {
       cid: Number.isFinite(cid) && cid > 0 ? Math.floor(cid) : 0,
       posMs: Number.isFinite(posMs) && posMs > 0 ? Math.floor(posMs) : 0,
       wasPlaying: wasPlaying,
-      savedAtMs: nowMs
+      savedAtMs: nowMs,
+      item: item
     };
   }
 
-  static consumeFor(bvid: string, nowMs: number = Date.now()): StoryFsReturnPayload | null {
-    const cur: StoryFsReturnPayload | null = PlayerStoryReturnBridge.pending;
+  static consume(nowMs: number = Date.now()): PlayerStoryReturnPayload | null {
+    const cur: PlayerStoryReturnPayload | null = PlayerStoryReturnBridge.pending;
     if (cur === null) {
       return null;
     }
-    if (nowMs - cur.savedAtMs > STORY_FS_RETURN_TTL_MS) {
+    PlayerStoryReturnBridge.pending = null;
+    if (nowMs < cur.savedAtMs || (nowMs - cur.savedAtMs) > STORY_FS_RETURN_TTL_MS) {
+      return null;
+    }
+    return cur;
+  }
+
+  static consumeFor(bvid: string, nowMs: number = Date.now()): PlayerStoryReturnPayload | null {
+    const cur: PlayerStoryReturnPayload | null = PlayerStoryReturnBridge.pending;
+    if (cur === null) {
+      return null;
+    }
+    if (nowMs < cur.savedAtMs || (nowMs - cur.savedAtMs) > STORY_FS_RETURN_TTL_MS) {
       PlayerStoryReturnBridge.pending = null;
       return null;
     }
-    if (cur.bvid !== bvid.trim()) {
+    if (storyNormalizeVideoKey(cur.bvid) !== storyNormalizeVideoKey(bvid)) {
       return null;
     }
     PlayerStoryReturnBridge.pending = null;
@@ -723,4 +763,110 @@ export class PlayerStoryReturnBridge {
   static clear(): void {
     PlayerStoryReturnBridge.pending = null;
   }
+}
+
+function normalizeStoryReturnCard(
+  cleanBv: string,
+  cid: number,
+  posMs: number,
+  src?: VideoCardItem
+): VideoCardItem {
+  const safeCid: number = cid > 0 ? Math.floor(cid) : (src !== undefined && src.cid > 0 ? Math.floor(src.cid) : 0);
+  const safeProgSec: number = posMs > 0 ? Math.floor(posMs / 1000) : 0;
+  if (src === undefined) {
+    return {
+      id: 'story_ret_' + cleanBv,
+      bvid: cleanBv,
+      aid: 0,
+      cid: safeCid,
+      title: cleanBv,
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 0,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: safeProgSec
+    };
+  }
+  return {
+    id: src.id !== '' ? src.id : ('story_ret_' + cleanBv),
+    bvid: cleanBv,
+    aid: src.aid > 0 ? Math.floor(src.aid) : 0,
+    cid: safeCid,
+    title: src.title,
+    cover: src.cover,
+    ownerName: src.ownerName,
+    ownerMid: src.ownerMid,
+    ownerFace: src.ownerFace,
+    viewCount: src.viewCount,
+    danmakuCount: src.danmakuCount,
+    likeCount: src.likeCount,
+    replyCount: src.replyCount,
+    favoriteCount: src.favoriteCount,
+    duration: src.duration,
+    pubdate: src.pubdate,
+    tname: src.tname,
+    badgeText: '',
+    isLive: false,
+    roomId: 0,
+    progressSec: safeProgSec,
+    width: src.width,
+    height: src.height,
+    isChargeOnly: src.isChargeOnly,
+    tid: src.tid,
+    trackId: src.trackId,
+    is360: src.is360,
+    argueMsg: src.argueMsg,
+    argueLink: src.argueLink,
+    isAigc: src.isAigc
+  };
+}
+
+/**
+ * 裁决普通播放页在 Story 返回时的恢复策略（#685）：
+ * - `none`：无待消费回传；
+ * - `sync_same`：Story 退出时仍停留在进入时的同一视频，原地 seek 并同步播停态；
+ * - `switch_video`：Story 内已滑到其他视频，原位切播目标视频卡片并无缝衔接当前进度与播停态。
+ */
+export function playerResolveStoryReturnDecision(
+  currentBvid: string,
+  payload: PlayerStoryReturnPayload | null
+): PlayerStoryReturnDecision {
+  if (payload === null) {
+    return { action: 'none', bvid: '', cid: 0, posMs: 0, wasPlaying: false, targetCard: null };
+  }
+  const cleanRet: string = storyNormalizeVideoKey(payload.bvid);
+  if (cleanRet === '') {
+    return { action: 'none', bvid: '', cid: 0, posMs: 0, wasPlaying: false, targetCard: null };
+  }
+  const safeCid: number = Number.isFinite(payload.cid) && payload.cid > 0 ? Math.floor(payload.cid) : 0;
+  const safePosMs: number = Number.isFinite(payload.posMs) && payload.posMs > 0 ? Math.floor(payload.posMs) : 0;
+  const cleanCur: string = storyNormalizeVideoKey(currentBvid);
+  if (cleanCur !== '' && cleanCur === cleanRet) {
+    return {
+      action: 'sync_same',
+      bvid: cleanRet,
+      cid: safeCid,
+      posMs: safePosMs,
+      wasPlaying: payload.wasPlaying,
+      targetCard: payload.item !== undefined ? normalizeStoryReturnCard(cleanRet, safeCid, safePosMs, payload.item) : null
+    };
+  }
+  const targetCard: VideoCardItem = normalizeStoryReturnCard(cleanRet, safeCid, safePosMs, payload.item);
+  return {
+    action: 'switch_video',
+    bvid: cleanRet,
+    cid: targetCard.cid,
+    posMs: safePosMs,
+    wasPlaying: payload.wasPlaying,
+    targetCard: targetCard
+  };
 }

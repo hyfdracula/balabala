@@ -21,7 +21,17 @@ import {
 } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { GLASS_STRENGTH_DEFAULT, Mat, PLAYER_GLASS_TIER_DEFAULT, PlayerGlassTier } from '../../common/Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STORY_RAIL_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  PLAYER_GLASS_TIER_DEFAULT,
+  PlayerGlassTier,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
@@ -197,6 +207,7 @@ import {
   storyDecideOnCompleted,
   storyDeduplicateInitialItems,
   storyNeedsPreloadAfterAppend,
+  storyNormalizeVideoKey,
   storyPickFreshItems,
   storyResolveEffectiveCompleteAction,
   storyResolveHistoryReport,
@@ -319,6 +330,9 @@ export struct StoryPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_STORY_RAIL_ON) glassStoryRailOn: boolean = GLASS_STORY_RAIL_ON_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('danmakuComposeImmersive') danmakuComposeImmersive: boolean = PrefsStore.settings().danmakuComposeImmersive;
@@ -480,6 +494,8 @@ export struct StoryPage {
   private storyEntrySeedCid: number = 0;
   private storyEntrySeedBvid: string = '';
   private storyEntrySeedTrackId: string = '';
+  private entryPlayerBvid: string = '';
+  private returnBridgePublished: boolean = false;
   private startedWithInitialItems: boolean = false;
   private furthestVisitedIndex: number = 0;
   private storySessionPage: number = 0;
@@ -3053,8 +3069,13 @@ export struct StoryPage {
     return this.storyRailEstimatedHeight() + 24;
   }
 
+  private isCommentGlassActive(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
   private isStoryRailGlassActive(): boolean {
-    return this.hdsOn && !shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode);
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassStoryRailOn) &&
+      !shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode);
   }
 
   private useNativeStoryRailGlass(idx: number): boolean {
@@ -4075,7 +4096,7 @@ export struct StoryPage {
     const sheetH: SheetSize | Length = layout.preferSide
       ? SheetSize.LARGE
       : (layout.useFitContent ? SheetSize.FIT_CONTENT : layout.heightVp);
-    const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark || this.materialQuality !== '';
+    const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark || this.materialQuality !== '' || this.glassSheetOn;
     const opts: SheetOptions = Mat.sheetOpts(
       this.hdsOn,
       sheetH,
@@ -4248,7 +4269,7 @@ export struct StoryPage {
       return this.commentSheetOptsCache;
     }
     const _themeGuard: boolean = this.themeDark || this.pal.isDark || this.pal.pureBlackDark ||
-      this.materialQuality !== '' || this.glassStrength >= 0;
+      this.materialQuality !== '' || this.glassStrength >= 0 || this.glassCommentOn;
     const fresh: SheetOptions = _themeGuard ? this.storyCommentSheetOpts() : this.storyCommentSheetOpts();
     this.commentSheetOptsCache = fresh;
     return fresh;
@@ -4260,7 +4281,8 @@ export struct StoryPage {
     // API 26 实测：同时传 detents=['74%', LARGE] 与 detentSelection 时，程序切换 detentSelection 会被忽略且强行加 56px dragBar 占位，
     // 故沿用 height + ScrollSizeMode.CONTINUOUS 保证铺满/还原按钮与单次下滑关闭均可靠生效，并由舞台协同姿态同步动效。
     const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : STORY_COMMENT_DETENT_HALF;
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetHeight, () => {
+    const commentGlass: boolean = this.isCommentGlassActive();
+    const opts: SheetOptions = Mat.sheetOpts(commentGlass, targetHeight, () => {
       if (sessionGen !== this.commentHost.sessionGen) {
         return;
       }
@@ -4274,7 +4296,7 @@ export struct StoryPage {
         (): boolean => !this.pageDisposed && this.pageActive && !this.popCommitted && !this.commentSheetOpen,
         () => { this.openCommentsCurrent(); }
       );
-    }, false, !expandedFull, true, this.glassStrength, this.pal);
+    }, false, !expandedFull, true, this.glassStrength, this.pal, GLASS_REGION_COMMENT);
     opts.scrollSizeMode = ScrollSizeMode.CONTINUOUS;
     opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     if (expandedFull) {
@@ -5155,6 +5177,8 @@ export struct StoryPage {
     this.storyEntrySeedCid = 0;
     this.storyEntrySeedBvid = '';
     this.storyEntrySeedTrackId = '';
+    this.entryPlayerBvid = '';
+    this.returnBridgePublished = false;
     this.startedWithInitialItems = false;
     this.furthestVisitedIndex = 0;
     this.deferredLoadMore = false;
@@ -5208,6 +5232,7 @@ export struct StoryPage {
       this.storyEntrySeedCid = first.cid;
       this.storyEntrySeedBvid = firstBv;
       this.storyEntrySeedTrackId = first.trackId !== undefined ? first.trackId : '';
+      this.entryPlayerBvid = firstBv;
       const needFirstMeta: boolean = storyShouldPreloadFirstSlideMeta(first, this.actionCounts.needsDetailMeta(first));
       if (firstBv !== '') {
         const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
@@ -6074,6 +6099,7 @@ export struct StoryPage {
     if (it === null) {
       return;
     }
+    PlayerStoryReturnBridge.clear();
     HeroTransition.clearPendingPlayerSource();
     Haptics.tap();
     this.pageActive = false;
@@ -6182,11 +6208,11 @@ export struct StoryPage {
   }
 
   private publishReturnProgressToPlayerIfNeeded(): void {
-    if (this.param.fromPlayerDetail !== true) {
+    if (this.param.fromPlayerDetail !== true || this.returnBridgePublished) {
       return;
     }
     const cur: VideoCardItem | null = this.currentItem();
-    if (cur === null) {
+    if (cur === null || cur.isLive) {
       return;
     }
     const active: StoryPlayerSlot | null = this.activeSlot();
@@ -6197,7 +6223,51 @@ export struct StoryPage {
     const cid: number = (active !== null && active.cid > 0) ? active.cid : (cur.cid > 0 ? cur.cid : this.currentCid);
     const posMs: number = active !== null ? Math.max(active.currentMs, active.ctrl.getCurrentPosMs()) : this.currentMs;
     const wasPlayingNow: boolean = this.isPlaying || (active !== null && active.ctrl.isEffectiveUiPlaying());
-    PlayerStoryReturnBridge.setPending(bv, cid, posMs, wasPlayingNow);
+    const dims: number[] = this.slideEffectiveDims(cur, this.slotVisualRev);
+    const vw: number = dims[0] > 16 ? dims[0] : (this.videoW > 16 ? this.videoW : (cur.width ?? 0));
+    const vh: number = dims[1] > 16 ? dims[1] : (this.videoH > 16 ? this.videoH : (cur.height ?? 0));
+    const effDurMs: number = (active !== null && active.durationMs > 0)
+      ? active.durationMs
+      : (this.durationMs > 0 ? this.durationMs : (cur.duration > 0 ? cur.duration * 1000 : 0));
+    const effDurSec: number = effDurMs > 0 ? Math.round(effDurMs / 1000) : cur.duration;
+    const resolvedArgue: string = this.slideArgueMsg(cur, this.itemMetaRev);
+    const retCard: VideoCardItem = {
+      id: 'story_ret_' + bv,
+      bvid: bv,
+      aid: cur.aid,
+      cid: cid,
+      title: cur.title,
+      cover: cur.cover,
+      ownerName: cur.ownerName,
+      ownerMid: cur.ownerMid,
+      ownerFace: this.slideOwnerFace(cur, this.itemMetaRev),
+      viewCount: this.slideViewCount(cur, this.itemMetaRev),
+      danmakuCount: cur.danmakuCount,
+      likeCount: this.actionCounts.getLikeCount(cur),
+      replyCount: this.actionCounts.getReplyCount(cur) > 0 ? this.actionCounts.getReplyCount(cur) : cur.replyCount,
+      favoriteCount: this.actionCounts.getFavoriteCount(cur) > 0 ? this.actionCounts.getFavoriteCount(cur) : cur.favoriteCount,
+      duration: effDurSec,
+      pubdate: cur.pubdate,
+      tname: cur.tname,
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: posMs > 0 ? Math.floor(posMs / 1000) : 0,
+      width: vw > 0 ? vw : undefined,
+      height: vh > 0 ? vh : undefined,
+      isChargeOnly: cur.isChargeOnly,
+      tid: cur.tid,
+      trackId: cur.trackId,
+      is360: this.activeSlideIsVr || this.activeSlideVrOn,
+      argueMsg: resolvedArgue !== '' ? resolvedArgue : cur.argueMsg,
+      argueLink: cur.argueLink,
+      isAigc: cur.isAigc
+    };
+    this.returnBridgePublished = true;
+    PlayerStoryReturnBridge.setPending(bv, cid, posMs, wasPlayingNow, Date.now(), retCard);
+    if (this.entryPlayerBvid === '' || storyNormalizeVideoKey(bv) !== storyNormalizeVideoKey(this.entryPlayerBvid)) {
+      PlayPreloadCache.warmVideo(bv, cid);
+    }
   }
 
   /** 将当前竖屏视频无缝移交至全局「听音乐」界面，关闭视频画面并保留当前进度续听 */
@@ -7351,7 +7421,7 @@ export struct StoryPage {
       maxTimestampSec: this.storyVideoDurationSec(),
       compact: this.isCompactStoryCommentSheet(),
       expanded: this.commentSheetExpanded,
-      hdsOn: this.hdsOn,
+      hdsOn: this.isCommentGlassActive(),
       themeDark: this.themeDark,
       onToggleExpand: () => {
         this.toggleStoryCommentExpanded();
@@ -8993,10 +9063,14 @@ export struct StoryPage {
     })
     .onWillDisappear(() => {
       this.willDisappearPending = true;
+      if (!this.popCommitted && this.handedOffToDetailItemId === '') {
+        this.publishReturnProgressToPlayerIfNeeded();
+      }
     })
     .onShown((_reason?: VisibilityChangeReason) => {
       this.willHideNavPending = false;
       this.willDisappearPending = false;
+      this.returnBridgePublished = false;
       this.appBackgrounded = false;
       this.pageActive = true;
       this.handedOffToDetailItemId = '';

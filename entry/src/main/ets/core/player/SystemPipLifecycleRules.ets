@@ -204,3 +204,128 @@ export function resolvePlayerEnteringPipOnShown(
 ): boolean {
   return pipActive && !pipRestoring && !pipStopping;
 }
+
+export type SystemPipTemplateMode = 'live' | 'vod';
+
+export interface SystemPipTemplateSpec {
+  templateMode: SystemPipTemplateMode;
+  useLivePlayPauseControl: boolean;
+}
+
+/**
+ * 决策 PiPWindow.create 的模板类型与控制组：
+ * - 直播流使用 HarmonyOS 原生 VIDEO_LIVE 模板并显式挂载 VIDEO_PLAY_PAUSE 控件组；
+ * - 点播/番剧沿用 VIDEO_PLAY 默认模板（内置播放/暂停控件）。
+ */
+export function resolveSystemPipTemplateSpec(liveStreamMode: boolean): SystemPipTemplateSpec {
+  if (liveStreamMode) {
+    return {
+      templateMode: 'live',
+      useLivePlayPauseControl: true
+    };
+  }
+  return {
+    templateMode: 'vod',
+    useLivePlayPauseControl: false
+  };
+}
+
+/**
+ * 判定已存在的 PiPController 是否需要解绑重建：
+ * 只要绑定的 XComponentController、Navigation ID 或点播/直播模板类型任一变化，必须先 stopPiP 再重建。
+ */
+export function shouldRebindSystemPipController(
+  sameXController: boolean,
+  prevNavigationId: string,
+  nextNavigationId: string,
+  prevLiveMode: boolean,
+  nextLiveMode: boolean
+): boolean {
+  return !sameXController || prevNavigationId !== nextNavigationId || prevLiveMode !== nextLiveMode;
+}
+
+export interface AutoSystemPipArmInput {
+  autoSystemPipOnBackground: boolean;
+  hostActive: boolean;
+  hostDisposed: boolean;
+  popCommitted: boolean;
+  openingInAppPip: boolean;
+  audioOnlyMode: boolean;
+  vrModeActive: boolean;
+  directColorSurface: boolean;
+  hasAvCtrl: boolean;
+  hasSurface: boolean;
+  isPlaying: boolean;
+}
+
+/**
+ * 判定当前播放宿主（点播 / 直播 / 应用内小窗）是否应向系统登记退后台自动画中画：
+ * 仅在设置开启、宿主前台活跃、非退出/小窗交接、非纯音频/VR/VPE 非直连表面、底层播放器就绪且播放中时登记。
+ */
+export function shouldArmAutoSystemPipForHost(input: AutoSystemPipArmInput): boolean {
+  return input.autoSystemPipOnBackground &&
+    input.hostActive &&
+    !input.hostDisposed &&
+    !input.popCommitted &&
+    !input.openingInAppPip &&
+    !input.audioOnlyMode &&
+    !input.vrModeActive &&
+    input.directColorSurface &&
+    input.hasAvCtrl &&
+    input.hasSurface &&
+    input.isPlaying;
+}
+
+export type ManualSystemPipAction =
+  | 'start_system_pip'
+  | 'toast_audio_only'
+  | 'fallback_inapp_pip'
+  | 'toast_vpe_unsupported'
+  | 'toast_surface_not_ready';
+
+export interface ManualSystemPipActionInput {
+  audioOnlyMode: boolean;
+  directColorSurface: boolean;
+  hasSurface: boolean;
+  inAppPipEnabled: boolean;
+  canOpenInAppPip: boolean;
+}
+
+/**
+ * 判定直播间点击「系统画中画」按钮的动作分支：
+ * - 纯音频听直播模式先提示恢复画面；
+ * - VPE 非直连增强表面优先降级至应用内小窗（未开启时提示切换 AI-HDR 或启用小窗）；
+ * - 直连 Surface 未就绪时提示稍后重试；
+ * - 其余正常调用 startPiP。
+ */
+export function resolveManualSystemPipAction(input: ManualSystemPipActionInput): ManualSystemPipAction {
+  if (input.audioOnlyMode) {
+    return 'toast_audio_only';
+  }
+  if (!input.directColorSurface) {
+    return (input.inAppPipEnabled && input.canOpenInAppPip) ? 'fallback_inapp_pip' : 'toast_vpe_unsupported';
+  }
+  if (!input.hasSurface) {
+    return 'toast_surface_not_ready';
+  }
+  return 'start_system_pip';
+}
+
+/**
+ * 判定直播页 NavDestination.onHidden 是否属于应用切后台（而非站内路由压栈/退栈）：
+ * 与 PlayerPage 保持同一仲裁契约，防止切后台瞬间 reason 缺省时误拆自动画中画或反之压入子页后残留自动画中画。
+ */
+export function isLiveHiddenAppBackground(
+  reasonIsAppState: boolean,
+  reasonIsTransition: boolean,
+  avAppInBackground: boolean,
+  willHideNavPending: boolean,
+  willDisappearPending: boolean,
+  stillTopDestination: boolean,
+  reasonUndefined: boolean
+): boolean {
+  return reasonIsAppState ||
+    (!reasonIsTransition && avAppInBackground) ||
+    (!reasonIsTransition && !willDisappearPending && stillTopDestination) ||
+    (reasonUndefined && !willHideNavPending && !willDisappearPending);
+}

@@ -53,7 +53,7 @@ import {
 } from '../../common/TabletNavPolicy';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { DOCK_GLASS_STRENGTH_DEFAULT, GLASS_DOCK_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, ANIM_SPEED_ELEGANT, ANIM_SPEED_FAST, Motion, MOTION_VIVID } from '../../common/Motion';
 import { ShellTabChoreographySpec, resolveShellTabChoreography } from '../../common/PageTransitionPolicy';
 import { pushFreshStoryRoute } from '../../common/NavRouteHelper';
@@ -104,11 +104,16 @@ struct CustomDockOrb {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.DOCK_ACTIVE_BG) dockActiveBg: boolean = DOCK_ACTIVE_BG_DEFAULT;
 
   private readonly barModifier: CommonModifier = new CommonModifier().clip(false);
+
+  private isDockGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassDockOn);
+  }
 
   private iconSizeVp(): number {
     if (this.orbSize <= 46) {
@@ -140,18 +145,18 @@ struct CustomDockOrb {
         .fontColor([
           (this.active || this.itemId === 'story')
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)
+            : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)
         ])
     }
     .id(this.heroNodeId !== '' ? this.heroNodeId : ('dock_orb_' + this.itemId))
     .width('100%')
     .height('100%')
     .borderRadius(this.orbSize / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .accessibilityText(dockItemTitle(this.itemId))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
@@ -235,6 +240,7 @@ export struct ShellPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_DOCK_ON) glassDockOn: boolean = GLASS_DOCK_ON_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1273,6 +1279,10 @@ export struct ShellPage {
     return this.dockGeometry().tabItemSpaceVp;
   }
 
+  private isDockGlassOn(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassDockOn);
+  }
+
   @Builder
   dockTabButton(i: number, label: string) {
     Column({ space: this.dockTabItemSpace() }) {
@@ -1282,7 +1292,7 @@ export struct ShellPage {
           .maxFontScale(1.15)
           .fontColor([this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
           .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
 
         if (i === 1 && this.dynamicBadgeRenderState().visible) {
@@ -1325,7 +1335,7 @@ export struct ShellPage {
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
+            : Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength))
       }
     }
     .id('dock_tab_' + dockIndexToTabId(i))
@@ -1360,14 +1370,14 @@ export struct ShellPage {
           .maxFontScale(1.15)
           .fontColor([id === 'story'
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+            : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
         if (!this.shouldHideCapsuleLabel()) {
           Text(dockButtonLabel(id))
             .fontSize(this.dockTabLabelFontSize())
             .maxFontScale(1.15)
             .maxLines(1)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
+            .fontColor(Mat.dockTabFg(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength))
         }
       }
       .width('100%')
@@ -1425,11 +1435,11 @@ export struct ShellPage {
     .height('100%')
     .padding({ left: 5, right: 5, top: 4, bottom: 4 })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
   }
 
   /** 紧贴主导航胶囊尺寸的横向 Tabs BarPosition.End 承载宿主：保留原生 ImmersiveMaterial 作用域且热区严格限定于胶囊自身 */
@@ -1481,7 +1491,7 @@ export struct ShellPage {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(21)
         .maxFontScale(1.15)
-        .fontColor([Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+        .fontColor([Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
         .rotate({ angle: this.dockSwapSearchTilt })
         .animation(this.shouldAnimateDockPosition() ? this.dockSwapIconAnim() : null)
     }
@@ -1489,11 +1499,11 @@ export struct ShellPage {
     .width('100%')
     .height('100%')
     .borderRadius(this.orbSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openSearch();
@@ -1556,11 +1566,11 @@ export struct ShellPage {
     .width('100%')
     .height('100%')
     .borderRadius(this.orbSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .backgroundColor(Mat.floatingBg(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .shadow(Mat.floatingShadow(this.isDockGlassOn(), true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.isDockGlassOn(), true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openStory();
