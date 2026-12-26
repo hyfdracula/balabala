@@ -20,6 +20,10 @@ import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGla
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -2493,8 +2497,12 @@ export struct SearchPage {
     .width('100%')
   }
 
-  private searchListBottomPad(): number {
-    return (this.audioActive && !this.audioPlayerSheetOpen && !this.audioMiniRightMode) ? (this.bottomInset + 92) : (this.bottomInset + 20);
+  private searchListBottomPad(baseExtraVp: number = 20): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      baseExtraVp,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
   }
 
   private shouldShowFeaturedBangumis(): boolean {
@@ -2901,7 +2909,7 @@ export struct SearchPage {
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.bottomInset + 20 })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.searchListBottomPad() })
         .scrollBar(BarState.Off)
       }
     } else if (this.activeTab === 'article') {
@@ -3037,7 +3045,7 @@ export struct SearchPage {
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.bottomInset + 20 })
+        .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH, bottom: this.searchListBottomPad() })
         .scrollBar(BarState.Off)
       }
     }
@@ -3787,7 +3795,7 @@ export struct SearchPage {
                 }
               }
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 24 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.searchListBottomPad(24) })
             }
             .layoutWeight(1)
             .align(Alignment.Top)
@@ -3934,7 +3942,7 @@ export struct SearchPage {
               .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
-              .contentEndOffset(this.bottomInset + 20)
+              .contentEndOffset(this.searchListBottomPad())
               .layoutWeight(1)
               .width('100%')
               .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })
@@ -4065,7 +4073,7 @@ export struct SearchPage {
               .cachedCount(6)
               .lanes(resolveListColumns(this.winWidthVp), this.searchListLayout().laneGutter)
               .contentStartOffset(this.resultTopPad())
-              .contentEndOffset(this.bottomInset + 20)
+              .contentEndOffset(this.searchListBottomPad())
               .layoutWeight(1)
               .width('100%')
               .padding({ left: this.searchListLayout().outerPadH, right: this.searchListLayout().outerPadH })

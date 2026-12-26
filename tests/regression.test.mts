@@ -1767,7 +1767,7 @@ import {
   resolveWebDavPath,
   shouldProbeExistsAfterMkcolStatus
 } from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
-import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
+import { AvPlayerController, computeVideoRenderBox, resolveEffectiveVideoAspectMode } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
 import { DEFAULT_SIMPLE_SETTINGS_ITEMS, defaultHomeFilterConfig, PrefsStore, applyGesturePresetTo } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT,
@@ -1891,7 +1891,8 @@ import {
   NON_FS_FILL_ADAPTIVE_MIN_HEIGHT_VP,
   PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT,
   resolveNonFullscreenEffectiveAspectMode,
-  resolveNonFullscreenFillAdaptiveStageHeight
+  resolveNonFullscreenFillAdaptiveStageHeight,
+  resolvePlayerStageRenderAspectMode
 } from '../entry/src/main/ets/feature/player/PlayerAspectFillRules.ets';
 import {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -2023,6 +2024,38 @@ import {
   resolvePlayerWindowAutoFullscreen
 } from '../entry/src/main/ets/feature/player/PlayerAutoRotateRules.ets';
 import { FloatingBarSpec } from '../entry/src/main/ets/common/Chrome.ets';
+import {
+  TOP_BAR_MASK_DEFAULT,
+  TOP_BAR_MASK_STYLES,
+  isTopBarMaskPowerHeavy,
+  isValidTopBarMaskStyle,
+  normalizeTopBarMaskStyle
+} from '../entry/src/main/ets/common/Mat.ets';
+import {
+  AUDIO_MINI_BAR_HEIGHT_VP,
+  BOTTOM_BAR_MASK_DEFAULT,
+  BOTTOM_BAR_MASK_STYLES,
+  bottomBarMaskShortLabel,
+  bottomMaskGradientColors,
+  bottomMaskSolidBgColor,
+  bottomMaskTopLineColor,
+  isBottomAudioMiniBarOccupying,
+  isValidBottomBarMaskStyle,
+  normalizeBottomBarMaskStyle,
+  resolveShellBottomMaskHeightVp,
+  resolveShellTabBottomReserveVp,
+  resolveSubPageAudioBottomMaskHeightVp,
+  resolveSubPageBottomReserveVp
+} from '../entry/src/main/ets/common/SafeAreaReservePolicy.ets';
+import {
+  buildUnderlyingNavStackIndexesToClear,
+  formatClearPlayStackTileLabel,
+  formatClearPlayStackToast,
+  playerShouldShowTopHomeButton,
+  resolvePlayerBackHomeNavPlan,
+  resolvePlayerStackClearableCount,
+  resolvePlayerVideoSwitchHistoryPolicy
+} from '../entry/src/main/ets/feature/player/PlayerBackStackRules.ets';
 import {
   createPlayerCommentSubReplyTapGuard,
   PLAYER_COMMENT_TAP_SLOP_VP,
@@ -2471,7 +2504,11 @@ import {
   resolveSettingsSearchHitPlan,
   resolveSettingsSearchViewMode,
   resolveStoryAutoModeToggleUpdate,
-  shouldConsumeSettingsPageBackAction
+  SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y,
+  SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y,
+  resolveInlineSearchScrolledOut,
+  shouldConsumeSettingsPageBackAction,
+  shouldShowSettingsHeaderSearchBtn
 } from '../entry/src/main/ets/feature/settings/SettingsSearchRules.ets';
 import {
   STORY_ONLINE_CACHE_TTL_MS,
@@ -48059,7 +48096,7 @@ describe('Suite 251: Vertical Mode & Swipe-Down Fullscreen Discoverability, Natu
 
     const pageSrc = srcMap.get('SettingsPage.ets')!;
     assert.equal(pageSrc.includes("id('settings_inline_search_bar')"), true);
-    assert.equal(pageSrc.includes("id('settings_quick_chip_' + idx)"), true);
+    assert.equal(pageSrc.includes("id('settings_search_guide_chip_' + idx)"), true);
     assert.equal(pageSrc.includes("id('settings_search_guide_card')"), true);
     assert.equal(pageSrc.includes("id('settings_guide_story_auto_row')"), true);
     assert.equal(pageSrc.includes("id('settings_guide_center_swipe_fs_row')"), true);
@@ -56009,5 +56046,540 @@ describe('Suite 295: PlayerPage <-> StoryPage Cross-Video Return Sync (#685)', (
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 296: Continuous Playback Back-Stack Non-Accumulation, Clear Stack & One-Tap Home (#686)
+// ============================================================================
+describe('Suite 296: Continuous Playback Back-Stack Non-Accumulation, Clear Stack & One-Tap Home (#686)', () => {
+  it('separates UI back-navigation stack from media previous-track history across all switch reasons incl. story_return_sync (#686 x #685)', () => {
+    assert.deepEqual(resolvePlayerVideoSwitchHistoryPolicy('auto_related'), {
+      pushBackStack: false,
+      recordMediaPrev: true
+    });
+    assert.deepEqual(resolvePlayerVideoSwitchHistoryPolicy('external_media_related_next'), {
+      pushBackStack: false,
+      recordMediaPrev: true
+    });
+    for (const r of [
+      'auto_playlist',
+      'manual_playlist_pick',
+      'manual_playlist_step',
+      'external_media_playlist_next',
+      'external_media_prev',
+      'not_interested_next',
+      'story_return_sync'
+    ] as const) {
+      assert.deepEqual(resolvePlayerVideoSwitchHistoryPolicy(r), {
+        pushBackStack: false,
+        recordMediaPrev: false
+      }, 'reason=' + r);
+    }
+    for (const r of ['manual_related', 'manual_comment_link', 'manual_bgm_link'] as const) {
+      assert.deepEqual(resolvePlayerVideoSwitchHistoryPolicy(r), {
+        pushBackStack: true,
+        recordMediaPrev: true
+      }, 'reason=' + r);
+    }
+  });
+
+  it('computes clearable stack counts, top home button visibility (half + fullscreen), underlying NavPathStack indexes and copy (#686)', () => {
+    assert.equal(resolvePlayerStackClearableCount(0, 1), 0);
+    assert.equal(resolvePlayerStackClearableCount(0, 0), 0);
+    assert.equal(resolvePlayerStackClearableCount(-2, -1), 0);
+    assert.equal(resolvePlayerStackClearableCount(3, 1), 3);
+    assert.equal(resolvePlayerStackClearableCount(0, 4), 3);
+    assert.equal(resolvePlayerStackClearableCount(2, 3), 4);
+
+    assert.equal(playerShouldShowTopHomeButton(0, 1), false);
+    assert.equal(playerShouldShowTopHomeButton(1, 1), true);
+    assert.equal(playerShouldShowTopHomeButton(0, 2), true);
+    assert.equal(playerShouldShowTopHomeButton(4, 3), true);
+
+    assert.deepEqual(buildUnderlyingNavStackIndexesToClear([]), []);
+    assert.deepEqual(buildUnderlyingNavStackIndexesToClear(['player']), []);
+    assert.deepEqual(buildUnderlyingNavStackIndexesToClear(['up_space', 'player']), [0]);
+    assert.deepEqual(buildUnderlyingNavStackIndexesToClear(['search', 'player', 'up_space', 'player']), [0, 1, 2]);
+    assert.deepEqual(buildUnderlyingNavStackIndexesToClear(['player', 'up_space'], 'player'), []);
+
+    assert.equal(formatClearPlayStackTileLabel(0), '清理播放栈');
+    assert.equal(formatClearPlayStackTileLabel(3), '清播放栈(3)');
+    assert.equal(formatClearPlayStackTileLabel(120), '清栈(99+)');
+
+    assert.equal(formatClearPlayStackToast(0, 0), '当前播放返回栈已清空');
+    assert.equal(formatClearPlayStackToast(3, 0), '已清理 3 条视频返回历史，返回将直达上一页');
+    assert.equal(formatClearPlayStackToast(0, 2), '已清理 2 层前置页面栈，返回将直达首页');
+    assert.equal(formatClearPlayStackToast(2, 3), '已清理 5 层播放返回栈，返回将直达首页');
+
+    assert.deepEqual(resolvePlayerBackHomeNavPlan(1, 0, false), {
+      shouldClearNavStack: false,
+      shouldDisableHeroPip: false,
+      shouldMarkSwitchedInPlace: false
+    });
+    assert.deepEqual(resolvePlayerBackHomeNavPlan(1, 0, true), {
+      shouldClearNavStack: false,
+      shouldDisableHeroPip: true,
+      shouldMarkSwitchedInPlace: true
+    });
+    assert.deepEqual(resolvePlayerBackHomeNavPlan(3, 0, false), {
+      shouldClearNavStack: true,
+      shouldDisableHeroPip: true,
+      shouldMarkSwitchedInPlace: true
+    });
+    assert.deepEqual(resolvePlayerBackHomeNavPlan(1, 2, false), {
+      shouldClearNavStack: false,
+      shouldDisableHeroPip: true,
+      shouldMarkSwitchedInPlace: true
+    });
+  });
+
+  it('preserves non-fullscreen topHome dimensions and harmonizes fullscreen topHome scaling in PlayerControlLayout (#686)', () => {
+    const halfDef = resolvePlayerControlMetrics({
+      isFullscreen: false, isWideFullscreenBar: false, stageW: 390, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    assert.equal(halfDef.topHomeSize, 32);
+    assert.equal(halfDef.topHomeIcon, 16);
+
+    const fsPortrait = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: false, stageW: 390, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    assert.equal(fsPortrait.topHomeSize, 35);
+    assert.equal(fsPortrait.topHomeIcon, 17);
+
+    const fsWide = resolvePlayerControlMetrics({
+      isFullscreen: true, isWideFullscreenBar: true, stageW: 680, controlScalePct: 100, controlChromeStyle: 'pill'
+    });
+    assert.equal(fsWide.topHomeSize, 40);
+    assert.equal(fsWide.topHomeIcon, 19);
+  });
+
+  it('wires auto-play non-stacking, #668/#685 switch reasons, Live back-home sibling, clear stack & zero Emoji (#686)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerBackStackRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'), 'utf8');
+
+    // Auto-play (#668 unified candidate path), playlist, external media & #685 Story return pass non-back-stack reasons
+    assert.equal(playerSrc.includes("this.switchToVideo(cand.videoItem, true, 'auto_playlist', fromManual, prevIdx);"), true);
+    assert.equal(playerSrc.includes("this.switchToVideo(cand.videoItem, true, 'auto_related', fromManual);"), true);
+    assert.equal(playerSrc.includes("this.switchToVideo(item, true, 'manual_playlist_pick', true, prevIdx);"), true);
+    assert.equal(playerSrc.includes("this.switchToVideo(this.playlistItems[targetIdx], true, 'manual_playlist_step', true, prevIdx);"), true);
+    assert.equal(playerSrc.includes("this.switchToVideo(cand, true, 'external_media_related_next', true);"), true);
+    assert.equal(playerSrc.includes("'story_return_sync'"), true);
+    assert.equal(playerSrc.includes('resolvePlayerVideoSwitchHistoryPolicy(switchReason)'), true);
+
+    const homeFnStart = playerSrc.indexOf('private shouldShowHomeButton(): boolean');
+    assert.ok(homeFnStart >= 0);
+    const homeFnBody = playerSrc.slice(homeFnStart, homeFnStart + 180);
+    assert.equal(homeFnBody.includes('playerShouldShowTopHomeButton(this.videoHistoryDepth, this.navStackDepth)'), true);
+    assert.equal(homeFnBody.includes('!this.isFullscreen'), false);
+
+    const bhStart = playerSrc.indexOf('private handleBackHomeAction(): void');
+    const bhEnd = playerSrc.indexOf('private bindAvPipStateListener(): void', bhStart);
+    assert.ok(bhStart >= 0 && bhEnd > bhStart);
+    const bhBody = playerSrc.slice(bhStart, bhEnd);
+    const clearHistPos = bhBody.indexOf('this.videoHistoryStack = [];');
+    const clearPlayedPos = bhBody.indexOf('this.playedVideoHistory = [];');
+    const bgLeavePos = bhBody.indexOf('this.tryAutoBgListenOnLeave(true)');
+    const miniPos = bhBody.indexOf('this.openInAppMiniWindow(');
+    assert.ok(clearHistPos > 0 && clearPlayedPos > clearHistPos);
+    assert.ok(bgLeavePos > clearPlayedPos && miniPos > clearPlayedPos);
+    assert.equal(bhBody.includes('this.exitFullscreenForPageLeave();'), true);
+    assert.equal(bhBody.includes('this.handleFullscreenBackStep('), false);
+
+    const csStart = playerSrc.indexOf('private handleClearPlayStackAction(): void');
+    assert.ok(csStart >= 0 && csStart < bhStart);
+    const csBody = playerSrc.slice(csStart, bhStart);
+    assert.equal(csBody.includes("buildUnderlyingNavStackIndexesToClear(names, 'player')"), true);
+    assert.equal(csBody.includes('this.stack.removeByIndexes(underlying)'), true);
+    assert.equal(csBody.includes('this.ownStackIndex = remainingSz > 0 ? remainingSz - 1 : 0;'), true);
+    assert.equal(csBody.includes("AppStorage.setOrCreate('navStackDepth', remainingSz);"), true);
+
+    assert.equal(playerSrc.includes(".id('player_back_home_btn')"), true);
+    assert.equal(playerSrc.includes(".id('player_collapsed_home_btn')"), true);
+    assert.equal(moreSrc.includes('player_more_back_home_tile'), true);
+    assert.equal(moreSrc.includes('live_more_back_home_tile'), true);
+    assert.equal(moreSrc.includes(".id('player_more_clear_stack_tile')"), true);
+    assert.equal(liveSrc.includes('private handleBackHomeAction(): void'), true);
+    assert.equal(liveSrc.includes('showBackHomeTile: true,'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerBackStackRules.ets', rulesSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['PlayerControlLayout.ets', layoutSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 297: Same-Orientation Fullscreen Stretch Guard & #663 Unified Aspect Policy (#687)
+// ============================================================================
+describe('Suite 297: Same-Orientation Fullscreen Stretch Guard across Player / Story / Live (#687)', () => {
+  it('gates stretch strictly to same-orientation fullscreen across Pura X, bar phone, tablet split & square outer screens (#687)', () => {
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 412, 697, 1920, 1080, true), 'fit');
+    const puraXPortBox = computeVideoRenderBox(
+      412, 697, 1920, 1080,
+      resolveEffectiveVideoAspectMode('stretch', 412, 697, 1920, 1080, true)
+    );
+    assert.equal(puraXPortBox.w, 412);
+    assert.equal(puraXPortBox.h, 232);
+
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 697, 412, 1920, 1080, true), 'stretch');
+    const puraXLandBox = computeVideoRenderBox(
+      697, 412, 1920, 1080,
+      resolveEffectiveVideoAspectMode('stretch', 697, 412, 1920, 1080, true)
+    );
+    assert.deepEqual(puraXLandBox, { w: 697, h: 412 });
+
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 219, 1920, 1080, false), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 219, 1440, 1080, false), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 219, 2560, 1080, false), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 219, 1080, 1920, false), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 844, 1920, 1080, true), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 390, 844, 1080, 1920, true), 'stretch');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 844, 390, 1920, 1080, true), 'stretch');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 844, 390, 1080, 1920, true), 'fit');
+
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 864, 800, 1920, 1080, false), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 1280, 800, 1920, 1080, true), 'stretch');
+
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 326, 326, 1920, 1080, true), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 326, 326, 1080, 1920, true), 'fit');
+    assert.equal(resolveEffectiveVideoAspectMode('stretch', 326, 145, 1920, 1080, false), 'fit');
+
+    for (const mode of ['fit', 'fill', '16:9', '4:3', '1:1']) {
+      assert.equal(resolveEffectiveVideoAspectMode(mode, 390, 844, 1920, 1080, true), mode);
+      assert.equal(resolveEffectiveVideoAspectMode(mode, 390, 219, 1920, 1080, false), mode);
+      assert.equal(resolveEffectiveVideoAspectMode(mode, 844, 390, 1920, 1080, true), mode);
+    }
+
+    // Unified #663 + #687 composition helper & stretch toast hint
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 219, videoW: 1080, videoH: 1920, isFullscreen: false, adaptiveFillEnabled: true
+    }), 'fit');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'stretch', stageW: 844, stageH: 390, videoW: 1920, videoH: 1080, isFullscreen: true, fullStage: false
+    }), 'fit');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'stretch', stageW: 844, stageH: 390, videoW: 1920, videoH: 1080, isFullscreen: true, fullStage: true
+    }), 'stretch');
+    assert.equal(
+      formatAspectModeAppliedToast('stretch', '拉伸铺满', false, false, 1920, 1080, true, 'fit'),
+      '画面比例：拉伸铺满（横屏全屏时生效）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('stretch', '拉伸铺满', false, false, 1080, 1920, true, 'fit'),
+      '画面比例：拉伸铺满（竖屏全屏时生效）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('stretch', '拉伸铺满', true, false, 1920, 1080, true, 'stretch'),
+      '画面比例：拉伸铺满'
+    );
+  });
+
+  it('keeps Story Hero stage rect and Player portrait-fullscreen landscape pill aligned when stretch degrades to fit (#687)', () => {
+    const heroPortStretch = storyComputeHeroStageRect(412, 697, 40, 20, 1920, 1080, 'stretch', false, false, null);
+    const heroPortFit = storyComputeHeroStageRect(412, 697, 40, 20, 1920, 1080, 'fit', false, false, null);
+    assert.deepEqual(heroPortStretch, heroPortFit);
+    assert.equal(heroPortStretch.width, 412);
+    assert.equal(heroPortStretch.height, 232);
+
+    const heroLandStretch = storyComputeHeroStageRect(697, 412, 24, 16, 1920, 1080, 'stretch', false, false, null);
+    assert.deepEqual(heroLandStretch, { left: 0, top: 0, width: 697, height: 412 });
+
+    const pillStretch = playerComputePortraitFsLandscapeBtnTopY({
+      stageW: 390, stageH: 844, videoW: 1920, videoH: 1080, aspectMode: 'stretch',
+      topPadVp: 48, bottomReserveVp: 140
+    });
+    const pillFit = playerComputePortraitFsLandscapeBtnTopY({
+      stageW: 390, stageH: 844, videoW: 1920, videoH: 1080, aspectMode: 'fit',
+      topPadVp: 48, bottomReserveVp: 140
+    });
+    assert.equal(pillStretch, pillFit);
+  });
+
+  it('verifies unified effectiveRenderAspectMode + resolveEffectiveVideoAspectMode wiring across Player / Story / Live & zero Emoji (#687)', () => {
+    const transportSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/PlaybackTransport.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const fillRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAspectFillRules.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const heroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryHeroTransition.ets'), 'utf8');
+    const fsOrientSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    assert.equal(transportSrc.includes('export function resolveEffectiveVideoAspectMode('), true);
+    assert.equal(avSrc.includes('resolveEffectiveVideoAspectMode'), true);
+    assert.equal(fillRulesSrc.includes('export function resolvePlayerStageRenderAspectMode('), true);
+    assert.equal(playerSrc.includes('private effectiveRenderAspectMode(): string'), true);
+    assert.equal(playerSrc.includes('this.isFullscreen && !this.isFsCommentSplitActive()'), true);
+    assert.equal(playerSrc.includes('computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode())'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandHost.poseFor(this.portraitExpandCompositing, this.portraitExpandDragH, this.videoW, this.videoH, this.effectiveRenderAspectMode())'), true);
+    assert.equal(playerSrc.includes('videoW: this.videoW, videoH: this.videoH, aspectMode: this.effectiveRenderAspectMode()'), true);
+    assert.equal(storySrc.includes('return resolveEffectiveVideoAspectMode(valid, sw, sh, vw, vh, true);'), true);
+    assert.equal(storySrc.includes('this.resolveSlideAspectMode(item, this.slotVisualRev, winW, winH)'), true);
+    assert.equal(liveSrc.includes('private effectiveRenderAspectMode(): string'), true);
+    assert.equal(liveSrc.includes('resolveEffectiveVideoAspectMode('), true);
+    assert.equal(liveSrc.includes('computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode())'), true);
+    assert.equal(heroSrc.includes('resolveEffectiveVideoAspectMode(aspectMode, safeW, safeH, effW, effH, true)'), true);
+    assert.equal(fsOrientSrc.includes('resolveEffectiveVideoAspectMode(input.aspectMode, stageW, stageH, input.videoW, input.videoH, true)'), true);
+    assert.equal(settingsSrc.includes('仅同朝向全屏生效'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlaybackTransport.ets', transportSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerAspectFillRules.ets', fillRulesSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryPage.ets', storySrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['StoryHeroTransition.ets', heroSrc],
+      ['PlayerFsOrientSwitchRules.ets', fsOrientSrc],
+      ['SettingsPlayerPages.ets', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 298: Safe-Area AudioMiniBar Bottom Reserve, Top/Bottom Solid Safe Mask & Full Sibling Coverage (#688)
+// ============================================================================
+describe('Suite 298: Safe-Area AudioMiniBar Bottom Reserve, Top/Bottom Solid Safe Mask & SettingsPlayerLayoutPage Inset Fix (#688)', () => {
+  it('computes subpage and shell bottom reserves accurately with and without AudioMiniBar (#688)', () => {
+    assert.equal(isBottomAudioMiniBarOccupying(false, false, false), false);
+    assert.equal(isBottomAudioMiniBarOccupying(true, true, false), false);
+    assert.equal(isBottomAudioMiniBarOccupying(true, false, true), false);
+    assert.equal(isBottomAudioMiniBarOccupying(true, false, false), true);
+
+    assert.equal(resolveSubPageBottomReserveVp(28, 24, false), 52);
+    assert.equal(resolveSubPageBottomReserveVp(20, 20, false), 40);
+    const subWithAudio = resolveSubPageBottomReserveVp(28, 24, true);
+    assert.equal(subWithAudio, 28 + 10 + AUDIO_MINI_BAR_HEIGHT_VP + 24);
+    assert.ok(subWithAudio > 28 + 10 + AUDIO_MINI_BAR_HEIGHT_VP);
+    assert.equal(resolveSubPageBottomReserveVp(0, 24, true), 90);
+    assert.equal(resolveSubPageBottomReserveVp(28, 84, true), 28 + 10 + 56 + 24);
+    assert.equal(resolveSubPageBottomReserveVp(28, 120, true), 148);
+
+    assert.equal(resolveShellTabBottomReserveVp(28, 94, 18, 0, false, false), 140);
+    assert.equal(resolveShellTabBottomReserveVp(28, 94, 22, 0, false, false), 144);
+    const shellAudio = resolveShellTabBottomReserveVp(28, 94, 18, 0, false, true);
+    assert.equal(shellAudio, 196);
+    assert.ok(shellAudio >= 38 + 58 + 10 + AUDIO_MINI_BAR_HEIGHT_VP + 16);
+    const shellAudioLowDock = resolveShellTabBottomReserveVp(28, 94, 18, -28, false, true);
+    assert.ok(shellAudioLowDock >= 10 + 58 + 10 + AUDIO_MINI_BAR_HEIGHT_VP + 16);
+    const railAudio = resolveShellTabBottomReserveVp(28, 94, 18, 0, true, true);
+    assert.ok(railAudio >= 28 + 10 + AUDIO_MINI_BAR_HEIGHT_VP + 18);
+  });
+
+  it('supports solid_safe top mask, 3-mode bottom bar mask and ThemeAppearance atomic snapshot propagation (#688)', () => {
+    assert.equal(TOP_BAR_MASK_DEFAULT, 'none');
+    assert.equal(BOTTOM_BAR_MASK_DEFAULT, 'none');
+
+    assert.equal(TOP_BAR_MASK_STYLES.length, 7);
+    assert.equal(isValidTopBarMaskStyle('solid_safe'), true);
+    assert.equal(normalizeTopBarMaskStyle('solid_safe'), 'solid_safe');
+    assert.equal(isTopBarMaskPowerHeavy('solid_safe'), false);
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('solid_safe', false, false, false), 'solid_safe');
+    assert.equal(FloatingBarSpec.resolveEffectiveMaskStyle('solid_safe', false, false, true), 'gradient');
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('solid_safe', 42, false, 104, false), FloatingBarSpec.contentTopPad(42, false));
+    assert.equal(FloatingBarSpec.resolveBackdropHeightVp('solid_safe', 42, true, 144, false), FloatingBarSpec.contentTopPad(42, true));
+
+    assert.equal(BOTTOM_BAR_MASK_STYLES.length, 3);
+    assert.equal(isValidBottomBarMaskStyle('none'), true);
+    assert.equal(isValidBottomBarMaskStyle('gradient'), true);
+    assert.equal(isValidBottomBarMaskStyle('solid_safe'), true);
+    assert.equal(isValidBottomBarMaskStyle('unknown'), false);
+    assert.equal(normalizeBottomBarMaskStyle('gradient'), 'gradient');
+    assert.equal(normalizeBottomBarMaskStyle('solid_safe'), 'solid_safe');
+    assert.equal(normalizeBottomBarMaskStyle('invalid'), 'none');
+    assert.equal(bottomBarMaskShortLabel('solid_safe'), '纯色安全区');
+
+    const baseSnap = buildThemeAppearanceSnapshot(null, {});
+    assert.equal(baseSnap.bottomBarMaskStyle, 'none');
+    const updatedSnap = buildThemeAppearanceSnapshot(baseSnap, { bottomBarMaskStyle: 'solid_safe' });
+    assert.equal(updatedSnap.bottomBarMaskStyle, 'solid_safe');
+    assert.ok(updatedSnap.rev > baseSnap.rev);
+
+    assert.equal(resolveShellBottomMaskHeightVp('none', 28, 38, 58, false, false, false), 0);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, false, false, false), 38 + 58 + 8);
+    assert.equal(resolveShellBottomMaskHeightVp('gradient', 28, 38, 58, false, false, false), 38 + 58 + 18);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, false, false, true), 38 + 58 + 10 + 56 + 8);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, true, false, false), 0);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, true, false, true), 38 + 56 + 8);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, false, true, false), 28);
+    assert.equal(resolveShellBottomMaskHeightVp('solid_safe', 28, 38, 58, false, true, true), 38 + 56 + 8);
+
+    assert.equal(resolveSubPageAudioBottomMaskHeightVp('none', 28), 0);
+    assert.equal(resolveSubPageAudioBottomMaskHeightVp('solid_safe', 28), 38 + 56 + 8);
+    assert.equal(resolveSubPageAudioBottomMaskHeightVp('gradient', 28), 38 + 56 + 18);
+    assert.equal(bottomMaskSolidBgColor(false, false), '#F4F6F9');
+    assert.equal(bottomMaskSolidBgColor(true, false), '#0B0D12');
+    assert.equal(bottomMaskSolidBgColor(true, true), '#000000');
+    assert.equal(bottomMaskTopLineColor(true, true), '#151922');
+    assert.equal(bottomMaskGradientColors(true, false).length, 4);
+    assert.equal(bottomMaskGradientColors(false, false)[3][1], 1.0);
+  });
+
+  it('wires SettingsBottomSpacer across all 22 Settings pages, Shell/DynamicUpFeedPane, sibling sub-pages & search registry with zero Emoji (#688)', () => {
+    assert.equal(classifyPrefsFieldDomain('bottomBarMaskStyle'), 'appearance');
+
+    const reg = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_topbar_blur');
+    assert.ok(reg !== undefined, 'sr_topbar_blur must exist in SettingsRegistry');
+    assert.ok(matchSettingsSearchRank(reg, '安全区 遮挡', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(reg, '状态栏重叠', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(reg, '底部栏遮罩', false, false) > 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const keysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    const chromeSrc = read('entry/src/main/ets/common/Chrome.ets');
+    const shellSrc = read('entry/src/main/ets/feature/shell/ShellPage.ets');
+    const audioBarSrc = read('entry/src/main/ets/feature/listen/AudioMiniBar.ets');
+    const homeSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    const dynSrc = read('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const dynPaneSrc = read('entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets');
+    const mineSrc = read('entry/src/main/ets/feature/mine/MineTabPage.ets');
+    const listenSrc = read('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+    const msgSrc = read('entry/src/main/ets/feature/mine/MessagesPage.ets');
+    const hubSrc = read('entry/src/main/ets/feature/mine/PersonalHubPage.ets');
+    const searchSrc = read('entry/src/main/ets/feature/search/SearchPage.ets');
+    const playerSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const layoutSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerLayoutPage.ets');
+    const advVisSrc = read('entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets');
+    const appearSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const widgetSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsDesktopWidgetPage.ets');
+    const policySrc = read('entry/src/main/ets/common/SafeAreaReservePolicy.ets');
+
+    assert.equal(keysSrc.includes("BOTTOM_BAR_MASK_STYLE: string = 'bottomBarMaskStyle'"), true);
+    assert.equal(prefsSrc.includes('bottomBarMaskStyle: BottomBarMaskStyle;'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.BOTTOM_BAR_MASK_STYLE, resolvedBottomMaskStyle);'), true);
+    assert.equal(backupSrc.includes("'bottomBarMaskStyle'"), true);
+
+    assert.equal(chromeSrc.includes("this.effectiveStyle() === 'solid_safe'"), true);
+    assert.equal(chromeSrc.includes('export struct BottomBarBackdrop'), true);
+    assert.equal(chromeSrc.includes('export struct ShellBottomSpacer'), true);
+    assert.equal(chromeSrc.includes('export struct SubPageBottomSpacer'), true);
+
+    assert.equal(shellSrc.includes(".id('shell_bottom_bar_backdrop')"), true);
+    assert.equal(audioBarSrc.includes(".id('audio_mini_subpage_bottom_backdrop')"), true);
+    assert.equal(homeSrc.includes('ShellBottomSpacer({'), true);
+    assert.equal(dynSrc.includes('ShellBottomSpacer({'), true);
+    assert.equal(dynPaneSrc.includes('ShellBottomSpacer({'), true);
+    assert.equal(mineSrc.includes('ShellBottomSpacer({'), true);
+    assert.equal(listenSrc.includes('resolveShellTabBottomReserveVp('), true);
+
+    // Whole-repo sibling sub-pages upgraded for AudioMiniBar bottom reserve
+    assert.equal(msgSrc.includes('resolveSubPageBottomReserveVp('), true);
+    assert.equal(hubSrc.includes('resolveSubPageBottomReserveVp('), true);
+    assert.equal(searchSrc.includes('resolveSubPageBottomReserveVp('), true);
+    assert.equal(widgetSettingsSrc.includes('SettingsBottomSpacer()'), true);
+
+    assert.equal(playerSettingsSrc.includes('scrolled: this.headerScrolled'), true);
+    assert.equal(playerSettingsSrc.includes('SettingsBottomSpacer()'), true);
+    assert.equal(playerSettingsSrc.includes('Blank().height(this.bottomInset + 24)'), false);
+
+    assert.equal(layoutSettingsSrc.includes('FloatingBarSpec.titleH(this.topInset, false)'), true);
+    assert.equal(layoutSettingsSrc.includes('topInset: this.topInset'), true);
+    assert.equal(layoutSettingsSrc.includes('ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])'), true);
+    assert.equal(layoutSettingsSrc.includes('SettingsBottomSpacer()'), true);
+
+    assert.equal(advVisSrc.includes(".id('settings_av_top_mask_row')"), true);
+    assert.equal(advVisSrc.includes(".id('settings_av_bottom_mask_row')"), true);
+    assert.equal(advVisSrc.includes(".id('top_mask_opt_' + opt.id)"), true);
+    assert.equal(advVisSrc.includes(".id('bottom_mask_opt_' + opt.id)"), true);
+    assert.equal(appearSrc.includes(".id('settings_appearance_safe_mask_row')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SafeAreaReservePolicy.ets', policySrc],
+      ['Chrome.ets', chromeSrc],
+      ['ShellPage.ets', shellSrc],
+      ['AudioMiniBar.ets', audioBarSrc],
+      ['DynamicUpFeedPane.ets', dynPaneSrc],
+      ['MessagesPage.ets', msgSrc],
+      ['PersonalHubPage.ets', hubSrc],
+      ['SearchPage.ets', searchSrc],
+      ['SettingsDesktopWidgetPage.ets', widgetSettingsSrc],
+      ['SettingsPlayerPages.ets', playerSettingsSrc],
+      ['SettingsPlayerLayoutPage.ets', layoutSettingsSrc],
+      ['SettingsAdvancedVisualPage.ets', advVisSrc],
+      ['SettingsAppearancePages.ets', appearSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 299: SettingsPage Single Search Entry Consolidation & Scroll Handoff (#690)
+// ============================================================================
+describe('Suite 299: SettingsPage Single Search Entry Consolidation & Scroll Handoff (#690)', () => {
+  it('enforces scroll handoff thresholds with hysteresis so only one search affordance is ever shown (#690)', () => {
+    assert.ok(SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y > 0);
+    assert.ok(SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y > SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y);
+
+    assert.equal(resolveInlineSearchScrolledOut(0, false), false);
+    assert.equal(resolveInlineSearchScrolledOut(0, true), false);
+    assert.equal(resolveInlineSearchScrolledOut(-20, true), false);
+    assert.equal(resolveInlineSearchScrolledOut(Number.NaN, true), false);
+    assert.equal(resolveInlineSearchScrolledOut(Number.POSITIVE_INFINITY, true), false);
+
+    assert.equal(resolveInlineSearchScrolledOut(SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y - 1, false), false);
+    assert.equal(resolveInlineSearchScrolledOut(SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y, false), true);
+    assert.equal(resolveInlineSearchScrolledOut(SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y + 120, false), true);
+
+    const midY = Math.floor((SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y + SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y) / 2);
+    assert.equal(resolveInlineSearchScrolledOut(midY, false), false);
+    assert.equal(resolveInlineSearchScrolledOut(midY, true), true);
+
+    assert.equal(resolveInlineSearchScrolledOut(SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y + 1, true), true);
+    assert.equal(resolveInlineSearchScrolledOut(SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y, true), false);
+    assert.equal(resolveInlineSearchScrolledOut(10, true), false);
+
+    assert.equal(shouldShowSettingsHeaderSearchBtn(false, false), false);
+    assert.equal(shouldShowSettingsHeaderSearchBtn(false, true), true);
+    assert.equal(shouldShowSettingsHeaderSearchBtn(true, false), false);
+    assert.equal(shouldShowSettingsHeaderSearchBtn(true, true), false);
+  });
+
+  it('guards SettingsPage single-entry wiring, headerScrolled fusion, removal of inner search pill & duplicate main chips, and zero Emoji (#690)', () => {
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSearchRules.ets'), 'utf8');
+
+    assert.equal(pageSrc.includes('showSearch: shouldShowSettingsHeaderSearchBtn(this.searchOpen, this.inlineSearchScrolledOut)'), true);
+    assert.equal(pageSrc.includes('showSearch: !this.searchOpen'), false);
+    assert.equal(pageSrc.includes('scrolled: this.headerScrolled'), true);
+
+    assert.equal(pageSrc.includes('resolveInlineSearchScrolledOut('), true);
+    assert.equal(pageSrc.includes('.onDidScroll(() => {'), true);
+    assert.equal(pageSrc.includes('.onScrollStop(() => {'), true);
+
+    const inlineIdx = pageSrc.indexOf("id('settings_inline_search_bar')");
+    assert.ok(inlineIdx > 0, 'settings_inline_search_bar anchor must exist');
+    const inlineStart = pageSrc.lastIndexOf('Row({ space: 8 })', inlineIdx);
+    assert.ok(inlineStart > 0 && inlineStart < inlineIdx);
+    const inlineSnippet = pageSrc.slice(inlineStart, inlineIdx + 420);
+    assert.equal(inlineSnippet.includes("Text('搜索')"), false);
+    assert.equal(inlineSnippet.includes('borderRadius(Tokens.rPill)'), true);
+    assert.equal(pageSrc.includes('settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)'), true);
+
+    assert.equal(pageSrc.includes("id('settings_quick_chip_'"), false);
+    assert.equal(pageSrc.includes("id('settings_search_guide_chip_' + idx)"), true);
+    assert.equal(pageSrc.includes("id('settings_search_guide_card')"), true);
+    assert.equal(pageSrc.includes('SettingsBottomSpacer()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(pageSrc), false, 'SettingsPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(rulesSrc), false, 'SettingsSearchRules.ets must contain zero literal Emoji');
   });
 });

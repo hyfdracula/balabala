@@ -27,6 +27,7 @@ import { SettingsRouteParam } from './SettingsRegistry';
 import {
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1514,7 +1515,7 @@ export struct SettingsHomeFilterPage {
               : null)
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_profile', n); })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

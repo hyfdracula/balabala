@@ -20,6 +20,10 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -199,6 +203,17 @@ export struct PersonalHubPage {
   @StorageLink('mineAssetsTick') @Watch('onOfflineSyncTick') mineAssetsTick: number = 0;
   @StorageLink('offlineQueueTick') @Watch('onOfflineQueueTick') offlineQueueTick: number = 0;
   @StorageLink(StorageKeys.OFFLINE_PENDING_GALLERY_COUNT) pendingGalleryCount: number = 0;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedBottomOffset(baseExtraVp: number = 20): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      baseExtraVp,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
+  }
 
   @State private summaries: AiSummaryItem[] = [];
   @State private notes: VideoNoteItem[] = [];
@@ -1657,7 +1672,7 @@ export struct PersonalHubPage {
             }
             .layoutWeight(1)
             .width('100%')
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.resolvedBottomOffset(20) })
             .scrollBar(BarState.Off)
           }
         } else if (this.mode === 'notes') {
@@ -1726,7 +1741,7 @@ export struct PersonalHubPage {
             }
             .layoutWeight(1)
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.resolvedBottomOffset(20) })
             .scrollBar(BarState.Off)
           }
         } else {
@@ -1825,7 +1840,7 @@ export struct PersonalHubPage {
               }
               .lanes(resolveListColumns(this.winWidthVp, 760), 10)
               .contentStartOffset(this.offlineContentTopPad())
-              .contentEndOffset(this.bottomInset + 20)
+              .contentEndOffset(this.resolvedBottomOffset(20))
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
@@ -1961,7 +1976,7 @@ export struct PersonalHubPage {
               }
               .lanes(resolveListColumns(this.winWidthVp, 760), 10)
               .contentStartOffset(this.offlineContentTopPad())
-              .contentEndOffset(this.bottomInset + 20)
+              .contentEndOffset(this.resolvedBottomOffset(20))
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
@@ -1982,7 +1997,7 @@ export struct PersonalHubPage {
               }
               .lanes(resolveListColumns(this.winWidthVp, 760), 10)
               .contentStartOffset(this.offlineContentTopPad())
-              .contentEndOffset(this.editMode ? 16 : (this.bottomInset + 20))
+              .contentEndOffset(this.editMode ? 16 : this.resolvedBottomOffset(20))
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })

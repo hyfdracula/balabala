@@ -1,7 +1,7 @@
 import { ComponentContent } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
-import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
   FloatingRefreshController,
@@ -1467,9 +1467,13 @@ export struct DynamicUpFeedPane {
           .alignItems(HorizontalAlign.Center)
           .padding({ left: this.dynBoxLayout().outerPadH, right: this.dynBoxLayout().outerPadH })
 
-          Blank().height(isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
-            ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-            : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
+          ShellBottomSpacer({
+            baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
+              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
+              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
+            baseExtraVp: 18,
+            winWidthVp: this.winWidthVp
+          })
         }
         .width('100%')
         .onAreaChange((_o: Area, n: Area) => {

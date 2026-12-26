@@ -20,6 +20,10 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
@@ -95,6 +99,17 @@ export struct FavoritesPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedBottomOffset(baseExtraVp: number = 20): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      baseExtraVp,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
+  }
 
   private folderGridBox(): CompactGridCardBoxLayout {
     return resolveCompactGridCardBoxLayout(this.playerInfoBoxStyle, this.winWidthVp, resolvePagePad(this.winWidthVp));
@@ -1227,7 +1242,7 @@ export struct FavoritesPage {
         .lanes(resolveFolderColumns(this.winWidthVp), this.folderGridBox().gutter)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
-        .contentEndOffset(this.bottomInset + 24)
+        .contentEndOffset(this.resolvedBottomOffset(24))
         .width('100%')
         .height('100%')
         .padding({ left: this.folderGridBox().outerPadH, right: this.folderGridBox().outerPadH })
@@ -1393,7 +1408,7 @@ export struct FavoritesPage {
         .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
-        .contentEndOffset(this.bottomInset + 20)
+        .contentEndOffset(this.resolvedBottomOffset(20))
         .width('100%')
         .height('100%')
         .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
@@ -1531,7 +1546,7 @@ export struct FavoritesPage {
         .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
-        .contentEndOffset(this.bottomInset + 20)
+        .contentEndOffset(this.resolvedBottomOffset(20))
         .width('100%')
         .height('100%')
         .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })
@@ -1591,7 +1606,7 @@ export struct FavoritesPage {
         .lanes(resolveListColumns(this.winWidthVp), this.listBox().laneGutter)
         .cachedCount(6)
         .contentStartOffset(this.favContentTopPad())
-        .contentEndOffset(this.bottomInset + 20)
+        .contentEndOffset(this.resolvedBottomOffset(20))
         .width('100%')
         .height('100%')
         .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })

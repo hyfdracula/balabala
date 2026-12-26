@@ -1,4 +1,5 @@
 import { resolvePagePad } from './Adaptive';
+import { DOCK_BOTTOM_OFFSET_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
 import {
   GLASS_STRENGTH_DEFAULT,
@@ -11,11 +12,24 @@ import {
   resolveRegionGlassActive
 } from './Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from './Motion';
+import {
+  BOTTOM_BAR_MASK_DEFAULT,
+  BottomBarMaskStyle,
+  bottomMaskGradientColors,
+  bottomMaskSolidBgColor,
+  bottomMaskTopLineColor,
+  isBottomAudioMiniBarOccupying,
+  normalizeBottomBarMaskStyle,
+  resolveShellTabBottomReserveVp,
+  resolveSubPageBottomReserveVp
+} from './SafeAreaReservePolicy';
 import { StorageKeys } from './StorageKeys';
+import { TABLET_NAV_MODE_BOTTOM, isShellSideRailActive } from './TabletNavPolicy';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from './Mat';
+export { BottomBarMaskStyle, BOTTOM_BAR_MASK_DEFAULT, normalizeBottomBarMaskStyle } from './SafeAreaReservePolicy';
 
 /**
  * 全站悬浮顶栏几何与导航配置单一真源：
@@ -419,6 +433,9 @@ export class FloatingBarSpec {
     if (edgeOnly && s === 'sticky_frosted') {
       return 'feathered';
     }
+    if (edgeOnly && s === 'solid_safe') {
+      return 'gradient';
+    }
     return s;
   }
 
@@ -440,7 +457,7 @@ export class FloatingBarSpec {
     if (style === 'compact_glass') {
       return FloatingBarSpec.compactMaskHeightVp(topInset, doubleRow, safeH);
     }
-    if (style === 'sticky_frosted') {
+    if (style === 'sticky_frosted' || style === 'solid_safe') {
       return FloatingBarSpec.stickyMaskHeightVp(topInset, doubleRow, safeH);
     }
     return safeH;
@@ -532,6 +549,17 @@ export struct TopGradientBlurBackdrop {
           .linearGradient({
             direction: GradientDirection.Bottom,
             colors: FloatingBarSpec.topMaskPureGradientColors(this.themeDark, this.pureBlackDark)
+          })
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.effectiveStyle() === 'solid_safe') {
+        // 样式 3：纯色安全区防遮挡（零模糊不透明主题背景 + 0.5vp 底边细线，彻底隔绝状态栏与顶栏背后内容穿帮）
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(FloatingBarSpec.stickySolidBgColor(this.themeDark, this.pureBlackDark))
+          .border({
+            width: { bottom: 0.5 },
+            color: FloatingBarSpec.stickyLineSoftColor(this.themeDark, this.pureBlackDark)
           })
           .hitTestBehavior(HitTestMode.None)
       } else if (this.effectiveStyle() === 'dense_fog') {
@@ -652,6 +680,133 @@ export struct TopGradientBlurBackdrop {
     .width('100%')
     .height(this.resolvedBackdropHeight())
     .hitTestBehavior(HitTestMode.None)
+  }
+}
+
+/**
+ * 全站统一底部栏与手势安全区遮罩背景（零模糊低功耗，全区域 HitTestMode.None 透传交互）：
+ * - none：不渲染任何背底；
+ * - gradient：4 段背景色自底向上平滑渐隐；
+ * - solid_safe：不透明主题底色 + 顶边 0.5vp 细分隔线，彻底隔离底部导航栏/迷你播控条背后的滚动内容穿帮。
+ */
+@Component
+export struct BottomBarBackdrop {
+  @Prop maskHeightVp: number = 0;
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink(StorageKeys.BOTTOM_BAR_MASK_STYLE) bottomBarMaskStyle: BottomBarMaskStyle = BOTTOM_BAR_MASK_DEFAULT;
+
+  private effectiveStyle(): BottomBarMaskStyle {
+    return normalizeBottomBarMaskStyle(this.bottomBarMaskStyle);
+  }
+
+  private gradientColors(): Array<[ResourceColor, number]> {
+    const raw: Array<[string, number]> = bottomMaskGradientColors(this.themeDark, this.pureBlackDark);
+    const out: Array<[ResourceColor, number]> = [];
+    for (let i = 0; i < raw.length; i++) {
+      out.push([raw[i][0], raw[i][1]]);
+    }
+    return out;
+  }
+
+  build() {
+    if (this.effectiveStyle() !== 'none' && this.maskHeightVp > 0) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        if (this.effectiveStyle() === 'gradient') {
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Top,
+              colors: this.gradientColors()
+            })
+            .hitTestBehavior(HitTestMode.None)
+        } else if (this.effectiveStyle() === 'solid_safe') {
+          Row()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(bottomMaskSolidBgColor(this.themeDark, this.pureBlackDark))
+            .border({
+              width: { top: 0.5 },
+              color: bottomMaskTopLineColor(this.themeDark, this.pureBlackDark)
+            })
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width('100%')
+      .height(this.maskHeightVp)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+}
+
+/**
+ * 主壳四页签通用底部避让留白叶子组件：
+ * 独立订阅 bottomInset / dockBottomOffsetVp / tabletNavMode / audioActive / audioMiniRightMode，
+ * 在不触发重型列表画布全树重绘的前提下，确保滚至末尾时内容完全避开底栏与底部迷你音频条。
+ */
+@Component
+export struct ShellBottomSpacer {
+  @Prop baseReserveVp: number = 0;
+  @Prop baseExtraVp: number = 18;
+  @Prop winWidthVp: number = 390;
+
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink(StorageKeys.DOCK_BOTTOM_OFFSET_VP) dockBottomOffsetVp: number = DOCK_BOTTOM_OFFSET_DEFAULT;
+  @StorageLink(StorageKeys.TABLET_NAV_MODE) tabletNavMode: string = TABLET_NAV_MODE_BOTTOM;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedHeightVp(): number {
+    const audioOcc: boolean = isBottomAudioMiniBarOccupying(
+      this.audioActive,
+      this.audioPlayerSheetOpen,
+      this.audioMiniRightMode
+    );
+    if (!audioOcc && this.baseReserveVp > 0) {
+      return this.baseReserveVp;
+    }
+    const target: number = resolveShellTabBottomReserveVp(
+      this.bottomInset,
+      Tokens.dockReserve,
+      this.baseExtraVp,
+      this.dockBottomOffsetVp,
+      isShellSideRailActive(this.tabletNavMode, this.winWidthVp),
+      audioOcc
+    );
+    return this.baseReserveVp > 0 ? Math.max(this.baseReserveVp, target) : target;
+  }
+
+  build() {
+    Blank().height(this.resolvedHeightVp())
+  }
+}
+
+/**
+ * 二级页通用底部避让留白叶子组件（供全站设置页及列表二级页复用）：
+ * 独立订阅底部安全区与底部横条迷你音频播控状态，播放音频时自动增高留白避免末行被 AudioMiniBar 永久遮挡。
+ */
+@Component
+export struct SubPageBottomSpacer {
+  @Prop baseExtraVp: number = 24;
+
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedHeightVp(): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      this.baseExtraVp,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
+  }
+
+  build() {
+    Blank().height(this.resolvedHeightVp())
   }
 }
 

@@ -65,6 +65,7 @@ import {
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   PickOption,
+  SettingsBottomSpacer,
   SettingsChipSelectorRow,
   SettingsDivider,
   SettingsGroupTitle,
@@ -2218,7 +2219,7 @@ export struct SettingsPlayerLayoutPage {
             : null)
           .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_rel_custom', n); })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0
@@ -2235,12 +2236,16 @@ export struct SettingsPlayerLayoutPage {
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
     }
-    .title(this.titleBarBuilder, { backgroundColor: Color.Transparent, barStyle: BarStyle.STACK })
+    .title(
+      { builder: () => { this.titleBarBuilder(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
     .attributeModifier(this.pageTrans)
     .onReady((ctx: NavDestinationContext) => {
       this.pageTrans.bind(ctx);
     })
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 
@@ -2248,6 +2253,7 @@ export struct SettingsPlayerLayoutPage {
   titleBarBuilder() {
     SettingsHeader({
       title: '播放界面按键大小与位置',
+      topInset: this.topInset,
       onBack: () => {
         this.stack.pop();
       }

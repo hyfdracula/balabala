@@ -31,6 +31,7 @@ import {
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   SettingsBannerCard,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -780,7 +781,7 @@ export struct SettingsWechatSharePage {
                 this.recordAnchor('wx_guide', n);
               })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

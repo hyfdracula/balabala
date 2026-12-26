@@ -62,6 +62,7 @@ import {
 } from './PlayerAspectFillRules';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
+import { formatClearPlayStackTileLabel } from './PlayerBackStackRules';
 import {
   CTRL_SCALE_PCT_DEFAULT,
   CTRL_SCALE_PCT_MAX,
@@ -232,6 +233,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop currentOwnerName: string = '';
   @Prop currentOwnerMid: number = 0;
   @Prop currentZoneName: string = '';
+  @Prop showBackHomeTile: boolean = false;
+  @Prop playStackClearCount: number = 0;
 
   onOpenQualitySheet: () => void = () => {};
   onSetLiveAudioBoostMode: (mode: string) => void = () => {};
@@ -311,6 +314,8 @@ export struct PlayerMoreOptionsSheetView {
   onApplyCustomSleepTimer: () => void = () => {};
   onToggleNotInterestedAutoNext: (enabled: boolean) => void = () => {};
   onSubmitNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
+  onBackHome: () => void = () => {};
+  onClearPlayStack: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1087,6 +1092,28 @@ export struct PlayerMoreOptionsSheetView {
               }
             })
               .id(this.isLive ? 'live_more_not_interested_btn' : 'player_more_not_interested_btn')
+          }
+          if (this.showBackHomeTile) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.house'),
+              label: '返回首页',
+              active: false,
+              onTap: () => {
+                this.onBackHome();
+              }
+            })
+              .id(this.isLive ? 'live_more_back_home_tile' : 'player_more_back_home_tile')
+          }
+          if (!this.isLive && this.playStackClearCount > 0) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.trash'),
+              label: formatClearPlayStackTileLabel(this.playStackClearCount),
+              active: true,
+              onTap: () => {
+                this.onClearPlayStack();
+              }
+            })
+              .id('player_more_clear_stack_tile')
           }
         }.width('100%')
       }.width('100%')

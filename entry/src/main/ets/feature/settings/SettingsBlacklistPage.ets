@@ -43,6 +43,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, BlockedUpEntry, PrefsStore } from '../../core/storage/PrefsStore';
 import { LocalBlacklistEditorSheet } from './LocalBlacklistSheet';
 import {
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1748,7 +1749,7 @@ export struct SettingsBlacklistPage {
                 this.recordAnchor('bl_keywords', n);
               })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

@@ -33,6 +33,7 @@ import {
 } from '../../widget/WidgetSyncBridge';
 import {
   SettingsBannerCard,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1147,7 +1148,7 @@ export struct SettingsDesktopWidgetPage {
               subtitle: '除上方一键加桌外，也可在桌面长按或上滑 BalaBala 应用图标，选择「服务卡片」浏览并添加至桌面或负一屏；长按已添加的卡片可拖拽自由切换 2×2 / 2×4 / 4×4 尺寸。'
             })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

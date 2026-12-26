@@ -228,6 +228,12 @@ import {
   normalizePlayerGlassTier,
   normalizeTopBarMaskStyle
 } from '../../common/Mat';
+import {
+  BOTTOM_BAR_MASK_DEFAULT,
+  BottomBarMaskStyle,
+  isValidBottomBarMaskStyle,
+  normalizeBottomBarMaskStyle
+} from '../../common/SafeAreaReservePolicy';
 import { ANIM_SPEED_BALANCED, MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { StorageKeys } from '../../common/StorageKeys';
 import {
@@ -317,6 +323,7 @@ import {
 } from './PrefsBackupHelper';
 
 export { TopBarMaskStyle, TOP_BAR_MASK_DEFAULT, normalizeTopBarMaskStyle } from '../../common/Mat';
+export { BottomBarMaskStyle, BOTTOM_BAR_MASK_DEFAULT, normalizeBottomBarMaskStyle } from '../../common/SafeAreaReservePolicy';
 export { StorageKeys } from '../../common/StorageKeys';
 export {
   applyDanmakuPresetTo,
@@ -598,9 +605,10 @@ export interface AppSettings extends DockCustomSnapshot {
   homeRefreshDivider: boolean; // 保留旧推荐时在新旧内容之间显示「刚刚看到这里，点击刷新」隔断（默认关闭）
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
-  topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / dense_fog / compact_glass / feathered / sticky_frosted）
+  topBarMaskStyle: TopBarMaskStyle; // 顶部栏遮罩样式（none / gradient / solid_safe / dense_fog / compact_glass / feathered / sticky_frosted）
   topBarGlassMask: boolean; // 兼容派生字段：topBarMaskStyle !== 'none'
   topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
+  bottomBarMaskStyle: BottomBarMaskStyle; // 底部栏与安全区遮罩样式（none / gradient / solid_safe）
   upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
@@ -1031,6 +1039,7 @@ export function defaultAppSettings(): AppSettings {
     topBarMaskStyle: TOP_BAR_MASK_DEFAULT,
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
+    bottomBarMaskStyle: BOTTOM_BAR_MASK_DEFAULT,
     upSpaceImmersive: false,
     playerPanelImmersive: false,
     playerControlsImmersive: false,
@@ -1771,6 +1780,12 @@ export class PrefsStore {
         } else {
           out.topBarMaskStyle = out.topBarGlassMask ? 'feathered' : TOP_BAR_MASK_DEFAULT;
           out.topBarGlassMask = out.topBarMaskStyle !== 'none';
+        }
+        const rawBottomMask: Object | undefined = parsed['bottomBarMaskStyle'];
+        if (typeof rawBottomMask === 'string' && isValidBottomBarMaskStyle(rawBottomMask)) {
+          out.bottomBarMaskStyle = normalizeBottomBarMaskStyle(rawBottomMask);
+        } else {
+          out.bottomBarMaskStyle = def.bottomBarMaskStyle;
         }
         out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
@@ -2790,6 +2805,7 @@ export class PrefsStore {
     next.topBarMaskStyle = normalizeTopBarMaskStyle(next.topBarMaskStyle);
     next.topBarGlassMask = next.topBarMaskStyle !== 'none';
     next.topBarGlassMaskMigratedV2 = true;
+    next.bottomBarMaskStyle = normalizeBottomBarMaskStyle(next.bottomBarMaskStyle);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
     next.exitConfirmMode = normalizeExitConfirmMode(next.exitConfirmMode, next.exitConfirmDialog);
@@ -3117,8 +3133,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     const resolvedMaskStyle: TopBarMaskStyle = normalizeTopBarMaskStyle(cfg.topBarMaskStyle);
+    const resolvedBottomMaskStyle: BottomBarMaskStyle = normalizeBottomBarMaskStyle(cfg.bottomBarMaskStyle);
     AppStorage.setOrCreate('topBarMaskStyle', resolvedMaskStyle);
     AppStorage.setOrCreate('topBarGlassMask', resolvedMaskStyle !== 'none');
+    AppStorage.setOrCreate(StorageKeys.BOTTOM_BAR_MASK_STYLE, resolvedBottomMaskStyle);
     AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
@@ -3274,7 +3292,8 @@ export class PrefsStore {
         glassStoryRailOn: resolvedGlassStoryRailOn
       }),
       accentId: cfg.accentId,
-      topBarMaskStyle: resolvedMaskStyle
+      topBarMaskStyle: resolvedMaskStyle,
+      bottomBarMaskStyle: resolvedBottomMaskStyle
     });
     const nextRev: number = Math.max(Date.now(), PrefsStore.lastSettingsRev + 1);
     PrefsStore.lastSettingsRev = nextRev;

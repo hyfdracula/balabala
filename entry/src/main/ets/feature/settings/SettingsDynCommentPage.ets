@@ -80,6 +80,7 @@ import { PlayerInfoBoxStyleSheet } from './PlayerInfoBoxStyleSheet';
 import {
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1216,7 +1217,7 @@ export struct SettingsDynCommentPage {
                 .width('100%')
                 .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

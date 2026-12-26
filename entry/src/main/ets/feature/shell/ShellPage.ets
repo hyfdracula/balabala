@@ -1,6 +1,15 @@
 import { CommonModifier, curves } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import {
+  BOTTOM_BAR_MASK_DEFAULT,
+  BottomBarBackdrop,
+  BottomBarMaskStyle
+} from '../../common/Chrome';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveShellBottomMaskHeightVp
+} from '../../common/SafeAreaReservePolicy';
+import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
   DOCK_BOTTOM_OFFSET_DEFAULT,
@@ -278,6 +287,10 @@ export struct ShellPage {
   @StorageLink('swapSearchStoryBtn') @Watch('onDockSlotsChanged') swapSearchStoryBtn: boolean = false;
   @StorageLink('listenEntryOn') @Watch('onListenEntryChanged') listenEntryOn: boolean = true;
   @StorageLink('mineUnreadMsg') mineUnreadMsg: number = 0;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+  @StorageLink(StorageKeys.BOTTOM_BAR_MASK_STYLE) bottomBarMaskStyle: BottomBarMaskStyle = BOTTOM_BAR_MASK_DEFAULT;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('smartGripOn') @Watch('onDockSlotsChanged') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') @Watch('onDockSlotsChanged') smartGripSide: string = 'right';
@@ -1733,6 +1746,23 @@ export struct ShellPage {
       .opacity(this.tabContentOpacity)
       .translate({ x: this.tabContentShiftX })
       .scale({ x: this.tabContentScale, y: this.tabContentScale })
+
+      // 底部栏与安全区遮罩（位于主内容之上、悬浮底栏与音频条之下，HitTestMode.None 零触控拦截）
+      if (this.bottomBarMaskStyle !== 'none') {
+        BottomBarBackdrop({
+          maskHeightVp: resolveShellBottomMaskHeightVp(
+            this.bottomBarMaskStyle,
+            this.bottomInset,
+            this.dockBottomMargin(),
+            this.orbSize(),
+            this.isDockCollapsed(),
+            this.isSideRailActive(),
+            isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+          )
+        })
+          .id('shell_bottom_bar_backdrop')
+          .zIndex(0)
+      }
 
       // 独立悬浮导航层（默认全端底部悬浮，宽屏按需切换可收起左/右侧悬浮栏）
       if (this.isSideRailActive()) {

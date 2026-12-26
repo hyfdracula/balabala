@@ -119,7 +119,7 @@ import {
   SystemPipTemplateSpec
 } from './SystemPipLifecycleRules';
 
-export { computeVideoRenderBox, VideoRenderBox } from './PlaybackTransport';
+export { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from './PlaybackTransport';
 
 export interface PlayerCallbacks {
   onStateChange: (state: string) => void;

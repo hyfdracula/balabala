@@ -21,6 +21,7 @@ import { formatCenterSwipeFsToast } from './SettingsSearchRules';
 import {
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1207,7 +1208,7 @@ export struct SettingsGesturePage {
               .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp) })
               .width('100%')
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

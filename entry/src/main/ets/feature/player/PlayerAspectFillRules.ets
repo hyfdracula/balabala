@@ -1,4 +1,5 @@
 import { BREAKPOINT_SM_END, isCompactHeight } from '../../common/Adaptive';
+import { resolveEffectiveVideoAspectMode } from '../../core/player/PlaybackTransport';
 
 /**
  * 非全屏填充模式自适应视窗与横屏限定纯逻辑规则（零 HarmonyOS SDK / ArkUI 依赖，可直接在 Node 回归单测）：
@@ -177,8 +178,43 @@ export function formatAspectToolboxStatusHint(
   return base;
 }
 
+export interface PlayerStageRenderAspectInput {
+  aspectMode: string;
+  stageW: number;
+  stageH: number;
+  videoW: number;
+  videoH: number;
+  isFullscreen: boolean;
+  fullStage?: boolean;
+  adaptiveFillEnabled?: boolean;
+}
+
 /**
- * 格式化在播放页手动切换画面比例时的轻提示文案，向用户透明反馈非全屏竖屏防裁切或横屏视窗自适应行为。
+ * 统一解算播放页/直播间舞台实际用于渲染与定位的有效画面比例（融合 #663 非全屏填充防裁切 + #687 同朝向全屏拉伸门控）：
+ * - 先执行非全屏竖屏/方形 `'fill'` 防裁切收敛；
+ * - 再执行 `'stretch'` 同朝向全屏门控（点播全屏评论分栏下通过 `fullStage: false` 阻止拉伸变形）。
+ */
+export function resolvePlayerStageRenderAspectMode(input: PlayerStageRenderAspectInput): string {
+  const afterFillGuard: string = resolveNonFullscreenEffectiveAspectMode({
+    aspectMode: input.aspectMode,
+    isFullscreen: input.isFullscreen,
+    videoW: input.videoW,
+    videoH: input.videoH,
+    adaptiveFillEnabled: input.adaptiveFillEnabled
+  });
+  const fullStage: boolean = input.fullStage !== undefined ? input.fullStage : input.isFullscreen;
+  return resolveEffectiveVideoAspectMode(
+    afterFillGuard,
+    input.stageW,
+    input.stageH,
+    input.videoW,
+    input.videoH,
+    fullStage
+  );
+}
+
+/**
+ * 格式化在播放页手动切换画面比例时的轻提示文案，向用户透明反馈非全屏竖屏防裁切、横屏视窗自适应或同朝向全屏拉伸生效时机。
  */
 export function formatAspectModeAppliedToast(
   aspectMode: string,
@@ -187,8 +223,13 @@ export function formatAspectModeAppliedToast(
   isWideSplit: boolean,
   videoW: number,
   videoH: number,
-  adaptiveFillEnabled: boolean
+  adaptiveFillEnabled: boolean,
+  effectiveMode?: string
 ): string {
+  if (aspectMode === 'stretch' && effectiveMode !== undefined && effectiveMode !== 'stretch') {
+    const isPort: boolean = Number.isFinite(videoW) && videoW > 0 && Number.isFinite(videoH) && videoH > 0 && videoH > videoW * 1.05;
+    return '画面比例：' + aspectLabel + (isPort ? '（竖屏全屏时生效）' : '（横屏全屏时生效）');
+  }
   if (adaptiveFillEnabled && !isFullscreen && aspectMode === 'fill') {
     if (!isStrictLandscapeContent(videoW, videoH)) {
       return '画面比例：' + aspectLabel + '（非全屏竖屏保持完整画面，全屏后生效）';

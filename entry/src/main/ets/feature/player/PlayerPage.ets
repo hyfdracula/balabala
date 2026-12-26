@@ -263,6 +263,7 @@ import {
   AvPlayerController,
   computeVideoRenderBox,
   PlayerCallbacks,
+  resolveEffectiveVideoAspectMode,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
 import { SleepTimerManager } from '../../core/player/SleepTimerManager';
@@ -419,6 +420,17 @@ import {
   shouldSkipRelatedFetchOnSecondaryLoad,
   LONG_SLIDE_SPEEDS
 } from './PlayerModels';
+import {
+  buildUnderlyingNavStackIndexesToClear,
+  formatClearPlayStackToast,
+  PlayerBackHomeNavPlan,
+  playerShouldShowTopHomeButton,
+  PlayerVideoSwitchHistoryPolicy,
+  PlayerVideoSwitchReason,
+  resolvePlayerBackHomeNavPlan,
+  resolvePlayerStackClearableCount,
+  resolvePlayerVideoSwitchHistoryPolicy
+} from './PlayerBackStackRules';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
 import {
   SponsorBarRenderSegment,
@@ -5519,13 +5531,22 @@ export struct PlayerPage {
   }
 
   private effectiveRenderAspectMode(): string {
-    return resolveNonFullscreenEffectiveAspectMode({
+    const nonFsMode: string = resolveNonFullscreenEffectiveAspectMode({
       aspectMode: this.aspectMode,
       isFullscreen: this.isFullscreen,
       videoW: this.videoW,
       videoH: this.videoH,
       adaptiveFillEnabled: this.playerNonFsFillAdaptive
     });
+    const fullStage: boolean = this.isFullscreen && !this.isFsCommentSplitActive();
+    return resolveEffectiveVideoAspectMode(
+      nonFsMode,
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      this.videoW,
+      this.videoH,
+      fullStage
+    );
   }
 
   private renderVideoBox(): VideoRenderBox {
@@ -7820,8 +7841,12 @@ export struct PlayerPage {
       normalizeOnlineWatchingText(this.onlineTotal) !== '';
   }
 
+  private clearablePlayStackCount(): number {
+    return resolvePlayerStackClearableCount(this.videoHistoryDepth, this.navStackDepth);
+  }
+
   private shouldShowHomeButton(): boolean {
-    return !this.isFullscreen && (this.videoHistoryDepth > 0 || this.navStackDepth > 1);
+    return playerShouldShowTopHomeButton(this.videoHistoryDepth, this.navStackDepth);
   }
 
   private showOnlinePillInlineInTopBar(): boolean {
@@ -8279,7 +8304,8 @@ export struct PlayerPage {
       this.isWideSplitLayout(),
       this.videoW,
       this.videoH,
-      this.playerNonFsFillAdaptive
+      this.playerNonFsFillAdaptive,
+      this.effectiveRenderAspectMode()
     ));
   }
 
@@ -10179,7 +10205,7 @@ export struct PlayerPage {
       const prevIdx: number = this.playlistIdx;
       this.playlistIdx = cand.playlistNextIdx;
       if (!fromManual) { Toast.playerInfo((mode === 'random' ? '随机连播' : '正在连播') + '列表第 ' + (cand.playlistNextIdx + 1) + ' 项'); }
-      this.switchToVideo(cand.videoItem, true, true, fromManual, prevIdx);
+      this.switchToVideo(cand.videoItem, true, 'auto_playlist', fromManual, prevIdx);
       return true;
     }
     if (cand.kind === 'part' && cand.part !== null) {
@@ -10193,7 +10219,7 @@ export struct PlayerPage {
     }
     if (cand.kind === 'related' && cand.videoItem !== null) {
       if (!fromManual) { Toast.playerInfo(cand.isRandom ? '随机连播推荐视频' : '自动连播下一个视频'); }
-      this.switchToVideo(cand.videoItem, true, true, fromManual);
+      this.switchToVideo(cand.videoItem, true, 'auto_related', fromManual);
       return true;
     }
     return false;
@@ -10302,7 +10328,7 @@ export struct PlayerPage {
     Haptics.tick();
     const prevIdx: number = this.playlistIdx;
     this.playlistIdx = origIdx;
-    this.switchToVideo(item, true, true, true, prevIdx);
+    this.switchToVideo(item, true, 'manual_playlist_pick', true, prevIdx);
   }
 
   private applyWatchLaterPlaylistRemoval(item: VideoCardItem): void {
@@ -10415,7 +10441,7 @@ export struct PlayerPage {
       const prevIdx: number = this.playlistIdx;
       this.playlistIdx = targetIdx;
       Toast.playerInfo((direction < 0 ? '上一项：' : '下一项：') + this.playlistItems[targetIdx].title);
-      this.switchToVideo(this.playlistItems[targetIdx], true, true, true, prevIdx);
+      this.switchToVideo(this.playlistItems[targetIdx], true, 'manual_playlist_step', true, prevIdx);
       this.scheduleAutoHideControls();
     } else {
       Toast.playerInfo(direction < 0 ? '已经是列表第 1 项了' : '已经是列表最后一项了');
@@ -10588,7 +10614,7 @@ export struct PlayerPage {
       if (prevIdx >= 0) {
         this.playlistIdx = prevIdx;
         Toast.playerInfo('上一项：' + this.playlistItems[prevIdx].title);
-        this.switchToVideo(this.playlistItems[prevIdx], true, false, true);
+        this.switchToVideo(this.playlistItems[prevIdx], true, 'external_media_prev', true);
         return;
       }
     }
@@ -10633,7 +10659,7 @@ export struct PlayerPage {
       const prevVideo: VideoCardItem | undefined = this.playedVideoHistory.pop();
       if (prevVideo !== undefined) {
         Toast.playerInfo('返回上一视频：' + prevVideo.title);
-        this.switchToVideo(prevVideo, true, false, true);
+        this.switchToVideo(prevVideo, true, 'external_media_prev', true);
         return;
       }
     }
@@ -10660,7 +10686,7 @@ export struct PlayerPage {
       if (nextIdx >= 0) {
         this.playlistIdx = nextIdx;
         Toast.playerInfo('下一项：' + this.playlistItems[nextIdx].title);
-        this.switchToVideo(this.playlistItems[nextIdx], true, false, true);
+        this.switchToVideo(this.playlistItems[nextIdx], true, 'external_media_playlist_next', true);
         return;
       }
     }
@@ -10697,7 +10723,7 @@ export struct PlayerPage {
       const candBv: string = cand.bvid !== '' ? cand.bvid : (cand.aid > 0 ? avToBv(cand.aid) : '');
       if (candBv !== '' && candBv !== this.currentBvid) {
         Toast.playerInfo('下一个视频：' + cand.title);
-        this.switchToVideo(cand, true, true, true);
+        this.switchToVideo(cand, true, 'external_media_related_next', true);
         return;
       }
     }
@@ -12930,13 +12956,14 @@ export struct PlayerPage {
   private async openInAppMiniWindow(
     silentAuto: boolean = false,
     customToast: string = '',
-    clearToHome: boolean = false
+    clearToHome: boolean = false,
+    disableHeroPip: boolean = false
   ): Promise<void> {
     if (this.openingInAppPip || this.popCommitted || this.pageDisposed || !this.canOpenInAppMiniWindow()) {
       return;
     }
     this.clearAutoNextBanner();
-    const willHeroPip: boolean = !clearToHome && this.canHeroPopToMiniWindow();
+    const willHeroPip: boolean = !clearToHome && !disableHeroPip && this.canHeroPopToMiniWindow();
     this.openingInAppPip = true;
     this.exitingToMiniWindow = true;
     this.heroPopTargetPip = willHeroPip;
@@ -14502,12 +14529,12 @@ export struct PlayerPage {
       if (plan.source === 'playlist' && plan.item !== null) {
         this.playlistIdx = plan.nextPlaylistIdx;
         Toast.ok(msg + '，已切换下一个视频');
-        this.switchToVideo(plan.item, true, false, true);
+        this.switchToVideo(plan.item, true, 'not_interested_next', true);
         return;
       }
       if (plan.source === 'related' && plan.item !== null) {
         Toast.ok(msg + '，已切换下一个视频');
-        this.switchToVideo(plan.item, true, false, true);
+        this.switchToVideo(plan.item, true, 'not_interested_next', true);
         return;
       }
       if (this.avCtrl !== null) { this.avCtrl.pause(); }
@@ -15654,7 +15681,7 @@ export struct PlayerPage {
           progressSec: 0
         };
         this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), false);
-        this.switchToVideo(card, false, true, true, undefined, safeStart > 0 ? safeStart : -1, safePage);
+        this.switchToVideo(card, false, 'manual_comment_link', true, undefined, safeStart > 0 ? safeStart : -1, safePage);
         return true;
       },
       onInPlaceBangumi: (parsed: ParsedBiliLink, titleHint: string): boolean => {
@@ -15671,7 +15698,7 @@ export struct PlayerPage {
   private switchToVideo(
     item: VideoCardItem,
     keepTab: boolean = false,
-    pushHistory: boolean = true,
+    switchReason: PlayerVideoSwitchReason = 'manual_related',
     forceAutoPlay: boolean = false,
     prevPlaylistIdx?: number,
     overrideResumeMs: number = -1,
@@ -15690,9 +15717,12 @@ export struct PlayerPage {
     );
     this.resetVideoCollapseImmediate();
     const isSameVideo: boolean = targetBvid === this.currentBvid && (item.cid <= 0 || item.cid === this.currentCid);
-    if (pushHistory && !isSameVideo) {
-      this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry(prevPlaylistIdx));
-      if (this.currentBvid !== '' && this.currentBvid !== targetBvid) {
+    const histPolicy: PlayerVideoSwitchHistoryPolicy = resolvePlayerVideoSwitchHistoryPolicy(switchReason);
+    if (!isSameVideo) {
+      if (histPolicy.pushBackStack) {
+        this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry(prevPlaylistIdx));
+      }
+      if (histPolicy.recordMediaPrev && this.currentBvid !== '' && this.currentBvid !== targetBvid) {
         const snap: VideoCardItem | null = this.buildCurrentHistoryCard();
         if (snap !== null) {
           this.playedVideoHistory.push(snap);
@@ -16743,7 +16773,7 @@ export struct PlayerPage {
   private portraitToLandscapePillTopY(): number {
     return playerComputePortraitFsLandscapeBtnTopY({
       stageW: this.effectiveStageW(), stageH: this.effectiveStageH(),
-      videoW: this.videoW, videoH: this.videoH, aspectMode: this.aspectMode,
+      videoW: this.videoW, videoH: this.videoH, aspectMode: this.effectiveRenderAspectMode(),
       topPadVp: this.topControlsBarPadTop(),
       bottomReserveVp: this.effectiveControlsBottomPad() + (this.useTwoRowBottomBar() ? 102 : 66)
     });
@@ -17365,8 +17395,43 @@ export struct PlayerPage {
     });
   }
 
+  private handleClearPlayStackAction(): void {
+    if (this.openingInAppPip || this.popCommitted || this.pageDisposed) {
+      return;
+    }
+    this.moreSheetOpen = false;
+    this.sleepCustomEditorOpen = false;
+    this.dafeiyuToolboxToggleTick = 0;
+    const clearedHistory: number = this.videoHistoryStack.length;
+    this.videoHistoryStack = [];
+    this.videoHistoryDepth = 0;
+    this.playedVideoHistory = [];
+    let removedRoutes: number = 0;
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      const underlying: number[] = buildUnderlyingNavStackIndexesToClear(names, 'player');
+      if (underlying.length > 0) {
+        removedRoutes = this.stack.removeByIndexes(underlying);
+      }
+      const remainingSz: number = this.stack.size();
+      this.ownStackIndex = remainingSz > 0 ? remainingSz - 1 : 0;
+      this.navStackDepth = remainingSz > 0 ? remainingSz : 1;
+      AppStorage.setOrCreate('navStackDepth', remainingSz);
+    } catch (_e) {
+    }
+    if (clearedHistory > 0 || removedRoutes > 0) {
+      this.switchedInPlace = true;
+      this.fromStoryLandscapeFs = false;
+      Haptics.success();
+    } else {
+      Haptics.tick();
+    }
+    Toast.playerOk(formatClearPlayStackToast(clearedHistory, removedRoutes));
+    this.scheduleAutoHideControls();
+  }
+
   private handleBackHomeAction(): void {
-    if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait) {
+    if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait || this.pendingEnterFsToLandscape) {
       return;
     }
     Haptics.soft();
@@ -17375,44 +17440,53 @@ export struct PlayerPage {
       AppStorage.setOrCreate('bigImgCloseReq', Date.now());
       return;
     }
-    if (this.layoutAdjustOpen) {
-      this.layoutAdjustOpen = false;
-      this.scheduleAutoHideControls();
-      return;
+    this.moreSheetOpen = false;
+    this.sleepCustomEditorOpen = false;
+    this.dafeiyuToolboxToggleTick = 0;
+    this.layoutAdjustOpen = false;
+    this.fsFloatingPanel = '';
+    this.fsCommentDrawerOpen = false;
+    if (this.subSheetOpen) {
+      this.closeSubReplySheet(true);
     }
-    if (this.fsFloatingPanel !== '') {
-      this.fsFloatingPanel = '';
-      this.scheduleAutoHideControls();
-      return;
+    this.resetTransientGestureState();
+    this.clearPendingFullscreenTimers();
+    const wasFullscreen: boolean = this.isFullscreen;
+    if (wasFullscreen) {
+      this.isFullscreen = false;
+      this.screenLocked = false;
+      this.sessionFsOrientOverride = 'none';
+      this.fromStoryLandscapeFs = false;
+      this.exitFullscreenForPageLeave();
     }
-    if (this.handleFullscreenBackStep(false)) {
-      return;
-    }
+    // 先于后台听 / 小窗快照清空页内返回栈，杜绝小窗放大或恢复画面后堆积栈回魂
+    this.videoHistoryStack = [];
+    this.videoHistoryDepth = 0;
+    this.playedVideoHistory = [];
     const stackCount: number = this.stack.size();
     const prevShellTab: number = AppStorage.get<number>('shellTab') ?? 0;
-    const needClearStack: boolean = stackCount > 1;
+    const navPlan: PlayerBackHomeNavPlan = resolvePlayerBackHomeNavPlan(stackCount, prevShellTab, wasFullscreen);
     if (this.tryAutoBgListenOnLeave(true)) {
       return;
     }
     if (this.shouldAutoOpenInAppMiniWindow()) {
       AppStorage.setOrCreate('shellTab', 0);
       AppStorage.setOrCreate('dockHidden', false);
-      void this.openInAppMiniWindow(true, '', needClearStack);
+      void this.openInAppMiniWindow(true, '', navPlan.shouldClearNavStack, navPlan.shouldDisableHeroPip);
       return;
     }
     const hadPushInFlight: boolean = this.heroPushRunning;
     if (hadPushInFlight) {
       this.finishActiveHeroPushIfAny();
     }
-    this.videoHistoryStack = [];
-    this.videoHistoryDepth = 0;
     this.popCommitted = true;
     this.pageActive = false;
     this.cancelPendingFgPipTimers();
+    SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     if (this.avCtrl !== null) {
       void this.avCtrl.teardownPiPForExit('player_back_home');
     }
-    if (needClearStack || prevShellTab !== 0) {
+    if (navPlan.shouldMarkSwitchedInPlace) {
       this.switchedInPlace = true;
     }
     AppStorage.setOrCreate('shellTab', 0);
@@ -21158,6 +21232,8 @@ export struct PlayerPage {
       currentOwnerName: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).ownerName,
       currentOwnerMid: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).ownerMid,
       currentZoneName: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).zoneName,
+      showBackHomeTile: true,
+      playStackClearCount: this.clearablePlayStackCount(),
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -21452,6 +21528,12 @@ export struct PlayerPage {
       },
       onSubmitNotInterested: (reason: VideoNotInterestedReason) => {
         this.handleCurrentVideoNotInterested(reason);
+      },
+      onBackHome: () => {
+        this.handleBackHomeAction();
+      },
+      onClearPlayStack: () => {
+        this.handleClearPlayStackAction();
       }
     })
   }
@@ -21793,7 +21875,7 @@ export struct PlayerPage {
             .symbolShadow(this.ctrlMinSymbolShadow())
         }
         .id('player_back_btn')
-        .accessibilityText('返回上一页')
+        .accessibilityText('返回上一页，长按直接返回首页')
         .width(this.ctrlTopBackSize())
         .height(this.ctrlTopBackSize())
         .borderRadius(this.ctrlTopBackSize() / 2)
@@ -21808,6 +21890,12 @@ export struct PlayerPage {
         .onClick(() => {
           this.handleBackAction();
         })
+        .gesture(
+          LongPressGesture({ repeat: false, duration: 420 })
+            .onAction(() => {
+              this.handleBackHomeAction();
+            })
+        )
 
         if (this.shouldShowHomeButton()) {
           Stack({ alignContent: Alignment.Center }) {
@@ -26341,16 +26429,16 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          // 视频未播放时上滑评论区收起的紧凑顶栏（仅保留返回 / 立即播放 / 标题 / 展开，随连续收起进度平滑淡入）
+          // 视频未播放时上滑评论区收起的紧凑顶栏（仅保留返回 / 首页 / 立即播放 / 标题 / 展开，随连续收起进度平滑淡入）
           if (this.shouldRenderCollapsedStageBar()) {
-            Row({ space: 10 }) {
+            Row({ space: this.shouldShowHomeButton() ? 8 : 10 }) {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.chevron_left'))
                   .fontSize(20)
                   .fontColor(['#FFFFFF'])
               }
               .id('player_collapsed_back_btn')
-              .accessibilityText('返回上一页')
+              .accessibilityText('返回上一页，长按直接返回首页')
               .width(34)
               .height(34)
               .borderRadius(17)
@@ -26360,6 +26448,31 @@ export struct PlayerPage {
               .onClick(() => {
                 this.handleBackAction();
               })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 420 })
+                  .onAction(() => {
+                    this.handleBackHomeAction();
+                  })
+              )
+
+              if (this.shouldShowHomeButton()) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.house'))
+                    .fontSize(17)
+                    .fontColor(['#FFFFFF'])
+                }
+                .id('player_collapsed_home_btn')
+                .accessibilityText('返回首页')
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor('#26FFFFFF')
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                .onClick(() => {
+                  this.handleBackHomeAction();
+                })
+              }
 
               Row({ space: 5 }) {
                 SymbolGlyph(this.isUiPlaying() ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
@@ -27131,7 +27244,7 @@ export struct PlayerPage {
             },
             onOpenVideo: (v: VideoCardItem) => {
               this.bgmSheetOpen = false;
-              this.switchToVideo(v);
+              this.switchToVideo(v, false, 'manual_bgm_link');
             },
             onListenVideo: (v: VideoCardItem) => {
               this.bgmSheetOpen = false;
@@ -27400,7 +27513,7 @@ export struct PlayerPage {
           this.switchToVideo(
             retCard,
             false,
-            false,
+            'story_return_sync',
             storyRetDecision.wasPlaying,
             undefined,
             retResumeMs,

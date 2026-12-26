@@ -13,6 +13,11 @@ import {
   defaultGlassRegionFlags,
   glassRegionsSignature
 } from './GlassRegionPolicy';
+import {
+  BOTTOM_BAR_MASK_DEFAULT,
+  BottomBarMaskStyle,
+  normalizeBottomBarMaskStyle
+} from './SafeAreaReservePolicy';
 import { StorageKeys } from './StorageKeys';
 import { ThemePalette, Tokens, resolveThemePalette, themePaletteEqual } from './Tokens';
 
@@ -35,6 +40,7 @@ export interface ThemeAppearanceSnapshot {
   accentId: string;
   accentHex: string;
   topBarMaskStyle: TopBarMaskStyle;
+  bottomBarMaskStyle: BottomBarMaskStyle;
   themeBg: string;
   rev: number;
 }
@@ -51,6 +57,7 @@ export interface ThemeAppearanceInput {
   accentId?: string;
   accentHex?: string;
   topBarMaskStyle?: TopBarMaskStyle;
+  bottomBarMaskStyle?: BottomBarMaskStyle;
   themeBg?: string;
 }
 
@@ -92,6 +99,7 @@ export function buildThemeAppearanceSnapshot(
   const baseAccentId: string = prev !== null ? prev.accentId : Tokens.accentId;
   const baseAccentHex: string = prev !== null ? prev.accentHex : Tokens.accent;
   const baseMask: TopBarMaskStyle = prev !== null ? prev.topBarMaskStyle : TOP_BAR_MASK_DEFAULT;
+  const baseBottomMask: BottomBarMaskStyle = prev !== null ? prev.bottomBarMaskStyle : BOTTOM_BAR_MASK_DEFAULT;
   const baseRev: number = prev !== null ? prev.rev : 0;
 
   const themeMode: string = patch.themeMode !== undefined
@@ -122,6 +130,9 @@ export function buildThemeAppearanceSnapshot(
   const topBarMaskStyle: TopBarMaskStyle = patch.topBarMaskStyle !== undefined
     ? normalizeTopBarMaskStyle(patch.topBarMaskStyle)
     : baseMask;
+  const bottomBarMaskStyle: BottomBarMaskStyle = patch.bottomBarMaskStyle !== undefined
+    ? normalizeBottomBarMaskStyle(patch.bottomBarMaskStyle)
+    : baseBottomMask;
   const themeBg: string = patch.themeBg !== undefined && patch.themeBg.trim() !== ''
     ? patch.themeBg.trim()
     : resolveAppearanceThemeBg(themeDark, pureBlackDark);
@@ -139,6 +150,7 @@ export function buildThemeAppearanceSnapshot(
     prev.accentId !== accentId ||
     prev.accentHex !== accentHex ||
     prev.topBarMaskStyle !== topBarMaskStyle ||
+    prev.bottomBarMaskStyle !== bottomBarMaskStyle ||
     prev.themeBg !== themeBg;
 
   return {
@@ -154,6 +166,7 @@ export function buildThemeAppearanceSnapshot(
     accentId: accentId,
     accentHex: accentHex,
     topBarMaskStyle: topBarMaskStyle,
+    bottomBarMaskStyle: bottomBarMaskStyle,
     themeBg: themeBg,
     rev: changed ? (baseRev + 1) : baseRev
   };
@@ -175,6 +188,7 @@ export function themeAppearanceEqual(a: ThemeAppearanceSnapshot | null, b: Theme
     a.accentId === b.accentId &&
     a.accentHex === b.accentHex &&
     a.topBarMaskStyle === b.topBarMaskStyle &&
+    a.bottomBarMaskStyle === b.bottomBarMaskStyle &&
     a.themeBg === b.themeBg;
 }
 

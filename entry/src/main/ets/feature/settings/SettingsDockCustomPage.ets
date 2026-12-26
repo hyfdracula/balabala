@@ -86,6 +86,7 @@ import {
   PickOption,
   SettingsBannerCard,
   SettingsChipSelectorRow,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -3273,7 +3274,7 @@ export struct SettingsDockCustomPage {
               // 5. 原有 4 套快捷模板（始终可用，作为快速起步模板）
               this.quickTemplatesSection()
 
-              Blank().height(this.bottomInset + 84)
+              SettingsBottomSpacer({ baseExtraVp: 84 })
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

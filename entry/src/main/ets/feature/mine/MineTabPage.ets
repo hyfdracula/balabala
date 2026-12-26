@@ -8,7 +8,7 @@ import {
   resolveCoverViewCountPlan,
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
-import { FloatingBarSpec } from '../../common/Chrome';
+import { FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -2677,10 +2677,14 @@ export struct MineTabPage {
               }
             }, (modId: string) => 'mine_mod_' + modId)
 
-            // 留足悬浮底栏呼吸空间，首屏干净无遮挡
-            Blank().height(isShellSideRailActive(this.tabletNavMode, this.appliedWinWidthVp)
-              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 22)
-              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp))
+            // 留足悬浮底栏与迷你音频条呼吸空间，滚至末尾干净无遮挡
+            ShellBottomSpacer({
+              baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.appliedWinWidthVp)
+                ? resolveSideRailContentBottomReserveVp(this.bottomInset, 22)
+                : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 22, this.dockBottomOffsetVp),
+              baseExtraVp: 22,
+              winWidthVp: this.appliedWinWidthVp
+            })
           }
           .width('100%')
           .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})

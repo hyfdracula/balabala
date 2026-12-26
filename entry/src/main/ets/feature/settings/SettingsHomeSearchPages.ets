@@ -43,6 +43,7 @@ import {
 import {
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -826,7 +827,7 @@ export struct SettingsHomeFeedPage {
                 : null)
               .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_related', n); })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

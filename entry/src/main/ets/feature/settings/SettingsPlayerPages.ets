@@ -147,6 +147,7 @@ import {
   OptionSheetContent,
   PickOption,
   qualityShortName,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -232,7 +233,7 @@ const DUAL_SPLIT_RATIO_OPTS: PickOption[] = [
 const ASPECT_MODE_OPTS: PickOption[] = [
   { id: 'fit', label: '适应（原比例无拉伸）', desc: '按视频真实分辨率完整显示，严禁变形（推荐）' },
   { id: 'fill', label: '填充（等比裁切满屏）', desc: '保持原比例放大铺满屏幕，裁去边缘黑边' },
-  { id: 'stretch', label: '拉伸（强行铺满）', desc: '无视原比例强制拉伸填满画面' },
+  { id: 'stretch', label: '拉伸（强行铺满）', desc: '无视原比例强制拉伸填满画面（仅同朝向全屏生效，防跨朝向变形）' },
   { id: '16:9', label: '强制 16:9', desc: '按 16:9 宽屏比例显示' },
   { id: '4:3', label: '强制 4:3', desc: '按 4:3 传统画幅显示' },
   { id: '1:1', label: '强制 1:1', desc: '按 1:1 方形画幅显示' }
@@ -551,6 +552,7 @@ export struct SettingsPlayerPage {
   @State private vpeProbeTier: number = 0;
   @State private sysAiHdrEnabled: boolean | null = null;
   @State private entered: boolean = true;
+  @State private headerScrolled: boolean = false;
 
   private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
@@ -3065,6 +3067,7 @@ export struct SettingsPlayerPage {
     SettingsHeader({
       title: '播放设置',
       topInset: this.topInset,
+      scrolled: this.headerScrolled,
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -4992,7 +4995,7 @@ export struct SettingsPlayerPage {
                 .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
             }
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
@@ -5006,6 +5009,15 @@ export struct SettingsPlayerPage {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .onDidScroll(() => {
+        try {
+          const isSc: boolean = this.scroller.currentOffset().yOffset > 12;
+          if (isSc !== this.headerScrolled) {
+            this.headerScrolled = isSc;
+          }
+        } catch (_e) {
+        }
+      })
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;

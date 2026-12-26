@@ -14,6 +14,10 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -62,6 +66,17 @@ export struct WatchLaterPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink(StorageKeys.WATCH_LATER_REV) @Watch('onWatchLaterRevChange') watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedBottomOffset(): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      20,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
+  }
 
   private listBox(): VideoListBoxLayout {
     return resolveVideoListBoxLayout(
@@ -481,7 +496,7 @@ export struct WatchLaterPage {
           }
           .lanes(resolveListColumns(this.winWidthVp, 720), this.listBox().laneGutter)
           .contentStartOffset(this.watchLaterContentTopPad())
-          .contentEndOffset(this.bottomInset + 20)
+          .contentEndOffset(this.resolvedBottomOffset())
           .width('100%')
           .height('100%')
           .padding({ left: this.listBox().outerPadH, right: this.listBox().outerPadH })

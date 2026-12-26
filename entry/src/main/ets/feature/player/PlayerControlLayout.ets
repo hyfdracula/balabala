@@ -1139,6 +1139,8 @@ export function resolvePlayerControlMetrics(input: PlayerControlMetricsInput): P
   const baseTopSpace: number = wide ? 10 : (fs ? 6 : (narrowHalf ? 3 : (compactHalf ? 4 : 6)));
   const baseTopBack: number = wide ? 42 : (fs ? 36 : 32);
   const baseTopBackIcon: number = wide ? 23 : (fs ? 21 : 19);
+  const baseTopHome: number = wide ? 40 : (fs ? 35 : 32);
+  const baseTopHomeIcon: number = wide ? 19 : (fs ? 17 : 16);
   const baseTopAction: number = narrowHalf ? 28 : (wide ? 40 : (fs ? 35 : 30));
   const baseTopActionIcon: number = wide ? 20 : (fs ? 17 : (narrowHalf ? 14 : 15));
   const baseTopMoreIcon: number = wide ? 21 : (fs ? 18 : (narrowHalf ? 15 : 16));
@@ -1171,8 +1173,8 @@ export function resolvePlayerControlMetrics(input: PlayerControlMetricsInput): P
     topRowSpace: scaleControlDim(baseTopSpace, spaceFactor, 2, 14),
     topBackSize: scaleControlDim(baseTopBack, btnFactor, 24, 52),
     topBackIcon: scaleControlDim(baseTopBackIcon, scale, 14, 28),
-    topHomeSize: scaleControlDim(32, btnFactor, 24, 42),
-    topHomeIcon: scaleControlDim(16, scale, 12, 22),
+    topHomeSize: scaleControlDim(baseTopHome, btnFactor, 24, 50),
+    topHomeIcon: scaleControlDim(baseTopHomeIcon, scale, 12, 24),
     topActionSize: scaleControlDim(baseTopAction, btnFactor, 22, 50),
     topActionIcon: scaleControlDim(baseTopActionIcon, scale, 12, 25),
     topMoreIcon: scaleControlDim(baseTopMoreIcon, scale, 13, 26),

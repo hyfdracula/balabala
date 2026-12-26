@@ -32,7 +32,7 @@ import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { SettingsHeader, VividSpinIcon,
+import { SettingsBottomSpacer, SettingsHeader, VividSpinIcon,
   settingsGroupBg,
   settingsGroupBorder,
   settingsGroupRadius,
@@ -1060,7 +1060,7 @@ export struct SettingsAppIconPage {
               : null)
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_note', n); })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

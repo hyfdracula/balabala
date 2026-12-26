@@ -55,6 +55,12 @@ import {
   MOTION_VIVID
 } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  BOTTOM_BAR_MASK_STYLES,
+  BottomBarMaskStyle,
+  BottomBarMaskStyleMeta,
+  bottomBarMaskStyleMeta
+} from '../../common/SafeAreaReservePolicy';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -70,6 +76,7 @@ import {
   DockDynamicPreviewBadge,
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -471,6 +478,15 @@ export struct SettingsAdvancedVisualPage {
     return base;
   }
 
+  private currentBottomMaskMeta(): BottomBarMaskStyleMeta {
+    return bottomBarMaskStyleMeta(this.cfg.bottomBarMaskStyle);
+  }
+
+  private bottomMaskRowSubtitle(): string {
+    const meta: BottomBarMaskStyleMeta = this.currentBottomMaskMeta();
+    return meta.powerTag + ' · ' + meta.desc;
+  }
+
   private currentPlayerGlassTier(): PlayerGlassTier {
     return normalizePlayerGlassTier(this.cfg.playerGlassTier);
   }
@@ -852,7 +868,7 @@ export struct SettingsAdvancedVisualPage {
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.pal.fg)
-          Text('6 种风格切换即时生效，全站顶栏、播放页信息区与二级页统一适配深浅色及纯黑模式')
+          Text('7 种风格切换即时生效，全站顶栏、播放页信息区与二级页统一适配深浅色及纯黑模式（含零功耗纯色安全区防遮挡）')
             .fontSize(11.5)
             .lineHeight(16)
             .fontColor(this.pal.dim2)
@@ -896,6 +912,7 @@ export struct SettingsAdvancedVisualPage {
                     .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
                 }
               }
+              .id('top_mask_opt_' + opt.id)
               .width('100%')
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
               .borderRadius(Tokens.rMd)
@@ -926,6 +943,82 @@ export struct SettingsAdvancedVisualPage {
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.activeSheet === 'bottomMask') {
+      Column({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('底部栏与安全区遮罩')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.pal.fg)
+          Text('为首页/动态/听/我的底部导航栏与迷你音频播控条铺设纯色渐隐或安全区防遮挡背底，全模式零模糊功耗')
+            .fontSize(11.5)
+            .lineHeight(16)
+            .fontColor(this.pal.dim2)
+        }
+        .width('100%')
+        .padding({ left: 4, bottom: 2 })
+        .alignItems(HorizontalAlign.Start)
+
+        Column({ space: 8 }) {
+          ForEach(BOTTOM_BAR_MASK_STYLES, (opt: BottomBarMaskStyleMeta) => {
+            Row({ space: 10 }) {
+              Column({ space: 4 }) {
+                Row({ space: 6 }) {
+                  Text(opt.label)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(this.cfg.bottomBarMaskStyle === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.cfg.bottomBarMaskStyle === opt.id ? this.pal.accent : this.pal.fg)
+                  Text(opt.powerTag)
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.topMaskPowerFg(opt.powerTone))
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.topMaskPowerBg(opt.powerTone))
+                }
+                .alignItems(VerticalAlign.Center)
+
+                Text(opt.desc)
+                  .fontSize(11.5)
+                  .lineHeight(16)
+                  .fontColor(this.pal.dim2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.cfg.bottomBarMaskStyle === opt.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(17)
+                  .fontColor([this.pal.accent])
+                  .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+              }
+            }
+            .id('bottom_mask_opt_' + opt.id)
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.cfg.bottomBarMaskStyle === opt.id ? this.pal.accentSoft : this.pal.surface2)
+            .border({
+              width: this.cfg.bottomBarMaskStyle === opt.id ? 1 : 0,
+              color: this.cfg.bottomBarMaskStyle === opt.id ? this.pal.accent : Color.Transparent
+            })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              Haptics.tick();
+              const picked: BottomBarMaskStyle = opt.id;
+              this.save((c: AppSettings) => {
+                c.bottomBarMaskStyle = picked;
+              });
+              this.sheetOpen = false;
+              Toast.ok('底部栏遮罩已切换为「' + opt.label + '」');
+            })
+          }, (opt: BottomBarMaskStyleMeta) => 'bbm_' + opt.id + '_' + (this.cfg.bottomBarMaskStyle === opt.id ? '1' : '0'))
+        }
+        .width('100%')
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
@@ -1763,6 +1856,19 @@ export struct SettingsAdvancedVisualPage {
                 cardDelay: this.cardDelayOf('av_c_blur', 260),
                 onTap: () => { this.openSheet('topMask'); }
               })
+                .id('settings_av_top_mask_row')
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.align_bottom'),
+                title: '底部栏与安全区遮罩',
+                subtitle: this.bottomMaskRowSubtitle(),
+                valueText: this.currentBottomMaskMeta().shortLabel,
+                showArrow: true,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_blur', 260),
+                onTap: () => { this.openSheet('bottomMask'); }
+              })
+                .id('settings_av_bottom_mask_row')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.magnifyingglass'),
@@ -2047,7 +2153,7 @@ export struct SettingsAdvancedVisualPage {
               this.recordAnchor('motion', n);
             })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

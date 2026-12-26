@@ -44,6 +44,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'topBarMaskStyle',
   'topBarGlassMask',
   'topBarGlassMaskMigratedV2',
+  'bottomBarMaskStyle',
   'upSpaceImmersive',
   'playerPanelImmersive',
   'playerControlsImmersive',

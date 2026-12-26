@@ -1,5 +1,5 @@
 import { VideoCardItem } from '../../common/Types';
-import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
+import { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/PlaybackTransport';
 import { storyNormalizeVideoKey } from '../story/StoryFeedRules';
 import { ResolvedPlayerControlSlots } from './PlayerControlLayout';
 import { geoIsPortraitVideo } from './PlayerLayoutGeometry';
@@ -388,10 +388,11 @@ export function playerComputePortraitFsLandscapeBtnTopY(input: PlayerPortraitFsB
   if (maxTopY < minTopY) {
     return -1;
   }
-  if (input.aspectMode === 'fill' || input.aspectMode === 'stretch') {
+  const effectiveMode: string = resolveEffectiveVideoAspectMode(input.aspectMode, stageW, stageH, input.videoW, input.videoH, true);
+  if (effectiveMode === 'fill' || effectiveMode === 'stretch') {
     return Math.round(maxTopY);
   }
-  const box: VideoRenderBox = computeVideoRenderBox(stageW, stageH, input.videoW, input.videoH, input.aspectMode);
+  const box: VideoRenderBox = computeVideoRenderBox(stageW, stageH, input.videoW, input.videoH, effectiveMode);
   const videoBottomY: number = (stageH + box.h) * 0.5;
   const idealY: number = videoBottomY + 18;
   return Math.round(Math.max(minTopY, Math.min(maxTopY, idealY)));

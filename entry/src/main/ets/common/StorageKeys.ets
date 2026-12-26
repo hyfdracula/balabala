@@ -23,6 +23,7 @@ export class StorageKeys {
   static readonly GLASS_SHEET_ON: string = 'glassSheetOn';
   static readonly GLASS_STORY_RAIL_ON: string = 'glassStoryRailOn';
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
+  static readonly BOTTOM_BAR_MASK_STYLE: string = 'bottomBarMaskStyle';
   static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
   static readonly SYS_FONT_SCALE: string = 'sysFontScale';
   static readonly EFFECTIVE_UI_SCALE: string = 'effectiveUiScale';

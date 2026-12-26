@@ -32,6 +32,7 @@ import {
 import { SettingsJsonBackupSheet } from './SettingsBackupSheet';
 import { SettingsLanSyncSheet } from './SettingsLanSyncSheet';
 import {
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1521,7 +1522,7 @@ export struct SettingsWebDavPage {
                 this.recordAnchor('webdav_apikey', n);
               })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

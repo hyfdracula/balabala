@@ -313,6 +313,40 @@ export interface VideoRenderBox {
 }
 
 /**
+ * 解算当前舞台与视频朝向下实际生效的画面比例模式（#687）：
+ * - 除 `'stretch'`（拉伸铺满）外，`'fit'` / `'fill'` / `'16:9'` / `'4:3'` / `'1:1'` 均原样透传；
+ * - `'stretch'` 仅在全屏舞台（含 Story 全屏沉浸舞台）且舞台与视频同朝向时生效：
+ *   - 横屏/方形视频（`!(videoH > videoW * 1.05)`）：仅在横屏全屏舞台（`isFullscreen && stageW > stageH`）下拉伸铺满
+ *     （如横屏下 16:9 拉伸适配 16:9.5 阔折叠 / 16:10 平板 / 20:9 直板屏）；
+ *     处于竖屏非全屏、竖屏全屏、竖屏 Story、方屏（`stageW <= stageH`）或非全屏左右分栏时自动回退 `'fit'` 保持原比例；
+ *   - 竖屏视频（`videoH > videoW * 1.05`）：仅在竖屏全屏舞台（`isFullscreen && stageH > stageW`）下拉伸铺满；
+ *     处于非全屏 16:9 顶部小窗、横屏全屏或横屏 Story 舞台时自动回退 `'fit'` 防止横向拉宽变形。
+ */
+export function resolveEffectiveVideoAspectMode(
+  aspectMode: string,
+  stageW: number,
+  stageH: number,
+  videoW: number,
+  videoH: number,
+  isFullscreen: boolean
+): string {
+  if (aspectMode !== 'stretch') {
+    return aspectMode;
+  }
+  if (!isFullscreen) {
+    return 'fit';
+  }
+  const sw: number = Number.isFinite(stageW) && stageW > 1 ? stageW : 390;
+  const sh: number = Number.isFinite(stageH) && stageH > 1 ? stageH : 220;
+  const hasDim: boolean = Number.isFinite(videoW) && videoW > 0 && Number.isFinite(videoH) && videoH > 0;
+  const isPortraitVideo: boolean = hasDim && videoH > videoW * 1.05;
+  if (isPortraitVideo) {
+    return sh > sw ? 'stretch' : 'fit';
+  }
+  return sw > sh ? 'stretch' : 'fit';
+}
+
+/**
  * 全平台零拉伸视频渲染尺寸计算器（对齐 PiliPlus 6 档画面比例）：
  * - 'fit'（默认适应）：严格保持视频原始宽高比完整落在舞台内，绝不拉伸变形；
  * - 'fill'（裁剪填充）：严格保持视频原始宽高比铺满舞台并对称裁剪边缘，绝不拉伸变形；

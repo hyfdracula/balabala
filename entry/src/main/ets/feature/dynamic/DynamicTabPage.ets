@@ -14,7 +14,7 @@ import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
-import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -5252,9 +5252,13 @@ export struct DynamicTabPage {
                 }
               })
 
-              Blank().height(isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
-                ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-                : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
+              ShellBottomSpacer({
+                baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.winWidthVp)
+                  ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
+                  : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
+                baseExtraVp: 18,
+                winWidthVp: this.winWidthVp
+              })
             }
             .width('100%')
             .onAreaChange((_o: Area, n: Area) => {

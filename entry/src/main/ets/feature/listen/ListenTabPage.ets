@@ -8,6 +8,11 @@ import {
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DOCK_BOTTOM_OFFSET_DEFAULT, resolveDockContentReserveVp } from '../../common/DockConfig';
 import {
+  AUDIO_MINI_BAR_SHELL_EXTRA_VP,
+  isBottomAudioMiniBarOccupying,
+  resolveShellTabBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
+import {
   TABLET_NAV_MODE_BOTTOM,
   isShellSideRailActive,
   resolveSideRailContentBottomReserveVp
@@ -95,6 +100,7 @@ export struct ListenTabPage {
   @StorageLink('listenSearchFocusTick') @Watch('onSearchTrigger') listenSearchFocusTick: number = 0;
 
   @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('audioTrackKey') audioTrackKey: string = '';
@@ -546,16 +552,31 @@ export struct ListenTabPage {
   }
 
   private bottomSafePadding(): number {
-    const extra: number = (this.audioActive && !this.audioMiniRightMode) ? 74 : 18;
+    const audioOcc: boolean = isBottomAudioMiniBarOccupying(
+      this.audioActive,
+      this.audioPlayerSheetOpen,
+      this.audioMiniRightMode
+    );
+    const extra: number = audioOcc ? AUDIO_MINI_BAR_SHELL_EXTRA_VP : 18;
     if (isShellSideRailActive(this.tabletNavMode, this.winWidthVp)) {
-      return resolveSideRailContentBottomReserveVp(this.bottomInset, extra);
+      const sideBase: number = resolveSideRailContentBottomReserveVp(this.bottomInset, extra);
+      return audioOcc
+        ? Math.max(sideBase, resolveShellTabBottomReserveVp(
+          this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, true, true
+        ))
+        : sideBase;
     }
-    return resolveDockContentReserveVp(
+    const dockBase: number = resolveDockContentReserveVp(
       this.bottomInset,
       Tokens.dockReserve,
       extra,
       this.dockBottomOffsetVp
     );
+    return audioOcc
+      ? Math.max(dockBase, resolveShellTabBottomReserveVp(
+        this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp, false, true
+      ))
+      : dockBase;
   }
 
   private sleepPillText(): string {

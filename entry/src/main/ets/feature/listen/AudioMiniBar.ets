@@ -1,6 +1,12 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import {
+  BOTTOM_BAR_MASK_DEFAULT,
+  BottomBarBackdrop,
+  BottomBarMaskStyle
+} from '../../common/Chrome';
+import { resolveSubPageAudioBottomMaskHeightVp } from '../../common/SafeAreaReservePolicy';
+import {
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
   resolveDockBottomMarginVp,
@@ -87,6 +93,7 @@ export struct AudioMiniBar {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
+  @StorageLink(StorageKeys.BOTTOM_BAR_MASK_STYLE) bottomBarMaskStyle: BottomBarMaskStyle = BOTTOM_BAR_MASK_DEFAULT;
 
   onOpenVideo: (p: PlayerRouteParam) => void = () => {};
 
@@ -1153,6 +1160,14 @@ export struct AudioMiniBar {
         .hitTestBehavior(this.miniExpanded ? HitTestMode.Default : HitTestMode.None)
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
+          // 二级页悬浮底部音频横条时，按底部栏遮罩样式在播控条正下方铺设背底（主壳页由 ShellPage 统一铺底防双层叠加）
+          if (this.navStackDepth > 0 && this.bottomBarMaskStyle !== 'none') {
+            BottomBarBackdrop({
+              maskHeightVp: resolveSubPageAudioBottomMaskHeightVp(this.bottomBarMaskStyle, this.bottomInset)
+            })
+              .id('audio_mini_subpage_bottom_backdrop')
+              .zIndex(0)
+          }
           // 紧贴迷你音频条尺寸的横向 Tabs BarPosition.End 承载宿主：与下方 Dock 共享 API 26 原生 ImmersiveMaterial 液态折射作用域
           Stack() {
             Tabs({ barPosition: BarPosition.End, barModifier: this.miniBarModifier }) {

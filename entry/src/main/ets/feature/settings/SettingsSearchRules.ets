@@ -301,3 +301,32 @@ export function shouldConsumeSettingsPageBackAction(action: SettingsPageBackActi
 export function resolveSettingsSearchCloseBtnAction(searchQuery: string): SettingsSearchCloseBtnAction {
   return searchQuery !== '' ? 'clear_query' : 'close_search';
 }
+
+/**
+ * 设置页单一搜索入口滚动接力阈值（#690）：
+ * - 页内搜索胶囊初始位于 topInset + 58vp ~ topInset + 98vp；
+ * - 下滑至 y >= 92vp 时页内搜索胶囊底边已完全移至顶栏胶囊上沿（topInset + 6vp）之上，
+ *   此时顶栏右侧搜索圆钮接力显现，杜绝任何双入口重叠；
+ * - 回滚至 y <= 60vp 时隐藏顶栏搜索圆钮（32vp 迟滞死区防临界抖动），恢复由页内搜索胶囊独占。
+ */
+export const SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y: number = 92;
+export const SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y: number = 60;
+
+/** 根据滚动偏移量与先前状态判定页内搜索条是否已滚出视口（带迟滞防抖） */
+export function resolveInlineSearchScrolledOut(scrollYVp: number, wasScrolledOut: boolean): boolean {
+  if (!Number.isFinite(scrollYVp) || scrollYVp <= 0) {
+    return false;
+  }
+  if (wasScrolledOut) {
+    return scrollYVp > SETTINGS_HEADER_SEARCH_HIDE_SCROLL_Y;
+  }
+  return scrollYVp >= SETTINGS_HEADER_SEARCH_SHOW_SCROLL_Y;
+}
+
+/** 判定顶栏右侧搜索圆钮是否显示：仅在非搜索态且页内搜索条已滚出视口时接力显示，保证全屏严格单入口 */
+export function shouldShowSettingsHeaderSearchBtn(
+  searchOpen: boolean,
+  inlineSearchScrolledOut: boolean
+): boolean {
+  return !searchOpen && inlineSearchScrolledOut;
+}

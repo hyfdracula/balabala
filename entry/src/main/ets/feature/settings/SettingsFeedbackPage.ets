@@ -27,6 +27,7 @@ import {
 } from '../../core/api/FeedbackClient';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import {
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -1458,7 +1459,7 @@ export struct SettingsFeedbackPage {
               this.mineTabContent()
             }
 
-            Blank().height(this.bottomInset + 32)
+            SettingsBottomSpacer({ baseExtraVp: 32 })
           }
           .width('100%')
           .padding({ left: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsPageOuterPadH(this.playerInfoBoxStyle, this.winWidthVp) })

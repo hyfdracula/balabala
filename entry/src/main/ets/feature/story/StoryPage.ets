@@ -88,6 +88,7 @@ import { SleepTimerManager } from '../../core/player/SleepTimerManager';
 import {
   AvPlayerController,
   computeVideoRenderBox,
+  resolveEffectiveVideoAspectMode,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
 import {
@@ -1232,6 +1233,7 @@ export struct StoryPage {
     this.onlineCtrl.onPlaybackPrefsChanged();
     this.mediaCtrl.onPlaybackSettingsChanged();
     this.syncKeepScreenOnState(true);
+    this.bumpSlotVisualRev();
   }
 
   private replayStorySlotFromStart(slot: StoryPlayerSlot): void {
@@ -2797,13 +2799,22 @@ export struct StoryPage {
     return hintIdx;
   }
 
-  private resolveSlideAspectMode(item: VideoCardItem, _rev: number): string {
+  private resolveSlideAspectMode(
+    item: VideoCardItem,
+    _rev: number,
+    stageWOverride?: number,
+    stageHOverride?: number
+  ): string {
     if (this.storyManualFillOverride) {
       return this.storyFillMode ? 'fill' : 'fit';
     }
     const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
-    let vw: number = 9;
-    let vh: number = 16;
+    const isCardEntrySeed: boolean = this.heroCardSource !== null &&
+      this.heroEntrySeedIdx >= 0 &&
+      this.heroEntrySeedIdx < this.items.length &&
+      this.items[this.heroEntrySeedIdx].id === item.id;
+    let vw: number = isCardEntrySeed ? 16 : 9;
+    let vh: number = isCardEntrySeed ? 9 : 16;
     if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
       vw = slot.videoW;
       vh = slot.videoH;
@@ -2811,13 +2822,19 @@ export struct StoryPage {
       vw = item.width;
       vh = item.height;
     }
-    const cfg: AppSettings = PrefsStore.settings();
+    const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
     const isPort: boolean = vh > vw * 1.05;
     const raw: string = isPort ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
-    if (raw === 'fit' || raw === 'fill' || raw === 'stretch' || raw === '16:9' || raw === '4:3' || raw === '1:1') {
-      return raw;
-    }
-    return 'fit';
+    const valid: string = (raw === 'fit' || raw === 'fill' || raw === 'stretch' || raw === '16:9' || raw === '4:3' || raw === '1:1')
+      ? raw
+      : 'fit';
+    const sw: number = stageWOverride !== undefined && Number.isFinite(stageWOverride) && stageWOverride > 1
+      ? stageWOverride
+      : this.stageW;
+    const sh: number = stageHOverride !== undefined && Number.isFinite(stageHOverride) && stageHOverride > 1
+      ? stageHOverride
+      : this.stageH;
+    return resolveEffectiveVideoAspectMode(valid, sw, sh, vw, vh, true);
   }
 
   private slideCoverFit(item: VideoCardItem, rev: number): ImageFit {
@@ -4557,7 +4574,7 @@ export struct StoryPage {
         vw = item.width;
         vh = item.height;
       }
-      mode = this.resolveSlideAspectMode(item, this.slotVisualRev);
+      mode = this.resolveSlideAspectMode(item, this.slotVisualRev, winW, winH);
       vrOn = this.isSlideVrActive(item.id, this.slotVisualRev);
     }
     return storyComputeHeroStageRect(

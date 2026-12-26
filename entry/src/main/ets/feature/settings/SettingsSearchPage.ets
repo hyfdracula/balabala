@@ -23,6 +23,7 @@ import {
 import { SearchLandingOrderRow, searchLandingSectionIcon } from '../search/SearchLandingOrderSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -455,7 +456,7 @@ export struct SettingsSearchPage {
               : null)
             .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_s_rel', n); })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

@@ -193,9 +193,9 @@ export function dockGlassStrengthSummary(raw: number): string {
   return glassStrengthSummary(raw);
 }
 
-/** 顶部栏遮罩 6 种可选样式 */
+/** 顶部栏遮罩 7 种可选样式 */
 export type TopBarMaskStyle =
-  'none' | 'gradient' | 'dense_fog' | 'compact_glass' | 'feathered' | 'sticky_frosted';
+  'none' | 'gradient' | 'solid_safe' | 'dense_fog' | 'compact_glass' | 'feathered' | 'sticky_frosted';
 
 export const TOP_BAR_MASK_DEFAULT: TopBarMaskStyle = 'none';
 
@@ -227,6 +227,15 @@ export const TOP_BAR_MASK_STYLES: TopBarMaskStyleMeta[] = [
     powerTone: 'low',
     isPowerHeavy: false,
     desc: '不叠加高斯模糊，仅用 4 段背景色平滑渐隐压住顶部杂色，极低功耗'
+  },
+  {
+    id: 'solid_safe',
+    label: '纯色安全区防遮挡',
+    shortLabel: '纯色安全区',
+    powerTag: '零功耗',
+    powerTone: 'low',
+    isPowerHeavy: false,
+    desc: '状态栏与顶部栏区域铺设不透明主题底色及 0.5vp 底边线，零模糊彻底隔离滚动穿帮与状态栏重叠'
   },
   {
     id: 'dense_fog',
@@ -269,6 +278,7 @@ export const TOP_BAR_MASK_STYLES: TopBarMaskStyleMeta[] = [
 export function isValidTopBarMaskStyle(raw: string): boolean {
   return raw === 'none' ||
     raw === 'gradient' ||
+    raw === 'solid_safe' ||
     raw === 'dense_fog' ||
     raw === 'compact_glass' ||
     raw === 'feathered' ||
@@ -276,7 +286,7 @@ export function isValidTopBarMaskStyle(raw: string): boolean {
 }
 
 export function normalizeTopBarMaskStyle(raw: string | undefined): TopBarMaskStyle {
-  if (raw === 'gradient' || raw === 'dense_fog' || raw === 'compact_glass' ||
+  if (raw === 'gradient' || raw === 'solid_safe' || raw === 'dense_fog' || raw === 'compact_glass' ||
     raw === 'feathered' || raw === 'sticky_frosted') {
     return raw;
   }

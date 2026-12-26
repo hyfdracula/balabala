@@ -48,6 +48,7 @@ import {
   OfflineCacheSettingOption
 } from '../../core/storage/OfflineCacheQualityRules';
 import { normalizeWidgetDataSource, widgetDataSourceBadge } from '../../widget/WidgetProtocol';
+import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 import {
   summarizeHomeFeed,
@@ -65,6 +66,7 @@ import {
 import {
   formatCenterSwipeFsShortLabel,
   isStoryAutoModeActive,
+  resolveInlineSearchScrolledOut,
   resolveSettingsPageBackAction,
   resolveSettingsSearchCloseBtnAction,
   resolveSettingsSearchHitPlan,
@@ -74,12 +76,14 @@ import {
   SettingsPageBackAction,
   SettingsSearchHitPlan,
   shouldConsumeSettingsPageBackAction,
+  shouldShowSettingsHeaderSearchBtn,
   StoryAutoModeToggleUpdate
 } from './SettingsSearchRules';
 import {
   OptionSheetContent,
   PickOption,
   qualityShortName,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -92,6 +96,7 @@ import {
   settingsGroupGap,
   settingsGroupRadius,
   settingsGroupShadow,
+  settingsInsetRowPadH,
   settingsPageOuterPadH
 } from './SettingsWidgets';
 
@@ -149,6 +154,8 @@ export struct SettingsPage {
   @State private searchOpen: boolean = false;
   @State private searchQuery: string = '';
   @State private searchAutoFocus: boolean = false;
+  @State private inlineSearchScrolledOut: boolean = false;
+  @State private headerScrolled: boolean = false;
   @State private cacheSheetOpen: boolean = false;
   @State private exitConfirmSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
@@ -341,10 +348,40 @@ export struct SettingsPage {
     }
   }
 
+  private syncInlineSearchScrollState(): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    let y: number = 0;
+    try {
+      const off = this.scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
+        y = off.yOffset;
+      }
+    } catch (_e) {
+      return;
+    }
+    const nextHeaderScrolled: boolean = y > 12;
+    if (nextHeaderScrolled !== this.headerScrolled) {
+      this.headerScrolled = nextHeaderScrolled;
+    }
+    if (this.searchOpen) {
+      return;
+    }
+    const next: boolean = resolveInlineSearchScrolledOut(y, this.inlineSearchScrolledOut);
+    if (next !== this.inlineSearchScrolledOut) {
+      this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
+        this.inlineSearchScrolledOut = next;
+      });
+    }
+  }
+
   private openSearchBar(): void {
     this.searchAutoFocus = true;
     this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
       this.searchOpen = true;
+      this.inlineSearchScrolledOut = false;
+      this.headerScrolled = false;
     });
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
@@ -356,6 +393,8 @@ export struct SettingsPage {
     this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
       this.searchOpen = true;
       this.searchQuery = query;
+      this.inlineSearchScrolledOut = false;
+      this.headerScrolled = false;
     });
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
@@ -390,11 +429,16 @@ export struct SettingsPage {
       this.getUIContext().animateTo(Motion.flagshipSnappy(0, this.animationSpeed), () => {
         this.searchOpen = false;
         this.searchQuery = '';
+        this.inlineSearchScrolledOut = false;
+        this.headerScrolled = false;
       });
     } else {
       this.searchOpen = false;
       this.searchQuery = '';
+      this.inlineSearchScrolledOut = false;
+      this.headerScrolled = false;
     }
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
   private focusOrOpenSearchBar(): void {
@@ -559,6 +603,7 @@ export struct SettingsPage {
     }
     if (!plan.keepSearchOpen) {
       this.searchOpen = false;
+      this.inlineSearchScrolledOut = false;
     }
     if (plan.clearSearchQuery) {
       this.searchQuery = '';
@@ -942,7 +987,8 @@ export struct SettingsPage {
     SettingsHeader({
       title: '设置',
       topInset: this.topInset,
-      showSearch: !this.searchOpen,
+      scrolled: this.headerScrolled,
+      showSearch: shouldShowSettingsHeaderSearchBtn(this.searchOpen, this.inlineSearchScrolledOut),
       searchOpen: this.searchOpen,
       searchQuery: this.searchQuery,
       searchAutoFocus: this.searchAutoFocus,
@@ -1161,7 +1207,7 @@ export struct SettingsPage {
                 .alignItems(HorizontalAlign.Center)
               }
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
@@ -1294,7 +1340,7 @@ export struct SettingsPage {
                   top: 2
                 })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
@@ -1307,33 +1353,34 @@ export struct SettingsPage {
             Column({ space: settingsGroupGap(this.playerInfoBoxStyle, 9) }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-              // 0.0 显式搜索引导条 + 常用设置直达标签（解决新用户找不到搜索入口、找不到关闭竖屏模式/下拉全屏的问题）
-              Column({ space: 8 }) {
+              // 0.0 精简单一搜索入口（#690）：页顶仅展示一枚清爽搜索胶囊（移除框内冗余「搜索」按钮及主列表重复「常用」条），
+              // 顶部栏搜索圆钮仅在向下滚动使本条离屏后接力显现；点按本条即进入搜索并展示完整「大家常搜」与「新手高频直达」。
+              Row() {
                 Row({ space: 8 }) {
                   SymbolGlyph($r('sys.symbol.magnifyingglass'))
                     .fontSize(15)
-                    .fontColor([this.pal.accent])
+                    .maxFontScale(1.15)
+                    .fontColor([this.pal.dim2])
+                    .flexShrink(0)
                   Text('搜索设置，如 关闭竖屏模式、下拉全屏、画质...')
                     .fontSize(Tokens.fsFoot)
                     .fontColor(this.pal.dim2)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
-                  Text('搜索')
-                    .fontSize(11.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.pal.accent)
-                    .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.pal.accentSoft)
                 }
                 .id('settings_inline_search_bar')
+                .accessibilityText('搜索设置')
                 .width('100%')
-                .height(42)
-                .padding({ left: 14, right: 10 })
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp, this.pal))
+                .height(40)
+                .padding({ left: 14, right: 14 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(isContinuousPlayerInfoBox(this.playerInfoBoxStyle)
+                  ? this.pal.surface2
+                  : Mat.cardBg(this.hdsOn, this.pal))
+                .border(isContinuousPlayerInfoBox(this.playerInfoBoxStyle)
+                  ? { width: 0.75, color: this.pal.line }
+                  : Mat.cardBorder(this.hdsOn, this.pal))
                 .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
                 .alignItems(VerticalAlign.Center)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
@@ -1341,41 +1388,12 @@ export struct SettingsPage {
                   Haptics.tap();
                   this.openSearchBar();
                 })
-
-                Scroll() {
-                  Row({ space: 6 }) {
-                    Text('常用')
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.dim2)
-                      .margin({ right: 2 })
-                    ForEach(SETTINGS_QUICK_GUIDE_CHIPS, (chip: string, idx: number) => {
-                      Text(chip)
-                        .id('settings_quick_chip_' + idx)
-                        .fontSize(11.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(idx < 2 ? this.pal.accent : this.pal.fg)
-                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(idx < 2 ? this.pal.accentSoft : this.pal.surface2)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                        .onClick(() => {
-                          this.openSearchWithQuery(chip);
-                        })
-                    }, (chip: string) => 'sqc_' + chip)
-                  }
-                  .padding({
-                    left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp),
-                    right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp)
-                  })
-                  .alignItems(VerticalAlign.Center)
-                }
-                .width('100%')
-                .scrollable(ScrollDirection.Horizontal)
-                .scrollBar(BarState.Off)
-                .edgeEffect(EdgeEffect.Spring)
               }
               .width('100%')
+              .padding({
+                left: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp),
+                right: settingsInsetRowPadH(this.playerInfoBoxStyle, this.winWidthVp)
+              })
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.bloomAnimActive()
                 ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_search_guide', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
@@ -2284,7 +2302,7 @@ export struct SettingsPage {
                 .textAlign(TextAlign.Center)
                 .padding({ top: 4, bottom: 6 })
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
@@ -2304,6 +2322,12 @@ export struct SettingsPage {
           if (!this.bloomSettled) {
             this.settleBloomImmediately();
           }
+        })
+        .onDidScroll(() => {
+          this.syncInlineSearchScrollState();
+        })
+        .onScrollStop(() => {
+          this.syncInlineSearchScrollState();
         })
 
         // 独立 0x0 锚点隔离挂载多个 bindSheet，杜绝同节点互相覆盖

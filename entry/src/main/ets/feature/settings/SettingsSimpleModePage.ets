@@ -26,6 +26,7 @@ import { mineModuleTitle, simpleMineIdToModuleId } from '../mine/MineModulesConf
 import { mineShortcutTitle, simpleMineIdToShortcutId } from '../mine/MineShortcutsConfig';
 import {
   SettingsBannerCard,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -469,7 +470,7 @@ export struct SettingsSimpleModePage {
               }, (grp: SimpleGroupSpec) => 'smg_' + grp.title)
             }
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

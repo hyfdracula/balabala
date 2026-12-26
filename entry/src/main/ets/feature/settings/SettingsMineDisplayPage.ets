@@ -32,6 +32,7 @@ import {
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   SettingsBannerCard,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -540,7 +541,7 @@ export struct SettingsMineDisplayPage {
               this.recordAnchor('mine_detail', n);
             })
 
-            Blank().height(this.bottomInset + 24)
+            SettingsBottomSpacer()
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

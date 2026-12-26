@@ -55,7 +55,8 @@ import {
   uiScaleSummary
 } from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { Mat, topBarMaskShortLabel } from '../../common/Mat';
+import { bottomBarMaskShortLabel } from '../../common/SafeAreaReservePolicy';
 import {
   ANIM_SPEED_BALANCED,
   BloomWaveTracker,
@@ -93,10 +94,12 @@ import {
   summarizeAdvancedVisual
 } from './SettingsAdvancedVisualPage';
 import { SettingsAppIconPage } from './SettingsAppIconPage';
+import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   DockDynamicPreviewBadge,
   OptionSheetContent,
   PickOption,
+  SettingsBottomSpacer,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
@@ -2300,6 +2303,20 @@ export struct SettingsAppearancePage {
                   })
                     .id('settings_appearance_dock_bottom_offset_row')
                   SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.rectangle_stack'),
+                    title: '顶栏与底栏安全区遮罩',
+                    subtitle: '减少滚动内容穿透状态栏、顶栏与底栏/迷你播控条造成的重叠观感（含零功耗纯色安全区防遮挡）',
+                    valueText: topBarMaskShortLabel(this.cfg.topBarMaskStyle) + ' / ' + bottomBarMaskShortLabel(this.cfg.bottomBarMaskStyle),
+                    showArrow: true,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dock', 540),
+                    onTap: () => {
+                      this.stack.pushPathByName('settings_advanced_visual', makeSettingsAnchorParam('blur'));
+                    }
+                  })
+                    .id('settings_appearance_safe_mask_row')
+                  SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.aspectratio'),
                     title: '底栏完全跟随系统界面缩放',
@@ -2624,7 +2641,7 @@ export struct SettingsAppearancePage {
                   .padding({ left: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), right: settingsFootnotePadH(this.playerInfoBoxStyle, this.winWidthVp), top: 2 })
               }
 
-              Blank().height(this.bottomInset + 24)
+              SettingsBottomSpacer()
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})

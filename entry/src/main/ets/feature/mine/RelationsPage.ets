@@ -5,6 +5,10 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -67,6 +71,17 @@ export struct RelationsPage {
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink('accountBlacklistTick') @Watch('onAccountBlacklistTick') accountBlacklistTick: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
+
+  private resolvedFooterBottomPad(): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      24,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
+  }
 
   private listBox(): VideoListBoxLayout {
     return resolveVideoListBoxLayout(
@@ -900,7 +915,7 @@ export struct RelationsPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 12, bottom: this.bottomInset + 24 })
+    .padding({ top: 12, bottom: this.resolvedFooterBottomPad() })
   }
 
   @Builder

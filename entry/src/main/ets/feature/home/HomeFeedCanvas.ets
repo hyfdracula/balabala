@@ -13,7 +13,7 @@ import {
   SHOW_COVER_PUB_TIME_DEFAULT,
   VideoPubdateCache
 } from '../../common/CoverPubTimePolicy';
-import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import {
   FloatingRefreshController,
   FloatingRefreshTopSpacer,
@@ -3088,9 +3088,13 @@ export struct HomeFeedCanvas {
             .padding({ top: 4, bottom: 8 })
           }
 
-          Blank().height(isShellSideRailActive(this.tabletNavMode, this.feedWinWidthVp)
-            ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
-            : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp))
+          ShellBottomSpacer({
+            baseReserveVp: isShellSideRailActive(this.tabletNavMode, this.feedWinWidthVp)
+              ? resolveSideRailContentBottomReserveVp(this.bottomInset, 18)
+              : resolveDockContentReserveVp(this.bottomInset, Tokens.dockReserve, 18, this.dockBottomOffsetVp),
+            baseExtraVp: 18,
+            winWidthVp: this.feedWinWidthVp
+          })
         }
         .width('100%')
         .onSizeChange((_o: SizeOptions, n: SizeOptions) => {

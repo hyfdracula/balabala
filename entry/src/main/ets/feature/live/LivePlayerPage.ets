@@ -106,7 +106,7 @@ import { LiveGiftSentNotice } from '../../core/live/LiveGiftProtocol';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { LiveFsGiftButton, LiveGiftSheetView } from './LiveGiftSheet';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
+import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/AvPlayerController';
 import {
   isLiveHiddenAppBackground,
   SystemPipForegroundAction
@@ -829,13 +829,21 @@ export struct LivePlayerPage {
   }
 
   private effectiveRenderAspectMode(): string {
-    return resolveNonFullscreenEffectiveAspectMode({
+    const nonFsMode: string = resolveNonFullscreenEffectiveAspectMode({
       aspectMode: this.aspectMode,
       isFullscreen: this.isFullscreen,
       videoW: this.videoW,
       videoH: this.videoH,
       adaptiveFillEnabled: this.playerNonFsFillAdaptive
     });
+    return resolveEffectiveVideoAspectMode(
+      nonFsMode,
+      this.effectiveStageW(),
+      this.effectiveStageH(),
+      this.videoW,
+      this.videoH,
+      this.isFullscreen
+    );
   }
 
   private onNonFsFillAdaptiveChange(): void {
@@ -3689,6 +3697,40 @@ export struct LivePlayerPage {
     return true;
   }
 
+  private handleBackHomeAction(): void {
+    if (this.popCommitted || this.pageDisposed || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
+      return;
+    }
+    Haptics.soft();
+    this.moreSheetOpen = false;
+    this.layoutAdjustOpen = false;
+    this.castSheetOpen = false;
+    this.medalSheetOpen = false;
+    this.giftSheetOpen = false;
+    this.dmComposeSheetOpen = false;
+    this.dmSettingsSheetOpen = false;
+    this.qualitySheetOpen = false;
+    this.sleepTimerSheetOpen = false;
+    this.clearPendingFullscreenTimers();
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.screenLocked = false;
+      void SafeArea.setFullscreenPlayer(false, false, false, false);
+    }
+    this.popCommitted = true;
+    this.pageActive = false;
+    SafeArea.stopGravityRotationWatch(this.playerOrientToken);
+    void this.pipCtrl.teardownForExit('live_back_home');
+    this.volCtrl.unmountPanel();
+    AppStorage.setOrCreate('shellTab', 0);
+    AppStorage.setOrCreate('dockHidden', false);
+    if (this.stack.size() > 1) {
+      this.stack.clear(true);
+    } else {
+      this.stack.pop();
+    }
+  }
+
   private teardownLiveResources(): void {
     this.pipCtrl.resetForDispose();
     this.dmHitBridge.setMirror(null);
@@ -4258,6 +4300,7 @@ export struct LivePlayerPage {
       currentOwnerName: this.resolvedAnchorName(),
       currentOwnerMid: this.resolvedAnchorMid(),
       currentZoneName: '',
+      showBackHomeTile: true,
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -4308,7 +4351,8 @@ export struct LivePlayerPage {
           this.isWideSplitLayout(),
           this.videoW,
           this.videoH,
-          this.playerNonFsFillAdaptive
+          this.playerNonFsFillAdaptive,
+          this.effectiveRenderAspectMode()
         ));
       },
       onSetSdrFullColorMode: (mode: string) => {
@@ -4444,6 +4488,9 @@ export struct LivePlayerPage {
       },
       onSubmitNotInterested: (reason: VideoNotInterestedReason) => {
         this.handleCurrentLiveNotInterested(reason);
+      },
+      onBackHome: () => {
+        this.handleBackHomeAction();
       },
       onOpenLayoutCustom: () => {
         this.moreSheetOpen = false;

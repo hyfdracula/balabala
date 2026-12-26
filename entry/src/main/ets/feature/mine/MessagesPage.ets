@@ -43,6 +43,10 @@ import {
 } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  isBottomAudioMiniBarOccupying,
+  resolveSubPageBottomReserveVp
+} from '../../common/SafeAreaReservePolicy';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -382,6 +386,9 @@ export struct MessagesPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink(StorageKeys.AUDIO_ACTIVE) audioActive: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_PLAYER_SHEET_OPEN) audioPlayerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.AUDIO_MINI_RIGHT_MODE) audioMiniRightMode: boolean = false;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
@@ -3349,7 +3356,7 @@ export struct MessagesPage {
           }
           .lanes(resolveListColumns(this.winWidthVp), this.msgListBox().laneGutter)
           .contentStartOffset(this.msgContentTopPad())
-          .contentEndOffset(this.bottomInset + 20)
+          .contentEndOffset(this.resolvedBottomOffset(20))
           .width('100%')
           .height('100%')
           .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
@@ -3619,7 +3626,7 @@ export struct MessagesPage {
       }
       .lanes(resolveListColumns(this.winWidthVp), this.msgListBox().laneGutter)
       .contentStartOffset(this.msgContentTopPad())
-      .contentEndOffset(this.bottomInset + 20)
+      .contentEndOffset(this.resolvedBottomOffset(20))
       .width('100%')
       .height('100%')
       .padding({ left: this.msgListBox().outerPadH, right: this.msgListBox().outerPadH })
@@ -3630,6 +3637,14 @@ export struct MessagesPage {
 
   private sweepOn(): boolean {
     return Motion.isFlagship(this.motionMode);
+  }
+
+  private resolvedBottomOffset(baseExtraVp: number = 20): number {
+    return resolveSubPageBottomReserveVp(
+      this.bottomInset,
+      baseExtraVp,
+      isBottomAudioMiniBarOccupying(this.audioActive, this.audioPlayerSheetOpen, this.audioMiniRightMode)
+    );
   }
 
   private msgTitleH(): number {

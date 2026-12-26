@@ -3,7 +3,7 @@ import { image } from '@kit.ImageKit';
 import { HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { Motion } from '../../common/Motion';
 import { avToBv } from '../../core/net/Md5';
-import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
+import { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/PlaybackTransport';
 
 export {
   STORY_CARD_HERO_TRANSITION_DEFAULT,
@@ -106,7 +106,11 @@ export function storyComputeHeroStageRect(
 ): HeroRectVp {
   const safeW: number = Number.isFinite(winW) && winW > 100 ? winW : 390;
   const safeH: number = Number.isFinite(winH) && winH > 100 ? winH : 844;
-  if (aspectMode === 'fill' || aspectMode === 'stretch') {
+  const hasVideoDim: boolean = Number.isFinite(videoW) && videoW > 0 && Number.isFinite(videoH) && videoH > 0;
+  const effW: number = hasVideoDim ? videoW : 16;
+  const effH: number = hasVideoDim ? videoH : 9;
+  const effectiveMode: string = resolveEffectiveVideoAspectMode(aspectMode, safeW, safeH, effW, effH, true);
+  if (effectiveMode === 'fill' || effectiveMode === 'stretch') {
     return {
       left: 0,
       top: 0,
@@ -114,22 +118,19 @@ export function storyComputeHeroStageRect(
       height: safeH
     };
   }
-  const hasVideoDim: boolean = Number.isFinite(videoW) && videoW > 0 && Number.isFinite(videoH) && videoH > 0;
-  const effW: number = hasVideoDim ? videoW : 16;
-  const effH: number = hasVideoDim ? videoH : 9;
   const layoutBox: VideoRenderBox = computeVideoRenderBox(
     safeW,
     safeH,
     effW,
     effH,
-    aspectMode
+    effectiveMode
   );
   const shiftUp: number = storyComputeSlideShiftUp(
     safeH,
     layoutBox.h,
     topInset,
     bottomInset,
-    aspectMode,
+    effectiveMode,
     pureImmersiveMode,
     vrActive
   );

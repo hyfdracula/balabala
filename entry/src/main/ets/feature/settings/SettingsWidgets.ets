@@ -3,6 +3,7 @@ import {
   FloatingBarSpec,
   FloatingTitlePill,
   GlassSymbolButton,
+  SubPageBottomSpacer,
   TOP_BAR_MASK_DEFAULT,
   TopBarMaskStyle,
   TopGradientBlurBackdrop
@@ -1364,4 +1365,14 @@ export function settingsGroupShadow(
   }
   // 采用轻量化 8vp 高斯阴影（比 16vp 减少 75% GPU 采样面积），保留卡片层次感并保障 120Hz 大屏滚屏流畅
   return Mat.feedCardShadow(hdsOn, pal);
+}
+
+/** 设置子页底部安全区与悬浮迷你音频条避让留白（统一收口全站设置页，播放音频时自动防止末行被 AudioMiniBar 遮挡） */
+@Component
+export struct SettingsBottomSpacer {
+  @Prop baseExtraVp: number = 24;
+
+  build() {
+    SubPageBottomSpacer({ baseExtraVp: this.baseExtraVp })
+  }
 }
