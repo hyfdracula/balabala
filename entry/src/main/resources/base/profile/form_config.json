@@ -1,0 +1,65 @@
+{
+  "forms": [
+    {
+      "name": "rcmd_widget",
+      "displayName": "$string:widget_rcmd_display_name",
+      "description": "$string:widget_rcmd_desc",
+      "src": "./ets/widget/pages/RcmdWidgetCard.ets",
+      "uiSyntax": "arkts",
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "08:00",
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*2",
+        "2*4",
+        "4*4"
+      ],
+      "supportShapes": [
+        "rect"
+      ],
+      "renderingMode": "fullColor",
+      "resizable": true,
+      "conditionUpdate": [
+        "network"
+      ],
+      "supportDeviceTypes": [
+        "phone",
+        "tablet",
+        "2in1"
+      ]
+    },
+    {
+      "name": "quick_widget",
+      "displayName": "$string:widget_quick_display_name",
+      "description": "$string:widget_quick_desc",
+      "src": "./ets/widget/pages/QuickWidgetCard.ets",
+      "uiSyntax": "arkts",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "08:00",
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*2",
+        "2*4"
+      ],
+      "supportShapes": [
+        "rect"
+      ],
+      "renderingMode": "fullColor",
+      "resizable": true,
+      "conditionUpdate": [
+        "network"
+      ],
+      "supportDeviceTypes": [
+        "phone",
+        "tablet",
+        "2in1"
+      ]
+    }
+  ]
+}

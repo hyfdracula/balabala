@@ -97,6 +97,7 @@ import {
   computeFollowNeighborOffsetX,
   computeFollowNeighborTopY,
   DYN_FOLLOW_LOADING_WATCHDOG_MS,
+  DYN_FOLLOW_SKELETON_MAX_MS,
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
@@ -109,7 +110,9 @@ import {
   evaluateDynamicSwipeRelease,
   FollowCommitCacheAction,
   isDynamicEmptyCacheFresh,
+  needsActiveWindowExpansion,
   normalizeDynamicSwipeMode,
+  reconcileDynamicUpIndexByMid,
   resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
   resolveDynamicViewportWindowPolicy,
@@ -117,6 +120,8 @@ import {
   resolveFollowPageStrideVp,
   resolveOtherFollowSlot,
   shouldDeferFollowNeighborUiUpdate,
+  shouldRecoverStrandedFollowSkeleton,
+  shouldReuseAdoptedNeighborWindows,
   shouldReusePreparedFollowNeighbor
 } from './DynamicSwipePolicy';
 
@@ -318,10 +323,13 @@ export struct DynamicTabPage {
   private layoutScrollTimer: number = -1;
   private upCenterTimer: number = -1;
   private followSnapTimer: number = -1;
+  private followSkeletonDemoteTimer: number = -1;
   private followLoadingWatchdogTimer: number = -1;
   private postCommitExpandTimer: number = -1;
+  private postCommitExpandRetries: number = 0;
   private followAnimGen: number = 0;
   private followSnapTargetIdx: number = -1;
+  private followSnapTargetMid: number = -1;
   private followCenteredTargetIdx: number = -1;
   private followNeighborItemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private followNeighborIndexById: Map<string, number> = new Map<string, number>();
@@ -688,6 +696,30 @@ export struct DynamicTabPage {
       } else {
         this.upList = nextUps;
       }
+      this.reconcileFollowTargetsAfterUpListUpdate();
+    }
+  }
+
+  private currentUpMids(): number[] {
+    const mids: number[] = [];
+    for (let i = 0; i < this.upList.length; i++) {
+      mids.push(this.upList[i].mid);
+    }
+    return mids;
+  }
+
+  private reconcileFollowTargetsAfterUpListUpdate(): void {
+    const mids: number[] = this.currentUpMids();
+    if (this.followNeighborIdx >= 0 && this.followNeighborMid >= 0) {
+      const nextNbrIdx: number = reconcileDynamicUpIndexByMid(mids, this.followNeighborMid, this.followNeighborIdx);
+      if (nextNbrIdx >= 0) {
+        this.followNeighborIdx = nextNbrIdx;
+      } else if (!this.followSnapping && !this.dragActive) {
+        this.clearFollowNeighborState();
+      }
+    }
+    if (this.followSnapping && this.followSnapTargetIdx >= 0 && this.followSnapTargetMid >= 0) {
+      this.followSnapTargetIdx = reconcileDynamicUpIndexByMid(mids, this.followSnapTargetMid, this.followSnapTargetIdx);
     }
   }
 
@@ -882,12 +914,19 @@ export struct DynamicTabPage {
   }
 
   private onDynVisibilityDepChange(): void {
-    if (this.isDynForegroundVisible() && this.pendingWinWidthSync) {
+    if (!this.isDynForegroundVisible()) {
+      if (this.dragActive || this.followSnapping || this.followNeighborIdx >= 0) {
+        this.resetDragVisualState();
+      }
+      return;
+    }
+    if (this.pendingWinWidthSync) {
       this.pendingWinWidthSync = false;
       if (Math.abs(this.winWidthVp - this.lastAppliedWinW) > 1) {
         this.onWinWidthChange();
       }
     }
+    this.recoverStrandedFollowSkeletonIfNeeded();
   }
 
   private onWinWidthChange(): void {
@@ -1053,6 +1092,10 @@ export struct DynamicTabPage {
   }
 
   private clearFollowLoadingWatchdog(): void {
+    if (this.followSkeletonDemoteTimer >= 0) {
+      clearTimeout(this.followSkeletonDemoteTimer);
+      this.followSkeletonDemoteTimer = -1;
+    }
     if (this.followLoadingWatchdogTimer >= 0) {
       clearTimeout(this.followLoadingWatchdogTimer);
       this.followLoadingWatchdogTimer = -1;
@@ -1064,10 +1107,49 @@ export struct DynamicTabPage {
       clearTimeout(this.postCommitExpandTimer);
       this.postCommitExpandTimer = -1;
     }
+    this.postCommitExpandRetries = 0;
+  }
+
+  private activeBucketLengths(): number[] {
+    const lens: number[] = [];
+    for (let c = 0; c < this.columnBuckets.length; c++) {
+      lens.push(this.columnBuckets[c].length);
+    }
+    return lens;
+  }
+
+  private recoverStrandedFollowSkeletonIfNeeded(): void {
+    const activeType: string = this.selectedMid > 0 ? 'all' : this.filterType;
+    const activeKey: string = this.feedCacheKey(this.selectedMid, activeType);
+    const hasWatchdog: boolean = this.followLoadingWatchdogTimer >= 0 || this.followSkeletonDemoteTimer >= 0;
+    if (shouldRecoverStrandedFollowSkeleton(
+      this.loggedIn,
+      this.loading,
+      this.items.length,
+      this.followLoadingSkeletonOn,
+      hasWatchdog,
+      this.prefetchInFlight.has(activeKey)
+    )) {
+      this.loading = false;
+      this.followLoadingSkeletonOn = false;
+      void this.loadFeed(true);
+    }
   }
 
   private armFollowLoadingWatchdog(reqSeq: number, targetMid: number, targetType: string): void {
     this.clearFollowLoadingWatchdog();
+    if (this.followLoadingSkeletonOn) {
+      this.followSkeletonDemoteTimer = setTimeout(() => {
+        this.followSkeletonDemoteTimer = -1;
+        if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid ||
+          (targetMid === 0 && this.filterType !== targetType)) {
+          return;
+        }
+        if (this.loading && this.items.length === 0 && this.followLoadingSkeletonOn) {
+          this.followLoadingSkeletonOn = false;
+        }
+      }, DYN_FOLLOW_SKELETON_MAX_MS);
+    }
     this.followLoadingWatchdogTimer = setTimeout(() => {
       this.followLoadingWatchdogTimer = -1;
       if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid ||
@@ -1086,17 +1168,31 @@ export struct DynamicTabPage {
     }, DYN_FOLLOW_LOADING_WATCHDOG_MS);
   }
 
-  private schedulePostCommitWindowExpand(reqSeq: number): void {
+  private schedulePostCommitWindowExpand(reqSeq: number, retryCount: number = 0): void {
     this.clearPostCommitExpandTimer();
+    this.postCommitExpandRetries = retryCount;
+    const delayMs: number = retryCount > 0 ? 96 : 64;
     this.postCommitExpandTimer = setTimeout(() => {
       this.postCommitExpandTimer = -1;
-      if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.dragActive || this.followSnapping) {
+      if (this.pageDisposed || reqSeq !== this.feedReqSeq) {
+        return;
+      }
+      if (this.dragActive || this.followSnapping) {
+        if (this.postCommitExpandRetries < 6) {
+          this.schedulePostCommitWindowExpand(reqSeq, this.postCommitExpandRetries + 1);
+        }
         return;
       }
       if (this.items.length > 0) {
         this.syncMasonryWindows(this.lastWindowScrollY, true);
       }
-    }, 64);
+    }, delayMs);
+  }
+
+  private ensureActiveWindowExpandedIfNeeded(): void {
+    if (this.items.length > 0 && needsActiveWindowExpansion(this.activeBucketLengths(), this.colWindows)) {
+      this.schedulePostCommitWindowExpand(this.feedReqSeq);
+    }
   }
 
   private clearFollowNeighborState(): void {
@@ -1107,6 +1203,7 @@ export struct DynamicTabPage {
     this.setSlotY(inactiveSlot, 0);
     this.followSnapping = false;
     this.followSnapTargetIdx = -1;
+    this.followSnapTargetMid = -1;
     this.followCenteredTargetIdx = -1;
     this.followNeighborIdx = -1;
     this.followNeighborDir = 0;
@@ -1143,6 +1240,7 @@ export struct DynamicTabPage {
     this.curDragOffsetX = 0;
     this.exitingDragX = 0;
     this.horizBarTouchActive = false;
+    this.ensureActiveWindowExpandedIfNeeded();
   }
 
   private isSwipeClickBlocked(): boolean {
@@ -1235,7 +1333,15 @@ export struct DynamicTabPage {
       targetUp !== null ? targetUp.uname : '',
       targetUp !== null ? targetUp.face : ''
     ).then((page: DynamicFeedPage) => {
-      if (this.pageDisposed || epoch !== this.prefetchEpoch) {
+      if (this.pageDisposed) {
+        return null;
+      }
+      const matchesNeighbor: boolean = this.followNeighborMid === targetMid &&
+        (targetMid > 0 || this.followNeighborIdx === 0);
+      if (epoch !== this.prefetchEpoch) {
+        if (matchesNeighbor && !shouldDeferFollowNeighborUiUpdate(this.followSnapping, this.dragActive)) {
+          this.followNeighborLoading = false;
+        }
         return null;
       }
       const resolvedPageNum: number = (page.pageNum !== undefined && page.pageNum >= 1) ? page.pageNum : 1;
@@ -1254,8 +1360,6 @@ export struct DynamicTabPage {
           page.filteredAll === true ? '' : page.error
         );
       }
-      const matchesNeighbor: boolean = this.followNeighborMid === targetMid &&
-        (targetMid > 0 || this.followNeighborIdx === 0);
       if (matchesNeighbor) {
         this.followNeighborFetchedReady = true;
         this.followNeighborError = page.filteredAll === true ? '' : page.error;
@@ -1270,10 +1374,12 @@ export struct DynamicTabPage {
       return page;
     }).catch(() => {
       const matchesNeighbor: boolean = !this.pageDisposed &&
+        epoch === this.prefetchEpoch &&
         this.followNeighborMid === targetMid &&
         (targetMid > 0 || this.followNeighborIdx === 0);
       if (matchesNeighbor) {
-        this.followNeighborFetchedReady = true;
+        this.followNeighborError = '网络异常，请稍后重试';
+        this.followNeighborFetchedReady = false;
         if (!shouldDeferFollowNeighborUiUpdate(this.followSnapping, this.dragActive)) {
           this.followNeighborLoading = false;
         }
@@ -1383,13 +1489,12 @@ export struct DynamicTabPage {
       this.setDynamicItems(page.items, true, true);
       this.schedulePostCommitWindowExpand(reqSeq);
     } else if (!keepExistingOnNull) {
+      this.followLoadingSkeletonOn = false;
       void this.loadFeed(true);
     }
   }
 
   private commitFollowSwitch(nextIdx: number, forceSyncPos: boolean = false): void {
-    this.clearFollowLoadingWatchdog();
-    this.clearPostCommitExpandTimer();
     const total: number = this.upList.length + 1;
     if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx) {
       this.dragOffsetX = 0;
@@ -1399,8 +1504,12 @@ export struct DynamicTabPage {
       this.setSlotX(this.activeSlot, 0);
       this.setSlotY(this.activeSlot, 0);
       this.clearFollowNeighborState();
+      this.ensureActiveWindowExpandedIfNeeded();
+      this.recoverStrandedFollowSkeletonIfNeeded();
       return;
     }
+    this.clearFollowLoadingWatchdog();
+    this.clearPostCommitExpandTimer();
     this.saveCurrentFeedToCache();
     const nextMid: number = nextIdx === 0 ? 0 : this.upList[nextIdx - 1].mid;
     if (nextIdx > 0 && this.upList[nextIdx - 1].hasUpdate && this.readUpMids.indexOf(nextMid) < 0) {
@@ -1493,7 +1602,9 @@ export struct DynamicTabPage {
         this.items = prevNeighborItems;
         this.columnBuckets = prevNeighborBuckets;
         this.estMaxColH = prevNeighborMaxH;
-        this.colWindows = prevNeighborWindows.length === this.resolvedCols
+        const canReusePrevWins: boolean = prevNeighborWindows.length === this.resolvedCols &&
+          shouldReuseAdoptedNeighborWindows(this.activeBucketLengths(), prevNeighborWindows);
+        this.colWindows = canReusePrevWins
           ? prevNeighborWindows
           : this.buildMasonryWindowsForBuckets(this.columnBuckets, 0, true, false);
         this.schedulePostCommitWindowExpand(reqSeq);
@@ -1511,7 +1622,7 @@ export struct DynamicTabPage {
       this.setDynamicItems([], true);
     } else {
       this.loading = true;
-      this.followLoadingSkeletonOn = true;
+      this.followLoadingSkeletonOn = sameNeighborSlot;
       this.nextOffset = '';
       this.hasMore = false;
       this.pageNum = 1;
@@ -1577,6 +1688,11 @@ export struct DynamicTabPage {
     let settled: boolean = false;
     this.followSnapping = true;
     this.followSnapTargetIdx = commitTargetIdx;
+    this.followSnapTargetMid = commitTargetIdx === 0
+      ? 0
+      : ((commitTargetIdx > 0 && (commitTargetIdx - 1) < this.upList.length)
+        ? this.upList[commitTargetIdx - 1].mid
+        : -1);
     const activeS: number = this.activeSlot;
     const neighborS: number = resolveOtherFollowSlot(activeS);
     const stride: number = this.followPageStrideVp();
@@ -1596,13 +1712,14 @@ export struct DynamicTabPage {
       settled = true;
       this.followAnimGen += 1;
       this.clearFollowSnapTimer();
-      if (commitTargetIdx >= 0) {
+      const resolvedCommitIdx: number = commitTargetIdx >= 0 ? this.followSnapTargetIdx : -1;
+      if (resolvedCommitIdx >= 0) {
         if (forceFlush) {
           this.flushImmediate(() => {
-            this.commitFollowSwitch(commitTargetIdx, true);
+            this.commitFollowSwitch(resolvedCommitIdx, true);
           });
         } else {
-          this.commitFollowSwitch(commitTargetIdx, false);
+          this.commitFollowSwitch(resolvedCommitIdx, false);
         }
       } else {
         const applyCancel = (): void => {
@@ -1613,6 +1730,7 @@ export struct DynamicTabPage {
           this.setSlotX(activeS, 0);
           this.setSlotY(activeS, 0);
           this.clearFollowNeighborState();
+          this.ensureActiveWindowExpandedIfNeeded();
         };
         if (forceFlush) {
           this.flushImmediate(applyCancel);
@@ -1842,8 +1960,9 @@ export struct DynamicTabPage {
     if (mode === DYN_SWIPE_FOLLOW) {
       if (decision.commit && decision.targetIdx >= 0) {
         const neighborSlot: number = resolveOtherFollowSlot(this.activeSlot);
+        const prevNeighborDir: number = this.followNeighborDir;
         this.prepareFollowNeighbor(decision.targetIdx, decision.dir, true);
-        if (!this.isSlotMounted(neighborSlot)) {
+        if (!this.isSlotMounted(neighborSlot) || prevNeighborDir !== decision.dir) {
           this.setSlotY(neighborSlot, this.followNeighborTopY);
           this.setSlotX(
             neighborSlot,
@@ -1985,6 +2104,7 @@ export struct DynamicTabPage {
       const nowLogged: boolean = BiliHttp.hasLoginCookie();
       const authChanged: boolean = nowLogged !== this.loggedIn;
       this.loggedIn = nowLogged;
+      this.recoverStrandedFollowSkeletonIfNeeded();
       if (nowLogged && (authChanged || (this.items.length === 0 && !this.loading))) {
         void this.initLoad();
       } else if (nowLogged && shouldAutoRefreshOnUnread && !this.loading && !this.refreshing && this.selectedMid === 0 && !this.scrolled) {

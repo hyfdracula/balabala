@@ -150,7 +150,11 @@ const STUB_EXPORTS = [
   'webview',
   'hdsEffect',
   'HdsNavigation',
-  'HdsNavDestination'
+  'HdsNavDestination',
+  'FormExtensionAbility',
+  'formBindingData',
+  'formInfo',
+  'formProvider'
 ];
 
 function buildStubModuleSource(specifier) {

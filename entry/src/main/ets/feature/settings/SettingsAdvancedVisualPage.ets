@@ -1987,6 +1987,6 @@ export struct SettingsAdvancedVisualPage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pal.bg)
+    .backgroundColor(Color.Transparent)
   }
 }

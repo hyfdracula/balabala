@@ -13,9 +13,16 @@ export type DynamicSlotViewPhase = 'skeleton' | 'spinner' | 'empty' | 'list';
 export const DYN_SWIPE_DIRECT: DynamicSwipeMode = 'direct';
 export const DYN_SWIPE_DAMPED: DynamicSwipeMode = 'damped';
 export const DYN_SWIPE_FOLLOW: DynamicSwipeMode = 'follow';
-export const DYN_FOLLOW_LOADING_WATCHDOG_MS: number = 12000;
+export const DYN_FOLLOW_SKELETON_MAX_MS: number = 1800;
+export const DYN_FOLLOW_LOADING_WATCHDOG_MS: number = 8000;
 export const DYN_EMPTY_CACHE_TTL_MS: number = 20000;
 export const DYN_DRAG_PREWARM_CANCEL_SLOP_VP: number = 10;
+
+export interface DynamicWindowSliceMetrics {
+  startIdx: number;
+  endIdx: number;
+  bottomSpacerVp: number;
+}
 
 export interface DynamicViewportWindowPolicy {
   overscanVp: number;
@@ -271,6 +278,119 @@ export function resolveDynamicSlotViewPhase(
  */
 export function shouldSkipDynamicFeedFallbackOnError(code: number, statusCode: number): boolean {
   return code === -509 || code === -799 || statusCode === 429;
+}
+
+/**
+ * 识别底层网络断连/超时等传输层失败（statusCode === 0 && code === -1）：
+ * 命中后直接返回错误并展示重试入口，禁止继续串行触发多轮超时兜底请求导致骨架屏长时间卡死。
+ */
+export function shouldSkipDynamicFeedFallbackOnTransportError(
+  ok: boolean,
+  code: number,
+  statusCode: number
+): boolean {
+  return !ok && statusCode === 0 && code === -1;
+}
+
+/**
+ * 识别主动态接口已命中 Web WBI 风控（-352 / -412 / HTTP 412）：
+ * 降级到单 UP 空间流时跳过同样依赖 WBI 的 feed/space 重复重试，直达无风控 opus 空间动态。
+ */
+export function shouldSkipWbiSpaceFallbackOnRiskControl(code: number, statusCode: number): boolean {
+  return code === -352 || code === -412 || statusCode === 412;
+}
+
+/**
+ * 在 portal 刷新重排 upList 后按稳定 mid 校准跟手目标索引（0 = 全部动态，1..N = upList[i]），
+ * 防止滑入动画期间 upList 变化导致提交错位、触发早退并遗留孤立骨架屏。
+ */
+export function reconcileDynamicUpIndexByMid(
+  upMids: ReadonlyArray<number>,
+  targetMid: number,
+  fallbackIdx: number
+): number {
+  if (targetMid === 0) {
+    return 0;
+  }
+  if (targetMid > 0) {
+    for (let i = 0; i < upMids.length; i++) {
+      if (upMids[i] === targetMid) {
+        return i + 1;
+      }
+    }
+    return -1;
+  }
+  if (fallbackIdx >= 0 && fallbackIdx <= upMids.length) {
+    return fallbackIdx;
+  }
+  return -1;
+}
+
+/**
+ * 判断切回动态页前台时是否残留了无看门狗且无在途请求的孤立骨架屏加载态，命中则立即恢复拉取。
+ */
+export function shouldRecoverStrandedFollowSkeleton(
+  loggedIn: boolean,
+  loading: boolean,
+  itemsLen: number,
+  followLoadingSkeletonOn: boolean,
+  hasWatchdog: boolean,
+  hasInFlightForActiveKey: boolean
+): boolean {
+  return loggedIn && loading && itemsLen === 0 && followLoadingSkeletonOn && !hasWatchdog && !hasInFlightForActiveKey;
+}
+
+/**
+ * 判断从相邻预览槽位晋升过来的视窗切片是否可直接复用：
+ * 若某列仍有未挂载卡片但 bottomSpacerVp 为 0（预览态零底撑），禁止直接复用以免取消手势后永久截断为 2 张卡片。
+ */
+export function shouldReuseAdoptedNeighborWindows(
+  bucketLens: ReadonlyArray<number>,
+  windows: ReadonlyArray<DynamicWindowSliceMetrics>
+): boolean {
+  if (bucketLens.length === 0 || windows.length !== bucketLens.length) {
+    return false;
+  }
+  for (let c = 0; c < bucketLens.length; c++) {
+    const total: number = bucketLens[c];
+    const w: DynamicWindowSliceMetrics = windows[c];
+    if (w.startIdx < 0 || w.endIdx < w.startIdx || w.endIdx > total) {
+      return false;
+    }
+    if (w.endIdx < total && w.bottomSpacerVp <= 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 判断当前活跃列视窗是否仍停留在紧凑首屏切片（未展开完整 overscan），供取消拖拽或复位后补触发视窗展开。
+ */
+export function needsActiveWindowExpansion(
+  bucketLens: ReadonlyArray<number>,
+  windows: ReadonlyArray<DynamicWindowSliceMetrics>
+): boolean {
+  if (bucketLens.length === 0) {
+    return false;
+  }
+  if (windows.length !== bucketLens.length) {
+    return true;
+  }
+  for (let c = 0; c < bucketLens.length; c++) {
+    const total: number = bucketLens[c];
+    if (total <= 0) {
+      continue;
+    }
+    const w: DynamicWindowSliceMetrics = windows[c];
+    if (w.endIdx < total && w.bottomSpacerVp <= 0) {
+      return true;
+    }
+    if (w.startIdx === 0 && w.endIdx < total && w.endIdx <= 3) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

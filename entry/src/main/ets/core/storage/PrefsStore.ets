@@ -213,6 +213,11 @@ import {
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
 import {
+  WIDGET_DATA_SOURCE_DEFAULT,
+  WidgetDataSource,
+  normalizeWidgetDataSource
+} from '../../widget/WidgetProtocol';
+import {
   STORY_COMPLETE_MODE_DEFAULT,
   normalizeStoryCompleteMode,
   storyNormalizeVideoKey
@@ -292,6 +297,7 @@ const PRIVACY_ACCEPTED_KEY: string = 'privacy_policy_accepted_v1';
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
   'app_icon',
+  'desktop_widget',
   'play_settings',
   'danmaku',
   'webdav',
@@ -307,7 +313,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
 ];
 
 export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
-  'appearance', 'advanced_visual', 'app_icon',
+  'appearance', 'advanced_visual', 'app_icon', 'desktop_widget',
   'play_settings', 'danmaku', 'gesture', 'sponsor',
   'home_feed', 'dyn_comment', 'search_prefs',
   'ai_summary', 'ai_content_label',
@@ -837,6 +843,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wechatShareAppId: string; // 微信开放平台移动应用 AppID（wx 开头 18 位十六进制，留空则走内置或引导使用封面图卡）
   wechatShareStyle: string; // 'webpage_card' (WXWebpageObject 原生带封面链接卡片，默认) | 'poster_image' (WXImageObject 封面海报直发)
   wechatShareScene: string; // 'session' (微信好友会话，默认) | 'timeline' (朋友圈)
+  widgetDataSource: WidgetDataSource; // 'auto' 智能跟随首页推荐（默认） | 'popular' 始终展示全站热门
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
@@ -1237,6 +1244,7 @@ export function defaultAppSettings(): AppSettings {
     wechatShareAppId: '',
     wechatShareStyle: WECHAT_SHARE_STYLE_DEFAULT,
     wechatShareScene: WECHAT_SHARE_SCENE_DEFAULT,
+    widgetDataSource: WIDGET_DATA_SOURCE_DEFAULT,
     exitConfirmDialog: true,
     exitConfirmMode: EXIT_CONFIRM_DIALOG,
     wifiOnlyDownload: true,
@@ -1334,6 +1342,7 @@ export class PrefsStore {
   private static cachedBlockedMids: number[] | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
+  private static homeSnapshotSyncHook: ((items: VideoCardItem[]) => void) | null = null;
   private static cachedProgressMap: Record<string, number> | null = null;
   private static progressFlushTimer: number = -1;
   private static watchProgressRevSeq: number = 0;
@@ -2327,6 +2336,7 @@ export class PrefsStore {
         out.wechatShareAppId = mergeStr('wechatShareAppId', def.wechatShareAppId).trim();
         out.wechatShareStyle = normalizeWechatShareStyle(mergeStr('wechatShareStyle', def.wechatShareStyle));
         out.wechatShareScene = normalizeWechatShareScene(mergeStr('wechatShareScene', def.wechatShareScene));
+        out.widgetDataSource = normalizeWidgetDataSource(mergeStr('widgetDataSource', def.widgetDataSource));
         out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         const rawExitMode: Object | undefined = parsed['exitConfirmMode'];
         const rawExitModeStr: string = typeof rawExitMode === 'string' ? rawExitMode : '';
@@ -2965,6 +2975,7 @@ export class PrefsStore {
       normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)
     );
     AppStorage.setOrCreate(StorageKeys.CLIPBOARD_LINK_PROMPT, cfg.clipboardLinkPrompt);
+    AppStorage.setOrCreate(StorageKeys.WIDGET_DATA_SOURCE, normalizeWidgetDataSource(cfg.widgetDataSource));
     AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
     AppStorage.setOrCreate('centerPlayBtnMinimal', cfg.centerPlayBtnMinimal);
     AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
@@ -3374,6 +3385,10 @@ export class PrefsStore {
     }
   }
 
+  static setHomeSnapshotSyncHook(hook: ((items: VideoCardItem[]) => void) | null): void {
+    PrefsStore.homeSnapshotSyncHook = hook;
+  }
+
   static saveHomeSnapshot(items: VideoCardItem[], contextKey?: string): void {
     const trimmed: VideoCardItem[] = items.slice(0, 24);
     const nextCtx: string = trimmed.length === 0
@@ -3381,6 +3396,12 @@ export class PrefsStore {
       : (contextKey !== undefined ? contextKey : PrefsStore.cachedHomeSnapCtx);
     PrefsStore.cachedHomeSnap = trimmed;
     PrefsStore.cachedHomeSnapCtx = nextCtx;
+    if (trimmed.length > 0 && PrefsStore.homeSnapshotSyncHook !== null) {
+      try {
+        PrefsStore.homeSnapshotSyncHook(trimmed);
+      } catch (_he) {
+      }
+    }
     if (PrefsStore.pref === null) {
       return;
     }

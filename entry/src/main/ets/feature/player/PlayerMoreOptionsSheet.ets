@@ -33,6 +33,14 @@ import {
   VR_PROJ_SPHERE,
   vrProjectionLabel
 } from '../../core/player/VrController';
+import { SleepTimerManager } from '../../core/player/SleepTimerManager';
+import {
+  SLEEP_TIMER_EXTEND_MINUTES,
+  formatSleepBadgeText,
+  isCustomSleepMinutes,
+  resolveSleepPresets,
+  sleepPresetLabel
+} from '../../core/player/SleepTimerRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
@@ -57,7 +65,6 @@ import {
   FULLSCREEN_CLOCK_MODES,
   LOOP_MODES,
   PROGRESS_BAR_MODES,
-  SLEEP_MINUTES,
   SPEED_LIST,
   VIDEO_SCALE_PRESETS,
   aspectLabelOf,
@@ -66,8 +73,7 @@ import {
   fullscreenClockModeLabel,
   fullscreenStatusItemsSummary,
   loopModeLabel,
-  progressBarModeLabel,
-  sleepLabelOf
+  progressBarModeLabel
 } from './PlayerModels';
 import {
   SUBTITLE_CTRL_BTN_MODES,
@@ -190,6 +196,7 @@ export struct PlayerMoreOptionsSheetView {
   onApplyAspectMode: (mode: string) => void = () => {};
   onApplyVideoScalePreset: (scale: number) => void = () => {};
   onOpenCast: () => void = () => {};
+  onOpenSleepTimer: () => void = () => {};
   onToggleAudioOnly: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
   onToggleVrMode: () => void = () => {};
@@ -360,7 +367,7 @@ export struct PlayerMoreOptionsSheetView {
   }
 
   private isCustomSleepActive(): boolean {
-    return this.sleepModeMin > 0 && SLEEP_MINUTES.indexOf(this.sleepModeMin) < 0;
+    return isCustomSleepMinutes(this.sleepModeMin, this.isLive);
   }
 
   private sdrColorCaps(): SdrColorCapabilities {
@@ -396,43 +403,98 @@ export struct PlayerMoreOptionsSheetView {
           }
         })
       } else {
-      // 0. 画质清晰度与播放倍速快捷区（配合简洁顶栏收纳至「更多」，一键直达分辨率与倍速调节）
+      // 0. 画质清晰度、定时关闭与播放倍速快捷区（零滚动首屏直达分辨率、定时停止与倍速调节）
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
+        Row({ space: 8 }) {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.play_video'))
               .fontSize(15)
               .fontColor([this.isHdrActive ? '#D97706' : Tokens.accent])
-            Text('画质清晰度')
+              .flexShrink(0)
+            Text('画质')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.fg)
+              .maxLines(1)
+              .flexShrink(0)
+            Blank()
+            Row({ space: 2 }) {
+              Text(this.currentQualityLabel)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.isHdrActive ? '#D97706' : Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11.5)
+                .fontColor([Tokens.dim2])
+                .flexShrink(0)
+            }
+            .padding({ left: 8, right: 6, top: 4.5, bottom: 4.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .constraintSize({ maxWidth: '58%' })
           }
+          .layoutWeight(1)
+          .padding({ left: 11, right: 8, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface)
+          .border({ width: 0.5, color: Tokens.lineSoft })
           .alignItems(VerticalAlign.Center)
-          Blank()
-          Row({ space: 4 }) {
-            Text(this.currentQualityLabel)
-              .fontSize(Tokens.fsCaption)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.onOpenQualitySheet();
+          })
+
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.timer'))
+              .fontSize(15)
+              .fontColor([this.sleepModeMin !== 0 ? Tokens.accent : Tokens.fg])
+              .flexShrink(0)
+            Text('定时关闭')
+              .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.isHdrActive ? '#D97706' : Tokens.accent)
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(12)
-              .fontColor([Tokens.dim2])
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .flexShrink(0)
+            Blank()
+            Row({ space: 2 }) {
+              Text(this.sleepModeMin !== 0
+                ? formatSleepBadgeText(this.sleepModeMin, this.sleepRemainSec, false)
+                : '未开启')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.sleepModeMin !== 0 ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.sleepModeMin !== 0 ? Tokens.accentInk : Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (this.sleepModeMin === 0) {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(11.5)
+                  .fontColor([Tokens.dim2])
+                  .flexShrink(0)
+              }
+            }
+            .padding({ left: 8, right: this.sleepModeMin !== 0 ? 8 : 6, top: 4.5, bottom: 4.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.sleepModeMin !== 0 ? Tokens.accent : Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .constraintSize({ maxWidth: '54%' })
           }
-          .padding({ left: 10, right: 8, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.surface2)
+          .id(this.isLive ? 'live_more_sleep_quick_card' : 'player_more_sleep_quick_card')
+          .layoutWeight(1)
+          .padding({ left: 11, right: 8, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface)
+          .border({ width: 0.5, color: this.sleepModeMin !== 0 ? Tokens.accentSoft : Tokens.lineSoft })
           .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.onOpenSleepTimer();
+          })
         }
         .width('100%')
-        .padding({ left: 12, right: 10, top: 9, bottom: 9 })
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface)
-        .border({ width: 0.5, color: Tokens.lineSoft })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .onClick(() => {
-          this.onOpenQualitySheet();
-        })
+        .alignItems(VerticalAlign.Center)
 
         if (!this.isLive) {
           Column({ space: 7 }) {
@@ -680,6 +742,15 @@ export struct PlayerMoreOptionsSheetView {
               this.onOpenCast();
             }
           })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.timer'),
+            label: this.sleepModeMin !== 0 ? formatSleepBadgeText(this.sleepModeMin, this.sleepRemainSec, false) : '定时关闭',
+            active: this.sleepModeMin !== 0,
+            onTap: () => {
+              this.onOpenSleepTimer();
+            }
+          })
+          .id(this.isLive ? 'live_more_sleep_timer_tile' : 'player_more_sleep_timer_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.headphones'),
             label: this.audioOnlyMode ? '返回画面' : '听视频',
@@ -1887,27 +1958,43 @@ export struct PlayerMoreOptionsSheetView {
 
       // 6. 定时关闭
       Column({ space: 8 }) {
-        Row() {
+        Row({ space: 8 }) {
           Text('定时关闭').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
           if (this.sleepRemainSec > 0) {
             Text('剩余 ' + Format.duration(this.sleepRemainSec)).fontSize(11).fontColor(Tokens.accent)
+            Text('+' + String(SLEEP_TIMER_EXTEND_MINUTES) + '分')
+              .id(this.isLive ? 'live_more_sleep_extend_btn' : 'player_more_sleep_extend_btn')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                SleepTimerManager.shared().extendByMinutes(SLEEP_TIMER_EXTEND_MINUTES, false);
+              })
           }
-        }.width('100%')
+        }.width('100%').alignItems(VerticalAlign.Center)
         Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(SLEEP_MINUTES, (sm: number) => {
-            Text(sleepLabelOf(sm))
+          ForEach(resolveSleepPresets(this.isLive), (sm: number) => {
+            Text(sleepPresetLabel(sm, false))
+              .id((this.isLive ? 'live_more_sleep_' : 'player_more_sleep_') + String(sm))
               .fontSize(Tokens.fsCaption)
+              .fontWeight(this.sleepModeMin === sm ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.sleepModeMin === sm ? Tokens.accentInk : Tokens.fg)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .margin({ right: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.sleepModeMin === sm ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 this.onSelectSleepPreset(sm);
               })
-          }, (sm: number) => String(sm) + '_' + (this.sleepModeMin === sm ? '1' : '0'))
+          }, (sm: number) => 'slp_m_' + String(sm))
           Text(this.isCustomSleepActive() ? ('自定义 · ' + this.sleepModeMin + ' 分钟') : '自定义')
+            .id(this.isLive ? 'live_more_sleep_custom_btn' : 'player_more_sleep_custom_btn')
             .fontSize(Tokens.fsCaption)
             .fontWeight((this.sleepCustomEditorOpen || this.isCustomSleepActive()) ? FontWeight.Medium : FontWeight.Normal)
             .fontColor((this.sleepCustomEditorOpen || this.isCustomSleepActive()) ? Tokens.accentInk : Tokens.fg)
@@ -1923,6 +2010,7 @@ export struct PlayerMoreOptionsSheetView {
         if (this.sleepCustomEditorOpen) {
           Row({ space: 8 }) {
             Text('-15')
+              .id(this.isLive ? 'live_more_sleep_custom_minus' : 'player_more_sleep_custom_minus')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.fg)
@@ -1933,6 +2021,7 @@ export struct PlayerMoreOptionsSheetView {
                 this.onAdjustCustomSleepDraft(-15);
               })
             TextInput({ text: this.sleepCustomInput, placeholder: '1~1440 分钟' })
+              .id(this.isLive ? 'live_more_sleep_custom_input' : 'player_more_sleep_custom_input')
               .type(InputType.Number)
               .maxLength(4)
               .enterKeyType(EnterKeyType.Done)
@@ -1951,6 +2040,7 @@ export struct PlayerMoreOptionsSheetView {
                 this.onApplyCustomSleepTimer();
               })
             Text('+15')
+              .id(this.isLive ? 'live_more_sleep_custom_plus' : 'player_more_sleep_custom_plus')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.fg)
@@ -1961,6 +2051,7 @@ export struct PlayerMoreOptionsSheetView {
                 this.onAdjustCustomSleepDraft(15);
               })
             Text('确定')
+              .id(this.isLive ? 'live_more_sleep_custom_apply' : 'player_more_sleep_custom_apply')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.accentInk)

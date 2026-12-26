@@ -128,6 +128,17 @@ import {
   SettingsAppIconPage,
   SettingsAppearancePage
 } from '../feature/settings/SettingsAppearancePages';
+import { SettingsDesktopWidgetPage } from '../feature/settings/SettingsDesktopWidgetPage';
+import {
+  WIDGET_ACTION_FAVORITES,
+  WIDGET_ACTION_HISTORY,
+  WIDGET_ACTION_SEARCH,
+  WIDGET_ACTION_TAB_DYNAMIC,
+  WIDGET_ACTION_TAB_HOME,
+  WIDGET_ACTION_VIDEO,
+  WIDGET_ACTION_WATCH_LATER,
+  WidgetRouterAction
+} from '../widget/WidgetProtocol';
 import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
 import { SettingsDockCustomPage } from '../feature/settings/SettingsDockCustomPage';
 import { SettingsPlayerLayoutPage } from '../feature/settings/SettingsPlayerLayoutPage';
@@ -214,6 +225,7 @@ struct Index {
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResumeTick') appForegroundResumeTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
+  @StorageLink(StorageKeys.WIDGET_NAV_REQ) @Watch('onWidgetNavReq') widgetNavReq: string = '';
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
   @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
@@ -316,6 +328,7 @@ struct Index {
   private navMounted: boolean = false;
   private incomingConsumeTimer: number = -1;
   private incomingPushTimer: number = -1;
+  private widgetConsumeTimer: number = -1;
   private clipboardProbeTimer: number = -1;
   private clipboardHideTimer: number = -1;
   private clipboardProbeSeq: number = 0;
@@ -362,7 +375,7 @@ struct Index {
     this.themeMode = cfg.themeMode;
     this.privacyAccepted = PrefsStore.isPrivacyAccepted();
     const coldSplash: PreparedLaunchSplashIcon | null = consumeColdLaunchSplash();
-    if (coldSplash !== null && this.privacyAccepted && this.incomingLinkReq === '') {
+    if (coldSplash !== null && this.privacyAccepted && this.incomingLinkReq === '' && this.widgetNavReq === '') {
       this.launchSplashIcon = coldSplash;
       this.launchSplashActive = true;
     } else {
@@ -412,6 +425,10 @@ struct Index {
       clearTimeout(this.incomingPushTimer);
       this.incomingPushTimer = -1;
     }
+    if (this.widgetConsumeTimer >= 0) {
+      clearTimeout(this.widgetConsumeTimer);
+      this.widgetConsumeTimer = -1;
+    }
   }
 
   onPageShow(): void {
@@ -419,6 +436,9 @@ struct Index {
     this.reconcileSystemTheme();
     if (this.navMounted && this.incomingLinkReq !== '') {
       this.scheduleConsumeIncomingLink(0);
+    }
+    if (this.navMounted && this.widgetNavReq !== '') {
+      this.scheduleConsumeWidgetNav(0);
     }
     this.scheduleClipboardLinkProbe(280);
     if (SafeArea.isInDarkSurface()) {
@@ -1699,6 +1719,114 @@ struct Index {
     }
     if (this.navMounted && this.incomingLinkReq !== '') {
       this.scheduleConsumeIncomingLink(0);
+    }
+  }
+
+  private onWidgetNavReq(): void {
+    if (this.widgetNavReq !== '') {
+      this.dismissLaunchSplashImmediately();
+    }
+    if (this.navMounted && this.widgetNavReq !== '') {
+      this.scheduleConsumeWidgetNav(0);
+    }
+  }
+
+  private scheduleConsumeWidgetNav(delayMs: number): void {
+    if (this.widgetConsumeTimer >= 0) {
+      clearTimeout(this.widgetConsumeTimer);
+      this.widgetConsumeTimer = -1;
+    }
+    this.widgetConsumeTimer = setTimeout(() => {
+      this.widgetConsumeTimer = -1;
+      this.consumeWidgetNav();
+    }, delayMs);
+  }
+
+  private pushWidgetSubRoute(routeName: string, param: Object | null): void {
+    const names: string[] = this.stack.getAllPathName();
+    const topName: string = names.length > 0 ? names[names.length - 1] : '';
+    if (topName === routeName) {
+      if (routeName === 'search') {
+        this.stack.pop(false);
+        this.stack.pushPathByName(routeName, param);
+      }
+      return;
+    }
+    this.stack.pushPathByName(routeName, param);
+  }
+
+  private consumeWidgetNav(): void {
+    if (!this.navMounted) {
+      return;
+    }
+    const raw: string = this.widgetNavReq;
+    if (raw === '') {
+      return;
+    }
+    this.widgetNavReq = '';
+    let act: WidgetRouterAction | null = null;
+    try {
+      act = JSON.parse(raw) as WidgetRouterAction;
+    } catch (_e) {
+      DiagLog.record('WIDGET', 'parse widgetNavReq failed');
+      return;
+    }
+    if (act === null || typeof act.action !== 'string' || act.action === '') {
+      return;
+    }
+    if (this.bigImgOpen || this.bigImg !== '') {
+      this.closeBigImg();
+    }
+    if (this.audioPlayerSheetOpen) {
+      this.audioPlayerSheetOpen = false;
+    }
+    if (InAppPipManager.isActive()) {
+      InAppPipManager.close();
+    }
+    HeroTransition.clearPendingPlayerSource();
+
+    if (act.action === WIDGET_ACTION_VIDEO && act.bvid !== '') {
+      const safeCid: number = Number.isFinite(act.cid) && act.cid > 0 ? Math.floor(act.cid) : 0;
+      PlayPreloadCache.warmVideo(act.bvid, safeCid);
+      const p: PlayerRouteParam = {
+        bvid: act.bvid,
+        aid: act.aid > 0 ? Math.floor(act.aid) : 0,
+        cid: safeCid,
+        title: act.title !== '' ? act.title : act.bvid,
+        cover: '',
+        ownerName: act.ownerName,
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0
+      };
+      this.pushIncomingPlayerRoute(p);
+      return;
+    }
+    if (act.action === WIDGET_ACTION_SEARCH) {
+      const searchParam: SearchRouteParam = { initialKeyword: act.keyword };
+      this.pushWidgetSubRoute('search', searchParam);
+      return;
+    }
+    if (act.action === WIDGET_ACTION_TAB_DYNAMIC) {
+      this.stack.clear(false);
+      this.shellTab = 1;
+      return;
+    }
+    if (act.action === WIDGET_ACTION_TAB_HOME) {
+      this.stack.clear(false);
+      this.shellTab = 0;
+      return;
+    }
+    if (act.action === WIDGET_ACTION_WATCH_LATER) {
+      this.pushWidgetSubRoute('watch_later', null);
+      return;
+    }
+    if (act.action === WIDGET_ACTION_HISTORY) {
+      this.pushWidgetSubRoute('history', null);
+      return;
+    }
+    if (act.action === WIDGET_ACTION_FAVORITES) {
+      this.pushWidgetSubRoute('favorites', null);
     }
   }
 
@@ -3578,6 +3706,8 @@ struct Index {
       SettingsAdvancedVisualPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_icon') {
       SettingsAppIconPage()
+    } else if (name === 'settings_desktop_widget') {
+      SettingsDesktopWidgetPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_player') {
       SettingsPlayerPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_player_layout') {
@@ -3845,6 +3975,9 @@ struct Index {
         this.navMounted = true;
         if (this.incomingLinkReq !== '') {
           this.scheduleConsumeIncomingLink(0);
+        }
+        if (this.widgetNavReq !== '') {
+          this.scheduleConsumeWidgetNav(0);
         }
       })
       .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined => {

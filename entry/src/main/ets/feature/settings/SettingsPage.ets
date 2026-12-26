@@ -41,6 +41,7 @@ import {
   gesturePresetDisplayName,
   PrefsStore
 } from '../../core/storage/PrefsStore';
+import { normalizeWidgetDataSource, widgetDataSourceBadge } from '../../widget/WidgetProtocol';
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 import {
   summarizeHomeFeed,
@@ -1426,7 +1427,7 @@ export struct SettingsPage {
               })
 
               // 1. 外观与显示
-              if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {
+              if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon', 'desktop_widget'])) {
                 SettingsGroupTitle({
                   label: '外观与显示',
                   entered: this.entered,
@@ -1481,6 +1482,23 @@ export struct SettingsPage {
                         this.stack.pushPathByName('settings_icon', null);
                       }
                     })
+                  }
+                  if (this.isRowVis('desktop_widget')) {
+                    if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.square_grid_2x2'),
+                      title: '桌面小卡片',
+                      subtitle: '添加哔哩推荐（2×2/2×4/4×4）与快捷直达卡片到鸿蒙桌面',
+                      valueText: widgetDataSourceBadge(normalizeWidgetDataSource(this.cfg.widgetDataSource)),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_appear', 36),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_desktop_widget', null);
+                      }
+                    })
+                      .id('settings_desktop_widget_row')
                   }
                 }
                 .width('100%')
@@ -2317,6 +2335,6 @@ export struct SettingsPage {
       return this.tryConsumeInPageBack();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pal.bg)
+    .backgroundColor(Color.Transparent)
   }
 }

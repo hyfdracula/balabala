@@ -209,6 +209,10 @@ export function publishThemeAppearancePatch(patch: ThemeAppearanceInput): boolea
     cachedThemePalette = nextPalette;
     AppStorage.setOrCreate(StorageKeys.THEME_PALETTE, nextPalette);
   }
+  const storedAccentColor: string | undefined = AppStorage.get<string>(StorageKeys.ACCENT_COLOR);
+  if (storedAccentColor !== nextPalette.accent) {
+    AppStorage.setOrCreate(StorageKeys.ACCENT_COLOR, nextPalette.accent);
+  }
   if (changed) {
     if (prev !== null && (
       prev.themeDark !== next.themeDark ||

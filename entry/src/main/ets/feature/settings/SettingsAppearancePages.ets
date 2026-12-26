@@ -2004,6 +2004,7 @@ export struct SettingsAppearancePage {
                       applyPureBlackDark(v);
                     }
                   })
+                    .id('settings_appearance_pure_black_dark_toggle')
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.eye_slash'),
@@ -2624,6 +2625,6 @@ export struct SettingsAppearancePage {
       this.syncFromStore();
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pal.bg)
+    .backgroundColor(Color.Transparent)
   }
 }

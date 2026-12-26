@@ -19,6 +19,11 @@ import {
   sharedWatchLaterStore
 } from '../../core/api/WatchLaterStateHelper';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import {
+  SLEEP_TIMER_OFF,
+  formatSleepBadgeText,
+  formatSleepStatusSummary
+} from '../../core/player/SleepTimerRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { playerToggleVerticalLandscapeFsSetting } from '../player/PlayerFsOrientPill';
 import {
@@ -137,6 +142,7 @@ export struct StoryMoreSheetView {
   onOpenSubtitle: () => void = () => {};
   onOpenSponsor: () => void = () => {};
   onOpenMusicPlayer: () => void = () => {};
+  onOpenSleepTimer: () => void = () => {};
   onCaptureVideoFrame: () => void = () => {};
   onToggleScreenLock: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
@@ -153,6 +159,8 @@ export struct StoryMoreSheetView {
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink(StorageKeys.STORY_AUTO_ALL_VIDEOS) storyAutoAllVideos: boolean = false;
+  @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
+  @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
 
   aboutToAppear(): void {
     if (BiliHttp.hasLoginCookie()) {
@@ -535,6 +543,47 @@ export struct StoryMoreSheetView {
           .onClick(() => {
             Haptics.tap();
             this.onOpenSponsor();
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.timer'))
+              .fontSize(17)
+              .fontColor([this.sleepModeMin !== SLEEP_TIMER_OFF ? Tokens.accent : Tokens.fg])
+            Column({ space: 1 }) {
+              Text('定时关闭')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(this.sleepModeMin !== SLEEP_TIMER_OFF
+                ? formatSleepStatusSummary(this.sleepModeMin, this.sleepRemainSec, false)
+                : '设定时长或播完当前视频后自动停止播放')
+                .fontSize(11)
+                .fontColor(this.sleepModeMin !== SLEEP_TIMER_OFF ? Tokens.accent : Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.sleepModeMin !== SLEEP_TIMER_OFF
+              ? formatSleepBadgeText(this.sleepModeMin, this.sleepRemainSec, false)
+              : '设置时长')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.sleepModeMin !== SLEEP_TIMER_OFF ? Tokens.accentInk : Tokens.accent)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.sleepModeMin !== SLEEP_TIMER_OFF ? Tokens.accent : Tokens.accentSoft)
+          }
+          .id('story_more_sleep_timer_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onOpenSleepTimer();
           })
 
           Row({ space: 10 }) {

@@ -21,6 +21,7 @@ import {
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
+import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
@@ -34,6 +35,7 @@ import {
   OperatorWallInfo
 } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { formatSleepStatusSummary } from '../../core/player/SleepTimerRules';
 import {
   DOLBY_VISION_MODE_COMPAT,
   DOLBY_VISION_MODE_DOWNGRADE,
@@ -495,6 +497,8 @@ export struct SettingsPlayerPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
+  @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -538,6 +542,7 @@ export struct SettingsPlayerPage {
   private storyAutoAllRowY: number = -1;
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
+  private sleepTimerRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
   private pageDisposed: boolean = false;
@@ -746,6 +751,8 @@ export struct SettingsPlayerPage {
       rowY = this.storyQuickSwipeRowY;
     } else if (this.anchorId === 'story_complete_mode' && this.storyCompleteModeRowY >= 0) {
       rowY = this.storyCompleteModeRowY;
+    } else if (this.anchorId === 'sleep_timer' && this.sleepTimerRowY >= 0) {
+      rowY = this.sleepTimerRowY;
     }
     if (rowY >= 0) {
       this.anchorScrolled = true;
@@ -1398,6 +1405,17 @@ export struct SettingsPlayerPage {
         selectedId: normalizeStoryCompleteMode(this.cfg.storyCompleteMode),
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.storyCompleteMode = normalizeStoryCompleteMode(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'sleepTimer') {
+      SleepTimerSheetView({
+        isLive: false,
+        isAudioContext: false,
+        bottomInset: this.bottomInset,
+        showHeader: true,
+        idPrefix: 'settings_sleep_sheet',
+        onDismiss: () => {
           this.sheetOpen = false;
         }
       })
@@ -3141,6 +3159,30 @@ export struct SettingsPlayerPage {
                 }
               })
               .id('settings_player_keep_screen_on_toggle')
+              SettingsDivider()
+              Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.timer'),
+                  title: '定时关闭播放',
+                  subtitle: '设定倒计时或播完当前内容后自动停止，支持视频、竖屏连刷、直播、小窗与听音乐全站通用',
+                  valueText: formatSleepStatusSummary(this.sleepModeMin, this.sleepRemainSec, false),
+                  showArrow: true,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onTap: () => { this.openSheet('sleepTimer'); }
+                })
+                  .id('settings_player_sleep_timer_row')
+              }
+              .width('100%')
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(this.highlightAnchor === 'sleep_timer' ? Tokens.accentSoft : Color.Transparent)
+              .onAreaChange((_o: Area, n: Area) => {
+                const y: number = Number(n.position.y);
+                if (Number.isFinite(y) && y >= 0) {
+                  this.sleepTimerRowY = y;
+                  this.tryScrollStoryQuickSwipeAnchor();
+                }
+              })
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.info_circle'),

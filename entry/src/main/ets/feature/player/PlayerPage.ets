@@ -69,6 +69,7 @@ import {
   replaceFreshStoryRoute
 } from '../../common/NavRouteHelper';
 import { parseCutoutSnapshot, SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
+import { SleepTimerSheetHost, SleepTimerTopPill } from '../../common/SleepTimerSheet';
 import { WechatShareHelper, WechatShareLaunchOutcome } from '../../common/WechatShareHelper';
 import { ShareVideoPayload } from '../../common/ShareCardRules';
 import { ShareHelper } from '../../common/ShareHelper';
@@ -249,6 +250,12 @@ import {
   PlayerCallbacks,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
+import { SleepTimerManager } from '../../core/player/SleepTimerManager';
+import {
+  adjustSleepDraftMinutes,
+  isCustomSleepMinutes,
+  parseSleepCustomMinutes
+} from '../../core/player/SleepTimerRules';
 import {
   BundleDolbyVisionStatus,
   canBundlePlayDolbyVision,
@@ -377,7 +384,6 @@ import {
   sampleHighEnergyBars,
   shouldPreservePendingRelatedOnSecondaryClear,
   shouldSkipRelatedFetchOnSecondaryLoad,
-  SLEEP_MINUTES,
   LONG_SLIDE_SPEEDS
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
@@ -1019,10 +1025,12 @@ export struct PlayerPage {
   @State private autoRotateLargeScreenFs: boolean = false;
   @State private autoRotateReturnComments: boolean = false;
   @State private autoSystemPipEnabled: boolean = false;
-  @State private sleepModeMin: number = 0; // 0 关闭 | -1 播完当前集 | 15/30/60/120 或自定义分钟
-  @State private sleepRemainSec: number = 0;
+  @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0; // 0 关闭 | -1 播完当前集 | 1~1440 分钟
+  @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
+  @State private sleepTimerSheetOpen: boolean = false;
   @State private sleepCustomEditorOpen: boolean = false;
   @State private sleepCustomInput: string = '';
+  private sleepStopUnsub: (() => void) | null = null;
   @State private videoScale: number = 1.0;
   @State private videoPanX: number = 0;
   @State private videoPanY: number = 0;
@@ -2236,9 +2244,7 @@ export struct PlayerPage {
         this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
         this.syncAutoSystemPiP();
-        if (this.sleepModeMin === -1) {
-          this.sleepModeMin = 0;
-          Toast.playerInfo('定时关闭：当前视频已播完，已停止连播');
+        if (SleepTimerManager.shared().consumeAfterCurrentStop(this.param.isLive === true, false)) {
           return;
         }
         if (this.playLoopMode === 'single') {
@@ -2332,6 +2338,19 @@ export struct PlayerPage {
     this.modalBlockedOrientFlip = false;
     this.boundRouteSig = playerRouteSignature(this.param);
     this.boundRouteToken = this.param.routeToken !== undefined ? this.param.routeToken : 0;
+    this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('player_' + String(this.boundRouteToken) + '_' + this.keepScreenOnToken, () => {
+      if (this.pageDisposed) {
+        return;
+      }
+      this.cancelKeyboardRightHold(true);
+      if (this.avCtrl !== null) {
+        this.avCtrl.pause();
+      }
+      this.isPlaying = false;
+      this.playStartPending = false;
+      this.controlsVisible = true;
+      this.syncKeepScreenOnState(false);
+    });
     this.enteringPip = false;
     this.openingInAppPip = false;
     this.bgListenState.reset();
@@ -2947,7 +2966,10 @@ export struct PlayerPage {
         this.heroPopDoneFn = null;
       }
     }
-    this.clearSleepTimer();
+    if (this.sleepStopUnsub !== null) {
+      this.sleepStopUnsub();
+      this.sleepStopUnsub = null;
+    }
     this.clearFsClockTimer();
     this.clearPendingSecondaryLoads();
     this.videoHistoryStack = [];
@@ -6267,6 +6289,7 @@ export struct PlayerPage {
       this.dmSettingsSheetOpen ||
       this.dmListSheetOpen ||
       this.moreSheetOpen ||
+      this.sleepTimerSheetOpen ||
       this.commentComposeOpen ||
       this.castSheetOpen ||
       this.downloadSheetOpen ||
@@ -6401,6 +6424,10 @@ export struct PlayerPage {
     if (this.moreSheetOpen) {
       this.moreSheetOpen = false;
       this.dafeiyuToolboxToggleTick = 0;
+      return true;
+    }
+    if (this.sleepTimerSheetOpen) {
+      this.sleepTimerSheetOpen = false;
       return true;
     }
     if (this.dmSettingsSheetOpen) {
@@ -7975,6 +8002,14 @@ export struct PlayerPage {
     return (p.topSecondRight || p.topSecondLeft) && this.pickedDanmaku === null;
   }
 
+  private showSleepPillInlineInTopBar(): boolean {
+    return this.sleepModeMin !== 0 && (this.isCleanTitleBarMode() || this.isWideFullscreenBar());
+  }
+
+  private showSleepPillInSecondRow(): boolean {
+    return this.sleepModeMin !== 0 && !this.showSleepPillInlineInTopBar();
+  }
+
   private lockBtnVisibility(): LockButtonVisibility {
     const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
     return resolveLockButtonVisibility(
@@ -8113,55 +8148,22 @@ export struct PlayerPage {
       : '已恢复全屏时间与状态在右上角显示');
   }
 
-  private clearSleepTimer(): void {
-    this.sessionScope.cancelPage('ui.sleep');
-    this.sleepRemainSec = 0;
-  }
-
   private setSleepTimer(minutes: number): void {
-    this.clearSleepTimer();
-    this.sleepModeMin = minutes;
-    Haptics.tick();
-    if (minutes === 0) {
-      Toast.playerInfo('已关闭定时暂停');
-      return;
-    }
-    if (minutes === -1) {
-      Toast.playerInfo('定时关闭：播完当前集后暂停');
-      return;
-    }
-    this.sleepRemainSec = minutes * 60;
-    Toast.playerInfo('已设置 ' + minutes + ' 分钟后自动暂停');
-    this.sessionScope.schedulePageInterval('ui.sleep', 1000, () => {
-      if (this.sleepRemainSec > 1) {
-        this.sleepRemainSec -= 1;
-      } else {
-        this.clearSleepTimer();
-        this.sleepModeMin = 0;
-        if (this.avCtrl !== null) {
-          this.avCtrl.pause();
-        }
-        Toast.playerInfo('定时时间已到，已暂停播放');
-      }
-    });
+    SleepTimerManager.shared().setTimer(minutes, this.param.isLive === true, false, false);
   }
 
   private isCustomSleepActive(): boolean {
-    return this.sleepModeMin > 0 && SLEEP_MINUTES.indexOf(this.sleepModeMin) < 0;
+    return isCustomSleepMinutes(this.sleepModeMin, this.param.isLive === true);
   }
 
   private adjustCustomSleepDraft(delta: number): void {
-    const parsed: number = parseInt(this.sleepCustomInput.trim(), 10);
-    const base: number = Number.isFinite(parsed) && parsed > 0 ? parsed : 45;
-    const next: number = Math.max(1, Math.min(1440, base + delta));
-    this.sleepCustomInput = String(next);
+    this.sleepCustomInput = String(adjustSleepDraftMinutes(this.sleepCustomInput, delta, 45));
     Haptics.tick();
   }
 
   private applyCustomSleepTimer(): void {
-    const raw: string = this.sleepCustomInput.trim();
-    const mins: number = parseInt(raw, 10);
-    if (!/^\d+$/.test(raw) || !Number.isFinite(mins) || mins < 1 || mins > 1440) {
+    const mins: number = parseSleepCustomMinutes(this.sleepCustomInput);
+    if (mins < 0) {
       Toast.info('请输入 1 ~ 1440 分钟的整数');
       return;
     }
@@ -15506,6 +15508,7 @@ export struct PlayerPage {
       this.subSheetOpen ||
       this.noteSheetOpen ||
       this.moreSheetOpen ||
+      this.sleepTimerSheetOpen ||
       this.dmSheetOpen ||
       this.dmSettingsSheetOpen ||
       this.dmListSheetOpen ||
@@ -20403,6 +20406,12 @@ export struct PlayerPage {
         this.moreSheetOpen = false;
         this.openCastSheet();
       },
+      onOpenSleepTimer: () => {
+        Haptics.tap();
+        this.moreSheetOpen = false;
+        this.sleepCustomEditorOpen = false;
+        this.sleepTimerSheetOpen = true;
+      },
       onToggleAudioOnly: () => {
         this.moreSheetOpen = false;
         void this.toggleAudioOnlyMode();
@@ -20705,7 +20714,8 @@ export struct PlayerPage {
   private ctrlVerticalMetrics(): PlayerControlVerticalMetrics {
     const hasOnlineRow: boolean = this.onlinePillPlacement().topSecondLeft ||
       this.onlinePillPlacement().topSecondRight ||
-      this.showFsClockInSecondRow();
+      this.showFsClockInSecondRow() ||
+      this.showSleepPillInSecondRow();
     const twoRow: boolean = this.useTwoRowBottomBar();
     const row2: PlayerBottomRow2Layout = this.ctrlBottomRow2Layout();
     const layout: PlayerControlLayoutConfig = this.playerLayout();
@@ -21422,6 +21432,23 @@ export struct PlayerPage {
           })
         }
 
+        if (this.showSleepPillInlineInTopBar()) {
+          SleepTimerTopPill({
+            pillId: 'player_top_sleep_pill',
+            fontSize: this.ctrlTopPillFont(),
+            padH: this.ctrlTopPillPadH(),
+            padV: this.ctrlTopPillPadV(),
+            inScope: inScope,
+            immersiveActive: this.isPlayerControlsImmersiveActive(),
+            themeDark: this.themeDark,
+            materialQuality: this.materialQuality,
+            minimalChrome: this.isMinimalControlChrome(),
+            onTap: () => {
+              this.sleepTimerSheetOpen = true;
+            }
+          })
+        }
+
         // 播放器「更多工具箱」
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
@@ -21452,7 +21479,7 @@ export struct PlayerPage {
       .alignItems(VerticalAlign.Center)
 
       if (this.onlinePillPlacement().topSecondLeft || this.onlinePillPlacement().topSecondRight ||
-        this.showFsClockInSecondRow()) {
+        this.showFsClockInSecondRow() || this.showSleepPillInSecondRow()) {
         Row({ space: 6 }) {
           if (this.onlinePillPlacement().topSecondLeft) {
             this.onlineWatchingPill(false, inScope)
@@ -21461,6 +21488,22 @@ export struct PlayerPage {
             PlayerFsClockTopBarPill({ status: this.fsStatus, showTime: this.isFsStatusTimeEnabled(), showBattery: this.isFsStatusBatteryEnabled(), showNetwork: this.isFsStatusNetworkEnabled(), wideBar: this.isWideFullscreenBar(), singleItemFont: this.ctrlTopPillFont(), pillPadV: this.ctrlTopPillPadV(), inScope: inScope, immersiveActive: this.isPlayerControlsImmersiveActive(), themeDark: this.themeDark, materialQuality: this.materialQuality, minimalChrome: this.isMinimalControlChrome(), controlScale: this.ctrlMetrics().scale })
           }
           Blank()
+          if (this.showSleepPillInSecondRow()) {
+            SleepTimerTopPill({
+              pillId: 'player_top_sleep_pill',
+              fontSize: Math.max(10.5, this.ctrlTopPillFont() - 0.5),
+              padH: Math.max(6, this.ctrlTopPillPadH() - 1),
+              padV: Math.max(2.5, this.ctrlTopPillPadV() - 1),
+              inScope: inScope,
+              immersiveActive: this.isPlayerControlsImmersiveActive(),
+              themeDark: this.themeDark,
+              materialQuality: this.materialQuality,
+              minimalChrome: this.isMinimalControlChrome(),
+              onTap: () => {
+                this.sleepTimerSheetOpen = true;
+              }
+            })
+          }
           if (this.onlinePillPlacement().topSecondRight) {
             this.onlineWatchingPill(false, inScope)
           }
@@ -26098,6 +26141,16 @@ export struct PlayerPage {
               this.mountedSheetsMask |= 512;
             })
         }
+        SleepTimerSheetHost({
+          open: $sleepTimerSheetOpen,
+          isLive: this.param.isLive === true,
+          isAudioContext: false,
+          bottomInset: this.bottomInset,
+          idPrefix: 'player_sleep_sheet',
+          buildSheetOpts: () => this.cachedSheetOpts('sleepTimer', this.sleepTimerSheetOpen, () => this.toolSheetOpts(() => {
+            this.sleepTimerSheetOpen = false;
+          }, '定时停止播放', 460, 0.58))
+        })
         if (this.commentComposeOpen || (this.mountedSheetsMask & 1024) !== 0) {
           Row().width(0).height(0)
             .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.cachedSheetOpts('commentCompose', this.commentComposeOpen, () => this.modalFitSheetOpts(() => {

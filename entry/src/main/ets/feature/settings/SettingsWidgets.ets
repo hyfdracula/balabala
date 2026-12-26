@@ -26,6 +26,10 @@ import {
   isContinuousPlayerInfoBox,
   resolveSettingsBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
+import {
+  SettingsSwitchChangeDecision,
+  evaluateSettingsSwitchChange
+} from './SettingsSwitchRules';
 
 export { VividSpinIcon };
 
@@ -457,7 +461,10 @@ export struct SettingsLinkRow {
 
 /**
  * 统一幂等防抖开关组件（全设置模块唯一允许直接实例化 Toggle 的出口）：
- * 严格拦截禁用态与与当前绑定态一致的冗余 onChange 回调，杜绝 ForEach 重建或状态同步时的盲反选。
+ * - 仅订阅精确的 `ACCENT_COLOR` 强调色字符串而非整包 `THEME_PALETTE`，
+ *   杜绝切换 AMOLED 纯黑等背景色变更时误脏化全页开关并触发旧 `@Prop` 重建回弹（#646）；
+ * - 派发 `onChanged(val)` 前先将本地 `@Prop isOn` 同步为目标值，避免同步副作用重渲染把原生 `Toggle` 打回旧值；
+ *   若父级后续主动拒绝并下发旧值，`@Prop` 仍会被父级 `updateStateVars` 权威覆盖并自然复位。
  */
 @Component
 export struct SettingsSwitch {
@@ -465,18 +472,19 @@ export struct SettingsSwitch {
   @Prop disabled: boolean = false;
   onChanged: (on: boolean) => void = () => {};
 
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink(StorageKeys.ACCENT_COLOR) accentColor: string = Tokens.accent;
 
   build() {
     Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-      .selectedColor(this.pal.accent)
+      .selectedColor(this.accentColor)
       .enabled(!this.disabled)
       .onChange((val: boolean) => {
-        if (this.disabled || val === this.isOn) {
+        const decision: SettingsSwitchChangeDecision =
+          evaluateSettingsSwitchChange(val, this.isOn, this.disabled);
+        if (!decision.shouldDispatch) {
           return;
         }
+        this.isOn = decision.nextLocalIsOn;
         Haptics.toggle(val);
         this.onChanged(val);
       })

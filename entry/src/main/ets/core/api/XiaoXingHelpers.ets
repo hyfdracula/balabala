@@ -15,6 +15,7 @@ export const XIAOXING_VALID_SETTING_ROUTES: string[] = [
   'settings_appearance',
   'settings_advanced_visual',
   'settings_icon',
+  'settings_desktop_widget',
   'settings_player',
   'settings_player_layout',
   'settings_danmaku',

@@ -167,7 +167,7 @@ export function resolveDark(mode: string, systemDark: boolean): boolean {
 export function applyAccentColor(accentId: string): void {
   Tokens.applyAccent(accentId);
   AppStorage.setOrCreate('accentId', Tokens.accentId);
-  AppStorage.setOrCreate('accentColor', Tokens.accent);
+  AppStorage.setOrCreate(StorageKeys.ACCENT_COLOR, Tokens.accent);
   publishThemeAppearancePatch({
     accentId: Tokens.accentId,
     accentHex: Tokens.accent
@@ -280,7 +280,7 @@ export function applyTheme(
   });
   AppStorage.setOrCreate('themeBg', Tokens.bg);
   AppStorage.setOrCreate('themeDark', dark);
-  AppStorage.setOrCreate('accentColor', Tokens.accent);
+  AppStorage.setOrCreate(StorageKeys.ACCENT_COLOR, Tokens.accent);
   SafeArea.syncWindowBackground(Tokens.bg, true);
   if (SafeArea.isFullscreenActive() || SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
     SafeArea.syncWindowBackground('#000000', false);

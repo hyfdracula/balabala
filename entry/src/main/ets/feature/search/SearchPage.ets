@@ -43,6 +43,7 @@ import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { BlockUserCoordinator } from '../../core/filter/BlockUserCoordinator';
+import { WidgetSyncBridge } from '../../widget/WidgetSyncBridge';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyVideoNotInterested,
@@ -1098,6 +1099,7 @@ export struct SearchPage {
       }
       if (list.length > 0) {
         this.hotItems = list;
+        WidgetSyncBridge.scheduleSyncHotSearch(list);
         if (manualRefresh) {
           Toast.ok('热搜榜已更新');
         }

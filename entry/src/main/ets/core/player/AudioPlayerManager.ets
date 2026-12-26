@@ -24,6 +24,7 @@ import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/
 import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
 import { PlayPreloadCache } from './PlayPreloadCache';
+import { SleepTimerManager } from './SleepTimerManager';
 import { AudioToggleAction, decideAudioUiToggleIntent, shouldDispatchUiProgressUpdate } from './SystemMediaBridge';
 import {
   resolveAuthoritativeVideoCid,
@@ -158,9 +159,6 @@ export class AudioPlayerManager {
   private lastUiPosSyncTs: number = 0;
   private lastHeartbeatSec: number = -1;
 
-  private sleepMode: number = 0; // 0 关闭 | -1 播完当前曲 | >0 分钟数
-  private sleepRemainSec: number = 0;
-  private sleepTimer: number = -1;
   private initialized: boolean = false;
   private videoReturnMode: boolean = false;
 
@@ -411,11 +409,9 @@ export class AudioPlayerManager {
         });
       }
     }
-    if (this.sleepMode === -1) {
-      this.clearSleepTimer();
+    if (SleepTimerManager.shared().consumeAfterCurrentStop(false, true)) {
       this.isPlaying = false;
       AppStorage.setOrCreate('audioPlaying', false);
-      Toast.playerInfo('本曲已播完，定时关闭生效');
       return;
     }
     if (this.loopMode === 'single') {
@@ -493,8 +489,8 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate('audioSpeed', this.speed);
     AppStorage.setOrCreate('audioLoopMode', this.loopMode);
     AppStorage.setOrCreate('audioQualityLabel', this.qualityLabel);
-    AppStorage.setOrCreate('audioSleepMode', this.sleepMode);
-    AppStorage.setOrCreate('audioSleepRemainSec', this.sleepRemainSec);
+    AppStorage.setOrCreate('audioSleepMode', SleepTimerManager.shared().getModeMin());
+    AppStorage.setOrCreate('audioSleepRemainSec', SleepTimerManager.shared().getRemainSec());
     AppStorage.setOrCreate(StorageKeys.AUDIO_VIDEO_RETURN_MODE, cur !== null && this.videoReturnMode);
     if (bumpQueueRev) {
       const prevRev: number = AppStorage.get<number>('audioQueueRev') ?? 0;
@@ -561,7 +557,6 @@ export class AudioPlayerManager {
       InAppPipManager.close();
     }
     this.loadSeq += 1;
-    this.clearSleepTimer();
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       const dead: AvPlayerController = this.ctrl;
       this.ctrl = null;
@@ -1059,50 +1054,19 @@ export class AudioPlayerManager {
   }
 
   setSleepTimer(minutes: number): void {
-    this.clearSleepTimer();
-    if (minutes === 0) {
-      AppStorage.setOrCreate('audioSleepMode', 0);
-      AppStorage.setOrCreate('audioSleepRemainSec', 0);
-      return;
-    }
-    if (minutes === -1) {
-      this.sleepMode = -1;
-      this.sleepRemainSec = 0;
-      AppStorage.setOrCreate('audioSleepMode', -1);
-      AppStorage.setOrCreate('audioSleepRemainSec', 0);
-      return;
-    }
-    const clampedMin: number = Math.max(1, Math.min(240, Math.floor(minutes)));
-    this.sleepMode = clampedMin;
-    this.sleepRemainSec = clampedMin * 60;
-    AppStorage.setOrCreate('audioSleepMode', this.sleepMode);
-    AppStorage.setOrCreate('audioSleepRemainSec', this.sleepRemainSec);
-    this.sleepTimer = setInterval(() => {
-      if (this.sleepRemainSec <= 1) {
-        this.clearSleepTimer();
-        this.pause();
-        Toast.playerInfo('定时关闭时间到，已暂停音频');
-        return;
-      }
-      this.sleepRemainSec -= 1;
-      AppStorage.setOrCreate('audioSleepRemainSec', this.sleepRemainSec);
-    }, 1000);
+    SleepTimerManager.shared().setTimer(minutes, false, true, true);
   }
 
-  private clearSleepTimer(): void {
-    if (this.sleepTimer >= 0) {
-      clearInterval(this.sleepTimer);
-      this.sleepTimer = -1;
+  /** 供全站睡眠定时到期调用：若音频正在播放则安全暂停并更新 UI 状态 */
+  pauseForSleepTimer(): void {
+    if (this.isPlaying || (this.ctrl !== null && !this.ctrl.isDisposed() && this.ctrl.getState() === 'playing')) {
+      this.pause();
+      Toast.playerInfo('定时关闭时间到，已暂停音频');
     }
-    this.sleepMode = 0;
-    this.sleepRemainSec = 0;
-    AppStorage.setOrCreate('audioSleepMode', 0);
-    AppStorage.setOrCreate('audioSleepRemainSec', 0);
   }
 
   stopAndDismiss(): void {
     this.loadSeq += 1;
-    this.clearSleepTimer();
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
       const dead: AvPlayerController = this.ctrl;
       this.ctrl = null;

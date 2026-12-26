@@ -11,6 +11,30 @@
     {
       "name": "EntryAbility_label",
       "value": "BalaBala"
+    },
+    {
+      "name": "EntryFormAbility_label",
+      "value": "BalaBala 桌面卡片"
+    },
+    {
+      "name": "EntryFormAbility_desc",
+      "value": "BalaBala 桌面小卡片服务"
+    },
+    {
+      "name": "widget_rcmd_display_name",
+      "value": "哔哩推荐"
+    },
+    {
+      "name": "widget_rcmd_desc",
+      "value": "桌面展示精选推荐视频封面与标题，支持换一换与点击直达播放"
+    },
+    {
+      "name": "widget_quick_display_name",
+      "value": "快捷直达"
+    },
+    {
+      "name": "widget_quick_desc",
+      "value": "桌面一键搜索、实时热搜词条与动态/稍后再看/历史/收藏快捷入口"
     }
   ]
 }

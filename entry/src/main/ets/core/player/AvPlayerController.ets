@@ -35,6 +35,7 @@ import {
 } from './OfflinePlaybackRules';
 import { PitchAudioSidecar, PitchSidecarSyncContext } from './PitchAudioSidecar';
 import { computeEffectiveAvVolume, resolveDirectFallbackAudioUrl } from './PitchAudioSyncRules';
+import { SleepTimerManager } from './SleepTimerManager';
 import {
   AVPLAYER_HDR_MODE_HDR,
   AVPLAYER_HDR_MODE_SDR,
@@ -351,6 +352,22 @@ export class AvPlayerController implements SystemMediaHost {
   static teardownBackgroundTasks(): void {
     AvPlayerController.disarmAnyAutoPiPNow();
     SystemMediaBridge.teardownAll();
+  }
+
+  /** 供全站睡眠定时到期调用：暂停当前活跃 AVPlayer 实例（含后台播放兜底）并释放后台保活任务 */
+  static pauseActivePlayback(): boolean {
+    const owner: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (owner === null || owner.disposed) {
+      return false;
+    }
+    const st: string = owner.getState();
+    const activePlayback: boolean = st === 'playing' || owner.autoPlayNextPrepare;
+    if (!activePlayback) {
+      return false;
+    }
+    owner.pause();
+    AvPlayerController.scheduleReleaseBackgroundTask(1200);
+    return true;
   }
 
   static isProxyDashPreferred(): boolean {
@@ -3866,6 +3883,7 @@ export class AvPlayerController implements SystemMediaHost {
       if (this.currentState === 'stopped' || this.currentState === 'idle' || this.currentState === 'initialized') {
         return;
       }
+      SleepTimerManager.shared().checkDeadlineThrottled();
       if (!this.liveStreamMode && this.postPlayVerifySeekMs > 2000 && this.currentState === 'playing') {
         const verifyTarget: number = this.postPlayVerifySeekMs;
         this.postPlayVerifySeekMs = 0;

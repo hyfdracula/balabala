@@ -27,6 +27,7 @@ import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SafeArea } from '../../common/SafeArea';
+import { SleepTimerSheetHost, SleepTimerTopPill } from '../../common/SleepTimerSheet';
 import { SmartGrip } from '../../common/SmartGrip';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -73,6 +74,7 @@ import { bvToAv } from '../../core/net/Md5';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
+import { SleepTimerManager } from '../../core/player/SleepTimerManager';
 import {
   AvPlayerController,
   computeVideoRenderBox,
@@ -429,6 +431,10 @@ export struct StoryPage {
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
   @State private moreSheetOpen: boolean = false;
+  @State private sleepTimerSheetOpen: boolean = false;
+  @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
+  @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
+  private sleepStopUnsub: (() => void) | null = null;
   @State private subtitleSheetOpen: boolean = false;
   @State private subModel: StorySubtitleModel = new StorySubtitleModel();
   private subCtrl: StorySubtitleController = new StorySubtitleController(this.subModel);
@@ -1439,7 +1445,8 @@ export struct StoryPage {
       this.qualitySheetOpen ||
       this.moreSheetOpen ||
       this.subtitleSheetOpen ||
-      this.sponsorSheetOpen;
+      this.sponsorSheetOpen ||
+      this.sleepTimerSheetOpen;
   }
 
   private shouldBlockSingleFingerForTwoFinger(): boolean {
@@ -2098,6 +2105,23 @@ export struct StoryPage {
           return;
         }
         this.reportActiveStoryHeartbeat(true);
+        if (SleepTimerManager.shared().consumeAfterCurrentStop(false, false)) {
+          this.pendingAutoAdvanceOnAppend = false;
+          if (slot !== undefined) {
+            slot.wantPlay = false;
+            slot.loadState = 'paused';
+            if (slot.durationMs > 0) {
+              slot.currentMs = slot.durationMs;
+            }
+          }
+          if (this.durationMs > 0) {
+            this.currentMs = this.durationMs;
+          }
+          this.isPlaying = false;
+          this.isBuffering = false;
+          this.syncKeepScreenOnState(false);
+          return;
+        }
         const cfg: AppSettings = PrefsStore.settings();
         const action: StoryOnCompletedDecision = storyDecideOnCompleted(
           this.currentIndex,
@@ -3053,22 +3077,27 @@ export struct StoryPage {
     return this.storyOnlinePlacement() === 'top_second_left';
   }
 
+  private hasStoryTopSecondRow(): boolean {
+    return this.hasStoryOnlineSecondRow() || (this.sleepModeMin !== 0 && !this.pureImmersiveMode);
+  }
+
   private hasStoryVrRow(): boolean {
     return this.activeSlideVrOn && !this.pureImmersiveMode;
   }
 
   private storyTopCtrlHostHeight(): number {
     const m: StoryControlMetrics = this.storyCtrlMetrics();
+    const secondRow: boolean = this.hasStoryTopSecondRow();
     return storyScaledTopBarHostHeight(
       storyComputeTopBarHostHeight(
-        this.hasStoryOnlineSecondRow(),
+        secondRow,
         this.hasStoryVrRow(),
         this.isUltraShortStoryViewport()
       ),
       m.topBackSize,
       m.topPillHeight,
       m.scale,
-      this.hasStoryOnlineSecondRow(),
+      secondRow,
       this.hasStoryVrRow()
     );
   }
@@ -5048,6 +5077,20 @@ export struct StoryPage {
     SafeArea.enterDarkSurface(this.darkBarToken);
     SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
+    this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('story_' + this.keepScreenOnToken, () => {
+      if (this.pageDisposed) {
+        return;
+      }
+      const active: StoryPlayerSlot | undefined = this.slots.get(this.activeSlotId);
+      if (active !== undefined) {
+        active.wantPlay = false;
+        active.ctrl.pause();
+        active.loadState = 'paused';
+      }
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this.syncKeepScreenOnState(false);
+    });
     this.mediaCtrl.scheduleWarmup(260);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.subCtrl.initFromPrefs();
@@ -5214,6 +5257,10 @@ export struct StoryPage {
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.pageActive = false;
     this.pageDisposed = true;
+    if (this.sleepStopUnsub !== null) {
+      this.sleepStopUnsub();
+      this.sleepStopUnsub = null;
+    }
     this.pageTrans.unbind();
     Motion.endTransitionPriority('story_swiper');
     this.capturingVideoFrame = false;
@@ -7042,20 +7089,39 @@ export struct StoryPage {
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
 
-      if (this.hasStoryOnlineSecondRow()) {
-        Row() {
-          StoryOnlineWatchingPill({
-            onlineText: this.onlineTotal,
-            inlineMode: false,
-            compact: this.isUltraShortStoryViewport(),
-            inScope: inScope,
-            immersiveActive: this.isStoryControlsImmersiveActive(),
-            themeDark: this.themeDark,
-            materialQuality: this.materialQuality,
-            glassStrength: this.glassStrength,
-            controlScale: this.storyCtrlMetrics().scale,
-            minimalChrome: this.isStoryMinimalChrome()
-          })
+      if (this.hasStoryTopSecondRow()) {
+        Row({ space: 6 }) {
+          if (this.hasStoryOnlineSecondRow()) {
+            StoryOnlineWatchingPill({
+              onlineText: this.onlineTotal,
+              inlineMode: false,
+              compact: this.isUltraShortStoryViewport(),
+              inScope: inScope,
+              immersiveActive: this.isStoryControlsImmersiveActive(),
+              themeDark: this.themeDark,
+              materialQuality: this.materialQuality,
+              glassStrength: this.glassStrength,
+              controlScale: this.storyCtrlMetrics().scale,
+              minimalChrome: this.isStoryMinimalChrome()
+            })
+          }
+          Blank()
+          if (this.sleepModeMin !== 0 && !this.pureImmersiveMode) {
+            SleepTimerTopPill({
+              pillId: 'story_top_sleep_pill',
+              fontSize: Math.max(10.5, this.storyCtrlMetrics().topPillFont - 0.5),
+              padH: 8,
+              padV: 3,
+              inScope: inScope,
+              immersiveActive: this.isStoryControlsImmersiveActive(),
+              themeDark: this.themeDark,
+              materialQuality: this.materialQuality,
+              minimalChrome: this.isStoryMinimalChrome(),
+              onTap: () => {
+                this.sleepTimerSheetOpen = true;
+              }
+            })
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -7297,6 +7363,11 @@ export struct StoryPage {
       onOpenDetail: () => { this.moreSheetOpen = false; this.openDetailCurrent(); },
       onOpenLandscapeFullscreen: () => { this.moreSheetOpen = false; this.openLandscapeFullscreenCurrent(); },
       onOpenMusicPlayer: () => { this.moreSheetOpen = false; this.handoffCurrentToMusicPlayer(); },
+      onOpenSleepTimer: () => {
+        this.moreSheetOpen = false;
+        this.mediaCtrl.onMoreSheetClosed();
+        this.sleepTimerSheetOpen = true;
+      },
       onCaptureVideoFrame: () => { void this.captureCurrentStoryFrame(); },
       onOpenQuality: () => { this.moreSheetOpen = false; this.qualitySheetOpen = true; },
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
@@ -7579,7 +7650,7 @@ export struct StoryPage {
                     .padding({
                       top: storyComputeDanmakuTopPad(
                         this.topInset,
-                        this.hasStoryOnlineSecondRow(),
+                        this.hasStoryTopSecondRow(),
                         this.hasStoryVrRow(),
                         this.pureImmersiveMode || this.screenLocked
                       )
@@ -8573,7 +8644,7 @@ export struct StoryPage {
           hud: this.gestureHud,
           playbackSpeed: this.playbackSpeed,
           speedBeforeBoost: this.speedBeforeBoost,
-          topPad: storyComputeSpeedHudTopPad(this.topInset, this.hasStoryOnlineSecondRow(), this.hasStoryVrRow()),
+          topPad: storyComputeSpeedHudTopPad(this.topInset, this.hasStoryTopSecondRow(), this.hasStoryVrRow()),
           suppressLockedPill: (this.pureImmersiveMode || this.screenLocked) && this.isPlaying,
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),
@@ -8696,6 +8767,16 @@ export struct StoryPage {
             this.mediaCtrl.onMoreSheetClosed();
           }, true, '', STORY_MORE_SHEET_MAX_VP, STORY_MORE_SHEET_RATIO, true))
         PlayerVolumePanelHost({ model: this.volPanel })
+        SleepTimerSheetHost({
+          open: $sleepTimerSheetOpen,
+          isLive: false,
+          isAudioContext: false,
+          bottomInset: this.bottomInset,
+          idPrefix: 'story_sleep_sheet',
+          buildSheetOpts: () => this.storyToolSheetOpts(() => {
+            this.sleepTimerSheetOpen = false;
+          }, true, '定时停止播放', 460, 0.58, true)
+        })
         StorySubtitleSheetHost({
           open: $subtitleSheetOpen,
           subModel: this.subModel,
@@ -8966,6 +9047,10 @@ export struct StoryPage {
           this.sponsorSheetOpen = false;
           return true;
         }
+        if (this.sleepTimerSheetOpen) {
+          this.sleepTimerSheetOpen = false;
+          return true;
+        }
         if (this.screenLocked) {
           this.lockHintVisible = true;
           this.scheduleHideLockHint();
@@ -9134,6 +9219,10 @@ export struct StoryPage {
       }
       if (this.sponsorSheetOpen) {
         this.sponsorSheetOpen = false;
+        return true;
+      }
+      if (this.sleepTimerSheetOpen) {
+        this.sleepTimerSheetOpen = false;
         return true;
       }
       if (this.screenLocked) {

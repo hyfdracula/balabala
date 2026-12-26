@@ -256,7 +256,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'keepScreenOn', 'playerToastHintsOn', 'storyCompleteMode', 'storySideVerticalGesture', 'showCoverViewCount', 'showCoverPubTime', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
-  'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene'
+  'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

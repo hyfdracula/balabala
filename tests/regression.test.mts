@@ -31,6 +31,55 @@ import {
   parseXiaoXingSseFrame,
   trimXiaoXingHistoryForRequest
 } from '../entry/src/main/ets/core/api/XiaoXingHelpers.ets';
+import {
+  evaluateSettingsSwitchChange
+} from '../entry/src/main/ets/feature/settings/SettingsSwitchRules.ets';
+import {
+  WIDGET_ABILITY_NAME,
+  WIDGET_ACTION_FAVORITES,
+  WIDGET_ACTION_HISTORY,
+  WIDGET_ACTION_SEARCH,
+  WIDGET_ACTION_TAB_DYNAMIC,
+  WIDGET_ACTION_TAB_HOME,
+  WIDGET_ACTION_VIDEO,
+  WIDGET_ACTION_WATCH_LATER,
+  WIDGET_BUNDLE_NAME,
+  WIDGET_DATA_SOURCE_AUTO,
+  WIDGET_DATA_SOURCE_POPULAR,
+  WIDGET_DIM_2X2,
+  WIDGET_DIM_2X4,
+  WIDGET_DIM_4X4,
+  WIDGET_DIM_CODE_2X2,
+  WIDGET_DIM_CODE_2X4,
+  WIDGET_DIM_CODE_4X4,
+  WIDGET_FORM_QUICK,
+  WIDGET_FORM_RCMD,
+  WIDGET_MODULE_NAME,
+  WIDGET_MSG_NEXT_RCMD,
+  WIDGET_MSG_REFRESH_HOT,
+  WIDGET_MSG_REFRESH_RCMD,
+  advanceWidgetPageOffset,
+  buildOpenFormManagerSpec,
+  buildQuickCardPayload,
+  buildRcmdCardPayload,
+  dimensionCodeOf,
+  formatWidgetDuration,
+  formatWidgetUpdatedTime,
+  formatWidgetViewCount,
+  isWidgetSnapshotStale,
+  normalizeWidgetCoverUrl,
+  normalizeWidgetDataSource,
+  normalizeWidgetDimension,
+  parseBiliHotSearchForWidget,
+  parseBiliPopularForWidget,
+  parseWidgetFormEventMessage,
+  parseWidgetRouterParamsFromWant,
+  sanitizeWidgetSnapshot,
+  selectWidgetVideosForOffset,
+  visibleVideoCountForDimension,
+  widgetDataSourceBadge,
+  widgetDataSourceLabel
+} from '../entry/src/main/ets/widget/WidgetProtocol.ets';
 
 import {
   buildBatchImageSaveSummary,
@@ -2084,6 +2133,30 @@ import {
 } from '../entry/src/main/ets/common/ExitConfirmPolicy.ets';
 import { matchSettingsSearchRank, SETTINGS_SEARCH_INDEX, SIMPLE_SETTINGS_GROUPS } from '../entry/src/main/ets/feature/settings/SettingsRegistry.ets';
 import {
+  SLEEP_TIMER_AFTER_CURRENT,
+  SLEEP_TIMER_EXTEND_MINUTES,
+  SLEEP_TIMER_LIVE_PRESETS,
+  SLEEP_TIMER_MAX_MINUTES,
+  SLEEP_TIMER_MIN_MINUTES,
+  SLEEP_TIMER_OFF,
+  SLEEP_TIMER_VOD_PRESETS,
+  adjustSleepDraftMinutes,
+  computeExtendedSleepState,
+  computeSleepDeadlineMs,
+  computeSleepRemainSec,
+  formatSleepBadgeText,
+  formatSleepCountdown,
+  formatSleepSetToast,
+  formatSleepStatusSummary,
+  hasSleepDeadlineExpired,
+  isCustomSleepMinutes,
+  normalizeSleepTimerMinutes,
+  parseSleepCustomMinutes,
+  resolveSleepPresets,
+  shouldConsumeAfterCurrentStop,
+  sleepPresetLabel
+} from '../entry/src/main/ets/core/player/SleepTimerRules.ets';
+import {
   CENTER_SWIPE_FS_MODES,
   SETTINGS_QUICK_GUIDE_CHIPS,
   formatCenterSwipeFsPillLabel,
@@ -2256,6 +2329,7 @@ import {
   DYN_DRAG_PREWARM_CANCEL_SLOP_VP,
   DYN_EMPTY_CACHE_TTL_MS,
   DYN_FOLLOW_LOADING_WATCHDOG_MS,
+  DYN_FOLLOW_SKELETON_MAX_MS,
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
@@ -2266,7 +2340,9 @@ import {
   evaluateDynamicSwipeRelease,
   followSwipeCommitThresholdVp,
   isDynamicEmptyCacheFresh,
+  needsActiveWindowExpansion,
   normalizeDynamicSwipeMode,
+  reconcileDynamicUpIndexByMid,
   resolveDynamicSlotViewPhase,
   resolveDynamicSwipeTarget,
   resolveDynamicViewportWindowPolicy,
@@ -2276,8 +2352,12 @@ import {
   shouldCancelTouchPrewarmByMove,
   shouldDeferFollowNeighborUiUpdate,
   shouldPlayDynamicSwipeHaptic,
+  shouldRecoverStrandedFollowSkeleton,
+  shouldReuseAdoptedNeighborWindows,
   shouldReusePreparedFollowNeighbor,
-  shouldSkipDynamicFeedFallbackOnError
+  shouldSkipDynamicFeedFallbackOnError,
+  shouldSkipDynamicFeedFallbackOnTransportError,
+  shouldSkipWbiSpaceFallbackOnRiskControl
 } from '../entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets';
 import {
   ACTION_BAR_COIN,
@@ -48296,5 +48376,761 @@ describe('Suite 256: ContinuationLifecyclePolicy, EntryAbility Cold-Start Restor
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 257: Global Wall-Clock Sleep Timer Across Player, Story, Live, InAppPip, Listen & Settings (#645)
+// ============================================================================
+describe('Suite 257: Global Wall-Clock Sleep Timer Across Player, Story, Live, InAppPip, Listen & Settings (#645)', () => {
+  it('enforces live vs VOD presets, custom minute bounds, wall-clock drift immunity & +10m extension (#645)', () => {
+    assert.deepEqual(resolveSleepPresets(false), SLEEP_TIMER_VOD_PRESETS);
+    assert.deepEqual(resolveSleepPresets(true), SLEEP_TIMER_LIVE_PRESETS);
+    assert.equal(SLEEP_TIMER_VOD_PRESETS.includes(SLEEP_TIMER_AFTER_CURRENT), true);
+    assert.equal(SLEEP_TIMER_LIVE_PRESETS.includes(SLEEP_TIMER_AFTER_CURRENT), false, 'live presets must exclude after-current (-1)');
+
+    // Normalization: live never accepts -1, VOD preserves -1, countdown clamps 1..1440
+    assert.equal(normalizeSleepTimerMinutes(-1, false), SLEEP_TIMER_AFTER_CURRENT);
+    assert.equal(normalizeSleepTimerMinutes(-1, true), SLEEP_TIMER_OFF);
+    assert.equal(normalizeSleepTimerMinutes(0, false), SLEEP_TIMER_OFF);
+    assert.equal(normalizeSleepTimerMinutes(-99, false), SLEEP_TIMER_OFF);
+    assert.equal(normalizeSleepTimerMinutes(NaN, false), SLEEP_TIMER_OFF);
+    assert.equal(normalizeSleepTimerMinutes(30.9, false), 30);
+    assert.equal(normalizeSleepTimerMinutes(9999, false), SLEEP_TIMER_MAX_MINUTES);
+
+    // Custom input parsing & draft stepping
+    assert.equal(parseSleepCustomMinutes('1'), SLEEP_TIMER_MIN_MINUTES);
+    assert.equal(parseSleepCustomMinutes('1440'), SLEEP_TIMER_MAX_MINUTES);
+    assert.equal(parseSleepCustomMinutes(' 45 '), 45);
+    assert.equal(parseSleepCustomMinutes('0'), -1);
+    assert.equal(parseSleepCustomMinutes('1441'), -1);
+    assert.equal(parseSleepCustomMinutes('abc'), -1);
+    assert.equal(parseSleepCustomMinutes('12.5'), -1);
+
+    assert.equal(adjustSleepDraftMinutes('', 15, 45), 60);
+    assert.equal(adjustSleepDraftMinutes('10', -15, 45), 1);
+    assert.equal(adjustSleepDraftMinutes('1435', 15, 45), 1440);
+    assert.equal(isCustomSleepMinutes(25, false), true);
+    assert.equal(isCustomSleepMinutes(30, false), false);
+    assert.equal(isCustomSleepMinutes(-1, false), false);
+
+    // Wall-clock deadline math: immune to screen-off / background setInterval throttling
+    const t0 = 1_700_000_000_000;
+    const deadline = computeSleepDeadlineMs(30, t0);
+    assert.equal(deadline, t0 + 30 * 60_000);
+    assert.equal(computeSleepRemainSec(deadline, t0), 1800);
+    assert.equal(computeSleepRemainSec(deadline, t0 + 15 * 60_000 + 200), 900);
+    assert.equal(computeSleepRemainSec(deadline, deadline - 1), 1);
+    assert.equal(computeSleepRemainSec(deadline, deadline), 0);
+    assert.equal(hasSleepDeadlineExpired(30, deadline, deadline - 1), false);
+    assert.equal(hasSleepDeadlineExpired(30, deadline, deadline), true);
+    assert.equal(hasSleepDeadlineExpired(30, deadline, deadline + 600_000), true, 'overdue wakeup must immediately expire');
+    assert.equal(hasSleepDeadlineExpired(-1, 0, t0), false);
+    assert.equal(hasSleepDeadlineExpired(0, deadline, deadline + 1), false);
+
+    // +10 min extension & 24h ceiling cap
+    const ext = computeExtendedSleepState(30, deadline, SLEEP_TIMER_EXTEND_MINUTES, t0 + 5 * 60_000);
+    assert.equal(ext.addedMinutes, 10);
+    assert.equal(ext.remainSec, 35 * 60);
+    assert.equal(ext.modeMin, 35);
+
+    const capped = computeExtendedSleepState(1440, t0 + 1440 * 60_000, 10, t0);
+    assert.equal(capped.addedMinutes, 0);
+    assert.equal(capped.remainSec, 1440 * 60);
+
+    const freshExt = computeExtendedSleepState(0, 0, 10, t0);
+    assert.equal(freshExt.modeMin, 10);
+    assert.equal(freshExt.remainSec, 600);
+
+    // After-current stop gate & formatting
+    assert.equal(shouldConsumeAfterCurrentStop(-1, false), true);
+    assert.equal(shouldConsumeAfterCurrentStop(-1, true), false);
+    assert.equal(shouldConsumeAfterCurrentStop(30, false), false);
+
+    assert.equal(formatSleepCountdown(0), '00:00');
+    assert.equal(formatSleepCountdown(65), '01:05');
+    assert.equal(formatSleepCountdown(3661), '1:01:01');
+    assert.equal(sleepPresetLabel(0, false), '不开启');
+    assert.equal(sleepPresetLabel(-1, false), '播完当前');
+    assert.equal(sleepPresetLabel(-1, true), '播完本曲');
+    assert.equal(sleepPresetLabel(45, false), '45 分钟');
+    assert.equal(formatSleepBadgeText(0, 0, false), '');
+    assert.equal(formatSleepBadgeText(-1, 0, false), '播完即停');
+    assert.equal(formatSleepBadgeText(-1, 0, true), '播完本曲');
+    assert.equal(formatSleepBadgeText(15, 900, false), '15:00');
+    assert.equal(formatSleepStatusSummary(0, 0, false), '未开启');
+    assert.equal(formatSleepStatusSummary(-1, 0, false), '播完当前视频后停止');
+    assert.equal(formatSleepStatusSummary(-1, 0, true), '播完当前曲目后停止');
+    assert.equal(formatSleepStatusSummary(15, 895, false), '剩余 14:55 后停止');
+    assert.ok(formatSleepSetToast(30, false).includes('30 分钟'));
+    assert.ok(formatSleepSetToast(0, false).includes('关闭'));
+  });
+
+  it('indexes sleep timer in Settings search & wires global engine across all playback surfaces with zero Emoji (#645)', () => {
+    const sleepEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_sleep_timer');
+    assert.ok(sleepEntry, 'sr_sleep_timer must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(sleepEntry!.route, 'settings_player');
+    assert.equal(sleepEntry!.anchorId, 'sleep_timer');
+    for (const q of ['定时', '定时关闭', '定时停止', '睡眠定时', '自动停止', '定时暂停', '睡前']) {
+      assert.ok(matchSettingsSearchRank(sleepEntry!, q, false, false) > 0, `query "${q}" must match sr_sleep_timer`);
+    }
+    const playGroup = SIMPLE_SETTINGS_GROUPS.flatMap((g) => g.items).find((it) => it.id === 'play_settings');
+    assert.ok(playGroup && (playGroup.subtitle ?? '').includes('定时关闭'), 'play_settings subtitle must mention 定时关闭');
+
+    const readSrc = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = readSrc('entry/src/main/ets/core/player/SleepTimerRules.ets');
+    const mgrSrc = readSrc('entry/src/main/ets/core/player/SleepTimerManager.ets');
+    const sheetSrc = readSrc('entry/src/main/ets/common/SleepTimerSheet.ets');
+    const storageSrc = readSrc('entry/src/main/ets/common/StorageKeys.ets');
+    const avSrc = readSrc('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const castSrc = readSrc('entry/src/main/ets/core/cast/CastManager.ets');
+    const audioMgrSrc = readSrc('entry/src/main/ets/core/player/AudioPlayerManager.ets');
+    const abilitySrc = readSrc('entry/src/main/ets/entryability/EntryAbility.ets');
+    const moreSrc = readSrc('entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets');
+    const playerSrc = readSrc('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = readSrc('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const storyMoreSrc = readSrc('entry/src/main/ets/feature/story/StoryMoreSheet.ets');
+    const storySrc = readSrc('entry/src/main/ets/feature/story/StoryPage.ets');
+    const pipSrc = readSrc('entry/src/main/ets/common/InAppPip.ets');
+    const audioPageSrc = readSrc('entry/src/main/ets/feature/listen/AudioPlayerPage.ets');
+    const listenSrc = readSrc('entry/src/main/ets/feature/listen/ListenTabPage.ets');
+    const settingsPlayerSrc = readSrc('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+
+    // Storage keys & acyclic core runtime hooks
+    assert.equal(storageSrc.includes("SLEEP_TIMER_MODE: string = 'sleepTimerMode'"), true);
+    assert.equal(storageSrc.includes("SLEEP_TIMER_REMAIN_SEC: string = 'sleepTimerRemainSec'"), true);
+    assert.equal(storageSrc.includes("SLEEP_TIMER_DEADLINE_MS: string = 'sleepTimerDeadlineMs'"), true);
+    assert.equal(mgrSrc.includes("from './AvPlayerController'"), false, 'SleepTimerManager must stay acyclic (no direct AvPlayerController import)');
+    assert.equal(mgrSrc.includes("from './AudioPlayerManager'"), false, 'SleepTimerManager must stay acyclic (no direct AudioPlayerManager import)');
+    assert.equal(avSrc.includes('SleepTimerManager.shared().checkDeadlineThrottled()'), true);
+    assert.equal(avSrc.includes('static pauseActivePlayback(): boolean'), true);
+    assert.equal(castSrc.includes('async pauseIfPlaying(): Promise<void>'), true);
+    assert.equal(audioMgrSrc.includes('SleepTimerManager.shared().consumeAfterCurrentStop(false, true)'), true);
+    assert.equal(audioMgrSrc.includes('SleepTimerManager.shared().setTimer(minutes, false, true, true)'), true);
+    assert.equal(abilitySrc.includes("SleepTimerManager.shared().registerStopHandler('core_av_player'"), true);
+    assert.equal(abilitySrc.includes("SleepTimerManager.shared().registerStopHandler('core_audio_player'"), true);
+    assert.equal(abilitySrc.includes("SleepTimerManager.shared().registerStopHandler('core_cast_manager'"), true);
+    assert.equal(abilitySrc.includes('SleepTimerManager.shared().reconcileNow()'), true);
+    assert.equal(abilitySrc.includes('SleepTimerManager.shared().dispose()'), true);
+
+    // Player, Live, Story, InAppPip, Listen, Settings integration & semantic IDs
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_sleep_quick_card' : 'player_more_sleep_quick_card'"), true);
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_sleep_timer_tile' : 'player_more_sleep_timer_tile'"), true);
+    assert.equal(moreSrc.includes('resolveSleepPresets(this.isLive)'), true);
+    assert.equal(playerSrc.includes('SleepTimerSheetHost'), true);
+    assert.equal(playerSrc.includes("pillId: 'player_top_sleep_pill'"), true);
+    assert.equal(playerSrc.includes('showSleepPillInSecondRow()'), true);
+    assert.equal(playerSrc.includes('SleepTimerManager.shared().consumeAfterCurrentStop('), true);
+    assert.equal(playerSrc.includes('this.clearSleepTimer()'), false, 'PlayerPage must not wipe global sleep timer on exit/PiP');
+    assert.equal(liveSrc.includes('SleepTimerSheetHost'), true);
+    assert.equal(liveSrc.includes("pillId: 'live_top_sleep_pill'"), true);
+    assert.equal(liveSrc.includes('SleepTimerManager.shared().setTimer(mins, true, false, false)'), true);
+    assert.equal(storyMoreSrc.includes(".id('story_more_sleep_timer_btn')"), true);
+    assert.equal(storySrc.includes('SleepTimerSheetHost'), true);
+    assert.equal(storySrc.includes("pillId: 'story_top_sleep_pill'"), true);
+    assert.equal(storySrc.includes('SleepTimerManager.shared().consumeAfterCurrentStop(false, false)'), true);
+    assert.equal(pipSrc.includes('SleepTimerManager.shared().consumeAfterCurrentStop('), true);
+    assert.equal(pipSrc.includes(".id('pip_sleep_badge')"), true);
+    assert.equal(audioPageSrc.includes("idPrefix: 'audio_sleep_sheet'"), true);
+    assert.equal(listenSrc.includes("idPrefix: 'listen_sleep_sheet'"), true);
+    assert.equal(settingsPlayerSrc.includes(".id('settings_player_sleep_timer_row')"), true);
+    assert.equal(settingsPlayerSrc.includes("idPrefix: 'settings_sleep_sheet'"), true);
+
+    // Zero literal Emoji across all new modules
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SleepTimerRules.ets', rulesSrc],
+      ['SleepTimerManager.ets', mgrSrc],
+      ['SleepTimerSheet.ets', sheetSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 258: AMOLED Pure-Black Toggle Rollback Fix, SettingsSwitch State Machine & 9-Page NavDestination Sweep (#646)
+// ============================================================================
+describe('Suite 258: AMOLED Pure-Black Toggle Rollback Fix, SettingsSwitch State Machine & 9-Page NavDestination Sweep (#646)', () => {
+  it('syncs local isOn before dispatch and suppresses disabled / redundant callbacks (#646)', () => {
+    const turnOn = evaluateSettingsSwitchChange(true, false, false);
+    assert.equal(turnOn.shouldDispatch, true);
+    assert.equal(turnOn.nextLocalIsOn, true);
+
+    const echoOn = evaluateSettingsSwitchChange(true, turnOn.nextLocalIsOn, false);
+    assert.equal(echoOn.shouldDispatch, false);
+    assert.equal(echoOn.nextLocalIsOn, true);
+
+    const turnOff = evaluateSettingsSwitchChange(false, true, false);
+    assert.equal(turnOff.shouldDispatch, true);
+    assert.equal(turnOff.nextLocalIsOn, false);
+
+    const blockedOn = evaluateSettingsSwitchChange(true, false, true);
+    assert.equal(blockedOn.shouldDispatch, false);
+    assert.equal(blockedOn.nextLocalIsOn, false);
+    const blockedOff = evaluateSettingsSwitchChange(false, true, true);
+    assert.equal(blockedOff.shouldDispatch, false);
+    assert.equal(blockedOff.nextLocalIsOn, true);
+  });
+
+  it('keeps StorageKeys.ACCENT_COLOR invariant across pureBlackDark toggles while updating on themeDark / accentId (#646)', () => {
+    resetThemeAppearanceCacheForTest();
+    AppStorage.delete(StorageKeys.APPEARANCE_SNAP);
+    AppStorage.delete(StorageKeys.THEME_PALETTE);
+    AppStorage.delete(StorageKeys.ACCENT_COLOR);
+
+    assert.equal(
+      publishThemeAppearancePatch({ themeMode: 'auto', themeDark: true, pureBlackDark: false, accentId: 'pink' }),
+      true
+    );
+    const accentBefore = AppStorage.get(StorageKeys.ACCENT_COLOR);
+    assert.equal(accentBefore, '#FF80A6');
+    assert.equal(AppStorage.get(StorageKeys.THEME_PALETTE).bg, '#0B0D12');
+
+    assert.equal(publishThemeAppearancePatch({ pureBlackDark: true }), true);
+    assert.equal(AppStorage.get(StorageKeys.THEME_PALETTE).bg, '#000000');
+    assert.equal(AppStorage.get(StorageKeys.THEME_PALETTE).pureBlackDark, true);
+    assert.equal(AppStorage.get(StorageKeys.ACCENT_COLOR), accentBefore);
+
+    assert.equal(publishThemeAppearancePatch({ pureBlackDark: false }), true);
+    assert.equal(AppStorage.get(StorageKeys.THEME_PALETTE).bg, '#0B0D12');
+    assert.equal(AppStorage.get(StorageKeys.ACCENT_COLOR), accentBefore);
+
+    assert.equal(publishThemeAppearancePatch({ accentId: 'blue' }), true);
+    assert.equal(AppStorage.get(StorageKeys.ACCENT_COLOR), '#5B8CFF');
+    assert.equal(publishThemeAppearancePatch({ themeDark: false }), true);
+    assert.equal(AppStorage.get(StorageKeys.ACCENT_COLOR), '#2F6BFF');
+  });
+
+  it('guards SettingsSwitch narrow accentColor link, local sync-before-dispatch, whole-repo 9-page NavDestination transparency & zero Emoji (#646)', () => {
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const themeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Theme.ets'), 'utf8');
+    const themeAppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ThemeAppearance.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsSwitchRules.ets'), 'utf8');
+    const widgetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsWidgets.ets'), 'utf8');
+    const appearSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("ACCENT_COLOR: string = 'accentColor'"), true);
+    assert.equal(themeSrc.includes('StorageKeys.ACCENT_COLOR'), true);
+    assert.equal(themeAppSrc.includes('StorageKeys.ACCENT_COLOR'), true);
+
+    const switchIdx = widgetsSrc.indexOf('export struct SettingsSwitch');
+    const toggleRowIdx = widgetsSrc.indexOf('export struct SettingsToggleRow');
+    assert.ok(switchIdx >= 0 && toggleRowIdx > switchIdx, 'SettingsSwitch struct must precede SettingsToggleRow');
+    const switchBlock = widgetsSrc.slice(switchIdx, toggleRowIdx);
+
+    assert.equal(switchBlock.includes('@StorageLink(StorageKeys.ACCENT_COLOR) accentColor: string'), true);
+    assert.equal(switchBlock.includes('StorageKeys.THEME_PALETTE'), false, 'SettingsSwitch must not subscribe to full THEME_PALETTE');
+    assert.equal(switchBlock.includes('.selectedColor(this.accentColor)'), true);
+    assert.equal(switchBlock.includes('evaluateSettingsSwitchChange(val, this.isOn, this.disabled)'), true);
+    assert.ok(
+      switchBlock.indexOf('this.isOn = decision.nextLocalIsOn;') < switchBlock.indexOf('this.onChanged(val);'),
+      'SettingsSwitch must sync local isOn before invoking onChanged(val)'
+    );
+
+    assert.equal(appearSrc.includes(".id('settings_appearance_pure_black_dark_toggle')"), true);
+
+    // Whole-repo sibling sweep: ALL 9 Settings pages with NavDestination.title must keep outer NavDestination transparent
+    // while keeping reactive pal.bg on their full-bleed inner root container.
+    const sweptSettingsPages = [
+      'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets',
+      'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsBlacklistPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsSearchPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWebDavPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWechatSharePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsDesktopWidgetPage.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of sweptSettingsPages) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      const matches = [...src.matchAll(/\.ignoreLayoutSafeArea\([\s\S]{0,240}?\.backgroundColor\(([^)]+)\)/g)];
+      assert.ok(matches.length > 0, rel + ' must configure NavDestination ignoreLayoutSafeArea + backgroundColor');
+      for (const m of matches) {
+        assert.equal(
+          m[1].trim(),
+          'Color.Transparent',
+          rel + ' outer NavDestination must use Color.Transparent instead of ' + m[1].trim()
+        );
+      }
+      assert.equal(src.includes('.backgroundColor(this.pal.bg)'), true, rel + ' inner root container must keep reactive pal.bg');
+    }
+
+    for (const [name, src] of [
+      ['StorageKeys.ets', keysSrc],
+      ['Theme.ets', themeSrc],
+      ['ThemeAppearance.ets', themeAppSrc],
+      ['SettingsSwitchRules.ets', rulesSrc],
+      ['SettingsWidgets.ets', widgetsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 259: Dynamic Dual-Slot Anti-Residual-Skeleton, Portal Reconcile & Window Expansion Guard (#649)
+// ============================================================================
+describe('Suite 259: Dynamic Dual-Slot Anti-Residual-Skeleton, Portal Reconcile & Window Expansion Guard (#649)', () => {
+  it('reconciles follow swipe target indices stably by mid across portal upList reorders', () => {
+    assert.equal(reconcileDynamicUpIndexByMid([101, 202, 303], 0, 2), 0);
+    assert.equal(reconcileDynamicUpIndexByMid([101, 202, 303], 202, 1), 2);
+    assert.equal(reconcileDynamicUpIndexByMid([303, 101, 202], 202, 2), 3);
+    assert.equal(reconcileDynamicUpIndexByMid([101, 303], 202, 2), -1);
+    assert.equal(reconcileDynamicUpIndexByMid([101, 303], -1, 1), 1);
+    assert.equal(reconcileDynamicUpIndexByMid([101, 303], -1, 5), -1);
+  });
+
+  it('detects stranded follow skeleton states and bounds skeleton grace before demoting to spinner', () => {
+    assert.ok(DYN_FOLLOW_SKELETON_MAX_MS >= 1000 && DYN_FOLLOW_SKELETON_MAX_MS <= 3000);
+    assert.ok(DYN_FOLLOW_SKELETON_MAX_MS < DYN_FOLLOW_LOADING_WATCHDOG_MS);
+
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, true, 0, true, false, false), true);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, true, 0, true, true, false), false);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, true, 0, true, false, true), false);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, true, 5, true, false, false), false);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, false, 0, true, false, false), false);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(false, true, 0, true, false, false), false);
+    assert.equal(shouldRecoverStrandedFollowSkeleton(true, true, 0, false, false, false), false);
+  });
+
+  it('rejects zero-bottom-spacer preview windows on adopt and detects compact windows needing re-expansion', () => {
+    assert.equal(
+      shouldReuseAdoptedNeighborWindows([12], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }]),
+      false
+    );
+    assert.equal(
+      shouldReuseAdoptedNeighborWindows([12], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 2400 }]),
+      true
+    );
+    assert.equal(
+      shouldReuseAdoptedNeighborWindows([2], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }]),
+      true
+    );
+    assert.equal(
+      shouldReuseAdoptedNeighborWindows([6, 6], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }, { startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }]),
+      false
+    );
+
+    assert.equal(
+      needsActiveWindowExpansion([12], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }]),
+      true
+    );
+    assert.equal(
+      needsActiveWindowExpansion([12], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 2400 }]),
+      true
+    );
+    assert.equal(
+      needsActiveWindowExpansion([12], [{ startIdx: 0, endIdx: 6, bottomSpacerVp: 1400 }]),
+      false
+    );
+    assert.equal(
+      needsActiveWindowExpansion([2], [{ startIdx: 0, endIdx: 2, bottomSpacerVp: 0 }]),
+      false
+    );
+  });
+
+  it('aborts serial fallback storms on transport errors and bypasses redundant WBI space retries on risk control', () => {
+    assert.equal(shouldSkipDynamicFeedFallbackOnTransportError(false, -1, 0), true);
+    assert.equal(shouldSkipDynamicFeedFallbackOnTransportError(true, 0, 200), false);
+    assert.equal(shouldSkipDynamicFeedFallbackOnTransportError(false, -352, 200), false);
+    assert.equal(shouldSkipDynamicFeedFallbackOnTransportError(false, -1, 412), false);
+
+    assert.equal(shouldSkipWbiSpaceFallbackOnRiskControl(-352, 200), true);
+    assert.equal(shouldSkipWbiSpaceFallbackOnRiskControl(-412, 200), true);
+    assert.equal(shouldSkipWbiSpaceFallbackOnRiskControl(-1, 412), true);
+    assert.equal(shouldSkipWbiSpaceFallbackOnRiskControl(-509, 200), false);
+    assert.equal(shouldSkipWbiSpaceFallbackOnRiskControl(0, 200), false);
+  });
+
+  it('wires #649 anti-residual-skeleton, portal reconciliation, window recovery & API fast-abort cleanly with zero Emoji', () => {
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const polSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+
+    assert.equal(dynTabSrc.includes('followSkeletonDemoteTimer'), true);
+    assert.equal(dynTabSrc.includes('DYN_FOLLOW_SKELETON_MAX_MS'), true);
+    assert.equal(dynTabSrc.includes('reconcileFollowTargetsAfterUpListUpdate('), true);
+    assert.equal(dynTabSrc.includes('recoverStrandedFollowSkeletonIfNeeded('), true);
+    assert.equal(dynTabSrc.includes('shouldReuseAdoptedNeighborWindows('), true);
+    assert.equal(dynTabSrc.includes('ensureActiveWindowExpandedIfNeeded('), true);
+    assert.equal(dynTabSrc.includes('this.followLoadingSkeletonOn = sameNeighborSlot;'), true);
+    assert.equal(dynTabSrc.includes('prevNeighborDir !== decision.dir'), true);
+
+    const commitStart = dynTabSrc.indexOf('private commitFollowSwitch(');
+    const guardIdx = dynTabSrc.indexOf('if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx)', commitStart);
+    const clearWdIdx = dynTabSrc.indexOf('this.clearFollowLoadingWatchdog();', commitStart);
+    assert.ok(commitStart > 0 && guardIdx > commitStart && clearWdIdx > guardIdx);
+
+    assert.equal(apiSrc.includes('shouldSkipDynamicFeedFallbackOnTransportError('), true);
+    assert.equal(apiSrc.includes('shouldSkipWbiSpaceFallbackOnRiskControl('), true);
+    assert.equal(apiSrc.includes('skipWbiSpace: boolean = false'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['DynamicSwipePolicy.ets', polSrc],
+      ['BiliDynamicApi.ets', apiSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 260: HarmonyOS Native Desktop Service Widgets (Rcmd + Quick Cards, #650)
+// ============================================================================
+describe('Suite 260: HarmonyOS Native Desktop Service Widgets (Rcmd + Quick Cards, #650)', () => {
+  it('verifies WidgetProtocol dimension normalization, cover thumbnail URL normalization, formatters & openFormManager specs (#650)', () => {
+    assert.equal(normalizeWidgetDataSource('popular'), WIDGET_DATA_SOURCE_POPULAR);
+    assert.equal(normalizeWidgetDataSource('AUTO'), WIDGET_DATA_SOURCE_AUTO);
+    assert.equal(normalizeWidgetDataSource('unknown'), WIDGET_DATA_SOURCE_AUTO);
+    assert.equal(widgetDataSourceLabel(WIDGET_DATA_SOURCE_AUTO), '智能跟随首页推荐');
+    assert.equal(widgetDataSourceLabel(WIDGET_DATA_SOURCE_POPULAR), '全站热门');
+    assert.equal(widgetDataSourceBadge(WIDGET_DATA_SOURCE_AUTO), '精选推荐');
+    assert.equal(widgetDataSourceBadge(WIDGET_DATA_SOURCE_POPULAR), '全站热门');
+
+    assert.equal(normalizeWidgetDimension(WIDGET_DIM_CODE_2X2), WIDGET_DIM_2X2);
+    assert.equal(normalizeWidgetDimension(WIDGET_DIM_CODE_2X4), WIDGET_DIM_2X4);
+    assert.equal(normalizeWidgetDimension(WIDGET_DIM_CODE_4X4), WIDGET_DIM_4X4);
+    assert.equal(normalizeWidgetDimension('2x2'), WIDGET_DIM_2X2);
+    assert.equal(normalizeWidgetDimension('4*4'), WIDGET_DIM_4X4);
+    assert.equal(normalizeWidgetDimension('invalid', WIDGET_DIM_2X4), WIDGET_DIM_2X4);
+
+    assert.equal(dimensionCodeOf(WIDGET_DIM_2X2), 2);
+    assert.equal(dimensionCodeOf(WIDGET_DIM_2X4), 3);
+    assert.equal(dimensionCodeOf(WIDGET_DIM_4X4), 4);
+    assert.equal(visibleVideoCountForDimension(WIDGET_DIM_2X2), 1);
+    assert.equal(visibleVideoCountForDimension(WIDGET_DIM_2X4), 1);
+    assert.equal(visibleVideoCountForDimension(WIDGET_DIM_4X4), 3);
+
+    const rcmdSpec = buildOpenFormManagerSpec(WIDGET_FORM_RCMD, WIDGET_DIM_4X4);
+    assert.equal(rcmdSpec.bundleName, WIDGET_BUNDLE_NAME);
+    assert.equal(rcmdSpec.moduleName, WIDGET_MODULE_NAME);
+    assert.equal(rcmdSpec.abilityName, WIDGET_ABILITY_NAME);
+    assert.equal(rcmdSpec.formName, WIDGET_FORM_RCMD);
+    assert.equal(rcmdSpec.dimensionCode, 4);
+
+    const quickSpec = buildOpenFormManagerSpec(WIDGET_FORM_QUICK, WIDGET_DIM_4X4);
+    assert.equal(quickSpec.formName, WIDGET_FORM_QUICK);
+    assert.equal(quickSpec.dimensionCode, 3);
+
+    assert.equal(
+      normalizeWidgetCoverUrl('http://i0.hdslb.com/bfs/archive/abc123.jpg'),
+      'https://i0.hdslb.com/bfs/archive/abc123.jpg@480w_300h_1c.jpg'
+    );
+    assert.equal(
+      normalizeWidgetCoverUrl('//i1.hdslb.com/bfs/archive/xyz.png@100w_100h.webp'),
+      'https://i1.hdslb.com/bfs/archive/xyz.png@480w_300h_1c.jpg'
+    );
+    assert.equal(normalizeWidgetCoverUrl('ftp://invalid.com/a.jpg'), '');
+
+    assert.equal(formatWidgetViewCount(0), '');
+    assert.equal(formatWidgetViewCount(9820), '9820');
+    assert.equal(formatWidgetViewCount(125400), '12.5万');
+    assert.equal(formatWidgetViewCount(100000000), '1亿');
+    assert.equal(formatWidgetDuration(0), '');
+    assert.equal(formatWidgetDuration(342), '05:42');
+    assert.equal(formatWidgetDuration(3725), '1:02:05');
+    assert.match(formatWidgetUpdatedTime(Date.UTC(2026, 0, 1, 8, 5)), /^\d{2}:\d{2}$/);
+  });
+
+  it('verifies Bilibili popular & hot-search parsers, cyclic pagination, flat payloads & router/message codecs (#650)', () => {
+    const popJson = JSON.stringify({
+      code: 0,
+      data: {
+        list: [
+          {
+            bvid: 'BV1xx411c7mD',
+            aid: 170001,
+            cid: 279786,
+            title: '测试热门视频一',
+            pic: 'http://i0.hdslb.com/bfs/archive/one.jpg',
+            owner: { name: '测试UP甲' },
+            stat: { view: 523000 },
+            duration: 425,
+            rcmd_reason: { content: '百万播放' }
+          },
+          {
+            bvid: 'BV1xx411c7mD',
+            aid: 170001,
+            cid: 279786,
+            title: '重复项',
+            pic: '',
+            owner: { name: '重复' },
+            stat: { view: 1 },
+            duration: 10
+          },
+          {
+            bvid: 'INVALID',
+            title: '非法BV',
+            owner: { name: '无' }
+          },
+          {
+            bvid: 'BV1GJ411x7h7',
+            aid: 80433022,
+            cid: 137649199,
+            title: '测试热门视频二',
+            pic: '//i2.hdslb.com/bfs/archive/two.webp',
+            owner: { name: '测试UP乙' },
+            stat: { view: 1840000 },
+            duration: 213,
+            tname: '音乐'
+          }
+        ]
+      }
+    });
+    const vids = parseBiliPopularForWidget(popJson);
+    assert.equal(vids.length, 2);
+    assert.equal(vids[0].bvid, 'BV1xx411c7mD');
+    assert.equal(vids[0].coverUrl, 'https://i0.hdslb.com/bfs/archive/one.jpg@480w_300h_1c.jpg');
+    assert.equal(vids[0].badge, '百万播放');
+    assert.equal(vids[1].bvid, 'BV1GJ411x7h7');
+    assert.equal(vids[1].badge, '音乐');
+
+    const page0 = selectWidgetVideosForOffset(vids, 0, 1);
+    assert.equal(page0[0].bvid, 'BV1xx411c7mD');
+    const nextOff = advanceWidgetPageOffset(0, vids.length, 1);
+    assert.equal(nextOff, 1);
+    assert.equal(selectWidgetVideosForOffset(vids, nextOff, 1)[0].bvid, 'BV1GJ411x7h7');
+    assert.equal(advanceWidgetPageOffset(1, vids.length, 1), 0);
+
+    const hotJson = JSON.stringify({
+      code: 0,
+      data: {
+        trending: {
+          list: [
+            { keyword: '推广广告', show_name: '推广广告', is_commercial: 1 },
+            { keyword: '鸿蒙NEXT', show_name: '鸿蒙原生卡片上线', icon: 'https://i0.hdslb.com/hot.png' },
+            { keyword: '番剧导视', show_name: '十月新番导视', icon: 'https://i0.hdslb.com/new.png' }
+          ]
+        }
+      }
+    });
+    const hots = parseBiliHotSearchForWidget(hotJson);
+    assert.equal(hots.length, 2);
+    assert.equal(hots[0].keyword, '鸿蒙NEXT');
+    assert.equal(hots[0].badge, '热');
+    assert.equal(hots[1].keyword, '番剧导视');
+    assert.equal(hots[1].badge, '新');
+
+    const rcmdPayload = buildRcmdCardPayload(
+      WIDGET_DIM_2X4,
+      vids,
+      { BV1xx411c7mD: 'wc_token_1' },
+      Date.now(),
+      false,
+      WIDGET_DATA_SOURCE_AUTO
+    );
+    assert.equal(rcmdPayload['dimension'], WIDGET_DIM_2X4);
+    assert.equal(rcmdPayload['hasData'], true);
+    assert.equal(rcmdPayload['v0Bvid'], 'BV1xx411c7mD');
+    assert.equal(rcmdPayload['v0HasCover'], true);
+    assert.equal(rcmdPayload['v0CoverKey'], 'wc_token_1');
+    assert.equal(rcmdPayload['v0View'], '52.3万');
+    assert.equal(rcmdPayload['v0Dur'], '07:05');
+
+    const quickPayload = buildQuickCardPayload(WIDGET_DIM_2X4, hots, Date.now(), false);
+    assert.equal(quickPayload['dimension'], WIDGET_DIM_2X4);
+    assert.equal(quickPayload['hasHot'], true);
+    assert.equal(quickPayload['h0Keyword'], '鸿蒙NEXT');
+    assert.equal(quickPayload['h1Show'], '十月新番导视');
+
+    const videoRoute = parseWidgetRouterParamsFromWant({
+      params: JSON.stringify({
+        widgetAction: WIDGET_ACTION_VIDEO,
+        bvid: 'bv1xx411c7mD',
+        aid: 170001,
+        cid: 279786,
+        title: '测试',
+        ownerName: 'UP'
+      })
+    }, 7, 1000);
+    assert.ok(videoRoute !== null);
+    assert.equal(videoRoute!.action, WIDGET_ACTION_VIDEO);
+    assert.equal(videoRoute!.bvid, 'BV1xx411c7mD');
+    assert.equal(videoRoute!.aid, 170001);
+
+    const searchRoute = parseWidgetRouterParamsFromWant({
+      params: JSON.stringify({ widgetAction: WIDGET_ACTION_SEARCH, keyword: '鸿蒙NEXT' })
+    });
+    assert.equal(searchRoute!.action, WIDGET_ACTION_SEARCH);
+    assert.equal(searchRoute!.keyword, '鸿蒙NEXT');
+
+    const emptyVideoFallback = parseWidgetRouterParamsFromWant({
+      params: JSON.stringify({ widgetAction: WIDGET_ACTION_VIDEO, bvid: '' })
+    });
+    assert.equal(emptyVideoFallback!.action, WIDGET_ACTION_TAB_HOME);
+
+    for (const act of [WIDGET_ACTION_TAB_DYNAMIC, WIDGET_ACTION_WATCH_LATER, WIDGET_ACTION_HISTORY, WIDGET_ACTION_FAVORITES]) {
+      const parsed = parseWidgetRouterParamsFromWant({ params: JSON.stringify({ widgetAction: act }) });
+      assert.equal(parsed!.action, act);
+    }
+    assert.equal(parseWidgetRouterParamsFromWant({ params: JSON.stringify({ widgetAction: 'evil_unknown' }) }), null);
+
+    assert.equal(parseWidgetFormEventMessage(JSON.stringify({ widgetEvent: WIDGET_MSG_NEXT_RCMD }))!.action, WIDGET_MSG_NEXT_RCMD);
+    assert.equal(parseWidgetFormEventMessage(JSON.stringify({ action: WIDGET_MSG_REFRESH_RCMD }))!.action, WIDGET_MSG_REFRESH_RCMD);
+    assert.equal(parseWidgetFormEventMessage(JSON.stringify({ widgetEvent: WIDGET_MSG_REFRESH_HOT }))!.action, WIDGET_MSG_REFRESH_HOT);
+    assert.equal(
+      parseWidgetFormEventMessage('{"action":"next_rcmd","params":{"action":"next_rcmd"},"action":"message"}')!.action,
+      WIDGET_MSG_NEXT_RCMD
+    );
+    assert.equal(
+      parseWidgetFormEventMessage('{"widgetEvent":"refresh_hot","params":{"widgetEvent":"refresh_hot"},"action":"message"}')!.action,
+      WIDGET_MSG_REFRESH_HOT
+    );
+    assert.equal(parseWidgetFormEventMessage('{bad json'), null);
+
+    const snapJson = JSON.stringify({
+      version: 1,
+      updatedAtMs: 5000,
+      sourceMode: 'popular',
+      videos: vids,
+      hotItems: hots
+    });
+    const cleanSnap = sanitizeWidgetSnapshot(snapJson);
+    assert.equal(cleanSnap.videos.length, 2);
+    assert.equal(cleanSnap.hotItems.length, 2);
+    assert.equal(cleanSnap.sourceMode, WIDGET_DATA_SOURCE_POPULAR);
+    assert.equal(isWidgetSnapshotStale(0, 10000), true);
+    assert.equal(isWidgetSnapshotStale(10000, 15000, 60000), false);
+    assert.equal(isWidgetSnapshotStale(10000, 80000, 60000), true);
+  });
+
+  it('guards module.json5 extensionAbilities, form_config.json, dark/light resources, FormExtensionAbility import isolation, settings closed-loop & cross-ticket fusion (#650)', () => {
+    const modJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/module.json5'), 'utf8'));
+    assert.ok(Array.isArray(modJson.module.extensionAbilities), 'module.json5 must declare extensionAbilities');
+    const formExt = modJson.module.extensionAbilities.find((e: Record<string, unknown>) => e.name === 'EntryFormAbility');
+    assert.ok(formExt, 'EntryFormAbility must be declared in extensionAbilities');
+    assert.equal(formExt.type, 'form');
+    assert.equal(formExt.srcEntry, './ets/entryformability/EntryFormAbility.ets');
+    const formMeta = (formExt.metadata as Array<Record<string, string>>).find((m) => m.name === 'ohos.extension.form');
+    assert.ok(formMeta && formMeta.resource === '$profile:form_config');
+
+    const formCfg = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/profile/form_config.json'), 'utf8')
+    );
+    const forms: Array<Record<string, unknown>> = formCfg.forms;
+    assert.equal(forms.length, 2);
+    assert.equal(forms.filter((f) => f.isDefault === true).length, 1, 'exactly one form must have isDefault=true');
+    const rcmdForm = forms.find((f) => f.name === WIDGET_FORM_RCMD)!;
+    const quickForm = forms.find((f) => f.name === WIDGET_FORM_QUICK)!;
+    assert.ok(rcmdForm && quickForm);
+    assert.equal(rcmdForm.uiSyntax, 'arkts');
+    assert.equal(rcmdForm.isDynamic, true);
+    assert.equal(rcmdForm.resizable, true);
+    assert.deepEqual(rcmdForm.supportDimensions, ['2*2', '2*4', '4*4']);
+    assert.deepEqual(quickForm.supportDimensions, ['2*2', '2*4']);
+    for (const f of forms) {
+      const rel = String(f.src).replace(/^\.\//, '');
+      assert.equal(fs.existsSync(path.join(REPO_ROOT, 'entry/src/main', rel)), true, 'widget src must exist: ' + rel);
+    }
+
+    for (const strFile of ['entry/src/main/resources/base/element/string.json', 'entry/src/main/resources/zh_CN/element/string.json']) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, strFile), 'utf8'));
+      const map = new Map<string, string>(parsed.string.map((s: { name: string; value: string }) => [s.name, s.value]));
+      for (const k of [
+        'EntryFormAbility_label',
+        'EntryFormAbility_desc',
+        'widget_rcmd_display_name',
+        'widget_rcmd_desc',
+        'widget_quick_display_name',
+        'widget_quick_desc'
+      ]) {
+        assert.ok(map.has(k) && map.get(k)!.length > 0, strFile + ' missing string ' + k);
+      }
+      assert.ok(Buffer.byteLength(map.get('widget_rcmd_display_name')!, 'utf8') <= 30);
+      assert.ok(Buffer.byteLength(map.get('widget_quick_display_name')!, 'utf8') <= 30);
+    }
+    for (const colorFile of ['entry/src/main/resources/base/element/color.json', 'entry/src/main/resources/dark/element/color.json']) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, colorFile), 'utf8'));
+      const keys = new Set<string>(parsed.color.map((c: { name: string }) => c.name));
+      for (const k of [
+        'widget_bg', 'widget_surface', 'widget_surface_chip',
+        'widget_fg', 'widget_dim', 'widget_divider',
+        'widget_accent', 'widget_accent_soft', 'widget_cover_placeholder'
+      ]) {
+        assert.equal(keys.has(k), true, colorFile + ' missing color ' + k);
+      }
+    }
+
+    const formProcessFiles = [
+      'entry/src/main/ets/entryformability/EntryFormAbility.ets',
+      'entry/src/main/ets/widget/WidgetProtocol.ets',
+      'entry/src/main/ets/widget/WidgetDataStore.ets',
+      'entry/src/main/ets/widget/WidgetNetFetcher.ets',
+      'entry/src/main/ets/widget/pages/RcmdWidgetCard.ets',
+      'entry/src/main/ets/widget/pages/QuickWidgetCard.ets'
+    ];
+    const bannedPatterns = [
+      '@kit.MediaKit',
+      '@kit.AudioKit',
+      '@kit.CameraKit',
+      '@kit.BackgroundTasksKit',
+      'particleAbility',
+      'backgroundTaskManager',
+      'PrefsStore',
+      'BiliHttp',
+      'HomeRcmdCache'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of formProcessFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+      const importLines = src
+        .split(/\r?\n/)
+        .filter((line) => /^\s*import\b/.test(line))
+        .join('\n');
+      for (const banned of bannedPatterns) {
+        assert.equal(importLines.includes(banned), false, rel + ' must NOT import prohibited module: ' + banned);
+      }
+    }
+
+    const def = defaultAppSettings();
+    assert.equal(def.widgetDataSource, WIDGET_DATA_SOURCE_AUTO);
+    assert.equal(ALL_SIMPLE_SETTINGS_ITEMS.includes('desktop_widget'), true);
+    assert.equal(XIAOXING_VALID_SETTING_ROUTES.includes('settings_desktop_widget'), true);
+    assert.equal(classifyPrefsFieldDomain('widgetDataSource'), 'general');
+
+    const regHit = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_desktop_widget');
+    assert.ok(regHit && regHit.route === 'settings_desktop_widget');
+    assert.ok(matchSettingsSearchRank(regHit!, '桌面小卡片', false, true) > 0);
+    assert.ok(matchSettingsSearchRank(regHit!, '服务卡片', false, true) > 0);
+    assert.ok(matchSettingsSearchRank(regHit!, '桌面小组件', false, true) > 0);
+
+    const widgetPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDesktopWidgetPage.ets'), 'utf8');
+    const widgetBridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/widget/WidgetSyncBridge.ets'), 'utf8');
+    const entryAbilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const settingsPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const searchPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets'), 'utf8');
+
+    for (const [name, src] of [
+      ['SettingsDesktopWidgetPage.ets', widgetPageSrc],
+      ['WidgetSyncBridge.ets', widgetBridgeSrc],
+      ['EntryAbility.ets', entryAbilitySrc],
+      ['Index.ets', indexSrc],
+      ['SettingsPage.ets', settingsPageSrc],
+      ['SearchPage.ets', searchPageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(entryAbilitySrc.includes('parseWidgetRouterParamsFromWant'), true);
+    assert.equal(entryAbilitySrc.includes('WidgetSyncBridge.init(this.context)'), true);
+    assert.equal(entryAbilitySrc.includes('WidgetSyncBridge.dispose()'), true);
+    assert.equal(entryAbilitySrc.includes("pendingWidgetNav !== ''"), true);
+    assert.equal(indexSrc.includes("name === 'settings_desktop_widget'"), true);
+    assert.equal(indexSrc.includes('consumeWidgetNav'), true);
+    assert.equal(searchPageSrc.includes('WidgetSyncBridge.scheduleSyncHotSearch(list)'), true);
+    assert.equal(settingsPageSrc.includes("id('settings_desktop_widget_row')"), true);
+    assert.equal(widgetPageSrc.includes("id('settings_widget_add_rcmd_btn')"), true);
+    assert.equal(widgetPageSrc.includes("id('settings_widget_add_quick_btn')"), true);
+    assert.equal(widgetPageSrc.includes("id('settings_widget_refresh_all_btn')"), true);
+    assert.equal(widgetPageSrc.includes("id('settings_widget_source_auto_row')"), true);
+    assert.equal(widgetPageSrc.includes("id('settings_widget_source_popular_row')"), true);
   });
 });

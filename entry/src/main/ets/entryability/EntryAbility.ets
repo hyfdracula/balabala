@@ -47,15 +47,19 @@ import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { bvToAv } from '../core/net/Md5';
+import { CastManager } from '../core/cast/CastManager';
 import { AudioPlayerManager } from '../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
+import { SleepTimerManager } from '../core/player/SleepTimerManager';
 import { AvatarCache } from '../core/storage/AvatarCache';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { OfflineCacheManager } from '../core/storage/OfflineCacheManager';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { DanmakuFontManager } from '../core/danmaku/DanmakuFontManager';
+import { parseWidgetRouterParamsFromWant, WidgetRouterAction } from '../widget/WidgetProtocol';
+import { WidgetSyncBridge } from '../widget/WidgetSyncBridge';
 
 const TAG: string = 'BalaBala';
 
@@ -102,6 +106,7 @@ export default class EntryAbility extends UIAbility {
     this.configureImageMemoryCache();
     AppCtx.bindAbility(this.context);
     PrefsStore.init(this.context);
+    WidgetSyncBridge.init(this.context);
     DiagLog.installObservers();
     DiagLog.record('APP', 'onCreate');
     BiliHttp.initCookies();
@@ -114,6 +119,15 @@ export default class EntryAbility extends UIAbility {
     }
     AvPlayerController.warmPool();
     void LocalMpdServer.shared().warmUp();
+    SleepTimerManager.shared().registerStopHandler('core_av_player', () => {
+      AvPlayerController.pauseActivePlayback();
+    });
+    SleepTimerManager.shared().registerStopHandler('core_audio_player', () => {
+      AudioPlayerManager.shared().pauseForSleepTimer();
+    });
+    SleepTimerManager.shared().registerStopHandler('core_cast_manager', () => {
+      void CastManager.shared().pauseIfPlaying();
+    });
     const cfg: AppSettings = PrefsStore.settings();
     DisplayScale.setDensityRefreshCallback(() => {
       Adaptive.refreshFromWindow(true, false);
@@ -198,6 +212,7 @@ export default class EntryAbility extends UIAbility {
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
     AudioPlayerManager.shared().syncForegroundState();
+    SleepTimerManager.shared().reconcileNow();
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     OfflineCacheManager.scheduleForegroundGalleryFlush();
@@ -459,6 +474,26 @@ export default class EntryAbility extends UIAbility {
       return false;
     }
 
+    // 0.5 优先承接 BalaBala 桌面小卡片点击直达意图（不受外部链接开关影响）
+    const widgetAction: WidgetRouterAction | null = parseWidgetRouterParamsFromWant(
+      want.parameters,
+      ++this.incomingLinkSeq,
+      Date.now()
+    );
+    if (widgetAction !== null) {
+      hilog.info(
+        0x0000,
+        TAG,
+        'dispatchWidgetRouter action=%{public}s bvid=%{public}s kw=%{public}s',
+        widgetAction.action,
+        widgetAction.bvid,
+        widgetAction.keyword
+      );
+      DiagLog.record('WIDGET', 'router action=' + widgetAction.action + ' bv=' + widgetAction.bvid);
+      AppStorage.setOrCreate(StorageKeys.WIDGET_NAV_REQ, JSON.stringify(widgetAction));
+      return true;
+    }
+
     // 1. 优先恢复跨设备接续播放
     const contParams: ContinuationPlayParams | null = extractContinuationPlayParams(want.parameters);
     if (contParams !== null) {
@@ -535,6 +570,8 @@ export default class EntryAbility extends UIAbility {
           AvPlayerController.notifyAppBackground(false);
           AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, false);
         }
+        SleepTimerManager.shared().reconcileNow();
+        AppStorage.setOrCreate(StorageKeys.WINDOW_ACTIVE_TICK, Date.now());
         SafeArea.scheduleSettledInsetsRefresh();
         void SafeArea.syncKeepScreenOnAsync(true);
       }
@@ -705,7 +742,8 @@ export default class EntryAbility extends UIAbility {
       applyAccentColor(cfg.accentId);
       applyTheme(cfg.themeMode, sysDark);
       const pendingIncoming: string = AppStorage.get<string>('incomingLinkReq') ?? '';
-      const hasIncomingLaunch: boolean = pendingIncoming !== '' || this.coldLaunchIncomingPending;
+      const pendingWidgetNav: string = AppStorage.get<string>(StorageKeys.WIDGET_NAV_REQ) ?? '';
+      const hasIncomingLaunch: boolean = pendingIncoming !== '' || this.coldLaunchIncomingPending || pendingWidgetNav !== '';
       this.coldLaunchIncomingPending = false;
       armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch);
       try {
@@ -773,6 +811,8 @@ export default class EntryAbility extends UIAbility {
     this.detachWindowStageEvents();
     disposePendingColdLaunchSplash();
     InAppPipManager.disposeAllHandoffs();
+    SleepTimerManager.shared().dispose();
+    WidgetSyncBridge.dispose();
     AvPlayerController.teardownBackgroundTasks();
     DisplayScale.detach();
     Adaptive.detach();

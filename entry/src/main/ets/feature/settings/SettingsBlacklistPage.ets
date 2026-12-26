@@ -1789,6 +1789,6 @@ export struct SettingsBlacklistPage {
       }
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.pal.bg)
+    .backgroundColor(Color.Transparent)
   }
 }

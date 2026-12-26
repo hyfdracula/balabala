@@ -65,6 +65,7 @@ export interface StoryAutoModeToggleUpdate {
 export const SETTINGS_QUICK_GUIDE_CHIPS: string[] = [
   '关闭竖屏模式',
   '下拉全屏',
+  '定时关闭',
   '手势方案',
   '后台播放',
   '默认画质',

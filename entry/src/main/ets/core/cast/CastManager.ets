@@ -1028,6 +1028,14 @@ export class CastManager {
     }
   }
 
+  /** 供全站睡眠定时到期调用：若当前正在远端电视投屏播放，则同步发送暂停指令 */
+  async pauseIfPlaying(): Promise<void> {
+    if (this.protocol === 'none' || !this.playing) {
+      return;
+    }
+    await this.togglePlayPause();
+  }
+
   async togglePlayPause(): Promise<void> {
     if (this.protocol === 'none') {
       return;

@@ -17,6 +17,7 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
 import { StorageKeys } from '../../common/StorageKeys';
 import {
   FloatingRefreshController,
@@ -1902,34 +1903,17 @@ export struct ListenTabPage {
             Toast.ok('已新建歌单「' + name + '」');
           })
       } else if (this.sheetKind === 'sleep') {
-        Text('定时关闭音频')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-        ForEach([0, -1, 15, 30, 60, 90], (m: number) => {
-          Row() {
-            Text(m === 0 ? '关闭定时' : (m === -1 ? '播完当前曲目后暂停' : (String(m) + ' 分钟后暂停')))
-              .fontSize(Tokens.fsBody)
-              .fontColor(this.audioSleepMode === m ? Tokens.accent : Tokens.fg)
-              .layoutWeight(1)
-            if (this.audioSleepMode === m) {
-              SymbolGlyph($r('sys.symbol.checkmark'))
-                .fontSize(16)
-                .fontColor([Tokens.accent])
-            }
-          }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(this.audioSleepMode === m ? Tokens.accentSoft : Tokens.surface2)
-          .onClick(() => {
-            Haptics.tick();
-            AudioPlayerManager.shared().setSleepTimer(m);
+        SleepTimerSheetView({
+          isLive: false,
+          isAudioContext: true,
+          bottomInset: this.bottomInset,
+          showHeader: true,
+          embedded: true,
+          idPrefix: 'listen_sleep_sheet',
+          onDismiss: () => {
             this.sheetOpen = false;
-            Toast.ok(m === 0 ? '已关闭定时' : (m === -1 ? '将在本曲播完后暂停' : ('已设定 ' + String(m) + ' 分钟后暂停')));
-          })
-        }, (m: number) => 'ls_' + String(m))
+          }
+        })
       } else if (this.sheetKind === 'track_menu' && this.menuTrack !== null) {
         Text(this.menuTrack.title)
           .fontSize(Tokens.fsSub)

@@ -39,7 +39,11 @@ import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 import { asNum, asObj, asStr } from './BiliApiJson';
 import { BiliVideoActionApi, VideoActionResult } from './BiliVideoActionApi';
-import { shouldSkipDynamicFeedFallbackOnError } from '../../feature/dynamic/DynamicSwipePolicy';
+import {
+  shouldSkipDynamicFeedFallbackOnError,
+  shouldSkipDynamicFeedFallbackOnTransportError,
+  shouldSkipWbiSpaceFallbackOnRiskControl
+} from '../../feature/dynamic/DynamicSwipePolicy';
 
 const DYN_FEED_FEATURES: string =
   'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,' +
@@ -1563,14 +1567,21 @@ export class BiliDynamicApi {
       params,
       dynHeaders
     );
-    if (!res.ok && shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode)) {
-      DiagLog.record('DYN', 'feed/all rate_limited type=' + resolvedType + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
+    if (!res.ok && (
+      shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode) ||
+      shouldSkipDynamicFeedFallbackOnTransportError(res.ok, res.code, res.statusCode)
+    )) {
+      const isTransportErr: boolean = shouldSkipDynamicFeedFallbackOnTransportError(res.ok, res.code, res.statusCode);
+      DiagLog.record(
+        'DYN',
+        'feed/all fast_abort type=' + resolvedType + ' http=' + String(res.statusCode) + ' code=' + String(res.code)
+      );
       return {
         items: [],
         rawCount: 0,
         offset: '',
         hasMore: false,
-        error: res.message !== '' ? res.message : '请求过于频繁，请稍后重试',
+        error: res.message !== '' ? res.message : (isTransportErr ? '网络连接异常，请稍后重试' : '请求过于频繁，请稍后重试'),
         noData: false
       };
     }
@@ -1579,7 +1590,8 @@ export class BiliDynamicApi {
         hostMid,
         offset,
         fallbackAuthorName,
-        fallbackAuthorFace
+        fallbackAuthorFace,
+        shouldSkipWbiSpaceFallbackOnRiskControl(res.code, res.statusCode)
       );
       return {
         items: fb.items,
@@ -1616,8 +1628,17 @@ export class BiliDynamicApi {
           res = minRes;
         } else if (minRes.code === 4101132) {
           res = minRes;
+        } else if (!minRes.ok && (
+          shouldSkipDynamicFeedFallbackOnError(minRes.code, minRes.statusCode) ||
+          shouldSkipDynamicFeedFallbackOnTransportError(minRes.ok, minRes.code, minRes.statusCode)
+        )) {
+          res = minRes;
         }
-        if (!hasRawDynamicItems(res) && res.code !== 4101132 && !shouldSkipDynamicFeedFallbackOnError(minRes.code, minRes.statusCode)) {
+        const minAborted: boolean = !minRes.ok && (
+          shouldSkipDynamicFeedFallbackOnError(minRes.code, minRes.statusCode) ||
+          shouldSkipDynamicFeedFallbackOnTransportError(minRes.ok, minRes.code, minRes.statusCode)
+        );
+        if (!hasRawDynamicItems(res) && res.code !== 4101132 && !minAborted) {
           const wbiRes: HttpJsonResult = await BiliHttp.getWbiJson(
             BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
             params,
@@ -1625,16 +1646,23 @@ export class BiliDynamicApi {
           );
           if (hasRawDynamicItems(wbiRes) || (!res.ok && wbiRes.ok) || wbiRes.code === 4101132) {
             res = wbiRes;
+          } else if (!wbiRes.ok && (
+            shouldSkipDynamicFeedFallbackOnError(wbiRes.code, wbiRes.statusCode) ||
+            shouldSkipDynamicFeedFallbackOnTransportError(wbiRes.ok, wbiRes.code, wbiRes.statusCode)
+          )) {
+            res = wbiRes;
           }
         }
       }
       if ((!res.ok || res.raw === null || !hasRawDynamicItems(res)) && hostMid > 0 && res.code !== 4101132 &&
-        !shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode)) {
+        !shouldSkipDynamicFeedFallbackOnError(res.code, res.statusCode) &&
+        !shouldSkipDynamicFeedFallbackOnTransportError(res.ok, res.code, res.statusCode)) {
         const fb: DynamicFeedPage = await BiliDynamicApi.fetchUpDynamics(
           hostMid,
           offset,
           fallbackAuthorName,
-          fallbackAuthorFace
+          fallbackAuthorFace,
+          shouldSkipWbiSpaceFallbackOnRiskControl(res.code, res.statusCode)
         );
         if (fb.items.length > 0 || (fb.rawCount ?? 0) > 0 || !res.ok) {
           return {
@@ -2084,29 +2112,32 @@ export class BiliDynamicApi {
     hostMid: number,
     offset: string = '',
     fallbackAuthorName: string = '',
-    fallbackAuthorFace: string = ''
+    fallbackAuthorFace: string = '',
+    skipWbiSpace: boolean = false
   ): Promise<DynamicFeedPage> {
     if (hostMid <= 0) {
       return { items: [], offset: '', hasMore: false, error: '' };
     }
-    const collected: CollectedDynamicPagesResult = await collectFilteredDynamicPages(
-      offset,
-      1,
-      3,
-      async (reqOffset: string, _reqPage: number): Promise<FilteredDynamicPageStep> => {
-        return await BiliDynamicApi.fetchUpSpaceFeedSinglePage(hostMid, reqOffset);
+    if (!skipWbiSpace) {
+      const collected: CollectedDynamicPagesResult = await collectFilteredDynamicPages(
+        offset,
+        1,
+        3,
+        async (reqOffset: string, _reqPage: number): Promise<FilteredDynamicPageStep> => {
+          return await BiliDynamicApi.fetchUpSpaceFeedSinglePage(hostMid, reqOffset);
+        }
+      );
+      if (collected.rawCount > 0) {
+        return {
+          items: collected.items,
+          offset: collected.offset,
+          hasMore: collected.hasMore,
+          pageNum: collected.pageNum,
+          rawCount: collected.rawCount,
+          filteredAll: collected.filteredAll,
+          error: ''
+        };
       }
-    );
-    if (collected.rawCount > 0) {
-      return {
-        items: collected.items,
-        offset: collected.offset,
-        hasMore: collected.hasMore,
-        pageNum: collected.pageNum,
-        rawCount: collected.rawCount,
-        filteredAll: collected.filteredAll,
-        error: ''
-      };
     }
 
     // 游客或 Web 空间流受 412 风控时，回退 B 站无风控 opus 空间动态接口，同样接入统一动态过滤与整页滤空补拉

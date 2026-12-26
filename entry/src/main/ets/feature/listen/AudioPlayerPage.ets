@@ -5,6 +5,7 @@ import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -54,7 +55,6 @@ const SPLIT_PANEL_TABS: SegmentOption[] = [
 ];
 
 const AUDIO_SPEED_OPTS: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-const SLEEP_PRESETS: number[] = [0, -1, 15, 30, 45, 60, 90];
 
 interface QualityChoiceItem {
   qn: number;
@@ -1697,37 +1697,17 @@ export struct AudioPlayerPage {
         }
         .width('100%')
       } else if (this.sheetKind === 'sleep') {
-        Text('定时关闭音频')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
-        Column({ space: 8 }) {
-          ForEach(SLEEP_PRESETS, (minVal: number) => {
-            Row() {
-              Text(minVal === 0 ? '关闭定时' : (minVal === -1 ? '播完当前曲目后暂停' : (String(minVal) + ' 分钟后暂停')))
-                .fontSize(Tokens.fsBody)
-                .fontColor(this.audioSleepMode === minVal ? Tokens.accent : Tokens.fg)
-                .layoutWeight(1)
-              if (this.audioSleepMode === minVal) {
-                SymbolGlyph($r('sys.symbol.checkmark'))
-                  .fontSize(16)
-                  .fontColor([Tokens.accent])
-              }
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(this.audioSleepMode === minVal ? Tokens.accentSoft : Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              AudioPlayerManager.shared().setSleepTimer(minVal);
-              this.sheetOpen = false;
-              Toast.playerOk(minVal === 0 ? '已关闭定时' : (minVal === -1 ? '将在本曲播完后暂停' : ('已设定 ' + String(minVal) + ' 分钟后暂停')));
-            })
-          }, (minVal: number) => 'slp_' + String(minVal))
-        }
-        .width('100%')
+        SleepTimerSheetView({
+          isLive: false,
+          isAudioContext: true,
+          bottomInset: this.bottomInset,
+          showHeader: true,
+          embedded: true,
+          idPrefix: 'audio_sleep_sheet',
+          onDismiss: () => {
+            this.sheetOpen = false;
+          }
+        })
       } else if (this.sheetKind === 'playlist') {
         Text('收藏到本地歌单')
           .fontSize(Tokens.fsSection)

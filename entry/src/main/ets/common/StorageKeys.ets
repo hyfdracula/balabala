@@ -8,6 +8,7 @@ export class StorageKeys {
   static readonly SYS_DARK: string = 'sysDark';
   static readonly PURE_BLACK_DARK: string = 'pureBlackDark';
   static readonly DARK_COVER_DIM: string = 'darkCoverDim';
+  static readonly ACCENT_COLOR: string = 'accentColor';
   static readonly ACCENT_REV: string = 'accentRev';
   static readonly HDS_ON: string = 'hdsOn';
   static readonly MATERIAL_QUALITY: string = 'materialQuality';
@@ -95,6 +96,9 @@ export class StorageKeys {
   static readonly AUDIO_QUALITY_LABEL: string = 'audioQualityLabel';
   static readonly AUDIO_SLEEP_MODE: string = 'audioSleepMode';
   static readonly AUDIO_SLEEP_REMAIN_SEC: string = 'audioSleepRemainSec';
+  static readonly SLEEP_TIMER_MODE: string = 'sleepTimerMode';
+  static readonly SLEEP_TIMER_REMAIN_SEC: string = 'sleepTimerRemainSec';
+  static readonly SLEEP_TIMER_DEADLINE_MS: string = 'sleepTimerDeadlineMs';
   static readonly AUDIO_MINI_RIGHT_MODE: string = 'audioMiniRightMode';
   static readonly AUDIO_MINI_RIGHT_Y_RATIO: string = 'audioMiniRightYRatio';
   static readonly AUDIO_VIDEO_RETURN_MODE: string = 'audioVideoReturnMode';
@@ -169,4 +173,7 @@ export class StorageKeys {
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';
   static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';
+  static readonly WIDGET_NAV_REQ: string = 'widgetNavReq';
+  static readonly WIDGET_DATA_SOURCE: string = 'widgetDataSource';
+  static readonly WINDOW_ACTIVE_TICK: string = 'windowActiveTick';
 }

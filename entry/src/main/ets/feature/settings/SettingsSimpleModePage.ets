@@ -121,6 +121,7 @@ export struct SettingsSimpleModePage {
     if (id === 'appearance') { return $r('sys.symbol.paintpalette'); }
     if (id === 'advanced_visual') { return $r('sys.symbol.sun_max'); }
     if (id === 'app_icon') { return $r('sys.symbol.paintbrush'); }
+    if (id === 'desktop_widget') { return $r('sys.symbol.square_grid_2x2'); }
     if (id === 'play_settings') { return $r('sys.symbol.play_fill'); }
     if (id === 'danmaku') { return $r('sys.symbol.message_fill'); }
     if (id === 'gesture') { return $r('sys.symbol.hand_tap'); }

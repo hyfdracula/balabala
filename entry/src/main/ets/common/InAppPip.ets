@@ -42,6 +42,8 @@ import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../c
 import { avToBv } from '../core/net/Md5';
 import { NetUtil } from '../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
+import { SleepTimerManager } from '../core/player/SleepTimerManager';
+import { formatSleepBadgeText } from '../core/player/SleepTimerRules';
 import {
   resolveSystemPipForegroundAction,
   shouldExecuteScheduledForegroundPipStop,
@@ -376,6 +378,8 @@ export struct InAppPipOverlay {
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS) showEpisodeBtns: boolean = PrefsStore.settings().inAppPipShowEpisodeBtns;
   @StorageLink(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO) showTimeInfo: boolean = PrefsStore.settings().inAppPipShowTimeInfo;
   @StorageLink(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS) sponsorShowBarSegments: boolean = PrefsStore.settings().sponsorShowBarSegments;
+  @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
+  @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
 
   @State private posX: number = 180;
@@ -401,6 +405,7 @@ export struct InAppPipOverlay {
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('pip_kso');
   private readonly colorHost: VideoColorStageHost = new VideoColorStageHost(PrefsStore.settings().sdrFullColorMode);
+  private sleepStopUnsub: (() => void) | null = null;
 
   private xController: XComponentController = new XComponentController();
   private avCtrl: AvPlayerController | null = null;
@@ -437,6 +442,15 @@ export struct InAppPipOverlay {
     });
     this.syncColorDisplayState();
     this.syncKeepScreenOnState(true);
+    this.sleepStopUnsub = SleepTimerManager.shared().registerStopHandler('in_app_pip_' + this.keepScreenOnToken, () => {
+      if (this.avCtrl !== null) {
+        this.avCtrl.pause();
+      }
+      this.isPlaying = false;
+      this.isBuffering = false;
+      this.controlsShown = true;
+      this.syncKeepScreenOnState(false);
+    });
     if (this.heroHidden) {
       this.suppressEnterAnim = true;
       this.heroControlsOpacity = 0;
@@ -445,6 +459,10 @@ export struct InAppPipOverlay {
   }
 
   aboutToDisappear(): void {
+    if (this.sleepStopUnsub !== null) {
+      this.sleepStopUnsub();
+      this.sleepStopUnsub = null;
+    }
     this.clearHideTimer();
     this.clearHeroRevealGuardTimer();
     this.clearFgPipTimers();
@@ -1245,6 +1263,14 @@ export struct InAppPipOverlay {
           return;
         }
         this.recordCompletedProgress(this.payload);
+        if (SleepTimerManager.shared().consumeAfterCurrentStop(this.payload !== undefined && this.payload.isLive === true, false)) {
+          this.isPlaying = false;
+          this.isBuffering = false;
+          this.controlsShown = true;
+          this.syncKeepScreenOnState(false);
+          this.syncAutoSystemPiP();
+          return;
+        }
         const dec: PipAutoCompleteDecision = resolvePipAutoComplete(this.payload, PrefsStore.settings().autoPlayNext);
         if (dec.action === 'replay' && this.avCtrl !== null) {
           this.currentMs = 0;
@@ -2460,6 +2486,25 @@ export struct InAppPipOverlay {
             .borderRadius(Tokens.rPill)
             .backgroundColor('#99000000')
             .hitTestBehavior(HitTestMode.None)
+        }
+
+        if (this.sleepModeMin !== 0 && !this.systemPipActive && !this.controlsShown) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.timer'))
+              .fontSize(9.5)
+              .fontColor([Tokens.accent])
+            Text(formatSleepBadgeText(this.sleepModeMin, this.sleepRemainSec, false))
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+          }
+          .id('pip_sleep_badge')
+          .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#8C000000')
+          .position({ x: 6, y: 6 })
+          .hitTestBehavior(HitTestMode.None)
         }
 
         if (this.controlsShown && !this.systemPipActive) {

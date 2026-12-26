@@ -75,13 +75,14 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
-      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 60 款样式配色自由定制（含纯线单色）' }
+      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 60 款样式配色自由定制（含纯线单色）' },
+      { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
     ]
   },
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指缩放、Story 两侧亮音与双指沉浸、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -350,6 +351,16 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     basic: true,
     simpleId: 'app_icon'
   },
+  {
+    id: 'sr_desktop_widget',
+    title: '桌面小卡片（哔哩推荐 2×2/2×4/4×4 · 快捷直达 · 一键加桌）',
+    subtitle: '外观与显示 → 桌面小卡片',
+    keywords: '桌面小卡片 桌面卡片 小卡片 卡片 服务卡片 鸿蒙卡片 小组件 小部件 桌面小组件 桌面组件 添加到桌面 加桌 负一屏 哔哩推荐 快捷直达 热搜卡片 推荐卡片 2x2 2x4 4x4 widget',
+    group: '外观与显示',
+    route: 'settings_desktop_widget',
+    basic: true,
+    simpleId: 'desktop_widget'
+  },
 
   // ===== 2. 播放与手势 =====
   {
@@ -385,6 +396,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_sleep_timer',
+    title: '定时关闭播放（设定时长 / 播完当前自动停止 · 全站通用）',
+    simpleTitle: '定时关闭播放（倒计时 / 播完当前自动停止）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为（播放工具箱与「更多」菜单也可一键开启）',
+    keywords: '定时 定时关闭 定时停止 定时暂停 定时功能 睡眠 睡眠定时 睡前 倒计时 自动停止 自动暂停 自动关闭 停止播放 暂停播放 播完停止 播完当前 播完暂停 经过 多少时间 听书 听视频',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'sleep_timer',
     basic: true,
     simpleId: 'play_settings'
   },
