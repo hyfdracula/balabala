@@ -90,7 +90,7 @@ export const DOCK_ITEM_CATALOG: DockItemMeta[] = [
   { id: 'listen', label: '听', title: '听', desc: '独立音频空间与歌单连播', category: 'primary', accentOrb: false },
   { id: 'mine', label: '我的', title: '我的', desc: '个人中心、收藏与设置入口', category: 'primary', accentOrb: false },
   { id: 'search', label: '搜索', title: '搜索', desc: '全局搜索视频、番剧与 UP 主', category: 'action', accentOrb: false },
-  { id: 'story', label: '连刷', title: '竖屏连刷', desc: 'Story 竖屏沉浸短视频流', category: 'action', accentOrb: true },
+  { id: 'story', label: '连刷', title: '竖屏连刷', desc: 'Story 竖屏沉浸短视频流', category: 'action', accentOrb: false },
   { id: 'history', label: '历史', title: '观看历史', desc: '观看记录与本地断点续播', category: 'action', accentOrb: false },
   { id: 'watch_later', label: '稍后', title: '稍后再看', desc: '稍后再看待播视频队列', category: 'action', accentOrb: false },
   { id: 'fav', label: '收藏', title: '我的收藏', desc: '收藏夹与订阅合集管理', category: 'action', accentOrb: false },
@@ -197,6 +197,15 @@ export function normalizeDockWidth(raw: string): string {
 /** 判定底栏当前项是否渲染选中态主题色柔和底色遮罩（默认开启，关闭后仅保留实心图标与主题色高亮） */
 export function shouldShowDockActiveBg(active: boolean, dockActiveBg: boolean): boolean {
   return active && dockActiveBg;
+}
+
+/**
+ * 判定导航项图标是否应使用主题高亮色（选中态专属语义）：
+ * 仅当前真正处于选中态（active === true）时返回 true；
+ * 所有未选中的主标签与动作入口（含「连刷」story）统一保持中性前景色，避免未选中时呈现选中态红/粉高亮。
+ */
+export function shouldAccentDockItemIcon(id: string, active: boolean): boolean {
+  return isDockValidItemId(id) && active;
 }
 
 export const DOCK_EFFECTIVE_SCALE_MIN: number = 0.5;
@@ -963,7 +972,7 @@ export function dockItemSymbol(id: string, active: boolean = false): Resource {
     return $r('sys.symbol.magnifyingglass');
   }
   if (id === 'story') {
-    return $r('sys.symbol.play_circle_fill');
+    return active ? $r('sys.symbol.play_circle_fill') : $r('sys.symbol.play_circle');
   }
   if (id === 'history') {
     return active ? $r('sys.symbol.clock_fill') : $r('sys.symbol.clock');

@@ -11,6 +11,12 @@ import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
+import {
+  AV_BG_PLAY_POLICY_DEFAULT,
+  AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
+  AvBgPlayPolicy,
+  playerResolveControllerCanPlayInBackground
+} from '../../feature/player/PlayerAudioModeRules';
 import { shouldRebindPipControllerForCustomUi } from '../danmaku/PipDanmakuRules';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
@@ -478,7 +484,7 @@ export class AvPlayerController implements SystemMediaHost {
   private hadFatalError: boolean = false;
   private audioOnlyActive: boolean = false;
   private pureAudioStream: boolean = false;
-  private bgPlayStrictlyFollowsPref: boolean = false;
+  private bgPlayPolicy: AvBgPlayPolicy = AV_BG_PLAY_POLICY_DEFAULT;
   private pausedByAudioInterrupt: boolean = false;
   private userPausedIntent: boolean = false;
   private pendingPlayPauseIntent: PendingPlayPauseIntent = '';
@@ -823,13 +829,26 @@ export class AvPlayerController implements SystemMediaHost {
     return this.audioOnlyActive;
   }
 
-  /** 控制纯音频态是否严格服从「后台播放」开关（供 #617 自动后台听视频模式隔离，不影响既有手动听视频/听音乐） */
+  /** 设置控制器后台播放授权策略（default / bg_listen_managed / strict_bg_play） */
+  setBackgroundPlayPolicy(policy: AvBgPlayPolicy): void {
+    this.bgPlayPolicy = policy;
+  }
+
+  getBackgroundPlayPolicy(): AvBgPlayPolicy {
+    return this.bgPlayPolicy;
+  }
+
+  /** 兼容接口：控制纯音频态是否严格仅服从总「后台播放」开关 */
   setBgPlayStrictlyFollowsPref(strict: boolean): void {
-    this.bgPlayStrictlyFollowsPref = strict;
+    this.bgPlayPolicy = strict ? AV_BG_PLAY_POLICY_STRICT_BG_PLAY : AV_BG_PLAY_POLICY_DEFAULT;
   }
 
   wasPlayingBeforeBackground(): boolean {
     return this.wasPlayingBeforeBg;
+  }
+
+  isBgInterruptedByAudioFocus(): boolean {
+    return this.bgInterruptedByAudioFocus;
   }
 
   isPausedForBackgroundDisabled(): boolean {
@@ -2055,12 +2074,17 @@ export class AvPlayerController implements SystemMediaHost {
     }
   }
 
-  /** 当前控制器是否允许在退后台/息屏期间继续播放（听视频模式、画中画、退后台自动画中画就绪或开启「后台播放」设置） */
+  /** 当前控制器是否允许在退后台/息屏期间继续播放（统一由纯规则仲裁：画中画/后台播放/后台听视频模式/手动纯音频） */
   canPlayInBackground(): boolean {
-    if (this.bgPlayStrictlyFollowsPref) {
-      return this.pipActive || this.isAutoPiPArmed() || PrefsStore.settings().bgPlay;
-    }
-    return this.audioOnlyActive || this.pipActive || this.isAutoPiPArmed() || PrefsStore.settings().bgPlay;
+    const cfg: AppSettings = PrefsStore.settings();
+    return playerResolveControllerCanPlayInBackground({
+      policy: this.bgPlayPolicy,
+      audioOnlyActive: this.audioOnlyActive,
+      pipActive: this.pipActive,
+      autoPiPArmed: this.isAutoPiPArmed(),
+      bgPlayEnabled: cfg.bgPlay,
+      autoBgListenOnLeave: cfg.autoBgListenOnLeave
+    });
   }
 
   isPipActive(): boolean {

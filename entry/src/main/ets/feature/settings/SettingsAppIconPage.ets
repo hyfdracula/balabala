@@ -99,6 +99,7 @@ struct LayeredAppIconBadge {
 export struct SettingsAppIconPage {
   @Consume('stack') stack: NavPathStack;
   private readonly pageTrans: NavPageTransitionHost = new NavPageTransitionHost('settings_icon');
+  @Prop anchorId: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -120,14 +121,22 @@ export struct SettingsAppIconPage {
   @State private registeredCount: number = 0;
   @State private statusNote: string = '正在读取系统图标状态...';
   @State private entered: boolean = true;
+  @State private highlightAnchor: string = '';
 
+  private scroller: Scroller = new Scroller();
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
+  private highlightTimer: number = -1;
+  private anchorScrolled: boolean = false;
 
   aboutToAppear(): void {
     this.syncFromStore();
     this.previewDark = this.themeDark;
     this.syncSystemIconState();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.entered = false;
 
@@ -147,6 +156,29 @@ export struct SettingsAppIconPage {
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
+    }
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
   }
 
@@ -304,13 +336,17 @@ export struct SettingsAppIconPage {
     const cfg: AppSettings = PrefsStore.settings();
     cfg.launchSplashIconMode = mode;
     PrefsStore.saveSettings(cfg);
-    Toast.ok('启动画面图标已切换为「' + launchSplashIconModeLabel(mode) + '」');
+    if (mode === LAUNCH_SPLASH_ICON_NONE) {
+      Toast.ok('已关闭启动页，下次打开将直接进入主页');
+    } else {
+      Toast.ok('冷启动画面已切换为「' + launchSplashIconModeLabel(mode) + '」');
+    }
   }
 
   private previewLaunchSplash(): void {
     Haptics.tick();
     if (this.launchSplashMode === LAUNCH_SPLASH_ICON_NONE) {
-      Toast.info('当前已设为不显示启动图标，冷启动仅展示同色纯净背景');
+      Toast.info('当前已关闭启动页，打开应用将直接进入主页');
       return;
     }
     const prevTick: number = AppStorage.get<number>(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK) ?? 0;
@@ -802,7 +838,7 @@ export struct SettingsAppIconPage {
           glyphSize: 20,
           slotSize: 22
         })
-        Text('启动画面图标')
+        Text('冷启动画面')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
@@ -903,7 +939,12 @@ export struct SettingsAppIconPage {
     .padding(14)
     .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
     .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-    .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+    .border(settingsGroupBorder(
+      this.playerInfoBoxStyle,
+      this.hdsOn,
+      this.highlightAnchor === 'launch_splash',
+      this.winWidthVp
+    ))
     .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
     .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
     .animation(this.useBloom() && this.entered
@@ -918,6 +959,7 @@ export struct SettingsAppIconPage {
       ? Motion.bloomTransformAnimByDist(this.cardDist('ic_c_launch', 460), this.motionMode, Motion.BASE_DELAY_SECONDARY)
       : null)
     .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('ic_c_launch', n); })
+    .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('launch_splash', n); })
   }
 
   @Builder
@@ -933,7 +975,7 @@ export struct SettingsAppIconPage {
 
   build() {
     NavDestination() {
-      Scroll() {
+      Scroll(this.scroller) {
         Column() {
           Column({ space: 12 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -1034,7 +1076,7 @@ export struct SettingsAppIconPage {
                 .lineHeight(18)
                 .width('100%')
 
-              Text('支持 ' + ICON_STYLES.length + ' 款图标样式与 ' + ICON_BGS.length + ' 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。启动画面默认自动跟随你在应用内或系统主题中设置的桌面图标：冷启动窗口已去除固定默认图标并以当前主题纯色无缝过渡，首帧即居中呈现与桌面一致的图标并柔和融出；也可在上方切换为经典默认或极速无图标启动。')
+              Text('支持 ' + ICON_STYLES.length + ' 款图标样式与 ' + ICON_BGS.length + ' 款背景配色共 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 种原生分层图标即时更换。若手机在「主题」中应用了包含本应用图标的第三方自定义主题，或处于应用分身环境，鸿蒙系统会拦截动态换标（17700310 / 17700311），切回系统官方主题后即可立即生效。冷启动画面默认自动跟随你在应用内或系统主题中设置的桌面图标，并自动校验四角蒙版完整性；也可在上方或「外观设置 -> 冷启动画面」选择「关闭启动页」，打开应用直接进入主页。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)

@@ -11,6 +11,7 @@ export class AppCtx {
   private static abilityCtx: common.UIAbilityContext | null = null;
   private static uiCtx: UIContext | null = null;
   private static mainWin: window.Window | null = null;
+  private static winStage: window.WindowStage | null = null;
   private static cachedBundleName: string = '';
 
   static bindAbility(ctx: common.UIAbilityContext): void {
@@ -18,6 +19,18 @@ export class AppCtx {
     if (ctx.abilityInfo !== undefined && ctx.abilityInfo.bundleName !== '') {
       AppCtx.cachedBundleName = ctx.abilityInfo.bundleName;
     }
+  }
+
+  static bindWindowStage(stage: window.WindowStage): void {
+    AppCtx.winStage = stage;
+  }
+
+  static clearWindowStage(): void {
+    AppCtx.winStage = null;
+  }
+
+  static windowStageOrNull(): window.WindowStage | null {
+    return AppCtx.winStage;
   }
 
   static bindWindow(win: window.Window): void {
@@ -145,8 +158,16 @@ export class AppCtx {
       return;
     }
     try {
-      ui.getPromptAction().showToast({ message: message, duration: duration });
+      ui.getPromptAction().showToast({
+        message: message,
+        duration: duration,
+        showMode: promptAction.ToastShowMode.TOP_MOST
+      });
     } catch (_e) {
+      try {
+        ui.getPromptAction().showToast({ message: message, duration: duration });
+      } catch (_e2) {
+      }
     }
   }
 

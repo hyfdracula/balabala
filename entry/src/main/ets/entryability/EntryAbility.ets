@@ -25,6 +25,7 @@ import {
 } from '../common/ContinuationLifecyclePolicy';
 import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
+import { GlassToastWindowRegistry } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
 import {
@@ -50,6 +51,7 @@ import { bvToAv } from '../core/net/Md5';
 import { CastManager } from '../core/cast/CastManager';
 import { AudioPlayerManager } from '../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../core/player/AvPlayerController';
+import { PlayerInstanceHandoff } from '../core/player/PlayerInstanceHandoff';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { SleepTimerManager } from '../core/player/SleepTimerManager';
 import { AvatarCache } from '../core/storage/AvatarCache';
@@ -90,6 +92,7 @@ export default class EntryAbility extends UIAbility {
     }
     this.windowStageRef = null;
     this.windowStageEventCb = null;
+    AppCtx.clearWindowStage();
   }
 
   private configureImageMemoryCache(): void {
@@ -547,6 +550,7 @@ export default class EntryAbility extends UIAbility {
     AppCtx.bindAbility(this.context);
     this.detachWindowStageEvents();
     this.windowStageRef = windowStage;
+    AppCtx.bindWindowStage(windowStage);
     const stageCb = (ev: window.WindowStageEventType): void => {
       if (ev === window.WindowStageEventType.INACTIVE || ev === window.WindowStageEventType.PAUSED) {
         // 失焦/上滑返回桌面瞬间同步校验播放态，若非播放中则立刻解除自动系统画中画，杜绝暂停后桌面短暂弹出模糊浮窗
@@ -667,6 +671,7 @@ export default class EntryAbility extends UIAbility {
     this.mainContentLoaded = false;
     this.windowLoadInFlight = false;
     this.expectSystemPageStackRestore = false;
+    GlassToastWindowRegistry.dispose();
     this.detachWindowStageEvents();
   }
 
@@ -748,7 +753,7 @@ export default class EntryAbility extends UIAbility {
       const pendingWidgetNav: string = AppStorage.get<string>(StorageKeys.WIDGET_NAV_REQ) ?? '';
       const hasIncomingLaunch: boolean = pendingIncoming !== '' || this.coldLaunchIncomingPending || pendingWidgetNav !== '';
       this.coldLaunchIncomingPending = false;
-      armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch);
+      armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch, Tokens.isDark);
       try {
         win.setWindowBackgroundColor(Tokens.bg);
       } catch (_e) {
@@ -812,9 +817,11 @@ export default class EntryAbility extends UIAbility {
     this.clearShortlinkRetryTimer();
     PrefsStore.flushRecentSeenImmediate();
     AudioPlayerManager.shared().flushSnapshotImmediate();
+    GlassToastWindowRegistry.dispose();
     this.detachWindowStageEvents();
     disposePendingColdLaunchSplash();
     InAppPipManager.disposeAllHandoffs();
+    PlayerInstanceHandoff.disposeAll();
     SleepTimerManager.shared().dispose();
     WidgetSyncBridge.dispose();
     AvPlayerController.teardownBackgroundTasks();

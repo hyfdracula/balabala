@@ -1052,8 +1052,8 @@ export class BiliUserApi {
     return await BiliUpSpaceApi.syncBatchFollowStates(mids, ignoreGuestRcmdMode);
   }
 
-  static async fetchUpSpaceInfo(mid: number): Promise<UpSpaceInfo | null> {
-    return await BiliUpSpaceApi.fetchUpSpaceInfo(mid);
+  static async fetchUpSpaceInfo(mid: number, fetchIpLocation: boolean = true): Promise<UpSpaceInfo | null> {
+    return await BiliUpSpaceApi.fetchUpSpaceInfo(mid, fetchIpLocation);
   }
 
   static async fetchUpVideos(

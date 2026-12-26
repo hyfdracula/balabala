@@ -308,7 +308,7 @@ export struct RichEmoteText {
     if (this.linkColorVal !== '') {
       return this.linkColorVal;
     }
-    return resolveCommentMentionColor(this.themeDark);
+    return resolveCommentMentionColor(this.themeDark, this.pal.accent);
   }
 
   private linkSymbolOf(kind: string): Resource {
@@ -419,7 +419,7 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontColor(this.resolvedTextColor())
         }
-      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.mentionColorVal)
+      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.resolvedMentionColor())
     }
     .fontSize(this.fontSizeVal)
     .lineHeight(this.lineHeightVal)

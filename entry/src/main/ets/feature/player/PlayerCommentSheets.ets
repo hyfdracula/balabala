@@ -2,7 +2,8 @@ import {
   ActiveMentionSpanQuery,
   buildMentionAtNameToMidPayload,
   CommentMentionUser,
-  resolveCommentMentionColor
+  resolveCommentMentionColor,
+  resolveCommentMentionSoftColor
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentPicStrip } from '../../common/CommentPicHelper';
@@ -173,7 +174,7 @@ export struct PlayerCommentComposeSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.at'))
             .fontSize(17)
-            .fontColor([this.isMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+            .fontColor([this.isMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark, this.pal.accent) : this.pal.dim])
         }
         .id('player_comment_mention_btn')
         .accessibilityText('提及用户')
@@ -181,7 +182,7 @@ export struct PlayerCommentComposeSheetView {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.isMentionPickerVisible()
-          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
           : this.pal.surface2)
         .onClick(() => {
           this.handleMentionButtonTap();

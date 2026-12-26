@@ -9,11 +9,13 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { AvPlayerHandoffPayload } from '../../core/player/PlayerInstanceHandoff';
 import { ColorSurfaceView } from '../../core/player/ColorSurfaceView';
 import { applyOpaqueVideoSurfaceConfig, ColorSurfaceKind, VideoColorController } from '../../core/player/VideoColorController';
 import { VrController } from '../../core/player/VrController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { AV_BG_PLAY_POLICY_DEFAULT } from '../player/PlayerAudioModeRules';
 
 export const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
 export const STORY_TWO_FINGER_HOLD_MS: number = 450;
@@ -419,5 +421,77 @@ export function storyCloneCommentWithLike(cur: CommentItem, nextLike: boolean): 
     sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
     aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
     rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+  };
+}
+
+export interface StoryAdoptedSlotState {
+  playingNow: boolean;
+  firstFrameReady: boolean;
+  nativeSt: string;
+  livePos: number;
+  liveDur: number;
+  vw: number;
+  vh: number;
+  liveQn: number;
+  liveSpeed: number;
+}
+
+/** 将 PlayerPage 归还的活跃 AvPlayerController 原位回绑到当前 Story 槽位并安全释放临时空壳控制器。 */
+export function storyApplyReturnedHandoffToSlot(
+  slot: StoryPlayerSlot,
+  payload: AvPlayerHandoffPayload,
+  liveHdr: boolean
+): StoryAdoptedSlotState {
+  const adoptedCtrl: AvPlayerController = payload.ctrl;
+  const oldShell: AvPlayerController = slot.ctrl;
+  slot.ctrl = adoptedCtrl;
+  if (oldShell !== adoptedCtrl && !oldShell.isDisposed()) {
+    oldShell.setAvSessionEnabled(false);
+    oldShell.silenceAndPauseNow(true);
+    void oldShell.release();
+  }
+  const nativeSt: string = adoptedCtrl.getState();
+  const playingNow: boolean = nativeSt === 'playing';
+  const livePos: number = adoptedCtrl.getCurrentPosMs() > 0 ? adoptedCtrl.getCurrentPosMs() : payload.posMs;
+  const liveDur: number = adoptedCtrl.getCurrentDurationMs() > 0 ? adoptedCtrl.getCurrentDurationMs() : payload.durationMs;
+  const vw: number = adoptedCtrl.getVideoWidth() > 0 ? adoptedCtrl.getVideoWidth() : payload.videoW;
+  const vh: number = adoptedCtrl.getVideoHeight() > 0 ? adoptedCtrl.getVideoHeight() : payload.videoH;
+  const liveQn: number = adoptedCtrl.getActiveQualityId() > 0 ? adoptedCtrl.getActiveQualityId() : payload.qualityId;
+  const liveSpeed: number = adoptedCtrl.getCurrentSpeed();
+  slot.wantPlay = playingNow;
+  slot.loadState = playingNow ? 'playing' : 'paused';
+  slot.preparedReady = true;
+  slot.firstFrameReady = adoptedCtrl.isFirstFrameEmitted() || playingNow || nativeSt === 'paused';
+  slot.errorMsg = '';
+  slot.loadSeq += 1;
+  slot.currentMs = livePos;
+  if (liveDur > 0) {
+    slot.durationMs = liveDur;
+  }
+  if (vw > 0 && vh > 0) {
+    slot.videoW = vw;
+    slot.videoH = vh;
+  }
+  if (liveQn > 0 && liveQn < 30000) {
+    slot.currentQuality = liveQn;
+  }
+  if (payload.acceptQualities.length > 0) {
+    slot.acceptQualities = payload.acceptQualities.slice();
+  }
+  slot.isHdr = liveHdr;
+  adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT);
+  adoptedCtrl.setLooping(false);
+  adoptedCtrl.setCompactBufferMode(true);
+  adoptedCtrl.setAvSessionEnabled(true);
+  return {
+    playingNow: playingNow,
+    firstFrameReady: slot.firstFrameReady,
+    nativeSt: nativeSt,
+    livePos: livePos,
+    liveDur: liveDur,
+    vw: vw,
+    vh: vh,
+    liveQn: liveQn,
+    liveSpeed: liveSpeed
   };
 }

@@ -35,6 +35,13 @@ import {
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import {
+  HeroPushHandoffSpec,
+  resolveHeroPushHandoffSpec,
+  shouldEnableHeroContainerRenderGroup,
+  shouldMaskVideoStageDuringHeroFlight,
+  shouldTriggerHeroPushEarlyReveal
+} from '../../common/PageTransitionPolicy';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { SafeArea } from '../../common/SafeArea';
 import { SleepTimerSheetHost, SleepTimerTopPill } from '../../common/SleepTimerSheet';
@@ -88,9 +95,18 @@ import { SleepTimerManager } from '../../core/player/SleepTimerManager';
 import {
   AvPlayerController,
   computeVideoRenderBox,
+  PlayerCallbacks,
   resolveEffectiveVideoAspectMode,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
+import { AvPlayerHandoffPayload, PlayerInstanceHandoff } from '../../core/player/PlayerInstanceHandoff';
+import {
+  canHandoffStorySlotToPlayer,
+  resolveStoryReturnRecoveryAction,
+  resolveStorySurfaceLoadedAction,
+  StoryReturnRecoveryDecision,
+  StorySurfaceLoadedAction
+} from '../../core/player/PlayerInstanceHandoffRules';
 import {
   BundleDolbyVisionStatus,
   canBundlePlayDolbyVision,
@@ -141,7 +157,7 @@ import {
   playerClampSliderValueMs,
   shouldAcceptSimpleSliderEnd
 } from '../player/PlayerSliderClockRules';
-import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storySyncSlotIndices, storyResolveCurrentUserMid } from './StorySlideAndHelpers';
+import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storySyncSlotIndices, storyResolveCurrentUserMid, StoryAdoptedSlotState, storyApplyReturnedHandoffToSlot } from './StorySlideAndHelpers';
 import {
   planStoryNotInterested,
   StoryNotInterestedPlan,
@@ -227,6 +243,7 @@ import {
   PlayerGestureHudModel,
   playerComputeClampedLongPressSpeedStep,
   playerComputeLongPressVerticalArm,
+  playerIsSwipeUnlockActive,
   playerResolveLongPressEndOutcome,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
@@ -238,6 +255,7 @@ import {
   resolveLongPressHudAutoHideDelayMs
 } from '../player/PlayerLongPressHudPolicy';
 import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
+import { playerResolveInitialAudioOnlyMode } from '../player/PlayerAudioModeRules';
 import {
   PlayerControlLayoutConfig,
   StoryControlMetrics,
@@ -508,6 +526,8 @@ export struct StoryPage {
   private lastCloudHeartbeatSec: number = -1;
   private lastCloudHeartbeatTsMs: number = 0;
   private handedOffToDetailItemId: string = '';
+  private lentToPlayerItemId: string = '';
+  private lentToPlayerLastPosMs: number = 0;
   private navDestId: string = '';
   private heroSource: HeroSearchSnapshot | null = null;
   private heroCardSource: HeroSourceSnapshot | null = null;
@@ -516,9 +536,15 @@ export struct StoryPage {
   private heroPopDoneFn: (() => void) | null = null;
   private heroPushStarted: boolean = false;
   private heroPushRunning: boolean = false;
+  private heroPushLanded: boolean = false;
+  private heroPushRevealFadeMs: number = 84;
   private heroGuardTimer: number = -1;
   private heroFallbackTimer: number = -1;
   private heroDeferredPopTimer: number = -1;
+  private heroSurfaceMountTimer: number = -1;
+  private heroEarlyRevealTimer: number = -1;
+  private heroVisualSettleTimer: number = -1;
+  private heroRevealFinishTimer: number = -1;
   private heroPopSnapSeq: number = 0;
   private popCommitted: boolean = false;
   private rootBoxW: number = 0;
@@ -1163,7 +1189,7 @@ export struct StoryPage {
           }
         }
         if (this.slideOwnerFace(item, this.itemMetaRev) === '' && item.ownerMid > 0) {
-          const upInfo: UpSpaceInfo | null = await BiliUserApi.fetchUpSpaceInfo(item.ownerMid);
+          const upInfo: UpSpaceInfo | null = await BiliUserApi.fetchUpSpaceInfo(item.ownerMid, false);
           if (!this.pageDisposed && upInfo !== null) {
             if (upInfo.officialVerify !== undefined && upInfo.officialVerify >= 0) {
               this.resolvedOwnerOfficialVerify.set(item.ownerMid, upInfo.officialVerify);
@@ -1995,8 +2021,8 @@ export struct StoryPage {
     }
   }
 
-  private createSlotController(itemId: string): AvPlayerController {
-    const ctrl: AvPlayerController = new AvPlayerController({
+  private buildSlotCallbacks(itemId: string): PlayerCallbacks {
+    return {
       onStateChange: (st: string) => {
         const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
         if (slot === undefined || !this.pageActive) {
@@ -2040,6 +2066,7 @@ export struct StoryPage {
           this.firstFrameReady = true;
           this.isBuffering = false;
           this.playError = '';
+          this.tryTriggerStoryCardHeroEarlyReveal();
           this.clearStallWatchdog();
           this.flushPendingNextPrefetch();
         } else if (st === 'paused' || st === 'stopped' || st === 'completed') {
@@ -2060,6 +2087,7 @@ export struct StoryPage {
           this.firstFrameReady = true;
           this.isBuffering = false;
           this.playError = '';
+          this.tryTriggerStoryCardHeroEarlyReveal();
           this.clearStallWatchdog();
           this.flushPendingNextPrefetch();
         }
@@ -2345,7 +2373,11 @@ export struct StoryPage {
           }
         }
       }
-    });
+    };
+  }
+
+  private createSlotController(itemId: string): AvPlayerController {
+    const ctrl: AvPlayerController = new AvPlayerController(this.buildSlotCallbacks(itemId));
     ctrl.setCompactBufferMode(true);
     ctrl.setAvSessionEnabled(false);
     return ctrl;
@@ -2520,13 +2552,20 @@ export struct StoryPage {
       if (slot.vrActive || slot.colorSurfaceKind !== 'direct') {
         return;
       }
-      if (this.activeSlotId === itemId && slot.wantPlay) {
-        const curSt: string = slot.ctrl.getState();
-        if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
-          slot.ctrl.updateSurface(surfaceId);
-          void slot.ctrl.handleForegroundReturn(surfaceId);
-          return;
-        }
+      const surfAct: StorySurfaceLoadedAction = resolveStorySurfaceLoadedAction(
+        this.activeSlotId === itemId,
+        slot.wantPlay,
+        slot.loadState,
+        slot.ctrl.getState()
+      );
+      if (surfAct === 'rebind_playing') {
+        slot.ctrl.updateSurface(surfaceId);
+        void slot.ctrl.handleForegroundReturn(surfaceId);
+        return;
+      }
+      if (surfAct === 'rebind_paused') {
+        slot.ctrl.updateSurface(surfaceId);
+        return;
       }
       void slot.ctrl.init(surfaceId);
     } else {
@@ -2680,13 +2719,20 @@ export struct StoryPage {
     colorCtrl.setOnRuntimeError((errKind: 'vpe') => { this.handleSlideColorInitFailed(itemId, errKind); });
     const isActive: boolean = this.activeSlotId === itemId || slot.idx === this.currentIndex;
     colorCtrl.setPaused(!isActive || this.appBackgrounded);
-    if (isActive && slot.wantPlay) {
-      const curSt: string = slot.ctrl.getState();
-      if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
-        slot.ctrl.updateSurface(videoSurfaceId);
-        void slot.ctrl.handleForegroundReturn(videoSurfaceId);
-        return;
-      }
+    const colorSurfAct: StorySurfaceLoadedAction = resolveStorySurfaceLoadedAction(
+      isActive,
+      slot.wantPlay,
+      slot.loadState,
+      slot.ctrl.getState()
+    );
+    if (colorSurfAct === 'rebind_playing') {
+      slot.ctrl.updateSurface(videoSurfaceId);
+      void slot.ctrl.handleForegroundReturn(videoSurfaceId);
+      return;
+    }
+    if (colorSurfAct === 'rebind_paused') {
+      slot.ctrl.updateSurface(videoSurfaceId);
+      return;
     }
     void slot.ctrl.init(videoSurfaceId);
     if (slot.idx === this.currentIndex) {
@@ -4472,7 +4518,11 @@ export struct StoryPage {
   private storySpeedUnlockModeNow(): string { return storySpeedUnlockModeNow(); }
 
   private isStorySwipeUnlockActive(): boolean {
-    return this.gestureHud.longPressEnteredFromLocked && this.storySpeedUnlockModeNow() !== 'long_press';
+    return playerIsSwipeUnlockActive(
+      this.gestureHud.longPressEnteredFromLocked,
+      PrefsStore.settings().longPressSlideUpLock,
+      this.storySpeedUnlockModeNow()
+    );
   }
 
   private storyLongPressHudAutoHideDelayNow(): number {
@@ -4508,6 +4558,22 @@ export struct StoryPage {
     if (this.heroDeferredPopTimer >= 0) {
       clearTimeout(this.heroDeferredPopTimer);
       this.heroDeferredPopTimer = -1;
+    }
+    if (this.heroSurfaceMountTimer >= 0) {
+      clearTimeout(this.heroSurfaceMountTimer);
+      this.heroSurfaceMountTimer = -1;
+    }
+    if (this.heroEarlyRevealTimer >= 0) {
+      clearTimeout(this.heroEarlyRevealTimer);
+      this.heroEarlyRevealTimer = -1;
+    }
+    if (this.heroVisualSettleTimer >= 0) {
+      clearTimeout(this.heroVisualSettleTimer);
+      this.heroVisualSettleTimer = -1;
+    }
+    if (this.heroRevealFinishTimer >= 0) {
+      clearTimeout(this.heroRevealFinishTimer);
+      this.heroRevealFinishTimer = -1;
     }
   }
 
@@ -4607,9 +4673,74 @@ export struct StoryPage {
     this.heroContentScale = contentScale;
   }
 
+  private beginStoryCardHeroReveal(fadeMs: number): void {
+    if (!this.heroPushRunning || this.heroMode !== STORY_HERO_MODE_CARD ||
+      this.heroFly.revealing || this.popCommitted || this.pageDisposed) {
+      return;
+    }
+    this.heroFly.revealing = true;
+    if (this.heroEarlyRevealTimer >= 0) {
+      clearTimeout(this.heroEarlyRevealTimer);
+      this.heroEarlyRevealTimer = -1;
+    }
+    if (this.heroVisualSettleTimer >= 0) {
+      clearTimeout(this.heroVisualSettleTimer);
+      this.heroVisualSettleTimer = -1;
+    }
+    const finishNow = (): void => {
+      const fn: (() => void) | null = this.heroPushDoneFn;
+      if (fn !== null) {
+        fn();
+      }
+    };
+    if (!this.heroFly.active || fadeMs <= 0) {
+      finishNow();
+      return;
+    }
+    if (this.heroRevealFinishTimer >= 0) {
+      clearTimeout(this.heroRevealFinishTimer);
+    }
+    this.heroRevealFinishTimer = setTimeout(() => {
+      this.heroRevealFinishTimer = -1;
+      finishNow();
+    }, fadeMs + 16);
+    try {
+      this.getUIContext().animateTo({
+        duration: fadeMs,
+        curve: Motion.smoothDecelFor(),
+        expectedFrameRateRange: Motion.highPriorityFrameRate(),
+        onFinish: () => {
+          finishNow();
+        }
+      }, () => {
+        this.heroFly.opacity = 0;
+      });
+    } catch (_e) {
+      finishNow();
+    }
+  }
+
+  private tryTriggerStoryCardHeroEarlyReveal(): void {
+    if (this.heroMode !== STORY_HERO_MODE_CARD) {
+      return;
+    }
+    if (shouldTriggerHeroPushEarlyReveal(
+      this.heroPushRunning,
+      this.heroPushLanded,
+      this.heroFly.revealing,
+      this.firstFrameReady,
+      false,
+      this.popCommitted,
+      this.pageDisposed
+    )) {
+      this.beginStoryCardHeroReveal(this.heroPushRevealFadeMs);
+    }
+  }
+
   private settleHeroImmediate(): void {
     this.clearHeroTimers();
     this.heroPushRunning = false;
+    this.heroPushLanded = false;
     this.heroPushDoneFn = null;
     this.heroActive = false;
     this.heroPushSurfaceDeferred = false;
@@ -4816,6 +4947,7 @@ export struct StoryPage {
     this.heroSource = null;
     this.heroCardSource = null;
     this.heroPushSurfaceDeferred = false;
+    this.heroPushLanded = false;
     this.heroFly.reset();
     this.heroShellOpacity = 1;
     this.heroPopFrozen = false;
@@ -4960,12 +5092,46 @@ export struct StoryPage {
           this.heroBoxW = winW;
           this.heroBoxH = winH;
           this.heroFly.active = true;
+          this.heroFly.revealing = false;
+          this.heroPushLanded = false;
+          const handoff: HeroPushHandoffSpec = resolveHeroPushHandoffSpec(
+            Motion.currentAnimSpeed(),
+            AppStorage.get<string>('motionMode')
+          );
+          this.heroPushRevealFadeMs = handoff.flyRevealFadeMs;
           const fallbackMs: number = runStoryCardPushAnim(this.getUIContext(), this.heroFly, dstRect, {
             setScrim: (a: number) => { this.heroScrimAlpha = a; },
             revealContent: () => { this.heroContentOpacity = 1; this.heroContentScale = 1; },
             onDone: () => { done(); }
           });
           if (!finished) {
+            this.heroSurfaceMountTimer = setTimeout(() => {
+              this.heroSurfaceMountTimer = -1;
+              if (this.pageDisposed || this.popCommitted || this.heroPopFrozen || !this.heroPushRunning) {
+                return;
+              }
+              if (this.heroPushSurfaceDeferred) {
+                this.heroPushSurfaceDeferred = false;
+              }
+            }, handoff.surfaceMountDelayMs);
+            this.heroEarlyRevealTimer = setTimeout(() => {
+              this.heroEarlyRevealTimer = -1;
+              if (this.pageDisposed || this.popCommitted || !this.heroPushRunning) {
+                return;
+              }
+              this.heroPushLanded = true;
+              this.tryTriggerStoryCardHeroEarlyReveal();
+            }, handoff.earlyRevealMinMs);
+            if (Motion.isFlagship()) {
+              this.heroVisualSettleTimer = setTimeout(() => {
+                this.heroVisualSettleTimer = -1;
+                if (this.pageDisposed || this.popCommitted || !this.heroPushRunning || this.heroFly.revealing) {
+                  return;
+                }
+                this.heroPushLanded = true;
+                this.beginStoryCardHeroReveal(Math.min(60, handoff.flyRevealFadeMs));
+              }, handoff.visualSettleMs);
+            }
             this.heroFallbackTimer = setTimeout(() => {
               this.heroFallbackTimer = -1;
               done();
@@ -5208,6 +5374,8 @@ export struct StoryPage {
     this.lastCloudHeartbeatSec = -1;
     this.lastCloudHeartbeatTsMs = 0;
     this.handedOffToDetailItemId = '';
+    this.lentToPlayerItemId = '';
+    this.lentToPlayerLastPosMs = 0;
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
       this.startedWithInitialItems = true;
@@ -5396,6 +5564,7 @@ export struct StoryPage {
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     BiliDanmakuApi.clearSegmentCache();
+    PlayerInstanceHandoff.clearPlayerToStory(true);
     this.releaseAllSlots();
   }
 
@@ -6122,19 +6291,85 @@ export struct StoryPage {
     this.pageActive = false;
     this.handedOffToDetailItemId = it.id;
     this.clearPendingNextPrefetch();
-    this.silenceAllSlots(false);
-    const resolvedCid: number = this.currentCid > 0 ? this.currentCid : it.cid;
-    const bv: string = this.resolveItemBvid(it);
-    if (bv !== '') {
-      PlayPreloadCache.warmVideo(bv, resolvedCid);
-    }
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const bv: string = (active !== null && active.bvid !== '') ? active.bvid : this.resolveItemBvid(it);
+    const rawCid: number = (active !== null && active.cid > 0) ? active.cid : (this.currentCid > 0 ? this.currentCid : it.cid);
+    const resolvedCid: number = bv !== '' ? PlayPreloadCache.resolveKnownCid(bv, rawCid) : rawCid;
     const dims: number[] = this.slideEffectiveDims(it, this.slotVisualRev);
     const vw: number = dims[0] > 16 ? dims[0] : (this.videoW > 16 ? this.videoW : 0);
     const vh: number = dims[1] > 16 ? dims[1] : (this.videoH > 16 ? this.videoH : 0);
-    const storyEffDurMs: number = this.durationMs > 0 ? this.durationMs : (it.duration > 0 ? it.duration * 1000 : 0);
-    const storyHandoffStartMs: number | undefined = (this.currentMs > 0 && !isResumePositionCompleted(this.currentMs, storyEffDurMs, false))
-      ? this.currentMs
-      : undefined;
+    const livePosMs: number = active !== null ? Math.max(this.currentMs, active.currentMs, active.ctrl.getCurrentPosMs()) : this.currentMs;
+    const storyEffDurMs: number = this.durationMs > 0
+      ? this.durationMs
+      : ((active !== null && active.durationMs > 0) ? active.durationMs : (it.duration > 0 ? it.duration * 1000 : 0));
+    const nativeSt: string = active !== null ? active.ctrl.getState() : 'idle';
+    const isCompletedNow: boolean = nativeSt === 'completed' ||
+      isResumePositionCompleted(this.currentMs, storyEffDurMs, false) ||
+      isResumePositionCompleted(livePosMs, storyEffDurMs, false);
+    const storyHandoffStartMs: number | undefined = (livePosMs > 0 && !isCompletedNow) ? livePosMs : undefined;
+    const cfg: AppSettings = PrefsStore.settings();
+    const willStartAudioOnly: boolean = playerResolveInitialAudioOnlyMode(
+      false,
+      startLandscapeFs,
+      cfg.rememberAudioOnlyMode,
+      PrefsStore.loadRememberedAudioOnlyMode()
+    );
+    let seamlessStashed: boolean = false;
+    if (active !== null && active.itemId === it.id && canHandoffStorySlotToPlayer({
+      hasSlot: true,
+      bvid: bv,
+      cid: resolvedCid,
+      slotBvid: active.bvid,
+      slotCid: active.cid,
+      vrActive: active.vrActive,
+      canSeamlessHandoff: active.ctrl.canSeamlessHandoff(),
+      nativeState: nativeSt,
+      isCompleted: isCompletedNow,
+      willStartAudioOnly: willStartAudioOnly
+    })) {
+      const handoffCtrl: AvPlayerController = active.ctrl;
+      const wasPlayingNow: boolean = nativeSt === 'playing';
+      const bundleSnap: PlayStreamBundle | null = handoffCtrl.getActiveStreamBundle();
+      const hdrSnap: boolean = active.isHdr || handoffCtrl.isHdrActive();
+      const qnSnap: number = handoffCtrl.getActiveQualityId() > 0 ? handoffCtrl.getActiveQualityId() : active.currentQuality;
+      const acceptSnap: number[] = active.acceptQualities.slice();
+      const speedSnap: number = handoffCtrl.getCurrentSpeed();
+      if (active.colorSurfaceKind !== 'direct') {
+        this.detachSlotColor(active);
+        active.colorSurfaceKind = 'direct';
+        this.bumpSlotVisualRev();
+      }
+      if (this.mediaCtrl.volState.sysVolReady && this.mediaCtrl.volState.hasSteplessVol) {
+        handoffCtrl.setVolume(1.0);
+      }
+      handoffCtrl.setLongPressBoostActive(false);
+      handoffCtrl.setCompactBufferMode(false);
+      handoffCtrl.detachCallbacks();
+      const stashed: boolean = PlayerInstanceHandoff.stashStoryToPlayer(
+        bv, resolvedCid, handoffCtrl, bundleSnap, hdrSnap, wasPlayingNow,
+        livePosMs, storyEffDurMs, vw, vh, qnSnap, acceptSnap, speedSnap
+      );
+      if (stashed) {
+        seamlessStashed = true;
+        active.ctrl = this.createSlotController(active.itemId);
+        active.wantPlay = false;
+        active.loadState = 'idle';
+        active.preparedReady = false;
+        active.firstFrameReady = false;
+        active.loadSeq += 1;
+        this.lentToPlayerItemId = it.id;
+        this.lentToPlayerLastPosMs = livePosMs;
+        DiagLog.record('HANDOFF', 'story->player stash bv=' + bv + ' cid=' + String(resolvedCid) +
+          ' fs=' + (startLandscapeFs ? '1' : '0') + ' st=' + nativeSt + ' pos=' + String(livePosMs));
+      } else {
+        handoffCtrl.setCompactBufferMode(true);
+        handoffCtrl.rebindCallbacks(this.buildSlotCallbacks(active.itemId));
+      }
+    }
+    this.silenceAllSlots(false);
+    if (!seamlessStashed && bv !== '') {
+      PlayPreloadCache.warmVideo(bv, resolvedCid);
+    }
     const p: PlayerRouteParam = {
       bvid: bv,
       aid: it.aid,
@@ -6147,7 +6382,7 @@ export struct StoryPage {
       viewCount: this.slideViewCount(it, this.itemMetaRev),
       duration: it.duration,
       startMs: storyHandoffStartMs,
-      startMsIsAutoResume: storyHandoffStartMs !== undefined ? true : undefined,
+      startMsIsAutoResume: !seamlessStashed && storyHandoffStartMs !== undefined ? true : undefined,
       videoWidth: vw > 0 ? vw : undefined,
       videoHeight: vh > 0 ? vh : undefined,
       is360: this.activeSlideIsVr || this.activeSlideVrOn,
@@ -6156,6 +6391,7 @@ export struct StoryPage {
       forcePlayerPage: true,
       startLandscapeFullscreen: startLandscapeFs ? true : undefined,
       fromStoryLandscapeFs: startLandscapeFs ? true : undefined,
+      fromStoryPage: true,
       tname: it.tname !== '' ? it.tname : undefined,
       tid: it.tid !== undefined && it.tid > 0 ? it.tid : undefined,
       trackId: it.trackId !== undefined && it.trackId !== '' ? it.trackId : undefined
@@ -6294,6 +6530,8 @@ export struct StoryPage {
     }
     StoryFsReturnBridge.clear();
     PlayerStoryReturnBridge.clear();
+    PlayerInstanceHandoff.clearStoryToPlayer(true);
+    PlayerInstanceHandoff.clearPlayerToStory(true);
     const it: VideoCardItem | null = this.currentItem();
     if (it === null || it.isLive) {
       return;
@@ -7706,10 +7944,24 @@ export struct StoryPage {
                     })
                   }
 
+                  // 卡片一镜到底并行预挂载 Surface 期间以纯黑幕遮蔽舞台，允许后台解码首帧但绝不提前透出双影
+                  if (
+                    this.heroActive &&
+                    this.heroMode === STORY_HERO_MODE_CARD &&
+                    idx === this.currentIndex &&
+                    shouldMaskVideoStageDuringHeroFlight(this.heroFly.active, this.heroFly.revealing, this.heroPopFrozen, false)
+                  ) {
+                    Row()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor('#000000')
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+
                   // 该条首帧未出、退场冻结或发生错误时显示清晰封面（卡片一镜到底飞行层覆盖期隐藏底图杜绝双影错位）
                   if (
                     (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || this.heroPopFrozen || (idx === this.currentIndex && this.playError !== '')) &&
-                    !(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD && this.heroFly.active && idx === this.currentIndex)
+                    !(this.heroActive && this.heroMode === STORY_HERO_MODE_CARD && this.heroFly.active && !this.heroFly.revealing && idx === this.currentIndex)
                   ) {
                     Image(this.resolvedSlideCover(item))
                       .width('100%')
@@ -7862,17 +8114,30 @@ export struct StoryPage {
                       this.lastTouchY = ty;
                       if (this.gestureHud.longPressBoosting) {
                         const cfg: AppSettings = PrefsStore.settings();
-                        const dy: number = ty - this.longPressStartY;
-                        const swipeUnlock: boolean = this.isStorySwipeUnlockActive();
-                        const vertRes: LongPressVerticalResult = playerComputeLongPressVerticalArm(
-                          dy,
-                          swipeUnlock,
-                          this.storySpeedUnlockModeNow()
-                        );
-                        this.gestureHud.longPressDragOffsetY = vertRes.dragOffsetY;
-                        if (swipeUnlock) {
-                          if (vertRes.armed !== this.gestureHud.longPressUnlockArmed) {
-                            this.gestureHud.longPressUnlockArmed = vertRes.armed;
+                        if (cfg.longPressSlideUpLock) {
+                          const dy: number = ty - this.longPressStartY;
+                          const swipeUnlock: boolean = this.isStorySwipeUnlockActive();
+                          const vertRes: LongPressVerticalResult = playerComputeLongPressVerticalArm(
+                            dy,
+                            swipeUnlock,
+                            this.storySpeedUnlockModeNow(),
+                            cfg.longPressSlideUpLock
+                          );
+                          this.gestureHud.longPressDragOffsetY = vertRes.dragOffsetY;
+                          if (swipeUnlock) {
+                            if (vertRes.armed !== this.gestureHud.longPressUnlockArmed) {
+                              this.gestureHud.longPressUnlockArmed = vertRes.armed;
+                              Haptics.tick();
+                              if (vertRes.armed) {
+                                this.gestureHud.holdLongPressHudVisible();
+                              } else {
+                                this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
+                              }
+                            } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
+                              this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
+                            }
+                          } else if (vertRes.armed !== this.gestureHud.longPressLockArmed) {
+                            this.gestureHud.longPressLockArmed = vertRes.armed;
                             Haptics.tick();
                             if (vertRes.armed) {
                               this.gestureHud.holdLongPressHudVisible();
@@ -7882,16 +8147,6 @@ export struct StoryPage {
                           } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
                             this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
                           }
-                        } else if (vertRes.armed !== this.gestureHud.longPressLockArmed) {
-                          this.gestureHud.longPressLockArmed = vertRes.armed;
-                          Haptics.tick();
-                          if (vertRes.armed) {
-                            this.gestureHud.holdLongPressHudVisible();
-                          } else {
-                            this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
-                          }
-                        } else if (!this.gestureHud.longPressHudVisible && Math.abs(vertRes.dragOffsetY) >= LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP) {
-                          this.gestureHud.wakeLongPressHud(this.storyLongPressHudAutoHideDelayNow());
                         }
                         if (cfg.longPressSlideSpeed) {
                           const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
@@ -7967,7 +8222,7 @@ export struct StoryPage {
                               swipeUnlockMode: this.isStorySwipeUnlockActive(),
                               unlockArmed: this.gestureHud.longPressUnlockArmed,
                               lockArmed: this.gestureHud.longPressLockArmed,
-                              slideUpLockEnabled: true,
+                              slideUpLockEnabled: cfg.longPressSlideUpLock,
                               playbackSpeed: this.playbackSpeed,
                               speedBeforeBoost: this.speedBeforeBoost,
                               hintMode: effectiveHintMode,
@@ -8978,7 +9233,7 @@ export struct StoryPage {
         ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '50%' }
         : { x: 1, y: 1 })
       .opacity(this.heroActive ? this.heroContentOpacity : 1)
-      .renderGroup(this.heroActive)
+      .renderGroup(shouldEnableHeroContainerRenderGroup(this.heroActive, this.heroPushSurfaceDeferred || this.heroPopFrozen))
       .clip(true)
       .backgroundColor('#000000')
       .onAreaChange((_o: Area, n: Area) => {
@@ -9115,67 +9370,159 @@ export struct StoryPage {
       this.mediaCtrl.onShown();
       const storyColorCfg: AppSettings = PrefsStore.settings();
       refreshSystemAiHdrOnForeground(resolveScopedSdrColorMode(storyColorCfg.sdrFullColorMode, storyColorCfg.sdrFullColorStory));
-      this.syncActiveColorState();
-      this.syncActiveContinuePlay(Math.max(0, this.currentMs), true);
-      if (this.colorPlan.wantWideGamut) {
-        SafeArea.enterWideGamut(this.wideGamutToken);
-      }
       const active: StoryPlayerSlot | null = this.activeSlot();
-      const ctrl: AvPlayerController | null = active !== null ? active.ctrl : null;
-      if (active !== null && active.vrActive && active.vrCtrl !== null) {
-        active.vrCtrl.setPaused(false);
-        active.vrCtrl.setGyroEnabled(this.vrGyroOn);
+      const curItemForRet: VideoCardItem | null = this.currentItem();
+      const curBvForRet: string = (active !== null && active.bvid !== '')
+        ? active.bvid
+        : (curItemForRet !== null ? this.resolveItemBvid(curItemForRet) : '');
+      const curCidForRet: number = (active !== null && active.cid > 0)
+        ? active.cid
+        : (this.currentCid > 0 ? this.currentCid : (curItemForRet !== null ? curItemForRet.cid : 0));
+      const wasLentSlot: boolean = this.lentToPlayerItemId !== '' &&
+        active !== null && this.lentToPlayerItemId === active.itemId;
+      const lentLastPosMs: number = this.lentToPlayerLastPosMs;
+      this.lentToPlayerItemId = '';
+      this.lentToPlayerLastPosMs = 0;
+      const fsReturn: StoryFsReturnPayload | null = curBvForRet !== ''
+        ? StoryFsReturnBridge.consumeFor(curBvForRet)
+        : null;
+      const returnedHandoff: AvPlayerHandoffPayload | null = curBvForRet !== ''
+        ? PlayerInstanceHandoff.claimPlayerToStory(curBvForRet, curCidForRet)
+        : null;
+      if (returnedHandoff !== null && active === null && !returnedHandoff.ctrl.isDisposed()) {
+        returnedHandoff.ctrl.silenceAndPauseNow(true);
+        void returnedHandoff.ctrl.release();
       }
-      if (active !== null && active.colorSurfaceKind !== 'direct' && active.colorCtrl !== null) {
-        active.colorCtrl.setPaused(false);
-      }
-      if (ctrl !== null) {
-        const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
-        this.isPlaying = effectivePlaying;
-        if (!effectivePlaying) {
-          this.isBuffering = false;
+      const returnRecovery: StoryReturnRecoveryDecision = resolveStoryReturnRecoveryAction({
+        claimedLiveHandoff: returnedHandoff !== null && active !== null && !returnedHandoff.ctrl.isDisposed(),
+        wasLentToPlayer: wasLentSlot,
+        hasActiveSlot: active !== null,
+        hasFsReturn: fsReturn !== null,
+        fsReturnWasPlaying: fsReturn !== null ? fsReturn.wasPlaying : false,
+        fsReturnPosMs: fsReturn !== null ? fsReturn.posMs : 0,
+        slotLastPosMs: lentLastPosMs
+      });
+      if (returnRecovery.action === 'adopt_live' && active !== null && returnedHandoff !== null) {
+        const adoptedCtrl: AvPlayerController = returnedHandoff.ctrl;
+        const liveHdr: boolean = this.resolveSlotHdrBoost(active, returnedHandoff.isHdr || adoptedCtrl.isHdrActive());
+        const st: StoryAdoptedSlotState = storyApplyReturnedHandoffToSlot(active, returnedHandoff, liveHdr);
+        this.applyActiveHdr(liveHdr);
+        if (st.liveDur > 0) {
+          this.durationMs = st.liveDur;
+          this.subCtrl.updateDurationMs(st.liveDur);
+          this.sponsorCtrl.updateDurationMs(st.liveDur);
         }
-        if (active !== null && active.currentMs >= 0 && !this.isSeeking && !this.isPanSeeking) {
-          this.currentMs = active.currentMs;
-          this.dmHitBridge.setTimeMs(active.currentMs);
-          this.subCtrl.syncAtMs(active.currentMs);
-          this.checkStorySponsorAtMs(active.currentMs, false);
+        if (st.vw > 0 && st.vh > 0) { this.videoW = st.vw; this.videoH = st.vh; }
+        if (st.liveQn > 0 && st.liveQn < 30000) { this.activeQuality = st.liveQn; }
+        if (returnedHandoff.acceptQualities.length > 0) { this.activeAcceptQualities = returnedHandoff.acceptQualities.slice(); }
+        if (st.liveSpeed > 0) {
+          this.playbackSpeed = st.liveSpeed;
+          this.speedBeforeBoost = st.liveSpeed;
+          this.dmHitBridge.setPlaybackSpeed(st.liveSpeed);
         }
-        if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
-          this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
+        adoptedCtrl.rebindCallbacks(this.buildSlotCallbacks(active.itemId));
+        this.mediaCtrl.syncActiveSlotVolume(adoptedCtrl);
+        this.isPlaying = st.playingNow;
+        this.firstFrameReady = st.firstFrameReady;
+        this.isBuffering = false;
+        this.playError = '';
+        this.currentMs = st.livePos;
+        this.dmHitBridge.setTimeMs(st.livePos);
+        this.subCtrl.syncAtMs(st.livePos);
+        this.checkStorySponsorAtMs(st.livePos, false);
+        this.danmakuSeekRev += 1;
+        this.bumpSlotVisualRev();
+        this.syncActiveColorState();
+        this.syncActiveContinuePlay(Math.max(0, st.livePos), true);
+        if (this.colorPlan.wantWideGamut) { SafeArea.enterWideGamut(this.wideGamutToken); }
+        if (active.colorSurfaceKind !== 'direct' && active.colorCtrl !== null) { active.colorCtrl.setPaused(false); }
+        const liveSidNow: string = this.effectiveSlotSurfaceId(active);
+        if (liveSidNow !== '') { adoptedCtrl.updateSurface(liveSidNow); }
+        if (this.storyDanmakuOn && this.currentCid > 0) {
+          this.ensureStoryDanmakuForMs(Math.max(0, st.livePos), this.sessionSeq);
         }
-        ctrl.reconcileUiStateNow();
-        const curItemForRet: VideoCardItem | null = this.currentItem();
-        const curBvForRet: string = curItemForRet !== null ? this.resolveItemBvid(curItemForRet) : '';
-        const fsReturn: StoryFsReturnPayload | null = curBvForRet !== ''
-          ? StoryFsReturnBridge.consumeFor(curBvForRet)
-          : null;
-        if (fsReturn !== null) {
-          this.currentMs = fsReturn.posMs;
-          if (active !== null) {
-            active.currentMs = fsReturn.posMs;
-          }
-          this.dmHitBridge.setTimeMs(fsReturn.posMs);
-          this.subCtrl.syncAtMs(fsReturn.posMs);
-          this.checkStorySponsorAtMs(fsReturn.posMs, false);
+        adoptedCtrl.reconcileUiStateNow();
+        void adoptedCtrl.handleForegroundReturn(liveSidNow);
+        DiagLog.record('HANDOFF', 'player->story adopt bv=' + curBvForRet + ' cid=' + String(curCidForRet) +
+          ' st=' + st.nativeSt + ' pos=' + String(st.livePos) + ' sid=' + (liveSidNow !== '' ? 'ok' : 'pending'));
+      } else {
+        this.syncActiveColorState();
+        this.syncActiveContinuePlay(Math.max(0, this.currentMs), true);
+        if (this.colorPlan.wantWideGamut) {
+          SafeArea.enterWideGamut(this.wideGamutToken);
+        }
+        if (active !== null && active.vrActive && active.vrCtrl !== null) {
+          active.vrCtrl.setPaused(false);
+          active.vrCtrl.setGyroEnabled(this.vrGyroOn);
+        }
+        if (active !== null && active.colorSurfaceKind !== 'direct' && active.colorCtrl !== null) {
+          active.colorCtrl.setPaused(false);
+        }
+        if (returnRecovery.action === 'reload_lent_slot' && active !== null) {
+          DiagLog.record('HANDOFF', 'story reload lent slot bv=' + curBvForRet + ' pos=' + String(returnRecovery.resumeMs) +
+            ' play=' + (returnRecovery.autoPlay ? '1' : '0'));
+          this.currentMs = returnRecovery.resumeMs;
+          active.currentMs = returnRecovery.resumeMs;
+          this.dmHitBridge.setTimeMs(returnRecovery.resumeMs);
+          this.subCtrl.syncAtMs(returnRecovery.resumeMs);
+          this.checkStorySponsorAtMs(returnRecovery.resumeMs, false);
           this.danmakuSeekRev += 1;
-        }
-        const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
-        void ctrl.handleForegroundReturn(liveSidNow).then(() => {
-          if (this.pageDisposed || !this.pageActive || active === null || fsReturn === null) {
-            return;
-          }
-          if (fsReturn.posMs > 0) {
-            ctrl.seekTo(fsReturn.posMs);
-          }
-          if (fsReturn.wasPlaying) {
-            active.wantPlay = true;
-            ctrl.setAvSessionEnabled(true);
-            if (!ctrl.play()) {
-              this.activateSlide(this.currentIndex, true);
+          if (returnRecovery.autoPlay) {
+            if (returnRecovery.resumeMs >= 1000) {
+              this.pendingInitialResumeItemId = active.itemId;
+              this.pendingInitialResumeMs = returnRecovery.resumeMs;
             }
+            this.activateSlide(this.currentIndex, true);
+          } else {
+            this.isPlaying = false;
+            void this.loadSlotMedia(active, false, true, returnRecovery.resumeMs);
           }
-        });
+        } else {
+          const ctrl: AvPlayerController | null = active !== null ? active.ctrl : null;
+          if (ctrl !== null) {
+            const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
+            this.isPlaying = effectivePlaying;
+            if (!effectivePlaying) {
+              this.isBuffering = false;
+            }
+            if (active !== null && active.currentMs >= 0 && !this.isSeeking && !this.isPanSeeking) {
+              this.currentMs = active.currentMs;
+              this.dmHitBridge.setTimeMs(active.currentMs);
+              this.subCtrl.syncAtMs(active.currentMs);
+              this.checkStorySponsorAtMs(active.currentMs, false);
+            }
+            if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
+              this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
+            }
+            ctrl.reconcileUiStateNow();
+            if (fsReturn !== null) {
+              this.currentMs = fsReturn.posMs;
+              if (active !== null) {
+                active.currentMs = fsReturn.posMs;
+              }
+              this.dmHitBridge.setTimeMs(fsReturn.posMs);
+              this.subCtrl.syncAtMs(fsReturn.posMs);
+              this.checkStorySponsorAtMs(fsReturn.posMs, false);
+              this.danmakuSeekRev += 1;
+            }
+            const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
+            void ctrl.handleForegroundReturn(liveSidNow).then(() => {
+              if (this.pageDisposed || !this.pageActive || active === null || fsReturn === null) {
+                return;
+              }
+              if (fsReturn.posMs > 0) {
+                ctrl.seekTo(fsReturn.posMs);
+              }
+              if (fsReturn.wasPlaying) {
+                active.wantPlay = true;
+                ctrl.setAvSessionEnabled(true);
+                if (!ctrl.play()) {
+                  this.activateSlide(this.currentIndex, true);
+                }
+              }
+            });
+          }
+        }
       }
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
         if (this.commentSheetOpen) {

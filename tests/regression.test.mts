@@ -123,8 +123,30 @@ import {
   trimXiaoXingHistoryForRequest
 } from '../entry/src/main/ets/core/api/XiaoXingHelpers.ets';
 import {
+  extractSpaceIpLocationFromAppPayload,
+  extractSpaceIpLocationFromCard,
+  formatUpSpaceIpLabel,
+  isAppSpaceRateLimited,
+  mergeUpSpaceIpLocation,
+  normalizeSpaceIpLocation,
+  resolveUpSpaceIpCacheTtlMs,
+  shouldRefreshAppSpaceAuth,
+  UP_SPACE_IP_EMPTY_CACHE_TTL_MS,
+  UP_SPACE_IP_POSITIVE_CACHE_TTL_MS
+} from '../entry/src/main/ets/common/UpSpaceIpRules.ets';
+import {
   evaluateSettingsSwitchChange
 } from '../entry/src/main/ets/feature/settings/SettingsSwitchRules.ets';
+import {
+  PLAYER_INSTANCE_HANDOFF_TTL_MS,
+  PlayerInstanceHandoffStore,
+  canHandoffPlayerToStory,
+  canHandoffStorySlotToPlayer,
+  doesHandoffEntryMatchMedia,
+  makePlayerHandoffKey,
+  resolveStoryReturnRecoveryAction,
+  resolveStorySurfaceLoadedAction
+} from '../entry/src/main/ets/core/player/PlayerInstanceHandoffRules.ets';
 import {
   WIDGET_ABILITY_NAME,
   WIDGET_ACTION_FAVORITES,
@@ -900,14 +922,32 @@ import {
   shouldDispatchToast
 } from '../entry/src/main/ets/common/PlaybackToastPolicy.ets';
 import {
+  GLASS_TOAST_DEFAULT_DURATION_MS,
+  GLASS_TOAST_KEYBOARD_CLEARANCE_VP,
+  GLASS_TOAST_SUBWINDOW_ZLEVEL,
+  createGlassToastOverlayState,
+  normalizeGlassToastDurationMs,
+  onGlassToastCloseFinished,
+  onGlassToastExitAnimFinished,
+  onGlassToastHideTimeout,
+  onGlassToastOpenFailed,
+  onGlassToastOpenResolved,
+  onGlassToastRequest,
+  resetGlassToastOverlayState,
+  resolveGlassToastBottomOffsetVp,
+  resolveGlassToastExitSettleMs
+} from '../entry/src/main/ets/common/GlassToastPolicy.ets';
+import {
   DOCK_ACTIVE_BG_DEFAULT,
   DOCK_ALIGN_DEFAULT,
+  DOCK_ALL_ITEM_IDS,
   DOCK_BOTTOM_MARGIN_MIN_VP,
   DOCK_BOTTOM_OFFSET_DEFAULT,
   DOCK_BOTTOM_OFFSET_MAX,
   DOCK_BOTTOM_OFFSET_MIN,
   DOCK_BOTTOM_OFFSET_PRESETS,
   DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT,
+  DOCK_ITEM_CATALOG,
   DOCK_LABEL_MODE_DEFAULT,
   DOCK_LABEL_MODE_ICON_ONLY,
   DOCK_MAX_CAPSULE_ITEMS,
@@ -917,6 +957,7 @@ import {
   detectDockPresetId,
   dockBottomOffsetBadge,
   dockBottomOffsetSummary,
+  dockItemSymbol,
   isDockStyleTweaksDefault,
   migrateLegacyDockToV2,
   normalizeDockBottomOffset,
@@ -931,6 +972,7 @@ import {
   resolveDockGeometry,
   resolveDockScaleRefHeightVp,
   resolveDockScaleRefWidthVp,
+  shouldAccentDockItemIcon,
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
 } from '../entry/src/main/ets/common/DockConfig.ets';
@@ -1359,6 +1401,7 @@ import {
   themeAppearanceEqual
 } from '../entry/src/main/ets/common/ThemeAppearance.ets';
 import {
+  ACCENT_PRESETS,
   resolveThemePalette,
   themePaletteEqual
 } from '../entry/src/main/ets/common/Tokens.ets';
@@ -1375,13 +1418,17 @@ import {
   LAUNCH_SPLASH_ICON_DEFAULT,
   LAUNCH_SPLASH_ICON_FOLLOW,
   LAUNCH_SPLASH_ICON_NONE,
+  classifyIconCornerMask,
+  computeIconCornerProbeInset,
   computeLaunchSplashGeometry,
   computeLaunchSplashTiming,
+  isLaunchSplashDisabled,
   launchSplashIconModeLabel,
   normalizeLaunchSplashIconMode,
   resolveLaunchIconSourcePlan,
   resolveLaunchSplashBgHex,
-  shouldShowColdLaunchSplash
+  shouldShowColdLaunchSplash,
+  shouldUseHdsBorderForLaunchIcon
 } from '../entry/src/main/ets/common/LaunchSplashPolicy.ets';
 import { classifyPrefsFieldDomain, computeChangedPrefsDomains } from '../entry/src/main/ets/core/storage/PrefsDomains.ets';
 import { ALL_SIMPLE_SETTINGS_ITEMS, defaultAppSettings } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
@@ -1640,6 +1687,8 @@ import {
   buildMentionJumpLink,
   COMMENT_MENTION_COLOR_DARK,
   COMMENT_MENTION_COLOR_LIGHT,
+  COMMENT_MENTION_SOFT_DARK,
+  COMMENT_MENTION_SOFT_LIGHT,
   enrichCommentListReplyMentions,
   enrichReplyPrefixMentionLink,
   extractMentionLinksFromContent,
@@ -1651,7 +1700,8 @@ import {
   mergeAndFilterMentionCandidates,
   mergeMentionLinksIntoJumpLinks,
   parseMentionSearchResponse,
-  resolveCommentMentionColor
+  resolveCommentMentionColor,
+  resolveCommentMentionSoftColor
 } from '../entry/src/main/ets/common/CommentMentionHelper.ets';
 import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
 import {
@@ -1819,6 +1869,7 @@ import {
   playerFinishPinchZoom,
   playerFormatLongPressHudHint,
   playerIsInEdgeDeadzone,
+  playerIsSwipeUnlockActive,
   playerIsVideoZoomed,
   playerMaxVideoPanBounds,
   playerResolveBrightnessHapticStep,
@@ -2093,6 +2144,9 @@ import {
   shouldRevealControlsOnSessionBlocked
 } from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
 import {
+  AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_DEFAULT,
+  AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
   PlayerBgListenSessionState,
@@ -2104,10 +2158,13 @@ import {
   playerBuildAudioHandoffCard,
   playerBuildAudioHandoffQueue,
   playerCanHandoffToMusicPage,
+  playerResolveAudioManagerBgPlayPolicy,
   playerResolveAutoBgListenOnForeground,
   playerResolveAutoBgListenOnLeave,
   playerResolveAutoBgListenOnSystemBg,
+  playerResolveControllerCanPlayInBackground,
   playerResolveInitialAudioOnlyMode,
+  playerResolvePlayerPageBgPlayPolicy,
   playerResolveQuickAudioAction,
   playerShouldAllowAutoFullscreenWithAudioOnly,
   playerShouldAllowAutoStoryWithAudioOnly,
@@ -2989,13 +3046,17 @@ import {
   isBlurHeavyDynamicNavRoute,
   isDarkSurfaceNavRoute,
   resolveBloomCoordinatedDelayMs,
+  resolveHeroPushHandoffSpec,
   resolveHeroSpringSpec,
   resolveNavPageChoreography,
   resolveNavTransitionPriorityHoldMs,
   resolveShellTabChoreography,
   resolveSwiperSpringSpec,
   resolveTransitionSettleWaitCapMs,
-  shouldEnableTransitionRenderGroup
+  shouldEnableHeroContainerRenderGroup,
+  shouldEnableTransitionRenderGroup,
+  shouldMaskVideoStageDuringHeroFlight,
+  shouldTriggerHeroPushEarlyReveal
 } from '../entry/src/main/ets/common/PageTransitionPolicy.ets';
 import {
   buildUnifiedBlockedUpRows,
@@ -45181,9 +45242,10 @@ describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
     };
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenOnLeave: false }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'switch_audio_playing');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'switch_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, wasPlaying: false }), 'suspend_audio_paused');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false, hasSeparateAudioStream: false }), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, alreadyAudioOnly: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenSystemBgActive: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, pipActiveOrArmed: true }), 'none');
@@ -45267,10 +45329,11 @@ describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
     assert.equal(st.wasPlayingBeforeBg, false);
     assert.equal(st.restoringVideo, false);
 
-    assert.equal(playerShouldAllowBackgroundPlay(true, false, false, false), true);
-    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false), false);
-    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, true), true);
-    assert.equal(playerShouldAllowBackgroundPlay(false, false, true, false), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, false, false, false, false), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, false), false);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, true, false), true);
+    assert.equal(playerShouldAllowBackgroundPlay(false, false, true, false, false), true);
 
     assert.equal(resolveAudioMiniBarTapAction(true), 'open_video');
     assert.equal(resolveAudioMiniBarTapAction(false), 'open_music_sheet');
@@ -47277,7 +47340,7 @@ describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync 
     assert.equal(normalizeLaunchSplashIconMode('unknown_val'), LAUNCH_SPLASH_ICON_FOLLOW);
     assert.equal(launchSplashIconModeLabel('follow'), '跟随桌面图标');
     assert.equal(launchSplashIconModeLabel('default'), '经典默认');
-    assert.equal(launchSplashIconModeLabel('none'), '不显示图标');
+    assert.equal(launchSplashIconModeLabel('none'), '关闭启动页');
 
     assert.equal(shouldShowColdLaunchSplash({
       mode: 'follow', alreadyConsumed: false, privacyAccepted: true, hasIncomingLink: false
@@ -53307,9 +53370,9 @@ describe('Suite 279: Comment @ Mention Blue Highlight, Click-to-Space Navigation
 
     assert.equal(srcMap.get('RichEmoteText.ets')!.includes("seg.segKind === 'mention_text'"), true);
     assert.equal(srcMap.get('RichEmoteText.ets')!.includes('this.resolvedMentionColor()'), true);
-    assert.equal(srcMap.get('SubReplyPreviewCard.ets')!.includes('resolveCommentMentionColor(this.glassDark)'), true);
-    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark)'), true);
-    assert.equal(srcMap.get('StorySubDialogView.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark)'), true);
+    assert.equal(srcMap.get('SubReplyPreviewCard.ets')!.includes('this.resolvedGlassMentionColor()'), true);
+    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark, this.pal.accent)'), true);
+    assert.equal(srcMap.get('StorySubDialogView.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark, this.pal.accent)'), true);
     assert.equal(srcMap.get('EmoteRichInput.ets')!.includes('insertMention('), true);
     assert.equal(srcMap.get('EmoteRichInput.ets')!.includes('syncMentionSpanStyles('), true);
     assert.equal(srcMap.get('BiliCommentApi.ets')!.includes("form['at_name_to_mid'] = JSON.stringify(resolvedAtMap)"), true);
@@ -57030,7 +57093,7 @@ describe('Suite 303: Video / Live / Article Title Long-Press Copy, Tap-Penetrati
     assert.equal(previewSrc.includes('duration: INTRO_TITLE_LONG_PRESS_DURATION_MS'), true);
     assert.equal(previewSrc.includes('this.copyPreviewTitle();'), true);
     assert.equal(previewSrc.includes('resolveIntroTitleCopyToast(this.item.isLive)'), true);
-    assert.equal(previewSrc.includes('GlassToastHost()'), true, 'VideoDetailPreviewModal must host GlassToastHost above bindContentCover card');
+    assert.equal(previewSrc.includes('GlassToastHost({ inlineFallbackOnly: true })'), true, 'VideoDetailPreviewModal must host inline-fallback GlassToastHost so primary SubWindow host stays single-owner');
     assert.equal(indexSrc.includes('.opacity(this.videoPreviewOpen ? 0 : 1)'), true);
 
     // Whole-repo sibling parity: LivePlayerPage fullscreen room title & ArticleDetailPage article title
@@ -57050,5 +57113,1295 @@ describe('Suite 303: Video / Live / Article Title Long-Press Copy, Tap-Penetrati
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 304: Bottom Dock & Sibling Navigation Surfaces — Unselected Story ('连刷')
+// Neutral Foreground & Outline Symbol Parity (#689)
+// ============================================================================
+describe('Suite 304: Dock Story Unselected Neutral Foreground & Outline Symbol Parity (#689)', () => {
+  it('never accents any unselected dock item (including story) and uses outline play_circle when inactive (#689)', () => {
+    for (const id of DOCK_ALL_ITEM_IDS) {
+      assert.equal(
+        shouldAccentDockItemIcon(id, false),
+        false,
+        `unselected item ${id} must not use selected-state accent color`
+      );
+      assert.equal(
+        shouldAccentDockItemIcon(id, true),
+        true,
+        `selected item ${id} must use selected-state accent color`
+      );
+    }
+    assert.equal(shouldAccentDockItemIcon('', true), false);
+    assert.equal(shouldAccentDockItemIcon('unknown_item', true), false);
+
+    const storyMeta = DOCK_ITEM_CATALOG.find((item) => item.id === 'story');
+    assert.ok(storyMeta !== undefined, 'story must exist in DOCK_ITEM_CATALOG');
+    assert.equal(storyMeta.accentOrb, false);
+    assert.equal(
+      DOCK_ITEM_CATALOG.some((item) => item.accentOrb),
+      false,
+      'no dock catalog item should bypass selected-state accent semantics'
+    );
+
+    const inactiveSym = dockItemSymbol('story', false) as unknown as { __res?: string };
+    const activeSym = dockItemSymbol('story', true) as unknown as { __res?: string };
+    assert.equal(inactiveSym.__res, 'sys.symbol.play_circle');
+    assert.equal(activeSym.__res, 'sys.symbol.play_circle_fill');
+  });
+
+  it('routes all shell navigation surfaces and dock customizer through shouldAccentDockItemIcon while preserving per-region dock glass (#689)', () => {
+    const dockConfigSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/DockConfig.ets'), 'utf8');
+    const shellPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const sideRailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellSideNavRail.ets'), 'utf8');
+    const topBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'), 'utf8');
+    const customPageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'), 'utf8');
+
+    assert.equal(shellPageSrc.includes('shouldAccentDockItemIcon(this.itemId, this.active)'), true);
+    assert.equal(shellPageSrc.includes('shouldAccentDockItemIcon(id, false)'), true);
+    assert.equal(shellPageSrc.includes("SymbolGlyph(dockItemSymbol('story', false))"), true);
+    assert.equal(shellPageSrc.includes("shouldAccentDockItemIcon('story', false)"), true);
+    assert.equal(shellPageSrc.includes("(this.active || this.itemId === 'story')"), false);
+    assert.equal(shellPageSrc.includes(".fontColor([id === 'story'"), false);
+    assert.equal(shellPageSrc.includes('Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)'), true);
+
+    assert.equal(sideRailSrc.includes('shouldAccentDockItemIcon(id, this.isItemActive(id))'), true);
+    assert.equal(sideRailSrc.includes("(this.isItemActive(id) || id === 'story')"), false);
+    assert.equal(sideRailSrc.includes('Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)'), true);
+
+    assert.equal(
+      topBarSrc.includes('accentTint: shouldAccentDockItemIcon(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),'),
+      true
+    );
+    assert.equal(topBarSrc.includes("accentTint: id === 'story'"), false);
+
+    assert.equal(customPageSrc.includes("|| id === 'story'"), false);
+    assert.equal(customPageSrc.includes("dockOrbItemId(slotToken) === 'story' ||"), false);
+    assert.equal(customPageSrc.includes('shouldAccentDockItemIcon(id, id === this.firstPrimaryItemId())'), true);
+    assert.equal(
+      customPageSrc.includes('shouldAccentDockItemIcon(dockOrbItemId(slotToken), dockOrbItemId(slotToken) === this.firstPrimaryItemId())'),
+      true
+    );
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DockConfig.ets', dockConfigSrc],
+      ['ShellPage.ets', shellPageSrc],
+      ['ShellSideNavRail.ets', sideRailSrc],
+      ['ShellTopBar.ets', topBarSrc],
+      ['SettingsDockCustomPage.ets', customPageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 305: Top-Most GlassToastHost SubWindow & Classic ToastShowMode.TOP_MOST (#695)
+// ============================================================================
+describe('Suite 305: Top-most GlassToastHost SubWindow & Classic ToastShowMode.TOP_MOST layering (#695)', () => {
+  it('computes duration, animation-speed-aware exit settle, dock/side-rail and soft-keyboard clearance accurately (#695)', () => {
+    assert.equal(normalizeGlassToastDurationMs(undefined), GLASS_TOAST_DEFAULT_DURATION_MS);
+    assert.equal(normalizeGlassToastDurationMs(200), GLASS_TOAST_DEFAULT_DURATION_MS);
+    assert.equal(normalizeGlassToastDurationMs(2600), 2600);
+
+    assert.equal(resolveGlassToastExitSettleMs('balanced'), 240);
+    assert.equal(resolveGlassToastExitSettleMs('fast'), 168);
+    assert.equal(resolveGlassToastExitSettleMs('elegant'), 345);
+    assert.ok(resolveGlassToastExitSettleMs('elegant') > resolveGlassToastExitSettleMs('balanced'));
+    assert.ok(resolveGlassToastExitSettleMs('balanced') > resolveGlassToastExitSettleMs('fast'));
+
+    assert.equal(resolveGlassToastBottomOffsetVp(28, 0, false), 124);
+    assert.equal(resolveGlassToastBottomOffsetVp(28, 24, false), 148);
+    assert.equal(resolveGlassToastBottomOffsetVp(28, 24, true), 56);
+    assert.equal(resolveGlassToastBottomOffsetVp(28, 0, false, 300), 300 + GLASS_TOAST_KEYBOARD_CLEARANCE_VP);
+    assert.equal(resolveGlassToastBottomOffsetVp(28, 0, false, 60), 124);
+    assert.equal(GLASS_TOAST_SUBWINDOW_ZLEVEL, 10000);
+  });
+
+  it('handles full subwindow overlay lifecycle, rapid re-trigger, cancel-exit, in-flight dismiss, close-race reopen & inline fallback (#695)', () => {
+    const s = createGlassToastOverlayState();
+    assert.equal(s.phase, 'closed');
+    assert.equal(onGlassToastRequest(s, 1, '已复制回复内容'), 'open_new');
+    assert.equal(s.phase, 'opening');
+    assert.equal(s.sessionGen, 1);
+
+    assert.equal(onGlassToastRequest(s, 2, '已复制评论内容'), 'refresh_open');
+    assert.equal(s.phase, 'opening');
+    assert.equal(s.activeSeq, 2);
+
+    assert.equal(onGlassToastOpenResolved(s, 1), 'noop');
+    assert.equal(s.phase, 'open');
+
+    assert.equal(onGlassToastHideTimeout(s, 1), 'noop');
+    assert.equal(s.phase, 'open');
+
+    assert.equal(onGlassToastHideTimeout(s, 2), 'begin_exit_anim');
+    assert.equal(s.phase, 'closing_anim');
+
+    assert.equal(onGlassToastRequest(s, 3, '已复制楼主评论'), 'cancel_exit_and_refresh');
+    assert.equal(s.phase, 'open');
+    assert.equal(s.activeSeq, 3);
+    assert.equal(onGlassToastExitAnimFinished(s, 1), 'noop');
+
+    assert.equal(onGlassToastHideTimeout(s, 3), 'begin_exit_anim');
+    assert.equal(onGlassToastExitAnimFinished(s, 1), 'close_native');
+    assert.equal(s.phase, 'closing_native');
+    assert.equal(onGlassToastRequest(s, 4, '已复制对话内容'), 'queue_reopen');
+    assert.equal(s.reopenPending, true);
+
+    assert.equal(onGlassToastCloseFinished(s, 1), 'open_new');
+    assert.equal(s.phase, 'opening');
+    assert.equal(s.sessionGen, 2);
+    assert.equal(s.reopenPending, false);
+
+    assert.equal(onGlassToastRequest(s, 5, ''), 'noop');
+    assert.equal(s.activeSeq, 0);
+    assert.equal(onGlassToastOpenResolved(s, 2), 'close_native');
+    assert.equal(s.phase, 'closing_native');
+    assert.equal(onGlassToastCloseFinished(s, 2), 'noop');
+    assert.equal(s.phase, 'closed');
+
+    assert.equal(onGlassToastRequest(s, 6, '已复制评论内容'), 'open_new');
+    const failGen = s.sessionGen;
+    assert.equal(onGlassToastOpenFailed(s, failGen), 'fallback_inline');
+    assert.equal(s.phase, 'closed');
+    assert.equal(s.fallbackInline, true);
+
+    const prevGen = s.sessionGen;
+    resetGlassToastOverlayState(s);
+    assert.equal(s.phase, 'closed');
+    assert.equal(s.fallbackInline, false);
+    assert.ok(s.sessionGen > prevGen);
+  });
+
+  it('wires non-focusable non-touchable Toast SubWindow, single-owner inlineFallbackOnly, per-region glass & Classic TOP_MOST (#695)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassToastPolicy.ets'), 'utf8');
+    const hostSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassToastHost.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/GlassToastOverlayPage.ets'), 'utf8');
+    const appCtxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppCtx.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+    const mainPagesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/resources/base/profile/main_pages.json'), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+
+    for (const [name, src] of [
+      ['GlassToastPolicy.ets', policySrc],
+      ['GlassToastHost.ets', hostSrc],
+      ['GlassToastOverlayPage.ets', pageSrc],
+      ['AppCtx.ets', appCtxSrc],
+      ['EntryAbility.ets', abilitySrc],
+      ['VideoDetailPreviewHost.ets', previewSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+
+    assert.equal(hostSrc.includes('createSubWindowWithOptions(winName, subOpts)'), true);
+    assert.equal(hostSrc.includes('setWindowFocusable(false)'), true);
+    assert.equal(hostSrc.includes('setWindowTouchable(false)'), true);
+    assert.equal(hostSrc.includes('setFollowParentWindowLayoutEnabled(true)'), true);
+    assert.equal(hostSrc.includes("setWindowBackgroundColor('#00000000')"), true);
+    assert.equal(hostSrc.includes('showWindow({ focusOnShow: false })'), true);
+    assert.equal(hostSrc.includes('destroyWindow()'), true);
+    assert.equal(hostSrc.includes(".id('glass_toast_pill')"), true);
+    assert.equal(hostSrc.includes(".id('glass_toast_text')"), true);
+    assert.equal(hostSrc.includes('@StorageLink(StorageKeys.GLASS_SHEET_ON)'), true, 'GlassToastPillView must preserve #682 per-region sheet glass toggle');
+    assert.equal(hostSrc.includes('this.isToastGlassOn()'), true);
+    assert.equal(hostSrc.includes('@Prop inlineFallbackOnly: boolean = false;'), true, 'GlassToastHost must isolate secondary bindContentCover mounts via inlineFallbackOnly');
+    assert.equal(previewSrc.includes('GlassToastHost({ inlineFallbackOnly: true })'), true);
+    assert.equal(pageSrc.includes('GlassToastPillView({ inTopSubWindow: true })'), true);
+    assert.equal(mainPagesSrc.includes('"pages/GlassToastOverlayPage"'), true);
+    assert.equal(appCtxSrc.includes('static bindWindowStage(stage: window.WindowStage)'), true);
+    assert.equal(appCtxSrc.includes('showMode: promptAction.ToastShowMode.TOP_MOST'), true);
+    assert.equal(abilitySrc.includes('AppCtx.bindWindowStage(windowStage);'), true);
+    assert.equal(abilitySrc.includes('GlassToastWindowRegistry.dispose();'), true);
+  });
+});
+
+// ============================================================================
+// Suite 306: Story & Player Long-Press Slide-Up Speed Lock Setting Gate (#696)
+// ============================================================================
+describe('Suite 306: Story & Player Long-Press Slide-Up Speed Lock Setting Gate (#696)', () => {
+  it('blocks vertical lock/unlock arming and drag offset in engine when slideUpLockEnabled is false (#696)', () => {
+    const upDisabled = playerComputeLongPressVerticalArm(-80, false, 'long_press', false);
+    assert.equal(upDisabled.armed, false);
+    assert.equal(upDisabled.dragOffsetY, 0);
+
+    const swipeUpUnlockDisabled = playerComputeLongPressVerticalArm(-120, true, 'slide_up', false);
+    assert.equal(swipeUpUnlockDisabled.armed, false);
+    assert.equal(swipeUpUnlockDisabled.dragOffsetY, 0);
+
+    const swipeDownUnlockDisabled = playerComputeLongPressVerticalArm(120, true, 'slide_down', false);
+    assert.equal(swipeDownUnlockDisabled.armed, false);
+    assert.equal(swipeDownUnlockDisabled.dragOffsetY, 0);
+
+    const nanSafe = playerComputeLongPressVerticalArm(Number.NaN, false, 'long_press', true);
+    assert.equal(nanSafe.armed, false);
+    assert.equal(nanSafe.dragOffsetY, 0);
+
+    const upEnabledBelow = playerComputeLongPressVerticalArm(-43, false, 'long_press', true);
+    assert.equal(upEnabledBelow.armed, false);
+    assert.ok(upEnabledBelow.dragOffsetY < 0 && upEnabledBelow.dragOffsetY >= -12);
+
+    const upEnabledArmed = playerComputeLongPressVerticalArm(-44, false, 'long_press', true);
+    assert.equal(upEnabledArmed.armed, true);
+    assert.ok(upEnabledArmed.dragOffsetY < 0 && upEnabledArmed.dragOffsetY >= -12);
+
+    const downUnlockArmed = playerComputeLongPressVerticalArm(60, true, 'slide_down', true);
+    assert.equal(downUnlockArmed.armed, true);
+    assert.equal(downUnlockArmed.dragOffsetY, 12);
+  });
+
+  it('evaluates playerIsSwipeUnlockActive consistently and disables swipe unlock when slideUpLockEnabled is false (#696)', () => {
+    assert.equal(playerIsSwipeUnlockActive(true, false, 'slide_up'), false);
+    assert.equal(playerIsSwipeUnlockActive(true, false, 'slide_down'), false);
+    assert.equal(playerIsSwipeUnlockActive(true, false, 'long_press'), false);
+    assert.equal(playerIsSwipeUnlockActive(false, true, 'slide_up'), false);
+    assert.equal(playerIsSwipeUnlockActive(true, true, 'long_press'), false);
+    assert.equal(playerIsSwipeUnlockActive(true, true, ''), false);
+    assert.equal(playerIsSwipeUnlockActive(true, true, 'slide_up'), true);
+    assert.equal(playerIsSwipeUnlockActive(true, true, 'slide_down'), true);
+  });
+
+  it('always restores speed and never locks or keeps locked when slideUpLockEnabled is false (#696)', () => {
+    const modes: SpeedLockHintMode[] = ['pill_keep', 'pill_auto_hide', 'toast_only'];
+    const bools: boolean[] = [false, true];
+    for (const hintMode of modes) {
+      for (const swipeUnlockMode of bools) {
+        for (const unlockArmed of bools) {
+          for (const lockArmed of bools) {
+            for (const wasLocked of bools) {
+              for (const speedChangedDuringHold of bools) {
+                const outcome = playerResolveLongPressEndOutcome({
+                  swipeUnlockMode,
+                  unlockArmed,
+                  lockArmed,
+                  slideUpLockEnabled: false,
+                  playbackSpeed: 2.0,
+                  speedBeforeBoost: 1.0,
+                  hintMode,
+                  wasLocked,
+                  speedChangedDuringHold
+                });
+                assert.equal(outcome.action, 'restore');
+                assert.equal(outcome.nextSpeed, 1.0);
+                assert.equal(outcome.keepSpeedLocked, false);
+                assert.equal(outcome.showSpeedLockPill, false);
+                assert.equal(outcome.pillAutoHide, false);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('hides Story & Player HUD hint row and collapses host height when slideUpLockEnabled is false (#696)', () => {
+    const storyFull = resolveLongPressHudMetrics(100, true, true, 390, true);
+    const storyNoLock = resolveLongPressHudMetrics(100, true, false, 390, true);
+    const storyMinimal = resolveLongPressHudMetrics(100, false, false, 390, true);
+    assert.equal(storyFull.showHint, true);
+    assert.equal(storyFull.rowCount, 3);
+    assert.equal(storyNoLock.showHint, false);
+    assert.equal(storyNoLock.showSpeeds, true);
+    assert.equal(storyNoLock.rowCount, 2);
+    assert.ok(storyNoLock.hostHeight < storyFull.hostHeight);
+    assert.equal(storyMinimal.showHint, false);
+    assert.equal(storyMinimal.showSpeeds, false);
+    assert.equal(storyMinimal.isMinimalPill, true);
+    assert.equal(storyMinimal.borderRadius, 999);
+    assert.ok(storyMinimal.hostHeight < storyNoLock.hostHeight);
+  });
+
+  it('wires longPressSlideUpLock gating across StoryPage, StoryGestureOverlay, PlayerPage & PlayerGestureOverlay with zero Emoji (#696)', () => {
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const playerOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+
+    const moveBoostIdx = storySrc.indexOf('const swipeUnlock: boolean = this.isStorySwipeUnlockActive();');
+    assert.ok(moveBoostIdx >= 0);
+    const moveBoostBlock = storySrc.slice(Math.max(0, moveBoostIdx - 220), moveBoostIdx + 500);
+    assert.equal(moveBoostBlock.includes('if (cfg.longPressSlideUpLock)'), true);
+    assert.ok(
+      moveBoostBlock.indexOf('if (cfg.longPressSlideUpLock)') < moveBoostBlock.indexOf('playerComputeLongPressVerticalArm('),
+      'StoryPage must check cfg.longPressSlideUpLock before invoking playerComputeLongPressVerticalArm'
+    );
+    assert.equal(moveBoostBlock.includes('cfg.longPressSlideUpLock'), true);
+
+    assert.equal(storySrc.includes('slideUpLockEnabled: true'), false, 'StoryPage must never hardcode slideUpLockEnabled: true');
+    assert.equal(storySrc.includes('slideUpLockEnabled: cfg.longPressSlideUpLock'), true);
+    assert.equal(storySrc.includes('playerIsSwipeUnlockActive('), true);
+
+    assert.equal(storyOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideUpLock : true'), true);
+    assert.equal(storyOverlaySrc.includes('this.isSlideUpLockEnabled() && cfg.longPressHudShowHint'), true);
+    assert.equal(storyOverlaySrc.includes('playerIsSwipeUnlockActive('), true);
+
+    assert.equal(playerSrc.includes('playerIsSwipeUnlockActive('), true);
+    assert.equal(playerSrc.includes('slideUpLockEnabled: cfg.longPressSlideUpLock'), true);
+    assert.equal(playerOverlaySrc.includes('playerIsSwipeUnlockActive('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['StoryPage.ets', storySrc],
+      ['StoryGestureOverlay.ets', storyOverlaySrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerGestureOverlay.ets', playerOverlaySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 307: Compact TextInput Overflow Guard — Danmaku List & Sibling Inputs (#697)
+// ============================================================================
+describe('Suite 307: Compact TextInput Overflow Guard — Danmaku List & Sibling Inputs (#697)', () => {
+  it('guards PlayerDanmakuListSheetView and compact sibling inputs in SearchPage & DanmakuSettingsPanel (#697)', () => {
+    const dmSheetPath = path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDanmakuSheets.ets');
+    const searchPath = path.join(REPO_ROOT, 'entry/src/main/ets/feature/search/SearchPage.ets');
+    const dmPanelPath = path.join(REPO_ROOT, 'entry/src/main/ets/core/danmaku/DanmakuSettingsPanel.ets');
+    const src = fs.readFileSync(dmSheetPath, 'utf8');
+    const searchSrc = fs.readFileSync(searchPath, 'utf8');
+    const dmPanelSrc = fs.readFileSync(dmPanelPath, 'utf8');
+
+    const structIdx = src.indexOf('export struct PlayerDanmakuListSheetView');
+    assert.ok(structIdx >= 0, 'PlayerDanmakuListSheetView must exist');
+    const structBody = src.slice(structIdx);
+
+    const inputIdx = structBody.indexOf("placeholder: '搜索弹幕...'");
+    assert.ok(inputIdx >= 0, 'search danmaku TextInput must exist');
+    const inputBlock = structBody.slice(inputIdx, inputIdx + 900);
+    assert.equal(inputBlock.includes(".id('player_dm_list_search_input')"), true);
+    assert.equal(inputBlock.includes('.height(32)'), true);
+    assert.equal(inputBlock.includes('.fontSize(Tokens.fsCaption)'), true);
+    assert.equal(inputBlock.includes('.placeholderFont({ size: Tokens.fsCaption })'), true);
+    assert.equal(inputBlock.includes('.maxFontScale(1.15)'), true);
+    assert.equal(inputBlock.includes('.borderRadius(0)'), true);
+    assert.equal(inputBlock.includes('.padding({ left: 2, right: 2, top: 0, bottom: 0 })'), true);
+    assert.equal(inputBlock.includes('KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, true)'), true);
+    assert.equal(inputBlock.includes('KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false)'), true);
+
+    assert.equal(structBody.includes('aboutToDisappear(): void'), true);
+    assert.equal(structBody.includes(".id('player_dm_list_filter_near')"), true);
+    assert.equal(structBody.includes(".id('player_dm_list_filter_all')"), true);
+    assert.equal(structBody.includes(".id('player_dm_list_search_clear_btn')"), true);
+    assert.equal(structBody.includes('.flexShrink(0)'), true);
+
+    // Sibling compact TextInputs in SearchPage filter bar and DanmakuSettingsPanel rules editor
+    const incIdx = searchSrc.indexOf("placeholder: '+ 必须含词'");
+    assert.ok(incIdx >= 0);
+    const incBlock = searchSrc.slice(incIdx, incIdx + 640);
+    assert.equal(incBlock.includes('.placeholderFont({ size: 12 })'), true);
+    assert.equal(incBlock.includes('.maxFontScale(1.15)'), true);
+    assert.equal(incBlock.includes('.padding({ left: 11, right: 11, top: 0, bottom: 0 })'), true);
+
+    const excIdx = searchSrc.indexOf("placeholder: '- 排除词'");
+    assert.ok(excIdx >= 0);
+    const excBlock = searchSrc.slice(excIdx, excIdx + 640);
+    assert.equal(excBlock.includes('.placeholderFont({ size: 12 })'), true);
+    assert.equal(excBlock.includes('.maxFontScale(1.15)'), true);
+    assert.equal(excBlock.includes('.padding({ left: 11, right: 11, top: 0, bottom: 0 })'), true);
+
+    const dmWordIdx = dmPanelSrc.indexOf("placeholder: '普通词或 /正则/i ...'");
+    assert.ok(dmWordIdx >= 0);
+    const dmWordBlock = dmPanelSrc.slice(dmWordIdx, dmWordIdx + 640);
+    assert.equal(dmWordBlock.includes('.placeholderFont({ size: Tokens.fsFoot })'), true);
+    assert.equal(dmWordBlock.includes('.maxFontScale(1.15)'), true);
+    assert.equal(dmWordBlock.includes('.padding({ left: 12, right: 12, top: 0, bottom: 0 })'), true);
+
+    const dmJsonIdx = dmPanelSrc.indexOf("placeholder: '粘贴规则 JSON 批量导入...'");
+    assert.ok(dmJsonIdx >= 0);
+    const dmJsonBlock = dmPanelSrc.slice(dmJsonIdx, dmJsonIdx + 640);
+    assert.equal(dmJsonBlock.includes('.placeholderFont({ size: 12 })'), true);
+    assert.equal(dmJsonBlock.includes('.maxFontScale(1.15)'), true);
+    assert.equal(dmJsonBlock.includes('.padding({ left: 12, right: 12, top: 0, bottom: 0 })'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(src), false, 'PlayerDanmakuSheets.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(searchSrc), false, 'SearchPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(dmPanelSrc), false, 'DanmakuSettingsPanel.ets must contain zero literal Emoji');
+
+    const newIds = [
+      'player_dm_list_filter_near',
+      'player_dm_list_filter_all',
+      'player_dm_list_search_input',
+      'player_dm_list_search_clear_btn'
+    ];
+    const etsDir = path.join(REPO_ROOT, 'entry/src/main/ets');
+    const walk = (dir: string, acc: string[]): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, acc);
+        } else if (entry.name.endsWith('.ets')) {
+          acc.push(full);
+        }
+      }
+    };
+    const etsFiles: string[] = [];
+    walk(etsDir, etsFiles);
+    for (const id of newIds) {
+      const needle = `.id('${id}')`;
+      const owners = etsFiles.filter((f) => fs.readFileSync(f, 'utf8').includes(needle));
+      assert.equal(owners.length, 1, `Semantic id ${id} must appear in exactly one file`);
+      assert.equal(owners[0], dmSheetPath);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 308: Launch Icon Corner Mask Integrity, Zero Square-Shadow Artifact & Closeable Launch Splash (#699)
+// ============================================================================
+describe('Suite 308: Launch Icon Corner Mask Integrity, Zero Square-Shadow Artifact & Closeable Launch Splash (#699)', () => {
+  it('classifies icon corner alpha masks including top-rounded bottom-square anomalies (#699)', () => {
+    assert.equal(computeIconCornerProbeInset(336), 5);
+    assert.equal(computeIconCornerProbeInset(512), 7);
+    assert.equal(computeIconCornerProbeInset(64), 1);
+    assert.equal(computeIconCornerProbeInset(0), 0);
+    assert.equal(computeIconCornerProbeInset(Number.NaN), 0);
+
+    assert.equal(classifyIconCornerMask({
+      width: 336, height: 336,
+      topLeftAlpha: 0, topRightAlpha: 0, bottomLeftAlpha: 0, bottomRightAlpha: 0
+    }), 'clean_masked');
+
+    assert.equal(classifyIconCornerMask({
+      width: 336, height: 336,
+      topLeftAlpha: 255, topRightAlpha: 255, bottomLeftAlpha: 255, bottomRightAlpha: 255
+    }), 'unmasked_square');
+
+    assert.equal(classifyIconCornerMask({
+      width: 336, height: 336,
+      topLeftAlpha: 0, topRightAlpha: 0, bottomLeftAlpha: 255, bottomRightAlpha: 255
+    }), 'asymmetric_corners');
+
+    assert.equal(classifyIconCornerMask({
+      width: 336, height: 336,
+      topLeftAlpha: 255, topRightAlpha: 255, bottomLeftAlpha: 0, bottomRightAlpha: 0
+    }), 'asymmetric_corners');
+    assert.equal(classifyIconCornerMask({
+      width: 336, height: 336,
+      topLeftAlpha: 0, topRightAlpha: 0, bottomLeftAlpha: 0, bottomRightAlpha: 220
+    }), 'asymmetric_corners');
+
+    assert.equal(classifyIconCornerMask({
+      width: 0, height: 336,
+      topLeftAlpha: 0, topRightAlpha: 0, bottomLeftAlpha: 0, bottomRightAlpha: 0
+    }), 'invalid');
+
+    assert.equal(shouldUseHdsBorderForLaunchIcon(true, false), true);
+    assert.equal(shouldUseHdsBorderForLaunchIcon(true, true), false);
+    assert.equal(shouldUseHdsBorderForLaunchIcon(false, false), false);
+    assert.equal(shouldUseHdsBorderForLaunchIcon(false, true), false);
+
+    assert.equal(isLaunchSplashDisabled('none'), true);
+    assert.equal(isLaunchSplashDisabled('follow'), false);
+    assert.equal(isLaunchSplashDisabled('default'), false);
+    assert.equal(isLaunchSplashDisabled('unknown'), false);
+    assert.equal(launchSplashIconModeLabel(LAUNCH_SPLASH_ICON_NONE), '关闭启动页');
+  });
+
+  it('guards ActiveAppIconView zero square shadow, HDS single-layer remask, Appearance direct entry, Settings search & zero Emoji (#699)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = read('entry/src/main/ets/common/LaunchSplashPolicy.ets');
+    const resolverSrc = read('entry/src/main/ets/common/LaunchIconResolver.ets');
+    const overlaySrc = read('entry/src/main/ets/common/LaunchIconSplashOverlay.ets');
+    const appearSrc = read('entry/src/main/ets/feature/settings/SettingsAppearancePages.ets');
+    const iconPageSrc = read('entry/src/main/ets/feature/settings/SettingsAppIconPage.ets');
+    const settingsPageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    const abilitySrc = read('entry/src/main/ets/entryability/EntryAbility.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+
+    const maskedBranchStart = overlaySrc.indexOf('if (this.usesSystemMask)');
+    const maskedBranchEnd = overlaySrc.indexOf('} else {', maskedBranchStart);
+    assert.ok(maskedBranchStart > 0 && maskedBranchEnd > maskedBranchStart, 'usesSystemMask branch must exist');
+    const maskedBranchCode = overlaySrc.slice(maskedBranchStart, maskedBranchEnd);
+    assert.equal(maskedBranchCode.includes('.shadow('), false, 'usesSystemMask branch must never attach rectangular .shadow() on unrounded Image');
+
+    assert.equal(resolverSrc.includes('hdsDrawable.getHdsIcon('), true);
+    assert.equal(resolverSrc.includes('classifyIconCornerMask('), true);
+    assert.equal(resolverSrc.includes('shouldUseHdsBorderForLaunchIcon('), true);
+    assert.equal(resolverSrc.includes('finalizeResolvedPixelMap('), true);
+    assert.equal(abilitySrc.includes('armColdLaunchSplash(this.context, cfg, PrefsStore.isPrivacyAccepted(), hasIncomingLaunch, Tokens.isDark)'), true);
+    assert.equal(indexSrc.includes('SettingsAppIconPage({ anchorId: extractSettingsAnchor(param) })'), true);
+
+    assert.equal(appearSrc.includes("id('settings_appearance_launch_splash_row')"), true);
+    assert.equal(appearSrc.includes("this.activeSheet === 'launchSplash'"), true);
+    assert.equal(iconPageSrc.includes('@Prop anchorId: string'), true);
+    assert.equal(iconPageSrc.includes("recordAnchor('launch_splash'"), true);
+    assert.equal(settingsPageSrc.includes('冷启动画面设置'), true);
+
+    const splashItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_launch_splash');
+    assert.ok(splashItem, 'sr_launch_splash must be registered in SETTINGS_SEARCH_INDEX');
+    assert.equal(splashItem!.route, 'settings_icon');
+    assert.equal(splashItem!.anchorId, 'launch_splash');
+    assert.ok(matchSettingsSearchRank(splashItem!, '关闭启动页') > 0, 'search "关闭启动页" must hit sr_launch_splash');
+    assert.ok(matchSettingsSearchRank(splashItem!, '直接进主页') > 0, 'search "直接进主页" must hit sr_launch_splash');
+    assert.ok(matchSettingsSearchRank(splashItem!, '跳过启动页') > 0, 'search "跳过启动页" must hit sr_launch_splash');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['LaunchSplashPolicy.ets', policySrc],
+      ['LaunchIconResolver.ets', resolverSrc],
+      ['LaunchIconSplashOverlay.ets', overlaySrc],
+      ['SettingsAppearancePages.ets', appearSrc],
+      ['SettingsAppIconPage.ets', iconPageSrc],
+      ['SettingsPage.ets', settingsPageSrc],
+      ['SettingsRegistry.ets', regSrc],
+      ['EntryAbility.ets', abilitySrc],
+      ['Index.ets', indexSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 309: Hero Push Parallel Surface Mount & Visual Settle Cover Handoff (#700)
+// ============================================================================
+describe('Suite 309: Hero Push Parallel Surface Mount & Visual Settle Cover Handoff (#700)', () => {
+  it('computes strictly ordered parallel surface mount & visual settle windows across all speeds and motion modes (#700)', () => {
+    const vFast = resolveHeroPushHandoffSpec(PAGE_SPEED_FAST, PAGE_MOTION_VIVID);
+    const vBal = resolveHeroPushHandoffSpec(PAGE_SPEED_BALANCED, PAGE_MOTION_VIVID);
+    const vEleg = resolveHeroPushHandoffSpec(PAGE_SPEED_ELEGANT, PAGE_MOTION_VIVID);
+
+    for (const spec of [vFast, vBal, vEleg]) {
+      assert.ok(spec.surfaceMountDelayMs >= 32 && spec.surfaceMountDelayMs <= 120);
+      assert.ok(spec.surfaceMountDelayMs < spec.earlyRevealMinMs);
+      assert.ok(spec.earlyRevealMinMs < spec.visualSettleMs);
+      assert.ok(spec.visualSettleMs < spec.fallbackMs);
+      assert.ok(spec.flyRevealFadeMs >= 55 && spec.flyRevealFadeMs <= 110);
+    }
+
+    assert.ok(vFast.surfaceMountDelayMs < vBal.surfaceMountDelayMs && vBal.surfaceMountDelayMs < vEleg.surfaceMountDelayMs);
+    assert.ok(vFast.earlyRevealMinMs < vBal.earlyRevealMinMs && vBal.earlyRevealMinMs < vEleg.earlyRevealMinMs);
+    assert.ok(vFast.visualSettleMs < vBal.visualSettleMs && vBal.visualSettleMs < vEleg.visualSettleMs);
+
+    assert.ok(vBal.surfaceMountDelayMs <= 80, `expected balanced surface mount <= 80ms, got ${vBal.surfaceMountDelayMs}`);
+    assert.ok(vBal.visualSettleMs <= 420, `expected balanced visual settle <= 420ms, got ${vBal.visualSettleMs}`);
+    assert.ok(vEleg.visualSettleMs <= 700, `expected elegant visual settle <= 700ms, got ${vEleg.visualSettleMs}`);
+    assert.ok(vFast.visualSettleMs <= 230, `expected fast visual settle <= 230ms, got ${vFast.visualSettleMs}`);
+
+    const cBal = resolveHeroPushHandoffSpec(PAGE_SPEED_BALANCED, PAGE_MOTION_CLASSIC);
+    const hBal = resolveHeroSpringSpec(PAGE_SPEED_BALANCED, PAGE_MOTION_CLASSIC);
+    assert.equal(cBal.visualSettleMs, hBal.openNominalMs);
+    assert.equal(cBal.surfaceMountDelayMs, vBal.surfaceMountDelayMs);
+    assert.ok(cBal.earlyRevealMinMs > vBal.earlyRevealMinMs);
+
+    assert.deepEqual(resolveHeroPushHandoffSpec('unknown', PAGE_MOTION_VIVID), vBal);
+  });
+
+  it('enforces renderGroup safety, flight stage masking & early reveal state machine invariants (#700)', () => {
+    assert.equal(shouldEnableHeroContainerRenderGroup(true, true), true);
+    assert.equal(shouldEnableHeroContainerRenderGroup(true, false), false);
+    assert.equal(shouldEnableHeroContainerRenderGroup(false, true), false);
+    assert.equal(shouldEnableHeroContainerRenderGroup(false, false), false);
+
+    assert.equal(shouldMaskVideoStageDuringHeroFlight(true, false, false, false), true);
+    assert.equal(shouldMaskVideoStageDuringHeroFlight(true, true, false, false), false);
+    assert.equal(shouldMaskVideoStageDuringHeroFlight(true, false, true, false), false);
+    assert.equal(shouldMaskVideoStageDuringHeroFlight(true, false, false, true), false);
+    assert.equal(shouldMaskVideoStageDuringHeroFlight(false, false, false, false), false);
+
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, false, true, false, false, false), true);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, false, false, true, false, false), true);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, false, false, false, false, false), false);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, false, false, true, false, false, false), false);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, true, true, false, false, false), false);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(false, true, false, true, false, false, false), false);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, false, true, false, true, false), false);
+    assert.equal(shouldTriggerHeroPushEarlyReveal(true, true, false, true, false, false, true), false);
+  });
+
+  it('wires parallel surface mount, stage veil, safe renderGroup & early reveal across PlayerPage and sibling StoryPage with zero Emoji (#700)', () => {
+    const files: Array<[string, string]> = [
+      ['PageTransitionPolicy.ets', 'entry/src/main/ets/common/PageTransitionPolicy.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryHeroTransition.ets', 'entry/src/main/ets/feature/story/StoryHeroTransition.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    const storySrc = srcMap.get('StoryPage.ets')!;
+    const storyHeroSrc = srcMap.get('StoryHeroTransition.ets')!;
+
+    assert.equal(playerSrc.includes('resolveHeroPushHandoffSpec('), true);
+    assert.equal(playerSrc.includes("schedulePage('hero.surfaceMount'"), true);
+    assert.equal(playerSrc.includes("schedulePage('hero.earlyReveal'"), true);
+    assert.equal(playerSrc.includes("schedulePage('hero.visualSettle'"), true);
+    assert.equal(playerSrc.includes("schedulePage('hero.revealFinish'"), true);
+    assert.equal(playerSrc.includes('shouldEnableHeroContainerRenderGroup(this.heroActive, this.shouldHideVideoSurfaceForHero())'), true);
+    assert.equal(playerSrc.includes('shouldMaskVideoStageDuringHeroFlight(this.heroFlyActive, this.heroFlyRevealing, this.heroPopFrozen, this.audioOnlyMode)'), true);
+    assert.equal(playerSrc.includes('this.tryTriggerHeroPushEarlyReveal();'), true);
+    assert.equal(playerSrc.includes('playerShouldHideStageCoverForFlyer(this.heroFlyActive && !this.heroFlyRevealing, this.switchFlyActive)'), true);
+    assert.equal(playerSrc.includes('this.heroActive || this.heroPushRunning || this.heroPushSurfaceDeferred || this.navPushTransitionActive'), true);
+
+    assert.equal(storySrc.includes('resolveHeroPushHandoffSpec('), true);
+    assert.equal(storySrc.includes('heroRevealFinishTimer'), true);
+    assert.equal(storySrc.includes('shouldEnableHeroContainerRenderGroup(this.heroActive, this.heroPushSurfaceDeferred || this.heroPopFrozen)'), true);
+    assert.equal(storySrc.includes('shouldMaskVideoStageDuringHeroFlight(this.heroFly.active, this.heroFly.revealing, this.heroPopFrozen, false)'), true);
+    assert.equal(storySrc.includes('this.tryTriggerStoryCardHeroEarlyReveal();'), true);
+    assert.equal(storyHeroSrc.includes('resolveHeroPushHandoffSpec('), true);
+    assert.equal(storyHeroSrc.includes('revealing: boolean = false;'), true);
+  });
+});
+
+// ============================================================================
+// Suite 310: Story <-> PlayerPage Seamless Live Instance Handoff (#701)
+// ============================================================================
+describe('Suite 310: Story <-> PlayerPage Seamless Live Instance Handoff (#701)', () => {
+  it('validates media keys, Story->Player & Player->Story eligibility, return recovery & paused surface rebind rules (#701)', () => {
+    assert.equal(makePlayerHandoffKey(' BV1xx411c7mD ', 12345.9), 'bv|BV1xx411c7mD|12345');
+    assert.equal(makePlayerHandoffKey('BV1xx411c7mD', 0), 'bv|BV1xx411c7mD|0');
+
+    assert.equal(doesHandoffEntryMatchMedia('BV1A', 100, 'BV1A', 100), true);
+    assert.equal(doesHandoffEntryMatchMedia('BV1A', 100, 'BV1A', 0), true);
+    assert.equal(doesHandoffEntryMatchMedia('BV1A', 0, 'BV1A', 100), true);
+    assert.equal(doesHandoffEntryMatchMedia('BV1A', 100, 'BV1A', 200), false);
+    assert.equal(doesHandoffEntryMatchMedia('BV1A', 100, 'BV1B', 100), false);
+    assert.equal(doesHandoffEntryMatchMedia('', 100, '', 100), false);
+
+    const baseStoryIn = {
+      hasSlot: true,
+      bvid: 'BV1Test701',
+      cid: 9001,
+      slotBvid: 'BV1Test701',
+      slotCid: 9001,
+      vrActive: false,
+      canSeamlessHandoff: true,
+      nativeState: 'playing',
+      isCompleted: false,
+      willStartAudioOnly: false
+    };
+    assert.equal(canHandoffStorySlotToPlayer(baseStoryIn), true);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, nativeState: 'paused' }), true);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, nativeState: 'prepared' }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, nativeState: 'idle' }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, vrActive: true }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, willStartAudioOnly: true }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, isCompleted: true }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, canSeamlessHandoff: false }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, slotBvid: 'BV1Other' }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, slotCid: 9002 }), false);
+    assert.equal(canHandoffStorySlotToPlayer({ ...baseStoryIn, cid: 0 }), false);
+
+    const baseReturnIn = {
+      hasAvCtrl: true,
+      isLive: false,
+      audioOnlyMode: false,
+      vrModeActive: false,
+      appInBackground: false,
+      bvid: 'BV1Test701',
+      cid: 9001,
+      originBvid: 'BV1Test701',
+      originCid: 9001,
+      canSeamlessHandoff: true,
+      nativeState: 'playing',
+      isCompleted: false,
+      targetRouteIsStory: true
+    };
+    assert.equal(canHandoffPlayerToStory(baseReturnIn), true);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, nativeState: 'paused' }), true);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, originCid: 0 }), true);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, bvid: 'BV1Switched' }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, cid: 9002 }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, targetRouteIsStory: false }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, appInBackground: true }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, audioOnlyMode: true }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, vrModeActive: true }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, isLive: true }), false);
+    assert.equal(canHandoffPlayerToStory({ ...baseReturnIn, isCompleted: true }), false);
+
+    const adoptDec = resolveStoryReturnRecoveryAction({
+      claimedLiveHandoff: true, wasLentToPlayer: true, hasActiveSlot: true,
+      hasFsReturn: true, fsReturnWasPlaying: true, fsReturnPosMs: 12000, slotLastPosMs: 5000
+    });
+    assert.equal(adoptDec.action, 'adopt_live');
+
+    const reloadDec = resolveStoryReturnRecoveryAction({
+      claimedLiveHandoff: false, wasLentToPlayer: true, hasActiveSlot: true,
+      hasFsReturn: true, fsReturnWasPlaying: false, fsReturnPosMs: 24500, slotLastPosMs: 5000
+    });
+    assert.equal(reloadDec.action, 'reload_lent_slot');
+    assert.equal(reloadDec.autoPlay, false);
+    assert.equal(reloadDec.resumeMs, 24500);
+
+    const reloadNoBridgeDec = resolveStoryReturnRecoveryAction({
+      claimedLiveHandoff: false, wasLentToPlayer: true, hasActiveSlot: true,
+      hasFsReturn: false, fsReturnWasPlaying: false, fsReturnPosMs: 0, slotLastPosMs: 8200
+    });
+    assert.equal(reloadNoBridgeDec.action, 'reload_lent_slot');
+    assert.equal(reloadNoBridgeDec.autoPlay, true);
+    assert.equal(reloadNoBridgeDec.resumeMs, 8200);
+
+    const legacyResumeDec = resolveStoryReturnRecoveryAction({
+      claimedLiveHandoff: false, wasLentToPlayer: false, hasActiveSlot: true,
+      hasFsReturn: true, fsReturnWasPlaying: true, fsReturnPosMs: 18000, slotLastPosMs: 0
+    });
+    assert.equal(legacyResumeDec.action, 'resume_existing');
+    assert.equal(legacyResumeDec.autoPlay, true);
+    assert.equal(legacyResumeDec.resumeMs, 18000);
+
+    const noopDec = resolveStoryReturnRecoveryAction({
+      claimedLiveHandoff: false, wasLentToPlayer: false, hasActiveSlot: true,
+      hasFsReturn: false, fsReturnWasPlaying: false, fsReturnPosMs: 0, slotLastPosMs: 0
+    });
+    assert.equal(noopDec.action, 'noop');
+
+    assert.equal(resolveStorySurfaceLoadedAction(true, true, 'playing', 'playing'), 'rebind_playing');
+    assert.equal(resolveStorySurfaceLoadedAction(true, false, 'paused', 'paused'), 'rebind_paused');
+    assert.equal(resolveStorySurfaceLoadedAction(true, false, 'idle', 'paused'), 'init_and_activate');
+    assert.equal(resolveStorySurfaceLoadedAction(false, false, 'paused', 'paused'), 'init_and_activate');
+    assert.equal(resolveStorySurfaceLoadedAction(true, true, 'idle', 'idle'), 'init_and_activate');
+  });
+
+  it('enforces dual-channel isolation, TTL auto-disposal, overwrite cleanup & mismatch rejection in PlayerInstanceHandoffStore (#701)', () => {
+    interface MockCtrl { id: string; disposed: boolean; }
+    let nowMs = 10000;
+    let nextTid = 1;
+    const timers = new Map<number, () => void>();
+    const disposedIds: string[] = [];
+
+    const store = new PlayerInstanceHandoffStore<MockCtrl, { q: number }>(
+      (c) => c.disposed,
+      (c) => { c.disposed = true; disposedIds.push(c.id); },
+      (cb) => { const id = nextTid++; timers.set(id, cb); return id; },
+      (id) => { timers.delete(id); },
+      () => nowMs
+    );
+
+    const makePayload = (channel: 'story_to_player' | 'player_to_story', bvid: string, cid: number, ctrl: MockCtrl) => ({
+      channel, bvid, cid, ctrl, bundle: { q: 80 }, isHdr: false, wasPlaying: true,
+      posMs: 15000, durationMs: 120000, videoW: 1920, videoH: 1080, qualityId: 80,
+      acceptQualities: [80, 64], playbackSpeed: 1.25, savedAtMs: nowMs
+    });
+
+    const c1: MockCtrl = { id: 'c1', disposed: false };
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1A', 101, c1)), true);
+    assert.equal(store.peekHasLive('story_to_player'), true);
+    assert.equal(store.peekHasLive('player_to_story'), false);
+    assert.equal(store.claim('player_to_story', 'BV1A', 101), null);
+    const claimed1 = store.claim('story_to_player', 'BV1A', 101);
+    assert.ok(claimed1 !== null && claimed1.ctrl === c1);
+    assert.equal(c1.disposed, false);
+    assert.equal(timers.size, 0, 'claiming must cancel TTL timer');
+
+    nowMs += 500;
+    assert.equal(store.stash(makePayload('player_to_story', 'BV1A', 101, c1)), true);
+    const returned1 = store.claim('player_to_story', 'BV1A', 101);
+    assert.ok(returned1 !== null && returned1.ctrl === c1);
+    assert.equal(c1.disposed, false);
+
+    const c2: MockCtrl = { id: 'c2', disposed: false };
+    const c3: MockCtrl = { id: 'c3', disposed: false };
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1B', 201, c2)), true);
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1C', 202, c3)), true);
+    assert.equal(c2.disposed, true);
+    assert.deepEqual(disposedIds, ['c2']);
+
+    assert.equal(store.claim('story_to_player', 'BV1WRONG', 999), null);
+    assert.equal(c3.disposed, true);
+    assert.deepEqual(disposedIds, ['c2', 'c3']);
+
+    const c4: MockCtrl = { id: 'c4', disposed: false };
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1D', 301, c4)), true);
+    nowMs += PLAYER_INSTANCE_HANDOFF_TTL_MS + 1;
+    assert.equal(store.claim('story_to_player', 'BV1D', 301), null);
+    assert.equal(c4.disposed, true);
+
+    const c5: MockCtrl = { id: 'c5', disposed: false };
+    assert.equal(store.stash(makePayload('player_to_story', 'BV1E', 401, c5)), true);
+    assert.equal(timers.size, 1);
+    const [timerId, timerCb] = Array.from(timers.entries())[0];
+    timers.delete(timerId);
+    timerCb();
+    assert.equal(c5.disposed, true);
+    assert.equal(store.peekHasLive('player_to_story'), false);
+
+    const cDead: MockCtrl = { id: 'dead', disposed: true };
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1F', 501, cDead)), false);
+    const c6: MockCtrl = { id: 'c6', disposed: false };
+    const c7: MockCtrl = { id: 'c7', disposed: false };
+    assert.equal(store.stash(makePayload('story_to_player', 'BV1G', 601, c6)), true);
+    assert.equal(store.stash(makePayload('player_to_story', 'BV1H', 602, c7)), true);
+    store.disposeAll();
+    assert.equal(c6.disposed, true);
+    assert.equal(c7.disposed, true);
+    assert.equal(timers.size, 0);
+  });
+
+  it('guards Story <-> PlayerPage handoff wiring, bgPlayPolicy sync/reset fusion (#701 x #706), EntryAbility cleanup & zero Emoji (#701)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerInstanceHandoffRules.ets', 'entry/src/main/ets/core/player/PlayerInstanceHandoffRules.ets'],
+      ['PlayerInstanceHandoff.ets', 'entry/src/main/ets/core/player/PlayerInstanceHandoff.ets'],
+      ['StorySlideAndHelpers.ets', 'entry/src/main/ets/feature/story/StorySlideAndHelpers.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['EntryAbility.ets', 'entry/src/main/ets/entryability/EntryAbility.ets'],
+      ['Types.ets', 'entry/src/main/ets/common/Types.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const storySrc = srcMap.get('StoryPage.ets')!;
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    const helpersSrc = srcMap.get('StorySlideAndHelpers.ets')!;
+    const entrySrc = srcMap.get('EntryAbility.ets')!;
+    const typesSrc = srcMap.get('Types.ets')!;
+
+    assert.equal(typesSrc.includes('fromStoryPage?: boolean;'), true);
+    assert.equal(entrySrc.includes('PlayerInstanceHandoff.disposeAll();'), true);
+    assert.equal(storySrc.includes('PlayerInstanceHandoff.stashStoryToPlayer('), true);
+    assert.equal(storySrc.includes('PlayerInstanceHandoff.claimPlayerToStory('), true);
+    assert.equal(storySrc.includes('resolveStoryReturnRecoveryAction('), true);
+    assert.equal(storySrc.includes('resolveStorySurfaceLoadedAction('), true);
+    assert.equal(storySrc.includes('this.buildSlotCallbacks('), true);
+    assert.equal(storySrc.includes('storyApplyReturnedHandoffToSlot('), true);
+    assert.equal(helpersSrc.includes('adoptedCtrl.setLooping(false);'), true);
+    assert.equal(helpersSrc.includes('adoptedCtrl.setCompactBufferMode(true);'), true);
+    assert.equal(helpersSrc.includes('adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT);'), true, 'Story handoff adoption must reset bgPlayPolicy to default');
+    assert.equal(playerSrc.includes('adoptStoryToPlayerHandoff('), true);
+    assert.equal(playerSrc.includes('commitReturnToStoryHandoff('), true);
+    assert.equal(playerSrc.includes('canHandoffPlayerToStory('), true);
+    assert.equal(playerSrc.includes('isPreviousDestinationStory('), true);
+    assert.equal(playerSrc.includes('ctrl.setCompactBufferMode(false);'), true);
+    assert.equal(playerSrc.includes('handoffCtrl.setCompactBufferMode(true);'), true);
+    const adoptFnIdx = playerSrc.indexOf('private adoptLiveAvController(');
+    assert.ok(adoptFnIdx >= 0);
+    assert.equal(playerSrc.slice(adoptFnIdx, adoptFnIdx + 700).includes('this.syncAvCtrlBgPlayPolicy();'), true);
+    const commitRetIdx = playerSrc.indexOf('private commitReturnToStoryHandoff(): boolean');
+    assert.ok(commitRetIdx >= 0);
+    assert.equal(
+      playerSrc.slice(commitRetIdx, commitRetIdx + 1200).includes('handoffCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT);'),
+      true,
+      'PlayerPage return-to-Story handoff must reset bgPlayPolicy to default'
+    );
+  });
+});
+
+// ============================================================================
+// Suite 311: UP Space IP Location Parsing, Auth/Cache Policy & UI Wiring (#703)
+// ============================================================================
+describe('Suite 311: UP Space IP Location Parsing, Auth/Cache Policy & UI Wiring (#703)', () => {
+  it('normalizes raw Bilibili IP location strings and rejects placeholders (#703)', () => {
+    assert.equal(normalizeSpaceIpLocation('IP属地：浙江'), '浙江');
+    assert.equal(normalizeSpaceIpLocation('IP属地: 广东 '), '广东');
+    assert.equal(normalizeSpaceIpLocation('ip 属地：中国香港'), '中国香港');
+    assert.equal(normalizeSpaceIpLocation('属地：日本'), '日本');
+    assert.equal(normalizeSpaceIpLocation('IP：上海'), '上海');
+    assert.equal(normalizeSpaceIpLocation('IP属地：IP属地：北京'), '北京');
+    assert.equal(normalizeSpaceIpLocation('四川'), '四川');
+    assert.equal(normalizeSpaceIpLocation(''), '');
+    assert.equal(normalizeSpaceIpLocation('   '), '');
+    assert.equal(normalizeSpaceIpLocation('-'), '');
+    assert.equal(normalizeSpaceIpLocation('--'), '');
+    assert.equal(normalizeSpaceIpLocation('IP属地：未知'), '');
+    assert.equal(normalizeSpaceIpLocation('null'), '');
+    assert.equal(normalizeSpaceIpLocation('undefined'), '');
+    assert.equal(normalizeSpaceIpLocation('unknown'), '');
+    assert.equal(normalizeSpaceIpLocation('123456'), '');
+    assert.equal(normalizeSpaceIpLocation(undefined), '');
+    assert.equal(normalizeSpaceIpLocation(null), '');
+
+    assert.equal(formatUpSpaceIpLabel('浙江'), 'IP属地：浙江');
+    assert.equal(formatUpSpaceIpLabel('IP属地：中国台湾'), 'IP属地：中国台湾');
+    assert.equal(formatUpSpaceIpLabel('未知'), '');
+    assert.equal(formatUpSpaceIpLabel(''), '');
+
+    assert.equal(mergeUpSpaceIpLocation('IP属地：江苏', '浙江'), '江苏');
+    assert.equal(mergeUpSpaceIpLocation('未知', 'IP属地：浙江'), '浙江');
+    assert.equal(mergeUpSpaceIpLocation('', ''), '');
+  });
+
+  it('extracts IP location from App space_tag, space_tag_bottom, prefix fallback & direct fields (#703)', () => {
+    assert.equal(
+      extractSpaceIpLocationFromAppPayload({
+        code: 0,
+        data: {
+          card: {
+            space_tag: [
+              { type: 'real_name', title: '机构认证' },
+              { type: 'location', title: 'IP属地：浙江' }
+            ]
+          }
+        }
+      }),
+      '浙江'
+    );
+
+    assert.equal(
+      extractSpaceIpLocationFromCard({
+        space_tag: [{ type: 'school', title: '清华大学' }],
+        space_tag_bottom: [{ type: 'location', title: 'IP属地：北京' }]
+      }),
+      '北京'
+    );
+
+    assert.equal(
+      extractSpaceIpLocationFromCard({
+        space_tag: [{ type: 'region_v2', title: 'IP属地：广东' }]
+      }),
+      '广东'
+    );
+
+    assert.equal(extractSpaceIpLocationFromCard({ ip_location: 'IP属地：福建' }), '福建');
+    assert.equal(extractSpaceIpLocationFromCard({ location: '美国' }), '美国');
+
+    assert.equal(
+      extractSpaceIpLocationFromAppPayload({
+        code: 0,
+        data: { card: { space_tag: [{ type: 'school', title: '复旦大学' }] } }
+      }),
+      ''
+    );
+    assert.equal(extractSpaceIpLocationFromAppPayload(null), '');
+  });
+
+  it('evaluates App space auth refresh, rate-limit backoff & cache TTL policies (#703)', () => {
+    assert.equal(shouldRefreshAppSpaceAuth(-101), true);
+    assert.equal(shouldRefreshAppSpaceAuth(-663), true);
+    assert.equal(shouldRefreshAppSpaceAuth(0), false);
+    assert.equal(shouldRefreshAppSpaceAuth(-412), false);
+
+    assert.equal(isAppSpaceRateLimited(-412, 200), true);
+    assert.equal(isAppSpaceRateLimited(-799, 200), true);
+    assert.equal(isAppSpaceRateLimited(-1, 412), true);
+    assert.equal(isAppSpaceRateLimited(0, 200), false);
+
+    assert.equal(resolveUpSpaceIpCacheTtlMs('浙江'), UP_SPACE_IP_POSITIVE_CACHE_TTL_MS);
+    assert.equal(resolveUpSpaceIpCacheTtlMs(''), UP_SPACE_IP_EMPTY_CACHE_TTL_MS);
+    assert.equal(resolveUpSpaceIpCacheTtlMs('未知'), UP_SPACE_IP_EMPTY_CACHE_TTL_MS);
+  });
+
+  it('guards BiliUpSpaceApi, BiliUserApi, StoryPage & UpSpacePage wiring with zero Emoji (#703)', () => {
+    const files: Array<[string, string]> = [
+      ['UpSpaceIpRules.ets', 'entry/src/main/ets/common/UpSpaceIpRules.ets'],
+      ['BiliUpSpaceApi.ets', 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'],
+      ['BiliUserApi.ets', 'entry/src/main/ets/core/api/BiliUserApi.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['UpSpacePage.ets', 'entry/src/main/ets/feature/up/UpSpacePage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const upApiSrc = srcMap.get('BiliUpSpaceApi.ets')!;
+    assert.equal(upApiSrc.includes('ipLocation?: string;'), true);
+    assert.equal(upApiSrc.includes("baseParams['access_key'] = ak;"), true);
+    assert.equal(upApiSrc.includes("'__no_cookie__': '1'"), true);
+    assert.equal(upApiSrc.includes('shouldRefreshAppSpaceAuth(appRes.code)'), true);
+    assert.equal(upApiSrc.includes('extractSpaceIpLocationFromAppPayload(appData)'), true);
+    assert.equal(upApiSrc.includes('extractSpaceIpLocationFromCard(card)'), true);
+
+    const userApiSrc = srcMap.get('BiliUserApi.ets')!;
+    assert.equal(userApiSrc.includes('fetchUpSpaceInfo(mid: number, fetchIpLocation: boolean = true)'), true);
+
+    const storySrc = srcMap.get('StoryPage.ets')!;
+    assert.equal(storySrc.includes('BiliUserApi.fetchUpSpaceInfo(item.ownerMid, false)'), true);
+
+    const upPageSrc = srcMap.get('UpSpacePage.ets')!;
+    assert.equal(upPageSrc.includes("id('up_space_ip_location')"), true);
+    assert.equal(upPageSrc.includes("$r('sys.symbol.local')"), true);
+    assert.equal(upPageSrc.includes('formatUpSpaceIpLabel(this.info.ipLocation)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up (#706)
+// ============================================================================
+describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up (#706)', () => {
+  it('governs bg_listen_managed controller permission via autoBgListenOnLeave without mutating global bgPlay (#706)', () => {
+    assert.equal(playerResolveAudioManagerBgPlayPolicy(true), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(playerResolveAudioManagerBgPlayPolicy(false), AV_BG_PLAY_POLICY_DEFAULT);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true
+    }), true);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: false
+    }), false);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: true,
+      autoBgListenOnLeave: false
+    }), true);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_DEFAULT,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: false
+    }), true);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_DEFAULT,
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true
+    }), false);
+
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true
+    }), false);
+  });
+
+  it('assigns PlayerPage policy accurately across VOD, manual audioOnly, system-bg listen & Live rooms (#706)', () => {
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, false, false), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, true, true), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, true, false), AV_BG_PLAY_POLICY_DEFAULT);
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(true, false, false), AV_BG_PLAY_POLICY_DEFAULT);
+
+    const leaveBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: false,
+      isLive: false,
+      canHandoff: true,
+      remoteCastActive: false,
+      dataSaverOrCellularHold: false,
+      hasPlayError: false,
+      wasPlaying: true,
+      completedAtEnd: false,
+      hasLoadedProgressOrMedia: true
+    };
+    assert.equal(playerResolveAutoBgListenOnLeave(leaveBase), 'handoff_paused');
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...leaveBase, bgPlayEnabled: true }), 'handoff_playing');
+  });
+
+  it('handles direct swipe-up to system background across DASH, single-stream durl, paused state & audio-focus interruption (#706)', () => {
+    const sysBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: false,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: true
+    };
+    assert.equal(playerResolveAutoBgListenOnSystemBg(sysBase), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false, hasSeparateAudioStream: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, autoBgListenOnLeave: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, pipActiveOrArmed: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, remoteCastActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, isLive: true }), 'none');
+
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true,
+      bgInterruptedByAudioFocus: true
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: false
+    });
+
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: false,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: true,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true,
+      bgInterruptedByAudioFocus: false
+    }), {
+      shouldRestoreVideo: true,
+      rebuildVideoStream: true,
+      wantAutoPlay: true
+    });
+  });
+
+  it('wires AvPlayerController, AudioPlayerManager, PlayerPage, InAppPip handoff reset, SettingsPlayerPages & SettingsRegistry with zero Emoji (#706)', () => {
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const audioMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets'), 'utf8');
+
+    assert.equal(avSrc.includes('setBackgroundPlayPolicy(policy: AvBgPlayPolicy): void'), true);
+    assert.equal(avSrc.includes('playerResolveControllerCanPlayInBackground('), true);
+    assert.equal(avSrc.includes('isBgInterruptedByAudioFocus(): boolean'), true);
+    assert.equal(audioMgrSrc.includes('playerResolveAudioManagerBgPlayPolicy(this.videoReturnMode)'), true);
+    assert.equal(playerSrc.includes('private syncAvCtrlBgPlayPolicy(): void'), true);
+    assert.equal(playerSrc.includes('handoffCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_DEFAULT)'), true);
+    assert.equal(playerSrc.includes("if (action === 'keep_audio_playing')"), true);
+    assert.equal(playerSrc.includes('this.avCtrl.isPureAudioStream()'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.isBgInterruptedByAudioFocus()'), true);
+    assert.equal(settingsSrc.includes('AvPlayerController.syncBackgroundPlaySetting();'), true);
+
+    const reg = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_auto_bg_listen');
+    assert.ok(reg !== undefined);
+    assert.ok(matchSettingsSearchRank(reg!, '上滑退后台', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(reg!, '播控续播', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAudioModeRules.ets', rulesSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['AudioPlayerManager.ets', audioMgrSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 313: Comment @id Mention Color Follows Active Theme Accent Across All Surfaces (#720)
+// ============================================================================
+describe('Suite 313: Comment @id Mention Color Follows Active Theme Accent Across All Surfaces (#720)', () => {
+  it('resolves @ mention text and soft colors to the active theme accent across all 8 presets in light, dark & pure-black modes with safe fallbacks (#720)', () => {
+    assert.ok(ACCENT_PRESETS.length >= 8);
+    for (const preset of ACCENT_PRESETS) {
+      const lightPal = resolveThemePalette(false, false, preset.id);
+      const darkPal = resolveThemePalette(true, false, preset.id);
+      const purePal = resolveThemePalette(true, true, preset.id);
+
+      assert.equal(resolveCommentMentionColor(false, lightPal.accent), preset.light);
+      assert.equal(resolveCommentMentionColor(true, darkPal.accent), preset.dark);
+      assert.equal(resolveCommentMentionColor(true, purePal.accent), preset.dark);
+      assert.equal(resolveCommentMentionSoftColor(false, lightPal.accentSoft), preset.softLight);
+      assert.equal(resolveCommentMentionSoftColor(true, darkPal.accentSoft), preset.softDark);
+      assert.equal(resolveCommentMentionSoftColor(true, purePal.accentSoft), preset.softDark);
+    }
+
+    assert.equal(resolveCommentMentionColor(false, '  #FB7299  '), '#FB7299');
+    assert.equal(resolveCommentMentionSoftColor(true, '  #26FF80A6  '), '#26FF80A6');
+
+    assert.equal(resolveCommentMentionColor(false), COMMENT_MENTION_COLOR_LIGHT);
+    assert.equal(resolveCommentMentionColor(true), COMMENT_MENTION_COLOR_DARK);
+    assert.equal(resolveCommentMentionColor(false, ''), COMMENT_MENTION_COLOR_LIGHT);
+    assert.equal(resolveCommentMentionColor(true, '   '), COMMENT_MENTION_COLOR_DARK);
+    assert.equal(resolveCommentMentionSoftColor(false), COMMENT_MENTION_SOFT_LIGHT);
+    assert.equal(resolveCommentMentionSoftColor(true), COMMENT_MENTION_SOFT_DARK);
+    assert.equal(resolveCommentMentionSoftColor(false, ''), COMMENT_MENTION_SOFT_LIGHT);
+    assert.equal(resolveCommentMentionSoftColor(true, '  '), COMMENT_MENTION_SOFT_DARK);
+  });
+
+  it('guards theme-accent mention wiring across RichEmoteText, SubReplyPreviewCard, EmoteRichInput, MentionPicker & all 6 comment hosts with zero hardcoded mention blue (#720)', () => {
+    const uiFiles: Array<[string, string]> = [
+      ['RichEmoteText.ets', 'entry/src/main/ets/common/RichEmoteText.ets'],
+      ['FoldableCommentText.ets', 'entry/src/main/ets/common/FoldableCommentText.ets'],
+      ['SubReplyPreviewCard.ets', 'entry/src/main/ets/common/SubReplyPreviewCard.ets'],
+      ['EmoteRichInput.ets', 'entry/src/main/ets/common/EmoteRichInput.ets'],
+      ['CommentMentionPickerBar.ets', 'entry/src/main/ets/common/CommentMentionPickerBar.ets'],
+      ['PlayerCommentSheets.ets', 'entry/src/main/ets/feature/player/PlayerCommentSheets.ets'],
+      ['PlayerSubReplySheet.ets', 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'],
+      ['StoryCommentSheet.ets', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'],
+      ['StorySubDialogView.ets', 'entry/src/main/ets/feature/story/StorySubDialogView.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'],
+      ['MessagesPage.ets', 'entry/src/main/ets/feature/mine/MessagesPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const singleArgMentionRe = /resolveCommentMentionColor\(\s*[^,)]+\s*\)/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of uiFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      assert.equal(src.includes('#264DB6FF'), false, name + ' must not hardcode dark mention blue soft bg');
+      assert.equal(src.includes('#1A0078C8'), false, name + ' must not hardcode light mention blue soft bg');
+      assert.equal(singleArgMentionRe.test(src), false, name + ' must pass theme accent into resolveCommentMentionColor');
+      srcMap.set(name, src);
+    }
+
+    const richSrc = srcMap.get('RichEmoteText.ets')!;
+    assert.equal(richSrc.includes('return resolveCommentMentionColor(this.themeDark, this.pal.accent);'), true);
+    assert.equal(richSrc.includes("this.accentRev + '_' + this.resolvedMentionColor()"), true);
+
+    const previewSrc = srcMap.get('SubReplyPreviewCard.ets')!;
+    assert.equal(previewSrc.includes('Tokens.presetOf(this.pal.accentId)'), true);
+    assert.equal(previewSrc.includes('resolveCommentMentionColor(this.glassDark, themedAccent)'), true);
+
+    const inputSrc = srcMap.get('EmoteRichInput.ets')!;
+    assert.equal(inputSrc.includes('fontColor: resolveCommentMentionColor(this.themeDark, this.pal.accent)'), true);
+    assert.equal(inputSrc.includes('const mentionColor: string = resolveCommentMentionColor(this.themeDark, this.pal.accent);'), true);
+
+    const pickerSrc = srcMap.get('CommentMentionPickerBar.ets')!;
+    assert.equal(pickerSrc.includes('resolveCommentMentionColor(this.themeDark, this.pal.accent)'), true);
+    assert.equal(pickerSrc.includes('resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)'), true);
+    assert.equal(pickerSrc.includes('String(this.accentRev)'), true);
+
+    for (const host of [
+      'PlayerCommentSheets.ets',
+      'PlayerSubReplySheet.ets',
+      'StoryCommentSheet.ets',
+      'DynamicDetailPage.ets',
+      'ArticleDetailPage.ets',
+      'MessagesPage.ets'
+    ]) {
+      assert.equal(
+        srcMap.get(host)!.includes('resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)'),
+        true,
+        host + ' must wire theme accentSoft for @ mention toggle button'
+      );
+    }
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CommentMentionHelper.ets'), 'utf8');
+    assert.equal(emojiRe.test(helperSrc), false, 'CommentMentionHelper.ets must contain zero literal Emoji');
   });
 });

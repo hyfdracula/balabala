@@ -3137,8 +3137,8 @@ export struct SettingsPlayerPage {
                 icon: $r('sys.symbol.headphones'),
                 title: '后台听视频模式',
                 subtitle: this.cfg.bgPlay
-                  ? '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前已开后台播放，离页/退后台自动续听'
-                  : '离页返回应用内其他界面或切到系统后台自动切为纯音频听视频（返回应用内时拉起播控），再切回前台或点播控即恢复视频；当前未开后台播放，将以暂停态低功耗挂起，一点即播',
+                  ? '离开视频页返回应用内时自动切为纯音频并拉起播控续听，直接上滑退至系统后台也会自动切入听视频持续播放；再切回前台或点播控即恢复视频'
+                  : '离开视频页返回应用内时拉起播控并暂停挂起，点击播控继续播放后退后台可持续听；视频页直接上滑退至系统后台也会自动切入听视频续播（不影响总「后台播放」开关）',
                 isOn: this.cfg.autoBgListenOnLeave,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3150,6 +3150,7 @@ export struct SettingsPlayerPage {
                       c.autoPip = false;
                     }
                   });
+                  AvPlayerController.syncBackgroundPlaySetting();
                   if (hadAutoPip) {
                     Toast.info('已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突');
                   }
@@ -4603,6 +4604,7 @@ export struct SettingsPlayerPage {
                     }
                   });
                   if (hadAutoBgListen) {
+                    AvPlayerController.syncBackgroundPlaySetting();
                     Toast.info('已开启返回自动小窗，并自动关闭「后台听视频模式」避免冲突');
                   }
                 }

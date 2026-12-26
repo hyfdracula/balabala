@@ -17,7 +17,8 @@ import {
   dockTabIdToIndex,
   isDockPrimaryId,
   needsFallbackTopSettings,
-  resolveCustomTopBarItems
+  resolveCustomTopBarItems,
+  shouldAccentDockItemIcon
 } from '../../common/DockConfig';
 import {
   DOCK_DYNAMIC_BADGE_DEFAULT,
@@ -449,7 +450,7 @@ export struct ShellTopBar {
             this.dynamicTopBadgeState().visible &&
             this.dynamicTopBadgeState().dotOnly,
           badgeTestId: id === 'dynamic' ? ('top_bar_dynamic_badge_' + String(tabTag)) : '',
-          accentTint: id === 'story' || (isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
+          accentTint: shouldAccentDockItemIcon(id, isDockPrimaryId(id) && dockTabIdToIndex(id) === this.shellTab),
           onTap: () => {
             this.openTopAction(id, this.topBtnSizeForTab(tabTag), this.topSearchNodeId + '_' + String(tabTag));
           }

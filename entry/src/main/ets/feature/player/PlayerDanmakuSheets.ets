@@ -1,6 +1,7 @@
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -536,6 +537,12 @@ export struct PlayerDanmakuListSheetView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
+  private readonly searchFocusToken: string = KeyboardShortcuts.allocId('player_dm_list_search');
+
+  aboutToDisappear(): void {
+    KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false);
+  }
+
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
@@ -569,56 +576,92 @@ export struct PlayerDanmakuListSheetView {
       Row({ space: 8 }) {
         Row({ space: 4 }) {
           Text('当前附近')
+            .id('player_dm_list_filter_near')
             .fontSize(11.5)
+            .maxFontScale(1.15)
+            .maxLines(1)
             .fontWeight(this.dmListFilter === 'near' ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.dmListFilter === 'near' ? Tokens.accentInk : Tokens.dim)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .height(32)
+            .padding({ left: 10, right: 10 })
+            .textAlign(TextAlign.Center)
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.dmListFilter === 'near' ? Tokens.accent : Tokens.surface2)
             .onClick(() => {
               this.onSwitchFilter('near');
             })
           Text('全部时间')
+            .id('player_dm_list_filter_all')
             .fontSize(11.5)
+            .maxFontScale(1.15)
+            .maxLines(1)
             .fontWeight(this.dmListFilter === 'all' ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.dmListFilter === 'all' ? Tokens.accentInk : Tokens.dim)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .height(32)
+            .padding({ left: 10, right: 10 })
+            .textAlign(TextAlign.Center)
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.dmListFilter === 'all' ? Tokens.accent : Tokens.surface2)
             .onClick(() => {
               this.onSwitchFilter('all');
             })
         }
+        .flexShrink(0)
 
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(13)
+            .maxFontScale(1.15)
             .fontColor([Tokens.dim2])
+            .flexShrink(0)
           TextInput({ text: this.dmListQuery, placeholder: '搜索弹幕...' })
+            .id('player_dm_list_search_input')
+            .accessibilityText('搜索弹幕')
             .layoutWeight(1)
-            .height(30)
-            .fontSize(12)
+            .height(32)
+            .fontSize(Tokens.fsCaption)
+            .placeholderFont({ size: Tokens.fsCaption })
+            .maxFontScale(1.15)
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
+            .caretColor(Tokens.accent)
             .backgroundColor(Color.Transparent)
-            .padding({ left: 0, right: 0 })
+            .borderRadius(0)
+            .padding({ left: 2, right: 2, top: 0, bottom: 0 })
+            .enterKeyType(EnterKeyType.Search)
+            .onFocus(() => {
+              KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, true);
+            })
+            .onBlur(() => {
+              KeyboardShortcuts.setTextInputFocused(this.searchFocusToken, false);
+            })
             .onChange((v: string) => {
               this.onQueryChange(v);
             })
           if (this.dmListQuery !== '') {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(11)
-              .fontColor([Tokens.dim2])
-              .padding(3)
-              .onClick(() => {
-                this.onQueryChange('');
-              })
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(11)
+                .maxFontScale(1.15)
+                .fontColor([Tokens.dim2])
+            }
+            .id('player_dm_list_search_clear_btn')
+            .accessibilityText('清空弹幕搜索')
+            .width(22)
+            .height(22)
+            .borderRadius(11)
+            .flexShrink(0)
+            .onClick(() => {
+              this.onQueryChange('');
+            })
           }
         }
         .layoutWeight(1)
+        .height(32)
         .padding({ left: 10, right: 8 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)

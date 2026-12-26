@@ -40,6 +40,7 @@ import {
   shouldRetryStreamWithAuthoritativeCid,
   VideoCidResolution
 } from './VideoCidRules';
+import { playerResolveAudioManagerBgPlayPolicy } from '../../feature/player/PlayerAudioModeRules';
 
 interface CachedAudioBundle {
   bundle: PlayStreamBundle;
@@ -1052,6 +1053,7 @@ export class AudioPlayerManager {
       InAppPipManager.close();
     }
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
+      this.ctrl.setBackgroundPlayPolicy(playerResolveAudioManagerBgPlayPolicy(this.videoReturnMode));
       if (action === 'replay_from_start') {
         this.posMs = 0;
         this.lastUiPosSyncTs = nowTs;
@@ -1310,7 +1312,7 @@ export class AudioPlayerManager {
     try {
       const ctrl: AvPlayerController = this.ensureController();
       ctrl.abortCurrentLoad();
-      ctrl.setBgPlayStrictlyFollowsPref(this.videoReturnMode);
+      ctrl.setBackgroundPlayPolicy(playerResolveAudioManagerBgPlayPolicy(this.videoReturnMode));
       ctrl.setMetadata(track.title, track.artist, track.cover, this.durMs);
       ctrl.setSpeed(this.speed);
       ctrl.setLooping(this.loopMode === 'single');

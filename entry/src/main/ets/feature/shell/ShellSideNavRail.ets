@@ -6,6 +6,7 @@ import {
   dockItemTitle,
   dockTabIdToIndex,
   isDockPrimaryId,
+  shouldAccentDockItemIcon,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
@@ -142,7 +143,7 @@ export struct ShellSideNavRail {
               .fontSize(this.metrics().iconSizeVp)
               .maxFontScale(1.12)
               .fontColor([
-                (this.isItemActive(id) || id === 'story')
+                shouldAccentDockItemIcon(id, this.isItemActive(id))
                   ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                   : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)
               ])

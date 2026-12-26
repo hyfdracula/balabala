@@ -45,6 +45,7 @@ import {
   needsFallbackTopSettings,
   normalizeDockBottomOffset,
   resolveDockBottomMarginVp,
+  shouldAccentDockItemIcon,
   shouldInsertDockSplitPreviewSpacer,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
@@ -1516,7 +1517,7 @@ export struct SettingsDockCustomPage {
                 SymbolGlyph(dockItemSymbol(id, false))
                   .fontSize(13)
                   .fontColor([
-                    (this.selectedZone === 'top' && this.selectedId === id) || id === 'story'
+                    (this.selectedZone === 'top' && this.selectedId === id) || shouldAccentDockItemIcon(id, false)
                       ? Tokens.accent
                       : Tokens.fg
                   ])
@@ -1718,7 +1719,7 @@ export struct SettingsDockCustomPage {
                 .maxFontScale(1.1)
                 .fontColor([
                   (this.selectedZone === 'capsule' && this.selectedId === id) ||
-                    id === this.firstPrimaryItemId() || id === 'story'
+                    shouldAccentDockItemIcon(id, id === this.firstPrimaryItemId())
                     ? Tokens.accent
                     : Tokens.fg
                 ])
@@ -1844,8 +1845,7 @@ export struct SettingsDockCustomPage {
             .maxFontScale(1.1)
             .fontColor([
               (this.selectedZone === 'orb' && this.selectedId === dockOrbItemId(slotToken)) ||
-                dockOrbItemId(slotToken) === 'story' ||
-                dockOrbItemId(slotToken) === this.firstPrimaryItemId()
+                shouldAccentDockItemIcon(dockOrbItemId(slotToken), dockOrbItemId(slotToken) === this.firstPrimaryItemId())
                 ? Tokens.accent
                 : Tokens.fg
             ])
@@ -2367,7 +2367,7 @@ export struct SettingsDockCustomPage {
             .fontSize(17)
             .maxFontScale(1.1)
             .fontColor([
-              this.itemPlacementBadge(id) !== '' || id === 'story' ? Tokens.accent : Tokens.fg
+              this.itemPlacementBadge(id) !== '' || shouldAccentDockItemIcon(id, false) ? Tokens.accent : Tokens.fg
             ])
         }
         .width(34)

@@ -35,6 +35,7 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { formatUpSpaceIpLabel } from '../../common/UpSpaceIpRules';
 import {
   ArticleDetailRouteParam,
   CommentJumpLink,
@@ -4632,8 +4633,34 @@ export struct UpSpacePage {
                   .maxFontScale(1.22)
                   .maxLines(1)
                   .fontColor(Tokens.dim2)
-                  .margin({ top: 1 })
+                  .margin({
+                    right: (this.info.ipLocation !== undefined && formatUpSpaceIpLabel(this.info.ipLocation) !== '') ? 10 : 0,
+                    top: 1
+                  })
                   .onClick(() => { this.openRelations('follower'); })
+                if (this.info.ipLocation !== undefined && formatUpSpaceIpLabel(this.info.ipLocation) !== '') {
+                  Row({ space: 3 }) {
+                    SymbolGlyph($r('sys.symbol.local'))
+                      .fontSize(11)
+                      .maxFontScale(1.18)
+                      .fontColor([Tokens.dim2])
+                      .flexShrink(0)
+                    Text(formatUpSpaceIpLabel(this.info.ipLocation))
+                      .fontSize(Tokens.fsCaption)
+                      .maxFontScale(1.22)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .fontColor(Tokens.dim2)
+                      .constraintSize({ minWidth: 0 })
+                      .flexShrink(1)
+                  }
+                  .id('up_space_ip_location')
+                  .accessibilityText(formatUpSpaceIpLabel(this.info.ipLocation))
+                  .alignItems(VerticalAlign.Center)
+                  .constraintSize({ maxWidth: '100%' })
+                  .flexShrink(0)
+                  .margin({ top: 1 })
+                }
               }
               .width('100%')
             }

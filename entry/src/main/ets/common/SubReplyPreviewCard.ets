@@ -3,7 +3,7 @@ import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
-import { ThemePalette, Tokens } from './Tokens';
+import { AccentPreset, ThemePalette, Tokens } from './Tokens';
 import { CommentItem } from './Types';
 import {
   isChargedComment,
@@ -98,6 +98,12 @@ export struct SubReplyPreviewCard {
 
   private accentSoftColor(): string {
     return this.pal.accentSoft;
+  }
+
+  private resolvedGlassMentionColor(): string {
+    const preset: AccentPreset = Tokens.presetOf(this.pal.accentId);
+    const themedAccent: string = this.glassDark ? preset.dark : preset.light;
+    return resolveCommentMentionColor(this.glassDark, themedAccent);
   }
 
   private cardBgColor(): ResourceColor {
@@ -231,7 +237,7 @@ export struct SubReplyPreviewCard {
                       maxLinesVal: 2,
                       enableLinks: true,
                       clickableLinks: false,
-                      mentionColorVal: this.forceGlass ? resolveCommentMentionColor(this.glassDark) : '',
+                      mentionColorVal: this.forceGlass ? this.resolvedGlassMentionColor() : '',
                       jumpLinks: sr.jumpLinks ?? []
                     })
                   }

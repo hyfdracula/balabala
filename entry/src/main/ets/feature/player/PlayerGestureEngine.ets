@@ -679,24 +679,44 @@ export function playerComputeLongPressHudHostHeight(
 }
 
 /**
- * 长按期间上下滑触发倍速锁定 / 取消锁定的纯计算。
+ * 长按进入自「已上滑锁定倍速」态时，是否启用滑动取消锁定模式（PlayerPage / StoryPage / HUD 浮层共用）：
+ * - 关闭「长按上滑锁定倍速」开关后同步停用滑动取消模式，防止已锁定倍速陷入无法松手恢复的滞留态。
+ */
+export function playerIsSwipeUnlockActive(
+  longPressEnteredFromLocked: boolean,
+  slideUpLockEnabled: boolean,
+  unlockMode: string
+): boolean {
+  return longPressEnteredFromLocked &&
+    slideUpLockEnabled &&
+    (unlockMode === 'slide_up' || unlockMode === 'slide_down');
+}
+
+/**
+ * 长按期间上下滑触发倍速锁定 / 取消锁定的纯计算：
+ * - 关闭「长按上滑锁定倍速」开关时直接返回未触发且零纵向位移，彻底阻止锁定预览、触感与误锁。
  */
 export function playerComputeLongPressVerticalArm(
   dy: number,
   isSwipeUnlockActive: boolean,
-  unlockMode: string
+  unlockMode: string,
+  slideUpLockEnabled: boolean = true
 ): LongPressVerticalResult {
+  if (!slideUpLockEnabled) {
+    return { armed: false, dragOffsetY: 0 };
+  }
+  const safeDy: number = Number.isFinite(dy) ? dy : 0;
   if (isSwipeUnlockActive) {
     const isDown: boolean = unlockMode === 'slide_down';
-    const armed: boolean = isDown ? dy >= 44 : -dy >= 44;
+    const armed: boolean = isDown ? safeDy >= 44 : -safeDy >= 44;
     const offset: number = isDown
-      ? Math.max(0, Math.min(12, dy * 0.2))
-      : Math.min(0, Math.max(-12, dy * 0.2));
+      ? Math.max(0, Math.min(12, safeDy * 0.2))
+      : Math.min(0, Math.max(-12, safeDy * 0.2));
     return { armed, dragOffsetY: offset };
   }
   return {
-    armed: -dy >= 44,
-    dragOffsetY: Math.min(0, Math.max(-12, dy * 0.2))
+    armed: -safeDy >= 44,
+    dragOffsetY: Math.min(0, Math.max(-12, safeDy * 0.2))
   };
 }
 
@@ -711,7 +731,7 @@ export function playerResolveLongPressEndOutcome(input: LongPressEndInput): Long
   const pillEnabled: boolean = mode !== 'toast_only';
   const pillAutoHide: boolean = mode === 'pill_auto_hide';
 
-  if (input.swipeUnlockMode) {
+  if (input.swipeUnlockMode && input.slideUpLockEnabled) {
     if (input.unlockArmed) {
       return {
         action: 'unlock',

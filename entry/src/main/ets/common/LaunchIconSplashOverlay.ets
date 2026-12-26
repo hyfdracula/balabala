@@ -32,31 +32,31 @@ export struct ActiveAppIconView {
   build() {
     if (this.pixelMap !== null) {
       if (this.usesSystemMask) {
+        // 已携带系统/主题透明蒙版的 PixelMap 严禁挂载无圆角组件阴影，防止 Rosen 绘制方底矩形阴影造成“上圆下方”伪影；
+        // 浅色白底图标轮廓由 HDS 原生超椭圆细描边（hasBorder）负责。
         Image(this.pixelMap)
           .width(this.sizeVp)
           .height(this.sizeVp)
           .objectFit(ImageFit.Contain)
           .syncLoad(true)
-          .shadow(this.isLightBg && !this.isDarkSurface
-            ? {
-              radius: 14,
-              color: '#1A0F172A',
-              offsetX: 0,
-              offsetY: 3
-            }
-            : undefined)
       } else {
-        Image(this.pixelMap)
-          .width(this.sizeVp)
-          .height(this.sizeVp)
-          .objectFit(ImageFit.Cover)
-          .syncLoad(true)
-          .borderRadius(this.radiusVp)
-          .clip(true)
-          .border({
-            width: this.isLightBg ? 0.8 : 0.5,
-            color: this.isDarkSurface ? '#26FFFFFF' : '#180F172A'
-          })
+        Stack({ alignContent: Alignment.Center }) {
+          Image(this.pixelMap)
+            .width(this.sizeVp)
+            .height(this.sizeVp)
+            .objectFit(ImageFit.Cover)
+            .syncLoad(true)
+        }
+        .width(this.sizeVp)
+        .height(this.sizeVp)
+        .borderRadius(this.radiusVp)
+        .clip(true)
+        .border({
+          width: this.isLightBg ? 0.8 : 0.5,
+          color: this.isLightBg
+            ? (this.isDarkSurface ? '#33FFFFFF' : '#240F172A')
+            : (this.isDarkSurface ? '#24FFFFFF' : '#140F172A')
+        })
       }
     } else {
       Stack({ alignContent: Alignment.Center }) {

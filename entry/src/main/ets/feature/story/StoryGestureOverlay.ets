@@ -8,7 +8,8 @@ import { VR_FOV_DEFAULT } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   playerFormatLongPressHudHint,
-  PlayerGestureHudModel
+  PlayerGestureHudModel,
+  playerIsSwipeUnlockActive
 } from '../player/PlayerGestureEngine';
 import { LongPressHudMetrics, resolveLongPressHudMetrics } from '../player/PlayerLongPressHudPolicy';
 import { STORY_SPEEDS, storySpeedUnlockModeNow } from './StorySlideAndHelpers';
@@ -49,8 +50,16 @@ export struct StorySpeedHudOverlay {
     return this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true;
   }
 
+  private isSlideUpLockEnabled(): boolean {
+    return this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideUpLock : true;
+  }
+
   private isSwipeUnlockActive(): boolean {
-    return this.hud.longPressEnteredFromLocked && this.unlockModeNow() !== 'long_press';
+    return playerIsSwipeUnlockActive(
+      this.hud.longPressEnteredFromLocked,
+      this.isSlideUpLockEnabled(),
+      this.unlockModeNow()
+    );
   }
 
   private isLockedPillShowing(): boolean {
@@ -67,7 +76,7 @@ export struct StorySpeedHudOverlay {
     return resolveLongPressHudMetrics(
       cfg.longPressHudScalePct,
       this.isSlideSpeedEnabled() && cfg.longPressHudShowSpeeds,
-      cfg.longPressHudShowHint,
+      this.isSlideUpLockEnabled() && cfg.longPressHudShowHint,
       this.stageW,
       true
     );

@@ -1406,9 +1406,9 @@ export struct VideoDetailPreviewModal {
       .translate({ y: this.entered ? 0 : 14 })
       .animation(Motion.flagshipSnappy(0, this.animationSpeed))
 
-      // bindContentCover 模态层位于根 Stack 之上，需在卡片顶层同步承载 GlassToastHost 防复制/收藏等轻提示被大卡片遮挡
+      // bindContentCover 模态层正常由顶层 SubWindow Toast 覆盖；仅当主宿主降级为内联兜底时镜像渲染，避免与主宿主争抢子窗
       Row() {
-        GlassToastHost()
+        GlassToastHost({ inlineFallbackOnly: true })
       }
       .width('100%')
       .height('100%')

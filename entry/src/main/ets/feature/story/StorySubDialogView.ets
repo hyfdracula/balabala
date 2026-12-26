@@ -357,7 +357,7 @@ export struct StorySubDialogView {
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
                       enableLinks: true,
-                      mentionColorVal: resolveCommentMentionColor(this.themeDark),
+                      mentionColorVal: resolveCommentMentionColor(this.themeDark, this.pal.accent),
                       jumpLinks: dc.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,

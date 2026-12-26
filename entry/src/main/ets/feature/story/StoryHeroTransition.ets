@@ -2,6 +2,7 @@ import { UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { Motion } from '../../common/Motion';
+import { HeroPushHandoffSpec, resolveHeroPushHandoffSpec } from '../../common/PageTransitionPolicy';
 import { avToBv } from '../../core/net/Md5';
 import { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/PlaybackTransport';
 
@@ -328,6 +329,7 @@ export class StoryHeroFlyModel {
   opacity: number = 1;
   fit: ImageFit = ImageFit.Cover;
   useBoxMorph: boolean = false;
+  revealing: boolean = false;
 
   reset(): void {
     this.active = false;
@@ -341,6 +343,7 @@ export class StoryHeroFlyModel {
     this.opacity = 1;
     this.fit = ImageFit.Cover;
     this.useBoxMorph = false;
+    this.revealing = false;
   }
 
   armCardPushStart(coverSrc: string, srcRect: HeroRectVp, dstRect: HeroRectVp, plan: StoryCardFlyerPlan): void {
@@ -356,6 +359,7 @@ export class StoryHeroFlyModel {
     this.ty = plan.ty;
     this.radius = plan.radius;
     this.opacity = 1;
+    this.revealing = false;
     this.active = true;
   }
 
@@ -385,6 +389,7 @@ export class StoryHeroFlyModel {
     this.ty = startRect.top;
     this.radius = 0;
     this.opacity = 1;
+    this.revealing = false;
     this.active = true;
   }
 
@@ -428,6 +433,10 @@ export function runStoryCardPushAnim(
   const pageRevealDurMs: number = Math.max(95, Math.round(pushDurMs * 0.72));
   const pageRevealDelayMs: number = Math.max(16, Math.round(pushDurMs * 0.14));
   const useSpring: boolean = Motion.isFlagship();
+  const handoff: HeroPushHandoffSpec = resolveHeroPushHandoffSpec(
+    Motion.currentAnimSpeed(),
+    AppStorage.get<string>('motionMode')
+  );
   try {
     uiCtx.animateTo(useSpring ? {
       curve: HeroTransition.playerOpenCurveFor(),
@@ -457,7 +466,7 @@ export function runStoryCardPushAnim(
   } catch (_e) {
     cb.onDone();
   }
-  return pushDurMs + 360;
+  return handoff.fallbackMs;
 }
 
 /** 驱动 Story -> 卡片 一镜到底归位动画（返回兜底超时毫秒数，全面联动全局三档动画速度） */

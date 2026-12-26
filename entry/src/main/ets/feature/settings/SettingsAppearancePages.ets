@@ -1,5 +1,12 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
+import {
+  LAUNCH_SPLASH_ICON_NONE,
+  LAUNCH_SPLASH_MODE_OPTIONS,
+  LaunchSplashIconMode,
+  launchSplashIconModeLabel,
+  normalizeLaunchSplashIconMode
+} from '../../common/LaunchSplashPolicy';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   dynDetailTopBarAutoHideSubtitle,
@@ -128,6 +135,12 @@ const THEME_OPTIONS: PickOption[] = [
   { id: THEME_AUTO, label: '跟随系统', desc: '自动随鸿蒙系统深浅模式切换' },
   { id: THEME_LIGHT, label: '浅色', desc: '明亮干净的日间视觉' },
   { id: THEME_DARK, label: '深色', desc: '深邃低眩光夜间护眼视觉' }
+];
+
+const LAUNCH_SPLASH_PICK_OPTIONS: PickOption[] = [
+  { id: LAUNCH_SPLASH_MODE_OPTIONS[0].id, label: LAUNCH_SPLASH_MODE_OPTIONS[0].label, desc: LAUNCH_SPLASH_MODE_OPTIONS[0].desc },
+  { id: LAUNCH_SPLASH_MODE_OPTIONS[1].id, label: LAUNCH_SPLASH_MODE_OPTIONS[1].label, desc: LAUNCH_SPLASH_MODE_OPTIONS[1].desc },
+  { id: LAUNCH_SPLASH_MODE_OPTIONS[2].id, label: LAUNCH_SPLASH_MODE_OPTIONS[2].label, desc: LAUNCH_SPLASH_MODE_OPTIONS[2].desc }
 ];
 
 const LAYOUT_OPTIONS: PickOption[] = [
@@ -1089,6 +1102,22 @@ export struct SettingsAppearancePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'launchSplash') {
+      OptionSheetContent({
+        title: '冷启动画面',
+        options: LAUNCH_SPLASH_PICK_OPTIONS,
+        selectedId: normalizeLaunchSplashIconMode(this.cfg.launchSplashIconMode),
+        onPick: (id: string) => {
+          const nextMode: LaunchSplashIconMode = normalizeLaunchSplashIconMode(id);
+          this.save((c: AppSettings) => { c.launchSplashIconMode = nextMode; });
+          this.sheetOpen = false;
+          if (nextMode === LAUNCH_SPLASH_ICON_NONE) {
+            Toast.ok('已关闭启动页，下次打开将直接进入主页');
+          } else {
+            Toast.ok('冷启动画面已切换为「' + launchSplashIconModeLabel(nextMode) + '」');
+          }
+        }
+      })
     } else if (this.activeSheet === 'layout') {
       OptionSheetContent({
         title: '条目展示',
@@ -2017,6 +2046,18 @@ export struct SettingsAppearancePage {
                     this.stack.pushPathByName('settings_icon', null);
                   }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.bolt_circle'),
+                  title: '冷启动画面',
+                  subtitle: '可跟随桌面自定义图标，或关闭启动页直接进入主页',
+                  valueText: launchSplashIconModeLabel(this.cfg.launchSplashIconMode),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_theme', 40),
+                  onTap: () => { this.openSheet('launchSplash'); }
+                })
+                  .id('settings_appearance_launch_splash_row')
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsToggleRow({

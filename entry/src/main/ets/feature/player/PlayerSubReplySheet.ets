@@ -8,7 +8,8 @@ import {
   buildLocalMentionCandidates,
   buildMentionAtNameToMidPayload,
   CommentMentionUser,
-  resolveCommentMentionColor
+  resolveCommentMentionColor,
+  resolveCommentMentionSoftColor
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
@@ -1875,7 +1876,7 @@ export struct PlayerSubReplySheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.at'))
             .fontSize(16.5)
-            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark, this.pal.accent) : this.pal.dim])
         }
         .id('player_sub_mention_btn')
         .accessibilityText('提及用户')
@@ -1883,7 +1884,7 @@ export struct PlayerSubReplySheetView {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.isSubMentionPickerVisible()
-          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
           : this.pal.surface2)
         .onClick(() => {
           this.handleSubMentionButtonTap();

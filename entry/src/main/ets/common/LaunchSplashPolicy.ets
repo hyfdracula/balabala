@@ -36,8 +36,8 @@ export const LAUNCH_SPLASH_MODE_OPTIONS: LaunchSplashModeOption[] = [
   },
   {
     id: LAUNCH_SPLASH_ICON_NONE,
-    label: '不显示图标',
-    desc: '冷启动仅保留同色纯净过渡底，最快进入主页'
+    label: '关闭启动页',
+    desc: '不显示应用内启动页，从桌面打开直接进入主页'
   }
 ];
 
@@ -73,6 +73,19 @@ export interface LaunchSplashTiming {
   hardTimeoutMs: number;
 }
 
+export interface IconCornerAlphaSample {
+  width: number;
+  height: number;
+  topLeftAlpha: number;
+  topRightAlpha: number;
+  bottomLeftAlpha: number;
+  bottomRightAlpha: number;
+}
+
+export type IconCornerMaskVerdict = 'clean_masked' | 'unmasked_square' | 'asymmetric_corners' | 'invalid';
+
+export const ICON_CORNER_TRANSPARENT_ALPHA_MAX: number = 24;
+
 export function normalizeLaunchSplashIconMode(raw: string): LaunchSplashIconMode {
   if (raw === LAUNCH_SPLASH_ICON_DEFAULT) {
     return LAUNCH_SPLASH_ICON_DEFAULT;
@@ -83,15 +96,59 @@ export function normalizeLaunchSplashIconMode(raw: string): LaunchSplashIconMode
   return LAUNCH_SPLASH_ICON_FOLLOW;
 }
 
+export function isLaunchSplashDisabled(raw: string): boolean {
+  return normalizeLaunchSplashIconMode(raw) === LAUNCH_SPLASH_ICON_NONE;
+}
+
 export function launchSplashIconModeLabel(raw: string): string {
   const mode: LaunchSplashIconMode = normalizeLaunchSplashIconMode(raw);
   if (mode === LAUNCH_SPLASH_ICON_DEFAULT) {
     return '经典默认';
   }
   if (mode === LAUNCH_SPLASH_ICON_NONE) {
-    return '不显示图标';
+    return '关闭启动页';
   }
   return '跟随桌面图标';
+}
+
+/** 计算四角透明度探针的内缩像素偏移（约 1.5% 边长，落在标准超椭圆/圆角外侧且避开 1px 抗锯齿边缘） */
+export function computeIconCornerProbeInset(sidePx: number): number {
+  if (!Number.isFinite(sidePx) || sidePx <= 2) {
+    return 0;
+  }
+  const raw: number = Math.floor(sidePx * 0.015);
+  const maxSafe: number = Math.max(0, Math.floor((sidePx - 1) / 4));
+  return Math.max(1, Math.min(8, maxSafe, raw));
+}
+
+/**
+ * 校验桌面/主题图标位图的四角蒙版完整性：
+ * - clean_masked：四角均透明（标准系统超椭圆、圆形或规则异形主题图标），直接按原蒙版呈现，严禁再套方框阴影或重复裁切；
+ * - unmasked_square：四角均不透明（未蒙版方形单层原图），应优先经 HDS 单层蒙版处理或统一对称圆角裁切；
+ * - asymmetric_corners：部分角透明、部分角不透明（如“上圆下方”等上下蒙版失配），必须经统一蒙版重裁或对称圆角兜底，杜绝底角尖锐方角残留。
+ */
+export function classifyIconCornerMask(sample: IconCornerAlphaSample): IconCornerMaskVerdict {
+  if (!Number.isFinite(sample.width) || !Number.isFinite(sample.height) ||
+    sample.width <= 0 || sample.height <= 0) {
+    return 'invalid';
+  }
+  const tlClear: boolean = sample.topLeftAlpha <= ICON_CORNER_TRANSPARENT_ALPHA_MAX;
+  const trClear: boolean = sample.topRightAlpha <= ICON_CORNER_TRANSPARENT_ALPHA_MAX;
+  const blClear: boolean = sample.bottomLeftAlpha <= ICON_CORNER_TRANSPARENT_ALPHA_MAX;
+  const brClear: boolean = sample.bottomRightAlpha <= ICON_CORNER_TRANSPARENT_ALPHA_MAX;
+  const clearCount: number = (tlClear ? 1 : 0) + (trClear ? 1 : 0) + (blClear ? 1 : 0) + (brClear ? 1 : 0);
+  if (clearCount === 4) {
+    return 'clean_masked';
+  }
+  if (clearCount === 0) {
+    return 'unmasked_square';
+  }
+  return 'asymmetric_corners';
+}
+
+/** 浅色背景上的极简白底图标由 HDS 原生超椭圆细描边（hasBorder）提供清晰轮廓，替代会诱发方底伪影的组件矩形阴影 */
+export function shouldUseHdsBorderForLaunchIcon(isLightBg: boolean, isDarkSurface: boolean): boolean {
+  return isLightBg && !isDarkSurface;
 }
 
 export function launchSplashIconModeDesc(raw: string): string {

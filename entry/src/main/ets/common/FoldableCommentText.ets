@@ -30,7 +30,7 @@ import { CommentJumpLink } from './Types';
  * - 溢出态 `isOverflowing` 完全隔离在单条评论局部 `@State` 内，绝不触发父级评论列表重排或滚动掉帧；
  * - 兼容 `@Reusable` 列表行复用：`content` / `commentFoldLines` 变更时按 `resolveInitialCommentOverflowHint`
  *   重置初值，杜绝从长评复用到短评时闪现 1 帧虚假「展开全文」；
- * - 透传 `mentionColorVal` 保持 Story 液态玻璃浮层下 `@` 提及蓝字高对比度。
+ * - 透传 `mentionColorVal`，默认与全站评论区同步跟随主题强调色并兼容 Story 液态玻璃浮层。
  */
 @Component
 export struct FoldableCommentText {

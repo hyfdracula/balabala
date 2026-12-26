@@ -10,6 +10,7 @@ import {
   playerFormatLongPressHudHint,
   PlayerGestureHudModel,
   playerComputeZoomHudMetrics,
+  playerIsSwipeUnlockActive,
   ZoomHudMetrics
 } from './PlayerGestureEngine';
 import { LongPressHudMetrics, resolveLongPressHudMetrics } from './PlayerLongPressHudPolicy';
@@ -59,9 +60,11 @@ export struct PlayerSpeedHudOverlay {
   }
 
   private isSwipeUnlockActiveInLongPress(): boolean {
-    return this.hud.longPressEnteredFromLocked &&
-      this.isSlideUpLockEnabled() &&
-      this.speedLockUnlockModeNow() !== 'long_press';
+    return playerIsSwipeUnlockActive(
+      this.hud.longPressEnteredFromLocked,
+      this.isSlideUpLockEnabled(),
+      this.speedLockUnlockModeNow()
+    );
   }
 
   private isLockedPillVisibleNow(): boolean {

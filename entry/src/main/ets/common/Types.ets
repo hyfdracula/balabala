@@ -56,6 +56,7 @@ export interface PlayerRouteParam {
   forceVideoMode?: boolean;
   startLandscapeFullscreen?: boolean;
   fromStoryLandscapeFs?: boolean;
+  fromStoryPage?: boolean;
   tname?: string;
   tid?: number;
   trackId?: string;

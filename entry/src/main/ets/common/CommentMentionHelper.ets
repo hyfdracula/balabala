@@ -3,16 +3,18 @@ import { CommentItem, CommentJumpLink } from './Types';
 
 /**
  * 评论区 @ 提及纯逻辑引擎（零 HarmonyOS SDK 依赖，支持 Node 单测 100% 回归）：
- * - 统一提供深浅色高对比度 B 站蓝配色令牌；
+ * - 优先跟随全局主题强调色（及浅色/深色/纯黑 OLED 对应色值），并保留深浅色高对比度兜底令牌；
  * - 从 REST `content.at_name_to_mid` / `content.members` 与 gRPC `Content.at_name_to_mid` / `menber`
  *   抽取规范化 `CommentJumpLink(kind='mention')`；
  * - 边界安全扫描正文 `@用户名`（自动排除邮箱地址，优先精确边界匹配防前缀误伤，兼容紧凑中文无空格）；
- * - 支持 `EmoteRichInput` 输入期实时捕获光标处 `@查询词`、计算蓝字高亮 Span 区间、
+ * - 支持 `EmoteRichInput` 输入期实时捕获光标处 `@查询词`、计算主题色高亮 Span 区间、
  *   以及提交前过滤与收集 `at_name_to_mid` 载荷。
  */
 
 export const COMMENT_MENTION_COLOR_LIGHT: string = '#0078C8';
 export const COMMENT_MENTION_COLOR_DARK: string = '#4DB6FF';
+export const COMMENT_MENTION_SOFT_LIGHT: string = '#1A0078C8';
+export const COMMENT_MENTION_SOFT_DARK: string = '#264DB6FF';
 export const COMMENT_MENTION_MAX_SEND: number = 10;
 
 export interface CommentMentionUser {
@@ -78,9 +80,34 @@ function asPosInt(v: Object | undefined | null): number {
   return 0;
 }
 
-/** 根据深浅色返回高对比度评论区 @ 提及蓝色（浅色 >= 4.5:1，深色/纯黑 >= 7:1）。 */
-export function resolveCommentMentionColor(isDark: boolean): string {
+/**
+ * 返回评论区 `@id` 提及文字颜色：
+ * - 优先跟随当前主题强调色（`accentColor`，与评论区链接、时间戳及全站 8 套主题色保持一致）；
+ * - 缺省或空串时回退至深浅色高对比度兜底色。
+ */
+export function resolveCommentMentionColor(isDark: boolean, accentColor?: string): string {
+  if (accentColor !== undefined) {
+    const clean: string = accentColor.trim();
+    if (clean !== '') {
+      return clean;
+    }
+  }
   return isDark ? COMMENT_MENTION_COLOR_DARK : COMMENT_MENTION_COLOR_LIGHT;
+}
+
+/**
+ * 返回评论区 `@` 提及辅助高亮浅底色（用于 `@` 按钮激活态与候选人标签底色）：
+ * - 优先跟随当前主题强调色浅底（`accentSoftColor`，即 `pal.accentSoft`）；
+ * - 缺省或空串时回退至深浅色兜底浅底。
+ */
+export function resolveCommentMentionSoftColor(isDark: boolean, accentSoftColor?: string): string {
+  if (accentSoftColor !== undefined) {
+    const clean: string = accentSoftColor.trim();
+    if (clean !== '') {
+      return clean;
+    }
+  }
+  return isDark ? COMMENT_MENTION_SOFT_DARK : COMMENT_MENTION_SOFT_LIGHT;
 }
 
 /** 规范化被 @ 用户名（去除首尾空白与可能冗余的前导 `@`）。 */

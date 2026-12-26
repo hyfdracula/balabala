@@ -6,7 +6,8 @@ import {
   extractUnresolvedAtNamesFromDraft,
   mergeAndFilterMentionCandidates,
   normalizeMentionUname,
-  resolveCommentMentionColor
+  resolveCommentMentionColor,
+  resolveCommentMentionSoftColor
 } from './CommentMentionHelper';
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
@@ -154,12 +155,12 @@ export struct CommentMentionPickerBar {
     }
   }
 
-  private mentionBlue(): string {
-    return resolveCommentMentionColor(this.themeDark);
+  private mentionAccent(): string {
+    return resolveCommentMentionColor(this.themeDark, this.pal.accent);
   }
 
-  private mentionBlueSoft(): string {
-    return this.themeDark ? '#264DB6FF' : '#1A0078C8';
+  private mentionAccentSoft(): string {
+    return resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft);
   }
 
   private panelBg(): ResourceColor {
@@ -201,7 +202,7 @@ export struct CommentMentionPickerBar {
       Row({ space: 6 }) {
         SymbolGlyph($r('sys.symbol.at'))
           .fontSize(13)
-          .fontColor([this.mentionBlue()])
+          .fontColor([this.mentionAccent()])
         Text(this.query.trim() !== '' ? ('搜索用户：@' + this.query.trim()) : '选择要 @ 的用户（可继续输入昵称搜索）')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
@@ -213,7 +214,7 @@ export struct CommentMentionPickerBar {
           LoadingProgress()
             .width(14)
             .height(14)
-            .color(this.mentionBlue())
+            .color(this.mentionAccent())
         }
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
@@ -283,10 +284,10 @@ export struct CommentMentionPickerBar {
                       Text(u.sourceTag)
                         .fontSize(9.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.mentionBlue())
+                        .fontColor(this.mentionAccent())
                         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                         .borderRadius(4)
-                        .backgroundColor(this.mentionBlueSoft())
+                        .backgroundColor(this.mentionAccentSoft())
                         .flexShrink(0)
                     }
                   }
@@ -308,7 +309,7 @@ export struct CommentMentionPickerBar {
                 Text('@TA')
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.mentionBlue())
+                  .fontColor(this.mentionAccent())
                   .flexShrink(0)
               }
               .id(this.idPrefix + '_item_' + u.mid)
@@ -323,7 +324,7 @@ export struct CommentMentionPickerBar {
                 BiliCommentApi.rememberMentionMid(u.uname, u.mid);
                 this.onPick(u);
               })
-            }, (u: CommentMentionUser) => String(u.mid) + '_' + u.uname + '_' + (u.sourceTag ?? '') + '_' + (this.themeDark ? 'd' : 'l'))
+            }, (u: CommentMentionUser) => String(u.mid) + '_' + u.uname + '_' + (u.sourceTag ?? '') + '_' + (this.themeDark ? 'd' : 'l') + '_' + String(this.accentRev))
           }
           .width('100%')
         }

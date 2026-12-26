@@ -8,6 +8,15 @@ import {
 import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { FollowGroupItem, RelationUserItem, VideoCardItem } from '../../common/Types';
+import {
+  extractSpaceIpLocationFromAppPayload,
+  extractSpaceIpLocationFromCard,
+  isAppSpaceRateLimited,
+  mergeUpSpaceIpLocation,
+  resolveUpSpaceIpCacheTtlMs,
+  shouldRefreshAppSpaceAuth,
+  UP_SPACE_IP_RATE_LIMIT_BACKOFF_MS
+} from '../../common/UpSpaceIpRules';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { PrefsStore } from '../storage/PrefsStore';
 import {
@@ -25,11 +34,13 @@ import {
 } from './AccountBlacklistHelper';
 import {
   BILI_APP_UA,
+  VIDEO_APP_UA,
   asNum,
   asObj,
   asStr,
   signBiliAppParams
 } from './BiliApiJson';
+import { BiliAuthApi } from './BiliAuthApi';
 
 export {
   AccountBlacklistActionResult,
@@ -56,6 +67,17 @@ export interface UpSpaceInfo {
   liveRoomId?: number;
   liveTitle?: string;
   liveCover?: string;
+  ipLocation?: string;
+}
+
+interface UpSpaceIpCacheEntry {
+  location: string;
+  expiresAt: number;
+}
+
+interface UpSpaceAppFetchOutcome {
+  data: Record<string, Object> | null;
+  attemptedNetwork: boolean;
 }
 
 export interface UpVideosPage {
@@ -157,8 +179,139 @@ export interface RelationActionResult {
 
 export class BiliUpSpaceApi {
   private static upCollectionsCache: Map<number, UpCollectionsCacheEntry> = new Map<number, UpCollectionsCacheEntry>();
+  private static upSpaceIpCache: Map<number, UpSpaceIpCacheEntry> = new Map<number, UpSpaceIpCacheEntry>();
+  private static ipCacheAuthTag: string = '';
+  private static upSpaceAppBackoffUntil: number = 0;
   private static inflightBatchFollowMids: Set<number> = new Set<number>();
   private static batchFollowBackoffUntil: number = 0;
+
+  private static syncIpCacheAuthScope(): void {
+    const curTag: string = BiliHttp.authIdentityTag();
+    if (curTag !== BiliUpSpaceApi.ipCacheAuthTag) {
+      BiliUpSpaceApi.upSpaceIpCache.clear();
+      BiliUpSpaceApi.ipCacheAuthTag = curTag;
+    }
+  }
+
+  private static readCachedIpLocation(mid: number): string | undefined {
+    if (!BiliHttp.hasLoginCookie()) {
+      return undefined;
+    }
+    BiliUpSpaceApi.syncIpCacheAuthScope();
+    const entry: UpSpaceIpCacheEntry | undefined = BiliUpSpaceApi.upSpaceIpCache.get(mid);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (Date.now() > entry.expiresAt) {
+      BiliUpSpaceApi.upSpaceIpCache.delete(mid);
+      return undefined;
+    }
+    return entry.location;
+  }
+
+  private static writeCachedIpLocation(mid: number, ipLocation: string): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    BiliUpSpaceApi.syncIpCacheAuthScope();
+    if (BiliUpSpaceApi.upSpaceIpCache.size >= 200 && !BiliUpSpaceApi.upSpaceIpCache.has(mid)) {
+      const oldest = BiliUpSpaceApi.upSpaceIpCache.keys().next();
+      if (!oldest.done) {
+        BiliUpSpaceApi.upSpaceIpCache.delete(oldest.value);
+      }
+    }
+    BiliUpSpaceApi.upSpaceIpCache.set(mid, {
+      location: ipLocation,
+      expiresAt: Date.now() + resolveUpSpaceIpCacheTtlMs(ipLocation)
+    });
+  }
+
+  private static buildAppSpaceHeaders(accessKey: string, selfMid: number): Record<string, string> {
+    const headers: Record<string, string> = {
+      '__no_cookie__': '1',
+      'user-agent': VIDEO_APP_UA,
+      'buvid': BiliHttp.appBuvid(),
+      'env': 'prod',
+      'app-key': 'android64',
+      'x-bili-aurora-zone': 'sh001'
+    };
+    if (accessKey !== '' && selfMid > 0) {
+      headers['x-bili-mid'] = String(Math.floor(selfMid));
+      const eid: string = BiliHttp.auroraEid(selfMid);
+      if (eid !== '') {
+        headers['x-bili-aurora-eid'] = eid;
+      }
+    }
+    return headers;
+  }
+
+  private static async fetchUpSpaceAppData(
+    mid: number,
+    requireAuth: boolean
+  ): Promise<UpSpaceAppFetchOutcome> {
+    if (mid <= 0) {
+      return { data: null, attemptedNetwork: false };
+    }
+    if (requireAuth) {
+      if (!BiliHttp.hasLoginCookie() || Date.now() < BiliUpSpaceApi.upSpaceAppBackoffUntil) {
+        return { data: null, attemptedNetwork: false };
+      }
+    }
+    try {
+      const wantsAuth: boolean = BiliHttp.hasLoginCookie();
+      let accessKey: string = wantsAuth ? await BiliAuthApi.ensureAppAccessKey() : '';
+      if (requireAuth && accessKey === '') {
+        return { data: null, attemptedNetwork: false };
+      }
+      const selfMid: number = wantsAuth ? BiliHttp.cookieMid() : 0;
+      const sendReq = async (ak: string): Promise<HttpJsonResult> => {
+        const baseParams: Record<string, string> = {
+          'vmid': String(mid),
+          'channel': 'master',
+          'c_locale': 'zh_CN',
+          's_locale': 'zh_CN',
+          'local_time': '8'
+        };
+        if (ak !== '') {
+          baseParams['access_key'] = ak;
+        }
+        return await BiliHttp.getJson(
+          'https://app.bilibili.com/x/v2/space',
+          signBiliAppParams(baseParams),
+          BiliUpSpaceApi.buildAppSpaceHeaders(ak, selfMid)
+        );
+      };
+
+      let appRes: HttpJsonResult = await sendReq(accessKey);
+      if (accessKey !== '' && (!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code)) {
+        BiliAuthApi.invalidateAppAccessKey('up_space_' + String(appRes.code));
+        const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
+        if (refreshed !== '') {
+          accessKey = refreshed;
+          appRes = await sendReq(accessKey);
+          if ((!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code)) {
+            BiliAuthApi.invalidateAppAccessKey('up_space_retry_' + String(appRes.code));
+          }
+        }
+      }
+      if (!appRes.ok || appRes.raw === null) {
+        if (isAppSpaceRateLimited(appRes.code, appRes.statusCode)) {
+          BiliUpSpaceApi.upSpaceAppBackoffUntil = Date.now() + UP_SPACE_IP_RATE_LIMIT_BACKOFF_MS;
+          DiagLog.record('UPSPACE', 'app_space_rl code=' + String(appRes.code) + ' status=' + String(appRes.statusCode));
+        }
+        return { data: null, attemptedNetwork: true };
+      }
+      const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+      if (ad !== null && accessKey !== '') {
+        const ipLoc: string = extractSpaceIpLocationFromAppPayload(ad);
+        BiliUpSpaceApi.writeCachedIpLocation(mid, ipLoc);
+        DiagLog.record('UPSPACE', 'app_space_ok mid=' + String(mid) + ' has_ip=' + (ipLoc !== '' ? '1' : '0'));
+      }
+      return { data: ad, attemptedNetwork: true };
+    } catch (_e) {
+      return { data: null, attemptedNetwork: true };
+    }
+  }
 
   /**
    * 批量校验一组 UP 主的权威关注态（单次请求最多 40 个 mid，走 /x/relation/relations?fids=...）：
@@ -539,37 +692,52 @@ export class BiliUpSpaceApi {
     };
   }
 
-  static async fetchUpSpaceInfo(mid: number): Promise<UpSpaceInfo | null> {
+  static async fetchUpSpaceInfo(mid: number, fetchIpLocation: boolean = true): Promise<UpSpaceInfo | null> {
     if (mid <= 0) {
       return null;
     }
-    const res: HttpJsonResult = await BiliHttp.getWbiJson(
-      BILI_API_BASE + '/x/space/wbi/acc/info',
-      { 'mid': String(mid), 'platform': 'web', 'web_location': '1550101' }
-    );
-    const statRes: HttpJsonResult = await BiliHttp.getJson(
-      BILI_API_BASE + '/x/relation/stat',
-      { 'vmid': String(mid) }
-    );
-    let d: Record<string, Object> | null = res.ok && res.raw !== null ? asObj(res.raw['data']) : null;
+    const cachedIp: string | undefined = fetchIpLocation ? BiliUpSpaceApi.readCachedIpLocation(mid) : undefined;
+    const needAppForIp: boolean = fetchIpLocation &&
+      cachedIp === undefined &&
+      BiliHttp.hasLoginCookie() &&
+      Date.now() >= BiliUpSpaceApi.upSpaceAppBackoffUntil;
+
+    const results = await Promise.all([
+      BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/space/wbi/acc/info',
+        { 'mid': String(mid), 'platform': 'web', 'web_location': '1550101' }
+      ),
+      BiliHttp.getJson(
+        BILI_API_BASE + '/x/relation/stat',
+        { 'vmid': String(mid) }
+      ),
+      needAppForIp
+        ? BiliUpSpaceApi.fetchUpSpaceAppData(mid, true)
+        : Promise.resolve({ data: null, attemptedNetwork: false } as UpSpaceAppFetchOutcome)
+    ]);
+    const res: HttpJsonResult = results[0];
+    const statRes: HttpJsonResult = results[1];
+    const appOutcome: UpSpaceAppFetchOutcome = results[2];
+    let appData: Record<string, Object> | null = appOutcome.data;
+
+    const d: Record<string, Object> | null = res.ok && res.raw !== null ? asObj(res.raw['data']) : null;
     const s: Record<string, Object> | null = statRes.ok && statRes.raw !== null ? asObj(statRes.raw['data']) : null;
-    // Web 空间资料遇 412 风控时无缝切至 App 空间接口
+    // Web 空间资料遇 412 风控时无缝切至 App 空间接口（优先复用并发拉取结果，避免重复请求）
     if (d === null) {
-      const appRes: HttpJsonResult = await BiliHttp.getJson(
-        'https://app.bilibili.com/x/v2/space',
-        signBiliAppParams({ 'vmid': String(mid) }),
-        { 'user-agent': BILI_APP_UA }
-      );
-      if (appRes.ok && appRes.raw !== null) {
-        const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
-        const card: Record<string, Object> | null = ad !== null ? asObj(ad['card']) : null;
+      if (appData === null && !appOutcome.attemptedNetwork) {
+        const fallbackOutcome: UpSpaceAppFetchOutcome = await BiliUpSpaceApi.fetchUpSpaceAppData(mid, false);
+        appData = fallbackOutcome.data;
+      }
+      if (appData !== null) {
+        const card: Record<string, Object> | null = asObj(appData['card']);
         if (card !== null) {
           const lvObj: Record<string, Object> | null = asObj(card['level_info']);
           const vipObj: Record<string, Object> | null = asObj(card['vip']);
           const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
-          const liveObj: Record<string, Object> | null = ad !== null ? asObj(ad['live']) : null;
+          const liveObj: Record<string, Object> | null = asObj(appData['live']);
           const appOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(card);
           const appFollowed: boolean = asNum(card['relation']) === 2 || asNum(card['relation']) === 6;
+          const appIpLocation: string = mergeUpSpaceIpLocation(extractSpaceIpLocationFromCard(card), cachedIp);
           if (BiliHttp.hasLoginCookie()) {
             const authTag: string = BiliHttp.authIdentityTag();
             FollowedUpLabel.rememberAuthoritativeRelation(authTag, mid, appFollowed);
@@ -592,7 +760,8 @@ export class BiliUpSpaceApi {
             liveStatus: liveObj !== null ? asNum(liveObj['liveStatus']) : 0,
             liveRoomId: liveObj !== null ? asNum(liveObj['roomid']) : 0,
             liveTitle: liveObj !== null ? Format.stripHtml(asStr(liveObj['title'])) : '',
-            liveCover: liveObj !== null ? Format.imgUrl(asStr(liveObj['cover']), 480) : ''
+            liveCover: liveObj !== null ? Format.imgUrl(asStr(liveObj['cover']), 480) : '',
+            ipLocation: appIpLocation !== '' ? appIpLocation : undefined
           };
         }
       }
@@ -605,6 +774,9 @@ export class BiliUpSpaceApi {
     const liveRoom: Record<string, Object> | null = d !== null ? asObj(d['live_room']) : null;
     const webOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(d);
     const webFollowed: boolean = d !== null && d['is_followed'] === true;
+    const appIp: string = appData !== null ? extractSpaceIpLocationFromAppPayload(appData) : '';
+    const webIp: string = d !== null ? extractSpaceIpLocationFromCard(d) : '';
+    const resolvedIp: string = mergeUpSpaceIpLocation(appIp, mergeUpSpaceIpLocation(webIp, cachedIp));
     if (d !== null && BiliHttp.hasLoginCookie()) {
       const authTag: string = BiliHttp.authIdentityTag();
       FollowedUpLabel.rememberAuthoritativeRelation(authTag, mid, webFollowed);
@@ -627,7 +799,8 @@ export class BiliUpSpaceApi {
       liveStatus: liveRoom !== null ? asNum(liveRoom['liveStatus']) : 0,
       liveRoomId: liveRoom !== null ? asNum(liveRoom['roomid']) : 0,
       liveTitle: liveRoom !== null ? Format.stripHtml(asStr(liveRoom['title'])) : '',
-      liveCover: liveRoom !== null ? Format.imgUrl(asStr(liveRoom['cover']), 480) : ''
+      liveCover: liveRoom !== null ? Format.imgUrl(asStr(liveRoom['cover']), 480) : '',
+      ipLocation: resolvedIp !== '' ? resolvedIp : undefined
     };
   }
 

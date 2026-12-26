@@ -10,7 +10,8 @@ import {
   buildLocalMentionCandidates,
   buildMentionAtNameToMidPayload,
   CommentMentionUser,
-  resolveCommentMentionColor
+  resolveCommentMentionColor,
+  resolveCommentMentionSoftColor
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import {
@@ -2659,7 +2660,7 @@ export struct StoryCommentSheetView {
                         fontColorVal: this.pal.fg,
                         lineHeightVal: 20,
                         enableLinks: true,
-                        mentionColorVal: resolveCommentMentionColor(this.themeDark),
+                        mentionColorVal: resolveCommentMentionColor(this.themeDark, this.pal.accent),
                         jumpLinks: sc.jumpLinks ?? [],
                         enableTimestamps: true,
                         maxTimestampSec: this.maxTimestampSec,
@@ -3127,7 +3128,7 @@ export struct StoryCommentSheetView {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.at'))
             .fontSize(16.5)
-            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.dimColor()])
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark, this.pal.accent) : this.dimColor()])
         }
         .id('story_sub_mention_btn')
         .accessibilityText('提及用户')
@@ -3135,7 +3136,7 @@ export struct StoryCommentSheetView {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.isSubMentionPickerVisible()
-          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
           : this.ctrlBg())
         .border(this.isSubMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .onClick(() => {
@@ -3608,7 +3609,7 @@ export struct StoryCommentSheetView {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.at'))
               .fontSize(16.5)
-              .fontColor([this.isMainMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.dimColor()])
+              .fontColor([this.isMainMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark, this.pal.accent) : this.dimColor()])
           }
           .id('story_cmt_mention_btn')
           .accessibilityText('提及用户')
@@ -3616,7 +3617,7 @@ export struct StoryCommentSheetView {
           .height(34)
           .borderRadius(17)
           .backgroundColor(this.isMainMentionPickerVisible()
-            ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+            ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
             : this.ctrlBg())
           .border(this.isMainMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
@@ -4252,7 +4253,7 @@ struct StoryCommentSortPane {
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
                       enableLinks: true,
-                      mentionColorVal: resolveCommentMentionColor(this.themeDark),
+                      mentionColorVal: resolveCommentMentionColor(this.themeDark, this.pal.accent),
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,

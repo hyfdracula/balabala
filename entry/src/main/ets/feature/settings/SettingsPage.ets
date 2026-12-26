@@ -1531,7 +1531,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.paintbrush'),
                       title: '应用图标',
-                      subtitle: '精选预设与 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制',
+                      subtitle: '精选预设与 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制' + ' · 冷启动画面设置',
                       valueText: AppIconCatalog.shortValueLabelOf(this.cfg.appIcon),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),

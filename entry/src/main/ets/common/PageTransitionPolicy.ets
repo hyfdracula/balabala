@@ -70,6 +70,20 @@ export interface HeroSpringPairSpec {
   imageDamping: number;
 }
 
+/** 一镜到底推入视频舞台时的并行挂载 Surface 与视觉落位交接编排参数 */
+export interface HeroPushHandoffSpec {
+  /** 进场动画启动后延后挂载 XComponent Surface 的紧凑等待时间（ms），避开首帧建树竞争同时让 AVPlayer.prepare 与飞行并行 */
+  surfaceMountDelayMs: number;
+  /** 封面视觉已基本落位后的最早交接窗口（ms）：此时若首帧已解码就绪，即可平滑淡出封面层直显实播画面 */
+  earlyRevealMinMs: number;
+  /** 封面飞行层平滑淡出至实播画面或静态底图的柔和时长（ms） */
+  flyRevealFadeMs: number;
+  /** 视觉落位强制收敛上限（ms）：截断 curves.springMotion 超长亚像素尾段，避免落位后封面僵直停留 */
+  visualSettleMs: number;
+  /** 兜底防卡死超时（ms） */
+  fallbackMs: number;
+}
+
 export function normalizePageSpeed(raw?: string): string {
   if (raw === PAGE_SPEED_FAST || raw === PAGE_SPEED_ELEGANT) {
     return raw;
@@ -329,4 +343,79 @@ export function resolveTransitionSettleWaitCapMs(requestedMaxMs: number, speed?:
   const s: string = normalizePageSpeed(speed);
   const tierCap: number = s === PAGE_SPEED_FAST ? 320 : (s === PAGE_SPEED_ELEGANT ? 900 : 620);
   return Math.max(120, Math.min(req, tierCap));
+}
+
+/**
+ * 解析点播 / Story 卡片一镜到底进场时的并行 Surface 挂载与视觉落位交接窗口：
+ * - 避开帧 0 建树竞争后即刻挂载 XComponent（约 openNominalMs * 16%，32..120ms），使 AVPlayer.prepare 与封面飞行并行而非串行等待转场结束；
+ * - 灵动档 curves.springMotion 在 72%~96% 标称时长内已视觉落定，通过 earlyRevealMinMs + visualSettleMs 截断约 300~400ms 的不可见亚像素尾段；
+ * - 经典档沿用确定性 duration 收敛，同时完整复用提前并行挂载与落位柔和淡出能力。
+ */
+export function resolveHeroPushHandoffSpec(speed?: string, mode?: string): HeroPushHandoffSpec {
+  const s: string = normalizePageSpeed(speed);
+  const vivid: boolean = isPageMotionVivid(mode);
+  const heroSpec: HeroSpringPairSpec = resolveHeroSpringSpec(s, mode);
+  const nom: number = heroSpec.openNominalMs;
+  const surfaceMountDelayMs: number = Math.max(32, Math.min(120, Math.round(nom * 0.16)));
+  const earlyRevealMinMs: number = vivid
+    ? Math.max(120, Math.round(nom * 0.72))
+    : Math.max(120, Math.round(nom * 0.78));
+  const flyRevealFadeMs: number = Math.max(55, Math.min(110, Math.round(nom * 0.21)));
+  const visualSettleMs: number = vivid
+    ? Math.max(earlyRevealMinMs + 24, Math.round(nom * 0.96))
+    : nom;
+  const fallbackMs: number = visualSettleMs + flyRevealFadeMs + 180;
+  return {
+    surfaceMountDelayMs: surfaceMountDelayMs,
+    earlyRevealMinMs: earlyRevealMinMs,
+    flyRevealFadeMs: flyRevealFadeMs,
+    visualSettleMs: visualSettleMs,
+    fallbackMs: fallbackMs
+  };
+}
+
+/**
+ * 判定一镜到底页面宿主容器当前是否允许启用 GPU 离屏合批（renderGroup）：
+ * - 仅当 heroActive 为真且实时视频 Surface 处于隐藏态（首帧延迟挂载期或退场冻结帧期）时允许开启；
+ * - 一旦 XComponent / ColorSurfaceView / VrSurfaceView 挂载，必须立即关闭防 Rosen 硬件 Surface 黑帧与逐帧失效。
+ */
+export function shouldEnableHeroContainerRenderGroup(
+  heroActive: boolean,
+  videoSurfaceHidden: boolean
+): boolean {
+  return heroActive && videoSurfaceHidden;
+}
+
+/**
+ * 判定一镜到底进场并行预挂载 Surface 期间是否需要纯黑幕遮蔽舞台下方的活跃视频 Surface：
+ * - 飞行层尚在空中飞向舞台且未进入落位淡出（revealing）前返回 true，允许后台解码首帧但绝不提前透出双影；
+ * - 飞行层落位进入 revealing 淡出或转场结束后立即返回 false，让封面无缝淡出直显实播画面。
+ */
+export function shouldMaskVideoStageDuringHeroFlight(
+  heroFlyActive: boolean,
+  heroFlyRevealing: boolean,
+  heroPopFrozen: boolean,
+  audioOnlyMode: boolean
+): boolean {
+  return heroFlyActive && !heroFlyRevealing && !heroPopFrozen && !audioOnlyMode;
+}
+
+/**
+ * 判定一镜到底进场期是否满足提前落位淡出条件（封面已飞抵舞台且首帧已就绪）：
+ * - 仅在进场推送运行中、已过最早落位窗口、尚未开始淡出且首帧已就绪（或纯音频无封面需求）时触发；
+ * - 已提交退场或页面已销毁时严禁触发。
+ */
+export function shouldTriggerHeroPushEarlyReveal(
+  heroPushRunning: boolean,
+  heroPushLanded: boolean,
+  heroFlyRevealing: boolean,
+  firstFrameReady: boolean,
+  audioOnlyMode: boolean,
+  popCommitted: boolean,
+  pageDisposed: boolean
+): boolean {
+  if (!heroPushRunning || !heroPushLanded || heroFlyRevealing || popCommitted || pageDisposed) {
+    return false;
+  }
+  return firstFrameReady || audioOnlyMode;
 }

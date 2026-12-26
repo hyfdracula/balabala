@@ -1738,7 +1738,8 @@ struct Index {
       cfg.launchSplashIconMode,
       cfg.appIcon,
       112,
-      true
+      true,
+      this.themeDark
     );
     if (prepared === null) {
       return;
@@ -3775,7 +3776,7 @@ struct Index {
     } else if (name === 'settings_advanced_visual') {
       SettingsAdvancedVisualPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_icon') {
-      SettingsAppIconPage()
+      SettingsAppIconPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_desktop_widget') {
       SettingsDesktopWidgetPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_player') {

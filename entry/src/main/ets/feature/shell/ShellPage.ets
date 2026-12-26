@@ -42,6 +42,7 @@ import {
   resolveEffectiveDockAlign,
   resolveFirstVisiblePrimaryTab,
   resolveVisiblePrimaryTabIndices,
+  shouldAccentDockItemIcon,
   shouldShowDockActiveBg
 } from '../../common/DockConfig';
 import {
@@ -152,7 +153,7 @@ struct CustomDockOrb {
         .fontSize(this.iconSizeVp())
         .maxFontScale(1.15)
         .fontColor([
-          (this.active || this.itemId === 'story')
+          shouldAccentDockItemIcon(this.itemId, this.active)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)
         ])
@@ -1381,7 +1382,7 @@ export struct ShellPage {
         SymbolGlyph(dockItemSymbol(id, false))
           .fontSize(this.dockTabIconFontSize())
           .maxFontScale(1.15)
-          .fontColor([id === 'story'
+          .fontColor([shouldAccentDockItemIcon(id, false)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : Mat.dockTabIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
         if (!this.shouldHideCapsuleLabel()) {
@@ -1568,10 +1569,12 @@ export struct ShellPage {
   @Builder
   storyOrbBar() {
     Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.play_circle_fill'))
+      SymbolGlyph(dockItemSymbol('story', false))
         .fontSize(22)
         .maxFontScale(1.15)
-        .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+        .fontColor([shouldAccentDockItemIcon('story', false)
+          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          : Mat.dockIcon(this.themeDark, this.isDockGlassOn(), this.materialQuality, this.dockGlassStrength)])
         .rotate({ angle: this.dockSwapStoryTilt })
         .animation(this.shouldAnimateDockPosition() ? this.dockSwapIconAnim() : null)
     }

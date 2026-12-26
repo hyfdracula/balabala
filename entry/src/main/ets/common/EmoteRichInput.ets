@@ -284,7 +284,7 @@ export struct EmoteRichInput {
 
   private buildMentionTextStyle(): RichEditorTextStyle {
     return {
-      fontColor: resolveCommentMentionColor(this.themeDark),
+      fontColor: resolveCommentMentionColor(this.themeDark, this.pal.accent),
       fontSize: this.fontSizeVal,
       fontWeight: FontWeight.Medium,
       lineHeight: this.resolvedLineHeight(),
@@ -419,7 +419,8 @@ export struct EmoteRichInput {
     for (let i = 0; i < ranges.length; i++) {
       rangeSig += String(ranges[i].start) + '-' + String(ranges[i].end) + ',';
     }
-    const sig: string = (this.themeDark ? 'd' : 'l') + '|' + String(this.fontSizeVal) + '|' +
+    const mentionColor: string = resolveCommentMentionColor(this.themeDark, this.pal.accent);
+    const sig: string = (this.themeDark ? 'd' : 'l') + '|' + mentionColor + '|' + String(this.fontSizeVal) + '|' +
       String(computeEditorSpansLength(spans)) + '|' + rangeSig;
     if (!force && sig === this.lastMentionHighlightSig) {
       return;
