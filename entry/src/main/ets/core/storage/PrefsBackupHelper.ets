@@ -254,7 +254,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'blockSoftAdDyn', 'blockSoftAdComment', 'localBlacklistSort', 'commentCardSpacing', 'commentCopyMode', 'subReplyInputMode', 'subReplyShowRoot', 'aiSummaryOn', 'danmakuOn',
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
-  'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn',
+  'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode'
 ];

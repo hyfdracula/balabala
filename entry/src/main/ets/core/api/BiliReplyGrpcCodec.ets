@@ -11,13 +11,17 @@ export const BILI_GRPC_REPLY_MAIN_LIST: string = '/bilibili.main.community.reply
 export const BILI_GRPC_REPLY_DETAIL_LIST: string = '/bilibili.main.community.reply.v1.Reply/DetailList';
 export const BILI_GRPC_REPLY_DIALOG_LIST: string = '/bilibili.main.community.reply.v1.Reply/DialogList';
 
-const GRPC_MOBI_APP: string = 'android_hd';
+// 匿名游客态评论 gRPC 使用粉版 Android 7.55.0（build 7550300, app_id=1）：
+// 实测 B 站服务端对 android_hd（全版本）及 android <= 7.48 不下发 ReplyControl.charged_desc (field 31)，
+// 对 android >= 7.58 触发未登录 3 条评论截断；7.50~7.55 区间同时满足全量分页（20 条/页 + DetailList/DialogList）与充电评论字段下发。
+const GRPC_APP_ID: number = 1;
+const GRPC_MOBI_APP: string = 'android';
 const GRPC_DEVICE: string = 'android';
 const GRPC_CHANNEL: string = 'master';
-const GRPC_BUILD: number = 2001100;
-const GRPC_VERSION_NAME: string = '2.0.1';
+const GRPC_BUILD: number = 7550300;
+const GRPC_VERSION_NAME: string = '7.55.0';
 const GRPC_USER_AGENT: string =
-  'Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2';
+  'Mozilla/5.0 BiliDroid/7.55.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/7550300 channel/master innerVer/7550300 osVer/15 network/2';
 
 // 与 BiliAuthApi.ensureAppAccessKey() 签发端（783bbb7264451d82 粉版 android / app_id=1）严格一致的已登录 App gRPC 身份，
 // 防止跨端（android access_key + android_hd/app_id=5 头）触发 B 站 gRPC 网关 -663 鉴权失败。
@@ -81,6 +85,7 @@ export interface GrpcReplyRaw {
   location: string;
   subReplyEntryText: string;
   cardLabelTexts: string[];
+  chargedDesc: string;
   pictures: string[];
   emotes: GrpcEmoteRaw[];
   urls: GrpcUrlRaw[];
@@ -175,6 +180,7 @@ interface ReplyControlDecoded {
   location: string;
   subReplyEntryText: string;
   cardLabelTexts: string[];
+  chargedDesc: string;
 }
 
 interface CursorDecoded {
@@ -931,7 +937,7 @@ function encodeMetadataHeader(
 
 function encodeDeviceHeader(
   buvid: string,
-  appId: number = 5,
+  appId: number = GRPC_APP_ID,
   mobiApp: string = GRPC_MOBI_APP,
   buildNum: number = GRPC_BUILD,
   versionName: string = GRPC_VERSION_NAME
@@ -1867,6 +1873,7 @@ function decodeReplyControl(buf: Uint8Array, start: number, end: number): ReplyC
   let location: string = '';
   let subReplyEntryText: string = '';
   const cardLabelTexts: string[] = [];
+  let chargedDesc: string = '';
   let pos: number = start;
   while (pos < end) {
     const tagRes: VarintReadResult = readVarint(buf, pos, end);
@@ -1915,6 +1922,12 @@ function decodeReplyControl(buf: Uint8Array, start: number, end: number): ReplyC
         location = decodeUtf8Pure(buf, sl.start, sl.end);
       }
       pos = sl.nextPos;
+    } else if (fnum === 31 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        chargedDesc = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+      pos = sl.nextPos;
     } else {
       pos = skipWireField(buf, pos, wire, end);
     }
@@ -1926,7 +1939,8 @@ function decodeReplyControl(buf: Uint8Array, start: number, end: number): ReplyC
     isTop: isTop,
     location: location,
     subReplyEntryText: subReplyEntryText,
-    cardLabelTexts: cardLabelTexts
+    cardLabelTexts: cardLabelTexts,
+    chargedDesc: chargedDesc
   };
 }
 
@@ -2107,6 +2121,7 @@ function decodeReplyInfo(
     location: ctrl !== null ? ctrl.location : '',
     subReplyEntryText: ctrl !== null ? ctrl.subReplyEntryText : '',
     cardLabelTexts: ctrl !== null ? ctrl.cardLabelTexts : [],
+    chargedDesc: ctrl !== null ? ctrl.chargedDesc : '',
     pictures: content !== null ? content.pictures : [],
     emotes: content !== null ? content.emotes : [],
     urls: content !== null ? content.urls : [],

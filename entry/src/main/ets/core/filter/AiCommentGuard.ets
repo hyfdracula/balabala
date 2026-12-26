@@ -1178,6 +1178,8 @@ export class AiCommentGuard {
       jumpLinks: c.jumpLinks,
       upLiked: c.upLiked,
       upReplied: c.upReplied,
+      isCharged: c.isCharged,
+      chargedDesc: c.chargedDesc,
       sign: c.sign,
       vipStatus: c.vipStatus,
       officialVerify: c.officialVerify,

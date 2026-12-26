@@ -5,6 +5,7 @@ import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNotice
 import { AppCtx } from '../../common/AppCtx';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -75,6 +76,15 @@ import {
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { BiliUserApi, DynamicThumbResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
+import {
+  buildCommentExpandToggleId
+} from '../../core/comment/CommentExpandTogglePolicy';
 import { CommentAiSyncResult, CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   CardCommentSpacingMetrics,
@@ -423,6 +433,14 @@ struct DynDetailCommentRowCard {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
+          if (isChargedComment(this.row.item)) {
+            ChargedCommentBadge({
+              label: resolveChargedCommentBadgeText(this.row.item, false),
+              toastHint: resolveChargedCommentToastText(this.row.item),
+              badgeId: 'dyn_comment_charged_badge_' + this.row.item.rpid
+            })
+          }
+
           FoldableCommentText({
             content: this.row.item.content,
             fontSizeVal: Tokens.fsBody,
@@ -433,7 +451,8 @@ struct DynDetailCommentRowCard {
             copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
             expanded: this.row.expanded,
             sceneKey: 'dyn_main',
-            toggleId: 'dyn_comment_expand_toggle_' + this.row.item.rpid,
+            toggleId: buildCommentExpandToggleId('dyn_main', this.row.item.rpid),
+            copyTapGuard: this.copyTapGuard,
             onToggleExpanded: () => {
               this.onToggleExpanded(this.row.item.rpid);
             },
@@ -634,6 +653,7 @@ export struct DynamicDetailPage {
   @StorageLink(StorageKeys.DYN_STAT_REV) @Watch('onDynStatRevChange') dynStatRev: number = 0;
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
     return resolveCardCommentSpacing(this.commentCardSpacing, 12, 10, 34, 4);
@@ -803,7 +823,7 @@ export struct DynamicDetailPage {
         c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
         (expanded ? 'e' : 'c') + '_' +
         (isUp ? 'u' : '') + (c.upLiked === true ? 'l' : '') +
-        (upRep ? 'r' : '') + '_' + (highlighted ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' +
+        (upRep ? 'r' : '') + buildChargedCommentStateSig(c) + '_' + (highlighted ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' +
         aiSig + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold)
       );
     }
@@ -981,6 +1001,7 @@ export struct DynamicDetailPage {
     this.clearSubComposerFocusTimer();
     this.clearSubScrollTimer();
     resetCommentTapGuard(this.copyTapGuard);
+    resetCommentTapGuard(this.subCopyTapGuard);
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.threadCtrl.dispose();
   }
@@ -2492,6 +2513,13 @@ export struct DynamicDetailPage {
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
+                  if (isChargedComment(c)) {
+                    ChargedCommentBadge({
+                      label: resolveChargedCommentBadgeText(c, false),
+                      toastHint: resolveChargedCommentToastText(c),
+                      badgeId: 'dyn_sub_charged_badge_' + c.rpid
+                    })
+                  }
                   FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
@@ -2502,9 +2530,17 @@ export struct DynamicDetailPage {
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                     expanded: this.isCommentExpanded('dsub_' + c.rpid),
                     sceneKey: 'dyn_sub',
-                    toggleId: 'dyn_sub_comment_expand_toggle_' + c.rpid,
+                    toggleId: buildCommentExpandToggleId('dyn_sub', c.rpid),
+                    compactToggle: this.isSubCompactViewport(),
+                    copyTapGuard: this.subCopyTapGuard,
                     onToggleExpanded: () => {
                       this.toggleCommentExpanded('dsub_' + c.rpid);
+                    },
+                    onSelectionActiveChange: (active: boolean) => {
+                      markCommentTextSelectionChange(this.subCopyTapGuard, active, Date.now());
+                    },
+                    onCopyText: (_copied: string) => {
+                      markCommentTextCopied(this.subCopyTapGuard, Date.now());
                     },
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
@@ -2615,6 +2651,13 @@ export struct DynamicDetailPage {
               })
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  markCommentCardTouchDown(this.subCopyTapGuard);
+                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                  markCommentCardTouchFinish(this.subCopyTapGuard, Date.now());
+                }
+              })
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                   return shouldEnableWholeCommentLongPress(this.commentCopyMode)
@@ -2629,15 +2672,19 @@ export struct DynamicDetailPage {
                     if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                       return;
                     }
+                    markCommentLongPressStart(this.subCopyTapGuard, Date.now());
                     if (Format.copyText(c.content)) {
                       Haptics.success();
                       Toast.ok(resolveCommentCopyToastText('sub'));
                     }
                   })
+                  .onActionCancel(() => {
+                    markCommentLongPressEnd(this.subCopyTapGuard, Date.now());
+                  })
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(c) + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
 
           ListItem() {
             Column() {

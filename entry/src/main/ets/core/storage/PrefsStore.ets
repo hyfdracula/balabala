@@ -248,6 +248,11 @@ import {
   storyNormalizeVideoKey
 } from '../../feature/story/StoryFeedRules';
 import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
+import {
+  PINCH_FULLSCREEN_MODE_DEFAULT,
+  PinchFullscreenMode,
+  normalizePinchFullscreenMode
+} from '../../feature/player/PlayerPinchFullscreenRules';
 import { StoryContinuationStore } from '../../feature/story/StoryProtocolHelpers';
 import {
   DOLBY_VISION_MODE_COMPAT,
@@ -739,6 +744,7 @@ export interface AppSettings extends DockCustomSnapshot {
   longPressHudAutoHideMs: number; // 800..5000，长按倍速浮层自动隐藏延迟毫秒（默认 1500）
   pinchZoomOn: boolean;
   pinchZoomMode: string; // 'free' | 'piliplus'
+  pinchFullscreenMode: PinchFullscreenMode; // 'large_screen'（平板/大屏默认启用） | 'all' | 'off'
   smartGripOn: boolean;
   smartGripInvertVert: boolean; // 智感握姿自动将大拇指侧映射为音量滑动
 
@@ -1159,6 +1165,7 @@ export function defaultAppSettings(): AppSettings {
     longPressHudAutoHideMs: LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
     pinchZoomOn: true,
     pinchZoomMode: 'free',
+    pinchFullscreenMode: PINCH_FULLSCREEN_MODE_DEFAULT,
     smartGripOn: false,
     smartGripInvertVert: false,
 
@@ -1974,6 +1981,9 @@ export class PrefsStore {
         out.longPressHudAutoHideMs = normalizeLongPressHudAutoHideMs(mergeNum('longPressHudAutoHideMs', def.longPressHudAutoHideMs));
         out.pinchZoomOn = mergeBool('pinchZoomOn', def.pinchZoomOn);
         out.pinchZoomMode = mergeStr('pinchZoomMode', def.pinchZoomMode);
+        out.pinchFullscreenMode = normalizePinchFullscreenMode(
+          mergeStr('pinchFullscreenMode', def.pinchFullscreenMode)
+        );
         out.smartGripOn = mergeBool('smartGripOn', def.smartGripOn);
         out.smartGripInvertVert = mergeBool('smartGripInvertVert', def.smartGripInvertVert);
 
@@ -2711,6 +2721,7 @@ export class PrefsStore {
     }
     next.playerLayout = normalizePlayerControlLayout(next.playerLayout);
     next.playerActionBar = normalizePlayerActionBarConfig(next.playerActionBar);
+    next.pinchFullscreenMode = normalizePinchFullscreenMode(next.pinchFullscreenMode);
     next.accountBlockSyncMode = normalizeAccountBlockSyncMode(next.accountBlockSyncMode);
     next.localBlacklistSort = normalizeLocalBlacklistSort(next.localBlacklistSort);
     next.playerWideSplitRatio = normalizeWideSplitRatio(next.playerWideSplitRatio);
@@ -3150,6 +3161,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT, cfg.landscapeFsSwipeDownPortrait);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SWIPE_DOWN_STORY, cfg.playerSwipeDownStory);
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN, cfg.playerLandscapeStoryBtn);
+    AppStorage.setOrCreate(StorageKeys.PINCH_FULLSCREEN_MODE, normalizePinchFullscreenMode(cfg.pinchFullscreenMode));
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);

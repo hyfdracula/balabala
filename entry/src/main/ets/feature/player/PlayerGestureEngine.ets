@@ -1161,6 +1161,7 @@ export class PlayerGestureHudModel {
   dblSeekAccumSec: number = 0;
   fsSwipeHudText: string = '';
   fsSwipeHudIsDown: boolean = false;
+  fsSwipeHudIconKind: string = ''; // '' (竖滑箭头) | 'pinch_enter' | 'pinch_exit'
   fsSwipeArmed: boolean = false;
 
   // 内部自动隐藏定时器（统一在 disposeTimers 释放，防泄漏与竞态）
@@ -1214,6 +1215,7 @@ export class PlayerGestureHudModel {
   clearFsSwipeHud(): void {
     this.fsSwipeArmed = false;
     this.fsSwipeHudText = '';
+    this.fsSwipeHudIconKind = '';
   }
 
   clearZoomHudTimer(): void {

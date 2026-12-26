@@ -9,6 +9,12 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import { formatLongPressHudSummary } from '../player/PlayerLongPressHudPolicy';
+import {
+  PinchFullscreenMode,
+  formatPinchFullscreenToast,
+  formatPinchGestureSummaryText,
+  normalizePinchFullscreenMode
+} from '../player/PlayerPinchFullscreenRules';
 import { LongPressHudConfigSheet } from './LongPressHudConfigSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsToast } from './SettingsSearchRules';
@@ -96,6 +102,24 @@ const PINCH_MODE_OPTS: PickOption[] = [
   { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
+const PINCH_FULLSCREEN_OPTS: PickOption[] = [
+  {
+    id: 'large_screen',
+    label: '平板 / 大屏启用（默认）',
+    desc: '平板、2in1 与折叠屏展开态支持非全屏双指外扩进全屏、全屏未缩放时双指捏合退全屏；全屏外扩与已缩放态继续保留画面缩放，直板手机保持原有缩放'
+  },
+  {
+    id: 'all',
+    label: '所有设备启用',
+    desc: '手机与平板 / 折叠屏均支持非全屏双指外扩进全屏、全屏未缩放时双指捏合退全屏；全屏外扩与已缩放态继续保留画面缩放'
+  },
+  {
+    id: 'off',
+    label: '关闭（仅画面缩放）',
+    desc: '完全保持原有 0.25x~4x 双指画面缩放，不通过双指捏合进退全屏'
+  }
+];
+
 const SPEED_LOCK_HINT_OPTS: PickOption[] = [
   { id: 'pill_keep', label: '顶部恢复按钮（常驻）', desc: '默认：上滑锁定后顶部常驻「锁定 x · 恢复」胶囊（单提示），点按即可一键恢复原速' },
   { id: 'pill_auto_hide', label: '顶部恢复按钮（1 秒后隐藏）', desc: '上滑锁定后顶部「锁定 x · 恢复」胶囊约 0.9 秒自动隐藏（单提示），减少画面遮挡' },
@@ -154,6 +178,7 @@ export struct SettingsGesturePage {
   private centerSwipeFsRowY: number = -1;
   private longZoomCardY: number = -1;
   private longPressHudRowY: number = -1;
+  private pinchFsRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
 
@@ -262,6 +287,11 @@ export struct SettingsGesturePage {
     if (this.anchorId === 'long_press_hud' && this.longPressHudRowY >= 0) {
       this.anchorScrolled = true;
       const absY: number = this.longZoomCardY + this.longPressHudRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'pinch_fullscreen' && this.pinchFsRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.longZoomCardY + this.pinchFsRowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
@@ -417,6 +447,19 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'pinchFullscreen') {
+      OptionSheetContent({
+        title: '双指放大进退全屏',
+        options: PINCH_FULLSCREEN_OPTS,
+        selectedId: normalizePinchFullscreenMode(this.cfg.pinchFullscreenMode),
+        onPick: (id: string) => {
+          const nextMode: PinchFullscreenMode = normalizePinchFullscreenMode(id);
+          this.save((c: AppSettings) => { c.pinchFullscreenMode = nextMode; }, false);
+          this.sheetOpen = false;
+          Toast.ok(formatPinchFullscreenToast(nextMode));
+        }
+      })
+        .id('settings_gesture_pinch_fullscreen_sheet')
     } else {
       OptionSheetContent({
         title: '双指缩放模式',
@@ -866,6 +909,26 @@ export struct SettingsGesturePage {
                   }
                 })
               SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                title: '双指放大进退全屏',
+                subtitle: '对齐官方 HD 手感：非全屏双指外扩放大进入全屏，全屏未缩放时双指捏合缩小退出全屏（全屏外扩与已缩放态继续保持画面缩放）',
+                valueText: optLabel(PINCH_FULLSCREEN_OPTS, normalizePinchFullscreenMode(this.cfg.pinchFullscreenMode)),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_long_zoom', 360),
+                onTap: () => { this.openSheet('pinchFullscreen'); }
+              })
+                .id('settings_gesture_pinch_fullscreen')
+                .backgroundColor(this.highlightAnchor === 'pinch_fullscreen' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.pinchFsRowY = rowY;
+                    this.tryScrollLongZoomRowAnchor();
+                  }
+                })
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_zoom_in'),
                 title: '双指缩放',
@@ -891,7 +954,7 @@ export struct SettingsGesturePage {
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom' || this.highlightAnchor === 'long_press_hud', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom' || this.highlightAnchor === 'long_press_hud' || this.highlightAnchor === 'pinch_fullscreen', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered
@@ -1108,7 +1171,7 @@ export struct SettingsGesturePage {
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : '')
                   + ' · 浮层：' + this.longPressHudSummaryText())
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('双指捏合：' + formatPinchGestureSummaryText(this.cfg.pinchZoomOn, this.cfg.pinchFullscreenMode)).fontSize(12).fontColor(Tokens.dim)
               Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'
                 ? '画面左/右侧边缘上下滑调亮度与音量，中间上下滑切视频（更多操作内亦提供滑条）'
                 : '侧滑手势已关闭（可在 Story 更多操作内使用亮度与音量滑条）')).fontSize(12).fontColor(Tokens.dim)

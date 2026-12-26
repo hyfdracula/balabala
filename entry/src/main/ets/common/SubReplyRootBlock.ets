@@ -1,5 +1,10 @@
 import { AiCommentGuard } from '../core/filter/AiCommentGuard';
 import {
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../core/comment/ChargedCommentRules';
+import {
   resolveSubReplyRootSpacing,
   SubReplyRootSpacingMetrics
 } from '../core/comment/CommentSpacingPolicy';
@@ -13,6 +18,7 @@ import { PrefsStore } from '../core/storage/PrefsStore';
 import { StorageKeys } from './StorageKeys';
 import { AiCommentTagBadge } from './AiContentLabel';
 import { CachedAvatarImage } from './CachedAvatarImage';
+import { ChargedCommentBadge } from './ChargedCommentBadge';
 import { CommentImageStrip } from './CommentPicHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
@@ -226,6 +232,15 @@ export struct SubReplyRootBlock {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+
+          if (isChargedComment(this.root)) {
+            ChargedCommentBadge({
+              label: resolveChargedCommentBadgeText(this.root, false),
+              toastHint: resolveChargedCommentToastText(this.root),
+              forceGlass: this.isGlassSurface(),
+              badgeId: this.keyPrefix + 'charged_badge_' + this.root.rpid
+            })
+          }
 
           RichEmoteText({
             content: this.root.content,

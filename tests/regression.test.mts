@@ -19,6 +19,60 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  buildChargedCommentStateSig,
+  CHARGED_COMMENT_ATTR_BIT,
+  CHARGED_COMMENT_ATTR_MIN_VAL,
+  chargedCommentBadgeBg,
+  chargedCommentBadgeBorder,
+  chargedCommentBadgeInk,
+  COMPACT_CHARGED_COMMENT_LABEL,
+  DEFAULT_CHARGED_COMMENT_LABEL,
+  extractChargedCommentDesc,
+  hasChargedReplyAttrBit,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../entry/src/main/ets/core/comment/ChargedCommentRules.ets';
+import {
+  buildCommentExpandToggleId,
+  COMMENT_COLLAPSE_A11Y_LABEL,
+  COMMENT_COLLAPSE_LABEL,
+  COMMENT_EXPAND_A11Y_LABEL,
+  COMMENT_EXPAND_LABEL,
+  COMMENT_EXPAND_TOGGLE_SAFE_MIN_HEIGHT_VP,
+  CommentExpandToggleScope,
+  resolveCommentExpandToggleA11y,
+  resolveCommentExpandToggleLabel,
+  resolveCommentExpandToggleMetrics,
+  shouldTriggerCommentExpandToggle
+} from '../entry/src/main/ets/core/comment/CommentExpandTogglePolicy.ets';
+import {
+  PINCH_FULLSCREEN_MODES,
+  PINCH_FULLSCREEN_MODE_DEFAULT,
+  PINCH_FS_DIR_IN_THRESHOLD,
+  PINCH_FS_DIR_OUT_THRESHOLD,
+  PINCH_FS_ENTER_ARM_SCALE,
+  PINCH_FS_ENTER_DISARM_SCALE,
+  PINCH_FS_EXIT_ARM_SCALE,
+  PINCH_FS_EXIT_DISARM_SCALE,
+  PINCH_FS_PREVIEW_MAX_SCALE,
+  PINCH_FS_PREVIEW_MIN_SCALE,
+  beginPinchSession,
+  canAcceptPinchGesture,
+  canTriggerPinchFullscreen,
+  createPinchFullscreenSessionState,
+  finishPinchSession,
+  formatPinchFullscreenPillLabel,
+  formatPinchFullscreenShortLabel,
+  formatPinchFullscreenToast,
+  formatPinchGestureSummaryText,
+  isPinchFullscreenActiveBranch,
+  isPinchFullscreenEnabledForDevice,
+  normalizePinchFullscreenMode,
+  resetPinchFullscreenSession,
+  stepPinchSession
+} from '../entry/src/main/ets/feature/player/PlayerPinchFullscreenRules.ets';
+import {
   XIAOXING_VALID_SETTING_ROUTES,
   extractFeedbackDraftBody,
   extractFeedbackDraftKind,
@@ -199,12 +253,15 @@ import {
   resolvePlayerUiProgressSyncGapMs
 } from '../entry/src/main/ets/feature/player/PlayerLandscapeDeskRules.ets';
 import {
+  canBuildDanmakuSpriteInFrame,
   computeDanmakuSpriteMetrics,
   DANMAKU_SPRITE_CACHE_MAX_ENTRIES,
+  DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME,
   DANMAKU_SPRITE_MAX_HEIGHT_VP,
   DANMAKU_SPRITE_MAX_WIDTH_VP,
   resolveDanmakuDisplaySyncFrameRate,
-  shouldCacheDanmakuSprite
+  shouldCacheDanmakuSprite,
+  shouldRebuildDanmakuSpritesOnStyleChange
 } from '../entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets';
 
 import {
@@ -578,13 +635,16 @@ import {
   computePitchHighWaterFrames,
   computePitchInitialSeekTargetMs,
   computePitchMinStartFrames,
+  canUseInRamPitchCatchup,
   isPitchEligibleNativeState,
   isVariablePlaybackSpeed,
   normalizePitchPlaybackSpeed,
   PITCH_ACTIVE_POLL_MS,
+  PITCH_IN_RAM_CATCHUP_MAX_WALL_MS,
   PITCH_OPEN_POLL_MS,
   PITCH_OPEN_TIMEOUT_MS,
   PITCH_RESYNC_COOLDOWN_MS,
+  PITCH_SPEED_RELEASE_CONVERGE_MS,
   PITCH_SPEED_SWITCH_SETTLE_MS,
   PITCH_STATE_ERROR,
   PITCH_STATE_OPENING,
@@ -594,7 +654,8 @@ import {
   shouldAllowHardPitchResync,
   shouldFallbackOnSidecarStatus,
   shouldKeepPitchAudioSidecarActive,
-  shouldSidecarPlayNow
+  shouldSidecarPlayNow,
+  shouldSyncMasterTimeOnSidecarUpdate
 } from '../entry/src/main/ets/core/player/PitchAudioSyncRules.ets';
 import {
   COMPACT_PRELOAD_PROTECT_MS,
@@ -1012,6 +1073,7 @@ import {
   toggleIdInList,
   toggleSubReplyTimeSort,
   buildCommentUpSpaceRoute,
+  cloneCommentWithUpdates,
   cloneCommentWithReplyDelta,
   adjustCommentReplyCountInList,
   buildSubDialogLocalSeed,
@@ -1295,10 +1357,12 @@ import {
   canReusePooledAvPlayerForTarget,
   evaluatePrematureCompletedState,
   isSeekPositionWithinLandedWindow,
+  LONG_PRESS_BOOST_RELEASE_GRACE_MS,
   PlaybackTransport,
   resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
   SEEK_IN_TRANSIT_SUPPRESS_MS,
+  shouldAllowStutterDowngradeNow,
   shouldApplyNativeSpeedOnPrepare,
   shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
@@ -1307,6 +1371,8 @@ import {
   shouldRebuildAvPlayerForHdrTransition,
   shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
+  shouldResumeSerialAfterBtrYield,
+  shouldRetryDirtySpeedResetOnTimeout,
   shouldSuppressTimeUpdateDuringSeek,
   shouldSyncNativeSpeedOnResume
 } from '../entry/src/main/ets/core/player/PlaybackTransport.ets';
@@ -1660,7 +1726,7 @@ import {
   shouldProbeExistsAfterMkcolStatus
 } from '../entry/src/main/ets/core/net/WebDavPathHelper.ets';
 import { AvPlayerController, computeVideoRenderBox } from '../entry/src/main/ets/core/player/AvPlayerController.ets';
-import { DEFAULT_SIMPLE_SETTINGS_ITEMS, defaultHomeFilterConfig, PrefsStore } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
+import { DEFAULT_SIMPLE_SETTINGS_ITEMS, defaultHomeFilterConfig, PrefsStore, applyGesturePresetTo } from '../entry/src/main/ets/core/storage/PrefsStore.ets';
 import {
   DYN_DETAIL_TOP_BAR_AUTO_HIDE_DEFAULT,
   SUB_PAGE_TOP_BAR_SUPPRESS_MS,
@@ -53816,5 +53882,714 @@ describe('Suite 283: Comment Real-Layout Overflow Fold Toggle, Reactive commentF
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 284: Charged Comment Detection, gRPC Field 31 Decoding, Dual-Channel Merge & All-Surface UI (#674)
+// ============================================================================
+describe('Suite 284: Charged Comment Detection, gRPC Field 31 Decoding, Cloning & All-Surface UI (#674)', () => {
+  it('detects 64-bit REST attr bit 32 safely without 32-bit wraparound bugs (#674)', () => {
+    assert.equal(CHARGED_COMMENT_ATTR_BIT, 32);
+    assert.equal(CHARGED_COMMENT_ATTR_MIN_VAL, 4294967296);
+
+    assert.equal(hasChargedReplyAttrBit(4294967296), true);
+    assert.equal(hasChargedReplyAttrBit(4429185024), true);
+    assert.equal(hasChargedReplyAttrBit(4294968064), true);
+    assert.equal(hasChargedReplyAttrBit(4294967808), true);
+    assert.equal(hasChargedReplyAttrBit('4294968064'), true);
+    assert.equal(hasChargedReplyAttrBit(4294967296n), true);
+    assert.equal(hasChargedReplyAttrBit((1n << 32n) | (1n << 40n)), true);
+
+    assert.equal(hasChargedReplyAttrBit(0), false);
+    assert.equal(hasChargedReplyAttrBit(1), false);
+    assert.equal(hasChargedReplyAttrBit(134218496), false);
+    assert.equal(hasChargedReplyAttrBit(268435456), false);
+    assert.equal(hasChargedReplyAttrBit(2147483649), false);
+    assert.equal(hasChargedReplyAttrBit(8589934592), false);
+    assert.equal(hasChargedReplyAttrBit('8589934593'), false);
+    assert.equal(hasChargedReplyAttrBit(-4294967296), false);
+    assert.equal(hasChargedReplyAttrBit(NaN), false);
+    assert.equal(hasChargedReplyAttrBit(null), false);
+    assert.equal(hasChargedReplyAttrBit(undefined), false);
+    assert.equal(hasChargedReplyAttrBit('not-a-number'), false);
+  });
+
+  it('resolves charged description priority, badge labels, toast text and high-contrast tokens (#674)', () => {
+    assert.equal(extractChargedCommentDesc(0, '充电评论', ['UP主觉得很赞']), '充电评论');
+    assert.equal(extractChargedCommentDesc(0, '  包月充电评论  ', []), '包月充电评论');
+    assert.equal(extractChargedCommentDesc(0, '', ['UP主觉得很赞', '充电专属']), '充电专属');
+    assert.equal(extractChargedCommentDesc(4294968064, '', ['UP主觉得很赞']), DEFAULT_CHARGED_COMMENT_LABEL);
+    assert.equal(extractChargedCommentDesc(134218496, '', ['UP主觉得很赞']), '');
+
+    const mkComment = (overrides: Partial<CommentItem>): CommentItem => ({
+      rpid: '234885056576',
+      oid: '918016152',
+      type: 1,
+      mid: 1001,
+      uname: '测试用户',
+      avatar: '',
+      level: 6,
+      content: '支持UP主！',
+      likeCount: 12,
+      replyCount: 2,
+      isLiked: false,
+      ctime: 1722437477,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: [],
+      ...overrides
+    });
+
+    const normal = mkComment({});
+    assert.equal(isChargedComment(normal), false);
+    assert.equal(resolveChargedCommentBadgeText(normal), '');
+    assert.equal(resolveChargedCommentToastText(normal), '');
+    assert.equal(buildChargedCommentStateSig(normal), '');
+
+    const chargedDefault = mkComment({ isCharged: true, chargedDesc: '充电评论' });
+    assert.equal(isChargedComment(chargedDefault), true);
+    assert.equal(resolveChargedCommentBadgeText(chargedDefault, false), DEFAULT_CHARGED_COMMENT_LABEL);
+    assert.equal(resolveChargedCommentBadgeText(chargedDefault, true), COMPACT_CHARGED_COMMENT_LABEL);
+    assert.equal(resolveChargedCommentToastText(chargedDefault), '该评论由观众通过充电评论发布');
+    assert.equal(buildChargedCommentStateSig(chargedDefault), 'chg:充电评论');
+
+    const chargedLongDesc = mkComment({ isCharged: true, chargedDesc: '已为该UP主完成自定义充电并留言' });
+    assert.equal(resolveChargedCommentBadgeText(chargedLongDesc, false), DEFAULT_CHARGED_COMMENT_LABEL);
+    assert.equal(resolveChargedCommentToastText(chargedLongDesc), '该评论为充电评论（已为该UP主完成自定义充电并留言）');
+
+    for (const dark of [false, true]) {
+      for (const glass of [false, true]) {
+        assert.match(chargedCommentBadgeBg(dark, glass), /^#[0-9A-F]{8}$/i);
+        assert.match(chargedCommentBadgeBorder(dark, glass), /^#[0-9A-F]{8}$/i);
+        assert.match(chargedCommentBadgeInk(dark, glass), /^#[0-9A-F]{6}$/i);
+      }
+    }
+  });
+
+  it('decodes gRPC ReplyControl field 31 (charged_desc) and uses android 7.55.0 unauthenticated headers (#674)', () => {
+    const hdrs = buildReplyGrpcHeaders('XY1234567890ABCDEF1234567890ABCDEF123');
+    assert.equal(hdrs['authorization'], undefined);
+    assert.equal(hdrs['cookie'], undefined);
+    const metaBytes = decodeBase64Pure(hdrs['x-bili-metadata-bin']);
+    assert.equal(metaBytes[0], (2 << 3) | 2, 'field 1 (access_key) must be absent on guest reply headers');
+    const slMobi = readLengthDelimited(metaBytes, 1, metaBytes.byteLength);
+    assert.equal(slMobi.ok, true);
+    assert.equal(decodeUtf8Pure(metaBytes, slMobi.start, slMobi.end), 'android');
+    const devBytes = decodeBase64Pure(hdrs['x-bili-device-bin']);
+    assert.equal(devBytes[0], (1 << 3) | 0);
+    const appIdRes = readVarint(devBytes, 1, devBytes.byteLength);
+    assert.equal(appIdRes.ok, true);
+    assert.equal(appIdRes.val, 1n);
+
+    const replyCtrl: number[] = [];
+    appendVarintField(replyCtrl, 2, 1n);
+    appendStringField(replyCtrl, 23, '1天前发布');
+    appendStringField(replyCtrl, 31, '充电评论');
+
+    const contentBytes: number[] = [];
+    appendStringField(contentBytes, 1, '给UP主充电加油');
+
+    const m2Basic: number[] = [];
+    appendVarintField(m2Basic, 1, 98765n);
+    appendStringField(m2Basic, 2, '充电观众');
+    const memberV2: number[] = [];
+    appendBytesField(memberV2, 1, new Uint8Array(m2Basic));
+
+    const replyInfo: number[] = [];
+    appendVarintField(replyInfo, 2, 234885056576n);
+    appendVarintField(replyInfo, 3, 918016152n);
+    appendVarintField(replyInfo, 4, 1n);
+    appendVarintField(replyInfo, 5, 98765n);
+    appendBytesField(replyInfo, 12, new Uint8Array(contentBytes));
+    appendBytesField(replyInfo, 14, new Uint8Array(replyCtrl));
+    appendBytesField(replyInfo, 15, new Uint8Array(memberV2));
+
+    const mainPayload: number[] = [];
+    appendBytesField(mainPayload, 2, new Uint8Array(replyInfo));
+    const decodedMain = decodeMainListReply(new Uint8Array(mainPayload));
+    assert.equal(decodedMain.replies.length, 1);
+    assert.equal(decodedMain.replies[0].rpid, '234885056576');
+    assert.equal(decodedMain.replies[0].chargedDesc, '充电评论');
+    assert.equal(decodedMain.replies[0].upLiked, true);
+
+    const detailPayload: number[] = [];
+    appendBytesField(detailPayload, 3, new Uint8Array(replyInfo));
+    const decodedDetail = decodeDetailListReply(new Uint8Array(detailPayload));
+    assert.ok(decodedDetail.root !== null);
+    assert.equal(decodedDetail.root!.chargedDesc, '充电评论');
+  });
+
+  it('preserves isCharged & chargedDesc across cloning AND dual-channel mergeCommentListsPreferringSubReplies (#674)', () => {
+    const chargedSub: CommentItem = {
+      rpid: '9001',
+      oid: '918016152',
+      type: 1,
+      mid: 202,
+      uname: '充电楼中楼',
+      avatar: '',
+      level: 5,
+      content: '也来充电',
+      likeCount: 3,
+      replyCount: 0,
+      isLiked: false,
+      ctime: 1722437500,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: [],
+      isCharged: true,
+      chargedDesc: '充电评论'
+    };
+    const root: CommentItem = {
+      rpid: '9000',
+      oid: '918016152',
+      type: 1,
+      mid: 101,
+      uname: '充电楼主',
+      avatar: '',
+      level: 6,
+      content: '第一条充电评论',
+      likeCount: 10,
+      replyCount: 1,
+      isLiked: false,
+      ctime: 1722437400,
+      location: 'IP属地：广东',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: [chargedSub],
+      isCharged: true,
+      chargedDesc: '充电评论'
+    };
+
+    const liked = cloneCommentWithUpdates(root, true, 11, false);
+    assert.equal(liked.isCharged, true);
+    assert.equal(liked.chargedDesc, '充电评论');
+
+    const withDelta = cloneCommentWithReplyDelta(root, 1, '', true);
+    assert.equal(withDelta.isCharged, true);
+    assert.equal(withDelta.chargedDesc, '充电评论');
+
+    const primaryNoSubs: CommentItem = { ...root, subReplies: [], isCharged: true, chargedDesc: '充电评论' };
+    const secondaryWithSubsNoCharge: CommentItem = { ...root, subReplies: [chargedSub], isCharged: undefined, chargedDesc: undefined };
+    const merged = mergeCommentListsPreferringSubReplies([primaryNoSubs], [secondaryWithSubsNoCharge]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].subReplies.length, 1);
+    assert.equal(merged[0].isCharged, true);
+    assert.equal(merged[0].chargedDesc, '充电评论');
+
+    const sigCharged = buildSubReplyPreviewStateSig([chargedSub], 'off', 60);
+    const sigNormal = buildSubReplyPreviewStateSig([{ ...chargedSub, isCharged: false, chargedDesc: undefined }], 'off', 60);
+    assert.notEqual(sigCharged, sigNormal);
+    assert.equal(sigCharged.includes('9001c'), true);
+  });
+
+  it('guards cross-surface ChargedCommentBadge wiring, Story Hot/Time unique IDs & zero literal Emoji (#674)', () => {
+    const filesToCheck: Array<[string, string[]]> = [
+      ['entry/src/main/ets/core/comment/ChargedCommentRules.ets', ['hasChargedReplyAttrBit', 'extractChargedCommentDesc']],
+      ['entry/src/main/ets/common/ChargedCommentBadge.ets', ["$r('sys.symbol.bolt_fill')", 'ChargedCommentBadge']],
+      ['entry/src/main/ets/feature/player/PlayerCommentTab.ets', ['ChargedCommentBadge', 'player_comment_charged_badge_']],
+      ['entry/src/main/ets/common/SubReplyRootBlock.ets', ['ChargedCommentBadge', 'charged_badge_']],
+      ['entry/src/main/ets/common/SubReplyPreviewCard.ets', ['ChargedCommentBadge', '_sub_preview_charged_']],
+      ['entry/src/main/ets/feature/player/PlayerSubReplySheet.ets', ['player_sub_charged_badge_', 'player_dlg_charged_badge_']],
+      ['entry/src/main/ets/feature/story/StoryCommentSheet.ets', ['story_comment_charged_badge_', 'story_comment_time_charged_badge_', 'story_sub_charged_badge_']],
+      ['entry/src/main/ets/feature/story/StorySubDialogView.ets', ['story_dlg_charged_badge_']],
+      ['entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets', ['dyn_comment_charged_badge_', 'dyn_sub_charged_badge_']],
+      ['entry/src/main/ets/feature/dynamic/DynamicTabPage.ets', ['dyntab_comment_charged_badge_']],
+      ['entry/src/main/ets/feature/article/ArticleDetailPage.ets', ['article_comment_charged_badge_', 'article_sub_charged_badge_']],
+      ['entry/src/main/ets/feature/mine/MessagesPage.ets', ['msg_sub_charged_badge_']]
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [relPath, markers] of filesToCheck) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+      for (const m of markers) {
+        assert.equal(src.includes(m), true, relPath + ' must include ' + m);
+      }
+      assert.equal(emojiRe.test(src), false, relPath + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 285: Full-Row Clickable Expand/Collapse Comment Toggle Elevated in FoldableCommentText (#675 x #673)
+// ============================================================================
+describe('Suite 285: Full-Row Clickable Comment Expand Toggle Bar & All-8-Host Fusion (#675 x #673)', () => {
+  it('computes 4-tier spacing-aware metrics, labels, accessibility text and anti-accidental-tap gating (#675)', () => {
+    const tight = resolveCommentExpandToggleMetrics('tight');
+    const compact = resolveCommentExpandToggleMetrics('compact');
+    const standard = resolveCommentExpandToggleMetrics('standard');
+    const relaxed = resolveCommentExpandToggleMetrics('relaxed');
+    const fallback = resolveCommentExpandToggleMetrics('invalid_preset');
+
+    assert.equal(tight.fullWidth, true);
+    assert.equal(compact.fullWidth, true);
+    assert.equal(standard.fullWidth, true);
+    assert.equal(relaxed.fullWidth, true);
+    assert.equal(tight.minHeight < compact.minHeight, true);
+    assert.equal(compact.minHeight < standard.minHeight, true);
+    assert.equal(standard.minHeight < relaxed.minHeight, true);
+    assert.deepEqual(fallback, standard);
+    assert.equal(tight.minHeight >= COMMENT_EXPAND_TOGGLE_SAFE_MIN_HEIGHT_VP, true);
+    assert.equal(relaxed.minHeight <= 30, true);
+
+    const compactViewport = resolveCommentExpandToggleMetrics('standard', true);
+    assert.equal(compactViewport.minHeight, standard.minHeight - 1);
+    assert.equal(resolveCommentExpandToggleMetrics('tight', true).minHeight, COMMENT_EXPAND_TOGGLE_SAFE_MIN_HEIGHT_VP);
+
+    assert.equal(resolveCommentExpandToggleLabel(false), COMMENT_EXPAND_LABEL);
+    assert.equal(resolveCommentExpandToggleLabel(true), COMMENT_COLLAPSE_LABEL);
+    assert.equal(resolveCommentExpandToggleA11y(false), COMMENT_EXPAND_A11Y_LABEL);
+    assert.equal(resolveCommentExpandToggleA11y(true), COMMENT_COLLAPSE_A11Y_LABEL);
+
+    assert.equal(shouldTriggerCommentExpandToggle(false, false), true);
+    assert.equal(shouldTriggerCommentExpandToggle(true, false), false);
+    assert.equal(shouldTriggerCommentExpandToggle(false, true), false);
+    assert.equal(shouldTriggerCommentExpandToggle(true, true), false);
+
+    const guard = createCommentTapGuardState();
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 1000)), true);
+
+    markCommentLongPressStart(guard, 2000);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 2100)), false);
+    markCommentCardTouchFinish(guard, 2120);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 2200)), false);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 2900)), true);
+
+    markCommentTextSelectionChange(guard, true, 3000);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 3100)), false);
+    markCommentTextCopied(guard, 3200);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 3300)), false);
+    assert.equal(shouldTriggerCommentExpandToggle(false, shouldBlockCommentCardTap(guard, 4100)), true);
+  });
+
+  it('generates globally unique semantic IDs across all 13 scopes including Story Hot/Time & Article/DynTab/Messages (#675)', () => {
+    const scopes: CommentExpandToggleScope[] = [
+      'player_main',
+      'player_sub',
+      'player_dlg',
+      'story_main',
+      'story_main_time',
+      'story_sub',
+      'story_dlg',
+      'dyn_main',
+      'dyn_sub',
+      'article_main',
+      'article_sub',
+      'dyntab_main',
+      'msg_sub'
+    ];
+    const generated = scopes.map((s) => buildCommentExpandToggleId(s, '987654321'));
+    assert.equal(new Set(generated).size, scopes.length, 'Every scope must yield a distinct toggle ID');
+    assert.equal(buildCommentExpandToggleId('player_main', '   '), '');
+    assert.equal(buildCommentExpandToggleId('player_main', '1001'), 'player_comment_expand_btn_1001');
+    assert.equal(buildCommentExpandToggleId('story_main', '1001'), 'story_comment_expand_btn_1001');
+    assert.equal(buildCommentExpandToggleId('story_main_time', '1001'), 'story_comment_expand_btn_time_1001');
+    assert.equal(buildCommentExpandToggleId('article_main', '1001'), 'article_comment_fold_btn_1001');
+    assert.equal(buildCommentExpandToggleId('dyntab_main', '1001'), 'dyntab_comment_fold_btn_1001');
+    assert.equal(buildCommentExpandToggleId('msg_sub', '1001'), 'msg_sub_comment_fold_btn_1001');
+  });
+
+  it('verifies FoldableCommentText -> CommentExpandToggleBar unified full-row wiring across all 8 comment hosts (#675 x #673)', () => {
+    const readRepo = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = readRepo('entry/src/main/ets/core/comment/CommentExpandTogglePolicy.ets');
+    const barSrc = readRepo('entry/src/main/ets/common/CommentExpandToggleBar.ets');
+    const foldSrc = readRepo('entry/src/main/ets/common/FoldableCommentText.ets');
+    const playerTabSrc = readRepo('entry/src/main/ets/feature/player/PlayerCommentTab.ets');
+    const playerSubSrc = readRepo('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const storySheetSrc = readRepo('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyDlgSrc = readRepo('entry/src/main/ets/feature/story/StorySubDialogView.ets');
+    const dynDetailSrc = readRepo('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const articleSrc = readRepo('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const dynTabSrc = readRepo('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const msgSrc = readRepo('entry/src/main/ets/feature/mine/MessagesPage.ets');
+
+    assert.equal(barSrc.includes(".width('100%')"), true);
+    assert.equal(barSrc.includes('.backgroundColor(Color.Transparent)'), true);
+    assert.equal(barSrc.includes('.constraintSize({ minHeight: this.metrics().minHeight })'), true);
+    assert.equal(barSrc.includes('StorageKeys.COMMENT_CARD_SPACING'), true);
+    assert.equal(foldSrc.includes('CommentExpandToggleBar({'), true);
+    assert.equal(foldSrc.includes('shouldTriggerCommentExpandToggle(swipeBlocked, tapGuardBlocked)'), true);
+
+    assert.equal(playerTabSrc.includes("buildCommentExpandToggleId('player_main', this.row.item.rpid)"), true);
+    assert.equal(playerTabSrc.includes('copyTapGuard: this.copyTapGuard'), true);
+    assert.equal(playerSubSrc.includes("buildCommentExpandToggleId('player_sub', c.rpid)"), true);
+    assert.equal(playerSubSrc.includes("buildCommentExpandToggleId('player_dlg', dc.rpid)"), true);
+    assert.equal(playerSubSrc.includes('subCopyTapGuard'), true);
+    assert.equal(storySheetSrc.includes("buildCommentExpandToggleId('story_sub', sc.rpid)"), true);
+    assert.equal(storySheetSrc.includes("this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'story_main_time' : 'story_main'"), true);
+    assert.equal(storySheetSrc.includes('shouldBlockToggle: () => this.isSwipeClickBlocked()'), true);
+    assert.equal(storySheetSrc.includes('subCopyTapGuard'), true);
+    assert.equal(storyDlgSrc.includes("buildCommentExpandToggleId('story_dlg', dc.rpid)"), true);
+    assert.equal(storyDlgSrc.includes('subCopyTapGuard'), true);
+    assert.equal(dynDetailSrc.includes("buildCommentExpandToggleId('dyn_main', this.row.item.rpid)"), true);
+    assert.equal(dynDetailSrc.includes("buildCommentExpandToggleId('dyn_sub', c.rpid)"), true);
+    assert.equal(dynDetailSrc.includes('subCopyTapGuard'), true);
+    assert.equal(articleSrc.includes('copyTapGuard: this.copyTapGuard'), true);
+    assert.equal(articleSrc.includes('copyTapGuard: this.subCopyTapGuard'), true);
+    assert.equal(dynTabSrc.includes('copyTapGuard: this.quickCommentCopyTapGuard'), true);
+    assert.equal(msgSrc.includes('copyTapGuard: this.threadCopyTapGuard'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['CommentExpandTogglePolicy.ets', policySrc],
+      ['CommentExpandToggleBar.ets', barSrc],
+      ['FoldableCommentText.ets', foldSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 286: Tablet / Large-Screen Pinch-to-Fullscreen Gesture, Hysteresis State Machine & Live Parity (#676)
+// ============================================================================
+describe('Suite 286: Tablet Pinch-to-Fullscreen Gesture, State Machine & Live Parity (#676)', () => {
+  const baseGate = (overrides: Record<string, unknown> = {}) => ({
+    mode: 'large_screen',
+    isLargeScreen: true,
+    isFullscreen: false,
+    videoScale: 1.0,
+    screenLocked: false,
+    audioOnlyMode: false,
+    vrModeActive: false,
+    blockedByHold: false,
+    videoCollapsed: false,
+    isTransitionBusy: false,
+    ...overrides
+  });
+
+  it('normalizes modes and gates large-screen default vs all-devices vs off cleanly without disrupting phone zoom (#676)', () => {
+    assert.equal(PINCH_FULLSCREEN_MODE_DEFAULT, 'large_screen');
+    assert.deepEqual(PINCH_FULLSCREEN_MODES, ['large_screen', 'all', 'off']);
+    assert.equal(normalizePinchFullscreenMode(undefined), 'large_screen');
+    assert.equal(normalizePinchFullscreenMode(''), 'large_screen');
+    assert.equal(normalizePinchFullscreenMode('bogus'), 'large_screen');
+    assert.equal(normalizePinchFullscreenMode('all'), 'all');
+    assert.equal(normalizePinchFullscreenMode('off'), 'off');
+
+    assert.equal(isPinchFullscreenEnabledForDevice('large_screen', true), true);
+    assert.equal(isPinchFullscreenEnabledForDevice('large_screen', false), false);
+    assert.equal(isPinchFullscreenEnabledForDevice('all', true), true);
+    assert.equal(isPinchFullscreenEnabledForDevice('all', false), true);
+    assert.equal(isPinchFullscreenEnabledForDevice('off', true), false);
+    assert.equal(isPinchFullscreenEnabledForDevice('off', false), false);
+
+    assert.equal(canTriggerPinchFullscreen(baseGate()), true);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ isLargeScreen: false })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ screenLocked: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ audioOnlyMode: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ vrModeActive: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ blockedByHold: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ videoCollapsed: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ isTransitionBusy: true })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ videoScale: 1.5 })), false);
+    assert.equal(canTriggerPinchFullscreen(baseGate({ videoScale: 0.7 })), false);
+
+    assert.equal(canAcceptPinchGesture(false, baseGate()), true);
+    assert.equal(canAcceptPinchGesture(false, baseGate({ mode: 'off' })), false);
+    assert.equal(canAcceptPinchGesture(true, baseGate({ mode: 'off' })), true);
+
+    assert.equal(formatPinchFullscreenShortLabel('large_screen'), '平板 / 大屏');
+    assert.equal(formatPinchFullscreenPillLabel('all'), '全部设备');
+    assert.ok(formatPinchFullscreenToast('large_screen').includes('平板'));
+    assert.ok(formatPinchGestureSummaryText(true, 'large_screen').includes('外扩进全屏'));
+    assert.ok(formatPinchGestureSummaryText(false, 'all').includes('画面缩放已关闭'));
+    assert.equal(formatPinchGestureSummaryText(false, 'off'), '已关闭');
+  });
+
+  it('runs non-fullscreen pinch-out enter, hysteresis pull-back cancel, fullscreen pinch-in exit & fullscreen zoom coexistence (#676)', () => {
+    const st = createPinchFullscreenSessionState();
+
+    assert.equal(beginPinchSession(st, baseGate({ isFullscreen: false }), true), 'undecided');
+    const tiny = stepPinchSession(st, 1.02, false, true);
+    assert.equal(tiny.mode, 'pending');
+    assert.equal(st.branch, 'undecided');
+
+    const expandStart = stepPinchSession(st, PINCH_FS_DIR_OUT_THRESHOLD + 0.04, false, true);
+    assert.equal(expandStart.mode, 'pinch_fs');
+    assert.equal(expandStart.branch, 'enter_fullscreen');
+    assert.equal(expandStart.armed, false);
+    assert.equal(expandStart.hudText, '继续放大进入全屏');
+    assert.equal(expandStart.hudIcon, 'pinch_enter');
+    assert.ok(expandStart.previewScale > 1.0 && expandStart.previewScale <= PINCH_FS_PREVIEW_MAX_SCALE);
+
+    const armed = stepPinchSession(st, PINCH_FS_ENTER_ARM_SCALE + 0.02, false, true);
+    assert.equal(armed.armed, true);
+    assert.equal(armed.shouldTickHaptic, true);
+    assert.equal(armed.hudText, '松手进入全屏');
+
+    const held = stepPinchSession(st, PINCH_FS_ENTER_DISARM_SCALE + 0.03, false, true);
+    assert.equal(held.armed, true);
+    assert.equal(held.shouldTickHaptic, false);
+
+    const disarmed = stepPinchSession(st, PINCH_FS_ENTER_DISARM_SCALE - 0.02, false, true);
+    assert.equal(disarmed.armed, false);
+    assert.equal(disarmed.shouldTickHaptic, true);
+    assert.equal(disarmed.hudText, '继续放大进入全屏');
+
+    const pulledUnder = stepPinchSession(st, 0.9, false, true);
+    assert.equal(pulledUnder.branch, 'enter_fullscreen');
+    assert.equal(pulledUnder.previewScale, 1.0);
+    assert.equal(pulledUnder.armed, false);
+
+    const rearmed = stepPinchSession(st, 1.8, false, true);
+    assert.equal(rearmed.armed, true);
+    assert.equal(rearmed.previewScale, PINCH_FS_PREVIEW_MAX_SCALE);
+    assert.equal(isPinchFullscreenActiveBranch(st.branch), true);
+
+    const committed = finishPinchSession(st, true);
+    assert.deepEqual(committed, { action: 'enter_fullscreen', resetPreviewScale: true, clearFsHud: true });
+    assert.equal(st.branch, 'none');
+
+    beginPinchSession(st, baseGate({ isFullscreen: false }), true);
+    stepPinchSession(st, 1.35, false, true);
+    assert.equal(st.armed, true);
+    const cancelled = finishPinchSession(st, false);
+    assert.deepEqual(cancelled, { action: 'cancel_preview', resetPreviewScale: true, clearFsHud: true });
+
+    assert.equal(beginPinchSession(st, baseGate({ isFullscreen: true }), true), 'undecided');
+    const shrinkStart = stepPinchSession(st, PINCH_FS_DIR_IN_THRESHOLD - 0.03, true, true);
+    assert.equal(shrinkStart.mode, 'pinch_fs');
+    assert.equal(shrinkStart.branch, 'exit_fullscreen');
+    assert.equal(shrinkStart.armed, false);
+    assert.equal(shrinkStart.hudText, '继续缩小退出全屏');
+    assert.equal(shrinkStart.hudIcon, 'pinch_exit');
+    assert.ok(shrinkStart.previewScale < 1.0 && shrinkStart.previewScale >= PINCH_FS_PREVIEW_MIN_SCALE);
+
+    const exitArm = stepPinchSession(st, PINCH_FS_EXIT_ARM_SCALE - 0.02, true, true);
+    assert.equal(exitArm.armed, true);
+    assert.equal(exitArm.shouldTickHaptic, true);
+    assert.equal(exitArm.hudText, '松手退出全屏');
+
+    const exitDisarm = stepPinchSession(st, PINCH_FS_EXIT_DISARM_SCALE + 0.02, true, true);
+    assert.equal(exitDisarm.armed, false);
+    assert.equal(exitDisarm.shouldTickHaptic, true);
+
+    stepPinchSession(st, 0.5, true, true);
+    assert.equal(st.previewScale, PINCH_FS_PREVIEW_MIN_SCALE);
+    assert.deepEqual(finishPinchSession(st, true), {
+      action: 'exit_fullscreen',
+      resetPreviewScale: true,
+      clearFsHud: true
+    });
+
+    assert.equal(beginPinchSession(st, baseGate({ isFullscreen: true }), true), 'undecided');
+    const fsZoomOut = stepPinchSession(st, 1.12, true, true);
+    assert.equal(fsZoomOut.mode, 'zoom');
+    assert.equal(st.branch, 'zoom');
+    assert.equal(stepPinchSession(st, 0.85, true, true).mode, 'zoom');
+    assert.deepEqual(finishPinchSession(st, true), {
+      action: 'finish_zoom',
+      resetPreviewScale: false,
+      clearFsHud: false
+    });
+
+    assert.equal(beginPinchSession(st, baseGate({ isFullscreen: true, videoScale: 2.0 }), true), 'zoom');
+    assert.equal(beginPinchSession(st, baseGate({ isLargeScreen: false, mode: 'large_screen' }), true), 'zoom');
+    resetPinchFullscreenSession(st);
+    assert.equal(st.branch, 'none');
+
+    assert.equal(beginPinchSession(st, baseGate({ isFullscreen: false }), false), 'undecided');
+    const ignoredIn = stepPinchSession(st, 0.88, false, false);
+    assert.equal(ignoredIn.mode, 'ignored');
+    assert.deepEqual(finishPinchSession(st, true), {
+      action: 'noop',
+      resetPreviewScale: false,
+      clearFsHud: false
+    });
+  });
+
+  it('closes full persistence, narrow playback domain, minimal preset round-trip, search rank, sibling Live parity & zero Emoji (#676)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.pinchFullscreenMode, 'large_screen');
+    assert.equal(StorageKeys.PINCH_FULLSCREEN_MODE, 'pinchFullscreenMode');
+    assert.equal(classifyPrefsFieldDomain('pinchFullscreenMode'), 'playback');
+
+    const diff = computeChangedPrefsDomains(def, { ...def, pinchFullscreenMode: 'all' });
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+
+    const presetCfg = defaultAppSettings();
+    presetCfg.pinchFullscreenMode = 'all';
+    applyGesturePresetTo(presetCfg, 'piliplus');
+    assert.equal(presetCfg.pinchFullscreenMode, 'all');
+    applyGesturePresetTo(presetCfg, 'minimal');
+    assert.equal(presetCfg.pinchFullscreenMode, 'off');
+    applyGesturePresetTo(presetCfg, 'bili');
+    assert.equal(presetCfg.pinchFullscreenMode, 'large_screen');
+
+    const pinchEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_pinch_fullscreen');
+    assert.ok(pinchEntry, 'sr_pinch_fullscreen must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(pinchEntry!.route, 'settings_gesture');
+    assert.equal(pinchEntry!.anchorId, 'pinch_fullscreen');
+    for (const q of ['平板双指放大全屏', '双指放大进入全屏', '双指捏合全屏', '官方HD 双指放大']) {
+      const ranked = SETTINGS_SEARCH_INDEX
+        .map((it) => ({ id: it.id, score: matchSettingsSearchRank(it, q, false, false) }))
+        .filter((r) => r.score > 0)
+        .sort((a, b) => b.score - a.score);
+      assert.ok(ranked.length > 0, 'Expected search hit for: ' + q);
+      assert.equal(ranked[0].id, 'sr_pinch_fullscreen', 'Expected sr_pinch_fullscreen top-1 for: ' + q);
+    }
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPinchFullscreenRules.ets'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const gesturePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('pinchFullscreenMode: PinchFullscreenMode'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.PINCH_FULLSCREEN_MODE'), true);
+    assert.equal(backupSrc.includes("'pinchFullscreenMode'"), true);
+
+    assert.equal(playerSrc.includes('canAcceptPinchGesture('), true);
+    assert.equal(playerSrc.includes('beginPinchSession('), true);
+    assert.equal(playerSrc.includes('stepPinchSession('), true);
+    assert.equal(playerSrc.includes('finishPinchSession('), true);
+    assert.equal(playerSrc.includes('this.finishPinchZoom(false);'), true);
+    assert.equal(playerSrc.includes('this.finishPinchZoom(true);'), true);
+
+    assert.equal(liveSrc.includes('canAcceptPinchGesture('), true);
+    assert.equal(liveSrc.includes('beginPinchSession('), true);
+    assert.equal(liveSrc.includes('stepPinchSession('), true);
+    assert.equal(liveSrc.includes('finishPinchSession('), true);
+    assert.equal(liveSrc.includes(".id('live_pinch_fs_hud')"), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false);
+
+    assert.equal(engineSrc.includes("fsSwipeHudIconKind: string = ''"), true);
+    assert.equal(overlaySrc.includes(".id('player_fs_swipe_hud')"), true);
+    assert.equal(overlaySrc.includes("this.hud.fsSwipeHudIconKind === 'pinch_enter'"), true);
+    assert.equal(moreSrc.includes('live_more_pinch_fs_'), true);
+    assert.equal(moreSrc.includes('player_more_pinch_fs_'), true);
+    assert.equal(gesturePageSrc.includes(".id('settings_gesture_pinch_fullscreen')"), true);
+    assert.equal(gesturePageSrc.includes(".id('settings_gesture_pinch_fullscreen_sheet')"), true);
+    assert.equal(gesturePageSrc.includes("this.anchorId === 'long_press_hud'"), true, 'must preserve long_press_hud anchor alongside pinch_fullscreen');
+    assert.equal(gesturePageSrc.includes("this.anchorId === 'pinch_fullscreen'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerPinchFullscreenRules.ets', rulesSrc],
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['PlayerGestureOverlay.ets', overlaySrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['SettingsGesturePage.ets', gesturePageSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 287: Long-Press Speed Release to 1.0x Anti-Stutter & Smooth Convergence (#677)
+// ============================================================================
+describe('Suite 287: Long-Press Speed Release to 1.0x Anti-Stutter & Smooth Convergence (#677)', () => {
+  it('scopes 450ms dirty-1.0x retry strictly to post-reset recovery, shields post-release stutter downgrade, and handles zero-chunk BTR yields (#677)', () => {
+    assert.equal(shouldRetryDirtySpeedResetOnTimeout(false, 1.0, false, 0), false);
+    assert.equal(shouldRetryDirtySpeedResetOnTimeout(false, 1.0, true, 0), true);
+    assert.equal(shouldRetryDirtySpeedResetOnTimeout(false, 1.0, true, 1), false);
+    assert.equal(shouldRetryDirtySpeedResetOnTimeout(true, 1.0, true, 0), false);
+    assert.equal(shouldRetryDirtySpeedResetOnTimeout(false, 2.0, true, 0), false);
+
+    assert.ok(LONG_PRESS_BOOST_RELEASE_GRACE_MS >= 2000);
+    assert.equal(shouldAllowStutterDowngradeNow(true, 10000, 0), false);
+    assert.equal(shouldAllowStutterDowngradeNow(false, 10500, 12500), false);
+    assert.equal(shouldAllowStutterDowngradeNow(false, 12500, 12500), true);
+    assert.equal(shouldAllowStutterDowngradeNow(false, 13000, 0), true);
+
+    assert.equal(shouldResumeSerialAfterBtrYield(true, 1024, 1024, 8192), true);
+    assert.equal(shouldResumeSerialAfterBtrYield(true, 2048, 1024, 8192), true);
+    assert.equal(shouldResumeSerialAfterBtrYield(false, 1024, 1024, 8192), false);
+    assert.equal(shouldResumeSerialAfterBtrYield(true, 8193, 1024, 8192), false);
+    assert.equal(shouldResumeSerialAfterBtrYield(true, -1, 1024, 8192), false);
+  });
+
+  it('prevents stale master-clock clobber on speed switch and prioritizes zero-pause in-RAM WSOLA catchup (#677)', () => {
+    assert.equal(shouldSyncMasterTimeOnSidecarUpdate(true, false, true), false);
+    assert.equal(shouldSyncMasterTimeOnSidecarUpdate(true, true, true), true);
+    assert.equal(shouldSyncMasterTimeOnSidecarUpdate(false, false, true), true);
+    assert.equal(shouldSyncMasterTimeOnSidecarUpdate(true, false, false), true);
+
+    assert.ok(PITCH_SPEED_RELEASE_CONVERGE_MS >= 1200);
+    assert.equal(canUseInRamPitchCatchup(420, true, 1.0), true);
+    assert.equal(canUseInRamPitchCatchup(PITCH_IN_RAM_CATCHUP_MAX_WALL_MS, true, 1.0), true);
+    assert.equal(canUseInRamPitchCatchup(PITCH_IN_RAM_CATCHUP_MAX_WALL_MS + 100, true, 1.0), false);
+    assert.equal(canUseInRamPitchCatchup(200, true, 1.0), false);
+    assert.equal(canUseInRamPitchCatchup(-420, true, 1.0), false);
+    assert.equal(canUseInRamPitchCatchup(420, false, 1.0), false);
+  });
+
+  it('avoids synchronous Danmaku OffscreenCanvas sprite rebuild storms on layout-only changes and bounds per-frame rasterization (#677)', () => {
+    const fpA = '15|0.9|outline|1.4|medium|default|0|0|1|0|0|1|1|2|0.15';
+    const fpB = '15|1.1|outline|1.4|medium|default|0|0|1|0|0|1|1|2|0.15';
+    assert.equal(shouldRebuildDanmakuSpritesOnStyleChange(fpA, fpA), false);
+    assert.equal(shouldRebuildDanmakuSpritesOnStyleChange(fpA, fpB), true);
+    assert.equal(shouldRebuildDanmakuSpritesOnStyleChange('', fpA), true);
+
+    assert.equal(DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME, 2);
+    assert.equal(canBuildDanmakuSpriteInFrame(0), true);
+    assert.equal(canBuildDanmakuSpriteInFrame(1), true);
+    assert.equal(canBuildDanmakuSpriteInFrame(2), false);
+    assert.equal(canBuildDanmakuSpriteInFrame(3, 4), true);
+    assert.equal(canBuildDanmakuSpriteInFrame(4, 4), false);
+  });
+
+  it('guards end-to-end #677 wiring across AvPlayerController, PitchAudioSidecar, C++ WSOLA, DashMpdBuilder, DanmakuOverlay, PlayerPage & StoryPage (#677)', () => {
+    const files: Array<[string, string]> = [
+      ['PlaybackTransport.ets', 'entry/src/main/ets/core/player/PlaybackTransport.ets'],
+      ['AvPlayerController.ets', 'entry/src/main/ets/core/player/AvPlayerController.ets'],
+      ['PitchAudioSyncRules.ets', 'entry/src/main/ets/core/player/PitchAudioSyncRules.ets'],
+      ['PitchAudioSidecar.ets', 'entry/src/main/ets/core/player/PitchAudioSidecar.ets'],
+      ['pitch_audio_engine.cpp', 'entry/src/main/cpp/pitch_audio_engine.cpp'],
+      ['DashMpdBuilder.ets', 'entry/src/main/ets/core/player/DashMpdBuilder.ets'],
+      ['DanmakuRenderCacheRules.ets', 'entry/src/main/ets/core/danmaku/DanmakuRenderCacheRules.ets'],
+      ['DanmakuOverlay.ets', 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets']
+    ];
+    const map = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    const avSrc = map.get('AvPlayerController.ets')!;
+    assert.equal(avSrc.includes('shouldRetryDirtySpeedResetOnTimeout('), true);
+    assert.equal(avSrc.includes('shouldAllowStutterDowngradeNow('), true);
+    assert.equal(avSrc.includes('this.postResetDirtySpeedPending = this.nativePlayerSpeedDirty;'), true);
+    assert.equal(avSrc.includes('this.pitchSidecar.onTimeUpdate(this.getBestResumePosMs()'), false);
+
+    const sidecarSrc = map.get('PitchAudioSidecar.ets')!;
+    assert.equal(sidecarSrc.includes('shouldSyncMasterTimeOnSidecarUpdate('), true);
+
+    const cppSrc = map.get('pitch_audio_engine.cpp')!;
+    assert.equal(cppSrc.includes('kSpeedReleaseConvergeMs'), true);
+    assert.equal(cppSrc.includes('kInRamCatchupMaxWallMs'), true);
+    assert.equal(cppSrc.includes('overrideTargetMediaUs'), true);
+
+    const dashSrc = map.get('DashMpdBuilder.ets')!;
+    assert.equal(dashSrc.includes('shouldResumeSerialAfterBtrYield('), true);
+
+    const dmSrc = map.get('DanmakuOverlay.ets')!;
+    assert.equal(dmSrc.includes('shouldRebuildDanmakuSpritesOnStyleChange('), true);
+    assert.equal(dmSrc.includes('canBuildDanmakuSpriteInFrame('), true);
+    assert.equal(dmSrc.includes('private computeGlyphFingerprint(): string'), true);
+
+    const playerSrc = map.get('PlayerPage.ets')!;
+    const storySrc = map.get('StoryPage.ets')!;
+    assert.equal(playerSrc.includes('this.avCtrl.setSpeed(outcome.nextSpeed);\n                            this.avCtrl.setLongPressBoostActive(false);') ||
+      playerSrc.includes('this.avCtrl.setSpeed(outcome.nextSpeed);\r\n                            this.avCtrl.setLongPressBoostActive(false);'), true);
+    assert.equal(storySrc.includes('ctrl.setSpeed(outcome.nextSpeed);\n                                ctrl.setLongPressBoostActive(false);') ||
+      storySrc.includes('ctrl.setSpeed(outcome.nextSpeed);\r\n                                ctrl.setLongPressBoostActive(false);'), true);
   });
 });

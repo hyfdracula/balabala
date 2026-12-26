@@ -49,10 +49,13 @@ constexpr float kPrestartSilentVolume = 0.0001f;    // -80 dB: inaudible while k
 constexpr int32_t kUnderrunFadeOutMs = 3;           // 3 ms soft ramp on partial callback underrun
 constexpr double kInitialSeekLeadWallMs = 220.0;    // startup lead for seek + decode + OHAudio spin-up
 constexpr double kSyncWallDeadbandMs = 35.0;        // <= 35 ms wall-clock A/V offset: zero adjustment
-constexpr double kSyncWallHardResyncMs = 350.0;     // > 350 ms wall-clock offset: hard demuxer seek
+constexpr double kSyncWallHardResyncMs = 350.0;     // > 350 ms wall-clock offset: resync (in-RAM splice first, hard seek fallback)
 constexpr double kSyncWallCatastrophicMs = 900.0;   // > 900 ms offset: allowed even during speed-switch settle window
 constexpr int64_t kSpeedSwitchSettleMs = 650;       // suppress normal hard resync for 650 ms after speed switch/handoff
+constexpr int64_t kSpeedReleaseConvergeMs = 1400;   // wider pitch-invariant convergence window right after speed release
 constexpr double kSyncMaxCorrection = 0.05;         // +/- 5% gentle pitch-invariant tempo nudge
+constexpr double kSyncSettleMaxCorrection = 0.08;   // +/- 8% smooth convergence during post-speed-release settle window
+constexpr double kInRamCatchupMaxWallMs = 1500.0;   // max positive lag handled by zero-pause in-RAM WSOLA splice
 constexpr int64_t kResyncCooldownMs = 1500;         // avoid seek chatter under high speed or network jitter
 constexpr int64_t kMaxSkipAheadFramesLimit = 48000 * 6; // safety cap when skipping pre-seek frames
 
@@ -1258,14 +1261,14 @@ private:
         }
     }
 
-    void RestretchRingInPlace(double newSpeed) {
+    bool RestretchRingInPlace(double newSpeed, int64_t overrideTargetMediaUs = -1) {
         if (!outputPipelineReady_ || outSampleRate_ <= 0) {
-            return;
+            return false;
         }
         const int32_t ch = std::max(1, outChannels_);
         const int32_t ovFrames = stretcher_.OverlapFrames();
         const int32_t keepFrames = std::max(256, (outSampleRate_ * kSpeedKeepCushionMs) / 1000);
-        const int32_t minExcessFrames = (outSampleRate_ * 20) / 1000;
+        const int32_t minExcessFrames = overrideTargetMediaUs >= 0 ? 0 : ((outSampleRate_ * 20) / 1000);
 
         int64_t snapRead = 0;
         int64_t cutMediaUs = 0;
@@ -1274,11 +1277,39 @@ private:
             std::lock_guard<std::mutex> lock(ringMutex_);
             const int32_t avail = ring_.AvailableFrames();
             if (avail <= keepFrames + ovFrames + minExcessFrames) {
-                return;
+                return false;
             }
             snapRead = ring_.TotalFramesRead();
             if (!ring_.PeekAndInspectAt(keepFrames, ovFrames, tailPcm, cutMediaUs)) {
-                return;
+                return false;
+            }
+        }
+
+        int64_t extractTargetUs = overrideTargetMediaUs >= 0 ? overrideTargetMediaUs : cutMediaUs;
+        // When dropping speed back to <= 1.05x, align forward inside RAM history if audio lagged behind AVPlayer
+        if (overrideTargetMediaUs < 0 && newSpeed <= 1.05) {
+            bool hasMaster = false;
+            int64_t masterPosMs = 0;
+            int64_t masterWallMs = 0;
+            bool masterPlaying = false;
+            {
+                std::lock_guard<std::mutex> lock(ctrlMutex_);
+                hasMaster = hasMasterSync_;
+                masterPosMs = lastMasterPosMs_;
+                masterWallMs = lastMasterWallMs_;
+                masterPlaying = masterPlaying_;
+            }
+            if (hasMaster && masterPlaying) {
+                const int64_t nowMs = MonotonicNowMs();
+                const double elapsedMs = std::min(450.0, static_cast<double>(std::max<int64_t>(0, nowMs - masterWallMs)));
+                const double predictedMasterMs = static_cast<double>(masterPosMs) + elapsedMs * std::max(0.5, newSpeed);
+                const int64_t alignedUs = static_cast<int64_t>(
+                    std::llround((predictedMasterMs + static_cast<double>(kSpeedKeepCushionMs) * std::max(0.5, newSpeed)) * 1000.0)
+                );
+                const int64_t forwardLagUs = alignedUs - cutMediaUs;
+                if (forwardLagUs >= 80000LL && forwardLagUs <= 800000LL) {
+                    extractTargetUs = alignedUs;
+                }
             }
         }
 
@@ -1286,16 +1317,27 @@ private:
         int64_t rawStartPtsUs = 0;
         double nominalOffset = 0.0;
         if (!rawHistory_.ExtractFromMediaUs(
-                cutMediaUs,
+                extractTargetUs,
                 stretcher_.SeekRadiusFrames() + 128,
                 rawSlice,
                 rawStartPtsUs,
                 nominalOffset)) {
-            return;
+            if (overrideTargetMediaUs >= 0) {
+                return false;
+            }
+            extractTargetUs = cutMediaUs;
+            if (!rawHistory_.ExtractFromMediaUs(
+                    extractTargetUs,
+                    stretcher_.SeekRadiusFrames() + 128,
+                    rawSlice,
+                    rawStartPtsUs,
+                    nominalOffset)) {
+                return false;
+            }
         }
         const int32_t rawFrames = static_cast<int32_t>(rawSlice.size() / static_cast<size_t>(ch));
         if (rawFrames < ovFrames * 2) {
-            return;
+            return false;
         }
 
         pendingStretched_.clear();
@@ -1305,10 +1347,10 @@ private:
         stretcher_.PushInput(rawSlice.data(), rawFrames, rawStartPtsUs);
 
         std::vector<int16_t> freshStretched;
-        int64_t freshEndMediaUs = cutMediaUs;
+        int64_t freshEndMediaUs = extractTargetUs;
         const int32_t freshFrames = stretcher_.Process(freshStretched, &freshEndMediaUs);
         if (freshFrames <= 0) {
-            return;
+            return false;
         }
 
         int32_t written = 0;
@@ -1348,12 +1390,14 @@ private:
             LOG_INFO,
             kLogDomain,
             kLogTag,
-            "Instant speed restretch sid=%{public}d speed=%.2f keptMs=%{public}d freshFrames=%{public}d",
+            "Instant speed restretch sid=%{public}d speed=%.2f keptMs=%{public}d freshFrames=%{public}d splice=%{public}d",
             sessionId_,
             newSpeed,
             kSpeedKeepCushionMs,
-            freshFrames
+            freshFrames,
+            (extractTargetUs != cutMediaUs) ? 1 : 0
         );
+        return true;
     }
 
     void PerformSeekLocked(int64_t targetMs) {
@@ -1829,17 +1873,30 @@ private:
             }
 
             const double absWallDrift = std::fabs(wallDriftMs);
-            const int64_t sinceSpeedMs = lastSpeedChangeMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - lastSpeedChangeMonoMs_) : kSpeedSwitchSettleMs;
+            const int64_t sinceSpeedMs = lastSpeedChangeMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - lastSpeedChangeMonoMs_) : kSpeedReleaseConvergeMs;
             const int64_t sinceResyncMs = lastResyncMonoMs_ > 0 ? std::max<int64_t>(0, nowMs - lastResyncMonoMs_) : kResyncCooldownMs;
+            const int64_t settleWindowMs = (targetSpeed <= 1.05) ? kSpeedReleaseConvergeMs : kSpeedSwitchSettleMs;
             const bool allowHardResync = desiredPlaying &&
                 isAudibleHandedOff &&
                 absWallDrift > kSyncWallHardResyncMs &&
                 sinceResyncMs >= kResyncCooldownMs &&
-                (sinceSpeedMs >= kSpeedSwitchSettleMs || absWallDrift > kSyncWallCatastrophicMs);
+                (sinceSpeedMs >= settleWindowMs || absWallDrift > kSyncWallCatastrophicMs);
 
             if (absWallDrift <= kSyncWallDeadbandMs) {
                 effectiveTempo_ = targetSpeed;
             } else if (allowHardResync) {
+                // Prefer zero-pause in-RAM WSOLA splice when positive lag is already decoded in rawHistory_
+                if (wallDriftMs > kSyncWallHardResyncMs && wallDriftMs <= kInRamCatchupMaxWallMs) {
+                    const int64_t spliceUs = std::max<int64_t>(
+                        0,
+                        static_cast<int64_t>(std::llround((predictedMasterMs + static_cast<double>(kSpeedKeepCushionMs) * safeSpeed) * 1000.0))
+                    );
+                    if (RestretchRingInPlace(targetSpeed, spliceUs)) {
+                        lastResyncMonoMs_ = nowMs;
+                        effectiveTempo_ = targetSpeed;
+                        return;
+                    }
+                }
                 // Large wall-clock drift (e.g. after network stall or loop wrap): hard resync demuxer with turnaround lead
                 const double leadMediaMs = 95.0 * safeSpeed;
                 const int64_t resyncTarget = std::max<int64_t>(0, static_cast<int64_t>(std::llround(predictedMasterMs + leadMediaMs)));
@@ -1847,7 +1904,25 @@ private:
                 effectiveTempo_ = targetSpeed;
                 return;
             } else {
-                const double corr = std::max(-kSyncMaxCorrection, std::min(kSyncMaxCorrection, wallDriftMs / 1800.0));
+                // During post-release convergence from high speed -> 1.0x, if the restretched buffer has > 220 ms
+                // positive lag and enough headroom in ring_/rawHistory_, splice forward smoothly inside RAM once.
+                if (desiredPlaying && isAudibleHandedOff && targetSpeed <= 1.05 &&
+                    sinceSpeedMs >= 220 && sinceSpeedMs < kSpeedReleaseConvergeMs &&
+                    sinceResyncMs >= kResyncCooldownMs && wallDriftMs > 220.0 && wallDriftMs <= kInRamCatchupMaxWallMs) {
+                    const int64_t spliceUs = std::max<int64_t>(
+                        0,
+                        static_cast<int64_t>(std::llround((predictedMasterMs + static_cast<double>(kSpeedKeepCushionMs) * safeSpeed) * 1000.0))
+                    );
+                    if (RestretchRingInPlace(targetSpeed, spliceUs)) {
+                        lastResyncMonoMs_ = nowMs;
+                        effectiveTempo_ = targetSpeed;
+                        return;
+                    }
+                }
+                const bool inConvergeWin = sinceSpeedMs < kSpeedReleaseConvergeMs;
+                const double maxCorr = inConvergeWin ? kSyncSettleMaxCorrection : kSyncMaxCorrection;
+                const double divisor = inConvergeWin ? 1200.0 : 1800.0;
+                const double corr = std::max(-maxCorr, std::min(maxCorr, wallDriftMs / divisor));
                 effectiveTempo_ = std::max(0.45, std::min(3.25, targetSpeed * (1.0 + corr)));
             }
         } else {

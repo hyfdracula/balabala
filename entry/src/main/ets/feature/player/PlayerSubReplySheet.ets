@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import {
   ActiveMentionSpanQuery,
   buildLocalMentionCandidates,
@@ -42,10 +43,28 @@ import {
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
   resolveCommentCopyToastText,
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
+import {
+  buildCommentExpandToggleId
+} from '../../core/comment/CommentExpandTogglePolicy';
 import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import {
   hasSubReplyPendingDraft,
@@ -180,6 +199,7 @@ export struct PlayerSubReplySheetView {
   @State private subMentionDismissedStart: number = -1;
   @State private subMentionNames: string[] = [];
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private subSelectedMentions: Record<string, number> = {};
   private readonly sheetKeyAnchorId: string = KeyboardShortcuts.allocId('player_sub_sheet_key_anchor');
   private composerFocusTimer: number = -1;
@@ -192,6 +212,7 @@ export struct PlayerSubReplySheetView {
 
   aboutToAppear(): void {
     this.disposed = false;
+    resetCommentTapGuard(this.subCopyTapGuard);
     if (shouldSubReplySheetDefaultFocusAnchor(this.subReplyInputMode, this.subComposerOpen, this.subEmoteOpen)) {
       this.scheduleFocusSheetKeyAnchor(60);
     }
@@ -199,6 +220,7 @@ export struct PlayerSubReplySheetView {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    resetCommentTapGuard(this.subCopyTapGuard);
     this.clearComposerFocusTimer();
     this.clearSheetKeyFocusTimer();
     this.clearMainScrollRestoreTimer();
@@ -937,6 +959,14 @@ export struct PlayerSubReplySheetView {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
+                    if (isChargedComment(c)) {
+                      ChargedCommentBadge({
+                        label: resolveChargedCommentBadgeText(c, false),
+                        toastHint: resolveChargedCommentToastText(c),
+                        badgeId: 'player_sub_charged_badge_' + c.rpid
+                      })
+                    }
+
                     FoldableCommentText({
                       content: c.content,
                       fontSizeVal: Tokens.fsBody,
@@ -949,9 +979,17 @@ export struct PlayerSubReplySheetView {
                       copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                       expanded: this.isExpanded('sub_' + c.rpid),
                       sceneKey: 'player_sub',
-                      toggleId: 'sub_comment_expand_toggle_' + c.rpid,
+                      toggleId: buildCommentExpandToggleId('player_sub', c.rpid),
+                      compactToggle: this.compactSheet,
+                      copyTapGuard: this.subCopyTapGuard,
                       onToggleExpanded: () => {
                         this.onToggleExpanded('sub_' + c.rpid);
+                      },
+                      onSelectionActiveChange: (active: boolean) => {
+                        markCommentTextSelectionChange(this.subCopyTapGuard, active, Date.now());
+                      },
+                      onCopyText: (_copied: string) => {
+                        markCommentTextCopied(this.subCopyTapGuard, Date.now());
                       },
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenLink(link);
@@ -1148,6 +1186,13 @@ export struct PlayerSubReplySheetView {
                 })
                 .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
                 .alignItems(VerticalAlign.Top)
+                .onTouch((ev: TouchEvent) => {
+                  if (ev.type === TouchType.Down) {
+                    markCommentCardTouchDown(this.subCopyTapGuard);
+                  } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                    markCommentCardTouchFinish(this.subCopyTapGuard, Date.now());
+                  }
+                })
                 .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                   if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                     return shouldEnableWholeCommentLongPress(this.commentCopyMode)
@@ -1162,15 +1207,19 @@ export struct PlayerSubReplySheetView {
                       if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                         return;
                       }
+                      markCommentLongPressStart(this.subCopyTapGuard, Date.now());
                       if (Format.copyText(c.content)) {
                         Haptics.success();
                         Toast.ok(resolveCommentCopyToastText('sub'));
                       }
                     })
+                    .onActionCancel(() => {
+                      markCommentLongPressEnd(this.subCopyTapGuard, Date.now());
+                    })
                 )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(c) + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
             Column() {
@@ -1401,6 +1450,14 @@ export struct PlayerSubReplySheetView {
                           .width('100%')
                           .alignItems(VerticalAlign.Center)
 
+                          if (isChargedComment(dc)) {
+                            ChargedCommentBadge({
+                              label: resolveChargedCommentBadgeText(dc, false),
+                              toastHint: resolveChargedCommentToastText(dc),
+                              badgeId: 'player_dlg_charged_badge_' + dc.rpid
+                            })
+                          }
+
                           FoldableCommentText({
                             content: dc.content,
                             fontSizeVal: Tokens.fsBody,
@@ -1413,9 +1470,17 @@ export struct PlayerSubReplySheetView {
                             copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                             expanded: this.isExpanded('dlg_' + dc.rpid),
                             sceneKey: 'player_dlg',
-                            toggleId: 'dlg_comment_expand_toggle_' + dc.rpid,
+                            toggleId: buildCommentExpandToggleId('player_dlg', dc.rpid),
+                            compactToggle: this.compactSheet,
+                            copyTapGuard: this.subCopyTapGuard,
                             onToggleExpanded: () => {
                               this.onToggleExpanded('dlg_' + dc.rpid);
+                            },
+                            onSelectionActiveChange: (active: boolean) => {
+                              markCommentTextSelectionChange(this.subCopyTapGuard, active, Date.now());
+                            },
+                            onCopyText: (_copied: string) => {
+                              markCommentTextCopied(this.subCopyTapGuard, Date.now());
                             },
                             onLinkClick: (link: CommentJumpLink) => {
                               this.onOpenLink(link);
@@ -1597,21 +1662,32 @@ export struct PlayerSubReplySheetView {
                         }
                         return GestureJudgeResult.CONTINUE;
                       })
+                      .onTouch((ev: TouchEvent) => {
+                        if (ev.type === TouchType.Down) {
+                          markCommentCardTouchDown(this.subCopyTapGuard);
+                        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                          markCommentCardTouchFinish(this.subCopyTapGuard, Date.now());
+                        }
+                      })
                       .parallelGesture(
                         LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
                           .onAction(() => {
                             if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                               return;
                             }
+                            markCommentLongPressStart(this.subCopyTapGuard, Date.now());
                             if (Format.copyText(dc.content)) {
                               Haptics.success();
                               Toast.ok(resolveCommentCopyToastText('dialog'));
                             }
                           })
+                          .onActionCancel(() => {
+                            markCommentLongPressEnd(this.subCopyTapGuard, Date.now());
+                          })
                       )
                     }
                   }
-                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(dc) + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
                 ListItem() {
                   Column() {

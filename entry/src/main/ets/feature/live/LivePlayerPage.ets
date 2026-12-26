@@ -256,6 +256,21 @@ import {
   ZoomHudMetrics
 } from '../player/PlayerGestureEngine';
 import { PlayerSystemVolumeController } from '../player/PlayerSystemVolumeController';
+import {
+  PinchFullscreenGateInput,
+  PinchFullscreenHudIcon,
+  PinchFullscreenSessionState,
+  PinchSessionBranch,
+  PinchSessionFinishOutcome,
+  PinchSessionStepOutcome,
+  beginPinchSession,
+  canAcceptPinchGesture,
+  createPinchFullscreenSessionState,
+  finishPinchSession,
+  isPinchFullscreenActiveBranch,
+  resetPinchFullscreenSession,
+  stepPinchSession
+} from '../player/PlayerPinchFullscreenRules';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
 import { VolPanelWarmPolicyInput } from '../player/PlayerVolumeRules';
 import {
@@ -374,6 +389,9 @@ export struct LivePlayerPage {
   @State private isPinching: boolean = false;
   @State private isZoomInteracting: boolean = false;
   @State private zoomHudVisible: boolean = false;
+  @State private pinchFsHudText: string = '';
+  @State private pinchFsArmed: boolean = false;
+  @State private pinchFsIconKind: PinchFullscreenHudIcon = '';
 
   // 弹幕状态
   @State private danmakuOn: boolean = PrefsStore.settings().danmakuOn;
@@ -516,6 +534,7 @@ export struct LivePlayerPage {
   private pinchHitEdge: boolean = false;
   private pinchLastSide: number = 0;
   private lastPinchEndMs: number = 0;
+  private readonly pinchFsState: PinchFullscreenSessionState = createPinchFullscreenSessionState();
   private panDownX: number = 0;
   private panDownY: number = 0;
   private panDownValid: boolean = false;
@@ -807,9 +826,32 @@ export struct LivePlayerPage {
     this.zoomHudVisible = false;
   }
 
+  private clearLivePinchFsHud(): void {
+    this.pinchFsHudText = '';
+    this.pinchFsArmed = false;
+    this.pinchFsIconKind = '';
+  }
+
+  private buildPinchFsGateInput(cfg: AppSettings): PinchFullscreenGateInput {
+    return {
+      mode: cfg.pinchFullscreenMode,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+      isFullscreen: this.isFullscreen,
+      videoScale: this.videoScale,
+      screenLocked: this.screenLocked,
+      audioOnlyMode: this.audioOnlyMode,
+      vrModeActive: false,
+      blockedByHold: false,
+      videoCollapsed: false,
+      isTransitionBusy: this.isFullscreenTransitionBusy()
+    };
+  }
+
   private resetVideoZoom(flashHud: boolean = false): void {
     this.isPinching = false;
     this.isZoomInteracting = false;
+    resetPinchFullscreenSession(this.pinchFsState);
+    this.clearLivePinchFsHud();
     this.videoScale = 1.0;
     this.videoPanX = 0;
     this.videoPanY = 0;
@@ -861,13 +903,33 @@ export struct LivePlayerPage {
     this.hudVisible = false;
   }
 
-  private finishPinchZoom(): void {
+  private finishPinchZoom(commitPinchFs: boolean = true): void {
     if (!this.isPinching) {
       return;
     }
     this.isPinching = false;
     this.isZoomInteracting = false;
     this.lastPinchEndMs = Date.now();
+    const pfFinish: PinchSessionFinishOutcome = finishPinchSession(this.pinchFsState, commitPinchFs);
+    if (pfFinish.clearFsHud) {
+      this.clearLivePinchFsHud();
+    }
+    if (pfFinish.resetPreviewScale) {
+      this.videoScale = 1.0;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      this.hideZoomHudNow();
+      if (pfFinish.action === 'enter_fullscreen' && !this.isFullscreen) {
+        this.toggleFullscreen(true);
+      } else if (pfFinish.action === 'exit_fullscreen' && this.isFullscreen) {
+        this.toggleFullscreen(false);
+      }
+      return;
+    }
+    if (pfFinish.action === 'noop') {
+      this.hideZoomHudNow();
+      return;
+    }
     const box: VideoRenderBox = this.renderVideoBox();
     const res: VideoPinchFinishResult = playerFinishPinchZoom(
       this.videoScale,
@@ -890,13 +952,27 @@ export struct LivePlayerPage {
   /** 统一清理中断/旋转/切后台/锁屏残留的瞬态手势与缩放锁态，防止拖屏或双指缩放卡死 */
   private resetTransientGestureState(): void {
     this.cancelDragForPinch();
+    const wasPinchFs: boolean = isPinchFullscreenActiveBranch(this.pinchFsState.branch);
+    resetPinchFullscreenSession(this.pinchFsState);
+    this.clearLivePinchFsHud();
     if (this.isPinching) {
       this.isPinching = false;
       this.isZoomInteracting = false;
-      this.clampVideoPan();
-      this.scheduleHideZoomHud();
+      if (wasPinchFs) {
+        this.videoScale = 1.0;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+      } else {
+        this.clampVideoPan();
+        this.scheduleHideZoomHud();
+      }
     } else if (this.isZoomInteracting) {
       this.isZoomInteracting = false;
+      if (wasPinchFs) {
+        this.videoScale = 1.0;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+      }
     }
     this.panDownValid = false;
   }
@@ -4805,7 +4881,7 @@ export struct LivePlayerPage {
               if (ev.type === TouchType.Down) {
                 if (ev.touches.length === 1) {
                   if (this.isPinching) {
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(false);
                   }
                   if (this.gestureKind !== '') {
                     this.cancelDragForPinch();
@@ -4828,7 +4904,9 @@ export struct LivePlayerPage {
             .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
               const gType: GestureControl.GestureType = current.getType();
               if (gType === GestureControl.GestureType.PINCH_GESTURE) {
-                if (!playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                const pinchCfg: AppSettings = PrefsStore.settings();
+                const canZoom: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, pinchCfg.pinchZoomOn);
+                if (!canAcceptPinchGesture(canZoom, this.buildPinchFsGateInput(pinchCfg))) {
                   return GestureJudgeResult.REJECT;
                 }
               }
@@ -4968,7 +5046,14 @@ export struct LivePlayerPage {
                 ),
                 PinchGesture({ fingers: 2, distance: 12 })
                   .onActionStart(() => {
-                    if (!playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                    const pinchCfg: AppSettings = PrefsStore.settings();
+                    const canZoomStart: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, pinchCfg.pinchZoomOn);
+                    const branch: PinchSessionBranch = beginPinchSession(
+                      this.pinchFsState,
+                      this.buildPinchFsGateInput(pinchCfg),
+                      canZoomStart
+                    );
+                    if (branch === 'none') {
                       this.isPinching = false;
                       return;
                     }
@@ -4980,10 +5065,38 @@ export struct LivePlayerPage {
                     this.pinchBasePanY = this.videoPanY;
                     this.pinchHitEdge = false;
                     this.pinchLastSide = this.videoScale < 1.0 ? -1 : (this.videoScale > 1.0 ? 1 : 0);
-                    this.showZoomHud(0);
+                    if (branch === 'zoom') {
+                      this.showZoomHud(0);
+                    }
                   })
                   .onActionUpdate((ev: GestureEvent) => {
-                    if (!this.isPinching || !playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                    if (!this.isPinching) {
+                      return;
+                    }
+                    const canZoomNow: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn);
+                    const pfStep: PinchSessionStepOutcome = stepPinchSession(
+                      this.pinchFsState,
+                      ev.scale,
+                      this.isFullscreen,
+                      canZoomNow
+                    );
+                    if (pfStep.mode === 'pending' || pfStep.mode === 'ignored') {
+                      return;
+                    }
+                    if (pfStep.mode === 'pinch_fs') {
+                      if (pfStep.shouldTickHaptic) {
+                        Haptics.tick();
+                      }
+                      this.videoScale = pfStep.previewScale;
+                      this.videoPanX = 0;
+                      this.videoPanY = 0;
+                      this.hideZoomHudNow();
+                      this.pinchFsIconKind = pfStep.hudIcon;
+                      this.pinchFsArmed = pfStep.armed;
+                      this.pinchFsHudText = pfStep.hudText;
+                      return;
+                    }
+                    if (!canZoomNow) {
                       return;
                     }
                     const box: VideoRenderBox = this.renderVideoBox();
@@ -5013,10 +5126,10 @@ export struct LivePlayerPage {
                     this.zoomHudVisible = true;
                   })
                   .onActionEnd(() => {
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(true);
                   })
                   .onActionCancel(() => {
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(false);
                   })
               )
             )
@@ -5070,8 +5183,36 @@ export struct LivePlayerPage {
               .hitTestBehavior(HitTestMode.None)
           }
 
+          // 双指缩放进退全屏松手确认 HUD
+          if (this.pinchFsHudText !== '' && !this.audioOnlyMode) {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              Row({ space: 7 }) {
+                SymbolGlyph(this.pinchFsIconKind === 'pinch_exit'
+                  ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+                  : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                  .fontSize(14)
+                  .fontColor([this.pinchFsArmed ? this.pal.accent : '#FFFFFF'])
+                Text(this.pinchFsHudText)
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.pinchFsArmed ? this.pal.accent : '#FFFFFF')
+                  .textShadow({ radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 })
+              }
+              .id('live_pinch_fs_hud')
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#CC000000')
+              .border(this.pinchFsArmed
+                ? { width: 1, color: this.pal.accent }
+                : { width: 0.5, color: '#38FFFFFF' })
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.None)
+            }
+          }
+
           // 双指缩放倍率 HUD（0.25x <-> 1.0x <-> 4.0x 对数刻度）
-          if (this.zoomHudVisible && !this.hudVisible && !this.audioOnlyMode) {
+          if (this.zoomHudVisible && !this.hudVisible && this.pinchFsHudText === '' && !this.audioOnlyMode) {
             this.liveZoomHud()
           }
 

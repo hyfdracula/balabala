@@ -1,4 +1,5 @@
 import { AppSettings, defaultAppSettings } from './PrefsStore';
+import { PINCH_FULLSCREEN_MODE_DEFAULT } from '../../feature/player/PlayerPinchFullscreenRules';
 
 export function applyDanmakuPresetTo(cfg: AppSettings, preset: string): void {
   if (preset === 'minimal') {
@@ -169,7 +170,11 @@ export function gesturePresetDisplayName(preset: string): string {
 }
 
 export function applyGesturePresetTo(cfg: AppSettings, preset: string): void {
+  const wasMinimal: boolean = cfg.gesturePreset === 'minimal';
   cfg.gesturePreset = preset;
+  if (preset !== 'minimal' && wasMinimal) {
+    cfg.pinchFullscreenMode = PINCH_FULLSCREEN_MODE_DEFAULT;
+  }
   if (preset === 'bili') {
     cfg.doubleTapAction = 'play_pause';
     cfg.doubleTapSeekSec = 10;
@@ -363,6 +368,7 @@ export function applyGesturePresetTo(cfg: AppSettings, preset: string): void {
     cfg.longPressSlideUpLock = false;
     cfg.longPressSlideSpeed = false;
     cfg.pinchZoomOn = false;
+    cfg.pinchFullscreenMode = 'off';
     cfg.smartGripInvertVert = false;
   }
 }

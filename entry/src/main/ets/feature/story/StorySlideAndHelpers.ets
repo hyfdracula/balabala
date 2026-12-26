@@ -415,6 +415,7 @@ export function storyCloneCommentWithLike(cur: CommentItem, nextLike: boolean): 
     location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
     subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
     upLiked: cur.upLiked, upReplied: cur.upReplied,
+    isCharged: cur.isCharged, chargedDesc: cur.chargedDesc,
     sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
     aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
     rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid

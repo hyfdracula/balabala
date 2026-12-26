@@ -23,12 +23,14 @@ import {
   stepDanmakuMotion
 } from './DanmakuPinRules';
 import {
+  canBuildDanmakuSpriteInFrame,
   computeDanmakuSpriteMetrics,
   DANMAKU_SPRITE_CACHE_MAX_ENTRIES,
   DanmakuFrameRateRangeSpec,
   DanmakuSpriteMetrics,
   resolveDanmakuDisplaySyncFrameRate,
-  shouldCacheDanmakuSprite
+  shouldCacheDanmakuSprite,
+  shouldRebuildDanmakuSpritesOnStyleChange
 } from './DanmakuRenderCacheRules';
 import {
   DanmakuSyncWatchdogAction,
@@ -482,6 +484,8 @@ export struct DanmakuOverlay {
   private pipDriverLogged: string = '';
   private needsRelayoutAfterTransition: boolean = false;
   private lastStyleFingerprint: string = '';
+  private lastGlyphFingerprint: string = '';
+  private spritesBuiltThisFrame: number = 0;
   private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
   private boundHitTestMatch: ((x: number, y: number) => DanmakuHitMatch | null) | null = null;
   private nextActiveUid: number = 1;
@@ -563,6 +567,7 @@ export struct DanmakuOverlay {
       a.spriteH = metrics.heightVp;
       a.spriteForSelf = isSelfFlag;
       this.spriteCount += 1;
+      this.spritesBuiltThisFrame += 1;
     } catch (_se) {
       a.sprite = null;
     }
@@ -751,6 +756,24 @@ export struct DanmakuOverlay {
     return !clean.startsWith('official_') && !clean.startsWith('room_') && !clean.startsWith('upower_');
   }
 
+  private computeGlyphFingerprint(): string {
+    return this.currentBaseFont() + '|' +
+      this.fontScale + '|' +
+      this.strokeStyle + '|' +
+      this.strokeWidth + '|' +
+      this.fontWeightMode + '|' +
+      this.fontFamily + '|' +
+      this.danmakuFontRev + '|' +
+      (this.compactPipMode ? '1' : '0') + '|' +
+      (this.adaptiveSize ? '1' : '0') + '|' +
+      (this.uniformWhite ? '1' : '0') + '|' +
+      (this.liveShowUser ? '1' : '0') + '|' +
+      (this.mergeDup ? '1' : '0') + '|' +
+      (this.mergeScaleOn ? '1' : '0') + '|' +
+      this.mergeThreshold + '|' +
+      this.mergeRate;
+  }
+
   private computeStyleFingerprint(): string {
     return this.opacityLevel + '|' +
       this.fontScale + '|' +
@@ -784,6 +807,7 @@ export struct DanmakuOverlay {
   aboutToAppear(): void {
     this.mounted = true;
     this.lastStyleFingerprint = this.computeStyleFingerprint();
+    this.lastGlyphFingerprint = this.computeGlyphFingerprint();
     if (this.hitBridge !== null) {
       this.boundHitTestMatch = (tapX: number, tapY: number): DanmakuHitMatch | null => {
         return this.findDanmakuMatchAt(tapX, tapY);
@@ -1288,8 +1312,12 @@ export struct DanmakuOverlay {
     if (this.needsRelayoutAfterTransition && this.dmEnabled && this.canvasW > 0 && this.canvasH > 0) {
       this.needsRelayoutAfterTransition = false;
       this.lastStyleFingerprint = this.computeStyleFingerprint();
+      const nextGlyphFp: string = this.computeGlyphFingerprint();
+      const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
+      this.lastGlyphFingerprint = nextGlyphFp;
       if (this.active.length > 0) {
-        this.relayoutActive();
+        this.spritesBuiltThisFrame = 0;
+        this.relayoutActive(rebuildSprites);
         this.renderCurrentFrame();
       }
     }
@@ -1336,11 +1364,15 @@ export struct DanmakuOverlay {
       this.needsRelayoutAfterTransition = true;
       return;
     }
-    this.relayoutActive();
+    const nextGlyphFp: string = this.computeGlyphFingerprint();
+    const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
+    this.lastGlyphFingerprint = nextGlyphFp;
+    this.spritesBuiltThisFrame = 0;
+    this.relayoutActive(rebuildSprites);
     this.renderCurrentFrame();
   }
 
-  private relayoutActive(): void {
+  private relayoutActive(rebuildSprites: boolean = true): void {
     if (this.active.length === 0 || this.canvasW <= 0 || this.canvasH <= 0) {
       return;
     }
@@ -1362,31 +1394,37 @@ export struct DanmakuOverlay {
         this.releaseActiveSprite(a);
         continue;
       }
-      const nextBaseFont: number = a.item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
-      a.baseFontPx = nextBaseFont;
-      a.fontPx = this.computeScaledFontPx(nextBaseFont, a.mergeCount);
-      if (a.isSticker && a.stickerUrl !== '') {
-        const sz: LiveStickerDisplaySize = computeLiveOverlayStickerSize(
-          a.item.stickerUnique ?? '',
-          a.item.stickerWidth ?? 0,
-          a.item.stickerHeight ?? 0,
-          nextBaseFont
-        );
-        a.stickerW = sz.widthVp;
-        a.stickerH = sz.heightVp;
-        a.stickerPrefix = this.formatStickerPrefix(a.item);
-        this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
-        const prefW: number = a.stickerPrefix !== '' ? this.ctx.measureText(a.stickerPrefix).width : 0;
-        a.width = Math.max(28, prefW + a.stickerW + 8);
-      } else {
-        a.baseText = this.formatBaseText(a.item);
-        a.displayText = (this.mergeDup && a.mergeCount > 1) ? (a.baseText + ' ×' + a.mergeCount) : a.baseText;
-        a.inlineSegments = this.buildInlineSegments(a.item);
-        if (a.inlineSegments !== null) {
-          a.width = this.measureInlineSegmentsWidth(a.inlineSegments, a.fontPx);
-        } else {
+      if (rebuildSprites) {
+        const nextBaseFont: number = a.item.fontSize <= 18 ? Math.max(8, baseFont - 2) : baseFont;
+        a.baseFontPx = nextBaseFont;
+        a.fontPx = this.computeScaledFontPx(nextBaseFont, a.mergeCount);
+        if (a.isSticker && a.stickerUrl !== '') {
+          const sz: LiveStickerDisplaySize = computeLiveOverlayStickerSize(
+            a.item.stickerUnique ?? '',
+            a.item.stickerWidth ?? 0,
+            a.item.stickerHeight ?? 0,
+            nextBaseFont
+          );
+          a.stickerW = sz.widthVp;
+          a.stickerH = sz.heightVp;
+          a.stickerPrefix = this.formatStickerPrefix(a.item);
           this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
-          a.width = Math.max(28, this.ctx.measureText(a.displayText).width + 8);
+          const prefW: number = a.stickerPrefix !== '' ? this.ctx.measureText(a.stickerPrefix).width : 0;
+          a.width = Math.max(28, prefW + a.stickerW + 8);
+        } else {
+          a.baseText = this.formatBaseText(a.item);
+          a.displayText = (this.mergeDup && a.mergeCount > 1) ? (a.baseText + ' ×' + a.mergeCount) : a.baseText;
+          a.inlineSegments = this.buildInlineSegments(a.item);
+          if (a.inlineSegments !== null) {
+            a.width = this.measureInlineSegmentsWidth(a.inlineSegments, a.fontPx);
+          } else {
+            this.ctx.font = danmakuFontString(this.fontWeightMode, a.fontPx, this.fontFamily);
+            a.width = Math.max(28, this.ctx.measureText(a.displayText).width + 8);
+          }
+        }
+        this.releaseActiveSprite(a);
+        if (canBuildDanmakuSpriteInFrame(this.spritesBuiltThisFrame)) {
+          this.buildDanmakuSprite(a);
         }
       }
       a.y = this.computeLaneY(a.item.mode, a.lane, lineHeight, a.fontPx);
@@ -1395,7 +1433,6 @@ export struct DanmakuOverlay {
       } else {
         a.x = Math.max(8, (this.canvasW - a.width) * 0.5);
       }
-      this.buildDanmakuSprite(a);
       kept.push(a);
     }
     this.active = kept;
@@ -1536,6 +1573,7 @@ export struct DanmakuOverlay {
   }
 
   private onFrame(timestampNs: number, fromFallback: boolean = false): void {
+    this.spritesBuiltThisFrame = 0;
     if (!fromFallback) {
       this.framesSinceSyncStart += 1;
       if (this.bgFallbackTimer >= 0) {
@@ -1692,7 +1730,10 @@ export struct DanmakuOverlay {
             } else {
               this.ctx.font = danmakuFontString(this.fontWeightMode, nextFont, this.fontFamily);
               this.active[j].width = Math.max(28, this.ctx.measureText(this.active[j].displayText).width + 10);
-              this.buildDanmakuSprite(this.active[j]);
+              this.releaseActiveSprite(this.active[j]);
+              if (canBuildDanmakuSpriteInFrame(this.spritesBuiltThisFrame)) {
+                this.buildDanmakuSprite(this.active[j]);
+              }
             }
             break;
           }
@@ -1778,7 +1819,9 @@ export struct DanmakuOverlay {
         stickerPrefix: stickerPrefix,
         inlineSegments: inlineSegments
       };
-      this.buildDanmakuSprite(fixedEntry);
+      if (canBuildDanmakuSpriteInFrame(this.spritesBuiltThisFrame)) {
+        this.buildDanmakuSprite(fixedEntry);
+      }
       this.active.push(fixedEntry);
       return true;
     }
@@ -1814,7 +1857,9 @@ export struct DanmakuOverlay {
       stickerPrefix: stickerPrefix,
       inlineSegments: inlineSegments
     };
-    this.buildDanmakuSprite(scrollEntry);
+    if (canBuildDanmakuSpriteInFrame(this.spritesBuiltThisFrame)) {
+      this.buildDanmakuSprite(scrollEntry);
+    }
     this.active.push(scrollEntry);
     return true;
   }
@@ -2057,16 +2102,21 @@ export struct DanmakuOverlay {
       const pillW: number = Math.max(28, a.width + padX * 2 - 6);
       const pillH: number = a.fontPx + padY * 2 + 2;
       this.drawPinnedDanmakuBackdrop(a.x - padX, a.y - padY, pillW, pillH, pillH * 0.5);
-    } else if (a.sprite !== undefined && a.sprite !== null && a.spriteForSelf === (a.item.isSelf === true)) {
-      const spX: number = a.x - (a.spritePadX ?? 0);
-      const spY: number = a.y - (a.spritePadY ?? 0);
-      const spW: number = a.spriteW ?? a.width;
-      const spH: number = a.spriteH ?? (a.fontPx + 8);
-      try {
-        this.ctx.drawImage(a.sprite, spX, spY, spW, spH);
-        return;
-      } catch (_be) {
-        this.releaseActiveSprite(a);
+    } else {
+      if ((a.sprite === undefined || a.sprite === null) && canBuildDanmakuSpriteInFrame(this.spritesBuiltThisFrame)) {
+        this.buildDanmakuSprite(a);
+      }
+      if (a.sprite !== undefined && a.sprite !== null && a.spriteForSelf === (a.item.isSelf === true)) {
+        const spX: number = a.x - (a.spritePadX ?? 0);
+        const spY: number = a.y - (a.spritePadY ?? 0);
+        const spW: number = a.spriteW ?? a.width;
+        const spH: number = a.spriteH ?? (a.fontPx + 8);
+        try {
+          this.ctx.drawImage(a.sprite, spX, spY, spW, spH);
+          return;
+        } catch (_be) {
+          this.releaseActiveSprite(a);
+        }
       }
     }
 
@@ -2168,7 +2218,11 @@ export struct DanmakuOverlay {
           return;
         }
         if (this.dmEnabled && this.canvasW > 0 && this.canvasH > 0 && this.active.length > 0) {
-          this.relayoutActive();
+          const nextGlyphFp: string = this.computeGlyphFingerprint();
+          const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
+          this.lastGlyphFingerprint = nextGlyphFp;
+          this.spritesBuiltThisFrame = 0;
+          this.relayoutActive(rebuildSprites);
           this.renderCurrentFrame();
         }
         this.updateLoopState();
@@ -2186,7 +2240,11 @@ export struct DanmakuOverlay {
             return;
           }
           if (this.dmEnabled && w > 0 && h > 0 && this.active.length > 0) {
-            this.relayoutActive();
+            const nextGlyphFp: string = this.computeGlyphFingerprint();
+            const rebuildSprites: boolean = shouldRebuildDanmakuSpritesOnStyleChange(this.lastGlyphFingerprint, nextGlyphFp);
+            this.lastGlyphFingerprint = nextGlyphFp;
+            this.spritesBuiltThisFrame = 0;
+            this.relayoutActive(rebuildSprites);
             this.renderCurrentFrame();
           }
           if (wasZero && w > 0 && h > 0) {

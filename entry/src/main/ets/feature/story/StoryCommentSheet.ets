@@ -4,6 +4,7 @@ import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import {
   ActiveMentionSpanQuery,
   buildLocalMentionCandidates,
@@ -55,6 +56,15 @@ import {
   CommentFetchMeta,
   resolveCommentDialogId
 } from '../../core/api/BiliVideoApi';
+import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
+import {
+  buildCommentExpandToggleId
+} from '../../core/comment/CommentExpandTogglePolicy';
 import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
@@ -452,6 +462,7 @@ export struct StoryCommentSheetView {
   private readonly sortSwiperCtrl: SwiperController = new SwiperController();
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private commentSelectedMentions: Record<string, number> = {};
   private subSelectedMentions: Record<string, number> = {};
   private swiperWidthVp: number = 390;
@@ -945,6 +956,7 @@ export struct StoryCommentSheetView {
     this.subAnimSeq += 1;
     this.subDialogReqSeq += 1;
     this.commentTextSelecting = false;
+    resetCommentTapGuard(this.subCopyTapGuard);
     this.threadCtrl.dispose();
     this.clearSubExitFallbackTimer();
     this.clearSubScrollTimer();
@@ -2632,6 +2644,15 @@ export struct StoryCommentSheetView {
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
 
+                      if (isChargedComment(sc)) {
+                        ChargedCommentBadge({
+                          label: resolveChargedCommentBadgeText(sc, false),
+                          toastHint: resolveChargedCommentToastText(sc),
+                          forceGlass: this.hdsOn,
+                          badgeId: 'story_sub_charged_badge_' + sc.rpid
+                        })
+                      }
+
                       FoldableCommentText({
                         content: sc.content,
                         fontSizeVal: Tokens.fsBody,
@@ -2645,9 +2666,17 @@ export struct StoryCommentSheetView {
                         copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                         expanded: this.isCommentExpanded('ssub_' + sc.rpid),
                         sceneKey: 'story_sub',
-                        toggleId: 'story_sub_comment_expand_toggle_' + sc.rpid,
+                        toggleId: buildCommentExpandToggleId('story_sub', sc.rpid),
+                        compactToggle: this.compact,
+                        copyTapGuard: this.subCopyTapGuard,
                         onToggleExpanded: () => {
                           this.toggleCommentExpanded('ssub_' + sc.rpid);
+                        },
+                        onSelectionActiveChange: (active: boolean) => {
+                          markCommentTextSelectionChange(this.subCopyTapGuard, active, Date.now());
+                        },
+                        onCopyText: (_copied: string) => {
+                          markCommentTextCopied(this.subCopyTapGuard, Date.now());
                         },
                         onLinkClick: (link: CommentJumpLink) => {
                           this.lastCommentLinkTapAt = Date.now();
@@ -2809,6 +2838,13 @@ export struct StoryCommentSheetView {
                   })
                   .backgroundColor(this.highlightSubRpid !== '' && sc.rpid === this.highlightSubRpid ? this.pal.accentSoft : Color.Transparent)
                   .alignItems(VerticalAlign.Top)
+                  .onTouch((ev: TouchEvent) => {
+                    if (ev.type === TouchType.Down) {
+                      markCommentCardTouchDown(this.subCopyTapGuard);
+                    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                      markCommentCardTouchFinish(this.subCopyTapGuard, Date.now());
+                    }
+                  })
                   .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                     if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                       return shouldEnableWholeCommentLongPress(this.commentCopyMode)
@@ -2823,15 +2859,19 @@ export struct StoryCommentSheetView {
                         if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                           return;
                         }
+                        markCommentLongPressStart(this.subCopyTapGuard, Date.now());
                         if (Format.copyText(sc.content)) {
                           Haptics.success();
                           Toast.ok(resolveCommentCopyToastText('sub'));
                         }
                       })
+                      .onActionCancel(() => {
+                        markCommentLongPressEnd(this.subCopyTapGuard, Date.now());
+                      })
                   )
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(sc) + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Column() {
@@ -4195,6 +4235,17 @@ struct StoryCommentSortPane {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
+                    if (isChargedComment(c)) {
+                      ChargedCommentBadge({
+                        label: resolveChargedCommentBadgeText(c, false),
+                        toastHint: resolveChargedCommentToastText(c),
+                        forceGlass: this.hdsOn,
+                        badgeId: (this.feed.sortMode === STORY_COMMENT_SORT_TIME
+                          ? 'story_comment_time_charged_badge_'
+                          : 'story_comment_charged_badge_') + c.rpid
+                      })
+                    }
+
                     FoldableCommentText({
                       content: c.content,
                       fontSizeVal: Tokens.fsBody,
@@ -4208,7 +4259,13 @@ struct StoryCommentSortPane {
                       copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
                       expanded: this.isCommentExpanded('sm_' + c.rpid),
                       sceneKey: 'story_main',
-                      toggleId: 'story_comment_expand_toggle_' + c.rpid,
+                      toggleId: buildCommentExpandToggleId(
+                        this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'story_main_time' : 'story_main',
+                        c.rpid
+                      ),
+                      compactToggle: this.compact,
+                      copyTapGuard: this.copyTapGuard,
+                      shouldBlockToggle: () => this.isSwipeClickBlocked(),
                       onToggleExpanded: () => {
                         this.onToggleCommentExpanded('sm_' + c.rpid);
                       },
@@ -4409,7 +4466,7 @@ struct StoryCommentSortPane {
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + buildChargedCommentStateSig(c) + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
 
           ListItem() {
             Row() {

@@ -2,6 +2,7 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -34,6 +35,15 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
+import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
+import {
+  buildCommentExpandToggleId
+} from '../../core/comment/CommentExpandTogglePolicy';
 import {
   buildSubReplyPreviewStateSig,
   deduplicateRowKeys
@@ -343,6 +353,14 @@ struct PlayerCommentRowCard {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
+        if (isChargedComment(this.row.item)) {
+          ChargedCommentBadge({
+            label: resolveChargedCommentBadgeText(this.row.item, false),
+            toastHint: resolveChargedCommentToastText(this.row.item),
+            badgeId: 'player_comment_charged_badge_' + this.row.item.rpid
+          })
+        }
+
         FoldableCommentText({
           content: this.row.item.content,
           fontSizeVal: Tokens.fsBody,
@@ -355,7 +373,9 @@ struct PlayerCommentRowCard {
           copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
           expanded: this.isExpandedFlag,
           sceneKey: 'player_main',
-          toggleId: 'comment_expand_toggle_' + this.row.item.rpid,
+          toggleId: buildCommentExpandToggleId('player_main', this.row.item.rpid),
+          compactToggle: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
+          copyTapGuard: this.copyTapGuard,
           onToggleExpanded: () => {
             this.onToggleCommentExpanded(this.row.item.rpid);
           },
@@ -927,7 +947,7 @@ export struct PlayerCommentTabView {
       (c.isDisliked === true ? '1' : '0') + '_' +
       c.likeCount + '_' + c.replyCount + '_' +
       (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' +
-      (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' +
+      (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + buildChargedCommentStateSig(c) + '_' +
       (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' +
       this.aiCommentFilterMode + '_' +
       (this.isAiFolded(c, c.rpid)

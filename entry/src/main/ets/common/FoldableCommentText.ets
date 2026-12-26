@@ -1,15 +1,22 @@
 import {
+  CommentTapGuardState,
+  shouldBlockCommentCardTap
+} from '../core/comment/CommentCopyPolicy';
+import {
+  shouldTriggerCommentExpandToggle
+} from '../core/comment/CommentExpandTogglePolicy';
+import {
   buildCommentOverflowSceneHintKey,
   buildJumpLinksOverflowSig,
   commentOverflowCache,
   normalizeCommentFoldLines,
-  resolveCommentFoldToggleLabel,
   resolveCommentOverflowCheckLines,
   resolveCommentRichTextMaxLines,
   resolveInitialCommentOverflowHint,
   shouldShowCommentFoldToggle
 } from '../core/comment/CommentFoldPolicy';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { CommentExpandToggleBar } from './CommentExpandToggleBar';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
@@ -40,7 +47,10 @@ export struct FoldableCommentText {
   @Prop @Watch('onExpandedChange') expanded: boolean = false;
   @Prop sceneKey: string = '';
   @Prop toggleId: string = '';
+  @Prop compactToggle: boolean = false;
 
+  copyTapGuard?: CommentTapGuardState;
+  shouldBlockToggle?: () => boolean;
   onToggleExpanded?: () => void;
   onSelectionActiveChange?: (active: boolean) => void;
   onCopyText?: (copied: string) => void;
@@ -153,17 +163,22 @@ export struct FoldableCommentText {
       })
 
       if (shouldShowCommentFoldToggle(this.commentFoldLines, this.isOverflowing, this.expanded)) {
-        Text(resolveCommentFoldToggleLabel(this.expanded))
-          .id(this.toggleId !== '' ? this.toggleId : undefined)
-          .fontSize(11.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accent)
-          .padding({ top: 4, bottom: 2, right: 8 })
-          .onClick(() => {
+        CommentExpandToggleBar({
+          expanded: this.expanded,
+          toggleId: this.toggleId,
+          compact: this.compactToggle,
+          onToggle: () => {
+            const swipeBlocked: boolean = this.shouldBlockToggle !== undefined && this.shouldBlockToggle();
+            const tapGuardBlocked: boolean = this.copyTapGuard !== undefined &&
+              shouldBlockCommentCardTap(this.copyTapGuard, Date.now());
+            if (!shouldTriggerCommentExpandToggle(swipeBlocked, tapGuardBlocked)) {
+              return;
+            }
             if (this.onToggleExpanded !== undefined) {
               this.onToggleExpanded();
             }
-          })
+          }
+        })
       }
     }
     .width('100%')

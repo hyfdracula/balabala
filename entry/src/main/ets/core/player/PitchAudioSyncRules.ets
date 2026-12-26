@@ -9,8 +9,11 @@ export const PITCH_DRIFT_DEADBAND_MS: number = 35;
 export const PITCH_DRIFT_HARD_RESYNC_MS: number = 350;
 export const PITCH_DRIFT_CATASTROPHIC_RESYNC_MS: number = 900;
 export const PITCH_SPEED_SWITCH_SETTLE_MS: number = 650;
+export const PITCH_SPEED_RELEASE_CONVERGE_MS: number = 1400;
 export const PITCH_RESYNC_COOLDOWN_MS: number = 1500;
 export const PITCH_DRIFT_MAX_CORRECTION: number = 0.05;
+export const PITCH_DRIFT_SETTLE_MAX_CORRECTION: number = 0.08;
+export const PITCH_IN_RAM_CATCHUP_MAX_WALL_MS: number = 1500;
 export const PITCH_OPEN_POLL_MS: number = 16;
 export const PITCH_ACTIVE_POLL_MS: number = 450;
 export const PITCH_INITIAL_SEEK_LEAD_WALL_MS: number = 220;
@@ -277,4 +280,39 @@ export function shouldFallbackOnSidecarStatus(
     return true;
   }
   return false;
+}
+
+/**
+ * 决策 `PitchAudioSidecar.syncState()` 在原生侧路已运行期间是否同步覆盖 C++ 主时钟：
+ * - 倍速刚切换瞬间（`speedChanged=true`）且播放/暂停态未变、侧路已接管发声（`ownsAudioOutput=true`）时，
+ *   此时 `AVPlayer.currentTime` 仍滞留在切速前旧时钟（实测落后 `AudioSink` 约 200~550ms），
+ *   严禁立刻调用 `syncPitchAudioMasterTime` 覆盖 C++ `SetSpeed()` 刚刚分段积分出的连续时钟，
+ *   待切速后真实的 `timeUpdate` 回调自然对齐，杜绝松手回 1.0x 后 0.7~1.0s 误触发硬 seek 停顿。
+ */
+export function shouldSyncMasterTimeOnSidecarUpdate(
+  speedChanged: boolean,
+  playingStateChanged: boolean,
+  ownsAudioOutput: boolean
+): boolean {
+  if (speedChanged && !playingStateChanged && ownsAudioOutput) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 决策侧路音频落后主时钟时，是否优先采用零暂停的内存 WSOLA 重拉（In-RAM Splice）追帧而非硬 demuxer seek：
+ * - 当 `wallDriftMs` 超过硬重同步阈值但仍落在内存解码历史覆盖窗（`<= PITCH_IN_RAM_CATCHUP_MAX_WALL_MS`）且
+ *   `rawHistoryCoversTarget=true` 时，直接在内存中沿 WSOLA 重叠窗口平滑前跳对齐，零 `OH_AudioRenderer_Pause`、
+ *   零 `OH_AVDemuxer_SeekToTime`、零 HTTP 回源抖动。
+ */
+export function canUseInRamPitchCatchup(
+  wallDriftMs: number,
+  rawHistoryCoversTarget: boolean,
+  targetSpeed: number
+): boolean {
+  if (!rawHistoryCoversTarget || !Number.isFinite(wallDriftMs) || !Number.isFinite(targetSpeed) || targetSpeed <= 0) {
+    return false;
+  }
+  return wallDriftMs > PITCH_DRIFT_HARD_RESYNC_MS && wallDriftMs <= PITCH_IN_RAM_CATCHUP_MAX_WALL_MS;
 }

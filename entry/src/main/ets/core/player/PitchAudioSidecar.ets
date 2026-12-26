@@ -10,7 +10,8 @@ import {
   PitchAudioUriPlan,
   shouldFallbackOnSidecarStatus,
   shouldKeepPitchAudioSidecarActive,
-  shouldSidecarPlayNow
+  shouldSidecarPlayNow,
+  shouldSyncMasterTimeOnSidecarUpdate
 } from './PitchAudioSyncRules';
 
 export interface PitchSidecarSyncContext {
@@ -216,7 +217,8 @@ export class PitchAudioSidecar {
     }
 
     if (this.nativeSessionId > 0) {
-      if (Math.abs(this.lastAppliedSpeed - cleanSpeed) > 0.001) {
+      const speedChanged: boolean = Math.abs(this.lastAppliedSpeed - cleanSpeed) > 0.001;
+      if (speedChanged) {
         this.lastAppliedSpeed = cleanSpeed;
         try {
           vrRender.setPitchAudioSpeed(this.nativeSessionId, cleanSpeed);
@@ -230,9 +232,15 @@ export class PitchAudioSidecar {
         } catch (_ve) {
         }
       }
+      const playingChanged: boolean = this.lastPlayingCmd !== wantPlay;
+      const syncMasterNow: boolean = shouldSyncMasterTimeOnSidecarUpdate(
+        speedChanged,
+        playingChanged,
+        this.ownsAudioOutput
+      );
       if (this.ownsAudioOutput) {
-        this.applyPlayingState(wantPlay, ctx.currentPosMs);
-      } else if (ctx.currentPosMs >= 0) {
+        this.applyPlayingState(wantPlay, syncMasterNow ? ctx.currentPosMs : -1);
+      } else if (syncMasterNow && ctx.currentPosMs >= 0) {
         try {
           vrRender.syncPitchAudioMasterTime(this.nativeSessionId, Math.max(0, Math.floor(ctx.currentPosMs)), wantPlay);
         } catch (_ms) {

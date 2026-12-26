@@ -170,6 +170,7 @@ export class StorageKeys {
   static readonly LANDSCAPE_FS_SWIPE_DOWN_PORTRAIT: string = 'landscapeFsSwipeDownPortrait';
   static readonly PLAYER_SWIPE_DOWN_STORY: string = 'playerSwipeDownStory';
   static readonly PLAYER_LANDSCAPE_STORY_BTN: string = 'playerLandscapeStoryBtn';
+  static readonly PINCH_FULLSCREEN_MODE: string = 'pinchFullscreenMode';
   static readonly WATCH_PROGRESS_REV: string = 'watchProgressRev';
   static readonly STORY_SUBTITLE_ON: string = 'storySubtitleOn';
   static readonly STORY_PURE_SHOW_DANMAKU: string = 'storyPureShowDanmaku';

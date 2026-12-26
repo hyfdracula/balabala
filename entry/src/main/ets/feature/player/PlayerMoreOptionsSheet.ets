@@ -114,6 +114,14 @@ import {
   normalizeLongPressHudScalePct
 } from './PlayerLongPressHudPolicy';
 import {
+  PINCH_FULLSCREEN_MODES,
+  PinchFullscreenMode,
+  formatPinchFullscreenPillLabel,
+  formatPinchFullscreenShortLabel,
+  formatPinchFullscreenToast,
+  normalizePinchFullscreenMode
+} from './PlayerPinchFullscreenRules';
+import {
   PLAYER_INFO_BOX_STYLE_OPTIONS,
   PlayerInfoBoxStyle,
   PlayerInfoBoxStyleOption,
@@ -368,6 +376,19 @@ export struct PlayerMoreOptionsSheetView {
     PrefsStore.saveSettings(next);
     Haptics.tick();
     Toast.playerInfo(formatCenterSwipeFsToast(mode));
+  }
+
+  private currentPinchFullscreenMode(): PinchFullscreenMode {
+    const revGuard: number = this.playbackRev;
+    return normalizePinchFullscreenMode(revGuard >= 0 ? PrefsStore.settings().pinchFullscreenMode : PrefsStore.settings().pinchFullscreenMode);
+  }
+
+  private applyPinchFullscreenMode(mode: PinchFullscreenMode): void {
+    const next: AppSettings = PrefsStore.settings();
+    next.pinchFullscreenMode = normalizePinchFullscreenMode(mode);
+    PrefsStore.saveSettings(next);
+    Haptics.tick();
+    Toast.playerInfo(formatPinchFullscreenToast(next.pinchFullscreenMode));
   }
 
   private currentLongPressHudCfg(): AppSettings {
@@ -1914,6 +1935,36 @@ export struct PlayerMoreOptionsSheetView {
         .id('player_more_long_press_hud_row')
         .width('100%')
       }
+
+      // 3.95 双指放大进退全屏快捷切换（平板 / 大屏默认开启，支持全设备与关闭切换）
+      Column({ space: 8 }) {
+        Row() {
+          Text('双指放大进退全屏').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Blank()
+          Text(formatPinchFullscreenShortLabel(this.currentPinchFullscreenMode()))
+            .fontSize(11)
+            .fontColor(Tokens.dim)
+        }.width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(PINCH_FULLSCREEN_MODES, (mode: PinchFullscreenMode) => {
+            Text(formatPinchFullscreenPillLabel(mode))
+              .id((this.isLive ? 'live_more_pinch_fs_' : 'player_more_pinch_fs_') + mode)
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.currentPinchFullscreenMode() === mode ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.currentPinchFullscreenMode() === mode ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentPinchFullscreenMode() === mode ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.applyPinchFullscreenMode(mode);
+              })
+          }, (mode: PinchFullscreenMode) => 'pmpf_' + mode)
+        }.width('100%')
+      }
+      .id(this.isLive ? 'live_more_pinch_fs_row' : 'player_more_pinch_fs_row')
+      .width('100%')
 
       // 4. 横屏视频/直播旋转自动全屏
       Column({ space: 8 }) {

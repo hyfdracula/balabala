@@ -10,6 +10,7 @@
 export const DANMAKU_SPRITE_CACHE_MAX_ENTRIES: number = 96;
 export const DANMAKU_SPRITE_MAX_WIDTH_VP: number = 640;
 export const DANMAKU_SPRITE_MAX_HEIGHT_VP: number = 96;
+export const DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME: number = 2;
 
 export interface DanmakuFrameRateRangeSpec {
   expected: number;
@@ -109,4 +110,38 @@ export function shouldCacheDanmakuSprite(input: DanmakuSpriteEligibilityInput): 
     input.widthVp <= DANMAKU_SPRITE_MAX_WIDTH_VP &&
     input.heightVp >= 12 &&
     input.heightVp <= DANMAKU_SPRITE_MAX_HEIGHT_VP;
+}
+
+/**
+ * 决策弹幕样式/布局参数变化时是否需要销毁并重建活跃弹幕的 `OffscreenCanvas` 位图精灵：
+ * - 仅当字形外观指纹（字号/描边/阴影/字重/字体/强制纯白/直播昵称/合并缩放）真实变化时返回 `true`；
+ * - 字幕出现/消失或控制栏显隐触发的 `bottomAvoid` 变动、以及 `opacityLevel / displayArea / speedScale / topMargin / 屏蔽过滤`
+ *   等纯布局参数变动一律返回 `false`，直接复用现有 GPU 位图，消除主线程单帧同步重建数十个离屏画布造成的卡顿。
+ */
+export function shouldRebuildDanmakuSpritesOnStyleChange(
+  prevGlyphFp: string,
+  nextGlyphFp: string
+): boolean {
+  if (prevGlyphFp === '' || nextGlyphFp === '') {
+    return true;
+  }
+  return prevGlyphFp !== nextGlyphFp;
+}
+
+/**
+ * 限制单个 VSync 帧内同步执行 `OffscreenCanvas -> ImageBitmap` 预栅格化的最大条数，
+ * 避免高倍速（2.0x/3.0x）密集生成或刚松手恢复 1.0x 时集中创建离屏纹理超支主线程帧预算；
+ * 超出配额的弹幕当帧走轻量直绘，后续帧按配额渐进补齐位图缓存。
+ */
+export function canBuildDanmakuSpriteInFrame(
+  builtInCurrentFrame: number,
+  maxPerFrame: number = DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME
+): boolean {
+  const safeBuilt: number = Number.isFinite(builtInCurrentFrame) && builtInCurrentFrame >= 0
+    ? Math.floor(builtInCurrentFrame)
+    : 0;
+  const safeBudget: number = Number.isFinite(maxPerFrame) && maxPerFrame > 0
+    ? Math.floor(maxPerFrame)
+    : DANMAKU_SPRITE_MAX_BUILDS_PER_FRAME;
+  return safeBuilt < safeBudget;
 }

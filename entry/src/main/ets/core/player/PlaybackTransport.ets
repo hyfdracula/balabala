@@ -15,6 +15,7 @@ export const AVPLAYER_MAX_POOL_REUSE_RESETS: number = 2;
 export const AVPLAYER_HDR_MODE_VIRGIN: number = -1;
 export const AVPLAYER_HDR_MODE_SDR: number = 0;
 export const AVPLAYER_HDR_MODE_HDR: number = 1;
+export const LONG_PRESS_BOOST_RELEASE_GRACE_MS: number = 2500;
 export const SEEK_IN_TRANSIT_SUPPRESS_MS: number = 2500;
 export const SEEK_LANDED_PAST_TOLERANCE_MS: number = 1500;
 export const SEEK_LANDED_FUTURE_TOLERANCE_MS: number = 1500;
@@ -241,6 +242,69 @@ export function shouldSyncNativeSpeedOnResume(
     return Math.abs(cleanSpeed - 1.0) > 0.01 || nativeSpeedDirty || appliedNativeSpeedEnum >= 0;
   }
   return false;
+}
+
+/**
+ * 决策 `speedDoneGuardTimer` 超时（450ms）时是否允许补发一次 1.0x 原生 `setSpeed` 重试：
+ * - 仅针对经 `av.reset()` 原位复用且此前存在非 1.0x 残留的跨片源恢复场景（`postResetDirtySpeedPending=true`）兜底一次，
+ *   保障 #610 切集/换视频不串倍速；
+ * - 正常播中长按倍速松手恢复 1.0x 期间（`postResetDirtySpeedPending=false`）严禁 450ms 二次补发 `setSpeed(1.0)`，
+ *   避免硬解/SmartFluencyDecoding/AudioSink 被重复触发 `DoSetPlaybackSpeed + InjectCsdData` 造成二次卡顿。
+ */
+export function shouldRetryDirtySpeedResetOnTimeout(
+  liveStreamMode: boolean,
+  currentSpeed: number,
+  postResetDirtySpeedPending: boolean,
+  speedResetRetryCount: number
+): boolean {
+  if (liveStreamMode || !postResetDirtySpeedPending || speedResetRetryCount >= 1) {
+    return false;
+  }
+  const cleanSpeed: number = Number.isFinite(currentSpeed) && currentSpeed > 0 ? currentSpeed : 1.0;
+  return Math.abs(cleanSpeed - 1.0) <= 0.01;
+}
+
+/**
+ * 决策当前 `BUFFERING_START` 是否允许计入「卡顿自动降画质」窗口：
+ * - 长按临时倍速期间及松手恢复 1.0x 后的短稳定窗（`LONG_PRESS_BOOST_RELEASE_GRACE_MS`）内均豁免，
+ *   避免松手瞬态码率/并发回落抖动误触发重建播放器降画质引发 1~3 秒卡顿。
+ */
+export function shouldAllowStutterDowngradeNow(
+  longPressBoostActive: boolean,
+  nowTs: number,
+  releaseGraceUntilTs: number
+): boolean {
+  if (longPressBoostActive) {
+    return false;
+  }
+  if (Number.isFinite(releaseGraceUntilTs) && releaseGraceUntilTs > 0 &&
+    Number.isFinite(nowTs) && nowTs < releaseGraceUntilTs) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 决策 `streamBtrParallelTail` 在松手降速主动让渡回单连接模式（`yielded=true`）后是否继续串行拉流：
+ * - 若在首个分片提交前（`nextStart === curStart`）即检测到松手降速并主动让渡，必须无损交还单连接分支续传，
+ *   严禁因严格大于判断 `nextStart > curStart` 误判失败而中断本机代理 TCP 连接触发重连卡顿。
+ */
+export function shouldResumeSerialAfterBtrYield(
+  yielded: boolean,
+  nextStart: number,
+  curStart: number,
+  tailEnd: number
+): boolean {
+  if (!Number.isFinite(nextStart) || !Number.isFinite(curStart) || !Number.isFinite(tailEnd)) {
+    return false;
+  }
+  if (nextStart < 0 || nextStart > tailEnd) {
+    return false;
+  }
+  if (yielded) {
+    return nextStart >= curStart;
+  }
+  return nextStart > curStart;
 }
 
 export interface VideoRenderBox {

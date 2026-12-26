@@ -1,9 +1,14 @@
+import { ChargedCommentBadge } from './ChargedCommentBadge';
 import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
 import { CommentItem } from './Types';
+import {
+  isChargedComment,
+  resolveChargedCommentBadgeText
+} from '../core/comment/ChargedCommentRules';
 import {
   formatSubReplyAiFoldText,
   formatSubReplyPreviewBody,
@@ -177,7 +182,7 @@ export struct SubReplyPreviewCard {
                   })
               } else {
                 Row({ space: 4 }) {
-                  if (this.isSubUp(sr) || shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                  if (this.isSubUp(sr) || isChargedComment(sr) || shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
                     Row({ space: 4 }) {
                       if (this.isSubUp(sr)) {
                         Text('UP')
@@ -188,6 +193,15 @@ export struct SubReplyPreviewCard {
                           .borderRadius(3)
                           .backgroundColor(this.accentColor())
                           .flexShrink(0)
+                      }
+                      if (isChargedComment(sr)) {
+                        ChargedCommentBadge({
+                          label: resolveChargedCommentBadgeText(sr, true),
+                          compact: true,
+                          forceGlass: this.forceGlass,
+                          interactive: false,
+                          badgeId: this.idPrefix + '_sub_preview_charged_' + this.rootRpid + '_' + sr.rpid
+                        })
                       }
                       if (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)) {
                         Text(sr.aiBotRuleHit === true ? '大肥鱼' : '疑似AI')
@@ -236,7 +250,7 @@ export struct SubReplyPreviewCard {
                 })
               }
             }, (sr: CommentItem) => this.idPrefix + '_sr_' + sr.rpid + '_' +
-              (this.isSubUp(sr) ? 'u' : '') + '_' +
+              (this.isSubUp(sr) ? 'u' : '') + (isChargedComment(sr) ? 'c' : '') + '_' +
               (shouldFoldSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)
                 ? ('f' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0)))
                 : (shouldTagSubReplyPreview(sr, this.aiCommentFilterMode, this.aiCommentThreshold)

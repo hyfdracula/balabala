@@ -281,6 +281,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'longPressHudAutoHideMs',
   'pinchZoomOn',
   'pinchZoomMode',
+  'pinchFullscreenMode',
   'smartGripOn',
   'smartGripInvertVert',
   'sponsorBlockOn',

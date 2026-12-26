@@ -1,5 +1,6 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { isShortLinkHostUrl } from '../../common/BiliLinkParser';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
@@ -76,6 +77,12 @@ import {
   WhisperSessionsResult
 } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
 import { CommentThreadController } from '../../core/comment/CommentThreadController';
 import {
   FlatCommentSpacingMetrics,
@@ -83,6 +90,15 @@ import {
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
   resolveCommentCopyToastText,
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
@@ -458,6 +474,7 @@ export struct MessagesPage {
   @State private threadReplyTarget: CommentItem | null = null;
   @State private threadDraft: string = '';
   private readonly threadInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private readonly threadCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   @State private threadPics: UploadedDynPic[] = [];
   @State private threadUploading: boolean = false;
   @State private threadEmoteOpen: boolean = false;
@@ -828,6 +845,7 @@ export struct MessagesPage {
   aboutToDisappear(): void {
     this.syncMineUnreadTotal();
     this.pageDisposed = true;
+    resetCommentTapGuard(this.threadCopyTapGuard);
     this.pageTrans.unbind();
     Motion.endTransitionPriority('msg_swiper');
     if (this.sweepTimer >= 0) {
@@ -1442,6 +1460,7 @@ export struct MessagesPage {
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
+            isCharged: cur.isCharged, chargedDesc: cur.chargedDesc,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
             rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
@@ -1473,8 +1492,10 @@ export struct MessagesPage {
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
+            isCharged: cur.isCharged, chargedDesc: cur.chargedDesc,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+            rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
           };
           this.threadReplies = cloned;
         }
@@ -1815,6 +1836,13 @@ export struct MessagesPage {
                       .flexShrink(0)
                   }
                   .width('100%')
+                  if (isChargedComment(c)) {
+                    ChargedCommentBadge({
+                      label: resolveChargedCommentBadgeText(c, false),
+                      toastHint: resolveChargedCommentToastText(c),
+                      badgeId: 'msg_sub_charged_badge_' + c.rpid
+                    })
+                  }
                   FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
@@ -1826,8 +1854,16 @@ export struct MessagesPage {
                     expanded: this.isThreadCommentExpanded('msub_' + c.rpid),
                     sceneKey: 'msg_sub',
                     toggleId: 'msg_sub_comment_fold_btn_' + c.rpid,
+                    compactToggle: this.isThreadCompactViewport(),
+                    copyTapGuard: this.threadCopyTapGuard,
                     onToggleExpanded: () => {
                       this.toggleThreadCommentExpanded('msub_' + c.rpid);
+                    },
+                    onSelectionActiveChange: (active: boolean) => {
+                      markCommentTextSelectionChange(this.threadCopyTapGuard, active, Date.now());
+                    },
+                    onCopyText: (_copied: string) => {
+                      markCommentTextCopied(this.threadCopyTapGuard, Date.now());
                     },
                     onLinkClick: (link: CommentJumpLink) => {
                       void BiliLinkNavigator.open({
@@ -1940,6 +1976,13 @@ export struct MessagesPage {
               })
               .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? this.pal.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  markCommentCardTouchDown(this.threadCopyTapGuard);
+                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                  markCommentCardTouchFinish(this.threadCopyTapGuard, Date.now());
+                }
+              })
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                   return shouldEnableWholeCommentLongPress(this.commentCopyMode)
@@ -1954,14 +1997,18 @@ export struct MessagesPage {
                     if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                       return;
                     }
+                    markCommentLongPressStart(this.threadCopyTapGuard, Date.now());
                     if (Format.copyText(c.content)) {
                       Haptics.success();
                       Toast.ok(resolveCommentCopyToastText('sub'));
                     }
                   })
+                  .onActionCancel(() => {
+                    markCommentLongPressEnd(this.threadCopyTapGuard, Date.now());
+                  })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isThreadCommentExpanded('msub_' + c.rpid) ? 'e' : 'c') + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + buildChargedCommentStateSig(c) + '_' + (this.isThreadCommentExpanded('msub_' + c.rpid) ? 'e' : 'c') + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
 
           if (this.threadReplies.length > 0) {
             ListItem() {

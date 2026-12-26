@@ -4451,8 +4451,8 @@ export struct StoryPage {
     this.dmHitBridge.setPlaybackSpeed(1.0);
     const ctrl: AvPlayerController | null = this.activeCtrl();
     if (ctrl !== null) {
-      ctrl.setLongPressBoostActive(false);
       ctrl.setSpeed(1.0);
+      ctrl.setLongPressBoostActive(false);
     }
   }
 
@@ -6638,8 +6638,8 @@ export struct StoryPage {
               this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
               const ctrl: AvPlayerController | null = this.activeCtrl();
               if (ctrl !== null) {
-                ctrl.setLongPressBoostActive(false);
                 ctrl.setSpeed(this.speedBeforeBoost);
+                ctrl.setLongPressBoostActive(false);
               }
             }
             Haptics.long();
@@ -7877,10 +7877,10 @@ export struct StoryPage {
                             });
                             this.gestureHud.clearLongPressActiveFlags();
                             const ctrl: AvPlayerController | null = this.activeCtrl();
-                            if (ctrl !== null) {
-                              ctrl.setLongPressBoostActive(false);
-                            }
                             if (outcome.keepSpeedLocked) {
+                              if (ctrl !== null) {
+                                ctrl.setLongPressBoostActive(false);
+                              }
                               this.gestureHud.speedLockedBySlide = true;
                               if (outcome.showSpeedLockPill) {
                                 this.gestureHud.scheduleSpeedLockPillAutoHide(outcome.pillAutoHide, SPEED_LOCK_PILL_AUTO_HIDE_MS);
@@ -7896,6 +7896,7 @@ export struct StoryPage {
                               this.dmHitBridge.setPlaybackSpeed(outcome.nextSpeed);
                               if (ctrl !== null) {
                                 ctrl.setSpeed(outcome.nextSpeed);
+                                ctrl.setLongPressBoostActive(false);
                               }
                               if (outcome.action === 'unlock') {
                                 Haptics.soft();
@@ -7928,8 +7929,8 @@ export struct StoryPage {
                               this.playbackSpeed = this.speedBeforeBoost;
                               this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                               if (ctrl !== null) {
-                                ctrl.setLongPressBoostActive(false);
                                 ctrl.setSpeed(this.speedBeforeBoost);
+                                ctrl.setLongPressBoostActive(false);
                               }
                             }
                             const liveMs: number = this.dmHitBridge.getTimeMs();

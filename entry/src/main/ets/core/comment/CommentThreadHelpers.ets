@@ -1,6 +1,7 @@
 import { computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { Format } from '../../common/Format';
 import { CommentItem, UpSpaceRouteParam } from '../../common/Types';
+import { isChargedComment } from './ChargedCommentRules';
 
 /**
  * Pure comment thread data transformations shared across PlayerPage, StoryCommentSheet,
@@ -73,6 +74,8 @@ export function cloneCommentWithUpdates(
     isDisliked: isDisliked,
     upLiked: c.upLiked,
     upReplied: c.upReplied,
+    isCharged: c.isCharged,
+    chargedDesc: c.chargedDesc,
     sign: c.sign,
     vipStatus: c.vipStatus,
     officialVerify: c.officialVerify,
@@ -1106,7 +1109,7 @@ export function buildSubReplyPreviewStateSig(
     } else if (shouldTagSubReplyPreview(sr, aiMode, aiThreshold)) {
       flag = 't' + (sr.aiBotRuleHit === true ? 'r' : '') + String(Math.round(sr.aiBotScore ?? 0));
     }
-    sig += '.' + sr.rpid + (sr.isUpOwner ? 'u' : '') + flag;
+    sig += '.' + sr.rpid + (sr.isUpOwner ? 'u' : '') + (isChargedComment(sr) ? 'c' : '') + flag;
   }
   return sig;
 }
@@ -1367,6 +1370,8 @@ export function cloneCommentWithReplyDelta(
     jumpLinks: cur.jumpLinks,
     upLiked: cur.upLiked,
     upReplied: markUpReplied ? true : cur.upReplied,
+    isCharged: cur.isCharged,
+    chargedDesc: cur.chargedDesc,
     sign: cur.sign,
     vipStatus: cur.vipStatus,
     officialVerify: cur.officialVerify,
@@ -1687,6 +1692,10 @@ export function mergeCommentListsPreferringSubReplies(
     const mergedUpOwner: boolean = existing.isUpOwner || item.isUpOwner;
     const mergedUpLiked: boolean = existing.upLiked === true || item.upLiked === true;
     const mergedUpReplied: boolean = existing.upReplied === true || item.upReplied === true;
+    const mergedCharged: boolean = isChargedComment(existing) || isChargedComment(item);
+    const existingChargedDesc: string = (existing.chargedDesc ?? '').trim();
+    const itemChargedDesc: string = (item.chargedDesc ?? '').trim();
+    const mergedChargedDesc: string = existingChargedDesc !== '' ? existingChargedDesc : itemChargedDesc;
     const mergedReplyCount: number = Math.max(existing.replyCount, item.replyCount);
     const chosen: CommentItem = item.subReplies.length > existing.subReplies.length ? item : existing;
     const needsPatch: boolean =
@@ -1694,6 +1703,8 @@ export function mergeCommentListsPreferringSubReplies(
       (mergedUpOwner && !chosen.isUpOwner) ||
       (mergedUpLiked && chosen.upLiked !== true) ||
       (mergedUpReplied && chosen.upReplied !== true) ||
+      (mergedCharged && !isChargedComment(chosen)) ||
+      (mergedChargedDesc !== '' && (chosen.chargedDesc ?? '').trim() === '') ||
       mergedReplyCount > chosen.replyCount;
     if (!needsPatch) {
       bestByRpid.set(item.rpid, chosen);
@@ -1722,6 +1733,8 @@ export function mergeCommentListsPreferringSubReplies(
       jumpLinks: chosen.jumpLinks,
       upLiked: mergedUpLiked,
       upReplied: mergedUpReplied,
+      isCharged: mergedCharged ? true : chosen.isCharged,
+      chargedDesc: mergedChargedDesc !== '' ? mergedChargedDesc : chosen.chargedDesc,
       sign: chosen.sign,
       vipStatus: chosen.vipStatus,
       officialVerify: chosen.officialVerify,

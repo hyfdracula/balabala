@@ -344,6 +344,8 @@ export interface CommentItem {
   isDisliked?: boolean;
   upLiked?: boolean;
   upReplied?: boolean;
+  isCharged?: boolean;
+  chargedDesc?: string;
   sign?: string;
   vipStatus?: number;
   officialVerify?: number;

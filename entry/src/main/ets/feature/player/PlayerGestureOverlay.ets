@@ -676,7 +676,11 @@ export struct PlayerCenterGestureHudOverlay {
   @Builder
   private fsSwipeHudInner(inScope: boolean) {
     Row({ space: 7 }) {
-      SymbolGlyph(this.hud.fsSwipeHudIsDown ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+      SymbolGlyph(this.hud.fsSwipeHudIconKind === 'pinch_enter'
+        ? $r('sys.symbol.arrow_up_left_and_arrow_down_right')
+        : (this.hud.fsSwipeHudIconKind === 'pinch_exit'
+          ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+          : (this.hud.fsSwipeHudIsDown ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))))
         .fontSize(14)
         .fontColor([this.hud.fsSwipeArmed
           ? Tokens.accent
@@ -690,6 +694,7 @@ export struct PlayerCenterGestureHudOverlay {
           : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
         .textShadow(HUD_TEXT_SHADOW)
     }
+    .id('player_fs_swipe_hud')
     .padding({ left: 14, right: 14, top: 9, bottom: 9 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))

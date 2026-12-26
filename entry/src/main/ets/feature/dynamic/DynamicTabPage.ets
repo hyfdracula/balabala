@@ -10,6 +10,7 @@ import {
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { ArrayDataSource, computeVariableViewportWindow, ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -58,11 +59,26 @@ import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicThumbResult, 
 import { HOME_TAB_LIVE, isHomeTabEnabled } from '../home/HomeTabsConfig';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import {
+  buildChargedCommentStateSig,
+  isChargedComment,
+  resolveChargedCommentBadgeText,
+  resolveChargedCommentToastText
+} from '../../core/comment/ChargedCommentRules';
+import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
 import {
   COMMENT_LONG_PRESS_DURATION_MS,
+  CommentTapGuardState,
+  createCommentTapGuardState,
+  markCommentCardTouchDown,
+  markCommentCardTouchFinish,
+  markCommentLongPressEnd,
+  markCommentLongPressStart,
+  markCommentTextCopied,
+  markCommentTextSelectionChange,
+  resetCommentTapGuard,
   resolveCommentCopyToastText,
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
@@ -288,6 +304,7 @@ export struct DynamicTabPage {
   );
   private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
+  private readonly quickCommentCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private readonly composeInputCtrl: EmoteRichInputController = new EmoteRichInputController();
 
   // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
@@ -2070,6 +2087,7 @@ export struct DynamicTabPage {
     disposeHiddenRefreshContent(this.hiddenRefreshContent);
     this.hiddenRefreshContent = undefined;
     this.resetDragVisualState();
+    resetCommentTapGuard(this.quickCommentCopyTapGuard);
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
@@ -3358,6 +3376,13 @@ export struct DynamicTabPage {
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
+                  if (isChargedComment(c)) {
+                    ChargedCommentBadge({
+                      label: resolveChargedCommentBadgeText(c, false),
+                      toastHint: resolveChargedCommentToastText(c),
+                      badgeId: 'dyntab_comment_charged_badge_' + c.rpid
+                    })
+                  }
                   FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
@@ -3369,8 +3394,15 @@ export struct DynamicTabPage {
                     expanded: this.isDynTabCommentExpanded(c.rpid),
                     sceneKey: 'dyntab_main',
                     toggleId: 'dyntab_comment_fold_btn_' + c.rpid,
+                    copyTapGuard: this.quickCommentCopyTapGuard,
                     onToggleExpanded: () => {
                       this.toggleDynTabCommentExpanded(c.rpid);
+                    },
+                    onSelectionActiveChange: (active: boolean) => {
+                      markCommentTextSelectionChange(this.quickCommentCopyTapGuard, active, Date.now());
+                    },
+                    onCopyText: (_copied: string) => {
+                      markCommentTextCopied(this.quickCommentCopyTapGuard, Date.now());
                     },
                     onLinkClick: (link: CommentJumpLink) => {
                       void BiliLinkNavigator.open({
@@ -3456,6 +3488,13 @@ export struct DynamicTabPage {
                 top: this.commentSheetSpacing().padTop,
                 bottom: this.commentSheetSpacing().padBottom
               })
+              .onTouch((ev: TouchEvent) => {
+                if (ev.type === TouchType.Down) {
+                  markCommentCardTouchDown(this.quickCommentCopyTapGuard);
+                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                  markCommentCardTouchFinish(this.quickCommentCopyTapGuard, Date.now());
+                }
+              })
               .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
                 if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                   return shouldEnableWholeCommentLongPress(this.commentCopyMode)
@@ -3470,15 +3509,19 @@ export struct DynamicTabPage {
                     if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
                       return;
                     }
+                    markCommentLongPressStart(this.quickCommentCopyTapGuard, Date.now());
                     if (Format.copyText(c.content)) {
                       Haptics.success();
                       Toast.ok(resolveCommentCopyToastText('main'));
                     }
                   })
+                  .onActionCancel(() => {
+                    markCommentLongPressEnd(this.quickCommentCopyTapGuard, Date.now());
+                  })
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + buildChargedCommentStateSig(c) + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
         }
         .cachedCount(6)
         .layoutWeight(1)

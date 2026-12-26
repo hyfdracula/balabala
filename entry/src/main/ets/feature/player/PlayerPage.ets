@@ -460,6 +460,20 @@ import {
 } from './PlayerGestureEngine';
 import { PlayerCenterGestureHudOverlay, PlayerSpeedHudOverlay } from './PlayerGestureOverlay';
 import {
+  PinchFullscreenGateInput,
+  PinchFullscreenSessionState,
+  PinchSessionBranch,
+  PinchSessionFinishOutcome,
+  PinchSessionStepOutcome,
+  beginPinchSession,
+  canAcceptPinchGesture,
+  createPinchFullscreenSessionState,
+  finishPinchSession,
+  isPinchFullscreenActiveBranch,
+  resetPinchFullscreenSession,
+  stepPinchSession
+} from './PlayerPinchFullscreenRules';
+import {
   LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP,
   resolveLongPressHudAutoHideDelayMs
 } from './PlayerLongPressHudPolicy';
@@ -1464,6 +1478,7 @@ export struct PlayerPage {
   private pinchHitEdge: boolean = false;
   private pinchLastSide: number = 0;
   private lastPinchEndMs: number = 0;
+  private readonly pinchFsState: PinchFullscreenSessionState = createPinchFullscreenSessionState();
   private panBaseX: number = 0;
   private panBaseY: number = 0;
   private panStartOffsetX: number = 0;
@@ -5508,9 +5523,13 @@ export struct PlayerPage {
   private resetVideoZoom(flashHud: boolean = false): void {
     this.isPinching = false;
     this.isZoomInteracting = false;
+    resetPinchFullscreenSession(this.pinchFsState);
     this.videoScale = 1.0;
     this.videoPanX = 0;
     this.videoPanY = 0;
+    if (this.gestureHud.fsSwipeHudIconKind !== '') {
+      this.gestureHud.clearFsSwipeHud();
+    }
     if (flashHud) {
       this.gestureHud.showZoomHud(700);
     } else {
@@ -5575,8 +5594,8 @@ export struct PlayerPage {
         this.playbackSpeed = this.speedBeforeBoost;
         this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
         if (this.avCtrl !== null) {
-          this.avCtrl.setLongPressBoostActive(false);
           this.avCtrl.setSpeed(this.speedBeforeBoost);
+          this.avCtrl.setLongPressBoostActive(false);
         }
       }
       const liveMs: number = this.dmHitBridge.getTimeMs();
@@ -5591,13 +5610,26 @@ export struct PlayerPage {
     this.stopTripleCharge();
     this.stopCoinCharge();
     this.cancelDragForPinch();
+    const wasPinchFs: boolean = isPinchFullscreenActiveBranch(this.pinchFsState.branch);
+    resetPinchFullscreenSession(this.pinchFsState);
     if (this.isPinching) {
       this.isPinching = false;
       this.isZoomInteracting = false;
-      this.clampVideoPan();
-      this.gestureHud.scheduleHideZoomHud();
+      if (wasPinchFs) {
+        this.videoScale = 1.0;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+      } else {
+        this.clampVideoPan();
+        this.gestureHud.scheduleHideZoomHud();
+      }
     } else if (this.isZoomInteracting) {
       this.isZoomInteracting = false;
+      if (wasPinchFs) {
+        this.videoScale = 1.0;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+      }
     }
     this.panDownValid = false;
     if (this.splitDragStageW > 0) {
@@ -5730,13 +5762,48 @@ export struct PlayerPage {
     this.dragMode = intent;
   }
 
-  private finishPinchZoom(): void {
+  private buildPinchFsGateInput(cfg: AppSettings): PinchFullscreenGateInput {
+    return {
+      mode: cfg.pinchFullscreenMode,
+      isLargeScreen: SafeArea.isLargeScreenFormFactor(),
+      isFullscreen: this.isFullscreen,
+      videoScale: this.videoScale,
+      screenLocked: this.screenLocked,
+      audioOnlyMode: this.audioOnlyMode,
+      vrModeActive: this.vrModeActive,
+      blockedByHold: this.dataSaverHold || this.cellularConfirmHold,
+      videoCollapsed: this.isVideoCollapsedActive() || this.isVideoCollapseTransitionActive(),
+      isTransitionBusy: this.isTransitionAnimationBusy() || this.portraitExpandDragging || this.portraitExpandCompositing
+    };
+  }
+
+  private finishPinchZoom(commitPinchFs: boolean = true): void {
     if (!this.isPinching) {
       return;
     }
     this.isPinching = false;
     this.isZoomInteracting = false;
     this.lastPinchEndMs = Date.now();
+    const pfFinish: PinchSessionFinishOutcome = finishPinchSession(this.pinchFsState, commitPinchFs);
+    if (pfFinish.clearFsHud) {
+      this.gestureHud.clearFsSwipeHud();
+    }
+    if (pfFinish.resetPreviewScale) {
+      this.videoScale = 1.0;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      this.gestureHud.hideZoomHudNow();
+      if (pfFinish.action === 'enter_fullscreen' && !this.isFullscreen) {
+        this.toggleFullscreen();
+      } else if (pfFinish.action === 'exit_fullscreen' && this.isFullscreen) {
+        this.toggleFullscreen();
+      }
+      return;
+    }
+    if (pfFinish.action === 'noop') {
+      this.gestureHud.hideZoomHudNow();
+      return;
+    }
     const box: VideoRenderBox = this.renderVideoBox();
     const res: VideoPinchFinishResult = playerFinishPinchZoom(
       this.videoScale,
@@ -7049,10 +7116,10 @@ export struct PlayerPage {
     const wasLocked: boolean = this.gestureHud.longPressEnteredFromLocked;
     this.longPressBoosting = false;
     this.gestureHud.clearLongPressActiveFlags();
-    if (this.avCtrl !== null) {
-      this.avCtrl.setLongPressBoostActive(false);
-    }
     if (!restoreSpeed) {
+      if (this.avCtrl !== null) {
+        this.avCtrl.setLongPressBoostActive(false);
+      }
       return;
     }
     this.gestureHud.clearSpeedLockState();
@@ -7060,6 +7127,7 @@ export struct PlayerPage {
     this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
     if (this.avCtrl !== null) {
       this.avCtrl.setSpeed(this.speedBeforeBoost);
+      this.avCtrl.setLongPressBoostActive(false);
     }
     if (showUnlockToast && wasLocked) {
       const cfg: AppSettings = PrefsStore.settings();
@@ -10774,6 +10842,7 @@ export struct PlayerPage {
       location: c.location, isTop: c.isTop, isUpOwner: nextIsUp,
       subReplies: nextSubs, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
       upLiked: c.upLiked, upReplied: nextUpReplied,
+      isCharged: c.isCharged, chargedDesc: c.chargedDesc,
       sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
       aiBotScore: nextIsUp ? undefined : c.aiBotScore,
       aiBotReason: nextIsUp ? undefined : c.aiBotReason,
@@ -15884,12 +15953,11 @@ export struct PlayerPage {
     if (this.kbdRightCtrl.absorbAsHandled()) {
       this.sessionScope.cancelSession('kbd.rightHold');
     }
+    let clearBoostAfterSpeed: boolean = false;
     if (this.longPressBoosting && this.gestureHud.keyboardSpeedBoosting) {
       this.longPressBoosting = false;
       this.gestureHud.clearLongPressActiveFlags();
-      if (this.avCtrl !== null) {
-        this.avCtrl.setLongPressBoostActive(false);
-      }
+      clearBoostAfterSpeed = true;
     }
     this.gestureHud.clearSpeedLockState();
     this.speedBeforeBoost = sp;
@@ -15898,6 +15966,9 @@ export struct PlayerPage {
     Haptics.tick();
     if (this.avCtrl !== null) {
       this.avCtrl.setSpeed(sp);
+      if (clearBoostAfterSpeed) {
+        this.avCtrl.setLongPressBoostActive(false);
+      }
     }
     Toast.playerInfo('倍速 ' + sp + 'x');
   }
@@ -24200,7 +24271,7 @@ export struct PlayerPage {
                   }
                   // 新单指起手自愈：若前次双指缩放/系统手势中断漏发结束回调，立即解除残留锁态防止拖屏失效
                   if (this.isPinching) {
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(false);
                   }
                   if (this.dragMode !== '' || this.isDraggingSlider) {
                     this.cancelDragForPinch();
@@ -24300,12 +24371,14 @@ export struct PlayerPage {
                   return GestureJudgeResult.REJECT;
                 }
               } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
-                if (!playerCanPinchZoom(
+                const pinchCfg: AppSettings = PrefsStore.settings();
+                const canZoom: boolean = playerCanPinchZoom(
                   this.screenLocked,
                   this.audioOnlyMode,
-                  this.vrModeActive || PrefsStore.settings().pinchZoomOn,
+                  this.vrModeActive || pinchCfg.pinchZoomOn,
                   this.dataSaverHold || this.cellularConfirmHold
-                )) {
+                );
+                if (!canAcceptPinchGesture(canZoom, this.buildPinchFsGateInput(pinchCfg))) {
                   return GestureJudgeResult.REJECT;
                 }
               }
@@ -24431,10 +24504,10 @@ export struct PlayerPage {
                         });
                         this.longPressBoosting = false;
                         this.gestureHud.clearLongPressActiveFlags();
-                        if (this.avCtrl !== null) {
-                          this.avCtrl.setLongPressBoostActive(false);
-                        }
                         if (outcome.keepSpeedLocked) {
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setLongPressBoostActive(false);
+                          }
                           this.gestureHud.speedLockedBySlide = true;
                           if (outcome.showSpeedLockPill) {
                             this.gestureHud.scheduleSpeedLockPillAutoHide(outcome.pillAutoHide, SPEED_LOCK_PILL_AUTO_HIDE_MS);
@@ -24450,6 +24523,7 @@ export struct PlayerPage {
                           this.dmHitBridge.setPlaybackSpeed(outcome.nextSpeed);
                           if (this.avCtrl !== null) {
                             this.avCtrl.setSpeed(outcome.nextSpeed);
+                            this.avCtrl.setLongPressBoostActive(false);
                           }
                           if (outcome.action === 'unlock') {
                             Haptics.soft();
@@ -24459,7 +24533,14 @@ export struct PlayerPage {
                           Toast.playerInfo(outcome.toastMessage);
                         }
                         const liveMs: number = this.dmHitBridge.getTimeMs();
-                        if (liveMs > 0 && !this.isDraggingSlider) {
+                        if (liveMs > 0 && !this.isDraggingSlider && resolvePlayerUiProgressSyncGapMs({
+                          isDraggingSlider: false,
+                          controlsVisible: this.controlsVisible,
+                          hiddenBottomProgressVisible: this.shouldShowHiddenBottomProgress(),
+                          audioOnlyMode: this.audioOnlyMode,
+                          longPressBoosting: false,
+                          hasProgressDependentSheetOpen: this.dmListSheetOpen || this.sponsorSheetOpen
+                        }) >= 0) {
                           this.currentMs = liveMs;
                         }
                       }
@@ -24482,12 +24563,19 @@ export struct PlayerPage {
                           this.playbackSpeed = this.speedBeforeBoost;
                           this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                           if (this.avCtrl !== null) {
-                            this.avCtrl.setLongPressBoostActive(false);
                             this.avCtrl.setSpeed(this.speedBeforeBoost);
+                            this.avCtrl.setLongPressBoostActive(false);
                           }
                         }
                         const liveMs: number = this.dmHitBridge.getTimeMs();
-                        if (liveMs > 0 && !this.isDraggingSlider) {
+                        if (liveMs > 0 && !this.isDraggingSlider && resolvePlayerUiProgressSyncGapMs({
+                          isDraggingSlider: false,
+                          controlsVisible: this.controlsVisible,
+                          hiddenBottomProgressVisible: this.shouldShowHiddenBottomProgress(),
+                          audioOnlyMode: this.audioOnlyMode,
+                          longPressBoosting: false,
+                          hasProgressDependentSheetOpen: this.dmListSheetOpen || this.sponsorSheetOpen
+                        }) >= 0) {
                           this.currentMs = liveMs;
                         }
                       }
@@ -24601,6 +24689,7 @@ export struct PlayerPage {
                           canEnterStory: this.canEnterStoryNow(true),
                           offsetY: e.offsetY
                         });
+                        this.gestureHud.fsSwipeHudIconKind = '';
                         this.gestureHud.fsSwipeHudIsDown = swRes.isDown;
                         if (cfg.swipeFullscreenOnRelease) {
                           if (swRes.armed !== this.gestureHud.fsSwipeArmed) {
@@ -24744,16 +24833,24 @@ export struct PlayerPage {
                       !this.dataSaverHold && !this.cellularConfirmHold) {
                       this.cancelDragForPinch();
                       this.isPinching = true;
+                      resetPinchFullscreenSession(this.pinchFsState);
                       this.vrCtrl.onPinchStart();
                       this.showVrFovHud(true);
                       return;
                     }
-                    if (!playerCanPinchZoom(
+                    const pinchCfg: AppSettings = PrefsStore.settings();
+                    const canZoomStart: boolean = playerCanPinchZoom(
                       this.screenLocked,
                       this.audioOnlyMode,
-                      PrefsStore.settings().pinchZoomOn,
+                      pinchCfg.pinchZoomOn,
                       this.dataSaverHold || this.cellularConfirmHold
-                    )) {
+                    );
+                    const branch: PinchSessionBranch = beginPinchSession(
+                      this.pinchFsState,
+                      this.buildPinchFsGateInput(pinchCfg),
+                      canZoomStart
+                    );
+                    if (branch === 'none') {
                       this.isPinching = false;
                       return;
                     }
@@ -24765,7 +24862,9 @@ export struct PlayerPage {
                     this.pinchBasePanY = this.videoPanY;
                     this.pinchHitEdge = false;
                     this.pinchLastSide = this.videoScale < 1.0 ? -1 : (this.videoScale > 1.0 ? 1 : 0);
-                    this.gestureHud.showZoomHud(0);
+                    if (branch === 'zoom') {
+                      this.gestureHud.showZoomHud(0);
+                    }
                   })
                   .onActionUpdate((e: GestureEvent) => {
                     if (this.vrModeActive && this.isPinching && !this.screenLocked && !this.audioOnlyMode) {
@@ -24777,7 +24876,33 @@ export struct PlayerPage {
                       this.showVrFovHud(true);
                       return;
                     }
-                    if (!this.isPinching || !playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn)) {
+                    if (!this.isPinching) {
+                      return;
+                    }
+                    const canZoomNow: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn);
+                    const pfStep: PinchSessionStepOutcome = stepPinchSession(
+                      this.pinchFsState,
+                      e.scale,
+                      this.isFullscreen,
+                      canZoomNow
+                    );
+                    if (pfStep.mode === 'pending' || pfStep.mode === 'ignored') {
+                      return;
+                    }
+                    if (pfStep.mode === 'pinch_fs') {
+                      if (pfStep.shouldTickHaptic) {
+                        Haptics.tick();
+                      }
+                      this.videoScale = pfStep.previewScale;
+                      this.videoPanX = 0;
+                      this.videoPanY = 0;
+                      this.gestureHud.hideZoomHudNow();
+                      this.gestureHud.fsSwipeHudIconKind = pfStep.hudIcon;
+                      this.gestureHud.fsSwipeArmed = pfStep.armed;
+                      this.gestureHud.fsSwipeHudText = pfStep.hudText;
+                      return;
+                    }
+                    if (!canZoomNow) {
                       return;
                     }
                     const box: VideoRenderBox = this.renderVideoBox();
@@ -24813,7 +24938,7 @@ export struct PlayerPage {
                       this.showVrFovHud(false);
                       return;
                     }
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(true);
                   })
                   .onActionCancel(() => {
                     if (this.vrModeActive) {
@@ -24822,7 +24947,7 @@ export struct PlayerPage {
                       this.showVrFovHud(false);
                       return;
                     }
-                    this.finishPinchZoom();
+                    this.finishPinchZoom(false);
                   })
               )
             )

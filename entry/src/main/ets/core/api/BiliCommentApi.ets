@@ -41,6 +41,7 @@ import {
   unframeGrpcPayload
 } from './BiliReplyGrpcCodec';
 import { AiCommentGuard } from '../filter/AiCommentGuard';
+import { extractChargedCommentDesc } from '../comment/ChargedCommentRules';
 import {
   CommentFetchMeta,
   computeReverseSubReplyPagePlan,
@@ -326,16 +327,24 @@ function parseCommentObj(
   }
 
   let cardUpLiked: boolean = false;
+  const cardLabelTexts: string[] = [];
   const cardLabels = raw['card_label'];
   if (Array.isArray(cardLabels)) {
     for (let i = 0; i < cardLabels.length; i++) {
       const lblObj: Record<string, Object> | null = asObj(cardLabels[i] as Object);
-      if (lblObj !== null && asStr(lblObj['text_content']).indexOf('UP主觉得很赞') >= 0) {
-        cardUpLiked = true;
-        break;
+      if (lblObj !== null) {
+        const lblText: string = asStr(lblObj['text_content']);
+        if (lblText !== '') {
+          cardLabelTexts.push(lblText);
+          if (lblText.indexOf('UP主觉得很赞') >= 0) {
+            cardUpLiked = true;
+          }
+        }
       }
     }
   }
+  const rawChargedDesc: string = replyCtrl !== null ? asStr(replyCtrl['charged_desc']) : '';
+  const chargedDesc: string = extractChargedCommentDesc(raw['attr'], rawChargedDesc, cardLabelTexts);
 
   const subEntryText: string = replyCtrl !== null ? asStr(replyCtrl['sub_reply_entry_text']) : '';
   const ctrlUpReply: boolean = replyCtrl !== null &&
@@ -389,6 +398,8 @@ function parseCommentObj(
     jumpLinks: enrichedJumpLinks,
     upLiked: upLiked,
     upReplied: upReplied,
+    isCharged: chargedDesc !== '' ? true : undefined,
+    chargedDesc: chargedDesc !== '' ? chargedDesc : undefined,
     sign: sign,
     vipStatus: vipStatus,
     officialVerify: officialVerify,
@@ -538,6 +549,7 @@ function convertGrpcReplyObj(
 
   const upLiked: boolean = raw.upLiked || cardUpLiked;
   const upReplied: boolean = raw.upReplied || raw.subReplyEntryText.indexOf('UP') >= 0 || subHasUpOwner;
+  const chargedDesc: string = extractChargedCommentDesc(undefined, raw.chargedDesc, raw.cardLabelTexts);
   const isUpOwner: boolean = raw.midStr !== '' && upMidSet.has(raw.midStr);
   const rootRpid: string = (raw.rootRpid !== '' && raw.rootRpid !== '0') ? raw.rootRpid : '';
   const parentRpid: string = (raw.parentRpid !== '' && raw.parentRpid !== '0') ? raw.parentRpid : '';
@@ -566,6 +578,8 @@ function convertGrpcReplyObj(
     jumpLinks: enrichedGrpcJumpLinks,
     upLiked: upLiked,
     upReplied: upReplied,
+    isCharged: chargedDesc !== '' ? true : undefined,
+    chargedDesc: chargedDesc !== '' ? chargedDesc : undefined,
     sign: '',
     vipStatus: raw.vipStatus,
     officialVerify: normalizeOfficialVerifyType(raw.officialVerify),

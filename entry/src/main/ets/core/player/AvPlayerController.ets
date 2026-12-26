@@ -50,9 +50,11 @@ import {
   computeVideoRenderBox,
   evaluatePrematureCompletedState,
   isSeekPositionWithinLandedWindow,
+  LONG_PRESS_BOOST_RELEASE_GRACE_MS,
   PlaybackTransport,
   resolvePlayerSeekPrecisionMode,
   sanitizeStartupStartPosMs,
+  shouldAllowStutterDowngradeNow,
   shouldApplyNativeSpeedOnPrepare,
   shouldClearSeekPendingOnTimeAdvance,
   shouldDropStartupSeekNearEnd,
@@ -61,6 +63,7 @@ import {
   shouldRebuildAvPlayerForHdrTransition,
   shouldRebuildAvPlayerForLiveStream,
   shouldRecycleAvPlayerToPool,
+  shouldRetryDirtySpeedResetOnTimeout,
   shouldSuppressTimeUpdateDuringSeek,
   shouldSyncNativeSpeedOnResume,
   VideoRenderBox
@@ -503,12 +506,14 @@ export class AvPlayerController implements SystemMediaHost {
   private appliedNativeSpeedEnum: number = -1;
   private nativePlayerSpeedDirty: boolean = false;
   private nativePlayerEverNonDefaultSpeed: boolean = false;
+  private postResetDirtySpeedPending: boolean = false;
   private speedResetRetryCount: number = 0;
   private speedChangePending: boolean = false;
   private pendingNativeSpeed: number = -1;
   private speedDoneGuardTimer: number = -1;
   private avSessionSpeedSyncTimer: number = -1;
   private longPressBoostActive: boolean = false;
+  private longPressBoostReleaseGraceUntilTs: number = 0;
   private currentVolume: number = 1.0;
   private loopSingle: boolean = false;
   private videoWidth: number = 0;
@@ -1016,13 +1021,17 @@ export class AvPlayerController implements SystemMediaHost {
     return this.currentSpeed;
   }
 
-  /** 标记当前是否处于长按临时倍速手势期（期间抑制误触发永久降画质重建，并保持代理倍速同步） */
+  /** 标记当前是否处于长按临时倍速手势期（期间及松手短稳定窗内抑制误触发永久降画质重建，并保持代理倍速同步） */
   setLongPressBoostActive(active: boolean): void {
     this.longPressBoostActive = active;
+    this.stallTimestamps = [];
     if (active) {
-      this.stallTimestamps = [];
-    } else if (this.activeDashSid > 0) {
-      LocalMpdServer.shared().setSessionPlaybackSpeed(this.activeDashSid, this.currentSpeed);
+      this.longPressBoostReleaseGraceUntilTs = 0;
+    } else {
+      this.longPressBoostReleaseGraceUntilTs = Date.now() + LONG_PRESS_BOOST_RELEASE_GRACE_MS;
+      if (this.activeDashSid > 0) {
+        LocalMpdServer.shared().setSessionPlaybackSpeed(this.activeDashSid, this.currentSpeed);
+      }
     }
   }
 
@@ -1227,10 +1236,12 @@ export class AvPlayerController implements SystemMediaHost {
         if (stNow === 'prepared' || stNow === 'playing' || stNow === 'paused') {
           this.applyNativeSpeed(av, queued, true);
         }
-      } else if (this.nativePlayerSpeedDirty &&
-        !this.liveStreamMode &&
-        this.mapSpeed(this.currentSpeed) === media.PlaybackSpeed.SPEED_FORWARD_1_00_X &&
-        this.speedResetRetryCount < 1) {
+      } else if (shouldRetryDirtySpeedResetOnTimeout(
+        this.liveStreamMode,
+        this.currentSpeed,
+        this.postResetDirtySpeedPending,
+        this.speedResetRetryCount
+      )) {
         this.speedResetRetryCount += 1;
         this.appliedNativeSpeedEnum = -1;
         const stNow: string = this.getNativeState(av);
@@ -1242,6 +1253,7 @@ export class AvPlayerController implements SystemMediaHost {
     if (targetEnum !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X) {
       this.nativePlayerSpeedDirty = true;
       this.nativePlayerEverNonDefaultSpeed = true;
+      this.postResetDirtySpeedPending = false;
     }
     try {
       av.setSpeed(targetEnum);
@@ -2754,6 +2766,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearInitialSeekTimer();
     this.resetSpeedTransitionState();
     this.longPressBoostActive = false;
+    this.longPressBoostReleaseGraceUntilTs = 0;
     this.activeSourceBundle = null;
     this.activeSourceAudio = null;
     this.activeSourceDirectUrl = '';
@@ -2992,6 +3005,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.closeActiveLocalFd();
         if (realState !== 'idle') {
           this.reuseResetCount += 1;
+          this.postResetDirtySpeedPending = this.nativePlayerSpeedDirty;
         }
         this.loudnessCtrl.resetAppliedOnPlayerReset();
         this.currentState = 'idle';
@@ -3006,6 +3020,7 @@ export class AvPlayerController implements SystemMediaHost {
       this.reuseResetCount = 0;
       this.nativePlayerSpeedDirty = false;
       this.nativePlayerEverNonDefaultSpeed = false;
+      this.postResetDirtySpeedPending = false;
       this.nativePlayerLoudnessDirty = false;
       this.loudnessCtrl.resetAppliedOnPlayerReset();
       this.currentState = 'idle';
@@ -3041,6 +3056,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.reuseResetCount = 0;
     this.nativePlayerSpeedDirty = false;
     this.nativePlayerEverNonDefaultSpeed = false;
+    this.postResetDirtySpeedPending = false;
     this.nativePlayerLoudnessDirty = false;
     this.loudnessCtrl.resetAppliedOnPlayerReset();
     this.currentState = 'idle';
@@ -3079,6 +3095,7 @@ export class AvPlayerController implements SystemMediaHost {
         this.playerLastHdrMode = lease.lastHdrMode;
         this.nativePlayerSpeedDirty = false;
         this.nativePlayerEverNonDefaultSpeed = false;
+        this.postResetDirtySpeedPending = false;
         this.currentState = 'idle';
         this.hadFatalError = false;
         this.bindEvents(av);
@@ -4181,9 +4198,7 @@ export class AvPlayerController implements SystemMediaHost {
       this.appliedNativeSpeedEnum = speedEnum;
       this.speedChangePending = false;
       this.clearSpeedDoneGuardTimer();
-      if (this.pitchSidecar.isOpenOrActive()) {
-        this.pitchSidecar.onTimeUpdate(this.getBestResumePosMs(), this.currentState === 'playing');
-      }
+      // 严禁在 speedDone 瞬间读取滞后的 av.currentTime 覆写 WSOLA 侧路主时钟（此时 AudioSink 尚未完成排空，读值落后 200~550ms），交由后续真实 timeUpdate 自然对齐
       const queued: number = this.pendingNativeSpeed;
       this.pendingNativeSpeed = -1;
       if (queued > 0 && this.mapSpeed(queued) !== this.appliedNativeSpeedEnum) {
@@ -4198,6 +4213,9 @@ export class AvPlayerController implements SystemMediaHost {
         }
       } else if (this.sourceGen > 0) {
         this.nativePlayerSpeedDirty = speedEnum !== media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
+        if (speedEnum === media.PlaybackSpeed.SPEED_FORWARD_1_00_X) {
+          this.postResetDirtySpeedPending = false;
+        }
       }
     });
 
@@ -4287,7 +4305,8 @@ export class AvPlayerController implements SystemMediaHost {
         // 起播/切画质刚完成、拖拽定位、长按临时倍速或本地离线播放期间不计入永久降画质卡顿
         const inWarmupWindow: boolean = this.loadStartTs > 0 && (now - this.loadStartTs) < 4000;
         if (!this.liveStreamMode && !shouldAllowLocalPlaybackRecoverySkipApi(this.currentDashMode) &&
-          !this.longPressBoostActive && PrefsStore.settings().autoDowngradeStutter &&
+          shouldAllowStutterDowngradeNow(this.longPressBoostActive, now, this.longPressBoostReleaseGraceUntilTs) &&
+          PrefsStore.settings().autoDowngradeStutter &&
           this.currentState === 'playing' && !this.seekPending && !inWarmupWindow) {
           this.stallTimestamps.push(now);
           const recent: number[] = [];
@@ -6903,6 +6922,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.clearPauseVerifyWatchdog();
     this.resetSpeedTransitionState();
     this.longPressBoostActive = false;
+    this.longPressBoostReleaseGraceUntilTs = 0;
+    this.postResetDirtySpeedPending = false;
     const teardownSideTasks: Promise<void> = (async () => {
       await this.stopPiP();
       this.pipCtrl = null;

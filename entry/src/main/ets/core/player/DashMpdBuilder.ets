@@ -38,6 +38,7 @@ import {
   shouldBreakSlowPrewarmWait,
   shouldPromoteRollingForegroundSession
 } from './DashStreamCachePolicy';
+import { shouldResumeSerialAfterBtrYield } from './PlaybackTransport';
 
 function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;')
@@ -387,6 +388,7 @@ interface DashProxySession {
 interface BtrTailOutcome {
   completed: boolean;
   nextStart: number;
+  yielded: boolean;
 }
 
 interface BoundedChunkResult {
@@ -4028,7 +4030,7 @@ export class LocalMpdServer {
     const rawPool: string[] = plan.multiCdn ? NetUtil.expandBtrCdnUrls(urls) : urls.slice();
     const pool: string[] = rawPool.length > 0 ? rawPool : urls.slice();
     if (pool.length === 0 || tailEnd < tailStart) {
-      return { completed: tailEnd < tailStart, nextStart: tailEnd < tailStart ? (tailEnd + 1) : -1 };
+      return { completed: tailEnd < tailStart, nextStart: tailEnd < tailStart ? (tailEnd + 1) : -1, yielded: false };
     }
 
     const totalBytes: number = tailEnd - tailStart + 1;
@@ -4435,7 +4437,7 @@ export class LocalMpdServer {
         sess.upstreamErrors += 1;
       }
       this.recordUpstreamFailure();
-      return { completed: false, nextStart: -1 };
+      return { completed: false, nextStart: -1, yielded: false };
     }
     const elapsedTotalMs: number = Math.max(1, Date.now() - btrStartMs);
     if (totalBytesDelivered >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
@@ -4444,13 +4446,13 @@ export class LocalMpdServer {
         ' ms=' + String(elapsedTotalMs) + ' kbps=' + String(kbps));
     }
     if (nextCommitIdx >= totalChunks) {
-      return { completed: true, nextStart: tailEnd + 1 };
+      return { completed: true, nextStart: tailEnd + 1, yielded: false };
     }
     if (yieldedToSerial && !abortedAll && !isConnDead() && !writer.hasError()) {
       const resumedStart: number = Math.min(tailEnd + 1, tailStart + nextCommitIdx * plan.sliceBytes);
-      return { completed: resumedStart > tailEnd, nextStart: resumedStart };
+      return { completed: resumedStart > tailEnd, nextStart: resumedStart, yielded: true };
     }
-    return { completed: false, nextStart: -1 };
+    return { completed: false, nextStart: -1, yielded: false };
   }
 
   /**
@@ -4505,7 +4507,7 @@ export class LocalMpdServer {
         if (btrOutcome.completed) {
           return true;
         }
-        if (btrOutcome.nextStart > curStart && btrOutcome.nextStart <= tailEnd &&
+        if (shouldResumeSerialAfterBtrYield(btrOutcome.yielded, btrOutcome.nextStart, curStart, tailEnd) &&
           !isConnDead() && !writer.hasError()) {
           curStart = btrOutcome.nextStart;
           continue;
