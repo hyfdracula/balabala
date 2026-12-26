@@ -122,7 +122,14 @@ export function resolveSubReplyFabSizeVp(compact: boolean): number {
   return compact ? 46 : 52;
 }
 
-/** 计算楼中楼列表底部安全留白：悬浮按钮模式下多预留圆钮避让区，确保最后一条回复可完整滚出不被圆钮遮住。 */
+/**
+ * 计算楼中楼列表末尾防圆钮遮挡留白（必须挂载在末尾 `ListItem` 页脚内，严禁放上 `List` 容器自身）：
+ * - 悬浮按钮模式下多预留圆钮避让区，确保最后一条回复可完整滚出不被圆钮遮住；
+ * - 鸿蒙 API 26 实测硬边界：`List.padding({ bottom: N })` 与 `List.contentEndOffset(N)` 均会将 `List` 的可见视口/裁剪边界
+ *   向上收缩 N vp，导致 `fab` 模式下在半模态底部出现约 96vp 的全宽水平裁剪空白带，透出半模态液态玻璃模糊形成「长方形模糊安全区遮挡」；
+ * - 正确做法是保持 `List` 自身 `padding.bottom = 0` 且不设 `contentEndOffset`，把本值放进末尾页脚 `ListItem` 内部留白
+ *   （对齐播放页主评论区 `PlayerCommentTab`），既保证滚屏期间评论通透铺满到底边，又保证滑到底时末条完整露出。
+ */
 export function resolveSubReplyListBottomPadVp(
   raw: string | undefined | null,
   compact: boolean,
@@ -134,6 +141,25 @@ export function resolveSubReplyListBottomPadVp(
   const safeInset: number = (Number.isFinite(bottomInset) && bottomInset > 0) ? Math.round(bottomInset) : 0;
   const minPad: number = compact ? 68 : 78;
   return Math.max(minPad, safeInset + (compact ? 60 : 68));
+}
+
+/** 计算详情页（动态/专栏）主评论区悬浮圆形写评论按钮边长（与播放页/动态详情保持统一比例）。 */
+export function resolveDetailCommentFabSizeVp(winHeightVp: number): number {
+  return (Number.isFinite(winHeightVp) && winHeightVp > 100 && winHeightVp <= 460) ? 46 : 56;
+}
+
+/** 计算详情页（动态/专栏）主评论区悬浮圆形写评论按钮边缘锚定位置（兼容智感握持左右镜像）。 */
+export function resolveDetailCommentFabSideOffsetVp(winHeightVp: number): number {
+  return (Number.isFinite(winHeightVp) && winHeightVp > 100 && winHeightVp <= 460) ? 12 : 16;
+}
+
+/** 计算详情页（动态/专栏）主评论区悬浮圆形写评论按钮底部安全偏移。 */
+export function resolveDetailCommentFabBottomOffsetVp(winHeightVp: number, bottomInset: number = 0): number {
+  const safeInset: number = (Number.isFinite(bottomInset) && bottomInset > 0) ? bottomInset : 0;
+  if (Number.isFinite(winHeightVp) && winHeightVp > 100 && winHeightVp <= 460) {
+    return Math.max(10, safeInset + 8);
+  }
+  return safeInset + 16;
 }
 
 /** 智感握持左手镜像判定：与播放页主评论区悬浮按钮保持完全一致的左右锚点规则。 */

@@ -400,6 +400,126 @@ export function appendUniqueId(ids: string[], key: string): string[] {
   return ids.concat([key]);
 }
 
+export const COMMENT_FOLD_LINES_DEFAULT: number = 6;
+export const COMMENT_FOLD_CHARS_PER_LINE_DEFAULT: number = 20;
+
+export interface CommentFoldDecision {
+  shouldFold: boolean;
+  maxLines: number;
+  showToggle: boolean;
+}
+
+/** Normalize persisted comment fold lines setting (0 = off, otherwise clamped to [1, 20]). */
+export function normalizeCommentFoldLines(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return COMMENT_FOLD_LINES_DEFAULT;
+  }
+  const n: number = Math.floor(raw);
+  if (n <= 0) {
+    return 0;
+  }
+  return Math.min(20, n);
+}
+
+/**
+ * Estimate full-width character capacity per line from available comment text width.
+ * Applies a 0.90 wrap efficiency factor so CJK punctuation and word-wrap slack do not under-estimate lines.
+ */
+export function estimateCommentCharsPerLine(textAreaWidthVp: number, fontSizeFp: number = 14): number {
+  const safeFont: number = Number.isFinite(fontSizeFp) && fontSizeFp > 0 ? fontSizeFp : 14;
+  if (!Number.isFinite(textAreaWidthVp) || textAreaWidthVp <= 0) {
+    return COMMENT_FOLD_CHARS_PER_LINE_DEFAULT;
+  }
+  const rawCap: number = Math.floor((textAreaWidthVp / safeFont) * 0.90);
+  return Math.max(14, Math.min(48, rawCap));
+}
+
+/**
+ * Estimate visual rendered line count of a comment body for folding checks:
+ * - Normalizes CRLF/CR to LF and accumulates wrapped lines per paragraph;
+ * - Counts Bilibili `[emote]` inline tokens by icon width (~1.55 CJK widths) instead of raw bracket string length;
+ * - Counts UTF-16 surrogate pairs and BMP symbol/emoji ranges (`0x2600..0x27BF`) by graphic width (~1.15),
+ *   skipping variation selectors (`0xFE0E`/`0xFE0F`) and ZWJ (`0x200D`);
+ * - Counts ASCII half-width chars as ~0.55 and full-width/CJK chars as 1.0.
+ */
+export function estimateCommentVisualLines(content: string, charsPerLine: number = COMMENT_FOLD_CHARS_PER_LINE_DEFAULT): number {
+  if (content === '') {
+    return 0;
+  }
+  const safeCap: number = Number.isFinite(charsPerLine) && charsPerLine >= 8
+    ? charsPerLine
+    : COMMENT_FOLD_CHARS_PER_LINE_DEFAULT;
+  const normalized: string = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const paras: string[] = normalized.split('\n');
+  let totalLines: number = 0;
+  for (let p = 0; p < paras.length; p++) {
+    const line: string = paras[p];
+    if (line.length === 0) {
+      totalLines += 1;
+      continue;
+    }
+    let widthUnits: number = 0;
+    let i: number = 0;
+    while (i < line.length) {
+      const ch: number = line.charCodeAt(i);
+      if (ch === 91) {
+        const closeIdx: number = line.indexOf(']', i + 1);
+        if (closeIdx > i + 1 && closeIdx - i <= 24) {
+          const inner: string = line.substring(i + 1, closeIdx);
+          if (inner.indexOf('[') < 0 && inner.indexOf(' ') < 0 && inner.indexOf('\t') < 0) {
+            widthUnits += 1.55;
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+      }
+      if (ch >= 0xD800 && ch <= 0xDBFF && i + 1 < line.length) {
+        const low: number = line.charCodeAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          widthUnits += 1.15;
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === 0xFE0F || ch === 0xFE0E || ch === 0x200D) {
+        i += 1;
+        continue;
+      }
+      if (ch >= 0x2600 && ch <= 0x27BF) {
+        widthUnits += 1.15;
+        i += 1;
+        continue;
+      }
+      widthUnits += ch <= 0x007F ? 0.55 : 1.0;
+      i += 1;
+    }
+    totalLines += Math.max(1, Math.ceil(widthUnits / safeCap));
+  }
+  return totalLines;
+}
+
+/**
+ * Resolve comment fold state for a given configured line limit, expanded flag, and line width capacity.
+ */
+export function resolveCommentFoldDecision(
+  content: string,
+  foldLinesRaw: number,
+  expanded: boolean,
+  charsPerLine: number = COMMENT_FOLD_CHARS_PER_LINE_DEFAULT
+): CommentFoldDecision {
+  const foldLines: number = normalizeCommentFoldLines(foldLinesRaw);
+  if (foldLines <= 0) {
+    return { shouldFold: false, maxLines: 0, showToggle: false };
+  }
+  const overflow: boolean = estimateCommentVisualLines(content, charsPerLine) > foldLines;
+  const shouldFold: boolean = overflow && !expanded;
+  return {
+    shouldFold: shouldFold,
+    maxLines: shouldFold ? foldLines : 0,
+    showToggle: overflow
+  };
+}
+
 /** Check whether a comment text exceeds the collapsed display threshold. */
 export function isLongCommentText(content: string): boolean {
   if (content.length > 135) {

@@ -92,10 +92,14 @@ import {
 } from '../../core/comment/SubReplyInputPolicy';
 import {
   buildCommentUpSpaceRoute,
+  CommentFoldDecision,
   CommentJumpMatch,
   computeSubReplyTargetListIndex,
+  estimateCommentCharsPerLine,
+  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
-  SUB_REPLY_SORT_DEFAULT
+  SUB_REPLY_SORT_DEFAULT,
+  toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -371,6 +375,7 @@ export struct MessagesPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
@@ -437,6 +442,7 @@ export struct MessagesPage {
   @State private threadError: string = '';
   @State private threadRoot: CommentItem | null = null;
   @State private threadReplies: CommentItem[] = [];
+  @State private expandedThreadCommentIds: string[] = [];
   @State private threadSubLoading: boolean = false;
   @State private threadLoadingMore: boolean = false;
   @State private threadHasMore: boolean = false;
@@ -1241,11 +1247,38 @@ export struct MessagesPage {
     Toast.info('该通知暂不支持直接跳转原内容');
   }
 
+  private isThreadCommentExpanded(key: string): boolean {
+    return this.expandedThreadCommentIds.indexOf(key) >= 0;
+  }
+
+  private toggleThreadCommentExpanded(key: string): void {
+    Haptics.tick();
+    this.expandedThreadCommentIds = toggleIdInList(this.expandedThreadCommentIds, key);
+  }
+
+  private threadCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.threadCommentSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private threadCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isThreadCommentExpanded('msub_' + c.rpid),
+      this.threadCommentCharsPerLine()
+    );
+  }
+
   private openQuickCommentDrawer(m: MessageFeedItem, jump: CommentJumpTarget): void {
     const seq: number = ++this.threadReqSeq;
     this.threadSourceMsg = m;
     this.threadRoot = null;
     this.threadReplies = [];
+    this.expandedThreadCommentIds = [];
     this.threadError = '';
     this.threadLoading = true;
     this.threadSubLoading = false;
@@ -1743,6 +1776,7 @@ export struct MessagesPage {
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
+                    maxLinesVal: this.threadCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
@@ -1758,6 +1792,17 @@ export struct MessagesPage {
                       });
                     }
                   })
+                  if (this.threadCommentFold(c).showToggle) {
+                    Text(this.isThreadCommentExpanded('msub_' + c.rpid) ? '收起' : '展开全文')
+                      .id('msg_sub_comment_fold_btn_' + c.rpid)
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .padding({ top: 4, bottom: 4, right: 8 })
+                      .onClick(() => {
+                        this.toggleThreadCommentExpanded('msub_' + c.rpid);
+                      })
+                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -1878,20 +1923,30 @@ export struct MessagesPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isThreadCommentExpanded('msub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.threadCommentCharsPerLine() + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
 
           if (this.threadReplies.length > 0) {
             ListItem() {
-              Row() {
-                if (this.threadLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(this.pal.accent)
-                } else if (!this.threadHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+              Column() {
+                Row() {
+                  if (this.threadLoadingMore) {
+                    LoadingProgress().width(18).height(18).color(this.pal.accent)
+                  } else if (!this.threadHasMore) {
+                    Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+                  }
                 }
+                .width('100%')
+                .height(36)
+                .justifyContent(FlexAlign.Center)
               }
               .width('100%')
-              .height(36)
-              .justifyContent(FlexAlign.Center)
+              .padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isThreadCompactViewport(), this.bottomInset) })
+            }
+          } else {
+            ListItem() {
+              Column()
+                .width('100%')
+                .height(resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isThreadCompactViewport(), this.bottomInset))
             }
           }
         }
@@ -1899,7 +1954,7 @@ export struct MessagesPage {
         .width('100%')
         .padding({
           top: 0,
-          bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isThreadCompactViewport(), this.bottomInset)
+          bottom: 0
         })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)

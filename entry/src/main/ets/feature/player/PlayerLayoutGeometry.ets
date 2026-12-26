@@ -24,6 +24,10 @@ import {
 } from './PlayerControlLayout';
 import { CutoutRectVp, WindowCutoutSnapshot } from '../../common/SafeArea';
 import {
+  NonFsFillAdaptiveStageResult,
+  resolveNonFullscreenFillAdaptiveStageHeight
+} from './PlayerAspectFillRules';
+import {
   PortraitStageExpandBounds,
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds
@@ -117,6 +121,10 @@ export interface PlayerViewport {
   bottomDualPanel?: boolean;
   /** 暂停态评论区上滑收起视频的连续过渡进度 [0, 1]（0 = 完整展开，1 = 48vp 紧凑顶栏；未传时按 videoCollapsed 布尔回落） */
   videoCollapseProgress?: number;
+  /** 当前视频画面比例模式（'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'），仅 'fill' 在非全屏横屏自适应时生效 */
+  aspectMode?: string;
+  /** 是否开启「非全屏填充自适应视窗（仅横屏生效）」（默认 true，仅 aspectMode === 'fill' 时介入） */
+  nonFsFillAdaptiveEnabled?: boolean;
 }
 
 export const COLLAPSED_STAGE_HEIGHT_VP: number = VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
@@ -315,9 +323,33 @@ export function geoEffectiveStageW(vp: PlayerViewport): number {
   return winW;
 }
 
+/**
+ * 非全屏竖向堆叠布局下的基础视频舞台高度（不含竖屏下拉放大与暂停收起）：
+ * - 默认沿用 16:9 `geoPortraitStageHeight`；
+ * - 当 `aspectMode === 'fill'` 且开启「非全屏填充自适应视窗」时，仅对严格横屏内容按真实片源比例自适应视窗高度；
+ * - 竖屏/方形内容与非 fill 模式严格维持原 16:9 基础高度。
+ */
+export function geoBasePortraitStageHeight(vp: PlayerViewport): number {
+  const defaultH: number = geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+  const adapted: NonFsFillAdaptiveStageResult = resolveNonFullscreenFillAdaptiveStageHeight({
+    winW: vp.winW,
+    winH: vp.winH,
+    topInset: vp.topInset,
+    default16x9H: defaultH,
+    isFullscreen: vp.isFullscreen,
+    isWideSplit: geoIsWideSplitLayout(vp),
+    audioOnlyMode: vp.audioOnlyMode === true,
+    videoW: vp.videoW,
+    videoH: vp.videoH,
+    aspectMode: vp.aspectMode !== undefined ? vp.aspectMode : 'fit',
+    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false
+  });
+  return adapted.stageH;
+}
+
 /** 计算当前视口下竖屏视频下拉放大舞台的安全上下界（纯函数，复用于几何与手势解算）。 */
 export function geoPortraitStageExpandBounds(vp: PlayerViewport): PortraitStageExpandBounds {
-  const normalH: number = geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+  const normalH: number = geoBasePortraitStageHeight(vp);
   return resolvePortraitStageExpandBounds({
     winW: vp.winW,
     winH: vp.winH,
@@ -364,7 +396,7 @@ export function geoIsVideoCollapsedActive(vp: PlayerViewport, videoCollapsed: bo
 /** 计算当前视口下评论区暂停态收起视频的安全高度边界（纯函数，复用于几何与手势解算）。 */
 export function geoVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds {
   return resolveVideoCollapseBounds({
-    normalH: geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset),
+    normalH: geoBasePortraitStageHeight(vp),
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
     isLive: vp.isLive
@@ -521,7 +553,21 @@ export function geoEstimatedPortraitPanelHeight(vp: PlayerViewport): number {
   }
   const w: number = vp.panelWinW > 100 ? vp.panelWinW : safeWinW(vp, 390);
   const h: number = vp.panelWinH > 100 ? vp.panelWinH : 844;
-  return Math.max(0, h - vp.topInset - geoPortraitStageHeight(w, h, vp.topInset));
+  const defaultH: number = geoPortraitStageHeight(w, h, vp.topInset);
+  const adapted: NonFsFillAdaptiveStageResult = resolveNonFullscreenFillAdaptiveStageHeight({
+    winW: w,
+    winH: h,
+    topInset: vp.topInset,
+    default16x9H: defaultH,
+    isFullscreen: false,
+    isWideSplit: false,
+    audioOnlyMode: vp.audioOnlyMode === true,
+    videoW: vp.videoW,
+    videoH: vp.videoH,
+    aspectMode: vp.aspectMode !== undefined ? vp.aspectMode : 'fit',
+    adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false
+  });
+  return Math.max(0, h - vp.topInset - adapted.stageH);
 }
 
 /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）。 */
@@ -1083,6 +1129,8 @@ export interface PlayerPanelMetricsInput {
   wideSplitRatio?: number;
   portraitSplitRatio?: number;
   dragStageWidthVp?: number;
+  aspectMode?: string;
+  nonFsFillAdaptiveEnabled?: boolean;
 }
 
 export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): PlayerPanelMetrics {
@@ -1105,7 +1153,9 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     largeScreen: input.largeScreen,
     wideSplitRatio: input.wideSplitRatio,
     portraitSplitRatio: input.portraitSplitRatio,
-    dragStageWidthVp: input.dragStageWidthVp
+    dragStageWidthVp: input.dragStageWidthVp,
+    aspectMode: input.aspectMode,
+    nonFsFillAdaptiveEnabled: input.nonFsFillAdaptiveEnabled
   };
   const wideSplit: boolean = geoIsWideSplitLayout(vp);
   const bottomDual: boolean = geoIsBottomDualColumnEligible(vp, input.dualSettingOn, input.hasCommentsTab);

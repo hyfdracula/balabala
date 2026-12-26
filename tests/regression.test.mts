@@ -944,6 +944,7 @@ import {
   applyOptimisticCommentLike,
   buildLocalBlocklistSnapshot,
   buildSubReplyPreviewStateSig,
+  COMMENT_FOLD_LINES_DEFAULT,
   COMMENT_SUB_PREVIEW_DEFAULT,
   COMMENT_SUB_PREVIEW_MAX,
   COMMENT_SUB_PREVIEW_OFF,
@@ -954,6 +955,8 @@ import {
   diffLocalBlocklistSnapshots,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
+  estimateCommentCharsPerLine,
+  estimateCommentVisualLines,
   formatSubReplyAiFoldText,
   formatSubReplyContent,
   formatSubReplyEntryLabel,
@@ -967,6 +970,7 @@ import {
   MAX_CONSECUTIVE_EMPTY_SUB_PAGES,
   mergeCommentListsPreferringSubReplies,
   mergeUniqueComments,
+  normalizeCommentFoldLines,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode,
   prependCommentIfMissing,
@@ -974,6 +978,7 @@ import {
   removeCommentByRpid,
   resolveAnchoredSubReplySort,
   resolveCommentDeleteTarget,
+  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
   resolveEffectiveSubReplySort,
   resolveMainCommentFirstPageState,
@@ -1082,6 +1087,9 @@ import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
   normalizeSubReplyInputMode,
+  resolveDetailCommentFabBottomOffsetVp,
+  resolveDetailCommentFabSideOffsetVp,
+  resolveDetailCommentFabSizeVp,
   resolveSubReplyBackStep,
   resolveSubReplyEmptyHint,
   resolveSubReplyFabAnchorLeft,
@@ -1702,10 +1710,14 @@ import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.
 import {
   isPlayerSessionContentSwitch,
   playerComputeFlyerTransform,
+  playerComputeHeroStageRect,
   playerComputeSlideSeekDeltaMs,
   playerPickAsrAudioCandidates,
   playerPickAsrAudioUrls,
   playerPlanCommentTimestampJump,
+  playerResolveLiveStageCoverFit,
+  playerResolveStageCoverLayout,
+  playerShouldHideStageCoverForFlyer,
   resolvePlayerOwnerProfile,
   resolvePlayerSessionSpeedPolicy
 } from '../entry/src/main/ets/feature/player/PlayerPureHelpers.ets';
@@ -1736,10 +1748,23 @@ import {
   VERTICAL_LANDSCAPE_FS_BTN_DEFAULT
 } from '../entry/src/main/ets/feature/player/PlayerFsOrientSwitchRules.ets';
 import {
+  formatAspectModeAppliedToast,
+  formatAspectToolboxStatusHint,
+  formatNonFsFillAdaptiveSubtitle,
+  isNonFullscreenPortraitFillGuarded,
+  isStrictLandscapeContent,
+  NON_FS_FILL_ADAPTIVE_COMPACT_MIN_HEIGHT_VP,
+  NON_FS_FILL_ADAPTIVE_MIN_HEIGHT_VP,
+  PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT,
+  resolveNonFullscreenEffectiveAspectMode,
+  resolveNonFullscreenFillAdaptiveStageHeight
+} from '../entry/src/main/ets/feature/player/PlayerAspectFillRules.ets';
+import {
   DUAL_SPLIT_DEFAULT_RATIO,
   DUAL_SPLIT_DRAG_MIN_LEFT_VP,
   DUAL_SPLIT_DRAG_MIN_RIGHT_VP,
   geoActivePortraitStageHeight,
+  geoBasePortraitStageHeight,
   geoBottomDualAreaHeight,
   geoBottomDualAreaTop,
   geoBottomDualBounds,
@@ -1748,6 +1773,7 @@ import {
   geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
+  geoEstimatedPortraitPanelHeight,
   geoFormatSplitRatioText,
   geoFsClockFloatingCornerInsets,
   geoFsClockFloatingInsets,
@@ -4281,6 +4307,79 @@ describe('Unified CommentThreadHelpers (Player / Story / Dynamic / Article)', ()
     assert.deepEqual(toggleIdInList(['a', 'b'], 'a'), ['b']);
     assert.equal(isLongCommentText('a'.repeat(140)), true);
     assert.equal(isLongCommentText('short'), false);
+  });
+
+  it('resolves comment fold decisions across fold line settings, multi-paragraph wraps, emotes, emojis, and viewport widths', () => {
+    assert.equal(normalizeCommentFoldLines(NaN), COMMENT_FOLD_LINES_DEFAULT);
+    assert.equal(normalizeCommentFoldLines(0), 0);
+    assert.equal(normalizeCommentFoldLines(-3), 0);
+    assert.equal(normalizeCommentFoldLines(6.9), 6);
+    assert.equal(normalizeCommentFoldLines(99), 20);
+
+    // Viewport-derived chars per line: phone (~300vp -> 19), narrow (~220vp -> 14), tablet (~550vp -> 35)
+    assert.equal(estimateCommentCharsPerLine(300, 14), 19);
+    assert.equal(estimateCommentCharsPerLine(220, 14), 14);
+    assert.equal(estimateCommentCharsPerLine(550, 14), 35);
+    assert.equal(estimateCommentCharsPerLine(0, 14), 20);
+
+    // Empty and exact 6 lines do not fold; 7 lines folds at default 6 lines
+    assert.equal(estimateCommentVisualLines('', 19), 0);
+    const sixShortLines = '1\n2\n3\n4\n5\n6';
+    const sevenShortLines = '1\n2\n3\n4\n5\n6\n7';
+    assert.deepEqual(resolveCommentFoldDecision(sixShortLines, 6, false, 19), {
+      shouldFold: false,
+      maxLines: 0,
+      showToggle: false
+    });
+    assert.deepEqual(resolveCommentFoldDecision(sevenShortLines, 6, false, 19), {
+      shouldFold: true,
+      maxLines: 6,
+      showToggle: true
+    });
+    // Expanded state lifts maxLines to 0 while keeping the toggle visible for collapsing
+    assert.deepEqual(resolveCommentFoldDecision(sevenShortLines, 6, true, 19), {
+      shouldFold: false,
+      maxLines: 0,
+      showToggle: true
+    });
+
+    // Setting foldLines=0 disables folding completely
+    assert.deepEqual(resolveCommentFoldDecision(sevenShortLines, 0, false, 19), {
+      shouldFold: false,
+      maxLines: 0,
+      showToggle: false
+    });
+
+    // Setting foldLines=4 folds a 5-line comment (which legacy fixed-6 threshold missed)
+    const fiveShortLines = 'a\nb\nc\nd\ne';
+    assert.deepEqual(resolveCommentFoldDecision(fiveShortLines, 4, false, 19), {
+      shouldFold: true,
+      maxLines: 4,
+      showToggle: true
+    });
+
+    // Multi-paragraph wrapped Chinese text (total < 135 chars, 3 paras x 40 chars = 9 wrapped lines on phone)
+    const threeLongParas = '\u6d4b'.repeat(40) + '\n' + '\u8bc4'.repeat(40) + '\n' + '\u8bba'.repeat(40);
+    assert.equal(threeLongParas.length < 135, true);
+    assert.equal(resolveCommentFoldDecision(threeLongParas, 6, false, 19).shouldFold, true);
+    // On tablet reading width (35 chars/line), 3 paras x 40 chars = 6 lines -> no false fold toggle
+    assert.equal(resolveCommentFoldDecision(threeLongParas, 6, false, 35).shouldFold, false);
+
+    // Mixed Chinese + Bilibili inline emotes + Unicode BMP/surrogate emojis (matching issue #665 report)
+    const emoteBurst = ('\u6765\u90fd\u6765\u4e86\u987a\u624b\u4fee\u51e0\u5c42\u26cf\u26cf\u26cf').repeat(9) +
+      '[\u751f\u6c14][\u751f\u6c14][\u751f\u6c14]\uD83E\uDDF1\uD83E\uDDF1\uD83E\uDDF1' +
+      '\u6240\u6709\u4fa6\u63a2\u7acb\u523b\u56de\u6765\u4fee\u957f\u57ce';
+    assert.equal(estimateCommentVisualLines(emoteBurst, 19) > 6, true);
+    assert.deepEqual(resolveCommentFoldDecision(emoteBurst, 6, false, 19), {
+      shouldFold: true,
+      maxLines: 6,
+      showToggle: true
+    });
+
+    // Pure bracket emote short comment should not over-count raw token length as 10+ chars
+    const shortEmotes = '[\u70ed\u8bcd\u7cfb\u5217_\u77e5\u8bc6\u589e\u52a0]'.repeat(15);
+    assert.equal(shortEmotes.length > 135, true);
+    assert.equal(resolveCommentFoldDecision(shortEmotes, 6, false, 19).shouldFold, false);
   });
 });
 
@@ -22304,7 +22403,7 @@ describe('Suite 113: Playback Toast Hints Switch & Channel Gating (#473)', () =>
     assert.equal(playerSrc.includes("Toast.playerInfo(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕')"), true);
     assert.equal(storySrc.includes("Toast.playerInfo(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕')"), true);
     assert.equal(liveSrc.includes("Toast.playerInfo('直播流波动，正在自动重连...')"), true);
-    assert.equal(liveSrc.includes("Toast.playerInfo('画面比例：' + aspectLabelOf(m))"), true, '#475 aspect-ratio toast in LivePlayerPage must obey #473 playback toast channel');
+    assert.equal(liveSrc.includes('Toast.playerInfo(formatAspectModeAppliedToast('), true, '#475 aspect-ratio toast in LivePlayerPage must obey #473 playback toast channel');
     assert.equal(pipSrc.includes("Toast.playerInfo('小窗空降已跳过：' + s.label)"), true);
     assert.equal(audioMgrSrc.includes("Toast.playerInfo('定时关闭时间到，已暂停音频')"), true);
     assert.equal(audioPageSrc.includes("Toast.playerOk('倍速已设为 ' + String(sp) + 'x')"), true);
@@ -22453,7 +22552,7 @@ describe('Suite 114: LivePlayerPage & StoryCommentSheet Real-Time Viewport Sync,
     // Stage geometry, renderVideoBox, fullscreen transition, rotation guard & PiP dimension restoration
     assert.equal(liveSrc.includes('return geoEffectiveStageW(this.viewportSnapshot());'), true);
     assert.equal(liveSrc.includes('return geoEffectiveStageH(this.viewportSnapshot());'), true);
-    assert.equal(liveSrc.includes('computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode)'), true);
+    assert.equal(liveSrc.includes('computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode())'), true);
     assert.equal(liveSrc.includes('this.syncStageDimensions();'), true);
     assert.equal(liveSrc.includes('Adaptive.refreshFromWindow(true);'), true);
     assert.equal(liveSrc.includes('adoptedHandoff.ctrl.getVideoWidth()'), true);
@@ -51356,5 +51455,644 @@ describe('Suite 271: Long-Press Speed HUD Size, Content & Hold-Phase Auto-Hide (
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 272: Non-Fullscreen Fill Adaptive Viewport & Landscape-Only Guard (#663)
+// ============================================================================
+describe('Suite 272: Non-Fullscreen Fill Adaptive Viewport & Landscape-Only Guard (#663)', () => {
+  it('classifies strict landscape vs portrait/square content and shields non-fullscreen portrait/square from fill crop', () => {
+    assert.equal(PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT, true);
+
+    assert.equal(isStrictLandscapeContent(2560, 1080), true);
+    assert.equal(isStrictLandscapeContent(2160, 1080), true);
+    assert.equal(isStrictLandscapeContent(1920, 1080), true);
+    assert.equal(isStrictLandscapeContent(1920, 1200), true);
+    assert.equal(isStrictLandscapeContent(1440, 1080), true);
+    assert.equal(isStrictLandscapeContent(1350, 1080), true);
+
+    assert.equal(isStrictLandscapeContent(1080, 1080), false);
+    assert.equal(isStrictLandscapeContent(1020, 1000), false);
+    assert.equal(isStrictLandscapeContent(1080, 1350), false);
+    assert.equal(isStrictLandscapeContent(1080, 1440), false);
+    assert.equal(isStrictLandscapeContent(1080, 1920), false);
+    assert.equal(isStrictLandscapeContent(0, 0), false);
+    assert.equal(isStrictLandscapeContent(Number.NaN, 1080), false);
+
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1080, videoH: 1920, adaptiveFillEnabled: true
+    }), 'fit');
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1080, videoH: 1080, adaptiveFillEnabled: true
+    }), 'fit');
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 0, videoH: 0, adaptiveFillEnabled: true
+    }), 'fit');
+    assert.equal(isNonFullscreenPortraitFillGuarded('fill', false, 1080, 1920, true), true);
+    assert.equal(isNonFullscreenPortraitFillGuarded('fill', false, 1440, 1080, true), false);
+
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1440, videoH: 1080, adaptiveFillEnabled: true
+    }), 'fill');
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 2560, videoH: 1080, adaptiveFillEnabled: true
+    }), 'fill');
+
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: true, videoW: 1080, videoH: 1920, adaptiveFillEnabled: true
+    }), 'fill');
+
+    assert.equal(resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1080, videoH: 1920, adaptiveFillEnabled: false
+    }), 'fill');
+
+    for (const m of ['fit', 'stretch', '16:9', '4:3', '1:1']) {
+      assert.equal(resolveNonFullscreenEffectiveAspectMode({
+        aspectMode: m, isFullscreen: false, videoW: 1080, videoH: 1920, adaptiveFillEnabled: true
+      }), m);
+    }
+  });
+
+  it('adapts non-fullscreen viewport height strictly for landscape fill across phone, foldable, tablet and compact screens', () => {
+    const makeSlabVp = (videoW: number, videoH: number, aspectMode: string, adaptiveOn: boolean = true, extra: Record<string, unknown> = {}) => ({
+      winW: 390, winH: 844, stageW: 390, stageH: 219, panelWinW: 390, panelWinH: 844,
+      topInset: 40, isFullscreen: false, isLive: false, videoW, videoH, largeScreen: false,
+      aspectMode, nonFsFillAdaptiveEnabled: adaptiveOn,
+      ...extra
+    });
+
+    const vp43 = makeSlabVp(1440, 1080, 'fill');
+    assert.equal(geoBasePortraitStageHeight(vp43), 293);
+    assert.equal(geoEffectiveStageH(vp43), 293);
+    assert.equal(geoActivePortraitStageHeight(vp43, false), 293);
+    assert.equal(geoVideoCollapseBounds(vp43).normalH, 293);
+    assert.equal(geoEstimatedPortraitPanelHeight(vp43), 844 - 40 - 293);
+    const box43 = computeVideoRenderBox(390, 293, 1440, 1080, 'fill');
+    assert.equal(box43.h, 293);
+    assert.ok(box43.w >= 390 && box43.w <= 392, '4:3 adaptive fill must fill full width with <=2vp rounding only');
+
+    assert.equal(geoEffectiveStageH(makeSlabVp(1920, 1200, 'fill')), 244);
+    assert.equal(geoEffectiveStageH(makeSlabVp(1920, 1080, 'fill')), 219);
+    assert.equal(geoEffectiveStageH(makeSlabVp(2160, 1080, 'fill')), 195);
+    const vp219 = makeSlabVp(2560, 1080, 'fill');
+    assert.equal(geoEffectiveStageH(vp219), 165);
+    const box219 = computeVideoRenderBox(390, 165, 2560, 1080, 'fill');
+    assert.equal(box219.h, 165);
+    assert.ok(box219.w >= 390 && box219.w <= 392, '21:9 adaptive fill must fill full width with <=2vp rounding only');
+    assert.equal(geoVideoCollapseBounds(vp219).normalH, 165);
+
+    const ultraRes = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 390, winH: 844, topInset: 40, default16x9H: 219,
+      isFullscreen: false, isWideSplit: false, videoW: 3840, videoH: 1080,
+      aspectMode: 'fill', adaptiveFillEnabled: true
+    });
+    assert.equal(ultraRes.active, true);
+    assert.equal(ultraRes.clampedMin, true);
+    assert.equal(ultraRes.stageH, NON_FS_FILL_ADAPTIVE_MIN_HEIGHT_VP);
+
+    assert.equal(geoEffectiveStageH(makeSlabVp(1440, 1080, 'fit')), 219);
+    assert.equal(geoEffectiveStageH(makeSlabVp(1440, 1080, 'fill', false)), 219);
+    assert.equal(geoEffectiveStageH(makeSlabVp(1440, 1080, 'fill', true, { audioOnlyMode: true })), 219);
+
+    const portNormal = makeSlabVp(1080, 1920, 'fill', true, { portraitStageExpanded: false });
+    assert.equal(geoBasePortraitStageHeight(portNormal), 219);
+    assert.equal(geoEffectiveStageH(portNormal), 219);
+    const portEffMode = resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1080, videoH: 1920, adaptiveFillEnabled: true
+    });
+    assert.deepEqual(computeVideoRenderBox(390, 219, 1080, 1920, portEffMode), { w: 123, h: 219 });
+
+    const portExp = makeSlabVp(1080, 1920, 'fill', true, { portraitStageExpanded: true });
+    assert.equal(geoEffectiveStageH(portExp), 515);
+    assert.deepEqual(computeVideoRenderBox(390, 515, 1080, 1920, portEffMode), { w: 290, h: 515 });
+
+    const sqNormal = makeSlabVp(1080, 1080, 'fill', true, { portraitStageExpanded: false });
+    assert.equal(geoBasePortraitStageHeight(sqNormal), 219);
+    const sqEffMode = resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: 'fill', isFullscreen: false, videoW: 1080, videoH: 1080, adaptiveFillEnabled: true
+    });
+    assert.equal(sqEffMode, 'fit');
+    assert.deepEqual(computeVideoRenderBox(390, 219, 1080, 1080, sqEffMode), { w: 219, h: 219 });
+    const sqExp = makeSlabVp(1080, 1080, 'fill', true, { portraitStageExpanded: true });
+    assert.equal(geoEffectiveStageH(sqExp), 390);
+    assert.deepEqual(computeVideoRenderBox(390, 390, 1080, 1080, sqEffMode), { w: 390, h: 390 });
+
+    const fold219 = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 710, winH: 780, topInset: 38, default16x9H: 390,
+      isFullscreen: false, isWideSplit: false, videoW: 2560, videoH: 1080,
+      aspectMode: 'fill', adaptiveFillEnabled: true
+    });
+    assert.equal(fold219.active, true);
+    assert.equal(fold219.stageH, 300);
+
+    const fold43 = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 710, winH: 780, topInset: 38, default16x9H: 390,
+      isFullscreen: false, isWideSplit: false, videoW: 1440, videoH: 1080,
+      aspectMode: 'fill', adaptiveFillEnabled: true
+    });
+    assert.equal(fold43.active, true);
+    assert.equal(fold43.clampedMax, true);
+    assert.equal(fold43.stageH, 390);
+
+    const compactUltra = resolveNonFullscreenFillAdaptiveStageHeight({
+      winW: 326, winH: 326, topInset: 38, default16x9H: 138,
+      isFullscreen: false, isWideSplit: false, videoW: 3840, videoH: 1080,
+      aspectMode: 'fill', adaptiveFillEnabled: true
+    });
+    assert.equal(compactUltra.stageH, NON_FS_FILL_ADAPTIVE_COMPACT_MIN_HEIGHT_VP);
+
+    const metrics43 = computePlayerPanelMetrics({
+      winW: 390, winH: 844, topInset: 40, bottomInset: 20,
+      isLive: false, videoW: 1440, videoH: 1080, largeScreen: false,
+      dualSettingOn: false, hasCommentsTab: true, aspectMode: 'fill', nonFsFillAdaptiveEnabled: true
+    });
+    assert.equal(metrics43.compactHeight, false);
+    assert.equal(metrics43.shortPanel, false);
+  });
+
+  it('formats transparent toolbox status hints, switch toasts, settings closed-loop & zero Emoji (#663)', () => {
+    assert.equal(formatAspectToolboxStatusHint(1080, 1920, 'fill', false, false, true, false), '1080 \u00D7 1920 \u00B7 非全屏防裁切');
+    assert.equal(formatAspectToolboxStatusHint(1440, 1080, 'fill', false, false, true, false), '1440 \u00D7 1080 \u00B7 视窗自适应');
+    assert.equal(formatAspectToolboxStatusHint(1920, 1080, 'fill', false, false, true, false), '1920 \u00D7 1080');
+    assert.equal(formatAspectToolboxStatusHint(1080, 1920, 'fill', true, false, true, false), '1080 \u00D7 1920');
+
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', false, false, 1080, 1920, true),
+      '画面比例：裁剪填充（非全屏竖屏保持完整画面，全屏后生效）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', false, false, 1440, 1080, true),
+      '画面比例：裁剪填充（已自适应视窗比例）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', true, false, 1080, 1920, true),
+      '画面比例：裁剪填充'
+    );
+    assert.ok(formatNonFsFillAdaptiveSubtitle(true, false).includes('仅对横屏内容自适应调整视窗比例'));
+    assert.ok(formatNonFsFillAdaptiveSubtitle(false, true).includes('16:9'));
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAspectFillRules.ets'), 'utf8');
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const storageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+
+    assert.equal(storageSrc.includes("PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive'"), true);
+    assert.equal(prefsSrc.includes('playerNonFsFillAdaptive: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerNonFsFillAdaptive: true,'), true);
+    assert.equal(prefsSrc.includes("out.playerNonFsFillAdaptive = mergeBool('playerNonFsFillAdaptive', def.playerNonFsFillAdaptive);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);'), true);
+    assert.equal(domainsSrc.includes("'playerNonFsFillAdaptive'"), true);
+    assert.equal(backupSrc.includes("'playerNonFsFillAdaptive'"), true);
+
+    assert.equal(setSrc.includes(".id('settings_nonfs_fill_adaptive_toggle')"), true);
+    assert.equal(setSrc.includes(".id('settings_nonfs_fill_adaptive_toggle_simple')"), true);
+    assert.equal(setSrc.includes(".id('settings_aspect_landscape_row')"), true);
+    assert.equal(setSrc.includes(".id('settings_aspect_portrait_row')"), true);
+    assert.equal(setSrc.includes(".id('settings_lock_aspect_toggle')"), true);
+
+    const regEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_nonfs_fill_adaptive');
+    assert.ok(regEntry, 'sr_player_nonfs_fill_adaptive must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(regEntry!, '非全屏填充', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regEntry!, '视窗比例', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regEntry!, '竖屏裁切', false, false) > 0);
+
+    assert.equal(playerSrc.includes('StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE'), true);
+    assert.equal(playerSrc.includes('this.effectiveRenderAspectMode()'), true);
+    assert.equal(playerSrc.includes('return geoBasePortraitStageHeight(this.layoutVp());'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandHost.poseFor(this.portraitExpandCompositing, this.portraitExpandDragH, this.videoW, this.videoH, this.effectiveRenderAspectMode())'), true);
+    assert.equal(liveSrc.includes('StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE'), true);
+    assert.equal(liveSrc.includes('return geoBasePortraitStageHeight(this.viewportSnapshot());'), true);
+    assert.equal(moreSrc.includes(".id('player_more_aspect_' + m)"), true);
+    assert.equal(moreSrc.includes('formatAspectToolboxStatusHint('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAspectFillRules.ets', rulesSrc],
+      ['PlayerLayoutGeometry.ets', geoSrc],
+      ['StorageKeys.ets', storageSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsDomains.ets', domainsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['SettingsPlayerPages.ets', setSrc],
+      ['SettingsRegistry.ets', regSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 273: Sub-Reply List Footer Spacer (No Bottom Clip/Blur) & Unified Article/Dynamic Floating FAB (#664)
+// ============================================================================
+describe('Suite 273: Sub-reply list footer spacer & unified Article/Dynamic floating comment FAB (#664)', () => {
+  it('computes unified detail-page floating comment FAB size and edge offsets across standard, compact, and invalid viewports', () => {
+    assert.equal(resolveDetailCommentFabSizeVp(844), 56);
+    assert.equal(resolveDetailCommentFabSizeVp(461), 56);
+    assert.equal(resolveDetailCommentFabSizeVp(460), 46);
+    assert.equal(resolveDetailCommentFabSizeVp(360), 46);
+    assert.equal(resolveDetailCommentFabSizeVp(0), 56);
+    assert.equal(resolveDetailCommentFabSizeVp(Number.NaN), 56);
+
+    assert.equal(resolveDetailCommentFabSideOffsetVp(844), 16);
+    assert.equal(resolveDetailCommentFabSideOffsetVp(400), 12);
+    assert.equal(resolveDetailCommentFabSideOffsetVp(Number.NaN), 16);
+
+    assert.equal(resolveDetailCommentFabBottomOffsetVp(844, 28), 44);
+    assert.equal(resolveDetailCommentFabBottomOffsetVp(844, 0), 16);
+    assert.equal(resolveDetailCommentFabBottomOffsetVp(844, -10), 16);
+    assert.equal(resolveDetailCommentFabBottomOffsetVp(400, 20), 28);
+    assert.equal(resolveDetailCommentFabBottomOffsetVp(400, 0), 10);
+  });
+
+  it('places sub-reply bottom FAB clearance inside trailing footer ListItem (never on List.padding.bottom or List.contentEndOffset) across all 6 Lists', () => {
+    const readSrc = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const playerSubSrc = readSrc('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const storySubSrc = readSrc('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyDlgSrc = readSrc('entry/src/main/ets/feature/story/StorySubDialogView.ets');
+    const dynSrc = readSrc('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const artSrc = readSrc('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const msgSrc = readSrc('entry/src/main/ets/feature/mine/MessagesPage.ets');
+
+    assert.equal(playerSubSrc.includes('.contentEndOffset(this.listBottomPad())'), false,
+      'PlayerSubReplySheet must not bind listBottomPad() to List.contentEndOffset');
+    assert.equal((playerSubSrc.match(/\.padding\(\{\s*bottom:\s*this\.listBottomPad\(\)\s*\}\)/g) ?? []).length, 2,
+      'PlayerSubReplySheet main & dialog trailing footer ListItems must both reserve bottom: this.listBottomPad()');
+    assert.equal(/top:\s*resolveSubReplyListTopPadVp\([^\n]+\),\s*\r?\n\s*bottom:\s*0/.test(playerSubSrc), true,
+      'PlayerSubReplySheet main List must keep padding.bottom = 0');
+
+    assert.equal(storySubSrc.includes('.contentEndOffset(this.subListBottomPad())'), false);
+    assert.equal(storySubSrc.includes('.padding({ bottom: this.subListBottomPad() })'), true);
+    assert.equal(/top:\s*resolveSubReplyListTopPadVp\([^\n]+\),\s*\r?\n\s*bottom:\s*0/.test(storySubSrc), true);
+
+    assert.equal(storyDlgSrc.includes('.contentEndOffset(resolveSubReplyListBottomPadVp('), false);
+    assert.equal(storyDlgSrc.includes('.padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compact, this.bottomInset) })'), true);
+    assert.equal(/\.cachedCount\(6\)\s*\r?\n\s*\.scrollBar\(BarState\.Off\)/.test(storyDlgSrc), true);
+
+    for (const [name, src] of [
+      ['DynamicDetailPage.ets', dynSrc],
+      ['ArticleDetailPage.ets', artSrc],
+      ['MessagesPage.ets', msgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('.contentEndOffset(resolveSubReplyListBottomPadVp('), false,
+        `${name} sub-reply List must not use contentEndOffset(resolveSubReplyListBottomPadVp(...))`);
+      assert.equal(src.includes('.padding({ bottom: resolveSubReplyListBottomPadVp('), true,
+        `${name} sub-reply trailing footer ListItem must carry bottom clearance`);
+      assert.equal(/bottom:\s*0\s*\r?\n\s*\}\)\s*\r?\n\s*\.scrollBar\(BarState\.Off\)/.test(src), true,
+        `${name} sub-reply List must keep padding.bottom = 0`);
+    }
+  });
+
+  it('unifies ArticleDetailPage and DynamicDetailPage main comment composers to floating circular glass FAB + bindSheet drawer while preserving #661 virtualization and zero Emoji (#664)', () => {
+    const readSrc = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const policySrc = readSrc('entry/src/main/ets/core/comment/SubReplyInputPolicy.ets');
+    const artSrc = readSrc('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const dynSrc = readSrc('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+
+    assert.equal(artSrc.includes('commentBarBackdrop('), false, 'ArticleDetailPage must remove legacy full-width commentBarBackdrop');
+    assert.equal(artSrc.includes("id('article_cmt_fab_btn')"), true);
+    assert.equal(artSrc.includes("id('article_cmt_fab_btn_left')"), true);
+    assert.equal(artSrc.includes("id('article_cmt_compose_close_btn')"), true);
+    assert.equal(artSrc.includes("id('article_cmt_send_btn')"), true);
+    assert.equal(artSrc.includes("id('article_cmt_emote_btn')"), true);
+    assert.equal(artSrc.includes("inputId: 'article_cmt_input'"), true);
+    assert.equal(artSrc.includes('commentFabTabBar()'), true);
+    assert.equal(artSrc.includes('commentComposeDrawer()'), true);
+    assert.equal(artSrc.includes('SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)'), true);
+    assert.equal(artSrc.includes('.bindSheet($$this.commentComposeOpen, this.commentComposeDrawer()'), true);
+    assert.equal(artSrc.includes('resolveDetailCommentFabSizeVp(this.winHeightVp)'), true);
+    assert.equal(artSrc.includes('resolveDetailCommentFabSideOffsetVp(this.winHeightVp)'), true);
+    assert.equal(artSrc.includes('resolveDetailCommentFabBottomOffsetVp(this.winHeightVp, this.bottomInset)'), true);
+    assert.equal(artSrc.includes('if (this.commentComposeOpen)'), true, 'ArticleDetailPage back handler must unwind commentComposeOpen');
+
+    // #661 virtualization & settle guard must remain intact after #664 + #665 fusion
+    assert.equal(artSrc.includes('resolveDetailCommentWindow('), true);
+    assert.equal(artSrc.includes('this.visibleArticleComments()'), true);
+    assert.equal(artSrc.includes('EMPTY_JUMP_LINKS'), true);
+    assert.equal(artSrc.includes('await Motion.awaitTransitionSettle(500);'), true);
+
+    assert.equal(dynSrc.includes("id('dyn_detail_cmt_fab_btn')"), true);
+    assert.equal(dynSrc.includes("id('dyn_detail_cmt_fab_btn_left')"), true);
+    assert.equal(dynSrc.includes('resolveDetailCommentFabSizeVp(this.winHeightVp)'), true);
+    assert.equal(dynSrc.includes('resolveDetailCommentFabSideOffsetVp(this.winHeightVp)'), true);
+    assert.equal(dynSrc.includes('resolveDetailCommentFabBottomOffsetVp(this.winHeightVp, this.bottomInset)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['SubReplyInputPolicy.ets', policySrc],
+      ['ArticleDetailPage.ets', artSrc],
+      ['DynamicDetailPage.ets', dynSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, `${name} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 274: Whole-Repo Unified Comment Fold Engine, Reactive commentFoldLines & All 7 Comment Hosts (#665)
+// ============================================================================
+describe('Suite 274: Whole-Repo Unified Comment Fold Wiring, Reactive commentFoldLines & Sibling Parity (#665)', () => {
+  it('guards ArticleDetailPage main & sub-reply folding, measuredCommentH cache invalidation, and all 7 sibling comment surfaces (#665)', () => {
+    const readSrc = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const articleSrc = readSrc('entry/src/main/ets/feature/article/ArticleDetailPage.ets');
+    const dynDetailSrc = readSrc('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const dynTabSrc = readSrc('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const msgSrc = readSrc('entry/src/main/ets/feature/mine/MessagesPage.ets');
+    const playerTabSrc = readSrc('entry/src/main/ets/feature/player/PlayerCommentTab.ets');
+    const playerSubSrc = readSrc('entry/src/main/ets/feature/player/PlayerSubReplySheet.ets');
+    const storySheetSrc = readSrc('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyDlgSrc = readSrc('entry/src/main/ets/feature/story/StorySubDialogView.ets');
+    const storageSrc = readSrc('entry/src/main/ets/common/StorageKeys.ets');
+    const prefsSrc = readSrc('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const helperSrc = readSrc('entry/src/main/ets/core/comment/CommentThreadHelpers.ets');
+
+    assert.equal(storageSrc.includes("static readonly COMMENT_FOLD_LINES: string = 'commentFoldLines';"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.COMMENT_FOLD_LINES, normalizeCommentFoldLines(cfg.commentFoldLines));'), true);
+
+    // ArticleDetailPage core #665 contract + #661x#665 measuredCommentH invalidation
+    assert.equal(articleSrc.includes("@StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onCommentFoldLinesChange') commentFoldLines: number"), true);
+    assert.equal(articleSrc.includes('@State private expandedCommentIds: string[] = [];'), true);
+    assert.equal(articleSrc.includes('maxLinesVal: this.mainCommentFold(c).maxLines'), true);
+    assert.equal(articleSrc.includes('if (this.mainCommentFold(c).showToggle)'), true);
+    assert.equal(articleSrc.includes(".id('article_comment_fold_btn_' + c.rpid)"), true);
+    assert.equal(articleSrc.includes('maxLinesVal: this.subCommentFold(c).maxLines'), true);
+    assert.equal(articleSrc.includes('if (this.subCommentFold(c).showToggle)'), true);
+    assert.equal(articleSrc.includes(".id('article_sub_comment_fold_btn_' + c.rpid)"), true);
+    assert.equal(articleSrc.includes('(Date.now() - this.lastCommentFoldTapAt) < 280'), true);
+    assert.equal(articleSrc.includes("this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c'"), true);
+    assert.equal(articleSrc.includes("this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c'"), true);
+    assert.equal(articleSrc.includes('this.measuredCommentH.delete(key.substring(4));'), true,
+      'ArticleDetailPage expand/collapse must invalidate #661 measuredCommentH cache');
+    assert.equal(articleSrc.includes('this.measuredCommentH.clear();'), true,
+      'ArticleDetailPage foldLines setting change & reload must clear #661 measuredCommentH cache');
+
+    // All 7 sibling comment surfaces unified onto reactive COMMENT_FOLD_LINES + resolveCommentFoldDecision
+    for (const [name, src] of [
+      ['DynamicDetailPage.ets', dynDetailSrc],
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['MessagesPage.ets', msgSrc],
+      ['PlayerCommentTab.ets', playerTabSrc],
+      ['PlayerSubReplySheet.ets', playerSubSrc],
+      ['StoryCommentSheet.ets', storySheetSrc],
+      ['StorySubDialogView.ets', storyDlgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(src.includes('StorageKeys.COMMENT_FOLD_LINES'), true, `${name} must subscribe reactively to StorageKeys.COMMENT_FOLD_LINES`);
+      assert.equal(src.includes('resolveCommentFoldDecision('), true, `${name} must use unified resolveCommentFoldDecision`);
+      assert.equal(src.includes('PrefsStore.settings().commentFoldLines > 0'), false, `${name} must not poll non-reactive PrefsStore.settings().commentFoldLines in render`);
+    }
+    assert.equal(dynTabSrc.includes(".id('dyntab_comment_fold_btn_' + c.rpid)"), true);
+    assert.equal(msgSrc.includes(".id('msg_sub_comment_fold_btn_' + c.rpid)"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicDetailPage.ets', dynDetailSrc],
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['MessagesPage.ets', msgSrc],
+      ['PlayerCommentTab.ets', playerTabSrc],
+      ['PlayerSubReplySheet.ets', playerSubSrc],
+      ['StoryCommentSheet.ets', storySheetSrc],
+      ['StorySubDialogView.ets', storyDlgSrc],
+      ['StorageKeys.ets', storageSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['CommentThreadHelpers.ets', helperSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 275: PC / Wide-Split Pre-First-Frame Stage Cover, Hero Flyer Continuity & LivePlayerPage Parity (#666)
+// ============================================================================
+describe('Suite 275: PC / Wide-Split Pre-First-Frame Stage Cover, Hero Flyer Continuity & Live Parity (#666)', () => {
+  it('anchors wide-split stage cover to exact 16:9 hero/video box instead of full-height Cover and guards ultra-wide windows (#666)', () => {
+    const pcHeroRect = playerComputeHeroStageRect({
+      winW: 1045,
+      winH: 707,
+      topInset: 0,
+      isWideSplit: true,
+      splitStageW: 705,
+      portraitStageH: 354
+    });
+    assert.deepEqual(pcHeroRect, { left: 0, top: 155, width: 705, height: 397 });
+
+    const pcCoverHero = playerResolveStageCoverLayout({
+      stageW: 705,
+      stageH: 707,
+      isFullscreen: false,
+      isWideSplit: true,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 220,
+      heroSrcHeight: 138
+    });
+    assert.equal(pcCoverHero.useBoxSize, true);
+    assert.equal(pcCoverHero.width, pcHeroRect.width);
+    assert.equal(pcCoverHero.height, pcHeroRect.height);
+    assert.equal(pcCoverHero.fit, ImageFit.Cover);
+
+    const pcBangumi = playerResolveStageCoverLayout({
+      stageW: 705,
+      stageH: 707,
+      isFullscreen: false,
+      isWideSplit: true,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: true,
+      hasHeroSource: true,
+      heroSrcWidth: 150,
+      heroSrcHeight: 200
+    });
+    assert.equal(pcBangumi.useBoxSize, true);
+    assert.equal(pcBangumi.width, 705);
+    assert.equal(pcBangumi.height, 397);
+    assert.equal(pcBangumi.fit, ImageFit.Contain);
+
+    const pcNoHero = playerResolveStageCoverLayout({
+      stageW: 705,
+      stageH: 707,
+      isFullscreen: false,
+      isWideSplit: true,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: false,
+      heroSrcWidth: 0,
+      heroSrcHeight: 0
+    });
+    assert.equal(pcNoHero.useBoxSize, false);
+    assert.equal(pcNoHero.fit, ImageFit.Contain);
+
+    const ultraWideRect = playerComputeHeroStageRect({
+      winW: 1600,
+      winH: 600,
+      topInset: 0,
+      isWideSplit: true,
+      splitStageW: 1140,
+      portraitStageH: 300
+    });
+    assert.deepEqual(ultraWideRect, { left: 37, top: 0, width: 1067, height: 600 });
+
+    const ultraWideCover = playerResolveStageCoverLayout({
+      stageW: 1140,
+      stageH: 600,
+      isFullscreen: false,
+      isWideSplit: true,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 240,
+      heroSrcHeight: 150
+    });
+    assert.equal(ultraWideCover.useBoxSize, true);
+    assert.equal(ultraWideCover.width, 1067);
+    assert.equal(ultraWideCover.height, 600);
+    assert.equal(ultraWideCover.fit, ImageFit.Cover);
+
+    const narrowWideCover = playerResolveStageCoverLayout({
+      stageW: 540,
+      stageH: 810,
+      isFullscreen: false,
+      isWideSplit: true,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 200,
+      heroSrcHeight: 125
+    });
+    assert.equal(narrowWideCover.useBoxSize, true);
+    assert.equal(narrowWideCover.width, 540);
+    assert.equal(narrowWideCover.height, 304);
+  });
+
+  it('preserves phone portrait 16:9 Cover while enforcing Contain on fullscreen, portrait-split, #663 adaptive 4:3/21:9, PiP & sibling LivePlayerPage (#666)', () => {
+    const phonePortrait = playerResolveStageCoverLayout({
+      stageW: 390,
+      stageH: 220,
+      isFullscreen: false,
+      isWideSplit: false,
+      isPortraitSplit: false,
+      isPortraitStageExpanded: false,
+      heroPopTargetPip: false,
+      isBangumi: false,
+      hasHeroSource: true,
+      heroSrcWidth: 180,
+      heroSrcHeight: 112
+    });
+    assert.equal(phonePortrait.useBoxSize, false);
+    assert.equal(phonePortrait.fit, ImageFit.Cover);
+
+    for (const [fw, fh] of [[390, 844], [712, 780], [1560, 1040], [844, 390]]) {
+      const fsLayout = playerResolveStageCoverLayout({
+        stageW: fw,
+        stageH: fh,
+        isFullscreen: true,
+        isWideSplit: false,
+        isPortraitSplit: false,
+        isPortraitStageExpanded: false,
+        heroPopTargetPip: false,
+        isBangumi: false,
+        hasHeroSource: true,
+        heroSrcWidth: 180,
+        heroSrcHeight: 112
+      });
+      assert.equal(fsLayout.useBoxSize, false);
+      assert.equal(fsLayout.fit, ImageFit.Contain);
+    }
+
+    // #663 x #666 boundary: adaptive 4:3 (390x293, aspect 1.33 < 1.35) and 21:9 (390x165, aspect 2.36 > 2.08) safely use Contain
+    for (const [aw, ah] of [[390, 293], [390, 165], [780, 173]]) {
+      const adaptedCover = playerResolveStageCoverLayout({
+        stageW: aw,
+        stageH: ah,
+        isFullscreen: false,
+        isWideSplit: false,
+        isPortraitSplit: false,
+        isPortraitStageExpanded: false,
+        heroPopTargetPip: false,
+        isBangumi: false,
+        hasHeroSource: true,
+        heroSrcWidth: 180,
+        heroSrcHeight: 112
+      });
+      assert.equal(adaptedCover.useBoxSize, false);
+      assert.equal(adaptedCover.fit, ImageFit.Contain);
+    }
+
+    for (const overrides of [
+      { isWideSplit: true, isPortraitSplit: true },
+      { isPortraitStageExpanded: true },
+      { heroPopTargetPip: true }
+    ]) {
+      const layout = playerResolveStageCoverLayout({
+        stageW: 390,
+        stageH: 600,
+        isFullscreen: false,
+        isWideSplit: overrides.isWideSplit === true,
+        isPortraitSplit: overrides.isPortraitSplit === true,
+        isPortraitStageExpanded: overrides.isPortraitStageExpanded === true,
+        heroPopTargetPip: overrides.heroPopTargetPip === true,
+        isBangumi: false,
+        hasHeroSource: true,
+        heroSrcWidth: 180,
+        heroSrcHeight: 112
+      });
+      assert.equal(layout.useBoxSize, false);
+      assert.equal(layout.fit, ImageFit.Contain);
+    }
+
+    assert.equal(playerShouldHideStageCoverForFlyer(false, false), false);
+    assert.equal(playerShouldHideStageCoverForFlyer(true, false), true);
+    assert.equal(playerShouldHideStageCoverForFlyer(false, true), true);
+    assert.equal(playerShouldHideStageCoverForFlyer(true, true), true);
+
+    // Sibling LivePlayerPage cover fit: wide-split & fullscreen never full-height Cover; phone 16:9 preserves Cover; #663 4:3/21:9 -> Contain
+    assert.equal(playerResolveLiveStageCoverFit(705, 707, false, true), ImageFit.Contain);
+    assert.equal(playerResolveLiveStageCoverFit(390, 844, true, false), ImageFit.Contain);
+    assert.equal(playerResolveLiveStageCoverFit(390, 219, false, false), ImageFit.Cover);
+    assert.equal(playerResolveLiveStageCoverFit(390, 293, false, false), ImageFit.Contain);
+    assert.equal(playerResolveLiveStageCoverFit(390, 165, false, false), ImageFit.Contain);
+  });
+
+  it('guards PlayerPage and LivePlayerPage wiring against legacy wide-split Cover background leak and zero Emoji (#666)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'), 'utf8');
+
+    assert.equal(playerSrc.includes('if (this.isWideSplitLayout() && this.heroActive)'), false);
+    assert.equal(playerSrc.includes('playerResolveStageCoverLayout('), true);
+    assert.equal(playerSrc.includes('playerComputeHeroStageRect('), true);
+    assert.equal(playerSrc.includes('playerShouldHideStageCoverForFlyer('), true);
+    assert.equal(playerSrc.includes('.width(this.stageCoverWidth())'), true);
+    assert.equal(playerSrc.includes('.height(this.stageCoverHeight())'), true);
+    assert.equal(playerSrc.includes('.opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)'), true);
+    assert.equal(playerSrc.includes('return layout.useBoxSize ? ImageFit.Contain : layout.fit;'), true);
+
+    assert.equal(liveSrc.includes('playerResolveLiveStageCoverFit('), true,
+      'LivePlayerPage pre-first-frame cover must use shared playerResolveLiveStageCoverFit');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(helpersSrc), false, 'PlayerPureHelpers.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
   });
 });

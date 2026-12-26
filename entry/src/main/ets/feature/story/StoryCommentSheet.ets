@@ -93,20 +93,22 @@ import {
   buildSubDialogLocalSeed,
   buildSubReplyPreviewStateSig,
   cloneCommentWithReplyDelta,
+  CommentFoldDecision,
   CommentLikeMutation,
   CommentMergeResult,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
+  estimateCommentCharsPerLine,
   findSubDialogAnchorScrollIndex,
   formatCommentHeaderTitle,
   formatSubDialogSubtitle,
   formatSubReplyContent,
   hasOwnerReplied,
   isCommentByOwner,
-  isLongCommentText,
   mergeSubDialogRepliesPage,
   mergeUniqueComments,
   removeCommentByRpid,
+  resolveCommentFoldDecision,
   resolveSubDialogFirstPageOutcome,
   revertOptimisticCommentLike,
   shouldReloadCommentsOnFilterChange,
@@ -353,6 +355,7 @@ export struct StoryCommentSheetView {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
@@ -1191,8 +1194,21 @@ export struct StoryCommentSheetView {
     );
   }
 
-  private isLongCommentText(content: string): boolean {
-    return isLongCommentText(content);
+  private subCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.subSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private subCommentFold(sc: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      sc.content,
+      this.commentFoldLines,
+      this.isCommentExpanded('ssub_' + sc.rpid),
+      this.subCommentCharsPerLine()
+    );
   }
 
   private isCommentExpanded(key: string): boolean {
@@ -2528,8 +2544,7 @@ export struct StoryCommentSheetView {
                         fontSizeVal: Tokens.fsBody,
                         fontColorVal: this.pal.fg,
                         lineHeightVal: 20,
-                        maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content) && !this.isCommentExpanded('ssub_' + sc.rpid)
-                          ? PrefsStore.settings().commentFoldLines : 0,
+                        maxLinesVal: this.subCommentFold(sc).maxLines,
                         enableLinks: true,
                         jumpLinks: sc.jumpLinks ?? [],
                         enableTimestamps: true,
@@ -2553,7 +2568,7 @@ export struct StoryCommentSheetView {
                         }
                       })
 
-                      if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content)) {
+                      if (this.subCommentFold(sc).showToggle) {
                         Text(this.isCommentExpanded('ssub_' + sc.rpid) ? '收起' : '展开全文')
                           .fontSize(11.5)
                           .fontWeight(FontWeight.Medium)
@@ -2725,28 +2740,32 @@ export struct StoryCommentSheetView {
                   )
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.isUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === sc.rpid ? 'hl' : '') + '_' + (this.subRoot !== null && canViewSubDialog(sc, this.subRoot.rpid, this.subReplies) ? 'd' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
-              Row() {
-                if (this.subLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(this.pal.accent)
-                } else if (!this.subHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(this.dim2Color())
-                } else {
-                  Text('上滑加载更多回复').fontSize(11).fontColor(this.dim2Color())
+              Column() {
+                Row() {
+                  if (this.subLoadingMore) {
+                    LoadingProgress().width(18).height(18).color(this.pal.accent)
+                  } else if (!this.subHasMore) {
+                    Text('已显示全部回复').fontSize(11).fontColor(this.dim2Color())
+                  } else {
+                    Text('上滑加载更多回复').fontSize(11).fontColor(this.dim2Color())
+                  }
                 }
+                .width('100%')
+                .height(36)
+                .justifyContent(FlexAlign.Center)
               }
               .width('100%')
-              .height(36)
-              .justifyContent(FlexAlign.Center)
+              .padding({ bottom: this.subListBottomPad() })
             }
           }
           .layoutWeight(1)
           .width('100%')
           .padding({
             top: resolveSubReplyListTopPadVp(this.subRoot !== null, false, this.subReplyShowRoot, this.compact),
-            bottom: this.subListBottomPad()
+            bottom: 0
           })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
@@ -3541,8 +3560,10 @@ struct StoryCommentSortPane {
 
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private scrollRestoreTimer: number = -1;
@@ -3750,6 +3771,23 @@ struct StoryCommentSortPane {
 
   private isAiFolded(c: CommentItem, key: string): boolean {
     return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(key));
+  }
+
+  private mainCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.mainSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private mainCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isCommentExpanded('sm_' + c.rpid),
+      this.mainCommentCharsPerLine()
+    );
   }
 
   private isCommentExpanded(key: string): boolean {
@@ -3983,8 +4021,7 @@ struct StoryCommentSortPane {
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isCommentExpanded('sm_' + c.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0,
+                      maxLinesVal: this.mainCommentFold(c).maxLines,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: true,
@@ -4016,7 +4053,7 @@ struct StoryCommentSortPane {
                       }
                     })
 
-                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
+                    if (this.mainCommentFold(c).showToggle) {
                       Text(this.isCommentExpanded('sm_' + c.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
@@ -4195,7 +4232,7 @@ struct StoryCommentSortPane {
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.mainCommentCharsPerLine() + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
 
           ListItem() {
             Row() {

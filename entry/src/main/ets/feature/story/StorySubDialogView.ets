@@ -22,7 +22,12 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
-import { isCommentByOwner, isLongCommentText } from '../../core/comment/CommentThreadHelpers';
+import {
+  CommentFoldDecision,
+  estimateCommentCharsPerLine,
+  isCommentByOwner,
+  resolveCommentFoldDecision
+} from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -69,13 +74,32 @@ export struct StorySubDialogView {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = 390;
 
   private dialogSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 30, 36, 7);
+  }
+
+  private dialogCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.dialogSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private dialogCommentFold(dc: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      dc.content,
+      this.commentFoldLines,
+      this.isExpanded('sdlg_' + dc.rpid),
+      this.dialogCommentCharsPerLine()
+    );
   }
 
   private dimColor(): string {
@@ -316,8 +340,7 @@ export struct StorySubDialogView {
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content) && !this.isExpanded('sdlg_' + dc.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0,
+                      maxLinesVal: this.dialogCommentFold(dc).maxLines,
                       enableLinks: true,
                       jumpLinks: dc.jumpLinks ?? [],
                       enableTimestamps: true,
@@ -331,7 +354,7 @@ export struct StorySubDialogView {
                       }
                     })
 
-                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content)) {
+                    if (this.dialogCommentFold(dc).showToggle) {
                       Text(this.isExpanded('sdlg_' + dc.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
@@ -487,34 +510,37 @@ export struct StorySubDialogView {
                 )
               }
             }
-          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.dialogCommentCharsPerLine() + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
-            Row() {
-              if (this.subDialogLoadingMore) {
-                LoadingProgress().width(18).height(18).color(this.pal.accent)
-              } else if (!this.subDialogHasMore) {
-                Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
-                  ? '登录后可加载更多历史对话'
-                  : '已显示全部对话')
-                  .fontSize(11)
-                  .fontColor(this.dim2Color())
-              } else {
-                Text('上滑加载更多对话')
-                  .fontSize(11)
-                  .fontColor(this.dim2Color())
+            Column() {
+              Row() {
+                if (this.subDialogLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(this.pal.accent)
+                } else if (!this.subDialogHasMore) {
+                  Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
+                    ? '登录后可加载更多历史对话'
+                    : '已显示全部对话')
+                    .fontSize(11)
+                    .fontColor(this.dim2Color())
+                } else {
+                  Text('上滑加载更多对话')
+                    .fontSize(11)
+                    .fontColor(this.dim2Color())
+                }
               }
+              .width('100%')
+              .height(36)
+              .justifyContent(FlexAlign.Center)
             }
             .width('100%')
-            .height(36)
-            .justifyContent(FlexAlign.Center)
+            .padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compact, this.bottomInset) })
           }
         }
         .id('story_sub_dialog_list')
         .layoutWeight(1)
         .width('100%')
         .cachedCount(6)
-        .padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.compact, this.bottomInset) })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({

@@ -69,9 +69,13 @@ import {
 import {
   buildCommentUpSpaceRoute,
   buildLocalBlocklistSnapshot,
+  CommentFoldDecision,
   diffLocalBlocklistSnapshots,
+  estimateCommentCharsPerLine,
   LocalBlocklistDiff,
-  LocalBlocklistSnapshot
+  LocalBlocklistSnapshot,
+  resolveCommentFoldDecision,
+  toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -187,6 +191,7 @@ export struct DynamicTabPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('syncCommentsDs') commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
@@ -274,6 +279,7 @@ export struct DynamicTabPage {
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
+  @State @Watch('syncCommentsDs') private expandedCommentIds: string[] = [];
   @State @Watch('syncCommentsDs') private unfoldedAiCommentIds: string[] = [];
   private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
@@ -364,7 +370,9 @@ export struct DynamicTabPage {
   private syncCommentsDs(): void {
     this.commentsDs.sync(
       this.comments,
-      (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' +
+      (c: CommentItem) => c.rpid + '_' + (this.isDynTabCommentExpanded(c.rpid) ? 'e' : 'c') + '_' +
+        this.commentFoldLines + '_' + this.commentSheetCharsPerLine() + '_' +
+        (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' +
         (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an')
     );
   }
@@ -2778,6 +2786,32 @@ export struct DynamicTabPage {
     }
   }
 
+  private isDynTabCommentExpanded(rpid: string): boolean {
+    return this.expandedCommentIds.indexOf(rpid) >= 0;
+  }
+
+  private toggleDynTabCommentExpanded(rpid: string): void {
+    Haptics.tick();
+    this.expandedCommentIds = toggleIdInList(this.expandedCommentIds, rpid);
+  }
+
+  private commentSheetCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.commentSheetSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private dynTabCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isDynTabCommentExpanded(c.rpid),
+      this.commentSheetCharsPerLine()
+    );
+  }
+
   private isAiUnfolded(rpid: string): boolean {
     return this.unfoldedAiCommentIds.indexOf(rpid) >= 0;
   }
@@ -2844,6 +2878,7 @@ export struct DynamicTabPage {
     const reqSeq: number = ++this.commentReqSeq;
     const reqSort: number = this.commentSortMode;
     this.commentsLoading = true;
+    this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, reqSort, item.authorMid).then((list: CommentItem[]) => {
@@ -3349,6 +3384,7 @@ export struct DynamicTabPage {
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
+                    maxLinesVal: this.dynTabCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
@@ -3364,6 +3400,17 @@ export struct DynamicTabPage {
                       });
                     }
                   })
+                  if (this.dynTabCommentFold(c).showToggle) {
+                    Text(this.isDynTabCommentExpanded(c.rpid) ? '收起' : '展开全文')
+                      .id('dyntab_comment_fold_btn_' + c.rpid)
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .padding({ top: 4, bottom: 4, right: 8 })
+                      .onClick(() => {
+                        this.toggleDynTabCommentExpanded(c.rpid);
+                      })
+                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -3458,7 +3505,7 @@ export struct DynamicTabPage {
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.commentSheetCharsPerLine() + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
         }
         .cachedCount(6)
         .layoutWeight(1)

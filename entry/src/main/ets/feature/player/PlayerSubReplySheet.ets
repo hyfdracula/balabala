@@ -37,7 +37,12 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
-import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
+import {
+  CommentFoldDecision,
+  estimateCommentCharsPerLine,
+  resolveCommentFoldDecision,
+  SUB_REPLY_SORT_DEFAULT
+} from '../../core/comment/CommentThreadHelpers';
 import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
@@ -68,7 +73,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { shouldSubReplySheetDefaultFocusAnchor } from './PlayerKeyboardSpeedBoost';
-import { EMPTY_COMMENT_ITEM, isLongCommentText } from './PlayerModels';
+import { EMPTY_COMMENT_ITEM } from './PlayerModels';
 
 /** 播放页评论楼中楼子回复浮层（支持楼主展示、AI 水军折叠、长按复制、点赞点踩与指定用户回复） */
 @Component
@@ -160,10 +165,12 @@ export struct PlayerSubReplySheetView {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.SUB_REPLY_SHOW_ROOT) subReplyShowRoot: boolean = PrefsStore.settings().subReplyShowRoot;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = 390;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
@@ -534,6 +541,40 @@ export struct PlayerSubReplySheetView {
     return AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold);
   }
 
+  private subCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.subSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private dialogCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
+    const sp: FlatCommentSpacingMetrics = this.dialogSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private subCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isExpanded('sub_' + c.rpid),
+      this.subCommentCharsPerLine()
+    );
+  }
+
+  private dialogCommentFold(dc: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      dc.content,
+      this.commentFoldLines,
+      this.isExpanded('dlg_' + dc.rpid),
+      this.dialogCommentCharsPerLine()
+    );
+  }
+
   private isExpanded(key: string): boolean {
     return this.expandedCommentIds.indexOf(key) >= 0;
   }
@@ -871,8 +912,7 @@ export struct PlayerSubReplySheetView {
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isExpanded('sub_' + c.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0,
+                      maxLinesVal: this.subCommentFold(c).maxLines,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: this.enableTimestamps,
@@ -886,7 +926,7 @@ export struct PlayerSubReplySheetView {
                       } : undefined
                     })
 
-                    if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
+                    if (this.subCommentFold(c).showToggle) {
                       Text(this.isExpanded('sub_' + c.rpid) ? '收起' : '展开全文')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
@@ -1106,19 +1146,23 @@ export struct PlayerSubReplySheetView {
                 )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
-            Row() {
-              if (this.subLoadingMore) {
-                LoadingProgress().width(18).height(18).color(this.pal.accent)
-              } else if (!this.subHasMore) {
-                Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+            Column() {
+              Row() {
+                if (this.subLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(this.pal.accent)
+                } else if (!this.subHasMore) {
+                  Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+                }
               }
+              .width('100%')
+              .height(36)
+              .justifyContent(FlexAlign.Center)
             }
             .width('100%')
-            .height(36)
-            .justifyContent(FlexAlign.Center)
+            .padding({ bottom: this.listBottomPad() })
           }
         }
         .layoutWeight(1)
@@ -1126,7 +1170,7 @@ export struct PlayerSubReplySheetView {
         .cachedCount(6)
         .padding({
           top: resolveSubReplyListTopPadVp(this.hasSubRoot, this.subForceShowRoot, this.subReplyShowRoot, false),
-          bottom: this.listBottomPad()
+          bottom: 0
         })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
@@ -1338,8 +1382,7 @@ export struct PlayerSubReplySheetView {
                             fontSizeVal: Tokens.fsBody,
                             fontColorVal: this.pal.fg,
                             lineHeightVal: 20,
-                            maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content) && !this.isExpanded('dlg_' + dc.rpid)
-                              ? PrefsStore.settings().commentFoldLines : 0,
+                            maxLinesVal: this.dialogCommentFold(dc).maxLines,
                             enableLinks: true,
                             jumpLinks: dc.jumpLinks ?? [],
                             enableTimestamps: this.enableTimestamps,
@@ -1365,7 +1408,7 @@ export struct PlayerSubReplySheetView {
                             })
                           }
 
-                          if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content)) {
+                          if (this.dialogCommentFold(dc).showToggle) {
                             Text(this.isExpanded('dlg_' + dc.rpid) ? '收起' : '展开全文')
                               .fontSize(11.5)
                               .fontWeight(FontWeight.Medium)
@@ -1550,29 +1593,32 @@ export struct PlayerSubReplySheetView {
                       )
                     }
                   }
-                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.dialogCommentCharsPerLine() + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
                 ListItem() {
-                  Row() {
-                    if (this.subDialogLoadingMore) {
-                      LoadingProgress().width(18).height(18).color(this.pal.accent)
-                    } else if (!this.subDialogHasMore) {
-                      Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
-                        ? '登录后可加载更多历史对话'
-                        : '已显示全部对话')
-                        .fontSize(11)
-                        .fontColor(this.pal.dim2)
+                  Column() {
+                    Row() {
+                      if (this.subDialogLoadingMore) {
+                        LoadingProgress().width(18).height(18).color(this.pal.accent)
+                      } else if (!this.subDialogHasMore) {
+                        Text(!BiliHttp.hasLoginCookie() && !PrefsStore.settings().guestFullComments && this.subDialogReplies.length >= 20
+                          ? '登录后可加载更多历史对话'
+                          : '已显示全部对话')
+                          .fontSize(11)
+                          .fontColor(this.pal.dim2)
+                      }
                     }
+                    .width('100%')
+                    .height(36)
+                    .justifyContent(FlexAlign.Center)
                   }
                   .width('100%')
-                  .height(36)
-                  .justifyContent(FlexAlign.Center)
+                  .padding({ bottom: this.listBottomPad() })
                 }
               }
               .layoutWeight(1)
               .width('100%')
               .cachedCount(6)
-              .padding({ bottom: this.listBottomPad() })
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.None)
               .nestedScroll({

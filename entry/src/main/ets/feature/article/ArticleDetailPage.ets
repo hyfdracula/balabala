@@ -19,6 +19,7 @@ import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SmartGrip } from '../../common/SmartGrip';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyPreviewCard } from '../../common/SubReplyPreviewCard';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -81,6 +82,9 @@ import {
 import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
+  resolveDetailCommentFabBottomOffsetVp,
+  resolveDetailCommentFabSideOffsetVp,
+  resolveDetailCommentFabSizeVp,
   resolveSubReplyBackStep,
   resolveSubReplyEmptyHint,
   resolveSubReplyFabAnchorLeft,
@@ -104,9 +108,11 @@ import {
   buildSubReplyPreviewStateSig,
   cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
+  CommentFoldDecision,
   CommentJumpMatch,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
+  estimateCommentCharsPerLine,
   estimateMainCommentHeightVp,
   formatSubReplyContent,
   hasOwnerReplied,
@@ -116,12 +122,14 @@ import {
   MainCommentLoadMoreStep,
   prependCommentIfMissing,
   removeCommentByRpid,
+  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
   resolveDetailCommentWindow,
   resolveMainCommentFirstPageState,
   resolveMainCommentFooterKind,
   shouldTriggerScrollLoadMore,
-  SUB_REPLY_SORT_DEFAULT
+  SUB_REPLY_SORT_DEFAULT,
+  toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -202,6 +210,7 @@ export struct ArticleDetailPage {
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onCommentFoldLinesChange') commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
@@ -289,7 +298,9 @@ export struct ArticleDetailPage {
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
+  @State private commentComposeOpen: boolean = false;
   @State private emoteOpen: boolean = false;
+  @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   @State private subSheetOpen: boolean = false;
   @State private subTarget: CommentItem | null = null;
@@ -309,7 +320,6 @@ export struct ArticleDetailPage {
   @State private subForceShowRoot: boolean = false;
   @State private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
-  @State private commentBarMeasuredH: number = 0;
   private pendingCommentJump: CommentJumpTarget | null = null;
   private pageScroller: Scroller = new Scroller();
   private scrollViewH: number = 0;
@@ -322,10 +332,11 @@ export struct ArticleDetailPage {
   private commentReqSeq: number = 0;
   private readonly threadCtrl: CommentThreadController = new CommentThreadController('article');
   private readonly shortcutId: string = KeyboardShortcuts.allocId('art');
-  private readonly commentBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
+  private readonly commentFabBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private lastCommentLinkTapAt: number = 0;
+  private lastCommentFoldTapAt: number = 0;
   private subComposerFocusTimer: number = -1;
   private subScrollTimer: number = -1;
 
@@ -381,8 +392,8 @@ export struct ArticleDetailPage {
     this.subComposerOpen = false;
   }
 
-  private resolvedCommentBarHeight(): number {
-    return this.commentBarMeasuredH > 40 ? this.commentBarMeasuredH : (54 + this.bottomInset);
+  private commentFabSize(): number {
+    return resolveDetailCommentFabSizeVp(this.winHeightVp);
   }
 
   private commentInputFieldBg(): ResourceColor {
@@ -393,14 +404,154 @@ export struct ArticleDetailPage {
   }
 
   @Builder
-  commentBarBackdrop() {
-    Row()
+  commentFabTabBar() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+        .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
+        .maxFontScale(1.15)
+        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.commentFabSize() / 2)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText('发表评论')
+    .onClick(() => {
+      Haptics.tap();
+      this.commentComposeOpen = true;
+    })
+  }
+
+  @Builder
+  commentComposeDrawer() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('发表评论')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([this.pal.dim])
+        }
+        .id('article_cmt_compose_close_btn')
+        .accessibilityText('关闭评论输入栏')
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(this.pal.surface2)
+        .onClick(() => {
+          this.commentInputCtrl.stopEditing();
+          this.emoteOpen = false;
+          this.commentComposeOpen = false;
+        })
+      }
       .width('100%')
-      .height('100%')
-      .backgroundColor(Mat.barBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.barEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .systemMaterial(Mat.barMaterial(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-      .hitTestBehavior(HitTestMode.None)
+      .alignItems(VerticalAlign.Center)
+
+      CommentPicStrip({
+        pics: this.commentPics,
+        uploading: this.commentUploading,
+        onRemove: (idx: number) => {
+          const next: UploadedDynPic[] = this.commentPics.slice();
+          next.splice(idx, 1);
+          this.commentPics = next;
+        },
+        onAddMore: () => {
+          void this.pickArticleCommentPics();
+        }
+      })
+
+      if (this.emoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.commentInputCtrl.insertEmote(tok);
+          }
+        })
+      }
+
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(19)
+            .fontColor([this.emoteOpen ? this.pal.accent : this.pal.dim])
+        }
+        .id('article_cmt_emote_btn')
+        .width(38)
+        .height(38)
+        .borderRadius(19)
+        .backgroundColor(this.pal.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          if (!this.emoteOpen) {
+            this.commentInputCtrl.stopEditing();
+          }
+          this.emoteOpen = !this.emoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(18)
+            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
+        }
+        .width(38)
+        .height(38)
+        .borderRadius(19)
+        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .onClick(() => {
+          Haptics.tap();
+          void this.pickArticleCommentPics();
+        })
+
+        EmoteRichInput({
+          text: this.commentDraft,
+          placeholder: '发表友善专栏评论...',
+          inputId: 'article_cmt_input',
+          minHeightVal: 40,
+          maxHeightVal: 116,
+          fontSizeVal: Tokens.fsBody,
+          borderRadiusVal: 20,
+          padLeft: 14,
+          padRight: 14,
+          padTop: 10,
+          padBottom: 10,
+          enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+          autoFocus: true,
+          inputController: this.commentInputCtrl,
+          onDraftChange: (v: string) => { this.commentDraft = v; },
+          onSubmitInput: (enterKey: EnterKeyType) => {
+            if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+              this.submitComment();
+            }
+          }
+        })
+          .layoutWeight(1)
+
+        Text('发送')
+          .id('article_cmt_send_btn')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pal.accentInk)
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => { this.submitComment(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 18, bottom: this.bottomInset + 20 })
   }
 
   aboutToAppear(): void {
@@ -479,6 +630,8 @@ export struct ArticleDetailPage {
     this.commentLoadError = '';
     this.commentLoadMoreError = '';
     this.commentFilteredOutCount = 0;
+    this.expandedCommentIds = [];
+    this.measuredCommentH.clear();
     this.unfoldedAiCommentIds = [];
     this.threadCtrl.invalidateMainScope();
     if (targetOid === '' || targetOid === '0') {
@@ -1255,9 +1408,11 @@ export struct ArticleDetailPage {
         return;
       }
       if (ok) {
+        this.commentInputCtrl.stopEditing();
         this.commentDraft = '';
         this.commentPics = [];
         this.emoteOpen = false;
+        this.commentComposeOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
         this.commentSortMode = 2;
@@ -1315,6 +1470,59 @@ export struct ArticleDetailPage {
 
   private hasArticleUpReplied(c: CommentItem): boolean {
     return hasOwnerReplied(c, this.authorMid);
+  }
+
+  private onCommentFoldLinesChange(): void {
+    this.measuredCommentH.clear();
+    this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+  }
+
+  private isCommentExpanded(key: string): boolean {
+    return this.expandedCommentIds.indexOf(key) >= 0;
+  }
+
+  private toggleCommentExpanded(key: string): void {
+    Haptics.tick();
+    this.expandedCommentIds = toggleIdInList(this.expandedCommentIds, key);
+    if (key.startsWith('art_')) {
+      this.measuredCommentH.delete(key.substring(4));
+      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+    }
+  }
+
+  private mainCommentCharsPerLine(): number {
+    const readMax: number = resolveReadingMaxWidth(this.winWidthVp);
+    const outerW: number = readMax > 0 ? Math.min(this.winWidthVp, readMax) : this.winWidthVp;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    const box: SiblingCommentBoxLayout = this.mainCommentBox();
+    const sp: CardCommentSpacingMetrics = this.mainCommentSpacing();
+    const textW: number = outerW - pad * 2 - box.itemPadH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private subCommentCharsPerLine(): number {
+    const sheetW: number = this.winWidthVp >= 600 ? Math.min(this.winWidthVp, 480) : this.winWidthVp;
+    const sp: FlatCommentSpacingMetrics = this.subCommentSpacing();
+    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
+  private mainCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isCommentExpanded('art_' + c.rpid),
+      this.mainCommentCharsPerLine()
+    );
+  }
+
+  private subCommentFold(c: CommentItem): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      c.content,
+      this.commentFoldLines,
+      this.isCommentExpanded('asub_' + c.rpid),
+      this.subCommentCharsPerLine()
+    );
   }
 
   private toggleSubReplyLike(c: CommentItem, _idx: number): void {
@@ -1848,6 +2056,7 @@ export struct ArticleDetailPage {
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
+                    maxLinesVal: this.subCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
@@ -1855,6 +2064,17 @@ export struct ArticleDetailPage {
                       this.openCommentLink(link, true);
                     }
                   })
+                  if (this.subCommentFold(c).showToggle) {
+                    Text(this.isCommentExpanded('asub_' + c.rpid) ? '收起' : '展开全文')
+                      .id('article_sub_comment_fold_btn_' + c.rpid)
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.pal.accent)
+                      .padding({ top: 4, bottom: 4, right: 8 })
+                      .onClick(() => {
+                        this.toggleCommentExpanded('asub_' + c.rpid);
+                      })
+                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -1981,20 +2201,30 @@ export struct ArticleDetailPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an'))
 
           if (this.subReplies.length > 0) {
             ListItem() {
-              Row() {
-                if (this.subLoadingMore) {
-                  LoadingProgress().width(18).height(18).color(this.pal.accent)
-                } else if (!this.subHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+              Column() {
+                Row() {
+                  if (this.subLoadingMore) {
+                    LoadingProgress().width(18).height(18).color(this.pal.accent)
+                  } else if (!this.subHasMore) {
+                    Text('已显示全部回复').fontSize(11).fontColor(this.pal.dim2)
+                  }
                 }
+                .width('100%')
+                .height(36)
+                .justifyContent(FlexAlign.Center)
               }
               .width('100%')
-              .height(36)
-              .justifyContent(FlexAlign.Center)
+              .padding({ bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isSubCompactViewport(), this.bottomInset) })
+            }
+          } else {
+            ListItem() {
+              Column()
+                .width('100%')
+                .height(resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isSubCompactViewport(), this.bottomInset))
             }
           }
         }
@@ -2002,7 +2232,7 @@ export struct ArticleDetailPage {
         .width('100%')
         .padding({
           top: resolveSubReplyListTopPadVp(this.subTarget !== null, this.subForceShowRoot, this.subReplyShowRoot, false),
-          bottom: resolveSubReplyListBottomPadVp(this.subReplyInputMode, this.isSubCompactViewport(), this.bottomInset)
+          bottom: 0
         })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
@@ -2246,7 +2476,7 @@ export struct ArticleDetailPage {
           .layoutWeight(1)
           .width('100%')
         } else {
-          Stack({ alignContent: Alignment.Bottom }) {
+          Stack({ alignContent: Alignment.Top }) {
             Scroll(this.pageScroller) {
             Column({ space: 14 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -2586,6 +2816,7 @@ export struct ArticleDetailPage {
                           fontSizeVal: Tokens.fsBody,
                           fontColorVal: this.pal.fg,
                           lineHeightVal: 20,
+                          maxLinesVal: this.mainCommentFold(c).maxLines,
                           enableLinks: true,
                           jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                           copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
@@ -2599,6 +2830,18 @@ export struct ArticleDetailPage {
                             this.openCommentLink(link, false);
                           }
                         })
+                        if (this.mainCommentFold(c).showToggle) {
+                          Text(this.isCommentExpanded('art_' + c.rpid) ? '收起' : '展开全文')
+                            .id('article_comment_fold_btn_' + c.rpid)
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.pal.accent)
+                            .padding({ top: 4, bottom: 4, right: 8 })
+                            .onClick(() => {
+                              this.lastCommentFoldTapAt = Date.now();
+                              this.toggleCommentExpanded('art_' + c.rpid);
+                            })
+                        }
                         if (c.images !== undefined && c.images.length > 0) {
                           CommentImageStrip({
                             images: c.images,
@@ -2705,7 +2948,9 @@ export struct ArticleDetailPage {
                       }
                     })
                     .onClick(() => {
-                      if ((Date.now() - this.lastCommentLinkTapAt) < 280 || shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
+                      if ((Date.now() - this.lastCommentLinkTapAt) < 280 ||
+                        (Date.now() - this.lastCommentFoldTapAt) < 280 ||
+                        shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
                         return;
                       }
                       this.openSubReplies(c);
@@ -2743,7 +2988,7 @@ export struct ArticleDetailPage {
                         this.measuredCommentH.set(c.rpid, h);
                       }
                     })
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.mainCommentCharsPerLine() + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
                   if (this.resolveArticleCommentWindow().bottomSpacerVp > 0) {
                     Blank().height(this.resolveArticleCommentWindow().bottomSpacerVp)
                   }
@@ -2769,7 +3014,7 @@ export struct ArticleDetailPage {
                 .width('100%')
               }
 
-              Blank().height(this.commentOid !== '' ? (this.resolvedCommentBarHeight() + 18) : (this.bottomInset + 20))
+              Blank().height((this.commentOid !== '' && !this.commentClosed) ? (this.bottomInset + 86) : (this.bottomInset + 20))
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
@@ -2805,147 +3050,81 @@ export struct ArticleDetailPage {
             }
           })
 
-          if (this.commentOid !== '') {
-            // 专栏底部悬浮评论操作条（底层 Tabs BarPosition.End 激活 API 26 原生 Mat.bar 光感折射，滚动内容自底部通透穿透）
-            Stack({ alignContent: Alignment.TopStart }) {
-              Tabs({ barPosition: BarPosition.End, barModifier: this.commentBarModifier }) {
-                TabContent() {
-                  Column()
-                    .width('100%')
-                    .height('100%')
-                    .backgroundColor(Color.Transparent)
-                    .hitTestBehavior(HitTestMode.None)
-                }
-                .tabBar(this.commentBarBackdrop())
-              }
-              .vertical(false)
-              .scrollable(false)
-              .barOverlap(true)
-              .barBackgroundColor(Color.Transparent)
-              .barBackgroundBlurStyle(BlurStyle.NONE)
-              .barWidth('100%')
-              .barHeight('100%')
-              .divider(null)
-              .width('100%')
-              .height(this.resolvedCommentBarHeight())
-              .clip(false)
-              .expandSafeArea([], [])
-              .backgroundColor(Color.Transparent)
-              .hitTestBehavior(HitTestMode.None)
-
-              Column({ space: 0 }) {
-                Row()
-                  .width('100%')
-                  .height(0.5)
-                  .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
-                    ? (this.themeDark ? '#26FFFFFF' : '#66FFFFFF')
-                    : this.pal.lineSoft)
-                  .hitTestBehavior(HitTestMode.None)
-
-                Column({ space: 6 }) {
-                  CommentPicStrip({
-                    pics: this.commentPics,
-                    uploading: this.commentUploading,
-                    onRemove: (idx: number) => {
-                      const next: UploadedDynPic[] = this.commentPics.slice();
-                      next.splice(idx, 1);
-                      this.commentPics = next;
-                    },
-                    onAddMore: () => {
-                      void this.pickArticleCommentPics();
-                    }
-                  })
-                  if (this.emoteOpen) {
-                    EmotePickerBar({
-                      onPick: (tok: string) => {
-                        this.commentInputCtrl.insertEmote(tok);
-                      }
-                    })
+          // 统一对齐动态详情页：悬浮液态玻璃圆形发评论键（横向 Tabs BarPosition.End 激活 API 26 原生 ImmersiveMaterial，随智感握姿左右切换）
+          if (this.commentOid !== '' && !this.commentClosed) {
+            if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
+              Stack() {
+                Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
                   }
-                  Row({ space: 8 }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.face_smiling'))
-                        .fontSize(18)
-                        .fontColor([this.emoteOpen ? this.pal.accent : this.pal.dim])
-                    }
-                    .id('article_cmt_emote_btn')
-                    .width(34)
-                    .height(34)
-                    .borderRadius(17)
-                    .backgroundColor(this.commentInputFieldBg())
-                    .onClick(() => {
-                      Haptics.tick();
-                      if (!this.emoteOpen) {
-                        this.commentInputCtrl.stopEditing();
-                      }
-                      this.emoteOpen = !this.emoteOpen;
-                    })
-
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.picture_on_square'))
-                        .fontSize(17)
-                        .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
-                    }
-                    .width(34)
-                    .height(34)
-                    .borderRadius(17)
-                    .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.commentInputFieldBg())
-                    .onClick(() => {
-                      Haptics.tap();
-                      void this.pickArticleCommentPics();
-                    })
-
-                    EmoteRichInput({
-                      text: this.commentDraft,
-                      placeholder: '发表友善专栏评论...',
-                      inputId: 'article_cmt_input',
-                      minHeightVal: 36,
-                      maxHeightVal: 108,
-                      fontSizeVal: Tokens.fsBody,
-                      bgColorVal: this.commentInputFieldBg(),
-                      borderRadiusVal: 18,
-                      padLeft: 12,
-                      padRight: 12,
-                      padTop: 8,
-                      padBottom: 8,
-                      enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
-                      inputController: this.commentInputCtrl,
-                      onDraftChange: (v: string) => { this.commentDraft = v; },
-                      onSubmitInput: (enterKey: EnterKeyType) => {
-                        if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-                          this.submitComment();
-                        }
-                      }
-                    })
-                      .layoutWeight(1)
-
-                    Text('发送')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accentInk)
-                      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.pal.accent)
-                      .onClick(() => { this.submitComment(); })
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Bottom)
-                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                  .tabBar(this.commentFabTabBar())
                 }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
                 .width('100%')
-                .alignItems(HorizontalAlign.Center)
-                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 10 })
+                .height('100%')
+                .clip(false)
+                .expandSafeArea([], [])
+                .backgroundColor(Color.Transparent)
               }
-              .width('100%')
-              .onAreaChange((_oldArea: Area, newArea: Area) => {
-                const h: number = Number(newArea.height);
-                if (Number.isFinite(h) && h >= 44 && Math.abs(h - this.commentBarMeasuredH) >= 1) {
-                  this.commentBarMeasuredH = h;
-                }
+              .id('article_cmt_fab_btn_left')
+              .width(this.commentFabSize())
+              .height(this.commentFabSize())
+              .clip(false)
+              .backgroundColor(Color.Transparent)
+              .position({
+                left: resolveDetailCommentFabSideOffsetVp(this.winHeightVp),
+                bottom: resolveDetailCommentFabBottomOffsetVp(this.winHeightVp, this.bottomInset)
               })
+              .transition(SmartGrip.edgeTransition(true))
+            } else {
+              Stack() {
+                Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.commentFabTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width('100%')
+                .height('100%')
+                .clip(false)
+                .expandSafeArea([], [])
+                .backgroundColor(Color.Transparent)
+              }
+              .id('article_cmt_fab_btn')
+              .width(this.commentFabSize())
+              .height(this.commentFabSize())
+              .clip(false)
+              .backgroundColor(Color.Transparent)
+              .position({
+                right: resolveDetailCommentFabSideOffsetVp(this.winHeightVp),
+                bottom: resolveDetailCommentFabBottomOffsetVp(this.winHeightVp, this.bottomInset)
+              })
+              .transition(SmartGrip.edgeTransition(false))
             }
-            .width('100%')
-            .backgroundColor(Color.Transparent)
           }
           }
           .layoutWeight(1)
@@ -2955,6 +3134,11 @@ export struct ArticleDetailPage {
           .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), this.buildSheetOpts('74%', () => {
             this.subSheetOpen = false;
             this.collapseSubComposer();
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
+            this.commentComposeOpen = false;
+            this.emoteOpen = false;
           }))
       }
       .width('100%')
@@ -2974,6 +3158,14 @@ export struct ArticleDetailPage {
     .backgroundColor(this.pageRootBg())
     .onShown(() => {
       KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+        if (this.commentComposeOpen) {
+          if (this.emoteOpen) {
+            this.emoteOpen = false;
+            return true;
+          }
+          this.commentComposeOpen = false;
+          return true;
+        }
         if (this.subSheetOpen) {
           const step: SubReplyBackStep = resolveSubReplyBackStep(
             this.subEmoteOpen,

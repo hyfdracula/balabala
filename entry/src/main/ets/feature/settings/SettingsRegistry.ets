@@ -587,11 +587,23 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
-    keywords: '自动全屏 全屏方向 旋转 自动全屏 重力感应 直播旋转 直播自动全屏 锁屏 锁屏按钮 控制栏 顶栏 简洁 经典 控件时长 画面比例 默认画面比例 横屏画面比例 竖屏画面比例 锁定画面比例 适应 填充 拉伸 16:9 4:3 1:1',
+    keywords: '自动全屏 全屏方向 旋转 自动全屏 重力感应 直播旋转 直播自动全屏 锁屏 锁屏按钮 控制栏 顶栏 简洁 经典 控件时长 画面比例 默认画面比例 横屏画面比例 竖屏画面比例 锁定画面比例 适应 填充 拉伸 16:9 4:3 1:1 非全屏 视窗比例 自适应 防裁切',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',
     basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_nonfs_fill_adaptive',
+    title: '非全屏填充自适应视窗（仅横屏生效 · 竖屏防裁切）',
+    simpleTitle: '非全屏填充自适应视窗',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '填充 填充模式 画面比例 默认画面比例 非全屏 视窗 视窗比例 自适应 自适应视窗 视窗拉伸 横屏 仅横屏 竖屏 竖屏裁切 防裁切 黑边 官方样式 4:3 21:9 16:10',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
     simpleId: 'play_settings'
   },
   {

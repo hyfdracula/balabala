@@ -197,6 +197,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'savedAspectRatio',
   'landscapeAspectRatio',
   'portraitAspectRatio',
+  'playerNonFsFillAdaptive',
   'autoPlayNext',
   'pauseAutoNextOnComments',
   'notInterestedAutoNext',

@@ -136,8 +136,13 @@ import {
   fsStatusShouldRunTimer
 } from '../player/PlayerFsStatus';
 import {
+  formatAspectModeAppliedToast,
+  resolveNonFullscreenEffectiveAspectMode
+} from '../player/PlayerAspectFillRules';
+import {
   computePlayerPanelMetrics,
   FsClockCornerEdges,
+  geoBasePortraitStageHeight,
   geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
@@ -188,7 +193,11 @@ import {
   resolvePlayerPendingOrientDeferMode,
   resolvePlayerWindowAutoFullscreen
 } from '../player/PlayerAutoRotateRules';
-import { playerResolveDefaultAspectMode, playerScalePresetLabel } from '../player/PlayerPureHelpers';
+import {
+  playerResolveDefaultAspectMode,
+  playerResolveLiveStageCoverFit,
+  playerScalePresetLabel
+} from '../player/PlayerPureHelpers';
 import {
   applyFsStatusQuickSide,
   LiveControlMetrics,
@@ -312,6 +321,7 @@ export struct LivePlayerPage {
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
+  @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
@@ -596,7 +606,10 @@ export struct LivePlayerPage {
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
       wideSplitRatio: this.playerWideSplitRatio,
-      dragStageWidthVp: this.splitDragStageW
+      dragStageWidthVp: this.splitDragStageW,
+      audioOnlyMode: this.audioOnlyMode,
+      aspectMode: this.aspectMode,
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
     };
   }
 
@@ -688,7 +701,7 @@ export struct LivePlayerPage {
   }
 
   private portraitStageHeight(): number {
-    return geoPortraitStageHeight(this.winWidthVp, this.winHeightVp, this.topInset);
+    return geoBasePortraitStageHeight(this.viewportSnapshot());
   }
 
   private splitStageWidth(): number {
@@ -717,8 +730,26 @@ export struct LivePlayerPage {
     this.clampVideoPan();
   }
 
+  private effectiveRenderAspectMode(): string {
+    return resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: this.aspectMode,
+      isFullscreen: this.isFullscreen,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      adaptiveFillEnabled: this.playerNonFsFillAdaptive
+    });
+  }
+
+  private onNonFsFillAdaptiveChange(): void {
+    if (this.pageDisposed || this.isFullscreen || this.windowRotating || this.isOrientationTransitioning) {
+      return;
+    }
+    this.syncStageDimensions();
+    this.refreshLivePanelMetrics(false);
+  }
+
   private renderVideoBox(): VideoRenderBox {
-    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode);
+    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode());
   }
 
   private isVideoZoomed(): boolean {
@@ -964,7 +995,9 @@ export struct LivePlayerPage {
       dualSettingOn: false,
       hasCommentsTab: false,
       wideSplitRatio: this.playerWideSplitRatio,
-      dragStageWidthVp: this.splitDragStageW
+      dragStageWidthVp: this.splitDragStageW,
+      aspectMode: this.aspectMode,
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
     });
     if (!playerPanelMetricsEqual(this.livePanelMetrics, next)) {
       this.livePanelMetrics = next;
@@ -1068,6 +1101,16 @@ export struct LivePlayerPage {
     }
     this.syncFsStatusTimer();
     this.syncKeepScreenOn(true);
+    if (!this.userOverrodeAspectInVideo) {
+      const defAspect: string = playerResolveDefaultAspectMode(geoIsPortraitVideo(this.videoW, this.videoH));
+      if (this.aspectMode !== defAspect) {
+        this.aspectMode = defAspect;
+        if (!this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning) {
+          this.syncStageDimensions();
+          this.refreshLivePanelMetrics(false);
+        }
+      }
+    }
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncColorDisplayState();
     const nextBoostMode: string = normalizeLiveAudioBoostMode(cfg.liveAudioBoostMode);
@@ -3508,7 +3551,12 @@ export struct LivePlayerPage {
       }
     }
     this.syncColorDisplayState();
-    this.clampVideoPan();
+    if (!this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning) {
+      this.syncStageDimensions();
+      this.refreshLivePanelMetrics(false);
+    } else {
+      this.clampVideoPan();
+    }
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
@@ -3908,6 +3956,7 @@ export struct LivePlayerPage {
     PlayerMoreOptionsSheetView({
       isLive: true,
       isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
       currentQualityLabel: resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn),
       liveAudioBoostMode: this.liveAudioBoostMode,
       liveLoudnessGainDb: this.liveLoudnessGainDb,
@@ -3920,6 +3969,7 @@ export struct LivePlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       aspectMode: this.aspectMode,
+      nonFsFillAdaptive: this.playerNonFsFillAdaptive,
       audioOnlyMode: this.audioOnlyMode,
       screenLocked: this.screenLocked,
       keepScreenOn: this.playbackRev >= 0 ? PrefsStore.settings().keepScreenOn : true,
@@ -3977,6 +4027,10 @@ export struct LivePlayerPage {
         this.userOverrodeAspectInVideo = true;
         this.aspectMode = m;
         this.resetVideoZoom(false);
+        if (!this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning) {
+          this.syncStageDimensions();
+          this.refreshLivePanelMetrics(false);
+        }
         const cfg: AppSettings = PrefsStore.settings();
         if (cfg.lockAspectRatio) {
           if (geoIsPortraitVideo(this.videoW, this.videoH)) {
@@ -3987,7 +4041,15 @@ export struct LivePlayerPage {
           }
           PrefsStore.saveSettings(cfg);
         }
-        Toast.playerInfo('画面比例：' + aspectLabelOf(m));
+        Toast.playerInfo(formatAspectModeAppliedToast(
+          m,
+          aspectLabelOf(m),
+          this.isFullscreen,
+          this.isWideSplitLayout(),
+          this.videoW,
+          this.videoH,
+          this.playerNonFsFillAdaptive
+        ));
       },
       onSetSdrFullColorMode: (mode: string) => {
         this.applySdrFullColorMode(mode);
@@ -4616,12 +4678,17 @@ export struct LivePlayerPage {
             .backgroundColor('#121318')
           }
 
-          // 直播首帧前封面
+          // 直播首帧前封面（宽屏分栏与全屏一律 Contain，避免首帧前全高放大封面闪黑跳变）
           if (!this.firstFrameReady && !this.audioOnlyMode && this.resolvedRoomCover() !== '') {
             Image(this.resolvedRoomCover())
               .width('100%')
               .height('100%')
-              .objectFit(ImageFit.Cover)
+              .objectFit(playerResolveLiveStageCoverFit(
+                this.effectiveStageW(),
+                this.effectiveStageH(),
+                this.isFullscreen,
+                this.isWideSplitLayout()
+              ))
               .opacity(0.45)
               .hitTestBehavior(HitTestMode.None)
           }

@@ -24,6 +24,7 @@ import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { ASPECT_MODES, formatSubStamp, formatVideoScale } from './PlayerModels';
 import { playerResolveSlideSeekSpanMs } from './PlayerGestureEngine';
 import { DOLBY_VISION_MODE_UNLOCK_ALL } from '../../core/player/DolbyVisionPolicy';
+import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
 import { resolveFullscreenDesiredQuality } from './PlayerQualitySwitchRules';
 
 export const IDLE_SHEET_OPTS: SheetOptions = {
@@ -39,6 +40,132 @@ export interface FlyerTransform {
   ty: number;
   radius: number;
   fit: ImageFit;
+}
+
+export interface PlayerHeroStageRectInput {
+  winW: number;
+  winH: number;
+  topInset: number;
+  isWideSplit: boolean;
+  splitStageW: number;
+  portraitStageH: number;
+}
+
+/**
+ * 计算卡片一镜到底飞入/飞出 PlayerPage 时封面在窗口坐标系下的目标矩形（单位：vp）：
+ * - 宽屏左右分栏（PC / 2in1 / 平板 / 三折叠）：严格对齐居中 16:9 播放框（含超宽短窗横向收束），
+ *   与首帧前封面占位及实播 XComponent 画面坐标保持完全一致；
+ * - 竖屏堆叠布局：紧贴状态栏黑衬下方完整顶部舞台。
+ */
+export function playerComputeHeroStageRect(input: PlayerHeroStageRectInput): HeroRectVp {
+  const safeW: number = input.winW > 100 ? input.winW : 390;
+  const safeH: number = input.winH > 100 ? input.winH : 844;
+  if (input.isWideSplit) {
+    const splitW: number = input.splitStageW > 100 ? Math.min(safeW, input.splitStageW) : Math.round(safeW * 0.675);
+    const fitBox: VideoRenderBox = computeVideoRenderBox(splitW, safeH, 16, 9, 'fit');
+    return {
+      left: Math.round((splitW - fitBox.w) * 0.5),
+      top: Math.round((safeH - fitBox.h) * 0.5),
+      width: fitBox.w,
+      height: fitBox.h
+    };
+  }
+  const stageH: number = input.portraitStageH > 60 ? input.portraitStageH : Math.round(safeW * 9 / 16);
+  return {
+    left: 0,
+    top: input.topInset,
+    width: safeW,
+    height: stageH
+  };
+}
+
+export interface StageCoverLayoutInput {
+  stageW: number;
+  stageH: number;
+  isFullscreen: boolean;
+  isWideSplit: boolean;
+  isPortraitSplit: boolean;
+  isPortraitStageExpanded: boolean;
+  heroPopTargetPip: boolean;
+  isBangumi: boolean;
+  hasHeroSource: boolean;
+  heroSrcWidth: number;
+  heroSrcHeight: number;
+}
+
+export interface StageCoverLayout {
+  useBoxSize: boolean;
+  width: number;
+  height: number;
+  fit: ImageFit;
+}
+
+/**
+ * 计算播放舞台首帧前封面占位的尺寸约束与填充方式（全形态单一真源）：
+ * - PC / 2in1 / 平板 / 三折叠横屏左右分栏：左侧舞台为全高近方容器，严禁对整高容器返回 ImageFit.Cover
+ *   （否则一镜到底期间与落定首帧会在背景渲染全高放大预览图，随后切换 Contain 或出首帧时闪黑）；
+ *   有卡片一镜到底来源时锚定至与 heroFly 及 16:9 视频画面一致的居中 16:9 框内实现零跳变交接，
+ *   无一镜到底来源时退回全舞台 ImageFit.Contain 完整居中显示；
+ * - 全屏 / 竖屏分栏 / 竖屏下拉放大 / 缩回小窗：一律使用全舞台 ImageFit.Contain；
+ * - 直板/折叠竖屏常规顶部舞台：仅当舞台本身接近 16:9（[1.35, 2.08]）且来源为非番剧横向卡片时启用 Cover。
+ */
+export function playerResolveStageCoverLayout(input: StageCoverLayoutInput): StageCoverLayout {
+  const safeW: number = input.stageW > 100 ? input.stageW : 390;
+  const safeH: number = input.stageH > 60 ? input.stageH : 220;
+  if (input.heroPopTargetPip || input.isPortraitSplit || input.isPortraitStageExpanded) {
+    return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
+  }
+  if (input.isFullscreen) {
+    return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
+  }
+  if (input.isWideSplit) {
+    if (input.hasHeroSource) {
+      const fitBox: VideoRenderBox = computeVideoRenderBox(safeW, safeH, 16, 9, 'fit');
+      const isLandscapeCard: boolean = !input.isBangumi && input.heroSrcWidth > input.heroSrcHeight * 1.08;
+      return {
+        useBoxSize: true,
+        width: fitBox.w,
+        height: fitBox.h,
+        fit: isLandscapeCard ? ImageFit.Cover : ImageFit.Contain
+      };
+    }
+    return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
+  }
+  if (!input.isBangumi && input.hasHeroSource && input.heroSrcWidth > input.heroSrcHeight * 1.08) {
+    const stageAspect: number = safeW / safeH;
+    if (stageAspect >= 1.35 && stageAspect <= 2.08) {
+      return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Cover };
+    }
+  }
+  return { useBoxSize: false, width: safeW, height: safeH, fit: ImageFit.Contain };
+}
+
+/**
+ * 直播间首帧前房间封面填充策略（与点播舞台封面共守宽屏分栏/全屏禁止整高 Cover 铁律）：
+ * - PC / 2in1 / 平板 / 三折叠横屏左右分栏及全屏态一律使用 ImageFit.Contain，杜绝全高放大封面在首帧就绪瞬间闪黑跳变；
+ * - 非全屏竖向堆叠常规 16:9 舞台（宽高比 [1.35, 2.08]）保留 ImageFit.Cover，超宽或近方自适应舞台退回 ImageFit.Contain。
+ */
+export function playerResolveLiveStageCoverFit(
+  stageW: number,
+  stageH: number,
+  isFullscreen: boolean,
+  isWideSplit: boolean
+): ImageFit {
+  if (isFullscreen || isWideSplit) {
+    return ImageFit.Contain;
+  }
+  const safeW: number = stageW > 100 ? stageW : 390;
+  const safeH: number = stageH > 60 ? stageH : 220;
+  const aspect: number = safeW / safeH;
+  if (aspect >= 1.35 && aspect <= 2.08) {
+    return ImageFit.Cover;
+  }
+  return ImageFit.Contain;
+}
+
+/** 独立共享封面飞行层（一镜到底进退场或推荐视频飞升）在途时隐藏舞台底层静态封面，保持挂载预解码且杜绝背景双影错位 */
+export function playerShouldHideStageCoverForFlyer(heroFlyActive: boolean, switchFlyActive: boolean): boolean {
+  return heroFlyActive || switchFlyActive;
 }
 
 export function playerComputeFlyerTransform(

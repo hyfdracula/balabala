@@ -33,7 +33,14 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
-import { buildSubReplyPreviewStateSig, deduplicateRowKeys } from '../../core/comment/CommentThreadHelpers';
+import {
+  buildSubReplyPreviewStateSig,
+  COMMENT_FOLD_CHARS_PER_LINE_DEFAULT,
+  CommentFoldDecision,
+  deduplicateRowKeys,
+  estimateCommentCharsPerLine,
+  resolveCommentFoldDecision
+} from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -41,7 +48,6 @@ import {
   PlayerCommentBoxLayout,
   resolvePlayerCommentBoxLayout
 } from './PlayerInfoBoxStylePolicy';
-import { isLongCommentText } from './PlayerModels';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import { resolvePlayerListCachedCount } from './PlayerPipSessionStore';
 
@@ -146,6 +152,7 @@ struct PlayerCommentRowCard {
   @Prop hasUpRepliedFlag: boolean = false;
   @Prop lastJumpedSecForRow: number = -1;
   @Prop commentFoldLines: number = 0;
+  @Prop foldCharsPerLine: number = COMMENT_FOLD_CHARS_PER_LINE_DEFAULT;
   @Prop swapLikeDislike: boolean = false;
   @Prop canDeleteFlag: boolean = false;
   @Prop canBlockFlag: boolean = false;
@@ -198,6 +205,14 @@ struct PlayerCommentRowCard {
     if (nextJump !== undefined) {
       this.lastJumpedSecForRow = nextJump;
     }
+    const nextFold: number | undefined = params['commentFoldLines'] as number | undefined;
+    if (nextFold !== undefined) {
+      this.commentFoldLines = nextFold;
+    }
+    const nextChars: number | undefined = params['foldCharsPerLine'] as number | undefined;
+    if (nextChars !== undefined) {
+      this.foldCharsPerLine = nextChars;
+    }
     const nextDel: boolean | undefined = params['canDeleteFlag'] as boolean | undefined;
     if (nextDel !== undefined) {
       this.canDeleteFlag = nextDel;
@@ -218,6 +233,15 @@ struct PlayerCommentRowCard {
     if (nextSp !== undefined) {
       this.spacingVal = nextSp;
     }
+  }
+
+  private foldDecision(): CommentFoldDecision {
+    return resolveCommentFoldDecision(
+      this.row.item.content,
+      this.commentFoldLines,
+      this.isExpandedFlag,
+      this.foldCharsPerLine
+    );
   }
 
   private itemBg(): ResourceColor {
@@ -346,8 +370,7 @@ struct PlayerCommentRowCard {
           fontSizeVal: Tokens.fsBody,
           fontColorVal: this.pal.fg,
           lineHeightVal: 20,
-          maxLinesVal: this.commentFoldLines > 0 && isLongCommentText(this.row.item.content) && !this.isExpandedFlag
-            ? this.commentFoldLines : 0,
+          maxLinesVal: this.foldDecision().maxLines,
           enableLinks: true,
           jumpLinks: this.row.item.jumpLinks ?? [],
           enableTimestamps: !this.isLive,
@@ -371,7 +394,7 @@ struct PlayerCommentRowCard {
           }
         })
 
-        if (this.commentFoldLines > 0 && isLongCommentText(this.row.item.content)) {
+        if (this.foldDecision().showToggle) {
           Text(this.isExpandedFlag ? '收起' : '展开全文')
             .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
@@ -856,9 +879,11 @@ export struct PlayerCommentTabView {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('syncCommentsSource') commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) @Watch('syncCommentsSource') winWidthVp: number = 390;
   @State private lastJumpedRpid: string = '';
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
@@ -926,12 +951,22 @@ export struct PlayerCommentTabView {
     return this.commentsDataRev >= 0 ? this.panelData.comments : this.panelData.comments;
   }
 
+  private mainCommentCharsPerLine(): number {
+    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const panelW: number = this.isCompactSplit ? Math.min(baseW, 380) : Math.min(baseW, 560);
+    const box: PlayerCommentBoxLayout = this.boxLayout();
+    const sp: PlayerCommentSpacingMetrics = this.spacingMetrics();
+    const textW: number = panelW - box.listPadH * 2 - box.itemPadH * 2 - sp.avatarSize - sp.rowGap;
+    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
+  }
+
   private buildCommentRowKey(c: CommentItem): string {
     return c.oid + '_' + c.rpid + '_' +
       (c.isLiked ? '1' : '0') + '_' +
       (c.isDisliked === true ? '1' : '0') + '_' +
       c.likeCount + '_' + c.replyCount + '_' +
       (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' +
+      this.commentFoldLines + '_' + this.mainCommentCharsPerLine() + '_' +
       (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' +
       (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' +
       this.aiCommentFilterMode + '_' +
@@ -1181,7 +1216,8 @@ export struct PlayerCommentTabView {
                   isUpFlag: this.isUpCommentFn(row.item),
                   hasUpRepliedFlag: this.hasUpReplied(row.item),
                   lastJumpedSecForRow: this.lastJumpedRpid === row.item.rpid ? this.lastJumpedSec : -1,
-                  commentFoldLines: PrefsStore.settings().commentFoldLines,
+                  commentFoldLines: this.commentFoldLines,
+                  foldCharsPerLine: this.mainCommentCharsPerLine(),
                   swapLikeDislike: PrefsStore.settings().swapCommentLikeDislike,
                   canDeleteFlag: BiliVideoApi.canDeleteComment(row.item, this.ownerMid),
                   canBlockFlag: row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid(),

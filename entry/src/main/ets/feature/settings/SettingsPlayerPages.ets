@@ -78,6 +78,9 @@ import {
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  formatNonFsFillAdaptiveSubtitle
+} from '../player/PlayerAspectFillRules';
+import {
   batterySymbolOf,
   CompactBatteryStatus,
   formatNowClockText,
@@ -3663,6 +3666,20 @@ export struct SettingsPlayerPage {
                   .id('settings_portrait_video_default_expand_toggle_simple')
                 }
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.aspectratio'),
+                  title: '非全屏填充自适应视窗',
+                  subtitle: formatNonFsFillAdaptiveSubtitle(this.cfg.playerNonFsFillAdaptive, true),
+                  isOn: this.cfg.playerNonFsFillAdaptive,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerNonFsFillAdaptive = v; });
+                    Toast.ok(v ? '已开启非全屏横屏填充自适应与竖屏防裁切' : '已关闭非全屏填充自适应，恢复固定 16:9 视窗');
+                  }
+                })
+                .id('settings_nonfs_fill_adaptive_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -4083,6 +4100,7 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('aspectLandscape'); }
                 })
+                .id('settings_aspect_landscape_row')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_portrait'),
@@ -4094,6 +4112,21 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onTap: () => { this.openSheet('aspectPortrait'); }
                 })
+                .id('settings_aspect_portrait_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.adapt_window_width'),
+                  title: '非全屏填充自适应视窗',
+                  subtitle: formatNonFsFillAdaptiveSubtitle(this.cfg.playerNonFsFillAdaptive, false),
+                  isOn: this.cfg.playerNonFsFillAdaptive,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerNonFsFillAdaptive = v; });
+                    Toast.ok(v ? '已开启非全屏横屏填充自适应与竖屏防裁切' : '已关闭非全屏填充自适应，恢复固定 16:9 视窗');
+                  }
+                })
+                .id('settings_nonfs_fill_adaptive_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_shield'),
@@ -4104,6 +4137,7 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
                 })
+                .id('settings_lock_aspect_toggle')
               }
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

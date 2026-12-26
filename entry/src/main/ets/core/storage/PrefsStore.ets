@@ -60,7 +60,9 @@ import {
   normalizeLongPressHudScalePct
 } from '../../feature/player/PlayerLongPressHudPolicy';
 import {
+  COMMENT_FOLD_LINES_DEFAULT,
   COMMENT_SUB_PREVIEW_DEFAULT,
+  normalizeCommentFoldLines,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode
 } from '../comment/CommentThreadHelpers';
@@ -646,6 +648,7 @@ export interface AppSettings extends DockCustomSnapshot {
   savedAspectRatio: string; // 兼容旧字段（同步横屏视频默认画面比例）
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   portraitAspectRatio: string; // 竖屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
+  playerNonFsFillAdaptive: boolean; // 非全屏填充模式自适应视窗且仅对横屏内容生效（竖屏/方形非全屏防裁切不拉伸，默认开启）
   autoPlayNext: boolean;
   pauseAutoNextOnComments: boolean; // 在播放页 / Story 阅读或操作评论区时暂缓播完自动连播（默认开启）
   notInterestedAutoNext: boolean; // 在播放页 / Story / 直播间标记「不感兴趣」后立即切换下一条（直播间立即退出），默认开启
@@ -1066,6 +1069,7 @@ export function defaultAppSettings(): AppSettings {
     savedAspectRatio: 'fit',
     landscapeAspectRatio: 'fit',
     portraitAspectRatio: 'fit',
+    playerNonFsFillAdaptive: true,
     autoPlayNext: true,
     pauseAutoNextOnComments: true,
     notInterestedAutoNext: true,
@@ -1208,7 +1212,7 @@ export function defaultAppSettings(): AppSettings {
     exemptUpRepliedComment: false,
     exemptTopComment: true,
     blockAtOnlyComment: false,
-    commentFoldLines: 6,
+    commentFoldLines: COMMENT_FOLD_LINES_DEFAULT,
     commentSubPreviewCount: COMMENT_SUB_PREVIEW_DEFAULT,
     commentCardSpacing: COMMENT_SPACING_DEFAULT,
     commentCopyMode: COMMENT_COPY_DEFAULT,
@@ -1836,6 +1840,7 @@ export class PrefsStore {
         out.savedAspectRatio = legacyAspect;
         out.landscapeAspectRatio = validAspect(mergeStr('landscapeAspectRatio', legacyAspect), legacyAspect);
         out.portraitAspectRatio = validAspect(mergeStr('portraitAspectRatio', legacyAspect), legacyAspect);
+        out.playerNonFsFillAdaptive = mergeBool('playerNonFsFillAdaptive', def.playerNonFsFillAdaptive);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
         out.pauseAutoNextOnComments = mergeBool('pauseAutoNextOnComments', def.pauseAutoNextOnComments);
         out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
@@ -2220,7 +2225,7 @@ export class PrefsStore {
         out.exemptUpRepliedComment = mergeBool('exemptUpRepliedComment', def.exemptUpRepliedComment);
         out.exemptTopComment = mergeBool('exemptTopComment', def.exemptTopComment);
         out.blockAtOnlyComment = mergeBool('blockAtOnlyComment', def.blockAtOnlyComment);
-        out.commentFoldLines = Math.max(0, Math.min(20, Math.floor(mergeNum('commentFoldLines', def.commentFoldLines))));
+        out.commentFoldLines = normalizeCommentFoldLines(mergeNum('commentFoldLines', def.commentFoldLines));
         out.commentSubPreviewCount = normalizeCommentSubPreviewCount(mergeNum('commentSubPreviewCount', def.commentSubPreviewCount));
         out.commentCardSpacing = normalizeCommentCardSpacing(mergeStr('commentCardSpacing', def.commentCardSpacing));
         out.commentCopyMode = normalizeCommentCopyMode(mergeStr('commentCopyMode', def.commentCopyMode));
@@ -3042,6 +3047,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
@@ -3130,6 +3136,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('accountBlockSyncMode', normalizeAccountBlockSyncMode(cfg.accountBlockSyncMode));
     AppStorage.setOrCreate(StorageKeys.LOCAL_BLACKLIST_SORT, normalizeLocalBlacklistSort(cfg.localBlacklistSort));
     AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
+    AppStorage.setOrCreate(StorageKeys.COMMENT_FOLD_LINES, normalizeCommentFoldLines(cfg.commentFoldLines));
     AppStorage.setOrCreate(StorageKeys.COMMENT_SUB_PREVIEW_COUNT, normalizeCommentSubPreviewCount(cfg.commentSubPreviewCount));
     AppStorage.setOrCreate(StorageKeys.COMMENT_CARD_SPACING, normalizeCommentCardSpacing(cfg.commentCardSpacing));
     AppStorage.setOrCreate(StorageKeys.COMMENT_COPY_MODE, normalizeCommentCopyMode(cfg.commentCopyMode));

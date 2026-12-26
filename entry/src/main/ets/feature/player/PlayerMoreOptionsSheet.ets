@@ -52,6 +52,10 @@ import {
   sleepPresetLabel
 } from '../../core/player/SleepTimerRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  formatAspectToolboxStatusHint,
+  PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT
+} from './PlayerAspectFillRules';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
 import {
@@ -127,6 +131,7 @@ import {
 export struct PlayerMoreOptionsSheetView {
   @Prop isLive: boolean = false;
   @Prop isFullscreen: boolean = false;
+  @Prop isWideSplit: boolean = false;
   @Prop isPortraitFullscreen: boolean = false;
   @Prop canSwitchFsOrientation: boolean = false;
   @Prop verticalLandscapeFsBtn: boolean = true;
@@ -146,6 +151,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop videoW: number = 0;
   @Prop videoH: number = 0;
   @Prop aspectMode: string = 'contain';
+  @Prop nonFsFillAdaptive: boolean = PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT;
   @Prop audioOnlyMode: boolean = false;
   @Prop screenLocked: boolean = false;
   @Prop keepScreenOn: boolean = true;
@@ -713,11 +719,20 @@ export struct PlayerMoreOptionsSheetView {
         Row() {
           Text('画面比例').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
-          Text(this.videoW + ' × ' + this.videoH).fontSize(11).fontColor(Tokens.dim)
+          Text(formatAspectToolboxStatusHint(
+            this.videoW,
+            this.videoH,
+            this.aspectMode,
+            this.isFullscreen,
+            this.isWideSplit,
+            this.nonFsFillAdaptive,
+            this.audioOnlyMode
+          )).fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(ASPECT_MODES, (m: string) => {
             Text(aspectLabelOf(m))
+              .id('player_more_aspect_' + m)
               .fontSize(Tokens.fsCaption)
               .fontWeight(this.aspectMode === m ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.aspectMode === m ? Tokens.accentInk : Tokens.fg)

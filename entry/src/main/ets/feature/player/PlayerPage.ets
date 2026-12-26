@@ -472,9 +472,14 @@ import {
   VolumeVerifyOutcome
 } from './PlayerVolumeRules';
 import {
+  formatAspectModeAppliedToast,
+  resolveNonFullscreenEffectiveAspectMode
+} from './PlayerAspectFillRules';
+import {
   computePlayerPanelMetrics,
   FsClockFloatingCornerInsets,
   geoActivePortraitStageHeight,
+  geoBasePortraitStageHeight,
   geoBottomDualAreaHeight,
   geoBottomDualAreaTop,
   geoBottomDualLeftWidth,
@@ -495,7 +500,6 @@ import {
   geoPlayerBottomRow2Layout,
   geoPlayerControlVerticalMetrics,
   geoPortraitStageExpandBounds,
-  geoPortraitStageHeight,
   geoResolveBottomDualDragStep,
   geoResolveSplitDragStep,
   geoShouldCollapseSinglePanelDanmakuLabel,
@@ -782,7 +786,7 @@ import {
   resolveDeferredTimeSyncMs,
   shouldAcceptPlayerSliderCommit
 } from './PlayerSliderClockRules';
-import { IDLE_SHEET_OPTS, FlyerTransform, CommentTimestampJumpPlan, PlayerOwnerProfileSnapshot, PlayerSessionIdentity, PlayerSessionSpeedPolicyOutcome, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump, resolvePlayerOwnerProfile, isPlayerSessionContentSwitch, resolvePlayerSessionSpeedPolicy } from './PlayerPureHelpers';
+import { IDLE_SHEET_OPTS, FlyerTransform, StageCoverLayout, CommentTimestampJumpPlan, PlayerOwnerProfileSnapshot, PlayerSessionIdentity, PlayerSessionSpeedPolicyOutcome, playerComputeFlyerTransform, playerComputeHeroStageRect, playerResolveStageCoverLayout, playerShouldHideStageCoverForFlyer, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerPickAsrAudioCandidates, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta, playerPlanCommentTimestampJump, resolvePlayerOwnerProfile, isPlayerSessionContentSwitch, resolvePlayerSessionSpeedPolicy } from './PlayerPureHelpers';
 import {
   evaluateSwitchQualityNoOp,
   FullscreenQualitySwitchPlan,
@@ -827,6 +831,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_DUAL_SPLIT_RATIO) @Watch('onDualSplitRatioChange') playerDualSplitRatio: number = PrefsStore.settings().playerDualSplitRatio;
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND) @Watch('onPortraitPullExpandSettingChange') portraitVideoPullExpand: boolean = PrefsStore.settings().portraitVideoPullExpand;
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND) portraitVideoDefaultExpand: boolean = PrefsStore.settings().portraitVideoDefaultExpand;
+  @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
   @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) @Watch('onShowVideoTagsChange') showVideoTags: boolean = PrefsStore.settings().showVideoTags;
@@ -3186,27 +3191,17 @@ export struct PlayerPage {
   }
 
   private computeHeroStageRect(winW: number, winH: number): HeroRectVp {
-    const safeW: number = winW > 100 ? winW : 390;
-    const safeH: number = winH > 100 ? winH : 844;
-    if (this.isWideSplitLayout()) {
-      const splitW: number = this.splitStageWidth();
-      const boxH: number = Math.min(safeH, Math.max(120, Math.round(splitW * 9 / 16)));
-      return {
-        left: 0,
-        top: Math.round((safeH - boxH) * 0.5),
-        width: splitW,
-        height: boxH
-      };
-    }
     const stageH: number = this.isVideoCollapsedActive()
       ? this.portraitStageHeight()
       : this.activePortraitStageHeight();
-    return {
-      left: 0,
-      top: this.topInset,
-      width: safeW,
-      height: stageH > 60 ? stageH : Math.round(safeW * 9 / 16)
-    };
+    return playerComputeHeroStageRect({
+      winW: winW,
+      winH: winH,
+      topInset: this.topInset,
+      isWideSplit: this.isWideSplitLayout(),
+      splitStageW: this.splitStageWidth(),
+      portraitStageH: stageH
+    });
   }
 
   private computeFlyerTransform(srcRect: HeroRectVp, srcRadiusVp: number, dstRect: HeroRectVp, forceContain: boolean = false): FlyerTransform {
@@ -3907,25 +3902,40 @@ export struct PlayerPage {
     });
   }
 
+  private stageCoverLayout(): StageCoverLayout {
+    return playerResolveStageCoverLayout({
+      stageW: this.effectiveStageW(),
+      stageH: this.effectiveStageH(),
+      isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
+      isPortraitSplit: this.isPortraitSplitLayout(),
+      isPortraitStageExpanded: this.isPortraitStageExpandedActive(),
+      heroPopTargetPip: this.heroPopTargetPip,
+      isBangumi: this.param.isBangumi === true,
+      hasHeroSource: this.heroSource !== null,
+      heroSrcWidth: this.heroSource !== null ? this.heroSource.rect.width : 0,
+      heroSrcHeight: this.heroSource !== null ? this.heroSource.rect.height : 0
+    });
+  }
+
+  private stageCoverWidth(): Length {
+    const layout: StageCoverLayout = this.stageCoverLayout();
+    return layout.useBoxSize ? layout.width : '100%';
+  }
+
+  private stageCoverHeight(): Length {
+    const layout: StageCoverLayout = this.stageCoverLayout();
+    return layout.useBoxSize ? layout.height : '100%';
+  }
+
+  /** 供全舞台铺底离场封面（switchOutCover）使用的安全填充模式：凡依赖裁切框的形态退回 Contain 防整高放大 */
   private stageCoverFit(): ImageFit {
-    const w: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
-    const h: number = this.activePortraitStageHeight();
-    if (this.heroPopTargetPip) {
-      return ImageFit.Contain;
-    }
-    if (this.isPortraitSplitLayout() || this.isPortraitStageExpandedActive()) {
-      return ImageFit.Contain;
-    }
-    if (this.heroSource !== null && this.param.isBangumi !== true) {
-      if (this.isWideSplitLayout() && this.heroActive) {
-        return ImageFit.Cover;
-      }
-      const sr: HeroRectVp = this.heroSource.rect;
-      if (sr.width > sr.height * 1.08 && h > 0 && (w / h) <= 2.08) {
-        return ImageFit.Cover;
-      }
-    }
-    return ImageFit.Contain;
+    const layout: StageCoverLayout = this.stageCoverLayout();
+    return layout.useBoxSize ? ImageFit.Contain : layout.fit;
+  }
+
+  private shouldHideStageCoverForFlyer(): boolean {
+    return playerShouldHideStageCoverForFlyer(this.heroFlyActive, this.switchFlyActive);
   }
 
   private settleHeroImmediate(): void {
@@ -5065,7 +5075,9 @@ export struct PlayerPage {
       portraitStageExpandEnabled: this.portraitVideoPullExpand,
       audioOnlyMode: this.audioOnlyMode,
       bottomDualPanel: this.panelMetrics.bottomDual,
-      videoCollapseProgress: this.videoCollapseProgress
+      videoCollapseProgress: this.videoCollapseProgress,
+      aspectMode: this.aspectMode,
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
     };
   }
 
@@ -5167,6 +5179,28 @@ export struct PlayerPage {
       (this.portraitStageExpanded || this.portraitExpandDragging || this.portraitExpandCompositing || this.portraitExpandDragH > 0)) {
       this.resetPortraitExpandState(true);
     }
+  }
+
+  private syncNonFsAdaptiveStageHeight(onlyWhenChanged: boolean = false): void {
+    if (this.pageDisposed || this.isFullscreen || this.windowRotating || this.isOrientationTransitioning) {
+      return;
+    }
+    let stageChanged: boolean = false;
+    if (!this.isVideoCollapsedActive() && !this.isVideoCollapseTransitionActive() && !this.portraitExpandCompositing) {
+      const nextH: number = this.effectiveStageH();
+      if (Math.abs(nextH - this.stageH) >= 1) {
+        this.stageH = nextH;
+        stageChanged = true;
+      }
+    }
+    if (!onlyWhenChanged || stageChanged) {
+      this.refreshPanelMetrics(false);
+      this.clampVideoPan();
+    }
+  }
+
+  private onNonFsFillAdaptiveChange(): void {
+    this.syncNonFsAdaptiveStageHeight(false);
   }
 
   private canOpenFsCommentDrawerNow(): boolean {
@@ -5294,8 +5328,18 @@ export struct PlayerPage {
     return geoEffectiveStageH(this.layoutVp());
   }
 
+  private effectiveRenderAspectMode(): string {
+    return resolveNonFullscreenEffectiveAspectMode({
+      aspectMode: this.aspectMode,
+      isFullscreen: this.isFullscreen,
+      videoW: this.videoW,
+      videoH: this.videoH,
+      adaptiveFillEnabled: this.playerNonFsFillAdaptive
+    });
+  }
+
   private renderVideoBox(): VideoRenderBox {
-    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode);
+    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode());
   }
 
   private isVideoZoomed(): boolean {
@@ -5737,7 +5781,7 @@ export struct PlayerPage {
   }
 
   private portraitStageHeight(): number {
-    return geoPortraitStageHeight(this.winWidthVp, this.winHeightVp, this.topInset);
+    return geoBasePortraitStageHeight(this.layoutVp());
   }
 
   private isVideoCollapsedActive(): boolean {
@@ -5857,7 +5901,7 @@ export struct PlayerPage {
       : resolvePortraitExpandProgress(this.portraitExpandBounds(), this.activePortraitStageHeight());
   }
   private portraitExpandCompositorPose(): PortraitExpandCompositorPose {
-    return this.portraitExpandHost.poseFor(this.portraitExpandCompositing, this.portraitExpandDragH, this.videoW, this.videoH, this.aspectMode);
+    return this.portraitExpandHost.poseFor(this.portraitExpandCompositing, this.portraitExpandDragH, this.videoW, this.videoH, this.effectiveRenderAspectMode());
   }
   private stageVideoLayoutBox(): VideoRenderBox {
     if (this.portraitExpandCompositing) {
@@ -7972,6 +8016,7 @@ export struct PlayerPage {
     this.userOverrodeAspectInVideo = true;
     this.aspectMode = next;
     this.resetVideoZoom(false);
+    this.syncNonFsAdaptiveStageHeight(false);
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.lockAspectRatio) {
       if (this.isPortraitVideo()) {
@@ -7983,7 +8028,15 @@ export struct PlayerPage {
       PrefsStore.saveSettings(cfg);
     }
     Haptics.tick();
-    Toast.playerInfo('画面比例：' + aspectLabelOf(next));
+    Toast.playerInfo(formatAspectModeAppliedToast(
+      next,
+      aspectLabelOf(next),
+      this.isFullscreen,
+      this.isWideSplitLayout(),
+      this.videoW,
+      this.videoH,
+      this.playerNonFsFillAdaptive
+    ));
   }
 
   private cycleAspectRatio(): void {
@@ -8715,7 +8768,9 @@ export struct PlayerPage {
       hasCommentsTab: this.hasPanelTab('comments'),
       wideSplitRatio: this.playerWideSplitRatio,
       portraitSplitRatio: this.portraitSplitRatio,
-      dragStageWidthVp: this.splitDragStageW
+      dragStageWidthVp: this.splitDragStageW,
+      aspectMode: this.aspectMode,
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
     });
     if (!playerPanelMetricsEqual(this.panelMetrics, next)) {
       this.panelMetrics = next;
@@ -8788,6 +8843,13 @@ export struct PlayerPage {
     }
     this.syncPanelTabsFromPrefs(cfg, this.pageActive && !this.isFullscreen);
     this.syncDualColumnLayoutState();
+    if (!this.userOverrodeAspectInVideo) {
+      const defAspect: string = this.resolveDefaultAspectMode(this.isPortraitVideo());
+      if (this.aspectMode !== defAspect) {
+        this.aspectMode = defAspect;
+        this.syncNonFsAdaptiveStageHeight(false);
+      }
+    }
     this.syncKeepScreenOnState(true);
     this.colorHost.resetFailuresIfPrefChanged(cfg.sdrFullColorMode);
     this.syncHdrDisplayState(this.avCtrl !== null && !this.avCtrl.isDisposed() && this.avCtrl.isHdrActive());
@@ -15734,6 +15796,7 @@ export struct PlayerPage {
     } else {
       this.tryAutoExpandPortraitForCurrentSession(true);
     }
+    this.syncNonFsAdaptiveStageHeight(true);
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted &&
       !this.appBackgrounded && !AvPlayerController.isAppInBackground() && !this.isSystemPipInFlight()) {
       const cfg: AppSettings = PrefsStore.settings();
@@ -20613,6 +20676,7 @@ export struct PlayerPage {
     PlayerMoreOptionsSheetView({
       isLive: false,
       isFullscreen: this.isFullscreen,
+      isWideSplit: this.isWideSplitLayout(),
       isPortraitFullscreen: this.isPortraitFullscreen(),
       canSwitchFsOrientation: this.canSwitchFsOrientationNow(),
       verticalLandscapeFsBtn: this.verticalLandscapeFsBtn,
@@ -20630,6 +20694,7 @@ export struct PlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       aspectMode: this.aspectMode,
+      nonFsFillAdaptive: this.playerNonFsFillAdaptive,
       audioOnlyMode: this.audioOnlyMode,
       screenLocked: this.screenLocked,
       keepScreenOn: this.playbackRev >= 0 ? PrefsStore.settings().keepScreenOn : true,
@@ -23783,13 +23848,14 @@ export struct PlayerPage {
             }
           }
 
-          // 首帧前封面占位，以及一镜到底退场冻结时作为无缝底图
+          // 首帧前封面占位，以及一镜到底退场冻结时作为无缝底图（独立飞行层在途时保活预解码并隐去底层封面，杜绝背景双影与闪黑）
           if ((!this.firstFrameReady || this.heroPopFrozen) && !this.audioOnlyMode) {
             Image(this.resolvedStageCover())
-              .width('100%')
-              .height('100%')
-              .objectFit(this.stageCoverFit())
+              .width(this.stageCoverWidth())
+              .height(this.stageCoverHeight())
+              .objectFit(this.stageCoverLayout().fit)
               .syncLoad(this.isLocalStageCover())
+              .opacity(this.shouldHideStageCoverForFlyer() ? 0 : 1)
               .scale({ x: this.switchInStageScale, y: this.switchInStageScale })
               .translate({ x: this.switchInStageTx, y: this.portraitCompCenterTy() })
           }

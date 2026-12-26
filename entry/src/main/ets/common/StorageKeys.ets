@@ -111,6 +111,7 @@ export class StorageKeys {
   static readonly MSG_UNREAD_AT: string = 'msgUnreadAt';
   static readonly MSG_UNREAD_LIKE: string = 'msgUnreadLike';
   static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
+  static readonly COMMENT_FOLD_LINES: string = 'commentFoldLines';
   static readonly COMMENT_SUB_PREVIEW_COUNT: string = 'commentSubPreviewCount';
   static readonly COMMENT_CARD_SPACING: string = 'commentCardSpacing';
   static readonly COMMENT_COPY_MODE: string = 'commentCopyMode';
@@ -155,6 +156,7 @@ export class StorageKeys {
   static readonly PLAYER_DUAL_SPLIT_RATIO: string = 'playerDualSplitRatio';
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
   static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
+  static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';
