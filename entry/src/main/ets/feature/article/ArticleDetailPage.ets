@@ -89,6 +89,12 @@ import {
   resolveSiblingCommentBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
 import {
+  INTRO_TITLE_LONG_PRESS_DURATION_MS,
+  resolveArticleTitleCopyToast,
+  resolveIntroTitleCopyText,
+  shouldEnableIntroTitleCopy
+} from '../player/PlayerIntroDescCopyRules';
+import {
   COMMENT_LONG_PRESS_DURATION_MS,
   CommentTapGuardState,
   createCommentTapGuardState,
@@ -2696,11 +2702,25 @@ export struct ArticleDetailPage {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
               if (this.title !== '') {
                 Text(this.title)
+                  .id('article_detail_title_text')
                   .fontSize(21)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.pal.fg)
                   .lineHeight(30)
                   .width('100%')
+                  .parallelGesture(
+                    LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                      .onAction(() => {
+                        if (!shouldEnableIntroTitleCopy(this.title)) {
+                          return;
+                        }
+                        const cleanTitle: string = resolveIntroTitleCopyText(this.title);
+                        if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
+                          Haptics.success();
+                          Toast.ok(resolveArticleTitleCopyToast());
+                        }
+                      })
+                  )
               }
 
               // 作者信息条

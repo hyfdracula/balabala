@@ -2388,6 +2388,7 @@ import {
   isPortraitExpandableVideo,
   PORTRAIT_EXPAND_COMMENT_COLLAPSE_COOLDOWN_MS,
   PORTRAIT_EXPAND_POST_DRAG_FLING_GUARD_MS,
+  PORTRAIT_EXPAND_SETTLE_EPSILON_VP,
   PORTRAIT_VIDEO_DEFAULT_EXPAND_DEFAULT,
   PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
   PortraitExpandDragTracker,
@@ -2398,6 +2399,7 @@ import {
   resolvePortraitExpandDragStep,
   resolvePortraitExpandProgress,
   resolvePortraitExpandSettleFallbackMs,
+  resolvePortraitExpandSettlePlan,
   resolvePortraitStageEffectiveHeight,
   resolvePortraitStageExpandBounds,
   shouldCapturePanelPullGesture
@@ -2877,6 +2879,20 @@ import {
   shouldUseFastFavTabAnimation
 } from '../entry/src/main/ets/feature/mine/FavoritesTabSwipeHelper.ets';
 import {
+  FAV_ITEM_SWIPE_ACTION_WIDTH_CARD_VP,
+  FAV_ITEM_SWIPE_ACTION_WIDTH_FLAT_VP,
+  FAV_ITEM_SWIPE_AREA_DISTANCE_VP,
+  FAV_REMOVE_CONFIRM_TITLE_MAX_LEN,
+  buildBatchRemoveFavItemsConfirmMessage,
+  buildRemoveFavItemConfirmMessage,
+  canSwipeDeleteFavItem,
+  computeTotalCountAfterFavRemoval,
+  pruneSelectedAids,
+  removeFavVideoByAid,
+  removeFavVideosByAids,
+  truncateFavConfirmTitle
+} from '../entry/src/main/ets/feature/mine/FavDetailDeleteHelper.ets';
+import {
   addSearchHistoryItem,
   computeSearchHistoryTextMaxWidth,
   normalizeSearchHistoryList,
@@ -2931,11 +2947,16 @@ import {
   shouldUseSmoothEpisodeScroll
 } from '../entry/src/main/ets/feature/player/PlayerEpisodeLocateHelpers.ets';
 import {
+  PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
   PLAYER_INTRO_COLLECTIONS_SCROLL_LIMIT,
   PLAYER_INTRO_COLLECTIONS_WRAP_LIMIT,
   PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY,
+  formatIntroChipsSummaryLabel,
+  formatIntroChipsToggleA11y,
+  formatIntroCollapseChipsSubtitle,
+  formatIntroCollapseChipsToast,
   formatIntroCollectionsMoreLabel,
   formatIntroShowVideoTagsSubtitle,
   formatIntroShowVideoTagsToast,
@@ -2943,12 +2964,17 @@ import {
   formatIntroWrapChipsToast,
   isIntroCollectionLiveReplay,
   normalizeIntroVideoTags,
+  resolveInitialIntroChipsExpanded,
   resolveIntroCollectionTitleMaxWidth,
   resolveIntroTagChipMaxWidth,
   resolveIntroVisibleCollections,
   resolvePlayerIntroChipLayoutMode,
   resolvePlayerIntroWrapChipsMigration,
+  resolveRestoredIntroChipsExpanded,
   shouldFetchIntroVideoTags,
+  shouldShowIntroChipsContent,
+  shouldShowIntroChipsToggleBar,
+  shouldShowIntroOwnerCollections,
   shouldShowIntroVideoTags
 } from '../entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets';
 import {
@@ -3015,18 +3041,28 @@ import {
   INTRO_DESC_EXPANDED_MAX_LINES,
   INTRO_DESC_LINK_TAP_COOLDOWN_MS,
   INTRO_DESC_SELECTION_TAP_COOLDOWN_MS,
+  INTRO_TITLE_LONG_PRESS_DURATION_MS,
+  INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS,
   markIntroDescCopied,
   markIntroDescLinkTap,
   markIntroDescSelectionChange,
   markIntroDescTouchDown,
+  markIntroTitleLongPressCancel,
+  markIntroTitleLongPressStart,
+  markIntroTitleTouchDown,
+  markIntroTitleTouchFinish,
   resetIntroDescCopyGuard,
+  resolveArticleTitleCopyToast,
   resolveIntroDescCopyAllText,
   resolveIntroDescCopyAllToast,
   resolveIntroDescMaxLines,
   resolveIntroDescPartialCopyToast,
+  resolveIntroTitleCopyText,
+  resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
   shouldAllowIntroHeaderTapToggle,
   shouldEnableIntroDescCopy,
+  shouldEnableIntroTitleCopy,
   shouldShowIntroDescCopyBar
 } from '../entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets';
 import {
@@ -56581,5 +56617,438 @@ describe('Suite 299: SettingsPage Single Search Entry Consolidation & Scroll Han
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(pageSrc), false, 'SettingsPage.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(rulesSrc), false, 'SettingsSearchRules.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 300: Favorite Detail Swipe-to-Delete & Secondary Confirmation (#691)
+// ============================================================================
+describe('Suite 300: Favorite Detail Swipe-to-Delete & Secondary Confirmation (#691)', () => {
+  it('enforces swipe-delete gating, zero auto-delete area distance, confirmation wording & state mutations (#691)', () => {
+    assert.equal(FAV_ITEM_SWIPE_AREA_DISTANCE_VP, 0);
+    assert.ok(FAV_ITEM_SWIPE_ACTION_WIDTH_CARD_VP >= 68 && FAV_ITEM_SWIPE_ACTION_WIDTH_CARD_VP <= 80);
+    assert.ok(FAV_ITEM_SWIPE_ACTION_WIDTH_FLAT_VP >= 68 && FAV_ITEM_SWIPE_ACTION_WIDTH_FLAT_VP <= 84);
+
+    assert.equal(canSwipeDeleteFavItem(false, false, 1001), true);
+    assert.equal(canSwipeDeleteFavItem(true, false, 1001), false);
+    assert.equal(canSwipeDeleteFavItem(false, true, 1001), false);
+    assert.equal(canSwipeDeleteFavItem(false, false, 0), false);
+    assert.equal(canSwipeDeleteFavItem(false, false, -5), false);
+    assert.equal(canSwipeDeleteFavItem(false, false, Number.NaN), false);
+
+    assert.equal(truncateFavConfirmTitle('  短标题  '), '短标题');
+    assert.equal(truncateFavConfirmTitle('   '), '');
+    const longTitle = '这是一个非常非常非常非常非常非常非常非常非常非常非常长的测试视频标题超过限制长度';
+    const clipped = truncateFavConfirmTitle(longTitle, FAV_REMOVE_CONFIRM_TITLE_MAX_LEN);
+    assert.equal(clipped.endsWith('...'), true);
+    assert.equal(clipped.length, FAV_REMOVE_CONFIRM_TITLE_MAX_LEN + 2);
+
+    assert.equal(
+      buildRemoveFavItemConfirmMessage('测试视频 A', '默认收藏夹'),
+      '确定将「测试视频 A」移出「默认收藏夹」吗？'
+    );
+    assert.equal(
+      buildRemoveFavItemConfirmMessage('   ', ''),
+      '确定将该视频移出「该收藏夹」吗？'
+    );
+    assert.equal(
+      buildBatchRemoveFavItemsConfirmMessage(3, '动画收藏'),
+      '确定将已选的 3 个视频移出「动画收藏」吗？'
+    );
+    assert.equal(
+      buildBatchRemoveFavItemsConfirmMessage(0, ''),
+      '确定将已选视频移出「该收藏夹」吗？'
+    );
+
+    const mkCard = (aid: number, title: string): VideoCardItem => ({
+      id: 'v_' + aid,
+      bvid: 'BV1TEST' + aid,
+      aid: aid,
+      cid: aid * 10,
+      title: title,
+      cover: '',
+      ownerName: 'UP',
+      ownerMid: 1,
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 60,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    });
+    const list = [mkCard(101, 'A'), mkCard(102, 'B'), mkCard(103, 'C')];
+    assert.deepEqual(removeFavVideoByAid(list, 102).map((v) => v.aid), [101, 103]);
+    assert.deepEqual(removeFavVideoByAid(list, 0).map((v) => v.aid), [101, 102, 103]);
+    assert.deepEqual(removeFavVideosByAids(list, [101, 103]).map((v) => v.aid), [102]);
+    assert.deepEqual(removeFavVideosByAids(list, []).map((v) => v.aid), [101, 102, 103]);
+    assert.deepEqual(pruneSelectedAids([101, 102, 103], [102]), [101, 103]);
+
+    assert.equal(computeTotalCountAfterFavRemoval(25, 19, 1), 24);
+    assert.equal(computeTotalCountAfterFavRemoval(20, 18, 2), 18);
+    assert.equal(computeTotalCountAfterFavRemoval(5, 6, 1), 6);
+    assert.equal(computeTotalCountAfterFavRemoval(0, 4, 1), 4);
+  });
+
+  it('wires swipe-only delete, AppCtx.confirm guard, ListScroller collapse & removes always-visible row trash in FavDetailPage (#691)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailDeleteHelper.ets'), 'utf8');
+    const detailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/FavDetailPage.ets'), 'utf8');
+
+    assert.equal(detailSrc.includes('private readonly listScroller: ListScroller = new ListScroller();'), true);
+    assert.equal(detailSrc.includes('scroller: this.listScroller'), true);
+    assert.equal(detailSrc.includes('this.listScroller.closeAllSwipeActions()'), true);
+    assert.equal(detailSrc.includes('favItemSwipeEnd(item: VideoCardItem)'), true);
+    assert.equal(detailSrc.includes('canSwipeDeleteFavItem(this.batchMode, this.isReadOnlyCollection(), item.aid)'), true);
+    assert.equal(detailSrc.includes('actionAreaDistance: FAV_ITEM_SWIPE_AREA_DISTANCE_VP'), true);
+    assert.equal(detailSrc.includes(".id('fav_detail_list')"), true);
+    assert.equal(detailSrc.includes(".id('fav_detail_item_' + String(item.aid))"), true);
+    assert.equal(detailSrc.includes(".id('fav_detail_swipe_del_' + String(item.aid))"), true);
+    assert.equal(detailSrc.includes(".id('fav_detail_manage_btn')"), true);
+    assert.equal(detailSrc.includes(".id('fav_detail_batch_remove_btn')"), true);
+    assert.equal(detailSrc.includes('this.confirmRemoveOne(item);'), true);
+    assert.equal(detailSrc.includes('this.confirmBatchRemoveSelected();'), true);
+    assert.equal(detailSrc.includes('buildRemoveFavItemConfirmMessage(item.title, this.folderTitle)'), true);
+    assert.equal(detailSrc.includes('buildBatchRemoveFavItemsConfirmMessage(ids.length, this.folderTitle)'), true);
+
+    assert.equal(detailSrc.includes('!this.batchMode && !this.isReadOnlyCollection()'), false);
+    const swipeIdx = detailSrc.indexOf('.swipeAction(');
+    assert.ok(swipeIdx > 0);
+    const swipeSlice = detailSrc.slice(swipeIdx, swipeIdx + 650);
+    assert.equal(swipeSlice.includes('onAction:'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(helperSrc), false, 'FavDetailDeleteHelper.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(detailSrc), false, 'FavDetailPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 301: Portrait Stage Resize Zero-Twitch Commit & Explicit Zoom Animation (#692)
+// ============================================================================
+describe('Suite 301: Portrait Stage Resize Zero-Twitch Commit & Explicit Zoom Animation (#692)', () => {
+  it('resolves immediate commit on endpoint release, smooth animateTo on mid-drag/tap, and safe abort guards (#692)', () => {
+    const base = {
+      eligible: true,
+      spanVp: 317,
+      normalH: 232,
+      expandedH: 549,
+      targetExpanded: false,
+      compositing: true,
+      currentVisualH: 232,
+      animate: true,
+      windowRotating: false,
+      orientationTransitioning: false,
+      reduceMotion: false
+    };
+
+    assert.equal(PORTRAIT_EXPAND_SETTLE_EPSILON_VP, 0.5);
+    assert.deepEqual(resolvePortraitExpandSettlePlan(base), {
+      mode: 'commit_immediate', targetExpanded: false, startH: 232, targetH: 232
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, targetExpanded: true, currentVisualH: 548.8 }), {
+      mode: 'commit_immediate', targetExpanded: true, startH: 548.8, targetH: 549
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, targetExpanded: false, currentVisualH: 360 }), {
+      mode: 'animate_from_compositing', targetExpanded: false, startH: 360, targetH: 232
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, targetExpanded: true, currentVisualH: 360 }), {
+      mode: 'animate_from_compositing', targetExpanded: true, startH: 360, targetH: 549
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, compositing: false, targetExpanded: true, currentVisualH: 232 }), {
+      mode: 'animate_from_idle', targetExpanded: true, startH: 232, targetH: 549
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, compositing: false, targetExpanded: false, currentVisualH: 549 }), {
+      mode: 'animate_from_idle', targetExpanded: false, startH: 549, targetH: 232
+    });
+    assert.deepEqual(resolvePortraitExpandSettlePlan({ ...base, compositing: false, targetExpanded: false, currentVisualH: 232 }), {
+      mode: 'abort_immediate', targetExpanded: false, startH: 232, targetH: 232
+    });
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, eligible: false, targetExpanded: true }).mode, 'abort_immediate');
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, eligible: false, targetExpanded: true }).targetExpanded, false);
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, windowRotating: true, currentVisualH: 360 }).mode, 'abort_immediate');
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, orientationTransitioning: true, currentVisualH: 360 }).mode, 'abort_immediate');
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, reduceMotion: true, currentVisualH: 360 }).mode, 'abort_immediate');
+    assert.equal(resolvePortraitExpandSettlePlan({ ...base, animate: false, currentVisualH: 360 }).mode, 'abort_immediate');
+    const clamped = resolvePortraitExpandSettlePlan({ ...base, targetExpanded: true, currentVisualH: 9999 });
+    assert.equal(clamped.mode, 'commit_immediate');
+    assert.equal(clamped.startH, 549);
+    const nanStart = resolvePortraitExpandSettlePlan({ ...base, targetExpanded: true, currentVisualH: Number.NaN });
+    assert.equal(nanStart.mode, 'animate_from_compositing');
+    assert.equal(nanStart.startH, 232);
+  });
+
+  it('eliminates implicit .animation() conflict on PlayerPage video surfaces, wires explicit zoom & settle paths, and preserves #676 pinch-fullscreen (#692)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandRules.ets'), 'utf8');
+    const handleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPortraitExpandHandle.ets'), 'utf8');
+
+    assert.equal(
+      playerSrc.includes('this.portraitExpandCompositing || this.navPushTransitionActive) ? null : Motion.flagshipSpring'),
+      false,
+      'video surface must not attach implicit .animation() over stageVideoTransform()'
+    );
+    const surfaceBlockStart = playerSrc.indexOf("else if (this.colorPlan.surfaceKind === 'vpe')");
+    const surfaceBlockEnd = playerSrc.indexOf('if ((!this.firstFrameReady || this.heroPopFrozen) && !this.audioOnlyMode)', surfaceBlockStart);
+    assert.ok(surfaceBlockStart > 0 && surfaceBlockEnd > surfaceBlockStart);
+    const surfaceBlock = playerSrc.slice(surfaceBlockStart, surfaceBlockEnd);
+    assert.equal(surfaceBlock.includes('.animation('), false,
+      'ColorSurfaceView and XComponent must not attach implicit .animation() over stageVideoTransform()');
+
+    assert.equal(playerSrc.includes('private applyVideoZoomTransform(animate: boolean, apply: () => void): void {'), true);
+    assert.equal(playerSrc.includes('this.getUIContext().animateTo(Motion.flagshipSpring(0, this.animationSpeed), apply);'), true);
+    assert.equal(playerSrc.includes('resetPinchFullscreenSession(this.pinchFsState);'), true, '#676 pinch-fullscreen reset preserved');
+    assert.equal(playerSrc.includes('resolvePortraitExpandSettlePlan({'), true);
+    assert.equal(playerSrc.includes("if (plan.mode === 'commit_immediate') {"), true);
+    assert.equal(playerSrc.includes('const interruptingSpring: boolean = wasCompositing && !this.portraitExpandDragging;'), true);
+
+    assert.equal(handleSrc.includes('.animation((this.localDragging || this.dragging)'), true);
+    assert.equal(handleSrc.includes('this.localDragging || this.dragging || this.compositing)\n          ? null'), false);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'PlayerPortraitExpandRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(handleSrc), false, 'PlayerPortraitExpandHandle.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 302: Player Intro Collections & Tags Default Collapse Disclosure & Settings Closed-Loop (#693)
+// ============================================================================
+describe('Suite 302: Player Intro Collections & Tags Default Collapse Disclosure & Settings Closed-Loop (#693)', () => {
+  it('defaults to collapsed single-row disclosure, resolves visibility/PiP restore states, and formats summaries cleanly (#693)', () => {
+    assert.equal(PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT, true);
+
+    assert.equal(shouldShowIntroOwnerCollections(false, false, 14), true);
+    assert.equal(shouldShowIntroOwnerCollections(false, false, 1), true);
+    assert.equal(shouldShowIntroOwnerCollections(false, false, 0), false);
+    assert.equal(shouldShowIntroOwnerCollections(false, false, -3), false);
+    assert.equal(shouldShowIntroOwnerCollections(false, false, Number.NaN), false);
+    assert.equal(shouldShowIntroOwnerCollections(true, false, 14), false);
+    assert.equal(shouldShowIntroOwnerCollections(false, true, 14), false);
+
+    assert.equal(resolveInitialIntroChipsExpanded(true), false);
+    assert.equal(resolveInitialIntroChipsExpanded(false), true);
+    assert.equal(resolveRestoredIntroChipsExpanded(undefined, true), false);
+    assert.equal(resolveRestoredIntroChipsExpanded(false, true), false);
+    assert.equal(resolveRestoredIntroChipsExpanded(true, true), true);
+    assert.equal(resolveRestoredIntroChipsExpanded(false, false), true);
+    assert.equal(resolveRestoredIntroChipsExpanded(undefined, false), true);
+
+    assert.equal(shouldShowIntroChipsToggleBar(true, true, true), true);
+    assert.equal(shouldShowIntroChipsToggleBar(true, true, false), true);
+    assert.equal(shouldShowIntroChipsToggleBar(true, false, true), true);
+    assert.equal(shouldShowIntroChipsToggleBar(true, false, false), false);
+    assert.equal(shouldShowIntroChipsToggleBar(false, true, true), false);
+
+    assert.equal(shouldShowIntroChipsContent(true, false), false);
+    assert.equal(shouldShowIntroChipsContent(true, true), true);
+    assert.equal(shouldShowIntroChipsContent(false, false), true);
+    assert.equal(shouldShowIntroChipsContent(false, true), true);
+
+    assert.equal(formatIntroChipsSummaryLabel(14, 7, false), '合集·系列 14 · 标签 7');
+    assert.equal(formatIntroChipsSummaryLabel(14, 7, true), '合集·系列 14 · 标签 7');
+    assert.equal(formatIntroChipsSummaryLabel(120, 12, true), '合集 120 · 标签 12');
+    assert.equal(formatIntroChipsSummaryLabel(14, 0, false), '合集·系列 14');
+    assert.equal(formatIntroChipsSummaryLabel(14, 0, true), '合集·系列 14');
+    assert.equal(formatIntroChipsSummaryLabel(0, 7, false), '视频标签 7');
+    assert.equal(formatIntroChipsSummaryLabel(0, 7, true), '视频标签 7');
+    assert.equal(formatIntroChipsSummaryLabel(0, 0, false), '');
+    assert.equal(formatIntroChipsSummaryLabel(-2, Number.NaN, false), '');
+
+    assert.equal(formatIntroChipsToggleA11y(14, 7, false), '合集·系列 14 · 标签 7，点击展开');
+    assert.equal(formatIntroChipsToggleA11y(14, 7, true), '合集·系列 14 · 标签 7，点击收起');
+    assert.equal(formatIntroChipsToggleA11y(0, 7, false), '视频标签 7，点击展开');
+    assert.equal(formatIntroChipsToggleA11y(0, 0, false), '展开合集与标签');
+    assert.equal(formatIntroChipsToggleA11y(0, 0, true), '收起合集与标签');
+
+    assert.ok(formatIntroCollapseChipsSubtitle(true, false).includes('单行'));
+    assert.ok(formatIntroCollapseChipsSubtitle(true, true).includes('轻点展开'));
+    assert.ok(formatIntroCollapseChipsSubtitle(false, false).includes('直接展开'));
+    assert.ok(formatIntroCollapseChipsSubtitle(false, true).includes('已关闭'));
+    assert.equal(formatIntroCollapseChipsToast(true), '已开启详情页默认收起合集与标签');
+    assert.equal(formatIntroCollapseChipsToast(false), '已关闭默认收起，详情页直接展开合集与标签');
+  });
+
+  it('persists playerIntroCollapseChips in narrow playback domain, syncs AppStorage, wires Player/PiP/Standard+Simple Settings/Search, and preserves #537/#634 invariants (#693)', () => {
+    assert.equal(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, 'playerIntroCollapseChips');
+    const def = defaultAppSettings();
+    assert.equal(def.playerIntroCollapseChips, true);
+    assert.equal(classifyPrefsFieldDomain('playerIntroCollapseChips'), 'playback');
+
+    const alwaysExpanded = Object.assign({}, def, { playerIntroCollapseChips: false });
+    const diff = computeChangedPrefsDomains(def, alwaysExpanded);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS), true);
+    PrefsStore.syncRuntimeAppStorage(alwaysExpanded);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS), true);
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroChipLayoutHelpers.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('playerIntroCollapseChips: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerIntroCollapseChips: PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.playerIntroCollapseChips = mergeBool('playerIntroCollapseChips', def.playerIntroCollapseChips);"), true);
+    assert.equal(prefsSrc.includes('static setPlayerIntroCollapseChips(collapseChips: boolean): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, cfg.playerIntroCollapseChips);'), true);
+    assert.equal(backupSrc.includes("'playerIntroCollapseChips'"), true);
+    assert.equal(pipSrc.includes('introChipsExpanded?: boolean;'), true);
+
+    assert.equal(playerSrc.includes("@StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) @Watch('onPlayerIntroCollapseChipsChange') playerIntroCollapseChips: boolean"), true);
+    assert.equal(playerSrc.includes('resolveInitialIntroChipsExpanded('), true);
+    assert.equal(playerSrc.includes('resolveRestoredIntroChipsExpanded(snap.introChipsExpanded, cfg.playerIntroCollapseChips)'), true);
+    assert.equal(playerSrc.includes('onToggleIntroChipsExpanded: () => {'), true);
+    assert.equal(introSrc.includes('@StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) playerIntroCollapseChips: boolean ='), true);
+    assert.equal(introSrc.includes("id('player_intro_chips_section')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chips_toggle_bar')"), true);
+    assert.equal(introSrc.includes('struct PlayerIntroChipsToggleBar'), true);
+    assert.equal((introSrc.match(/id\('player_intro_chips_toggle_bar'\)/g) || []).length, 1);
+    const palBindings = introSrc.match(/@StorageLink\(StorageKeys\.THEME_PALETTE\) pal: ThemePalette = currentThemePalette\(\);/g) || [];
+    assert.ok(palBindings.length >= 6, 'PlayerIntroTabView, PlayerRelatedTabView and all 4 chip/toggle structs must bind reactive ThemePalette');
+
+    assert.equal(settingsSrc.includes("id('settings_player_intro_collapse_chips_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_player_intro_collapse_chips_toggle_simple')"), true);
+    assert.equal(settingsSrc.includes('formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, true)'), true);
+    assert.equal(settingsSrc.includes('formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, false)'), true);
+    // Both Standard (c_panel) and Simple (c_behavior) cards register intro_collapse_chips anchor & highlight
+    assert.equal((settingsSrc.match(/this\.recordAnchor\('intro_collapse_chips', n\);/g) || []).length, 2);
+    assert.equal((settingsSrc.match(/this\.highlightAnchor === 'intro_collapse_chips'/g) || []).length, 2);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_intro_collapse_chips');
+    assert.ok(regItem !== undefined, 'sr_player_intro_collapse_chips must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'intro_collapse_chips');
+    assert.ok(matchSettingsSearchRank(regItem!, '默认收起 合集', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '折叠标签', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroChipLayoutHelpers.ets', helperSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerPipSessionStore.ets', pipSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 303: Video / Live / Article Title Long-Press Copy, Tap-Penetration Guard & Preview Toast Host (#694)
+// ============================================================================
+describe('Suite 303: Video / Live / Article Title Long-Press Copy, Tap-Penetration Guard & Preview Toast Host (#694)', () => {
+  it('resolves clean full video/live/article title payload, eligibility, and toast wording (#694)', () => {
+    assert.equal(INTRO_TITLE_LONG_PRESS_DURATION_MS, 420);
+    assert.equal(INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS, 450);
+
+    assert.equal(shouldEnableIntroTitleCopy(''), false);
+    assert.equal(shouldEnableIntroTitleCopy('   \t\n  '), false);
+    assert.equal(resolveIntroTitleCopyText('   \t\n  '), '');
+
+    const title = '  【鸿蒙】BalaBala 完整长标题测试 - Part 1  ';
+    assert.equal(shouldEnableIntroTitleCopy(title), true);
+    assert.equal(resolveIntroTitleCopyText(title), '【鸿蒙】BalaBala 完整长标题测试 - Part 1');
+    assert.equal(resolveIntroTitleCopyToast(false), '已复制视频标题');
+    assert.equal(resolveIntroTitleCopyToast(), '已复制视频标题');
+    assert.equal(resolveIntroTitleCopyToast(true), '已复制直播间标题');
+    assert.equal(resolveArticleTitleCopyToast(), '已复制专栏标题');
+  });
+
+  it('blocks post-long-press click penetration across arbitrary hold durations while keeping normal taps instant (#694)', () => {
+    const guard = createIntroDescCopyGuardState();
+
+    markIntroTitleTouchDown(guard);
+    markIntroTitleTouchFinish(guard, 1080);
+    assert.equal(guard.titleLongPressActive, false);
+    assert.equal(guard.lastTitleLongPressGuardAt, 0);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 1085), true);
+
+    markIntroTitleTouchDown(guard);
+    markIntroTitleLongPressStart(guard, 1000);
+    assert.equal(guard.titleLongPressActive, true);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 1200), false);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 2900), false, 'still blocked while finger remains held beyond 450ms');
+
+    markIntroTitleTouchFinish(guard, 3000);
+    assert.equal(guard.titleLongPressActive, false);
+    assert.equal(guard.lastTitleLongPressGuardAt, 3000);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 3005), false, 'immediate post-release click must be suppressed');
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 3000 + INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS - 1), false);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 3000 + INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS), true);
+
+    markIntroTitleLongPressStart(guard, 5000);
+    markIntroTitleLongPressCancel(guard, 5200);
+    assert.equal(guard.titleLongPressActive, false);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 5300), false);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 5200 + INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS + 1), true);
+
+    markIntroTitleLongPressStart(guard, 7000);
+    assert.equal(guard.titleLongPressActive, true);
+    markIntroTitleTouchDown(guard);
+    assert.equal(guard.titleLongPressActive, false);
+    resetIntroDescCopyGuard(guard);
+    assert.equal(guard.lastTitleLongPressGuardAt, 0);
+    assert.equal(shouldAllowIntroHeaderTapToggle(guard, 7050), true);
+  });
+
+  it('guards end-to-end wiring across PlayerIntroTab, VideoDetailPreviewHost, Index, LivePlayerPage, ArticleDetailPage & zero Emoji (#694)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const previewSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const articleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+
+    assert.equal(introSrc.includes("id('player_intro_title_text')"), true);
+    assert.equal(introSrc.includes('duration: INTRO_TITLE_LONG_PRESS_DURATION_MS'), true);
+    assert.equal(introSrc.includes('this.copyIntroTitle();'), true);
+    assert.equal(introSrc.includes('markIntroTitleTouchDown(this.descCopyGuard);'), true);
+    assert.equal(introSrc.includes('markIntroTitleTouchFinish(this.descCopyGuard, Date.now());'), true);
+    assert.equal(introSrc.includes('markIntroTitleLongPressCancel(this.descCopyGuard, Date.now());'), true);
+    assert.equal(introSrc.includes('resolveIntroTitleCopyToast(this.isLive)'), true);
+
+    assert.equal(previewSrc.includes("id('video_detail_preview_title_text')"), true);
+    assert.equal(previewSrc.includes('duration: INTRO_TITLE_LONG_PRESS_DURATION_MS'), true);
+    assert.equal(previewSrc.includes('this.copyPreviewTitle();'), true);
+    assert.equal(previewSrc.includes('resolveIntroTitleCopyToast(this.item.isLive)'), true);
+    assert.equal(previewSrc.includes('GlassToastHost()'), true, 'VideoDetailPreviewModal must host GlassToastHost above bindContentCover card');
+    assert.equal(indexSrc.includes('.opacity(this.videoPreviewOpen ? 0 : 1)'), true);
+
+    // Whole-repo sibling parity: LivePlayerPage fullscreen room title & ArticleDetailPage article title
+    assert.equal(liveSrc.includes("id('live_fs_room_title_text')"), true);
+    assert.equal(liveSrc.includes('resolveIntroTitleCopyToast(true)'), true);
+    assert.equal(articleSrc.includes("id('article_detail_title_text')"), true);
+    assert.equal(articleSrc.includes('resolveArticleTitleCopyToast()'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroDescCopyRules.ets', rulesSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['VideoDetailPreviewHost.ets', previewSrc],
+      ['Index.ets', indexSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['ArticleDetailPage.ets', articleSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

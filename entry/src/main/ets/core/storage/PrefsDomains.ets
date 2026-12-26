@@ -183,6 +183,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'playerInfoBoxStyle',
   'showVideoBgmEntry',
   'playerIntroWrapChips',
+  'playerIntroCollapseChips',
   'showVideoTags',
   'showRelatedVideos',
   'keepScreenOn',

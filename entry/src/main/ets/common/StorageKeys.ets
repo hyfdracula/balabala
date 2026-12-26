@@ -168,6 +168,7 @@ export class StorageKeys {
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';
   static readonly PLAYER_INTRO_WRAP_CHIPS: string = 'playerIntroWrapChips';
+  static readonly PLAYER_INTRO_COLLAPSE_CHIPS: string = 'playerIntroCollapseChips';
   static readonly SHOW_VIDEO_TAGS: string = 'showVideoTags';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';

@@ -532,6 +532,94 @@ export function composePortraitVideoTransform(
   };
 }
 
+/** 弹簧落位前判定已处于目标高度的容差（vp），避免拖至端点松手后仍发起零位移 animateTo 导致长时间锁滚与延迟提交 */
+export const PORTRAIT_EXPAND_SETTLE_EPSILON_VP: number = 0.5;
+
+export type PortraitExpandSettleMode =
+  | 'animate_from_idle'
+  | 'animate_from_compositing'
+  | 'commit_immediate'
+  | 'abort_immediate';
+
+export interface PortraitExpandSettlePlanInput {
+  eligible: boolean;
+  spanVp: number;
+  normalH: number;
+  expandedH: number;
+  targetExpanded: boolean;
+  compositing: boolean;
+  currentVisualH: number;
+  animate: boolean;
+  windowRotating: boolean;
+  orientationTransitioning: boolean;
+  reduceMotion: boolean;
+}
+
+export interface PortraitExpandSettlePlan {
+  mode: PortraitExpandSettleMode;
+  targetExpanded: boolean;
+  startH: number;
+  targetH: number;
+}
+
+/**
+ * 统一决策竖屏展开/恢复的落位路径（零 SDK 依赖，可独立单测）：
+ * - 当已处于纯 GPU 合成态且拖拽已抵达目标端点（|targetH - currentVisualH| < 0.5vp）时，
+ *   返回 `commit_immediate` 立即零延迟原子提交，避免零位移 animateTo 空等 680ms 兜底定时器锁滚；
+ * - 需过渡时区分空闲起手（先 0ms 锁定合成锚框再 animateTo）与拖拽中接续（直接从当前合成高度 animateTo 至目标）。
+ */
+export function resolvePortraitExpandSettlePlan(
+  input: PortraitExpandSettlePlanInput
+): PortraitExpandSettlePlan {
+  const safeNormalH: number = Number.isFinite(input.normalH) && input.normalH > 80
+    ? input.normalH
+    : 220;
+  const safeExpandedH: number = Number.isFinite(input.expandedH) && input.expandedH >= safeNormalH
+    ? input.expandedH
+    : safeNormalH;
+  const targetExpanded: boolean = input.targetExpanded && input.eligible;
+  if (!input.eligible || input.spanVp <= 0 || safeExpandedH <= safeNormalH) {
+    return {
+      mode: 'abort_immediate',
+      targetExpanded: false,
+      startH: safeNormalH,
+      targetH: safeNormalH
+    };
+  }
+  const targetH: number = targetExpanded ? safeExpandedH : safeNormalH;
+  const fallbackStartH: number = targetExpanded ? safeNormalH : safeExpandedH;
+  const rawStartH: number = Number.isFinite(input.currentVisualH) && input.currentVisualH > 0
+    ? input.currentVisualH
+    : fallbackStartH;
+  const startH: number = Math.max(safeNormalH, Math.min(safeExpandedH, rawStartH));
+  const canAnimate: boolean = input.animate &&
+    !input.windowRotating &&
+    !input.orientationTransitioning &&
+    !input.reduceMotion;
+  if (!canAnimate) {
+    return {
+      mode: 'abort_immediate',
+      targetExpanded: targetExpanded,
+      startH: startH,
+      targetH: targetH
+    };
+  }
+  if (Math.abs(targetH - startH) < PORTRAIT_EXPAND_SETTLE_EPSILON_VP) {
+    return {
+      mode: input.compositing ? 'commit_immediate' : 'abort_immediate',
+      targetExpanded: targetExpanded,
+      startH: startH,
+      targetH: targetH
+    };
+  }
+  return {
+    mode: input.compositing ? 'animate_from_compositing' : 'animate_from_idle',
+    targetExpanded: targetExpanded,
+    startH: startH,
+    targetH: targetH
+  };
+}
+
 /** 弹簧落位兜底提交超时（ms）：覆盖优雅/均衡/快速三档物理弹簧尾段，防系统打断漏发 onFinish 导致合成态残留。 */
 export function resolvePortraitExpandSettleFallbackMs(
   isFlagship: boolean,

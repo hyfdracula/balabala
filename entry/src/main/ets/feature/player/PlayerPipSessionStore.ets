@@ -97,6 +97,7 @@ export interface PlayerPipSessionSnapshot {
   activeTab: string;
   dualRightTab: string;
   descExpanded: boolean;
+  introChipsExpanded?: boolean;
   playlistItems: VideoCardItem[];
   playlistIdx: number;
   playlistTitle?: string;

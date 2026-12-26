@@ -134,6 +134,8 @@ import {
   storyCardHeroToggleToast
 } from '../story/StoryCardHeroPolicy';
 import {
+  formatIntroCollapseChipsSubtitle,
+  formatIntroCollapseChipsToast,
   formatIntroShowVideoTagsSubtitle,
   formatIntroShowVideoTagsToast,
   formatIntroWrapChipsSubtitle,
@@ -3667,6 +3669,20 @@ export struct SettingsPlayerPage {
                 .id('settings_show_video_bgm_entry_toggle_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet_square'),
+                  title: '详情页默认收起合集·系列与标签',
+                  subtitle: formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, true),
+                  isOn: this.cfg.playerIntroCollapseChips,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroCollapseChips = v; });
+                    Toast.ok(formatIntroCollapseChipsToast(v));
+                  }
+                })
+                .id('settings_player_intro_collapse_chips_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_stack_3d'),
                   title: '详情页合集·系列与标签换行显示',
                   subtitle: formatIntroWrapChipsSubtitle(this.cfg.playerIntroWrapChips, true),
@@ -3815,7 +3831,9 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
+                  this.highlightAnchor === 'show_video_tags' ||
                   this.highlightAnchor === 'screen_panel')),
               this.winWidthVp
             ))
@@ -3845,7 +3863,9 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
+                this.recordAnchor('show_video_tags', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -4431,6 +4451,20 @@ export struct SettingsPlayerPage {
                   .id('settings_show_video_bgm_entry_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet_square'),
+                  title: '详情页默认收起合集·系列与标签',
+                  subtitle: formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, false),
+                  isOn: this.cfg.playerIntroCollapseChips,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroCollapseChips = v; });
+                    Toast.ok(formatIntroCollapseChipsToast(v));
+                  }
+                })
+                  .id('settings_player_intro_collapse_chips_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.square_stack_3d'),
                   title: '详情页合集·系列与标签换行显示',
                   subtitle: formatIntroWrapChipsSubtitle(this.cfg.playerIntroWrapChips, false),
@@ -4488,6 +4522,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'show_video_tags',
                 this.winWidthVp
@@ -4512,6 +4547,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);
               })

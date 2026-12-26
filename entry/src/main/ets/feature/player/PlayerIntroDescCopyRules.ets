@@ -1,13 +1,18 @@
 /**
- * 播放页 / 预览卡视频简介长按复制与自由选字纯逻辑策略（零 HarmonyOS SDK 依赖，支持 Node 单测）：
- * - 统一管理简介区系统原生自由选字（部分文字单独复制）与原生扩展菜单「复制全文」文案及 ID；
+ * 播放页 / 预览卡 / 直播间 / 专栏视频标题与简介长按复制及自由选字纯逻辑策略（零 HarmonyOS SDK 依赖，支持 Node 单测）：
+ * - 标题区：支持 420ms 长按一键复制完整视频/直播/专栏标题（`INTRO_TITLE_LONG_PRESS_DURATION_MS`），即使折叠截断仍复制全文，
+ *   并通过 `titleLongPressActive` + 真实抬手/取消落锚冷却（`INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS`）彻底杜绝鸿蒙 API 26
+ *   长按松手穿透触发头部 `.onClick()` 误展开/误折叠简介；
+ * - 简介区：统一管理简介区系统原生自由选字（部分文字单独复制）与原生扩展菜单「复制全文」文案及 ID；
  * - 管理 `IntroDescCopyGuardState` 防穿透守卫状态机：
  *   1. 折叠态轻点简介正文仍可平滑展开（遵守新旧体验并存原则）；
  *   2. 展开态轻点简介正文不误折叠，支持双击选词、拖选手柄及点击外链，折叠由标题/箭头或底部「收起」按钮明确触发；
- *   3. 激活选区或刚取消选区/刚完成复制/刚点外链的冷却窗口内，阻断任何展开/收起误触；
+ *   3. 激活选区或刚取消选区/刚完成复制/刚点外链/长按标题复制的冷却窗口内，阻断任何展开/收起误触；
  *   4. 仅在选区真正从激活变化（`active === true` 或 `true -> false`）时落冷却锚点，避免 ArkUI 偶发 `false -> false` 空回调误伤折叠态单击展开。
  */
 
+export const INTRO_TITLE_LONG_PRESS_DURATION_MS: number = 420;
+export const INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS: number = 450;
 export const INTRO_DESC_COPY_ALL_MENU_ID: string = 'balabala_intro_desc_copy_all';
 export const INTRO_DESC_COPY_ALL_MENU_LABEL: string = '复制全文';
 export const INTRO_DESC_COLLAPSED_MAX_LINES: number = 2;
@@ -20,6 +25,8 @@ export interface IntroDescCopyGuardState {
   selectingOnTouchDown: boolean;
   lastLinkTapAt: number;
   lastSelectionGuardAt: number;
+  titleLongPressActive: boolean;
+  lastTitleLongPressGuardAt: number;
 }
 
 export function createIntroDescCopyGuardState(): IntroDescCopyGuardState {
@@ -27,8 +34,71 @@ export function createIntroDescCopyGuardState(): IntroDescCopyGuardState {
     textSelecting: false,
     selectingOnTouchDown: false,
     lastLinkTapAt: 0,
-    lastSelectionGuardAt: 0
+    lastSelectionGuardAt: 0,
+    titleLongPressActive: false,
+    lastTitleLongPressGuardAt: 0
   };
+}
+
+/** 解析长按视频/直播/专栏标题应写入剪贴板的完整标题文本（拒绝纯空白，修剪首尾空白并保留内部空格与符号） */
+export function resolveIntroTitleCopyText(rawTitle: string): string {
+  const clean: string = rawTitle.trim();
+  return clean !== '' ? clean : '';
+}
+
+/** 当前视频/直播/专栏标题是否可触发长按复制（首帧即支持 `param.title`，无需等待详情接口返回） */
+export function shouldEnableIntroTitleCopy(rawTitle: string): boolean {
+  return resolveIntroTitleCopyText(rawTitle) !== '';
+}
+
+/** 长按标题复制成功轻提示文案（区分点播/番剧与直播间） */
+export function resolveIntroTitleCopyToast(isLive: boolean = false): string {
+  return isLive ? '已复制直播间标题' : '已复制视频标题';
+}
+
+/** 长按专栏标题复制成功轻提示文案 */
+export function resolveArticleTitleCopyToast(): string {
+  return '已复制专栏标题';
+}
+
+/** 标题头部区收到 `TouchType.Down` 时复位上一轮可能残留的长按活跃态，开始新一轮触摸周期 */
+export function markIntroTitleTouchDown(state: IntroDescCopyGuardState): void {
+  state.titleLongPressActive = false;
+}
+
+/** 记录标题长按复制触发（按住期间持续阻断头部点击，避免松手误触展开/收起简介） */
+export function markIntroTitleLongPressStart(state: IntroDescCopyGuardState, nowMs: number): void {
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  state.titleLongPressActive = true;
+  if (ts > 0) {
+    state.lastTitleLongPressGuardAt = ts;
+  }
+}
+
+/** 记录标题长按被手势系统取消（兜底清除活跃态并刷新冷却锚点） */
+export function markIntroTitleLongPressCancel(state: IntroDescCopyGuardState, nowMs: number): void {
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  state.titleLongPressActive = false;
+  if (ts > 0) {
+    state.lastTitleLongPressGuardAt = ts;
+  }
+}
+
+/**
+ * 标题头部区收到 `TouchType.Up` / `TouchType.Cancel` 时结算本轮长按态：
+ * 鸿蒙 API 26 下 `LongPressGesture({ repeat: false })` 在达到 420ms 时紧随 `onAction` 结束识别，
+ * 若继续按住超过冷却窗口（如 1.5s）后松手会穿透触发父容器 `.onClick()`；
+ * 仅在真实抬手/取消时落锚刷新 `lastTitleLongPressGuardAt`，确保任意按住时长松手均 100% 拦截误触，且普通轻点零干扰。
+ */
+export function markIntroTitleTouchFinish(state: IntroDescCopyGuardState, nowMs: number): void {
+  if (!state.titleLongPressActive) {
+    return;
+  }
+  const ts: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 0;
+  state.titleLongPressActive = false;
+  if (ts > 0) {
+    state.lastTitleLongPressGuardAt = ts;
+  }
 }
 
 /** 简介正文行上限：折叠态保持 2 行紧凑展示，展开态返回 0（交由 RichEmoteText 展示完整全文，消除旧 30 行硬截断） */
@@ -117,12 +187,14 @@ export function markIntroDescCopied(state: IntroDescCopyGuardState, nowMs: numbe
   }
 }
 
-/** 切视频 / 切页签 / 进全屏 / 销毁时清空全部瞬态选字守卫 */
+/** 切视频 / 切页签 / 进全屏 / 销毁时清空全部瞬态选字与标题长按守卫 */
 export function resetIntroDescCopyGuard(state: IntroDescCopyGuardState): void {
   state.textSelecting = false;
   state.selectingOnTouchDown = false;
   state.lastLinkTapAt = 0;
   state.lastSelectionGuardAt = 0;
+  state.titleLongPressActive = false;
+  state.lastTitleLongPressGuardAt = 0;
 }
 
 function isWithinCooldown(anchorMs: number, nowMs: number, cooldownMs: number): boolean {
@@ -135,15 +207,19 @@ function isWithinCooldown(anchorMs: number, nowMs: number, cooldownMs: number): 
 
 /**
  * 点击标题/统计/折叠箭头头部区时是否允许切换简介展开态：
- * - 若当前处于选字态或刚取消选区/点链接，先拦截本次点击，避免取消选字时顺手折叠简介。
+ * - 若当前处于选字态、刚取消选区/点链接、或刚触发标题长按复制，先拦截本次点击，避免误触展开或折叠简介。
  */
 export function shouldAllowIntroHeaderTapToggle(
   state: IntroDescCopyGuardState,
   nowMs: number,
   selectionCooldownMs: number = INTRO_DESC_SELECTION_TAP_COOLDOWN_MS,
-  linkCooldownMs: number = INTRO_DESC_LINK_TAP_COOLDOWN_MS
+  linkCooldownMs: number = INTRO_DESC_LINK_TAP_COOLDOWN_MS,
+  titleLongPressCooldownMs: number = INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS
 ): boolean {
-  if (state.textSelecting) {
+  if (state.textSelecting || state.titleLongPressActive) {
+    return false;
+  }
+  if (isWithinCooldown(state.lastTitleLongPressGuardAt, nowMs, titleLongPressCooldownMs)) {
     return false;
   }
   if (isWithinCooldown(state.lastLinkTapAt, nowMs, linkCooldownMs)) {

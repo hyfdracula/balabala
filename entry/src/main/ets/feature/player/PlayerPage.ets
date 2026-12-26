@@ -734,7 +734,11 @@ import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerScreenshotCtrlBtn } from './PlayerScreenshotBtn';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
-import { shouldFetchIntroVideoTags } from './PlayerIntroChipLayoutHelpers';
+import {
+  resolveInitialIntroChipsExpanded,
+  resolveRestoredIntroChipsExpanded,
+  shouldFetchIntroVideoTags
+} from './PlayerIntroChipLayoutHelpers';
 import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
 import {
   PlayerSessionAutoPlayPrediction,
@@ -764,10 +768,12 @@ import {
   PortraitExpandDragFinishResult,
   PortraitExpandDragTracker,
   PortraitExpandHostState,
+  PortraitExpandSettlePlan,
   PortraitStageExpandBounds,
   resolvePortraitAutoExpandOnEnter,
   resolvePortraitExpandProgress,
-  resolvePortraitExpandSettleFallbackMs
+  resolvePortraitExpandSettleFallbackMs,
+  resolvePortraitExpandSettlePlan
 } from './PlayerPortraitExpandRules';
 import {
   resolveVideoCollapseSettleBaseMs,
@@ -899,6 +905,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
+  @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) @Watch('onPlayerIntroCollapseChipsChange') playerIntroCollapseChips: boolean = PrefsStore.settings().playerIntroCollapseChips;
   @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) @Watch('onShowVideoTagsChange') showVideoTags: boolean = PrefsStore.settings().showVideoTags;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
@@ -1278,6 +1285,7 @@ export struct PlayerPage {
   @State private fabVisualVisible: boolean = false;
   @State private fabOrbKind: string = 'compose'; // 'compose' | 'quick'
   @State private descExpanded: boolean = false;
+  @State private introChipsExpanded: boolean = resolveInitialIntroChipsExpanded(PrefsStore.settings().playerIntroCollapseChips);
   @State private liked: boolean = false;
   @State private coined: boolean = false;
   @State private coinedCount: number = 0;
@@ -2612,6 +2620,7 @@ export struct PlayerPage {
     this.lastLoadedSessionIdentity = null;
     this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
     this.descExpanded = cfg.defaultExpandDesc;
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(cfg.playerIntroCollapseChips);
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.subtitleOn = cfg.subtitleOn;
     this.lastGlobalSubtitleOn = cfg.subtitleOn;
@@ -4867,6 +4876,7 @@ export struct PlayerPage {
     this.resetCommentStateForSwitch(true);
     this.resetSubtitleAndAiContext();
     this.descExpanded = cfg.defaultExpandDesc;
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(cfg.playerIntroCollapseChips);
     this.prefetchedBvid = '';
     this.prefetchedCid = 0;
     this.prefetchedDetailTask = null;
@@ -5578,6 +5588,23 @@ export struct PlayerPage {
 
   private scalePresetLabel(preset: number): string { return playerScalePresetLabel(preset); }
 
+  private applyVideoZoomTransform(animate: boolean, apply: () => void): void {
+    const canAnimate: boolean = animate &&
+      !this.isZoomInteracting &&
+      !this.isOrientationTransitioning &&
+      !this.windowRotating &&
+      !this.portraitExpandCompositing &&
+      !this.navPushTransitionActive &&
+      !PrefsStore.settings().reduceMotion;
+    if (canAnimate) {
+      try {
+        this.getUIContext().animateTo(Motion.flagshipSpring(0, this.animationSpeed), apply);
+        return;
+      } catch (_e) {}
+    }
+    apply();
+  }
+
   private applyVideoScalePreset(target: number): void {
     const box: VideoRenderBox = this.renderVideoBox();
     const res: VideoScalePresetResult = playerResolveVideoScalePreset(
@@ -5598,9 +5625,11 @@ export struct PlayerPage {
     }
     this.isPinching = false;
     this.isZoomInteracting = false;
-    this.videoScale = res.scale;
-    this.videoPanX = res.panX;
-    this.videoPanY = res.panY;
+    this.applyVideoZoomTransform(true, () => {
+      this.videoScale = res.scale;
+      this.videoPanX = res.panX;
+      this.videoPanY = res.panY;
+    });
     if (res.action === 'recenter') {
       Haptics.soft();
       Toast.playerInfo('已居中复位画面位置');
@@ -5615,9 +5644,14 @@ export struct PlayerPage {
     this.isPinching = false;
     this.isZoomInteracting = false;
     resetPinchFullscreenSession(this.pinchFsState);
-    this.videoScale = 1.0;
-    this.videoPanX = 0;
-    this.videoPanY = 0;
+    const changed: boolean = Math.abs(this.videoScale - 1.0) > 0.001 ||
+      Math.abs(this.videoPanX) > 0.5 ||
+      Math.abs(this.videoPanY) > 0.5;
+    this.applyVideoZoomTransform(flashHud && changed, () => {
+      this.videoScale = 1.0;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+    });
     if (this.gestureHud.fsSwipeHudIconKind !== '') {
       this.gestureHud.clearFsSwipeHud();
     }
@@ -5908,9 +5942,14 @@ export struct PlayerPage {
     if (res.shouldTickHaptic) {
       Haptics.tick();
     }
-    this.videoScale = res.scale;
-    this.videoPanX = res.panX;
-    this.videoPanY = res.panY;
+    const changed: boolean = Math.abs(res.scale - this.videoScale) > 0.001 ||
+      Math.abs(res.panX - this.videoPanX) > 0.5 ||
+      Math.abs(res.panY - this.videoPanY) > 0.5;
+    this.applyVideoZoomTransform(changed, () => {
+      this.videoScale = res.scale;
+      this.videoPanX = res.panX;
+      this.videoPanY = res.panY;
+    });
     this.gestureHud.scheduleHideZoomHud();
   }
 
@@ -6218,14 +6257,26 @@ export struct PlayerPage {
     });
   }
   private enterPortraitExpandCompositor(startVisualH: number): void {
-    const bounds: PortraitStageExpandBounds = this.portraitExpandBounds();
+    const wasCompositing: boolean = this.portraitExpandCompositing;
+    const interruptingSpring: boolean = wasCompositing && !this.portraitExpandDragging;
+    const bounds: PortraitStageExpandBounds = wasCompositing
+      ? this.portraitExpandHost.compBounds
+      : this.portraitExpandBounds();
     if (!bounds.eligible || bounds.spanVp <= 0) { return; }
     this.sessionScope.cancelPage('portraitExpand.settle');
     const totalH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : 844);
     const anchorBox: VideoRenderBox = this.renderVideoBox();
-    this.portraitExpandHost.captureCompositor(this.portraitExpandCompositing, bounds, this.effectiveStageW(), totalH, this.topInset, { w: anchorBox.w, h: anchorBox.h });
+    this.portraitExpandHost.captureCompositor(wasCompositing, bounds, this.effectiveStageW(), totalH, this.topInset, { w: anchorBox.w, h: anchorBox.h });
     Motion.beginTransitionPriority('portrait_expand', 1800);
-    this.portraitExpandDragH = Math.max(bounds.normalH, Math.min(bounds.expandedH, startVisualH));
+    const clampedH: number = Math.max(bounds.normalH, Math.min(bounds.expandedH, startVisualH));
+    if (interruptingSpring) {
+      this.flushStartFrame(() => {
+        this.portraitExpandDragH = clampedH;
+        this.portraitExpandCompositing = true;
+      });
+      return;
+    }
+    this.portraitExpandDragH = clampedH;
     this.portraitExpandCompositing = true;
   }
   private commitPortraitExpandCompositor(seq: number, targetExpanded: boolean): void {
@@ -6243,49 +6294,79 @@ export struct PlayerPage {
     });
   }
   private abortPortraitExpandCompositor(nextExpanded?: boolean): void {
+    const wasCompositing: boolean = this.portraitExpandCompositing;
     this.portraitExpandHost.nextAnimSeq();
     this.sessionScope.cancelPage('portraitExpand.settle');
     Motion.endTransitionPriority('portrait_expand');
     this.portraitExpandTracker.resetDrag();
     this.portraitExpandHost.activePanelDragBounds = null;
-    this.portraitExpandCompositing = false;
-    this.portraitExpandDragging = false;
-    this.portraitExpandDragH = -1;
-    if (nextExpanded !== undefined) { this.portraitStageExpanded = nextExpanded; }
+    const resetState = (): void => {
+      this.portraitExpandCompositing = false;
+      this.portraitExpandDragging = false;
+      this.portraitExpandDragH = -1;
+      if (nextExpanded !== undefined) { this.portraitStageExpanded = nextExpanded; }
+    };
+    if (wasCompositing) {
+      this.flushStartFrame(resetState);
+    } else {
+      resetState();
+    }
   }
   private setPortraitStageExpanded(expanded: boolean, animate: boolean = true, markUserTouched: boolean = true): void {
     if (markUserTouched) { this.portraitExpandHost.userTouched = true; }
-    const bounds: PortraitStageExpandBounds = this.portraitExpandBounds();
-    const target: boolean = expanded && bounds.eligible;
-    if (this.portraitStageExpanded === target && !this.portraitExpandDragging && !this.portraitExpandCompositing && this.portraitExpandDragH < 0) { return; }
+    const liveBounds: PortraitStageExpandBounds = this.portraitExpandBounds();
+    const activeBounds: PortraitStageExpandBounds = (this.portraitExpandCompositing && liveBounds.eligible)
+      ? this.portraitExpandHost.compBounds
+      : liveBounds;
+    const plan: PortraitExpandSettlePlan = resolvePortraitExpandSettlePlan({
+      eligible: activeBounds.eligible,
+      spanVp: activeBounds.spanVp,
+      normalH: activeBounds.normalH,
+      expandedH: activeBounds.expandedH,
+      targetExpanded: expanded,
+      compositing: this.portraitExpandCompositing,
+      currentVisualH: (this.portraitExpandCompositing && this.portraitExpandDragH > 0)
+        ? this.portraitExpandDragH
+        : this.activePortraitStageHeight(),
+      animate: animate,
+      windowRotating: this.windowRotating,
+      orientationTransitioning: this.isOrientationTransitioning,
+      reduceMotion: PrefsStore.settings().reduceMotion
+    });
+    if (this.portraitStageExpanded === plan.targetExpanded &&
+      !this.portraitExpandDragging &&
+      !this.portraitExpandCompositing &&
+      this.portraitExpandDragH < 0) {
+      return;
+    }
     this.portraitExpandTracker.markStateChanged(Date.now());
     this.portraitExpandTracker.resetDrag();
     this.portraitExpandHost.activePanelDragBounds = null;
     this.portraitExpandDragging = false;
-    if (target) { this.resetVideoCollapseImmediate(); }
-    const canAnimate: boolean = animate && bounds.eligible && bounds.spanVp > 0 &&
-      !this.windowRotating && !this.isOrientationTransitioning && !PrefsStore.settings().reduceMotion;
-    if (canAnimate) {
-      const targetH: number = target ? bounds.expandedH : bounds.normalH;
-      if (!this.portraitExpandCompositing) {
-        const startH: number = this.activePortraitStageHeight();
-        if (Math.abs(targetH - startH) < 1) { this.abortPortraitExpandCompositor(target); return; }
-        this.flushStartFrame(() => { this.enterPortraitExpandCompositor(startH); });
+    if (plan.targetExpanded) { this.resetVideoCollapseImmediate(); }
+    if (plan.mode === 'commit_immediate') {
+      const seq: number = this.portraitExpandHost.nextAnimSeq();
+      this.commitPortraitExpandCompositor(seq, plan.targetExpanded);
+      return;
+    }
+    if (plan.mode === 'animate_from_idle' || plan.mode === 'animate_from_compositing') {
+      if (plan.mode === 'animate_from_idle') {
+        this.flushStartFrame(() => { this.enterPortraitExpandCompositor(plan.startH); });
       }
       const seq: number = this.portraitExpandHost.nextAnimSeq();
       this.sessionScope.cancelPage('portraitExpand.settle');
       const fallbackMs: number = resolvePortraitExpandSettleFallbackMs(Motion.isFlagship(this.motionMode), Motion.scaleDuration(250, this.animationSpeed, 90));
       Motion.beginTransitionPriority('portrait_expand', fallbackMs + 80);
-      this.sessionScope.schedulePage('portraitExpand.settle', fallbackMs, () => { this.commitPortraitExpandCompositor(seq, target); });
+      this.sessionScope.schedulePage('portraitExpand.settle', fallbackMs, () => { this.commitPortraitExpandCompositor(seq, plan.targetExpanded); });
       try {
         this.getUIContext().animateTo(
-          Motion.sheetOpenAnim(this.motionMode, this.animationSpeed, () => { this.commitPortraitExpandCompositor(seq, target); }),
-          () => { this.portraitExpandDragH = targetH; }
+          Motion.sheetOpenAnim(this.motionMode, this.animationSpeed, () => { this.commitPortraitExpandCompositor(seq, plan.targetExpanded); }),
+          () => { this.portraitExpandDragH = plan.targetH; }
         );
         return;
       } catch (_e) {}
     }
-    this.abortPortraitExpandCompositor(target);
+    this.abortPortraitExpandCompositor(plan.targetExpanded);
     const nextH: number = this.effectiveStageH();
     if (Math.abs(nextH - this.stageH) >= 1) { this.stageH = nextH; }
     this.clampVideoPan();
@@ -12777,6 +12858,10 @@ export struct PlayerPage {
     });
   }
 
+  private onPlayerIntroCollapseChipsChange(): void {
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
+  }
+
   private onShowVideoTagsChange(): void {
     if (!this.showVideoTags) {
       return;
@@ -13212,6 +13297,7 @@ export struct PlayerPage {
       },
       aiContextCues: this.aiContextCues.slice(), aiContextSource: this.aiContextSource, aiSummary: this.aiSummary,
       activeTab: this.activeTab, dualRightTab: this.dualRightTab, descExpanded: this.descExpanded,
+      introChipsExpanded: this.introChipsExpanded,
       playlistItems: this.playlistItems.slice(), playlistIdx: this.playlistIdx,
       playlistTitle: this.playlistTitle !== '' ? this.playlistTitle : undefined,
       playlistKind: this.playlistItems.length > 0 ? this.playlistKind : undefined,
@@ -13288,6 +13374,7 @@ export struct PlayerPage {
       this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), snap.cid);
     }
     this.descExpanded = snap.descExpanded;
+    this.introChipsExpanded = resolveRestoredIntroChipsExpanded(snap.introChipsExpanded, cfg.playerIntroCollapseChips);
     if (snap.playlistItems.length > 0) {
       this.playlistItems = snap.playlistItems.slice(); this.playlistIdx = snap.playlistIdx;
       this.playlistTitle = snap.playlistTitle ?? ''; this.playlistKind = normalizePlayerPlaylistKind(snap.playlistKind);
@@ -15348,6 +15435,7 @@ export struct PlayerPage {
     this.staffFollowPendingMids.clear();
     this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
     this.shareCount = entry.detailSnapshot !== null ? entry.detailSnapshot.shareCount : 0;
@@ -15519,6 +15607,7 @@ export struct PlayerPage {
     this.bangumiFollowPending = false;
     this.bangumiFollowServerSyncedSid = 0;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
     this.currentBvid = '';
     this.currentAid = 0;
     this.currentCid = 0;
@@ -15781,6 +15870,7 @@ export struct PlayerPage {
     this.staffFollowPendingMids.clear();
     this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
+    this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
     this.currentEpId = item.epId ?? 0;
     this.activeLocalFilePath = '';
     this.activeOfflineQualityLabel = '';
@@ -21276,9 +21366,12 @@ export struct PlayerPage {
       },
       onToggleMirror: () => {
         Haptics.tick();
-        this.videoMirrored = !this.videoMirrored;
-        this.vrCtrl.setMirrored(this.videoMirrored);
-        Toast.playerInfo(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+        const nextMirrored: boolean = !this.videoMirrored;
+        this.applyVideoZoomTransform(true, () => {
+          this.videoMirrored = nextMirrored;
+        });
+        this.vrCtrl.setMirrored(nextMirrored);
+        Toast.playerInfo(nextMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
       },
       onToggleScreenLock: () => {
         this.moreSheetOpen = false;
@@ -23471,6 +23564,7 @@ export struct PlayerPage {
       isChargePreview: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargePreview === true,
       isChargeQa: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargeQa === true,
       descExpanded: this.descExpanded,
+      introChipsExpanded: this.introChipsExpanded,
       viewCount: resolvePlayerIntroViewCount(
         (this.detail !== null && (this.currentBvid === '' || this.detail.bvid === this.currentBvid)) ? this.detail.viewCount : 0,
         this.param.viewCount
@@ -23568,6 +23662,12 @@ export struct PlayerPage {
         Haptics.tick();
         this.getUIContext().animateTo(Motion.readingOpts(), () => {
           this.descExpanded = !this.descExpanded;
+        });
+      },
+      onToggleIntroChipsExpanded: () => {
+        Haptics.tick();
+        this.getUIContext().animateTo(Motion.readingOpts(), () => {
+          this.introChipsExpanded = !this.introChipsExpanded;
         });
       },
       onTextSelectionActiveChange: (active: boolean) => {
@@ -24300,7 +24400,6 @@ export struct PlayerPage {
               })
                 .scale({ x: this.stageVideoTransform().scaleX, y: this.stageVideoTransform().scaleY })
                 .translate({ x: this.stageVideoTransform().translateX, y: this.stageVideoTransform().translateY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.stageVideoLayoutBox().w).height(this.stageVideoLayoutBox().h)
             } else {
               XComponent({
@@ -24313,7 +24412,6 @@ export struct PlayerPage {
                   y: this.stageVideoTransform().scaleY
                 })
                 .translate({ x: this.stageVideoTransform().translateX, y: this.stageVideoTransform().translateY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.portraitExpandCompositing || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
                 .width(this.stageVideoLayoutBox().w)
                 .height(this.stageVideoLayoutBox().h)
                 .backgroundColor('#000000')

@@ -81,7 +81,7 @@ export struct PlayerPortraitExpandHandle {
           x: this.isActiveVisual() ? 1.12 : 1.0,
           y: this.isActiveVisual() ? 1.12 : 1.0
         })
-        .animation((this.localDragging || this.dragging || this.compositing)
+        .animation((this.localDragging || this.dragging)
           ? null
           : { duration: Motion.scaleDuration(180, this.animationSpeed, 70), curve: Curve.EaseOut })
     }

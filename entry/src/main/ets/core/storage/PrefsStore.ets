@@ -195,6 +195,7 @@ import {
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
 import {
+  PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
   PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY,
@@ -658,6 +659,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerInfoBoxStyle: PlayerInfoBoxStyle; // 播放页信息区（评论/相关推荐/直播弹幕流及兄弟评论区）展示样式（card 圆角卡片式默认 | continuous 官方接续式）
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
   playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认开启；关闭后可切回单行横向滑动）
+  playerIntroCollapseChips: boolean; // 视频详情页默认收起「合集·系列」与「视频标签」为单行入口（默认开启；关闭后恢复直接展开显示）
   showVideoTags: boolean; // 视频详情页显示视频标签（默认开启；关闭后隐藏简介页 # 标签区并跳过标签接口请求）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
@@ -1088,6 +1090,7 @@ export function defaultAppSettings(): AppSettings {
     playerInfoBoxStyle: PLAYER_INFO_BOX_STYLE_DEFAULT,
     showVideoBgmEntry: false,
     playerIntroWrapChips: PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
+    playerIntroCollapseChips: PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
     showVideoTags: PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
     showRelatedVideos: true,
     keepScreenOn: true,
@@ -1863,6 +1866,7 @@ export class PrefsStore {
         );
         out.playerIntroWrapChips = introWrapMig.nextValue;
         const needPersistIntroWrapChips: boolean = introWrapMig.needPersist;
+        out.playerIntroCollapseChips = mergeBool('playerIntroCollapseChips', def.playerIntroCollapseChips);
         out.showVideoTags = mergeBool('showVideoTags', def.showVideoTags);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
@@ -2886,6 +2890,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerIntroCollapseChips(collapseChips: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerIntroCollapseChips === collapseChips) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, collapseChips);
+      return;
+    }
+    s.playerIntroCollapseChips = collapseChips;
+    PrefsStore.saveSettings(s);
+  }
+
   static setShowVideoTags(showTags: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.showVideoTags === showTags) {
@@ -3155,6 +3169,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, cfg.playerIntroWrapChips);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, cfg.playerIntroCollapseChips);
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_TAGS, cfg.showVideoTags);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));

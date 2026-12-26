@@ -60,6 +60,8 @@ import {
   shouldUseSmoothEpisodeScroll
 } from './PlayerEpisodeLocateHelpers';
 import {
+  formatIntroChipsSummaryLabel,
+  formatIntroChipsToggleA11y,
   formatIntroCollectionsMoreLabel,
   IntroCollectionSliceResult,
   isIntroCollectionLiveReplay,
@@ -67,25 +69,36 @@ import {
   resolveIntroCollectionTitleMaxWidth,
   resolveIntroTagChipMaxWidth,
   resolveIntroVisibleCollections,
+  shouldShowIntroChipsContent,
+  shouldShowIntroChipsToggleBar,
+  shouldShowIntroOwnerCollections,
   shouldShowIntroVideoTags
 } from './PlayerIntroChipLayoutHelpers';
 import {
   createIntroDescCopyGuardState,
   INTRO_DESC_COPY_ALL_MENU_ID,
   INTRO_DESC_COPY_ALL_MENU_LABEL,
+  INTRO_TITLE_LONG_PRESS_DURATION_MS,
   IntroDescCopyGuardState,
   markIntroDescCopied,
   markIntroDescLinkTap,
   markIntroDescSelectionChange,
   markIntroDescTouchDown,
+  markIntroTitleLongPressCancel,
+  markIntroTitleLongPressStart,
+  markIntroTitleTouchDown,
+  markIntroTitleTouchFinish,
   resetIntroDescCopyGuard,
   resolveIntroDescCopyAllText,
   resolveIntroDescCopyAllToast,
   resolveIntroDescMaxLines,
   resolveIntroDescPartialCopyToast,
+  resolveIntroTitleCopyText,
+  resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
   shouldAllowIntroHeaderTapToggle,
   shouldEnableIntroDescCopy,
+  shouldEnableIntroTitleCopy,
   shouldShowIntroDescCopyBar
 } from './PlayerIntroDescCopyRules';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
@@ -277,6 +290,7 @@ export struct PlayerIntroTabView {
   @Prop isChargePreview: boolean = false;
   @Prop isChargeQa: boolean = false;
   @Prop @Watch('onDescExpandedChange') descExpanded: boolean = false;
+  @Prop introChipsExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
   @Prop pubdate: number = 0;
@@ -340,6 +354,7 @@ export struct PlayerIntroTabView {
   onOpenDescLink: (link: CommentJumpLink) => void = () => {};
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
+  onToggleIntroChipsExpanded: () => void = () => {};
   onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -382,6 +397,8 @@ export struct PlayerIntroTabView {
     PrefsStore.settings().showVideoBgmEntry;
   @StorageLink(StorageKeys.PLAYER_INTRO_WRAP_CHIPS) playerIntroWrapChips: boolean =
     PrefsStore.settings().playerIntroWrapChips;
+  @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) playerIntroCollapseChips: boolean =
+    PrefsStore.settings().playerIntroCollapseChips;
   @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) showVideoTags: boolean =
     PrefsStore.settings().showVideoTags;
 
@@ -565,6 +582,19 @@ export struct PlayerIntroTabView {
     }
     markIntroDescCopied(this.descCopyGuard, Date.now());
     this.closeIntroDescSelection();
+  }
+
+  private copyIntroTitle(): void {
+    const cleanTitle: string = resolveIntroTitleCopyText(this.title);
+    if (cleanTitle === '') {
+      return;
+    }
+    markIntroTitleLongPressStart(this.descCopyGuard, Date.now());
+    this.closeIntroDescSelection();
+    if (Format.copyText(cleanTitle)) {
+      Haptics.success();
+      Toast.ok(resolveIntroTitleCopyToast(this.isLive));
+    }
   }
 
   private onCurrentCidChange(): void {
@@ -1048,6 +1078,22 @@ export struct PlayerIntroTabView {
     return normalizeIntroVideoTags(this.introVideoTags());
   }
 
+  private introHasOwnerCollections(): boolean {
+    return shouldShowIntroOwnerCollections(this.isLive, this.isBangumi, this.introOwnerCollections().length);
+  }
+
+  private introHasVideoTags(): boolean {
+    return shouldShowIntroVideoTags(this.showVideoTags, this.isLive, this.introVideoTags());
+  }
+
+  private introOwnerCollectionsCount(): number {
+    return this.introHasOwnerCollections() ? this.introOwnerCollections().length : 0;
+  }
+
+  private introVideoTagsCount(): number {
+    return this.introHasVideoTags() ? this.introNormalizedVideoTags().length : 0;
+  }
+
   private introVideoBgmTracks(): VideoBgmTrack[] {
     return this.metaDataRev >= 0 ? this.panelData.videoBgmTracks : this.panelData.videoBgmTracks;
   }
@@ -1209,6 +1255,7 @@ export struct PlayerIntroTabView {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text(this.title)
+                .id('player_intro_title_text')
                 .fontSize(this.isCompactSplit ? 15.5 : Tokens.fsSection)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.pal.fg)
@@ -1216,6 +1263,18 @@ export struct PlayerIntroTabView {
                 .maxLines(this.descExpanded ? 6 : 2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
+                .parallelGesture(
+                  LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                    .onAction(() => {
+                      if (!shouldEnableIntroTitleCopy(this.title)) {
+                        return;
+                      }
+                      this.copyIntroTitle();
+                    })
+                    .onActionCancel(() => {
+                      markIntroTitleLongPressCancel(this.descCopyGuard, Date.now());
+                    })
+                )
               SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
                 .fontSize(13)
                 .fontColor([this.pal.dim2])
@@ -1345,6 +1404,13 @@ export struct PlayerIntroTabView {
           .id('player_intro_title_toggle')
           .width('100%')
           .alignItems(HorizontalAlign.Start)
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) {
+              markIntroTitleTouchDown(this.descCopyGuard);
+            } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+              markIntroTitleTouchFinish(this.descCopyGuard, Date.now());
+            }
+          })
           .onClick(() => {
             if (!shouldAllowIntroHeaderTapToggle(this.descCopyGuard, Date.now())) {
               this.closeIntroDescSelection();
@@ -2449,97 +2515,7 @@ export struct PlayerIntroTabView {
           }
         }
 
-        // UP 主合集与系列快捷入口（默认多行自动换行完整展示；关闭「合集·系列与标签换行显示」可切回单行横向滑动）
-        if (!this.isLive && !this.isBangumi && this.introOwnerCollections().length > 0) {
-          if (this.playerIntroWrapChips) {
-            Flex({
-              wrap: FlexWrap.Wrap,
-              alignItems: ItemAlign.Center,
-              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
-            }) {
-              PlayerIntroCollectionsAllPill({
-                onTap: () => {
-                  this.onOpenOwnerCollection(null);
-                }
-              })
-                .flexShrink(0)
-
-              ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
-                PlayerIntroCollectionPill({
-                  title: col.title,
-                  total: col.total,
-                  isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
-                  titleMaxWidth: resolveIntroCollectionTitleMaxWidth(true, this.isCompactSplit),
-                  chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
-                  onTap: () => {
-                    this.onOpenOwnerCollection(col);
-                  }
-                })
-                  .flexShrink(0)
-              }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
-
-              if (this.introCollectionsSlice().overflowCount > 0) {
-                Row({ space: 2 }) {
-                  Text(formatIntroCollectionsMoreLabel(this.introCollectionsSlice().overflowCount))
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.pal.accent)
-                    .maxLines(1)
-                  SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(10.5)
-                    .fontColor([this.pal.accent])
-                }
-                .id('player_up_collections_more_btn')
-                .accessibilityText('查看 UP 主全部合集与系列')
-                .padding({ left: 9, right: 7, top: 5.5, bottom: 5.5 })
-                .borderRadius(this.introSecStyle().collectionPillRadius)
-                .backgroundColor(this.pal.accentSoft)
-                .border({ width: 0.5, color: this.pal.accentTintBorder })
-                .alignItems(VerticalAlign.Center)
-                .flexShrink(0)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  Haptics.tap();
-                  this.onOpenOwnerCollection(null);
-                })
-              }
-            }
-            .id('player_up_collections_wrap')
-            .width('100%')
-          } else {
-            Scroll() {
-              Row({ space: 6 }) {
-                PlayerIntroCollectionsAllPill({
-                  onTap: () => {
-                    this.onOpenOwnerCollection(null);
-                  }
-                })
-                  .flexShrink(0)
-
-                ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
-                  PlayerIntroCollectionPill({
-                    title: col.title,
-                    total: col.total,
-                    isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
-                    titleMaxWidth: resolveIntroCollectionTitleMaxWidth(false, this.isCompactSplit),
-                    chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
-                    onTap: () => {
-                      this.onOpenOwnerCollection(col);
-                    }
-                  })
-                    .flexShrink(0)
-                }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
-              }
-            }
-            .id('player_up_collections_scroll')
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
-            .scrollBar(BarState.Off)
-            .width('100%')
-          }
-        }
-
-        // 发现视频音乐（默认由设置开关关闭保留原有简介页；开启后位于合集/系列与标签、相关推荐之间，单行防左滑切评论误触）
+        // 发现视频音乐（默认由设置开关关闭保留原有简介页；开启后位于当前视频合集与下方折叠合集/标签之间，单行防左滑切评论误触）
         if (shouldShowVideoBgmEntry(this.showVideoBgmEntry, this.isLive, this.introVideoBgmTracks())) {
           Row({ space: this.isCompactSplit ? 8 : 10 }) {
             if (this.introVideoBgmTracks()[0].coverUrl !== '') {
@@ -2642,48 +2618,172 @@ export struct PlayerIntroTabView {
           })
         }
 
-        // 视频标签（独立中性灰描边胶囊；受「详情页显示视频标签」控制，默认开启；开启换行时自动换行完整展示，关闭换行切回单行横滑）
-        if (shouldShowIntroVideoTags(this.showVideoTags, this.isLive, this.introVideoTags())) {
-          if (this.playerIntroWrapChips) {
-            Flex({
-              wrap: FlexWrap.Wrap,
-              alignItems: ItemAlign.Center,
-              space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
-            }) {
-              ForEach(this.introNormalizedVideoTags(), (tag: string) => {
-                PlayerIntroVideoTagPill({
-                  tag: tag,
-                  maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
-                  onTap: () => {
-                    this.onOpenTagSearch(tag);
-                  }
-                })
-                  .flexShrink(0)
-              }, (tag: string) => 'ptag_' + tag)
+        // UP 主合集·系列与视频标签区（默认折叠为单行摘要入口，点击就地展开/收起；关闭「默认收起合集·系列与标签」恢复直接展开）
+        if (this.introHasOwnerCollections() || this.introHasVideoTags()) {
+          Column({ space: 10 }) {
+            if (shouldShowIntroChipsToggleBar(
+              this.playerIntroCollapseChips,
+              this.introHasOwnerCollections(),
+              this.introHasVideoTags()
+            )) {
+              PlayerIntroChipsToggleBar({
+                collectionsCount: this.introOwnerCollectionsCount(),
+                tagsCount: this.introVideoTagsCount(),
+                expanded: this.introChipsExpanded,
+                isCompactSplit: this.isCompactSplit,
+                onToggle: () => {
+                  this.onToggleIntroChipsExpanded();
+                }
+              })
             }
-            .id('player_video_tags_wrap')
-            .width('100%')
-          } else {
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(this.introNormalizedVideoTags(), (tag: string) => {
-                  PlayerIntroVideoTagPill({
-                    tag: tag,
-                    maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
-                    onTap: () => {
-                      this.onOpenTagSearch(tag);
+
+            if (shouldShowIntroChipsContent(this.playerIntroCollapseChips, this.introChipsExpanded)) {
+              // UP 主合集与系列快捷入口（默认多行自动换行完整展示；关闭「合集·系列与标签换行显示」可切回单行横向滑动）
+              if (this.introHasOwnerCollections()) {
+                if (this.playerIntroWrapChips) {
+                  Flex({
+                    wrap: FlexWrap.Wrap,
+                    alignItems: ItemAlign.Center,
+                    space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
+                  }) {
+                    PlayerIntroCollectionsAllPill({
+                      onTap: () => {
+                        this.onOpenOwnerCollection(null);
+                      }
+                    })
+                      .flexShrink(0)
+
+                    ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
+                      PlayerIntroCollectionPill({
+                        title: col.title,
+                        total: col.total,
+                        isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
+                        titleMaxWidth: resolveIntroCollectionTitleMaxWidth(true, this.isCompactSplit),
+                        chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
+                        onTap: () => {
+                          this.onOpenOwnerCollection(col);
+                        }
+                      })
+                        .flexShrink(0)
+                    }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+
+                    if (this.introCollectionsSlice().overflowCount > 0) {
+                      Row({ space: 2 }) {
+                        Text(formatIntroCollectionsMoreLabel(this.introCollectionsSlice().overflowCount))
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.pal.accent)
+                          .maxLines(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(10.5)
+                          .fontColor([this.pal.accent])
+                      }
+                      .id('player_up_collections_more_btn')
+                      .accessibilityText('查看 UP 主全部合集与系列')
+                      .padding({ left: 9, right: 7, top: 5.5, bottom: 5.5 })
+                      .borderRadius(this.introSecStyle().collectionPillRadius)
+                      .backgroundColor(this.pal.accentSoft)
+                      .border({ width: 0.5, color: this.pal.accentTintBorder })
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onOpenOwnerCollection(null);
+                      })
                     }
-                  })
-                    .flexShrink(0)
-                }, (tag: string) => 'ptag_' + tag)
+                  }
+                  .id('player_up_collections_wrap')
+                  .width('100%')
+                } else {
+                  Scroll() {
+                    Row({ space: 6 }) {
+                      PlayerIntroCollectionsAllPill({
+                        onTap: () => {
+                          this.onOpenOwnerCollection(null);
+                        }
+                      })
+                        .flexShrink(0)
+
+                      ForEach(this.introCollectionsSlice().visible, (col: UpCollectionItem) => {
+                        PlayerIntroCollectionPill({
+                          title: col.title,
+                          total: col.total,
+                          isLiveReplay: isIntroCollectionLiveReplay(col.kind, col.title, col.isLiveReplay),
+                          titleMaxWidth: resolveIntroCollectionTitleMaxWidth(false, this.isCompactSplit),
+                          chipId: 'player_up_col_chip_' + col.kind + '_' + col.id,
+                          onTap: () => {
+                            this.onOpenOwnerCollection(col);
+                          }
+                        })
+                          .flexShrink(0)
+                      }, (col: UpCollectionItem) => 'pcol_' + col.kind + '_' + col.id)
+                    }
+                  }
+                  .id('player_up_collections_scroll')
+                  .scrollable(ScrollDirection.Horizontal)
+                  .align(Alignment.Start)
+                  .scrollBar(BarState.Off)
+                  .width('100%')
+                }
+              }
+
+              // 视频标签（独立中性灰描边胶囊；受「详情页显示视频标签」控制，默认开启；开启换行时自动换行完整展示，关闭换行切回单行横滑）
+              if (this.introHasVideoTags()) {
+                if (this.playerIntroWrapChips) {
+                  Flex({
+                    wrap: FlexWrap.Wrap,
+                    alignItems: ItemAlign.Center,
+                    space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) }
+                  }) {
+                    ForEach(this.introNormalizedVideoTags(), (tag: string) => {
+                      PlayerIntroVideoTagPill({
+                        tag: tag,
+                        maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
+                        onTap: () => {
+                          this.onOpenTagSearch(tag);
+                        }
+                      })
+                        .flexShrink(0)
+                    }, (tag: string) => 'ptag_' + tag)
+                  }
+                  .id('player_video_tags_wrap')
+                  .width('100%')
+                } else {
+                  Scroll() {
+                    Row({ space: 6 }) {
+                      ForEach(this.introNormalizedVideoTags(), (tag: string) => {
+                        PlayerIntroVideoTagPill({
+                          tag: tag,
+                          maxWidth: resolveIntroTagChipMaxWidth(this.isCompactSplit),
+                          onTap: () => {
+                            this.onOpenTagSearch(tag);
+                          }
+                        })
+                          .flexShrink(0)
+                      }, (tag: string) => 'ptag_' + tag)
+                    }
+                  }
+                  .id('player_video_tags_scroll')
+                  .scrollable(ScrollDirection.Horizontal)
+                  .align(Alignment.Start)
+                  .scrollBar(BarState.Off)
+                  .width('100%')
+                }
               }
             }
-            .id('player_video_tags_scroll')
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
-            .scrollBar(BarState.Off)
-            .width('100%')
           }
+          .id('player_intro_chips_section')
+          .width('100%')
+          .padding(this.introSecStyle().sectionBottomDivider &&
+            shouldShowIntroChipsContent(this.playerIntroCollapseChips, this.introChipsExpanded)
+            ? { bottom: 10 }
+            : 0)
+          .border(this.introSecStyle().sectionBottomDivider &&
+            shouldShowIntroChipsContent(this.playerIntroCollapseChips, this.introChipsExpanded)
+            ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
+            : { width: 0, color: Color.Transparent })
+          .alignItems(HorizontalAlign.Start)
         }
 
         // 相关推荐标题（随简介头部一起滚动，下方卡片由 List + LazyForEach 按需虚拟化渲染）
@@ -2915,6 +3015,77 @@ export struct PlayerRelatedTabView {
         this.onRelatedScroll(this.scroller.currentOffset().yOffset);
       } catch (_e) {
       }
+    })
+  }
+}
+
+/** 播放页简介区「合集·系列与视频标签」单行折叠/展开切换条（绑定响应式 ThemePalette 与全局圆角/接续样式） */
+@Component
+struct PlayerIntroChipsToggleBar {
+  @Prop collectionsCount: number = 0;
+  @Prop tagsCount: number = 0;
+  @Prop expanded: boolean = false;
+  @Prop isCompactSplit: boolean = false;
+  onToggle: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
+
+  build() {
+    Row({ space: this.isCompactSplit ? 6 : 8 }) {
+      SymbolGlyph(this.collectionsCount > 0 ? $r('sys.symbol.rectangle_stack') : $r('sys.symbol.bookmark'))
+        .fontSize(13)
+        .fontColor([this.expanded ? this.pal.accent : this.pal.dim])
+        .flexShrink(0)
+      Text(formatIntroChipsSummaryLabel(this.collectionsCount, this.tagsCount, this.isCompactSplit))
+        .fontSize(this.isCompactSplit ? 11.5 : 12)
+        .maxFontScale(1.15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.expanded ? this.pal.fg : this.pal.dim)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
+      Row({ space: 2 }) {
+        Text(this.expanded ? '收起' : '展开')
+          .fontSize(11)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.expanded ? this.pal.accent : this.pal.dim2)
+        SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+          .fontSize(11)
+          .fontColor([this.expanded ? this.pal.accent : this.pal.dim2])
+      }
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+    }
+    .id('player_intro_chips_toggle_bar')
+    .accessibilityText(formatIntroChipsToggleA11y(this.collectionsCount, this.tagsCount, this.expanded))
+    .width('100%')
+    .padding(this.secStyle().continuous
+      ? { left: 0, right: 0, top: 6, bottom: this.expanded ? 2 : 8 }
+      : {
+          left: this.isCompactSplit ? 10 : 11,
+          right: this.isCompactSplit ? 8 : 10,
+          top: 7,
+          bottom: 7
+        })
+    .borderRadius(this.secStyle().continuous ? 0 : 10)
+    .backgroundColor(this.secStyle().continuous ? Color.Transparent : this.pal.surface2)
+    .border(this.secStyle().continuous
+      ? (this.expanded
+        ? { width: 0, color: Color.Transparent }
+        : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
+      : { width: 0.5, color: this.pal.lineSoft })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+    .onClick(() => {
+      this.onToggle();
     })
   }
 }

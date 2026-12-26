@@ -5,6 +5,7 @@ import { ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
 import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { FollowedUpLabel } from '../../common/FollowedUpLabel';
 import { Format } from '../../common/Format';
+import { GlassToastHost } from '../../common/GlassToastHost';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
@@ -46,6 +47,7 @@ import {
   createIntroDescCopyGuardState,
   INTRO_DESC_COPY_ALL_MENU_ID,
   INTRO_DESC_COPY_ALL_MENU_LABEL,
+  INTRO_TITLE_LONG_PRESS_DURATION_MS,
   IntroDescCopyGuardState,
   markIntroDescCopied,
   markIntroDescSelectionChange,
@@ -54,7 +56,10 @@ import {
   resolveIntroDescCopyAllText,
   resolveIntroDescCopyAllToast,
   resolveIntroDescPartialCopyToast,
-  shouldAllowIntroDescBodyTapExpand
+  resolveIntroTitleCopyText,
+  resolveIntroTitleCopyToast,
+  shouldAllowIntroDescBodyTapExpand,
+  shouldEnableIntroTitleCopy
 } from '../player/PlayerIntroDescCopyRules';
 
 export interface VideoPreviewRequest {
@@ -320,6 +325,18 @@ export struct VideoDetailPreviewModal {
     }
     markIntroDescCopied(this.descCopyGuard, Date.now());
     this.clearPreviewDescSelectionVisual();
+  }
+
+  private copyPreviewTitle(): void {
+    const cleanTitle: string = resolveIntroTitleCopyText(this.item.title);
+    if (cleanTitle === '') {
+      return;
+    }
+    this.clearPreviewDescSelectionVisual();
+    if (Format.copyText(cleanTitle)) {
+      Haptics.success();
+      Toast.ok(resolveIntroTitleCopyToast(this.item.isLive));
+    }
   }
 
   private dismissAnimated(afterClose?: () => void): void {
@@ -894,8 +911,9 @@ export struct VideoDetailPreviewModal {
         // 2. 可滚动详情正文与操作区（保障小屏/横屏/长简介零溢出）
         Scroll() {
           Column({ space: 10 }) {
-            // 完整标题
+            // 完整标题（支持长按一键复制完整标题）
             Text(this.item.title)
+              .id('video_detail_preview_title_text')
               .fontSize(Tokens.fsSub)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
@@ -903,6 +921,15 @@ export struct VideoDetailPreviewModal {
               .maxLines(4)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
+              .parallelGesture(
+                LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                  .onAction(() => {
+                    if (!shouldEnableIntroTitleCopy(this.item.title)) {
+                      return;
+                    }
+                    this.copyPreviewTitle();
+                  })
+              )
 
             // UP 主行（含头像、发布时间与进空间入口）
             Row({ space: 8 }) {
@@ -1378,6 +1405,14 @@ export struct VideoDetailPreviewModal {
       .scale({ x: this.entered ? 1 : 0.90, y: this.entered ? 1 : 0.90 })
       .translate({ y: this.entered ? 0 : 14 })
       .animation(Motion.flagshipSnappy(0, this.animationSpeed))
+
+      // bindContentCover 模态层位于根 Stack 之上，需在卡片顶层同步承载 GlassToastHost 防复制/收藏等轻提示被大卡片遮挡
+      Row() {
+        GlassToastHost()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height('100%')

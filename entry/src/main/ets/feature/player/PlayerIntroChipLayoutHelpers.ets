@@ -11,6 +11,8 @@ export const PLAYER_INTRO_WRAP_CHIPS_DEFAULT: boolean = true;
 
 export const PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT: boolean = true;
 
+export const PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT: boolean = true;
+
 /** 一次性升级迁移标记：将 v1.8.4 默认关闭（false）遗留配置温和迁至默认开启（true），之后永久尊重用户手动切换。 */
 export const PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY: string = 'migrated_player_intro_wrap_chips_v1';
 
@@ -181,4 +183,108 @@ export function formatIntroShowVideoTagsToast(showVideoTags: boolean): string {
   return showVideoTags
     ? '已开启详情页显示视频标签'
     : '已隐藏详情页视频标签';
+}
+
+/** 判断详情页是否存在可展示的 UP 主「合集·系列」入口 */
+export function shouldShowIntroOwnerCollections(
+  isLive: boolean,
+  isBangumi: boolean,
+  collectionCount: number
+): boolean {
+  if (isLive || isBangumi) {
+    return false;
+  }
+  return Number.isFinite(collectionCount) && Math.floor(collectionCount) > 0;
+}
+
+/** 计算进入视频详情页时「合集·系列与视频标签」区域的初始展开态（默认收起开启时初始折叠） */
+export function resolveInitialIntroChipsExpanded(collapseByDefault: boolean): boolean {
+  return !collapseByDefault;
+}
+
+/**
+ * 结算应用内小窗最大化恢复后的「合集·系列与视频标签」展开态：
+ * - 若全局已关闭「默认收起」，始终恢复为直接展开；
+ * - 若全局开启「默认收起」，保留用户在进小窗前的当次手动展开/收起选择。
+ */
+export function resolveRestoredIntroChipsExpanded(
+  savedExpanded: boolean | undefined,
+  collapseByDefault: boolean
+): boolean {
+  if (!collapseByDefault) {
+    return true;
+  }
+  return savedExpanded === true;
+}
+
+/** 仅当开启「默认收起」且当前视频实际存在合集·系列或视频标签时才展示单行折叠切换条 */
+export function shouldShowIntroChipsToggleBar(
+  collapseByDefault: boolean,
+  hasCollections: boolean,
+  hasTags: boolean
+): boolean {
+  return collapseByDefault && (hasCollections || hasTags);
+}
+
+/** 判断当前是否应展开渲染「合集·系列」与「视频标签」胶囊内容 */
+export function shouldShowIntroChipsContent(
+  collapseByDefault: boolean,
+  expanded: boolean
+): boolean {
+  return !collapseByDefault || expanded;
+}
+
+/** 格式化折叠切换条摘要文案（按实际可用项动态拼装，兼容直板、折叠双栏与平板窄分栏） */
+export function formatIntroChipsSummaryLabel(
+  collectionsCount: number,
+  tagsCount: number,
+  isCompactSplit: boolean = false
+): string {
+  const safeCols: number = Number.isFinite(collectionsCount) && collectionsCount > 0 ? Math.floor(collectionsCount) : 0;
+  const safeTags: number = Number.isFinite(tagsCount) && tagsCount > 0 ? Math.floor(tagsCount) : 0;
+  if (safeCols > 0 && safeTags > 0) {
+    if (isCompactSplit && (safeCols >= 100 || safeTags >= 100)) {
+      return '合集 ' + String(safeCols) + ' · 标签 ' + String(safeTags);
+    }
+    return '合集·系列 ' + String(safeCols) + ' · 标签 ' + String(safeTags);
+  }
+  if (safeCols > 0) {
+    return '合集·系列 ' + String(safeCols);
+  }
+  if (safeTags > 0) {
+    return '视频标签 ' + String(safeTags);
+  }
+  return '';
+}
+
+/** 格式化折叠切换条无障碍朗读文案 */
+export function formatIntroChipsToggleA11y(
+  collectionsCount: number,
+  tagsCount: number,
+  expanded: boolean
+): string {
+  const summary: string = formatIntroChipsSummaryLabel(collectionsCount, tagsCount, false);
+  if (summary === '') {
+    return expanded ? '收起合集与标签' : '展开合集与标签';
+  }
+  return summary + (expanded ? '，点击收起' : '，点击展开');
+}
+
+/** 格式化设置页「详情页默认收起合集·系列与标签」动态副标题 */
+export function formatIntroCollapseChipsSubtitle(collapseByDefault: boolean, compact: boolean = false): string {
+  if (collapseByDefault) {
+    return compact
+      ? '默认将简介页合集·系列与标签折叠为单行，轻点展开；关闭后恢复直接展开'
+      : '默认将简介页 UP 主合集·系列与视频标签收起为单行入口，腾出首屏展示相关推荐，轻点即可就地展开；关闭后恢复直接展开';
+  }
+  return compact
+    ? '当前已关闭：进入视频页直接展开合集·系列与标签；开启后默认收起为单行'
+    : '当前已关闭：进入视频页直接展开展示 UP 主合集·系列与视频标签；开启后默认折叠为单行入口';
+}
+
+/** 格式化「详情页默认收起合集·系列与标签」切换后的轻提示文案（控制单行展示不孤字折行） */
+export function formatIntroCollapseChipsToast(collapseByDefault: boolean): string {
+  return collapseByDefault
+    ? '已开启详情页默认收起合集与标签'
+    : '已关闭默认收起，详情页直接展开合集与标签';
 }

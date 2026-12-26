@@ -52,6 +52,12 @@ import {
   playerShouldEnterLandscapeFsOnAppear,
   playerShouldPreserveLandscapeOnPageExit
 } from '../player/PlayerLandscapeDeskRules';
+import {
+  INTRO_TITLE_LONG_PRESS_DURATION_MS,
+  resolveIntroTitleCopyText,
+  resolveIntroTitleCopyToast,
+  shouldEnableIntroTitleCopy
+} from '../player/PlayerIntroDescCopyRules';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliLiveApi } from '../../core/api/BiliLiveApi';
@@ -4705,8 +4711,23 @@ export struct LivePlayerPage {
 
           if (this.isFullscreen) {
             Text(this.resolvedRoomTitle() !== '' ? this.resolvedRoomTitle() : ('直播间 ' + this.currentRoomId()))
+              .id('live_fs_room_title_text')
               .fontSize(this.lm().titleFont).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').textShadow(this.lTxtSh())
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              .parallelGesture(
+                LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                  .onAction(() => {
+                    const rawTitle: string = this.resolvedRoomTitle();
+                    if (!shouldEnableIntroTitleCopy(rawTitle)) {
+                      return;
+                    }
+                    const cleanTitle: string = resolveIntroTitleCopyText(rawTitle);
+                    if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
+                      Haptics.success();
+                      Toast.ok(resolveIntroTitleCopyToast(true));
+                    }
+                  })
+              )
 
             Row({ space: 5 }) {
               if (this.resolvedAnchorFace() !== '') {

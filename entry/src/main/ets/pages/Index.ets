@@ -4248,12 +4248,13 @@ struct Index {
         })
       }
 
-      // 顶层液态玻璃弹簧 Toast 宿主
+      // 顶层液态玻璃弹簧 Toast 宿主（预览模态打开时隐身，由 bindContentCover 内顶层 GlassToastHost 接管，避免双阴影与被卡片遮挡）
       Row() {
         GlassToastHost()
       }
       .width('100%')
       .height('100%')
+      .opacity(this.videoPreviewOpen ? 0 : 1)
       .hitTestBehavior(HitTestMode.None)
 
       // 首页零权限外部剪贴板链接快捷直达悬浮条：必须置于全屏 GlassToastHost 之后，避免鸿蒙 AceSecurityComponent 判定 PasteButton 被上层透明容器覆盖

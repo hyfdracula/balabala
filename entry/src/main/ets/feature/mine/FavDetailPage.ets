@@ -51,6 +51,18 @@ import {
   resolvePlayerPanelUsesSurfaceBg,
   resolveVideoListBoxLayout
 } from '../player/PlayerInfoBoxStylePolicy';
+import {
+  FAV_ITEM_SWIPE_ACTION_WIDTH_CARD_VP,
+  FAV_ITEM_SWIPE_ACTION_WIDTH_FLAT_VP,
+  FAV_ITEM_SWIPE_AREA_DISTANCE_VP,
+  buildBatchRemoveFavItemsConfirmMessage,
+  buildRemoveFavItemConfirmMessage,
+  canSwipeDeleteFavItem,
+  computeTotalCountAfterFavRemoval,
+  pruneSelectedAids,
+  removeFavVideoByAid,
+  removeFavVideosByAids
+} from './FavDetailDeleteHelper';
 import { pushVideoFromCard } from './MineNavHelper';
 
 const FAV_ORDER_TABS: SegmentOption[] = [
@@ -112,6 +124,8 @@ export struct FavDetailPage {
   @State private totalCount: number = 0;
   @State private batchMode: boolean = false;
   @State private selectedAids: number[] = [];
+  @State private removingAids: number[] = [];
+  @State private batchRemoving: boolean = false;
   @State private editSheetOpen: boolean = false;
   @State private editTitleDraft: string = '';
   @State private editIntroDraft: string = '';
@@ -132,6 +146,7 @@ export struct FavDetailPage {
   private loadSeq: number = 0;
   private sweepTimer: number = -1;
   private popTimer: number = -1;
+  private readonly listScroller: ListScroller = new ListScroller();
 
   private isReadOnlyCollection(): boolean {
     return this.param.readOnly === true;
@@ -452,15 +467,83 @@ export struct FavDetailPage {
     }
   }
 
+  private closeAllSwipeActionsSafely(): void {
+    try {
+      this.listScroller.closeAllSwipeActions();
+    } catch (_e) {
+    }
+  }
+
+  private isRemovingAid(aid: number): boolean {
+    return this.removingAids.indexOf(aid) >= 0;
+  }
+
+  private addRemovingAid(aid: number): void {
+    if (this.removingAids.indexOf(aid) < 0) {
+      this.removingAids = this.removingAids.concat([aid]);
+    }
+  }
+
+  private clearRemovingAid(aid: number): void {
+    if (this.removingAids.indexOf(aid) >= 0) {
+      this.removingAids = this.removingAids.filter((id: number) => id !== aid);
+    }
+  }
+
+  private confirmRemoveOne(item: VideoCardItem): void {
+    if (this.isReadOnlyCollection() || item.aid <= 0 || this.isRemovingAid(item.aid)) {
+      return;
+    }
+    this.closeAllSwipeActionsSafely();
+    Haptics.warn();
+    AppCtx.confirm(
+      '移出收藏夹',
+      buildRemoveFavItemConfirmMessage(item.title, this.folderTitle),
+      '移出',
+      () => {
+        this.removeOne(item);
+      },
+      true
+    );
+  }
+
   private removeOne(item: VideoCardItem): void {
+    if (!this.pageAlive || this.isReadOnlyCollection() || item.aid <= 0 || this.isRemovingAid(item.aid)) {
+      return;
+    }
+    this.addRemovingAid(item.aid);
     void BiliUserApi.removeFavResource(this.param.mediaId, item.aid).then((ok: boolean) => {
+      this.clearRemovingAid(item.aid);
+      if (!this.pageAlive) {
+        return;
+      }
       if (ok) {
         Haptics.soft();
-        this.items = this.items.filter((v: VideoCardItem) => v.aid !== item.aid);
+        const nextItems: VideoCardItem[] = removeFavVideoByAid(this.items, item.aid);
+        const removedCount: number = Math.max(0, this.items.length - nextItems.length);
+        const applyRemoval: () => void = () => {
+          this.items = nextItems;
+          this.selectedAids = pruneSelectedAids(this.selectedAids, [item.aid]);
+          this.totalCount = computeTotalCountAfterFavRemoval(
+            this.totalCount,
+            nextItems.length,
+            removedCount > 0 ? removedCount : 1
+          );
+        };
+        try {
+          this.getUIContext().animateTo(Motion.fadeOpts(200, this.animationSpeed), applyRemoval);
+        } catch (_e) {
+          applyRemoval();
+        }
         AppStorage.setOrCreate('mineAssetsTick', Date.now());
         Toast.ok('已移出该收藏夹');
       } else {
-        Toast.err('移除失败');
+        Toast.err('移除失败，请稍后重试');
+      }
+    }).catch(() => {
+      this.clearRemovingAid(item.aid);
+      if (this.pageAlive) {
+        Toast.err('移除失败，请稍后重试');
       }
     });
   }
@@ -477,24 +560,107 @@ export struct FavDetailPage {
     this.selectedAids = next;
   }
 
-  private batchRemoveSelected(): void {
+  private confirmBatchRemoveSelected(): void {
+    if (this.batchRemoving) {
+      return;
+    }
     if (this.selectedAids.length === 0) {
       Toast.info('请先勾选要移除的视频');
       return;
     }
     const ids: number[] = this.selectedAids.slice();
     Haptics.warn();
+    AppCtx.confirm(
+      '批量移出收藏夹',
+      buildBatchRemoveFavItemsConfirmMessage(ids.length, this.folderTitle),
+      '移出',
+      () => {
+        this.batchRemoveSelected(ids);
+      },
+      true
+    );
+  }
+
+  private batchRemoveSelected(ids: number[]): void {
+    if (!this.pageAlive || this.batchRemoving || ids.length === 0) {
+      return;
+    }
+    this.batchRemoving = true;
     void BiliUserApi.batchDeleteFavResources(this.param.mediaId, ids).then((ok: boolean) => {
+      this.batchRemoving = false;
+      if (!this.pageAlive) {
+        return;
+      }
       if (ok) {
-        this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
-        this.selectedAids = [];
-        this.batchMode = false;
+        const nextItems: VideoCardItem[] = removeFavVideosByAids(this.items, ids);
+        const removedCount: number = Math.max(0, this.items.length - nextItems.length);
+        const applyRemoval: () => void = () => {
+          this.items = nextItems;
+          this.totalCount = computeTotalCountAfterFavRemoval(
+            this.totalCount,
+            nextItems.length,
+            removedCount > 0 ? removedCount : ids.length
+          );
+          this.selectedAids = [];
+          this.batchMode = false;
+        };
+        try {
+          this.getUIContext().animateTo(Motion.fadeOpts(200, this.animationSpeed), applyRemoval);
+        } catch (_e) {
+          applyRemoval();
+        }
         AppStorage.setOrCreate('mineAssetsTick', Date.now());
         Toast.ok('已批量移出 ' + ids.length + ' 个视频');
       } else {
-        Toast.err('批量移出失败');
+        Toast.err('批量移出失败，请稍后重试');
+      }
+    }).catch(() => {
+      this.batchRemoving = false;
+      if (this.pageAlive) {
+        Toast.err('批量移出失败，请稍后重试');
       }
     });
+  }
+
+  @Builder
+  favItemSwipeEnd(item: VideoCardItem) {
+    Row() {
+      Column({ space: 4 }) {
+        if (this.isRemovingAid(item.aid)) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color('#FFFFFF')
+        } else {
+          SymbolGlyph($r('sys.symbol.trash'))
+            .fontSize(18)
+            .maxFontScale(1.15)
+            .fontColor(['#FFFFFF'])
+        }
+        Text(this.isRemovingAid(item.aid) ? '移出中' : '删除')
+          .fontSize(Tokens.fsCaption)
+          .maxFontScale(1.15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+      }
+      .id('fav_detail_swipe_del_' + String(item.aid))
+      .width(this.listBox().flatContinuous ? FAV_ITEM_SWIPE_ACTION_WIDTH_FLAT_VP : FAV_ITEM_SWIPE_ACTION_WIDTH_CARD_VP)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .borderRadius(this.listBox().flatContinuous ? 0 : Tokens.rCard)
+      .backgroundColor(Tokens.err)
+      .opacity(this.isRemovingAid(item.aid) ? 0.72 : 1)
+      .enabled(!this.isRemovingAid(item.aid))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('从收藏夹移出此视频')
+      .onClick(() => {
+        this.confirmRemoveOne(item);
+      })
+    }
+    .height('100%')
+    .padding({ left: this.listBox().flatContinuous ? 0 : 8 })
+    .alignItems(VerticalAlign.Center)
   }
 
   private openMoveSheet(): void {
@@ -857,16 +1023,20 @@ export struct FavDetailPage {
                 this.toggleSubscribedCollection();
               })
             } else {
-              FloatingTextPill({
-                label: this.batchMode ? '完成' : '管理',
-                accentText: true,
-                onTap: () => {
-                  this.batchMode = !this.batchMode;
-                  if (!this.batchMode) {
-                    this.selectedAids = [];
+              Row() {
+                FloatingTextPill({
+                  label: this.batchMode ? '完成' : '管理',
+                  accentText: true,
+                  onTap: () => {
+                    this.closeAllSwipeActionsSafely();
+                    this.batchMode = !this.batchMode;
+                    if (!this.batchMode) {
+                      this.selectedAids = [];
+                    }
                   }
-                }
-              })
+                })
+              }
+              .id('fav_detail_manage_btn')
             }
 
             if (this.items.length > 0 && !this.batchMode) {
@@ -928,6 +1098,7 @@ export struct FavDetailPage {
               inMaterialScope: true,
               onSelect: (id: string) => {
                 if (this.sortOrder !== id) {
+                  this.closeAllSwipeActionsSafely();
                   this.sortOrder = id;
                   void this.load(true);
                 }
@@ -1000,6 +1171,7 @@ export struct FavDetailPage {
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               Haptics.tap();
+              this.closeAllSwipeActionsSafely();
               this.editTitleDraft = this.folderTitle;
               this.editIntroDraft = this.folderIntro;
               if (this.folderAttr >= 0) {
@@ -1036,6 +1208,7 @@ export struct FavDetailPage {
               }
             })
             .onSubmit(() => {
+              this.closeAllSwipeActionsSafely();
               if (this.isSubscribedSeason()) {
                 this.rebuildSeasonItemsView();
               } else {
@@ -1049,6 +1222,7 @@ export struct FavDetailPage {
               .fontColor([Mat.floatingSubIcon(this.isTopBarGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
+                this.closeAllSwipeActionsSafely();
                 this.keyword = '';
                 if (this.isSubscribedSeason()) {
                   this.rebuildSeasonItemsView();
@@ -1111,7 +1285,7 @@ export struct FavDetailPage {
           .padding({ top: this.favDetailContentTopPad() })
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: this.listBox().listSpace }) {
+          List({ space: this.listBox().listSpace, scroller: this.listScroller }) {
             ListItemGroup({ space: this.listBox().listSpace, footer: () => { this.favDetailFooter(); } }) {
               ForEach(this.items, (item: VideoCardItem, idx: number) => {
                 ListItem() {
@@ -1150,6 +1324,7 @@ export struct FavDetailPage {
                           if (this.batchMode) {
                             this.toggleSelectAid(v.aid);
                           } else {
+                            this.closeAllSwipeActionsSafely();
                             const plTitle: string = this.folderTitle !== ''
                               ? this.folderTitle
                               : (this.isSubscribedSeason() ? '订阅合集' : '我的收藏');
@@ -1166,26 +1341,10 @@ export struct FavDetailPage {
                       })
                     }
                     .layoutWeight(1)
-
-                    if (!this.batchMode && !this.isReadOnlyCollection()) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(15)
-                          .fontColor([Tokens.dim2])
-                      }
-                      .width(32)
-                      .height(32)
-                      .borderRadius(16)
-                      .backgroundColor(this.listBox().flatContinuous ? Color.Transparent : Tokens.surface2)
-                      .flexShrink(0)
-                      .onClick(() => {
-                        this.removeOne(item);
-                      })
-                    }
                   }
                   .width('100%')
                   .padding(this.listBox().flatContinuous
-                    ? { left: this.listBox().flatPadH, right: Math.max(4, this.listBox().flatPadH - 6) }
+                    ? { left: this.listBox().flatPadH, right: this.listBox().flatPadH }
                     : 0)
                   .backgroundColor(this.listBox().flatContinuous
                     ? (!this.themeDark ? Tokens.surface : Color.Transparent)
@@ -1195,9 +1354,27 @@ export struct FavDetailPage {
                     : { width: 0, color: Color.Transparent })
                   .alignItems(VerticalAlign.Center)
                 }
+                .id('fav_detail_item_' + String(item.aid))
+                .swipeAction(
+                  canSwipeDeleteFavItem(this.batchMode, this.isReadOnlyCollection(), item.aid)
+                    ? {
+                        end: {
+                          builder: () => {
+                            this.favItemSwipeEnd(item);
+                          },
+                          actionAreaDistance: FAV_ITEM_SWIPE_AREA_DISTANCE_VP
+                        },
+                        edgeEffect: SwipeEdgeEffect.Spring
+                      }
+                    : {
+                        end: undefined,
+                        edgeEffect: SwipeEdgeEffect.None
+                      }
+                )
               }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
             }
           }
+          .id('fav_detail_list')
           .lanes(resolveListColumns(this.winWidthVp, 720), this.listBox().laneGutter)
           .contentStartOffset(this.favDetailContentTopPad())
           .layoutWeight(1)
@@ -1226,14 +1403,17 @@ export struct FavDetailPage {
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accentSoft)
               .onClick(() => { this.openMoveSheet(); })
-            Text('批量移出')
+            Text(this.batchRemoving ? '移出中...' : '批量移出')
+              .id('fav_detail_batch_remove_btn')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
               .padding({ left: 14, right: 14, top: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.err)
-              .onClick(() => { this.batchRemoveSelected(); })
+              .opacity(this.batchRemoving ? 0.65 : 1)
+              .enabled(!this.batchRemoving)
+              .onClick(() => { this.confirmBatchRemoveSelected(); })
           }
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: this.bottomInset + 10 })
@@ -1265,5 +1445,8 @@ export struct FavDetailPage {
     })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(this.pageRootBg())
+    .onHidden(() => {
+      this.closeAllSwipeActionsSafely();
+    })
   }
 }
