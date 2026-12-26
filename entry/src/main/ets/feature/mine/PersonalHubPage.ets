@@ -103,6 +103,9 @@ struct OfflineQueueTaskRow {
   }
 
   private subtitleText(task: OfflineQueueTaskSnapshot): string {
+    if (task.status === 'muxing') {
+      return '正在封装 MP4 · ' + task.qualityLabel + ' · ' + task.folderName;
+    }
     if (task.status !== 'downloading') {
       return '排队等待 · ' + task.qualityLabel + ' · ' + task.folderName;
     }
@@ -128,7 +131,7 @@ struct OfflineQueueTaskRow {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.subtitleText(this.liveTask()))
             .fontSize(11)
-            .fontColor(this.liveTask().status === 'downloading'
+            .fontColor((this.liveTask().status === 'downloading' || this.liveTask().status === 'muxing')
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Tokens.dim2)
             .maxLines(1)
@@ -154,7 +157,7 @@ struct OfflineQueueTaskRow {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.liveTask().status === 'downloading') {
+      if (this.liveTask().status === 'downloading' || this.liveTask().status === 'muxing') {
         Row() {
           Row()
             .width(String(Math.max(4, this.liveTask().progress)) + '%')

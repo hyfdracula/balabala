@@ -16,6 +16,7 @@ add_library(vr_render SHARED
     vr_renderer.cpp
     video_color_enhancer.cpp
     audio_transcoder.cpp
+    mp4_remuxer.cpp
     wsola_stretcher.cpp
     pitch_audio_engine.cpp
     napi_init.cpp

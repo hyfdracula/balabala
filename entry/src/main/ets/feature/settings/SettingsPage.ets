@@ -41,6 +41,12 @@ import {
   gesturePresetDisplayName,
   PrefsStore
 } from '../../core/storage/PrefsStore';
+import {
+  formatDefaultCacheQualitySettingValue,
+  normalizeDefaultCacheQuality,
+  OFFLINE_CACHE_SETTING_OPTIONS,
+  OfflineCacheSettingOption
+} from '../../core/storage/OfflineCacheQualityRules';
 import { normalizeWidgetDataSource, widgetDataSourceBadge } from '../../widget/WidgetProtocol';
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 import {
@@ -89,12 +95,11 @@ import {
   settingsPageOuterPadH
 } from './SettingsWidgets';
 
-const CACHE_QUALITY_OPTIONS: PickOption[] = [
-  { id: '0', label: '不指定', desc: '按播放页当前默认清晰度缓存' },
-  { id: '80', label: '1080P 高清', desc: '画质清晰，适合 Wi-Fi 缓存' },
-  { id: '64', label: '720P 高清', desc: '体积适中，兼顾清晰与空间' },
-  { id: '32', label: '480P 清晰', desc: '最省存储空间' }
-];
+const CACHE_QUALITY_OPTIONS: PickOption[] = OFFLINE_CACHE_SETTING_OPTIONS.map((opt: OfflineCacheSettingOption): PickOption => ({
+  id: opt.id,
+  label: opt.label,
+  desc: opt.desc
+}));
 
 const EXIT_CONFIRM_OPTIONS: PickOption[] = [
   {
@@ -597,15 +602,16 @@ export struct SettingsPage {
     OptionSheetContent({
       title: '默认缓存清晰度',
       options: CACHE_QUALITY_OPTIONS,
-      selectedId: String(this.cfg.defaultCacheQuality),
+      selectedId: String(normalizeDefaultCacheQuality(this.cfg.defaultCacheQuality)),
       onPick: (id: string) => {
         const qn: number = Number(id);
         this.save((c: AppSettings) => {
-          c.defaultCacheQuality = Number.isFinite(qn) ? qn : 0;
+          c.defaultCacheQuality = normalizeDefaultCacheQuality(qn);
         });
         this.cacheSheetOpen = false;
       }
     })
+      .id('settings_cache_quality_sheet')
   }
 
   private activeExitConfirmMode(): ExitConfirmMode {
@@ -1996,7 +2002,8 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.play_square'),
                       title: '默认缓存清晰度',
-                      valueText: qualityShortName(this.cfg.defaultCacheQuality),
+                      subtitle: '默认跟随当前播放清晰度，支持缓存最高 4K / HDR / 8K 无损 MP4',
+                      valueText: formatDefaultCacheQualitySettingValue(this.cfg.defaultCacheQuality),
                       showArrow: false,
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
@@ -2004,6 +2011,7 @@ export struct SettingsPage {
                         this.cacheSheetOpen = true;
                       }
                     })
+                      .id('settings_cache_quality_row')
                   }
                   if (this.isRowVis('cache_save_gallery')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality'])) {

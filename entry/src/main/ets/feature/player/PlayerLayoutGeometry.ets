@@ -1053,11 +1053,31 @@ export interface DanmakuTopSafePadInput {
 }
 
 /**
+ * 判定顶边物理挖孔是否为紧贴左/右边缘的紧凑角落打孔（例如 Pura X Max / Mate X / Mate XT 内屏单孔，或平板四角小圆孔）：
+ * - 宽度紧凑（`<= min(72vp, 12% 窗口宽)`）且完全落在最外侧边角带（`<= min(96vp, 14% 窗口宽)`）内；
+ * - 此类角落小圆孔既不遮挡居中置顶弹幕（mode=5）与顶部居中胶囊，也仅在极边缘短暂掠过滚动弹幕，
+ *   不应强推整条弹幕画布下移一行（约 40+ vp）导致顶部大片留空且用户将「顶部起始边距」调至 0 仍无法贴边；
+ * - 宽居中刘海（如 MatePad Pro 13.2" 210vp 居中刘海）、居中单孔/药丸或非边缘宽缺口均返回 false，保持严格纵向避让。
+ */
+export function geoIsCompactCornerTopCutout(rLeft: number, rRight: number, winW: number): boolean {
+  const rawWidth: number = rRight - rLeft;
+  if (!Number.isFinite(rawWidth) || rawWidth <= 0 || !Number.isFinite(winW) || winW <= 0) {
+    return false;
+  }
+  const maxCornerWidth: number = Math.min(72, Math.round(winW * 0.12));
+  if (rawWidth > maxCornerWidth) {
+    return false;
+  }
+  const cornerBand: number = Math.min(96, Math.round(winW * 0.14));
+  return rRight <= cornerBand || rLeft >= (winW - cornerBand);
+}
+
+/**
  * 计算当前视频舞台顶边需要为物理摄像头刘海/挖孔让出的垂直安全高度（vp）：
  * - 基于舞台在窗口坐标系中的真实区域 `[0, stageW] x [stageTopY, stageTopY + stageH]` 与 `TYPE_CUTOUT` 做 2D 相交判定；
- * - 优先检测 `snap.top`（覆盖 MatePad Pro 13.2 等平板横屏顶部居中刘海与顶边打孔）；
- * - 在平板/展开折叠屏等大屏形态（`vp.largeScreen` 或 `stageH >= 480`）下同步检测紧贴顶边的 `snap.left` / `snap.right`
- *   （规避 HarmonyOS 按对角线象限将宽屏角落摄像头归入 `leftRect`/`rightRect` 导致的漏避让）；
+ * - 优先检测 `snap.top`（覆盖 MatePad Pro 13.2 等平板横屏顶部居中刘海与顶边居中打孔），大屏下同步检查 `snap.left` / `snap.right`；
+ * - 紧贴左/右极边角的紧凑单孔摄像头（如 Pura X Max 内屏右上角 `27x27vp`、Mate X / Mate XT 内屏边角单孔）通过
+ *   `geoIsCompactCornerTopCutout` 豁免整行下推，避免全宽顶部留空一行导致用户设置 `顶部起始边距 = 0` 仍无法贴边；
  * - 直板手机横屏全屏时摄像头位于左/右居中（`localTop >> 32`）且无顶边刘海，严格返回 0 保持零回归；
  * - 竖屏非全屏时外层黑色顶衬已将舞台下推 `vp.topInset`，若刘海完全位于舞台顶边之上同样返回 0；
  * - 平板倒置 180 度（刘海位于 `snap.bottom`）、无刘海平板、多窗未触顶或过渡期旧快照均返回 0。
@@ -1119,6 +1139,9 @@ export function geoStageTopCutoutAvoidPad(input: DanmakuTopSafePadInput): number
     if (localTop > maxTopOffset || localBottom > 96) {
       continue;
     }
+    if (geoIsCompactCornerTopCutout(rLeft, rRight, winW)) {
+      continue;
+    }
     const needed: number = Math.min(maxAvoidVp, Math.ceil(localBottom) + gapVp);
     if (needed > avoidVp) {
       avoidVp = needed;
@@ -1129,11 +1152,13 @@ export function geoStageTopCutoutAvoidPad(input: DanmakuTopSafePadInput): number
 
 /**
  * 播放页 / 直播页弹幕画布最终顶部安全内边距（vp）：
- * 统一合并状态栏避让（`geoTopOverlaySafePad`）与舞台顶边物理刘海/挖孔避让（`geoStageTopCutoutAvoidPad`），
- * 确保平板横屏全屏、宽屏左右分栏及竖屏全屏下弹幕始终从摄像头刘海下方起排，且不破坏直板机横屏与无刘海设备的全屏贴顶体验。
+ * - 大屏/折叠屏展开态全屏（含横屏全屏与近方形/竖屏内屏全屏）已隐藏系统状态栏，不叠加冻结的 `vp.topInset`，
+ *   仅在存在真正侵占顶边主视区的非角落物理刘海/居中挖孔时通过 `geoStageTopCutoutAvoidPad` 避让；
+ * - 大屏非全屏左右分栏（状态栏可见）与直板机/折叠外屏竖屏全屏保持 `geoTopOverlaySafePad` 避让，与物理刘海取较大值。
  */
 export function geoDanmakuTopSafePad(input: DanmakuTopSafePadInput): number {
-  const baseOverlayPad: number = geoTopOverlaySafePad(input.vp);
+  const hideStatusInLargeFs: boolean = input.vp.isFullscreen && input.vp.largeScreen;
+  const baseOverlayPad: number = hideStatusInLargeFs ? 0 : geoTopOverlaySafePad(input.vp);
   const cutoutAvoidPad: number = geoStageTopCutoutAvoidPad(input);
   return Math.max(baseOverlayPad, cutoutAvoidPad);
 }

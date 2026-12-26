@@ -53,6 +53,21 @@ export const transcodeAudioToAac: (
   maxOutputBytes: number
 ) => Promise<AudioTranscodeResult>;
 
+export interface Mp4RemuxResult {
+  ok: boolean;
+  outputBytes: number;
+  durationMs: number;
+  videoFrames: number;
+  audioFrames: number;
+  error: string;
+}
+
+export const muxDashToMp4: (
+  videoPath: string,
+  audioPath: string,
+  outputPath: string
+) => Promise<Mp4RemuxResult>;
+
 export interface PitchAudioStatus {
   state: number;
   ready: boolean;

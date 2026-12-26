@@ -359,3 +359,34 @@ export function videoStageBlurTintAlpha(
   const base: number = 0xA6 - t * (0xA6 - 0x29);
   return Math.round(Math.min(0xBA, base + (isSoft ? 0x0E : 0)));
 }
+
+/**
+ * API 26 `uiMaterial.ImmersiveMaterial` 的 `lightEffect`（手指触摸/按压点光源流光光圈反馈）启用策略：
+ * - `lightEffect` 并非静态边缘高光；传入非空 `LightEffectOptions` 对象时，即便 `interactive = false`
+ *   也会在所有算力档位上响应手指触摸并绘制圆形光圈；
+ * - 仅允许对可点按悬浮交互控件（`interactive = true`：底栏 Dock、顶栏悬浮圆钮/分段胶囊、Story 互动圆钮、播放控制按钮）开启；
+ * - 所有非交互大容器与读数浮层（`interactive = false`：半模态 `bindSheet` 含 Story 评论区 / 动态评论抽屉 / 发弹幕 / 设置弹窗、
+ *   气泡 `bindPopup`、底部操作条 `bar`、浮层 `overlay`、不可点击标题胶囊 `titlePill`、播放手势 HUD）
+ *   一律禁用并在材质构造时显式传入 `lightEffect: null`，彻底消除按压/滑动评论区时的干扰光圈，同时完整保留原生液态玻璃折射与磨砂质感。
+ */
+export function immersiveMaterialLightEffectAllowed(interactive: boolean): boolean {
+  return interactive;
+}
+
+/**
+ * 解析传入 `uiMaterial.ImmersiveOptions.lightEffect` 的最终颜色：
+ * - 返回 `null` 时调用方必须显式赋值 `opts.lightEffect = null`（按 SDK 约定显式禁用，而非留 `undefined` 跟随组件默认行为）；
+ * - 返回非空颜色字符串时按 `{ color }` 启用交互式光感反馈。
+ */
+export function resolveImmersiveLightEffectColor(
+  interactive: boolean,
+  rawLightColor: string | undefined
+): string | null {
+  if (!immersiveMaterialLightEffectAllowed(interactive)) {
+    return null;
+  }
+  if (rawLightColor === undefined || rawLightColor.trim() === '') {
+    return null;
+  }
+  return rawLightColor;
+}

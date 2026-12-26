@@ -882,7 +882,7 @@ export interface AppSettings extends DockCustomSnapshot {
   exitConfirmDialog: boolean; // 兼容旧版字段（与 exitConfirmMode === 'dialog' 同步）
   exitConfirmMode: ExitConfirmMode; // 'dialog' 确认弹框（默认）| 'double_back' 连续两次侧滑退出 | 'direct' 直接退出
   wifiOnlyDownload: boolean;
-  defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
+  defaultCacheQuality: number; // 0 跟随播放清晰度 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 74 | 64 | 32 | 16
   autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
   showVipBadge: boolean;
   simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
@@ -2400,7 +2400,12 @@ export class PrefsStore {
         out.exitConfirmMode = normalizeExitConfirmMode(rawExitModeStr, out.exitConfirmDialog);
         out.exitConfirmDialog = out.exitConfirmMode === EXIT_CONFIRM_DIALOG;
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
-        out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
+        const rawCacheQn: number = Math.floor(mergeNum('defaultCacheQuality', def.defaultCacheQuality));
+        out.defaultCacheQuality = (rawCacheQn === 127 || rawCacheQn === 126 || rawCacheQn === 125 ||
+          rawCacheQn === 120 || rawCacheQn === 116 || rawCacheQn === 112 || rawCacheQn === 80 ||
+          rawCacheQn === 74 || rawCacheQn === 64 || rawCacheQn === 32 || rawCacheQn === 16)
+          ? rawCacheQn
+          : 0;
         out.autoSaveCacheToGallery = normalizeAutoSaveCacheToGallery(
           mergeBool('autoSaveCacheToGallery', def.autoSaveCacheToGallery)
         );
@@ -2754,6 +2759,13 @@ export class PrefsStore {
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
     }
+    const saveCacheQn: number = Number.isFinite(next.defaultCacheQuality) ? Math.floor(next.defaultCacheQuality) : 0;
+    next.defaultCacheQuality = (saveCacheQn === 127 || saveCacheQn === 126 || saveCacheQn === 125 ||
+      saveCacheQn === 120 || saveCacheQn === 116 || saveCacheQn === 112 || saveCacheQn === 80 ||
+      saveCacheQn === 74 || saveCacheQn === 64 || saveCacheQn === 32 || saveCacheQn === 16)
+      ? saveCacheQn
+      : 0;
+    next.commentFoldLines = normalizeCommentFoldLines(next.commentFoldLines);
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
     next.playerInfoBoxStyle = normalizePlayerInfoBoxStyle(next.playerInfoBoxStyle);

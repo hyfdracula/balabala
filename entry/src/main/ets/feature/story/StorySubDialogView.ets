@@ -3,9 +3,10 @@ import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
 import { resolveCommentMentionColor } from '../../common/CommentMentionHelper';
+import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
+import { CommentTimestampBar } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -23,12 +24,7 @@ import {
   FlatCommentSpacingMetrics,
   resolveFlatCommentSpacing
 } from '../../core/comment/CommentSpacingPolicy';
-import {
-  CommentFoldDecision,
-  estimateCommentCharsPerLine,
-  isCommentByOwner,
-  resolveCommentFoldDecision
-} from '../../core/comment/CommentThreadHelpers';
+import { isCommentByOwner } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -75,32 +71,13 @@ export struct StorySubDialogView {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
-  @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = 390;
 
   private dialogSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 10, 4, 4, 30, 36, 7);
-  }
-
-  private dialogCommentCharsPerLine(): number {
-    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
-    const sp: FlatCommentSpacingMetrics = this.dialogSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private dialogCommentFold(dc: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      dc.content,
-      this.commentFoldLines,
-      this.isExpanded('sdlg_' + dc.rpid),
-      this.dialogCommentCharsPerLine()
-    );
   }
 
   private dimColor(): string {
@@ -336,18 +313,23 @@ export struct StorySubDialogView {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
-                    RichEmoteText({
+                    FoldableCommentText({
                       content: dc.content,
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: this.dialogCommentFold(dc).maxLines,
                       enableLinks: true,
                       mentionColorVal: resolveCommentMentionColor(this.themeDark),
                       jumpLinks: dc.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,
                       copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                      expanded: this.isExpanded('sdlg_' + dc.rpid),
+                      sceneKey: 'story_dlg',
+                      toggleId: 'story_dlg_comment_expand_toggle_' + dc.rpid,
+                      onToggleExpanded: () => {
+                        this.onToggleExpanded('sdlg_' + dc.rpid);
+                      },
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenLink(link);
                       },
@@ -355,17 +337,6 @@ export struct StorySubDialogView {
                         this.onTriggerTimestampJump(this.oid + '_dlg_' + dc.rpid, sec, label);
                       }
                     })
-
-                    if (this.dialogCommentFold(dc).showToggle) {
-                      Text(this.isExpanded('sdlg_' + dc.rpid) ? '收起' : '展开全文')
-                        .fontSize(11.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.pal.accent)
-                        .padding({ top: 2, bottom: 2 })
-                        .onClick(() => {
-                          this.onToggleExpanded('sdlg_' + dc.rpid);
-                        })
-                    }
 
                     if (Format.extractTimestampSec(dc.content, this.maxTimestampSec) >= 0) {
                       CommentTimestampBar({
@@ -512,7 +483,7 @@ export struct StorySubDialogView {
                 )
               }
             }
-          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.dialogCommentCharsPerLine() + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+          }, (dc: CommentItem) => 'sdlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('sdlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.subDialogReplies.length > 0 && this.subDialogReplies[this.subDialogReplies.length - 1].rpid === dc.rpid ? 'end' : 'ln') + '_' + this.aiCommentFilterMode + '_' + (this.isAiUnfolded('sdlg_' + dc.rpid) ? 'ua' : '') + '_' + (this.isAiFolded(dc, 'sdlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'sdlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
             Column() {

@@ -2840,6 +2840,42 @@ import {
   shouldEnableIntroDescCopy,
   shouldShowIntroDescCopyBar
 } from '../entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets';
+import {
+  immersiveMaterialLightEffectAllowed,
+  resolveImmersiveLightEffectColor
+} from '../entry/src/main/ets/common/GlassPolicy.ets';
+import { qualityBadgeText } from '../entry/src/main/ets/core/api/BiliApiJson.ets';
+import {
+  buildDownloadSheetQualityOptions,
+  computeDashDownloadPercent,
+  DEFAULT_OFFLINE_QUALITY_CHIPS,
+  formatDefaultCacheQualitySettingValue,
+  isMp4MuxableAudioTrack,
+  isMp4MuxableVideoCodec,
+  normalizeDefaultCacheQuality,
+  OFFLINE_CACHE_QUALITY_ORDER,
+  OFFLINE_CACHE_SETTING_OPTIONS,
+  reconcileSelectedDownloadQuality,
+  resolveInitialDownloadQuality,
+  selectOfflineDashTracks
+} from '../entry/src/main/ets/core/storage/OfflineCacheQualityRules.ets';
+import {
+  geoIsCompactCornerTopCutout
+} from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
+import {
+  buildCommentOverflowCacheKey,
+  buildCommentOverflowSceneHintKey,
+  buildJumpLinksOverflowSig,
+  classifyLayoutLineCountOverflow,
+  COMMENT_FOLD_LINES_DEFAULT as FOLD_POLICY_LINES_DEFAULT,
+  CommentOverflowLruCache,
+  normalizeCommentFoldLines as normalizeFoldPolicyLines,
+  resolveCommentFoldToggleLabel,
+  resolveCommentOverflowCheckLines,
+  resolveCommentRichTextMaxLines,
+  resolveInitialCommentOverflowHint,
+  shouldShowCommentFoldToggle
+} from '../entry/src/main/ets/core/comment/CommentFoldPolicy.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -24465,7 +24501,7 @@ describe('Suite 125: Seamless Playback Speed Switching & WSOLA Sidecar Zero-Gap 
 // Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488)
 // ============================================================================
 describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488)', () => {
-  it('avoids top center notch and top corner punch-holes in tablet & foldable landscape fullscreen', () => {
+  it('avoids top center notch and center punch-hole while exempting compact corner punch-holes in tablet & foldable landscape fullscreen', () => {
     const matePadFs = makeVp({
       winW: 1280,
       winH: 853,
@@ -24487,14 +24523,6 @@ describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488
     assert.equal(geoStageTopCutoutAvoidPad({ vp: matePadFs, cutout: centerNotch }), 36);
     assert.equal(geoDanmakuTopSafePad({ vp: matePadFs, cutout: centerNotch }), 36);
 
-    const topLeftPunch = {
-      winW: 1280,
-      winH: 800,
-      top: emptyCutoutRect(),
-      right: emptyCutoutRect(),
-      left: { left: 16, top: 14, width: 24, height: 24 },
-      bottom: emptyCutoutRect()
-    };
     const tablet1610 = makeVp({
       winW: 1280,
       winH: 800,
@@ -24504,7 +24532,27 @@ describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488
       isFullscreen: true,
       largeScreen: true
     });
-    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topLeftPunch }), 42);
+    const topCenterPunch = {
+      winW: 1280,
+      winH: 800,
+      top: { left: 628, top: 10, width: 24, height: 24 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topCenterPunch }), 38,
+      'top-center punch-hole still avoids blocking centered top danmaku');
+
+    const topLeftPunch = {
+      winW: 1280,
+      winH: 800,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: { left: 16, top: 14, width: 24, height: 24 },
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topLeftPunch }), 0,
+      'compact top-left corner punch-hole must not push the entire top danmaku lane down (#672)');
 
     const topRightPunch = {
       winW: 1280,
@@ -24514,7 +24562,8 @@ describe('Suite 126: Tablet Landscape & Cutout-Aware Danmaku Top Avoidance (#488
       left: emptyCutoutRect(),
       bottom: emptyCutoutRect()
     };
-    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topRightPunch }), 40);
+    assert.equal(geoDanmakuTopSafePad({ vp: tablet1610, cutout: topRightPunch }), 0,
+      'compact top-right corner punch-hole must not push the entire top danmaku lane down (#672)');
 
     const invertedNotch = {
       winW: 1280,
@@ -51856,15 +51905,12 @@ describe('Suite 274: Whole-Repo Unified Comment Fold Wiring, Reactive commentFol
     assert.equal(storageSrc.includes("static readonly COMMENT_FOLD_LINES: string = 'commentFoldLines';"), true);
     assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.COMMENT_FOLD_LINES, normalizeCommentFoldLines(cfg.commentFoldLines));'), true);
 
-    // ArticleDetailPage core #665 contract + #661x#665 measuredCommentH invalidation
+    // ArticleDetailPage core #665 contract + #661x#665 measuredCommentH invalidation + #673 real-layout FoldableCommentText upgrade
     assert.equal(articleSrc.includes("@StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onCommentFoldLinesChange') commentFoldLines: number"), true);
     assert.equal(articleSrc.includes('@State private expandedCommentIds: string[] = [];'), true);
-    assert.equal(articleSrc.includes('maxLinesVal: this.mainCommentFold(c).maxLines'), true);
-    assert.equal(articleSrc.includes('if (this.mainCommentFold(c).showToggle)'), true);
-    assert.equal(articleSrc.includes(".id('article_comment_fold_btn_' + c.rpid)"), true);
-    assert.equal(articleSrc.includes('maxLinesVal: this.subCommentFold(c).maxLines'), true);
-    assert.equal(articleSrc.includes('if (this.subCommentFold(c).showToggle)'), true);
-    assert.equal(articleSrc.includes(".id('article_sub_comment_fold_btn_' + c.rpid)"), true);
+    assert.equal((articleSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
+    assert.equal(articleSrc.includes("toggleId: 'article_comment_fold_btn_' + c.rpid"), true);
+    assert.equal(articleSrc.includes("toggleId: 'article_sub_comment_fold_btn_' + c.rpid"), true);
     assert.equal(articleSrc.includes('(Date.now() - this.lastCommentFoldTapAt) < 280'), true);
     assert.equal(articleSrc.includes("this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c'"), true);
     assert.equal(articleSrc.includes("this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c'"), true);
@@ -51873,7 +51919,9 @@ describe('Suite 274: Whole-Repo Unified Comment Fold Wiring, Reactive commentFol
     assert.equal(articleSrc.includes('this.measuredCommentH.clear();'), true,
       'ArticleDetailPage foldLines setting change & reload must clear #661 measuredCommentH cache');
 
-    // All 7 sibling comment surfaces unified onto reactive COMMENT_FOLD_LINES + resolveCommentFoldDecision
+    // All 7 sibling comment surfaces unified onto FoldableCommentText (which subscribes reactively to StorageKeys.COMMENT_FOLD_LINES)
+    const foldCompSrc = readSrc('entry/src/main/ets/common/FoldableCommentText.ets');
+    assert.equal(foldCompSrc.includes('@StorageLink(StorageKeys.COMMENT_FOLD_LINES)'), true);
     for (const [name, src] of [
       ['DynamicDetailPage.ets', dynDetailSrc],
       ['DynamicTabPage.ets', dynTabSrc],
@@ -51883,12 +51931,11 @@ describe('Suite 274: Whole-Repo Unified Comment Fold Wiring, Reactive commentFol
       ['StoryCommentSheet.ets', storySheetSrc],
       ['StorySubDialogView.ets', storyDlgSrc]
     ] as Array<[string, string]>) {
-      assert.equal(src.includes('StorageKeys.COMMENT_FOLD_LINES'), true, `${name} must subscribe reactively to StorageKeys.COMMENT_FOLD_LINES`);
-      assert.equal(src.includes('resolveCommentFoldDecision('), true, `${name} must use unified resolveCommentFoldDecision`);
+      assert.equal(src.includes('FoldableCommentText({'), true, `${name} must use unified real-layout FoldableCommentText`);
       assert.equal(src.includes('PrefsStore.settings().commentFoldLines > 0'), false, `${name} must not poll non-reactive PrefsStore.settings().commentFoldLines in render`);
     }
-    assert.equal(dynTabSrc.includes(".id('dyntab_comment_fold_btn_' + c.rpid)"), true);
-    assert.equal(msgSrc.includes(".id('msg_sub_comment_fold_btn_' + c.rpid)"), true);
+    assert.equal(dynTabSrc.includes("toggleId: 'dyntab_comment_fold_btn_' + c.rpid"), true);
+    assert.equal(msgSrc.includes("toggleId: 'msg_sub_comment_fold_btn_' + c.rpid"), true);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     for (const [name, src] of [
@@ -53057,5 +53104,717 @@ describe('Suite 279: Comment @ Mention Blue Highlight, Click-to-Space Navigation
     assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes("id('article_sub_mention_btn')"), true);
     assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true, 'ArticleDetailPage FIT_CONTENT compose sheet must set TRANSLATE_AND_RESIZE');
     assert.equal(srcMap.get('MessagesPage.ets')!.includes("id('msg_thread_mention_btn')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 280: Disable ImmersiveMaterial lightEffect Press Halo on Non-Interactive Sheets & Containers (#647)
+// ============================================================================
+describe('Suite 280: Disable ImmersiveMaterial lightEffect Press Halo on Non-Interactive Sheets & Containers (#647)', () => {
+  it('enforces lightEffect policy: only interactive controls receive touch-light color, non-interactive containers always resolve to null', () => {
+    assert.equal(immersiveMaterialLightEffectAllowed(false), false);
+    assert.equal(immersiveMaterialLightEffectAllowed(true), true);
+
+    assert.equal(resolveImmersiveLightEffectColor(false, '#FFFFFFFF'), null);
+    assert.equal(resolveImmersiveLightEffectColor(false, '#8AFFFFFF'), null);
+    assert.equal(resolveImmersiveLightEffectColor(false, undefined), null);
+    assert.equal(resolveImmersiveLightEffectColor(false, ''), null);
+
+    assert.equal(resolveImmersiveLightEffectColor(true, '#CCFFFFFF'), '#CCFFFFFF');
+    assert.equal(resolveImmersiveLightEffectColor(true, '#80FFFFFF'), '#80FFFFFF');
+    assert.equal(resolveImmersiveLightEffectColor(true, undefined), null);
+    assert.equal(resolveImmersiveLightEffectColor(true, ''), null);
+    assert.equal(resolveImmersiveLightEffectColor(true, '   '), null);
+  });
+
+  it('guards Mat.ets explicit lightEffect: null assignment on sheets/popups/bars/overlays/HUDs and Story comment sheet wiring (#647)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/GlassPolicy.ets'), 'utf8');
+    const matSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/Mat.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    const makeIdx = matSrc.indexOf('private static make(');
+    const makeEnd = matSrc.indexOf('private static resolveGlassStyle(', makeIdx);
+    assert.ok(makeIdx > 0 && makeEnd > makeIdx);
+    const makeBody = matSrc.slice(makeIdx, makeEnd);
+    assert.equal(makeBody.includes('resolveImmersiveLightEffectColor(interactive, lightColor)'), true);
+    assert.equal(makeBody.includes('opts.lightEffect = null;'), true);
+
+    const floatIdx = matSrc.indexOf('private static makeFloatingGlass(');
+    const stageIdx = matSrc.indexOf('private static makeVideoStageGlass(', floatIdx);
+    const barIdx = matSrc.indexOf('static bar(', stageIdx);
+    assert.ok(floatIdx > 0 && stageIdx > floatIdx && barIdx > stageIdx);
+    assert.equal(matSrc.slice(floatIdx, stageIdx).includes('if (interactive) {'), true);
+    assert.equal(matSrc.slice(stageIdx, barIdx).includes('if (interactive) {'), true);
+
+    const checkNonInteractiveContainer = (startMarker: string, endMarker: string, label: string): void => {
+      const s = matSrc.indexOf(startMarker);
+      const e = matSrc.indexOf(endMarker, s);
+      assert.ok(s > 0 && e > s, `could not locate ${label}`);
+      const body = matSrc.slice(s, e);
+      assert.equal(body.includes('Mat.make('), true, `${label} must delegate to Mat.make`);
+      assert.equal(body.includes('undefined,'), true, `${label} must pass undefined lightColor`);
+      assert.equal(body.includes('lightAlpha'), false, `${label} must not compute lightAlpha`);
+    };
+    checkNonInteractiveContainer('static bar(', 'static barMaterial(', 'Mat.bar');
+    checkNonInteractiveContainer('static overlay(', 'static thick(', 'Mat.overlay');
+    checkNonInteractiveContainer('static thick(', 'static sheetMaterial(', 'Mat.thick');
+    checkNonInteractiveContainer('static sheetMaterial(', 'static danmakuComposeMaterial(', 'Mat.sheetMaterial');
+    checkNonInteractiveContainer('static danmakuComposeMaterial(', 'static floatingFg(', 'Mat.danmakuComposeMaterial');
+
+    const storySheetIdx = storySrc.indexOf('private storyCommentSheetOpts(): SheetOptions');
+    const storySheetEnd = storySrc.indexOf('private setStoryDanmakuEnabled(', storySheetIdx);
+    assert.ok(storySheetIdx > 0 && storySheetEnd > storySheetIdx);
+    assert.equal(storySrc.slice(storySheetIdx, storySheetEnd).includes('Mat.sheetOpts(this.hdsOn, targetHeight,'), true);
+
+    const advItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_advanced_visual');
+    assert.ok(advItem !== undefined, 'sr_advanced_visual must exist in SettingsRegistry');
+    assert.equal(advItem!.route, 'settings_advanced_visual');
+    assert.equal(advItem!.anchorId, 'skin');
+    for (const q of [
+      '光感',
+      '关闭光感',
+      '如何关闭光感',
+      '怎么关掉光感',
+      '关闭沉浸光感',
+      '关闭液态玻璃',
+      '光圈',
+      '按压光圈',
+      '按压光圈怎么关',
+      '触控光效',
+      '流光',
+      '毛玻璃'
+    ]) {
+      assert.ok(matchSettingsSearchRank(advItem!, q, false, true) > 0, `sr_advanced_visual must match "${q}"`);
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['GlassPolicy.ets', policySrc],
+      ['Mat.ets', matSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 281: Offline Cache High-Resolution & Follow-Quality Pipeline (#671)
+// ============================================================================
+describe('Suite 281: Offline Cache High-Resolution & Follow-Quality Pipeline (#671)', () => {
+  const mkTrack = (id: number, codecs: string, bw: number, width: number = 1920, height: number = 1080) => ({
+    id,
+    label: String(id),
+    baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/' + id + '_' + codecs + '.m4s',
+    backupUrls: ['https://upos-sz-mirrorali.bilivideo.com/upgcxcode/' + id + '_' + codecs + '.m4s'],
+    bandwidth: bw,
+    mimeType: id >= 30000 ? 'audio/mp4' : 'video/mp4',
+    codecs,
+    width,
+    height,
+    frameRate: id === 116 ? '60' : '30',
+    initRange: '0-999',
+    indexRange: '1000-2999'
+  });
+
+  const mkBundle = (dashVideos: Array<ReturnType<typeof mkTrack>>, dashAudios: Array<ReturnType<typeof mkTrack>>, acceptQuality: number[]) => ({
+    quality: dashVideos.length > 0 ? dashVideos[0].id : 80,
+    acceptQuality,
+    acceptDescription: acceptQuality.map((q) => String(q)),
+    durationMs: 120000,
+    dashVideos,
+    dashAudios,
+    durlFallbackUrl: 'https://upos-sz-mirrorcos.bilivideo.com/fallback.mp4'
+  });
+
+  it('normalizes defaultCacheQuality on load & save and formats setting labels across full quality ladder (#671)', () => {
+    assert.equal(normalizeDefaultCacheQuality(0), 0);
+    assert.equal(normalizeDefaultCacheQuality(-10), 0);
+    assert.equal(normalizeDefaultCacheQuality(Number.NaN), 0);
+    assert.equal(normalizeDefaultCacheQuality(999), 0);
+    assert.equal(normalizeDefaultCacheQuality(127), 127);
+    assert.equal(normalizeDefaultCacheQuality(126), 126);
+    assert.equal(normalizeDefaultCacheQuality(125), 125);
+    assert.equal(normalizeDefaultCacheQuality(120), 120);
+    assert.equal(normalizeDefaultCacheQuality(116), 116);
+    assert.equal(normalizeDefaultCacheQuality(112), 112);
+    assert.equal(normalizeDefaultCacheQuality(80), 80);
+
+    assert.equal(formatDefaultCacheQualitySettingValue(0), '跟随清晰度');
+    assert.equal(formatDefaultCacheQualitySettingValue(120), '4K');
+    assert.equal(formatDefaultCacheQualitySettingValue(125), 'HDR');
+    assert.equal(formatDefaultCacheQualitySettingValue(126), '杜比视界');
+    assert.equal(formatDefaultCacheQualitySettingValue(127), '8K');
+    assert.equal(formatDefaultCacheQualitySettingValue(116), '1080P60');
+    assert.equal(formatDefaultCacheQualitySettingValue(112), '1080P+');
+    assert.equal(OFFLINE_CACHE_SETTING_OPTIONS[0].id, '0');
+    assert.ok(OFFLINE_CACHE_SETTING_OPTIONS.some((o) => o.id === '120'));
+    assert.ok(OFFLINE_CACHE_SETTING_OPTIONS.some((o) => o.id === '125'));
+    assert.ok(OFFLINE_CACHE_SETTING_OPTIONS.some((o) => o.id === '127'));
+
+    const cfg = PrefsStore.settings();
+    const prevQ = cfg.defaultCacheQuality;
+    try {
+      cfg.defaultCacheQuality = 120;
+      PrefsStore.saveSettings(cfg);
+      assert.equal(PrefsStore.settings().defaultCacheQuality, 120);
+      cfg.defaultCacheQuality = 999;
+      PrefsStore.saveSettings(cfg);
+      assert.equal(PrefsStore.settings().defaultCacheQuality, 0);
+    } finally {
+      cfg.defaultCacheQuality = prevQ;
+      PrefsStore.saveSettings(cfg);
+    }
+  });
+
+  it('resolves follow-quality without 1080P clamp and falls back smoothly to highest available tier (#671)', () => {
+    assert.equal(resolveInitialDownloadQuality({
+      defaultCacheQuality: 0,
+      currentQuality: 120,
+      preferredSessionQuality: 120,
+      availableQualities: [120, 116, 112, 80, 64, 32]
+    }), 120);
+
+    assert.equal(resolveInitialDownloadQuality({
+      defaultCacheQuality: 0,
+      currentQuality: 120,
+      preferredSessionQuality: 120,
+      availableQualities: [112, 80, 64, 32]
+    }), 112);
+
+    assert.equal(resolveInitialDownloadQuality({
+      defaultCacheQuality: 0,
+      currentQuality: 0,
+      preferredSessionQuality: 120,
+      availableQualities: [125, 120, 116, 80, 64]
+    }), 120);
+
+    assert.equal(resolveInitialDownloadQuality({
+      defaultCacheQuality: 116,
+      currentQuality: 80,
+      preferredSessionQuality: 80,
+      availableQualities: [120, 116, 112, 80, 64]
+    }), 116);
+
+    assert.equal(resolveInitialDownloadQuality({
+      defaultCacheQuality: 0,
+      currentQuality: 125,
+      preferredSessionQuality: 120,
+      availableQualities: []
+    }), 125);
+
+    assert.equal(reconcileSelectedDownloadQuality(112, [64, 32, 16]), 64);
+    assert.equal(reconcileSelectedDownloadQuality(120, [120, 112, 80]), 120);
+    assert.equal(reconcileSelectedDownloadQuality(16, [80, 64]), 64);
+  });
+
+  it('filters MP4-muxable DASH tracks (AVC/HEVC + AAC) and enforces 126 -> 125 -> 120 Dolby downgrade (#671)', () => {
+    assert.equal(isMp4MuxableVideoCodec('avc1.640032'), true);
+    assert.equal(isMp4MuxableVideoCodec('hev1.1.6.L153.90'), true);
+    assert.equal(isMp4MuxableVideoCodec('hvc1.2.4.L153.B0'), true);
+    assert.equal(isMp4MuxableVideoCodec('av01.0.12M.08'), false);
+    assert.equal(isMp4MuxableVideoCodec('dav1.00.08'), false);
+
+    assert.equal(isMp4MuxableAudioTrack(mkTrack(30280, 'mp4a.40.2', 192000)), true);
+    assert.equal(isMp4MuxableAudioTrack(mkTrack(30251, 'fLaC', 960000)), false);
+    assert.equal(isMp4MuxableAudioTrack(mkTrack(30250, 'ec-3', 384000)), false);
+
+    const bundle = mkBundle(
+      [
+        mkTrack(126, 'dvh1.05.06', 18000000, 3840, 2160),
+        mkTrack(125, 'hev1.2.4.L153.B0', 16000000, 3840, 2160),
+        mkTrack(120, 'av01.0.12M.08', 11000000, 3840, 2160),
+        mkTrack(120, 'hev1.1.6.L153.90', 12000000, 3840, 2160),
+        mkTrack(116, 'avc1.640032', 6500000, 1920, 1080),
+        mkTrack(112, 'avc1.640032', 5200000, 1920, 1080),
+        mkTrack(80, 'avc1.640028', 2800000, 1920, 1080)
+      ],
+      [
+        mkTrack(30251, 'fLaC', 960000),
+        mkTrack(30250, 'ec-3', 384000),
+        mkTrack(30280, 'mp4a.40.2', 192000),
+        mkTrack(30232, 'mp4a.40.2', 132000)
+      ],
+      [126, 125, 120, 116, 112, 80, 64, 32]
+    );
+
+    const sel120 = selectOfflineDashTracks(bundle, 120, {
+      preferVideoCodec: 'av1',
+      preferAudioQuality: 30251,
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      dolbyVisionMode: 'compat'
+    });
+    assert.ok(sel120 !== null);
+    assert.equal(sel120!.actualQn, 120);
+    assert.equal(sel120!.video.codecs, 'hev1.1.6.L153.90');
+    assert.equal(sel120!.audio?.id, 30280);
+
+    const selDvToHdr = selectOfflineDashTracks(bundle, 126, {
+      preferVideoCodec: 'auto',
+      preferAudioQuality: 30280,
+      hdrPlayEnabled: true,
+      dvSupported: false,
+      hdrSupported: true,
+      dolbyVisionMode: 'compat'
+    });
+    assert.ok(selDvToHdr !== null);
+    assert.equal(selDvToHdr!.actualQn, 125);
+
+    const selDvTo4k = selectOfflineDashTracks(bundle, 126, {
+      preferVideoCodec: 'auto',
+      preferAudioQuality: 30280,
+      hdrPlayEnabled: false,
+      dvSupported: false,
+      hdrSupported: false,
+      dolbyVisionMode: 'compat'
+    });
+    assert.ok(selDvTo4k !== null);
+    assert.equal(selDvTo4k!.actualQn, 120);
+
+    const sheetQns = buildDownloadSheetQualityOptions(bundle, 0, 120, 120, false, false, 'compat');
+    assert.deepEqual(sheetQns, [125, 120, 116, 112, 80]);
+
+    const fallbackQns = buildDownloadSheetQualityOptions(null, 125, 80, 120, false, false, 'compat');
+    assert.equal(fallbackQns[0], 125);
+    assert.ok(fallbackQns.indexOf(120) >= 0);
+    assert.ok(DEFAULT_OFFLINE_QUALITY_CHIPS.indexOf(120) >= 0);
+  });
+
+  it('round-trips qualityBadgeText and parseQualityNumberFromLabel for all cache tiers & progress phases (#671)', () => {
+    for (const qn of OFFLINE_CACHE_QUALITY_ORDER) {
+      const badge = qualityBadgeText(qn);
+      assert.equal(parseQualityNumberFromLabel(badge), qn, 'round-trip failed for qn=' + qn + ' badge=' + badge);
+    }
+    assert.equal(computeDashDownloadPercent('video', 0, 1000, true), 0);
+    assert.equal(computeDashDownloadPercent('video', 1000, 1000, true), 84);
+    assert.equal(computeDashDownloadPercent('audio', 500, 1000, true), 89);
+    assert.equal(computeDashDownloadPercent('audio', 1000, 1000, true), 94);
+    assert.equal(computeDashDownloadPercent('mux', 1000, 1000, true), 96);
+    assert.equal(computeDashDownloadPercent('video', 1000, 1000, false), 94);
+  });
+
+  it('guards source wiring against 1080P clamp regression, verifies native remux hookup & zero Emoji (#671)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const dlSheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerDownloadSheet.ets'), 'utf8');
+    const cacheMgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheManager.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/OfflineCacheQualityRules.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const remuxCppSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/cpp/mp4_remuxer.cpp'), 'utf8');
+
+    assert.equal(playerSrc.includes('Math.min(80, this.currentQuality)'), false);
+    assert.equal(playerSrc.includes('this.downloadQn !== 80 && this.downloadQn !== 64'), false);
+    assert.equal(dlSheetSrc.includes('ForEach([80, 64, 32, 16]'), false);
+    assert.equal(dlSheetSrc.includes(".id('player_dl_qn_'"), true);
+
+    assert.equal(cacheMgrSrc.includes('vrRender.muxDashToMp4('), true);
+    assert.equal(cacheMgrSrc.includes('qualityBadgeText('), true);
+    assert.equal(remuxCppSrc.includes('OH_AVMuxer_Create'), true);
+    assert.equal(remuxCppSrc.includes('OH_MD_KEY_ENABLE_MOOV_FRONT'), true);
+    assert.equal(remuxCppSrc.includes('OH_AVFormat_Copy'), true);
+
+    assert.equal(settingsSrc.includes(".id('settings_cache_quality_row')"), true);
+    assert.equal(settingsSrc.includes('OFFLINE_CACHE_SETTING_OPTIONS'), true);
+    const cacheEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_download_cache');
+    assert.ok(cacheEntry, 'sr_download_cache must exist');
+    assert.ok(matchSettingsSearchRank(cacheEntry!, '跟随清晰度', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(cacheEntry!, '缓存画质', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(cacheEntry!, '4K', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['OfflineCacheQualityRules.ets', rulesSrc],
+      ['OfflineCacheManager.ets', cacheMgrSrc],
+      ['PlayerDownloadSheet.ets', dlSheetSrc],
+      ['SettingsPage.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc],
+      ['mp4_remuxer.cpp', remuxCppSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 282: Foldable Inner-Screen Fullscreen Corner Punch-Hole Danmaku Flush Top (#672)
+// ============================================================================
+describe('Suite 282: Foldable Inner-Screen Fullscreen Corner Punch-Hole Danmaku Flush Top (#672)', () => {
+  it('classifies compact corner punch-holes vs blocking interior/wide notches accurately', () => {
+    assert.equal(geoIsCompactCornerTopCutout(898, 925, 940), true);
+    assert.equal(geoIsCompactCornerTopCutout(10, 37, 665), true);
+    assert.equal(geoIsCompactCornerTopCutout(740, 766, 790), true);
+    assert.equal(geoIsCompactCornerTopCutout(14, 40, 1050), true);
+    assert.equal(geoIsCompactCornerTopCutout(535, 745, 1280), false);
+    assert.equal(geoIsCompactCornerTopCutout(628, 652, 1280), false);
+    assert.equal(geoIsCompactCornerTopCutout(217, 242, 460), false);
+    assert.equal(geoIsCompactCornerTopCutout(16, 156, 1280), false);
+    assert.equal(geoIsCompactCornerTopCutout(0, 0, 940), false);
+    assert.equal(geoIsCompactCornerTopCutout(10, 37, 0), false);
+  });
+
+  it('keeps danmaku flush to top edge on Pura X Max, Mate X & Mate XT inner-screen fullscreen while preserving notch & status bar safety', () => {
+    const puraInnerLandFs = makeVp({
+      winW: 940,
+      winH: 665,
+      stageW: 940,
+      stageH: 665,
+      topInset: 42,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    const puraInnerLandCutout = {
+      winW: 940,
+      winH: 665,
+      top: emptyCutoutRect(),
+      right: { left: 898, top: 10, width: 27, height: 27 },
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: puraInnerLandFs, cutout: puraInnerLandCutout }), 0);
+    assert.equal(geoDanmakuTopSafePad({ vp: puraInnerLandFs, cutout: puraInnerLandCutout }), 0);
+    const clockInsets = geoFsClockFloatingInsets({
+      vp: puraInnerLandFs,
+      foldable: true,
+      cutout: puraInnerLandCutout,
+      itemCount: 2,
+      wideBar: true
+    });
+    assert.equal(clockInsets.right, 50, 'top-right status pill keeps horizontal cutout avoidance on Pura X Max');
+
+    const puraInnerPortFs = makeVp({
+      winW: 665,
+      winH: 940,
+      stageW: 665,
+      stageH: 940,
+      topInset: 42,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    const puraInnerPortCutout = {
+      winW: 665,
+      winH: 940,
+      top: { left: 10, top: 15, width: 27, height: 27 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: puraInnerPortFs, cutout: puraInnerPortCutout }), 0);
+    assert.equal(geoDanmakuTopSafePad({ vp: puraInnerPortFs, cutout: puraInnerPortCutout }), 0);
+
+    const puraInnerSplit = makeVp({
+      winW: 940,
+      winH: 665,
+      stageW: 635,
+      stageH: 665,
+      topInset: 38,
+      isFullscreen: false,
+      largeScreen: true
+    });
+    assert.equal(geoDanmakuTopSafePad({ vp: puraInnerSplit, cutout: puraInnerLandCutout }), 38);
+
+    const puraOuterPortFs = makeVp({
+      winW: 460,
+      winH: 672,
+      stageW: 460,
+      stageH: 672,
+      topInset: 36,
+      isFullscreen: true,
+      largeScreen: false
+    });
+    const puraOuterPortCutout = {
+      winW: 460,
+      winH: 672,
+      top: { left: 217, top: 9, width: 25, height: 25 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: puraOuterPortFs, cutout: puraOuterPortCutout }), 38);
+
+    const mateXNearSquareFs = makeVp({
+      winW: 720,
+      winH: 790,
+      stageW: 720,
+      stageH: 790,
+      topInset: 38,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    const mateXCornerCutout = {
+      winW: 720,
+      winH: 790,
+      top: { left: 676, top: 12, width: 26, height: 26 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: mateXNearSquareFs, cutout: mateXCornerCutout }), 0);
+
+    const mateXtFs = makeVp({
+      winW: 1050,
+      winH: 730,
+      stageW: 1050,
+      stageH: 730,
+      topInset: 36,
+      isFullscreen: true,
+      largeScreen: true
+    });
+    const mateXtCornerCutout = {
+      winW: 1050,
+      winH: 730,
+      top: emptyCutoutRect(),
+      right: emptyCutoutRect(),
+      left: { left: 14, top: 12, width: 26, height: 26 },
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoDanmakuTopSafePad({ vp: mateXtFs, cutout: mateXtCornerCutout }), 0);
+
+    const matePadNarrowSplit = makeVp({
+      winW: 1280,
+      winH: 853,
+      stageW: 590,
+      stageH: 853,
+      topInset: 28,
+      isFullscreen: false,
+      largeScreen: true,
+      wideSplitRatio: 590 / 1280
+    });
+    const matePadNotch = {
+      winW: 1280,
+      winH: 853,
+      top: { left: 535, top: 0, width: 210, height: 32 },
+      right: emptyCutoutRect(),
+      left: emptyCutoutRect(),
+      bottom: emptyCutoutRect()
+    };
+    assert.equal(geoStageTopCutoutAvoidPad({ vp: matePadNarrowSplit, cutout: matePadNotch }), 36);
+    assert.equal(geoDanmakuTopSafePad({ vp: matePadNarrowSplit, cutout: matePadNotch }), 36);
+  });
+
+  it('guards zero literal Emoji and PlayerPage/LivePlayerPage shared geometry contract (#672)', () => {
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    assert.equal(geoSrc.includes('export function geoIsCompactCornerTopCutout('), true);
+    assert.equal(geoSrc.includes('const hideStatusInLargeFs: boolean = input.vp.isFullscreen && input.vp.largeScreen;'), true);
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(geoSrc), false);
+  });
+});
+
+// ============================================================================
+// Suite 283: Comment Real-Layout Overflow Fold Toggle, Reactive commentFoldLines & All-8-Host Fusion (#673)
+// ============================================================================
+describe('Suite 283: Comment Real-Layout Overflow Fold Toggle, Reactive commentFoldLines & All-8-Host Fusion (#673)', () => {
+  it('normalizes commentFoldLines and computes maxLinesVal/toggle visibility purely from actual overflow (#673)', () => {
+    assert.equal(normalizeFoldPolicyLines(NaN), FOLD_POLICY_LINES_DEFAULT);
+    assert.equal(normalizeFoldPolicyLines(-3), 0);
+    assert.equal(normalizeFoldPolicyLines(0), 0);
+    assert.equal(normalizeFoldPolicyLines(4.9), 4);
+    assert.equal(normalizeFoldPolicyLines(6), 6);
+    assert.equal(normalizeFoldPolicyLines(10), 10);
+    assert.equal(normalizeFoldPolicyLines(99), 20);
+
+    assert.equal(resolveCommentRichTextMaxLines(0, false), 0);
+    assert.equal(resolveCommentRichTextMaxLines(4, false), 4);
+    assert.equal(resolveCommentRichTextMaxLines(6, false), 6);
+    assert.equal(resolveCommentRichTextMaxLines(10, false), 10);
+    assert.equal(resolveCommentRichTextMaxLines(6, true), 0);
+    assert.equal(resolveCommentOverflowCheckLines(0), 0);
+    assert.equal(resolveCommentOverflowCheckLines(6), 6);
+
+    assert.equal(shouldShowCommentFoldToggle(0, true, false), false);
+    assert.equal(shouldShowCommentFoldToggle(0, true, true), false);
+    assert.equal(shouldShowCommentFoldToggle(6, false, false), false, 'fully displayed comment must NEVER show expand toggle');
+    assert.equal(shouldShowCommentFoldToggle(6, false, true), false, 'expanded comment that now fits hides collapse toggle');
+    assert.equal(shouldShowCommentFoldToggle(6, true, false), true);
+    assert.equal(shouldShowCommentFoldToggle(6, true, true), true);
+    assert.equal(resolveCommentFoldToggleLabel(false), '展开全文');
+    assert.equal(resolveCommentFoldToggleLabel(true), '收起');
+  });
+
+  it('classifies Layer 1 LayoutManager line counts across collapsed, expanded, and exact-N boundary states (#673)', () => {
+    assert.equal(classifyLayoutLineCountOverflow(12, 0, 0), 'fit');
+    assert.equal(classifyLayoutLineCountOverflow(0, 6, 6), 'ambiguous');
+    assert.equal(classifyLayoutLineCountOverflow(-1, 6, 6), 'ambiguous');
+
+    assert.equal(classifyLayoutLineCountOverflow(1, 6, 6), 'fit');
+    assert.equal(classifyLayoutLineCountOverflow(5, 6, 6), 'fit');
+    assert.equal(classifyLayoutLineCountOverflow(6, 10, 10), 'fit');
+    assert.equal(classifyLayoutLineCountOverflow(6, 6, 6), 'ambiguous');
+    assert.equal(classifyLayoutLineCountOverflow(4, 4, 4), 'ambiguous');
+    assert.equal(classifyLayoutLineCountOverflow(7, 6, 6), 'overflow');
+
+    assert.equal(classifyLayoutLineCountOverflow(6, 0, 6), 'fit', 'exact 6 lines uncompressed is NOT overflowing');
+    assert.equal(classifyLayoutLineCountOverflow(7, 0, 6), 'overflow');
+    assert.equal(classifyLayoutLineCountOverflow(6, 0, 8), 'fit');
+
+    assert.equal(resolveInitialCommentOverflowHint(0, true, true), false);
+    assert.equal(resolveInitialCommentOverflowHint(6, false, undefined), false);
+    assert.equal(resolveInitialCommentOverflowHint(6, true, undefined), true);
+    assert.equal(resolveInitialCommentOverflowHint(6, false, true), true);
+    assert.equal(resolveInitialCommentOverflowHint(6, true, false), false);
+  });
+
+  it('isolates overflow cache keys by width/foldLines/fontScale/emoteMapRev/links and enforces LRU eviction (#673)', () => {
+    const base = {
+      foldLines: 6,
+      widthVp: 320,
+      fontSizeVal: 13.5,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      emoteMapRev: 1,
+      enableLinks: true,
+      enableTimestamps: true,
+      hasMaxTimestamp: true,
+      prefixText: '',
+      jumpLinksSig: buildJumpLinksOverflowSig(0, '', ''),
+      content: '我一个菜狗[doge]英文等于初中水平'
+    };
+    const k6 = buildCommentOverflowCacheKey(base);
+    const k8 = buildCommentOverflowCacheKey({ ...base, foldLines: 8 });
+    const kWide = buildCommentOverflowCacheKey({ ...base, widthVp: 520 });
+    const kScaled = buildCommentOverflowCacheKey({ ...base, fontScale: 1.2 });
+    const kEmote = buildCommentOverflowCacheKey({ ...base, emoteMapRev: 2 });
+    const kLinks = buildCommentOverflowCacheKey({ ...base, jumpLinksSig: buildJumpLinksOverflowSig(1, 'BV1xx', '视频') });
+    assert.notEqual(k6, k8);
+    assert.notEqual(k6, kWide);
+    assert.notEqual(k6, kScaled);
+    assert.notEqual(k6, kEmote);
+    assert.notEqual(k6, kLinks);
+
+    const s1 = buildCommentOverflowSceneHintKey({
+      sceneKey: 'player_main',
+      winWidthVp: 390,
+      foldLines: 6,
+      fontSizeVal: 13.5,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      emoteMapRev: 1,
+      enableLinks: true,
+      enableTimestamps: true,
+      hasMaxTimestamp: false,
+      prefixText: '',
+      jumpLinksSig: '0',
+      content: base.content
+    });
+    assert.equal(s1.startsWith('s|player_main|6|390|'), true);
+    assert.equal(buildCommentOverflowSceneHintKey({
+      sceneKey: '',
+      winWidthVp: 390,
+      foldLines: 6,
+      fontSizeVal: 13.5,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      emoteMapRev: 1,
+      enableLinks: false,
+      enableTimestamps: false,
+      hasMaxTimestamp: false,
+      prefixText: '',
+      jumpLinksSig: '0',
+      content: 'x'
+    }), '');
+
+    const lru = new CommentOverflowLruCache(16, 16);
+    for (let i = 0; i < 20; i++) {
+      lru.setExact('k' + i, i % 2 === 0);
+      lru.setSceneHint('s' + i, i % 2 === 1);
+    }
+    assert.equal(lru.exactSize(), 16);
+    assert.equal(lru.sceneSize(), 16);
+    assert.equal(lru.getExact('k0'), undefined, 'oldest exact entry must be evicted');
+    assert.equal(lru.getExact('k19'), false);
+    assert.equal(lru.getSceneHint('s0'), undefined, 'oldest scene hint must be evicted');
+    assert.equal(lru.getSceneHint('s19'), true);
+  });
+
+  it('syncs commentFoldLines to AppStorage and wires ALL 8 comment hosts (12 sites) through FoldableCommentText with #670 mention parity & zero static gating (#673)', () => {
+    const next = PrefsStore.settings();
+    const prevFold = next.commentFoldLines;
+    try {
+      next.commentFoldLines = 10;
+      PrefsStore.saveSettings(next);
+      assert.equal(AppStorage.get(StorageKeys.COMMENT_FOLD_LINES), 10);
+
+      next.commentFoldLines = 0;
+      PrefsStore.saveSettings(next);
+      assert.equal(AppStorage.get(StorageKeys.COMMENT_FOLD_LINES), 0);
+
+      next.commentFoldLines = 4;
+      PrefsStore.saveSettings(next);
+      assert.equal(AppStorage.get(StorageKeys.COMMENT_FOLD_LINES), 4);
+    } finally {
+      next.commentFoldLines = prevFold;
+      PrefsStore.saveSettings(next);
+    }
+
+    const keysSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentFoldPolicy.ets'), 'utf8');
+    const measureSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichTextOverflowMeasure.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const foldCompSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/FoldableCommentText.ets'), 'utf8');
+    const playerTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'), 'utf8');
+    const playerSubSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'), 'utf8');
+    const storySheetSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'), 'utf8');
+    const storyDlgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StorySubDialogView.ets'), 'utf8');
+    const dynDetailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const articleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const msgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/mine/MessagesPage.ets'), 'utf8');
+
+    assert.equal(keysSrc.includes("COMMENT_FOLD_LINES: string = 'commentFoldLines'"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.COMMENT_FOLD_LINES, normalizeCommentFoldLines(cfg.commentFoldLines));'), true);
+
+    assert.equal(measureSrc.includes('text.ParagraphBuilder'), true);
+    assert.equal(measureSrc.includes('text.FontCollection.getGlobalInstance()'), true);
+    assert.equal(measureSrc.includes('para.didExceedMaxLines()'), true);
+    assert.equal(measureSrc.includes("seg.segKind === 'mention_text'"), true, 'ParagraphBuilder must measure #670 mention_text with Medium weight');
+
+    assert.equal(richSrc.includes("@Prop @Watch('onOverflowDepsChange') overflowCheckLines: number = 0;"), true);
+    assert.equal(richSrc.includes('.onSizeChange('), true, 'RichEmoteText must use onSizeChange instead of scroll-noisy onAreaChange');
+    assert.equal(richSrc.includes('this.clearOverflowCheckTimer();'), true, 'RichEmoteText must clean up overflow timer on disappear');
+    assert.equal(richSrc.includes('this.textController.getLayoutManager()'), true);
+    assert.equal(richSrc.includes('measureRichTextExceedsMaxLines('), true);
+
+    assert.equal(foldCompSrc.includes('@StorageLink(StorageKeys.COMMENT_FOLD_LINES)'), true);
+    assert.equal(foldCompSrc.includes('@Prop mentionColorVal: string = \'\';'), true, 'FoldableCommentText must forward #670 mentionColorVal');
+    assert.equal(foldCompSrc.includes('resolveInitialCommentOverflowHint(normFold, this.expanded, cached)'), true, 'FoldableCommentText must reset stale overflow state on @Reusable content change');
+    assert.equal(foldCompSrc.includes('shouldShowCommentFoldToggle(this.commentFoldLines, this.isOverflowing, this.expanded)'), true);
+    assert.equal(foldCompSrc.includes('resolveCommentRichTextMaxLines(this.commentFoldLines, this.expanded)'), true);
+
+    // All 8 comment hosts (12 call sites) unified onto FoldableCommentText with zero static gating
+    assert.equal((playerTabSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 1);
+    assert.equal(playerTabSrc.includes('isLongCommentText'), false);
+    assert.equal((playerSubSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
+    assert.equal(playerSubSrc.includes('isLongCommentText'), false);
+    assert.equal((storySheetSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
+    assert.equal(storySheetSrc.includes('isLongCommentText'), false);
+    assert.equal((storyDlgSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 1);
+    assert.equal(storyDlgSrc.includes('isLongCommentText'), false);
+    assert.equal((dynDetailSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
+    assert.equal(dynDetailSrc.includes('Text(this.isCommentExpanded('), false);
+    assert.equal((articleSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
+    assert.equal((dynTabSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 1);
+    assert.equal((msgSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 1);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['CommentFoldPolicy.ets', policySrc],
+      ['RichTextOverflowMeasure.ets', measureSrc],
+      ['RichEmoteText.ets', richSrc],
+      ['FoldableCommentText.ets', foldCompSrc],
+      ['PlayerCommentTab.ets', playerTabSrc],
+      ['PlayerSubReplySheet.ets', playerSubSrc],
+      ['StoryCommentSheet.ets', storySheetSrc],
+      ['StorySubDialogView.ets', storyDlgSrc],
+      ['DynamicDetailPage.ets', dynDetailSrc],
+      ['ArticleDetailPage.ets', articleSrc],
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['MessagesPage.ets', msgSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

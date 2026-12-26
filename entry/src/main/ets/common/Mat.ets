@@ -8,6 +8,7 @@ import {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
+  immersiveMaterialLightEffectAllowed,
   normalizePlayerGlassTier,
   PLAYER_GLASS_TIER_BALANCED,
   PLAYER_GLASS_TIER_CRYSTAL,
@@ -22,6 +23,7 @@ import {
   playerPanelGlassInvertAllowed,
   playerPanelGlassTintAlpha,
   playerPanelGlassUsesStablePolarity,
+  resolveImmersiveLightEffectColor,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -39,6 +41,7 @@ export {
   GLASS_STRENGTH_DEFAULT,
   GLASS_STRENGTH_MAX,
   GLASS_STRENGTH_MIN,
+  immersiveMaterialLightEffectAllowed,
   normalizePlayerGlassTier,
   PLAYER_GLASS_TIER_BALANCED,
   PLAYER_GLASS_TIER_CRYSTAL,
@@ -53,6 +56,7 @@ export {
   playerPanelGlassInvertAllowed,
   playerPanelGlassTintAlpha,
   playerPanelGlassUsesStablePolarity,
+  resolveImmersiveLightEffectColor,
   stableFloatingGlassTintAlpha,
   videoMinimalSymbolShadowSpec,
   videoStageBlurTintAlpha,
@@ -426,9 +430,12 @@ export class Mat {
       if (tintColor !== undefined) {
         opts.materialColor = tintColor;
       }
-      if (lightColor !== undefined) {
-        const light: uiMaterial.LightEffectOptions = { color: lightColor };
+      const resolvedLight: string | null = resolveImmersiveLightEffectColor(interactive, lightColor);
+      if (resolvedLight !== null) {
+        const light: uiMaterial.LightEffectOptions = { color: resolvedLight };
         opts.lightEffect = light;
+      } else {
+        opts.lightEffect = null;
       }
       return new uiMaterial.ImmersiveMaterial(opts);
     } catch (_e) {
@@ -499,11 +506,14 @@ export class Mat {
       }
     }
 
-    const t: number = s / 100;
-    const lightAlpha: number = (dark
-      ? (0x47 + t * (0xB8 - 0x47))
-      : (0x80 + t * (0xFF - 0x80))) * lightScale;
-    const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+    let lightColor: string | undefined = undefined;
+    if (interactive) {
+      const t: number = s / 100;
+      const lightAlpha: number = (dark
+        ? (0x47 + t * (0xB8 - 0x47))
+        : (0x80 + t * (0xFF - 0x80))) * lightScale;
+      lightColor = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+    }
 
     return Mat.make(style, tint, interactive, true, lightColor, invert);
   }
@@ -527,11 +537,12 @@ export class Mat {
     const tintAlpha: number = videoStageGlassTintAlpha(s, isSoft, lowCompute, isHud, resolvedTier);
     const resolvedTint: string | undefined = tintAlpha >= 0 ? ('#' + Mat.hexAlpha(tintAlpha) + darkRgbHex) : undefined;
 
-    const t: number = s / 100;
-    const lightAlpha: number = isHud
-      ? (0x45 + t * (0xA6 - 0x45))
-      : (0x52 + t * (0xCC - 0x52));
-    const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+    let lightColor: string | undefined = undefined;
+    if (interactive) {
+      const t: number = s / 100;
+      const lightAlpha: number = 0x52 + t * (0xCC - 0x52);
+      lightColor = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+    }
 
     return Mat.make(style, resolvedTint, interactive, true, lightColor, invert);
   }
@@ -553,7 +564,7 @@ export class Mat {
         '#' + Mat.hexAlpha(alpha) + (dark ? '121620' : 'FFFFFF'),
         false,
         false,
-        '#' + Mat.hexAlpha(dark ? (0x40 + t * (0x73 - 0x40)) : (0x80 + t * (0xD9 - 0x80))) + 'FFFFFF',
+        undefined,
         false
       );
     }
@@ -1122,7 +1133,7 @@ export class Mat {
         '#' + Mat.hexAlpha(alpha) + (dark ? '141A26' : 'FFFFFF'),
         false,
         true,
-        '#' + Mat.hexAlpha(dark ? (0x40 + t * (0x85 - 0x40)) : (0x99 + t * (0xFF - 0x99))) + 'FFFFFF',
+        undefined,
         false
       );
     }
@@ -1149,14 +1160,14 @@ export class Mat {
         '#' + Mat.hexAlpha(alpha) + (dark ? '1C2333' : 'FFFFFF'),
         false,
         true,
-        '#' + Mat.hexAlpha(dark ? (0x4D + t * (0x99 - 0x4D)) : (0xA6 + t * (0xFF - 0xA6))) + 'FFFFFF',
+        undefined,
         false
       );
     }
     return Mat.thickCache as uiMaterial.Material;
   }
 
-  /** 半模态面板专用沉浸光感材质：温和响应全局强度同时严守面板文字可读性，全屏视频叠层（overVideo=true）保持高遮盖防画面透出 */
+  /** 半模态面板专用沉浸光感材质：温和响应全局强度同时严守面板文字可读性，全屏视频叠层（overVideo=true）保持高遮盖防画面透出；显式关闭 lightEffect 防止评论区/半模态按压出现光圈 */
   static sheetMaterial(
     glass: boolean,
     dark: boolean = Tokens.isDark,
@@ -1191,14 +1202,14 @@ export class Mat {
         '#' + Mat.hexAlpha(alpha) + (dark ? '171B24' : 'F7F9FC'),
         false,
         true,
-        '#' + Mat.hexAlpha(dark ? (0x47 + t * (0x99 - 0x47)) : (0x99 + t * (0xFF - 0x99))) + 'FFFFFF',
+        undefined,
         false
       );
     }
     return Mat.sheetCache as uiMaterial.Material;
   }
 
-  /** 发弹幕界面专属沉浸液态玻璃材质：相比普通半模态拥有更高通透折射感，同时通过深浅色校色薄纱保证视频/直播画面与文字双重可读性 */
+  /** 发弹幕界面专属沉浸液态玻璃材质：相比普通半模态拥有更高通透折射感，同时通过深浅色校色薄纱保证视频/直播画面与文字双重可读性；显式关闭 lightEffect 防止输入按压出现光圈 */
   static danmakuComposeMaterial(
     glass: boolean,
     dark: boolean = Tokens.isDark,
@@ -1243,15 +1254,12 @@ export class Mat {
       alpha = Math.min(0xE0, (baseMax - t * (baseMax - baseMin)) + (isSoft ? 0x0C : 0));
     }
     const tintRgb: string = dark ? '121722' : (lowCompute ? 'F6F8FC' : 'FFFFFF');
-    const lightAlpha: number = dark
-      ? (0x4D + t * (0xA6 - 0x4D))
-      : (0x99 + t * (0xFF - 0x99));
     const built: uiMaterial.Material = Mat.make(
       style,
       '#' + Mat.hexAlpha(alpha) + tintRgb,
       false,
       true,
-      '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF',
+      undefined,
       false
     );
     if (overVideo) {

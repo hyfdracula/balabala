@@ -27,6 +27,7 @@ import {
   pickAndUploadCommentPics
 } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -34,7 +35,7 @@ import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { EmotePickerBar } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -100,11 +101,8 @@ import {
 } from '../../core/comment/SubReplyInputPolicy';
 import {
   buildCommentUpSpaceRoute,
-  CommentFoldDecision,
   CommentJumpMatch,
   computeSubReplyTargetListIndex,
-  estimateCommentCharsPerLine,
-  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
   SUB_REPLY_SORT_DEFAULT,
   toggleIdInList
@@ -383,7 +381,6 @@ export struct MessagesPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
-  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
@@ -1268,23 +1265,6 @@ export struct MessagesPage {
     this.expandedThreadCommentIds = toggleIdInList(this.expandedThreadCommentIds, key);
   }
 
-  private threadCommentCharsPerLine(): number {
-    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
-    const sp: FlatCommentSpacingMetrics = this.threadCommentSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private threadCommentFold(c: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      c.content,
-      this.commentFoldLines,
-      this.isThreadCommentExpanded('msub_' + c.rpid),
-      this.threadCommentCharsPerLine()
-    );
-  }
-
   private openQuickCommentDrawer(m: MessageFeedItem, jump: CommentJumpTarget): void {
     const seq: number = ++this.threadReqSeq;
     this.threadSourceMsg = m;
@@ -1835,15 +1815,20 @@ export struct MessagesPage {
                       .flexShrink(0)
                   }
                   .width('100%')
-                  RichEmoteText({
+                  FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
-                    maxLinesVal: this.threadCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? [],
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                    expanded: this.isThreadCommentExpanded('msub_' + c.rpid),
+                    sceneKey: 'msg_sub',
+                    toggleId: 'msg_sub_comment_fold_btn_' + c.rpid,
+                    onToggleExpanded: () => {
+                      this.toggleThreadCommentExpanded('msub_' + c.rpid);
+                    },
                     onLinkClick: (link: CommentJumpLink) => {
                       void BiliLinkNavigator.open({
                         stack: this.stack,
@@ -1856,17 +1841,6 @@ export struct MessagesPage {
                       });
                     }
                   })
-                  if (this.threadCommentFold(c).showToggle) {
-                    Text(this.isThreadCommentExpanded('msub_' + c.rpid) ? '收起' : '展开全文')
-                      .id('msg_sub_comment_fold_btn_' + c.rpid)
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ top: 4, bottom: 4, right: 8 })
-                      .onClick(() => {
-                        this.toggleThreadCommentExpanded('msub_' + c.rpid);
-                      })
-                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -1987,7 +1961,7 @@ export struct MessagesPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isThreadCommentExpanded('msub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.threadCommentCharsPerLine() + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isThreadCommentExpanded('msub_' + c.rpid) ? 'e' : 'c') + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
 
           if (this.threadReplies.length > 0) {
             ListItem() {

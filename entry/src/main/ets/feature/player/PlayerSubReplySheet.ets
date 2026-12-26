@@ -12,10 +12,11 @@ import {
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { CommentTimestampBar, EmotePickerBar } from '../../common/RichEmoteText';
 import { SubReplyLoadPrevBar } from '../../common/SubReplyLoadPrevBar';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { SubReplySortBar } from '../../common/SubReplySortBar';
@@ -45,12 +46,7 @@ import {
   shouldEnableCommentTextSelection,
   shouldEnableWholeCommentLongPress
 } from '../../core/comment/CommentCopyPolicy';
-import {
-  CommentFoldDecision,
-  estimateCommentCharsPerLine,
-  resolveCommentFoldDecision,
-  SUB_REPLY_SORT_DEFAULT
-} from '../../core/comment/CommentThreadHelpers';
+import { SUB_REPLY_SORT_DEFAULT } from '../../core/comment/CommentThreadHelpers';
 import {
   hasSubReplyPendingDraft,
   isSubReplyFabMode,
@@ -173,7 +169,6 @@ export struct PlayerSubReplySheetView {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
-  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.SUB_REPLY_INPUT_MODE) subReplyInputMode: string = PrefsStore.settings().subReplyInputMode;
@@ -610,40 +605,6 @@ export struct PlayerSubReplySheetView {
     return AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold);
   }
 
-  private subCommentCharsPerLine(): number {
-    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
-    const sp: FlatCommentSpacingMetrics = this.subSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private dialogCommentCharsPerLine(): number {
-    const baseW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const sheetW: number = baseW >= 600 ? Math.min(baseW, 480) : baseW;
-    const sp: FlatCommentSpacingMetrics = this.dialogSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private subCommentFold(c: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      c.content,
-      this.commentFoldLines,
-      this.isExpanded('sub_' + c.rpid),
-      this.subCommentCharsPerLine()
-    );
-  }
-
-  private dialogCommentFold(dc: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      dc.content,
-      this.commentFoldLines,
-      this.isExpanded('dlg_' + dc.rpid),
-      this.dialogCommentCharsPerLine()
-    );
-  }
-
   private isExpanded(key: string): boolean {
     return this.expandedCommentIds.indexOf(key) >= 0;
   }
@@ -976,17 +937,22 @@ export struct PlayerSubReplySheetView {
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
 
-                    RichEmoteText({
+                    FoldableCommentText({
                       content: c.content,
                       fontSizeVal: Tokens.fsBody,
                       fontColorVal: this.pal.fg,
                       lineHeightVal: 20,
-                      maxLinesVal: this.subCommentFold(c).maxLines,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: this.enableTimestamps,
                       maxTimestampSec: this.videoDurationSec,
                       copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                      expanded: this.isExpanded('sub_' + c.rpid),
+                      sceneKey: 'player_sub',
+                      toggleId: 'sub_comment_expand_toggle_' + c.rpid,
+                      onToggleExpanded: () => {
+                        this.onToggleExpanded('sub_' + c.rpid);
+                      },
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenLink(link);
                       },
@@ -994,17 +960,6 @@ export struct PlayerSubReplySheetView {
                         this.triggerTimestampJump('sub_' + c.rpid, sec, label);
                       } : undefined
                     })
-
-                    if (this.subCommentFold(c).showToggle) {
-                      Text(this.isExpanded('sub_' + c.rpid) ? '收起' : '展开全文')
-                        .fontSize(11.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.pal.accent)
-                        .padding({ top: 2, bottom: 2 })
-                        .onClick(() => {
-                          this.onToggleExpanded('sub_' + c.rpid);
-                        })
-                    }
 
                     if (this.enableTimestamps && this.onJumpTimestamp !== undefined && Format.extractTimestampSec(c.content, this.videoDurationSec) >= 0) {
                       CommentTimestampBar({
@@ -1215,7 +1170,7 @@ export struct PlayerSubReplySheetView {
                 )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
             Column() {
@@ -1446,17 +1401,22 @@ export struct PlayerSubReplySheetView {
                           .width('100%')
                           .alignItems(VerticalAlign.Center)
 
-                          RichEmoteText({
+                          FoldableCommentText({
                             content: dc.content,
                             fontSizeVal: Tokens.fsBody,
                             fontColorVal: this.pal.fg,
                             lineHeightVal: 20,
-                            maxLinesVal: this.dialogCommentFold(dc).maxLines,
                             enableLinks: true,
                             jumpLinks: dc.jumpLinks ?? [],
                             enableTimestamps: this.enableTimestamps,
                             maxTimestampSec: this.videoDurationSec,
                             copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                            expanded: this.isExpanded('dlg_' + dc.rpid),
+                            sceneKey: 'player_dlg',
+                            toggleId: 'dlg_comment_expand_toggle_' + dc.rpid,
+                            onToggleExpanded: () => {
+                              this.onToggleExpanded('dlg_' + dc.rpid);
+                            },
                             onLinkClick: (link: CommentJumpLink) => {
                               this.onOpenLink(link);
                             },
@@ -1475,17 +1435,6 @@ export struct PlayerSubReplySheetView {
                                 this.triggerTimestampJump('dlg_' + dc.rpid, sec, label);
                               }
                             })
-                          }
-
-                          if (this.dialogCommentFold(dc).showToggle) {
-                            Text(this.isExpanded('dlg_' + dc.rpid) ? '收起' : '展开全文')
-                              .fontSize(11.5)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(this.pal.accent)
-                              .padding({ top: 2, bottom: 2 })
-                              .onClick(() => {
-                                this.onToggleExpanded('dlg_' + dc.rpid);
-                              })
                           }
 
                           if (dc.images !== undefined && dc.images.length > 0) {
@@ -1662,7 +1611,7 @@ export struct PlayerSubReplySheetView {
                       )
                     }
                   }
-                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.dialogCommentCharsPerLine() + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
+                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
                 ListItem() {
                   Column() {

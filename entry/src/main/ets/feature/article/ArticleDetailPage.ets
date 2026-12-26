@@ -17,6 +17,7 @@ import {
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -116,11 +117,9 @@ import {
   buildSubReplyPreviewStateSig,
   cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
-  CommentFoldDecision,
   CommentJumpMatch,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
-  estimateCommentCharsPerLine,
   estimateMainCommentHeightVp,
   formatSubReplyContent,
   hasOwnerReplied,
@@ -130,7 +129,6 @@ import {
   MainCommentLoadMoreStep,
   prependCommentIfMissing,
   removeCommentByRpid,
-  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
   resolveDetailCommentWindow,
   resolveMainCommentFirstPageState,
@@ -1558,41 +1556,6 @@ export struct ArticleDetailPage {
     }
   }
 
-  private mainCommentCharsPerLine(): number {
-    const readMax: number = resolveReadingMaxWidth(this.winWidthVp);
-    const outerW: number = readMax > 0 ? Math.min(this.winWidthVp, readMax) : this.winWidthVp;
-    const pad: number = resolvePagePad(this.winWidthVp);
-    const box: SiblingCommentBoxLayout = this.mainCommentBox();
-    const sp: CardCommentSpacingMetrics = this.mainCommentSpacing();
-    const textW: number = outerW - pad * 2 - box.itemPadH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private subCommentCharsPerLine(): number {
-    const sheetW: number = this.winWidthVp >= 600 ? Math.min(this.winWidthVp, 480) : this.winWidthVp;
-    const sp: FlatCommentSpacingMetrics = this.subCommentSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private mainCommentFold(c: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      c.content,
-      this.commentFoldLines,
-      this.isCommentExpanded('art_' + c.rpid),
-      this.mainCommentCharsPerLine()
-    );
-  }
-
-  private subCommentFold(c: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      c.content,
-      this.commentFoldLines,
-      this.isCommentExpanded('asub_' + c.rpid),
-      this.subCommentCharsPerLine()
-    );
-  }
-
   private toggleSubReplyLike(c: CommentItem, _idx: number): void {
     this.threadCtrl.toggleLikeInList(c, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; });
   }
@@ -2207,30 +2170,24 @@ export struct ArticleDetailPage {
                       .flexShrink(0)
                   }
                   .width('100%')
-                  RichEmoteText({
+                  FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
-                    maxLinesVal: this.subCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                    expanded: this.isCommentExpanded('asub_' + c.rpid),
+                    sceneKey: 'article_sub',
+                    toggleId: 'article_sub_comment_fold_btn_' + c.rpid,
+                    onToggleExpanded: () => {
+                      this.toggleCommentExpanded('asub_' + c.rpid);
+                    },
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
                     }
                   })
-                  if (this.subCommentFold(c).showToggle) {
-                    Text(this.isCommentExpanded('asub_' + c.rpid) ? '收起' : '展开全文')
-                      .id('article_sub_comment_fold_btn_' + c.rpid)
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ top: 4, bottom: 4, right: 8 })
-                      .onClick(() => {
-                        this.toggleCommentExpanded('asub_' + c.rpid);
-                      })
-                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -2357,7 +2314,7 @@ export struct ArticleDetailPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an'))
 
           if (this.subReplies.length > 0) {
             ListItem() {
@@ -3016,15 +2973,21 @@ export struct ArticleDetailPage {
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
-                        RichEmoteText({
+                        FoldableCommentText({
                           content: c.content,
                           fontSizeVal: Tokens.fsBody,
                           fontColorVal: this.pal.fg,
                           lineHeightVal: 20,
-                          maxLinesVal: this.mainCommentFold(c).maxLines,
                           enableLinks: true,
                           jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                           copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                          expanded: this.isCommentExpanded('art_' + c.rpid),
+                          sceneKey: 'article_main',
+                          toggleId: 'article_comment_fold_btn_' + c.rpid,
+                          onToggleExpanded: () => {
+                            this.lastCommentFoldTapAt = Date.now();
+                            this.toggleCommentExpanded('art_' + c.rpid);
+                          },
                           onSelectionActiveChange: (active: boolean) => {
                             markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
                           },
@@ -3035,18 +2998,6 @@ export struct ArticleDetailPage {
                             this.openCommentLink(link, false);
                           }
                         })
-                        if (this.mainCommentFold(c).showToggle) {
-                          Text(this.isCommentExpanded('art_' + c.rpid) ? '收起' : '展开全文')
-                            .id('article_comment_fold_btn_' + c.rpid)
-                            .fontSize(11.5)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.pal.accent)
-                            .padding({ top: 4, bottom: 4, right: 8 })
-                            .onClick(() => {
-                              this.lastCommentFoldTapAt = Date.now();
-                              this.toggleCommentExpanded('art_' + c.rpid);
-                            })
-                        }
                         if (c.images !== undefined && c.images.length > 0) {
                           CommentImageStrip({
                             images: c.images,
@@ -3193,7 +3144,7 @@ export struct ArticleDetailPage {
                         this.measuredCommentH.set(c.rpid, h);
                       }
                     })
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.mainCommentCharsPerLine() + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c') + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
                   if (this.resolveArticleCommentWindow().bottomSpacerVp > 0) {
                     Blank().height(this.resolveArticleCommentWindow().bottomSpacerVp)
                   }

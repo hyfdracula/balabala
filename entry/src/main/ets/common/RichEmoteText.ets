@@ -3,11 +3,20 @@ import { RichTextSegment, tokenizeRichTextCached } from './CommentLinkHelper';
 import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
+import { measureRichTextExceedsMaxLines } from './RichTextOverflowMeasure';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
 import { CommentJumpLink, EmoteItem, EmotePackage } from './Types';
 import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
+import {
+  buildCommentOverflowCacheKey,
+  buildCommentOverflowSceneHintKey,
+  buildJumpLinksOverflowSig,
+  classifyLayoutLineCountOverflow,
+  CommentLayoutOverflowVerdict,
+  commentOverflowCache
+} from '../core/comment/CommentFoldPolicy';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 
 /**
@@ -16,26 +25,28 @@ import { EmoteImageCache } from '../core/storage/EmoteImageCache';
  */
 @Component
 export struct RichEmoteText {
-  @Prop content: string = '';
+  @Prop @Watch('onOverflowDepsChange') content: string = '';
   @Prop prefixText: string = '';
   @Prop prefixColorVal: string = '';
   @Prop prefixBold: boolean = false;
   @Prop prefixStrongBold: boolean = false;
-  @Prop fontSizeVal: number = Tokens.fsBody;
+  @Prop @Watch('onOverflowDepsChange') fontSizeVal: number = Tokens.fsBody;
   @Prop fontColorVal: string = '';
   @Prop lineHeightVal: number = 21;
   @Prop halfLeadingVal: boolean = false;
-  @Prop maxLinesVal: number = 0;
+  @Prop @Watch('onOverflowDepsChange') maxLinesVal: number = 0;
+  @Prop @Watch('onOverflowDepsChange') overflowCheckLines: number = 0;
+  @Prop overflowSceneKey: string = '';
   @Prop fillWidth: boolean = true;
   @Prop maxWidthVal: number = 0;
-  @Prop enableLinks: boolean = false;
+  @Prop @Watch('onOverflowDepsChange') enableLinks: boolean = false;
   @Prop clickableLinks: boolean = true;
   @Prop linkColorVal: string = '';
   @Prop mentionColorVal: string = '';
   @Prop underlineLinks: boolean = false;
-  @Prop jumpLinks: CommentJumpLink[] = [];
-  @Prop enableTimestamps: boolean = false;
-  @Prop maxTimestampSec: number = 0;
+  @Prop @Watch('onOverflowDepsChange') jumpLinks: CommentJumpLink[] = [];
+  @Prop @Watch('onOverflowDepsChange') enableTimestamps: boolean = false;
+  @Prop @Watch('onOverflowDepsChange') maxTimestampSec: number = 0;
   @Prop copyable: boolean = false;
   @Prop copyAllMenuLabel: string = '';
   @Prop copyAllMenuId: string = 'balabala_rich_copy_all';
@@ -45,11 +56,19 @@ export struct RichEmoteText {
   onSelectionActiveChange?: (active: boolean) => void;
   onCopyText?: (copied: string) => void;
   onCopyAllText?: () => void;
-  @StorageLink('emoteMapRev') emoteMapRev: number = 0;
+  onOverflowChange?: (overflowing: boolean) => void;
+  @StorageLink('emoteMapRev') @Watch('onOverflowDepsChange') emoteMapRev: number = 0;
+  @StorageLink(StorageKeys.EFFECTIVE_FONT_SCALE) @Watch('onOverflowDepsChange') effectiveFontScale: number = 1.0;
+  @StorageLink(StorageKeys.EFFECTIVE_UI_SCALE) @Watch('onOverflowDepsChange') effectiveUiScale: number = 1.0;
+  @StorageLink(StorageKeys.WIN_WIDTH_VP) winWidthVp: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   private readonly textController: TextController = new TextController();
+  private lastMeasuredWidthVp: number = 0;
+  private lastMeasuredHeightVp: number = 0;
+  private lastEmittedOverflow: number = -1;
+  private overflowCheckTimer: number = -1;
   private readonly copyEditMenuOptions: EditMenuOptions = {
     onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
       if (!this.copyable || this.copyAllMenuLabel === '' || this.onCopyAllText === undefined) {
@@ -99,6 +118,150 @@ export struct RichEmoteText {
     if (!BiliEmoteApi.isRemoteLoaded()) {
       void BiliEmoteApi.ensureRemoteLoaded();
     }
+  }
+
+  aboutToDisappear(): void {
+    this.clearOverflowCheckTimer();
+  }
+
+  private clearOverflowCheckTimer(): void {
+    if (this.overflowCheckTimer >= 0) {
+      clearTimeout(this.overflowCheckTimer);
+      this.overflowCheckTimer = -1;
+    }
+  }
+
+  private onOverflowDepsChange(): void {
+    if (this.overflowCheckLines <= 0) {
+      this.clearOverflowCheckTimer();
+      this.emitOverflowState(false);
+      return;
+    }
+    this.lastEmittedOverflow = -1;
+    if (this.onOverflowChange === undefined || this.lastMeasuredWidthVp <= 1) {
+      return;
+    }
+    this.scheduleOverflowCheck(24);
+  }
+
+  private scheduleOverflowCheck(delayMs: number): void {
+    if (this.overflowCheckLines <= 0 || this.onOverflowChange === undefined) {
+      this.clearOverflowCheckTimer();
+      this.emitOverflowState(false);
+      return;
+    }
+    if (this.lastMeasuredWidthVp <= 1) {
+      return;
+    }
+    this.clearOverflowCheckTimer();
+    this.overflowCheckTimer = setTimeout(() => {
+      this.overflowCheckTimer = -1;
+      this.evaluateOverflowNow();
+    }, delayMs);
+  }
+
+  private emitOverflowState(overflowing: boolean): void {
+    const nextCode: number = overflowing ? 1 : 0;
+    if (this.lastEmittedOverflow === nextCode) {
+      return;
+    }
+    this.lastEmittedOverflow = nextCode;
+    if (this.onOverflowChange !== undefined) {
+      this.onOverflowChange(overflowing);
+    }
+  }
+
+  private jumpLinksOverflowSig(): string {
+    if (this.jumpLinks.length <= 0) {
+      return '0';
+    }
+    const first: CommentJumpLink = this.jumpLinks[0];
+    return buildJumpLinksOverflowSig(this.jumpLinks.length, first.key, first.title);
+  }
+
+  private evaluateOverflowNow(): void {
+    if (this.overflowCheckLines <= 0 || this.onOverflowChange === undefined) {
+      this.emitOverflowState(false);
+      return;
+    }
+    const foldLines: number = Math.floor(this.overflowCheckLines);
+    const widthVp: number = this.lastMeasuredWidthVp;
+    if (foldLines <= 0 || !Number.isFinite(widthVp) || widthVp <= 1) {
+      return;
+    }
+
+    let renderedLines: number = 0;
+    try {
+      const lm: LayoutManager = this.textController.getLayoutManager();
+      renderedLines = lm.getLineCount();
+    } catch (_e) {
+      renderedLines = 0;
+    }
+
+    const linksSig: string = this.jumpLinksOverflowSig();
+    const exactKey: string = buildCommentOverflowCacheKey({
+      foldLines: foldLines,
+      widthVp: widthVp,
+      fontSizeVal: this.fontSizeVal,
+      fontScale: this.effectiveFontScale,
+      uiScale: this.effectiveUiScale,
+      emoteMapRev: this.emoteMapRev,
+      enableLinks: this.enableLinks,
+      enableTimestamps: this.enableTimestamps,
+      hasMaxTimestamp: this.maxTimestampSec > 0,
+      prefixText: this.prefixText,
+      jumpLinksSig: linksSig,
+      content: this.content
+    });
+    const sceneHintKey: string = buildCommentOverflowSceneHintKey({
+      sceneKey: this.overflowSceneKey,
+      winWidthVp: this.winWidthVp,
+      foldLines: foldLines,
+      fontSizeVal: this.fontSizeVal,
+      fontScale: this.effectiveFontScale,
+      uiScale: this.effectiveUiScale,
+      emoteMapRev: this.emoteMapRev,
+      enableLinks: this.enableLinks,
+      enableTimestamps: this.enableTimestamps,
+      hasMaxTimestamp: this.maxTimestampSec > 0,
+      prefixText: this.prefixText,
+      jumpLinksSig: linksSig,
+      content: this.content
+    });
+
+    const verdict: CommentLayoutOverflowVerdict = classifyLayoutLineCountOverflow(
+      renderedLines,
+      this.maxLinesVal,
+      foldLines
+    );
+    let overflowing: boolean = false;
+    if (verdict === 'fit') {
+      overflowing = false;
+    } else if (verdict === 'overflow') {
+      overflowing = true;
+    } else {
+      const cached: boolean | undefined = commentOverflowCache.getExact(exactKey);
+      if (cached !== undefined) {
+        overflowing = cached;
+      } else {
+        overflowing = measureRichTextExceedsMaxLines({
+          uiContext: this.getUIContext(),
+          segments: this.segments(),
+          prefixText: this.prefixText,
+          prefixBold: this.prefixBold,
+          prefixStrongBold: this.prefixStrongBold,
+          fontSizeVal: this.fontSizeVal,
+          halfLeadingVal: this.halfLeadingVal,
+          widthVp: widthVp,
+          foldLines: foldLines
+        });
+      }
+    }
+    commentOverflowCache.setExact(exactKey, overflowing);
+    if (sceneHintKey !== '') {
+      commentOverflowCache.setSceneHint(sceneHintKey, overflowing);
+    }
+    this.emitOverflowState(overflowing);
   }
 
   private clearSelectionAndMenu(): void {
@@ -272,6 +435,25 @@ export struct RichEmoteText {
     .selectedBackgroundColor(this.pal.accentGlow)
     .editMenuOptions(this.copyEditMenuOptions)
     .draggable(false)
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      if (this.overflowCheckLines <= 0 || this.onOverflowChange === undefined) {
+        return;
+      }
+      const w: number = Number(newVal.width);
+      const h: number = Number(newVal.height);
+      if (!Number.isFinite(w) || w <= 1) {
+        return;
+      }
+      const nextH: number = Number.isFinite(h) && h >= 0 ? h : 0;
+      const sizeChanged: boolean =
+        Math.abs(w - this.lastMeasuredWidthVp) > 0.4 ||
+        Math.abs(nextH - this.lastMeasuredHeightVp) > 0.4;
+      this.lastMeasuredWidthVp = w;
+      this.lastMeasuredHeightVp = nextH;
+      if (sizeChanged || this.lastEmittedOverflow < 0) {
+        this.scheduleOverflowCheck(0);
+      }
+    })
     .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
       if (!this.copyable) {
         return;

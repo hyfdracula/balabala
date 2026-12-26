@@ -1,5 +1,6 @@
 #include "napi/native_api.h"
 #include "audio_transcoder.h"
+#include "mp4_remuxer.h"
 #include "pitch_audio_engine.h"
 #include "video_color_enhancer.h"
 #include "vr_renderer.h"
@@ -408,6 +409,120 @@ napi_value TranscodeAudioToAacNapi(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+struct Mp4RemuxAsyncBaton {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string videoPath;
+    std::string audioPath;
+    std::string outputPath;
+    balabala_remux::Mp4RemuxResult result;
+};
+
+void ExecuteMp4RemuxWork(napi_env /*env*/, void* data) {
+    auto* baton = static_cast<Mp4RemuxAsyncBaton*>(data);
+    if (baton == nullptr) {
+        return;
+    }
+    baton->result = balabala_remux::MuxDashFilesToMp4(
+        baton->videoPath,
+        baton->audioPath,
+        baton->outputPath
+    );
+}
+
+void CompleteMp4RemuxWork(napi_env env, napi_status status, void* data) {
+    auto* baton = static_cast<Mp4RemuxAsyncBaton*>(data);
+    if (baton == nullptr) {
+        return;
+    }
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+
+    const bool ok = (status == napi_ok) && baton->result.ok;
+    napi_value vOk = nullptr;
+    napi_get_boolean(env, ok, &vOk);
+    napi_set_named_property(env, obj, "ok", vOk);
+
+    napi_value vBytes = nullptr;
+    napi_create_double(env, static_cast<double>(baton->result.outputBytes), &vBytes);
+    napi_set_named_property(env, obj, "outputBytes", vBytes);
+
+    napi_value vDur = nullptr;
+    napi_create_double(env, static_cast<double>(baton->result.durationMs), &vDur);
+    napi_set_named_property(env, obj, "durationMs", vDur);
+
+    napi_value vVid = nullptr;
+    napi_create_int32(env, baton->result.videoFrames, &vVid);
+    napi_set_named_property(env, obj, "videoFrames", vVid);
+
+    napi_value vAud = nullptr;
+    napi_create_int32(env, baton->result.audioFrames, &vAud);
+    napi_set_named_property(env, obj, "audioFrames", vAud);
+
+    const std::string errStr = ok ? "" : (baton->result.error.empty() ? "async_work_failed" : baton->result.error);
+    napi_value vErr = nullptr;
+    napi_create_string_utf8(env, errStr.c_str(), errStr.size(), &vErr);
+    napi_set_named_property(env, obj, "error", vErr);
+
+    napi_resolve_deferred(env, baton->deferred, obj);
+    if (baton->work != nullptr) {
+        napi_delete_async_work(env, baton->work);
+    }
+    delete baton;
+}
+
+napi_value MuxDashToMp4Napi(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    auto* baton = new Mp4RemuxAsyncBaton();
+    if (argc >= 1 && args[0] != nullptr) {
+        baton->videoPath = ReadNapiString(env, args[0]);
+    }
+    if (argc >= 2 && args[1] != nullptr) {
+        baton->audioPath = ReadNapiString(env, args[1]);
+    }
+    if (argc >= 3 && args[2] != nullptr) {
+        baton->outputPath = ReadNapiString(env, args[2]);
+    }
+
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &baton->deferred, &promise) != napi_ok) {
+        delete baton;
+        return nullptr;
+    }
+
+    napi_value workName = nullptr;
+    napi_create_string_utf8(env, "MuxDashToMp4", NAPI_AUTO_LENGTH, &workName);
+    if (napi_create_async_work(
+            env, nullptr, workName, ExecuteMp4RemuxWork, CompleteMp4RemuxWork, baton, &baton->work) != napi_ok ||
+        napi_queue_async_work(env, baton->work) != napi_ok) {
+        napi_value errObj = nullptr;
+        napi_create_object(env, &errObj);
+        napi_value vOk = nullptr;
+        napi_get_boolean(env, false, &vOk);
+        napi_set_named_property(env, errObj, "ok", vOk);
+        napi_value vZero = nullptr;
+        napi_create_double(env, 0.0, &vZero);
+        napi_set_named_property(env, errObj, "outputBytes", vZero);
+        napi_set_named_property(env, errObj, "durationMs", vZero);
+        napi_value vZeroInt = nullptr;
+        napi_create_int32(env, 0, &vZeroInt);
+        napi_set_named_property(env, errObj, "videoFrames", vZeroInt);
+        napi_set_named_property(env, errObj, "audioFrames", vZeroInt);
+        napi_value vErr = nullptr;
+        napi_create_string_utf8(env, "queue_async_work_failed", NAPI_AUTO_LENGTH, &vErr);
+        napi_set_named_property(env, errObj, "error", vErr);
+        napi_resolve_deferred(env, baton->deferred, errObj);
+        if (baton->work != nullptr) {
+            napi_delete_async_work(env, baton->work);
+        }
+        delete baton;
+    }
+    return promise;
+}
+
 napi_value CreatePitchAudioSessionNapi(napi_env env, napi_callback_info /*info*/) {
     const int32_t sid = balabala_pitch::PitchAudioSessionManager::Instance().CreateSession();
     napi_value result = nullptr;
@@ -609,6 +724,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"hasColorSessionError", nullptr, HasColorSessionErrorNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyColorSession", nullptr, DestroyColorSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transcodeAudioToAac", nullptr, TranscodeAudioToAacNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"muxDashToMp4", nullptr, MuxDashToMp4Napi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createPitchAudioSession", nullptr, CreatePitchAudioSessionNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openPitchAudioUri", nullptr, OpenPitchAudioUriNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setPitchAudioPlaying", nullptr, SetPitchAudioPlayingNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

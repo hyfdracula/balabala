@@ -17,7 +17,12 @@ import {
   formatGallerySavedBadge
 } from '../../common/VideoGalleryRules';
 import { formatTransferSpeed } from '../../core/net/MediaDownloadRules';
+import { qualityBadgeText } from '../../core/api/BiliApiJson';
 import { OfflineCacheManager, OfflineQueueTaskSnapshot } from '../../core/storage/OfflineCacheManager';
+import {
+  DEFAULT_OFFLINE_QUALITY_CHIPS,
+  reconcileSelectedDownloadQuality
+} from '../../core/storage/OfflineCacheQualityRules';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
   buildEpisodeLocateSig,
@@ -44,6 +49,7 @@ interface DownloadSeasonEpRow {
 @Component
 export struct PlayerDownloadSheetView {
   @Prop downloadQn: number = 80;
+  @Prop @Watch('onAvailableQualitiesChange') availableQualities: number[] = DEFAULT_OFFLINE_QUALITY_CHIPS;
   @Prop cacheFolders: OfflineCacheFolder[] = [];
   @Prop selectedFolderId: string = '';
   @Prop newCacheFolderDraft: string = '';
@@ -123,8 +129,20 @@ export struct PlayerDownloadSheetView {
     }
   }
 
+  private onAvailableQualitiesChange(): void {
+    const reconciled: number = reconcileSelectedDownloadQuality(this.downloadQn, this.availableQualities);
+    if (reconciled !== this.downloadQn) {
+      this.onSelectQn(reconciled);
+    }
+  }
+
+  private effectiveDownloadQn(): number {
+    return reconcileSelectedDownloadQuality(this.downloadQn, this.availableQualities);
+  }
+
   private onTrackOrSourceChange(): void {
     this.syncDownloadSources();
+    this.onAvailableQualitiesChange();
     this.scheduleLocateActive(true);
   }
 
@@ -307,7 +325,7 @@ export struct PlayerDownloadSheetView {
 
   private taskIsDownloading(bvid: string, cid: number): boolean {
     const t: OfflineQueueTaskSnapshot | null = this.findTask(bvid, cid);
-    return t !== null && t.status === 'downloading';
+    return t !== null && (t.status === 'downloading' || t.status === 'muxing');
   }
 
   private taskProgress(bvid: string, cid: number): number {
@@ -320,11 +338,14 @@ export struct PlayerDownloadSheetView {
     if (t === null) {
       return '';
     }
+    if (t.status === 'muxing') {
+      return '正在封装 MP4 · ' + t.qualityLabel;
+    }
     if (t.status !== 'downloading') {
-      return '排队中';
+      return '排队中 · ' + t.qualityLabel;
     }
     const speedTxt: string = formatTransferSpeed(t.speedBytesPerSec);
-    return '缓存中 ' + String(t.progress) + '%' + (speedTxt !== '' ? (' · ' + speedTxt) : '');
+    return '缓存中 ' + String(t.progress) + '%' + (speedTxt !== '' ? (' · ' + speedTxt) : '') + ' · ' + t.qualityLabel;
   }
 
   private cachedSizeLabel(bvid: string, cid: number): string {
@@ -332,8 +353,9 @@ export struct PlayerDownloadSheetView {
     if (it === null) {
       return '已缓存';
     }
+    const qPart: string = it.qualityLabel !== '' ? (' · ' + it.qualityLabel) : '';
     const badge: string = formatGallerySavedBadge(it.savedToGallery);
-    return '已缓存 · ' + Format.bytes(it.sizeBytes) + (badge !== '' ? (' · ' + badge) : '');
+    return '已缓存' + qPart + ' · ' + Format.bytes(it.sizeBytes) + (badge !== '' ? (' · ' + badge) : '');
   }
 
   private gallerySaveBtnBg(): string {
@@ -594,27 +616,42 @@ export struct PlayerDownloadSheetView {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // 画质选择行
+        // 画质选择行（横向滑动适配全画质档位：360P..4K / HDR / 杜比视界 / 8K）
         Row({ space: 6 }) {
           Text('画质')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
-          ForEach([80, 64, 32, 16], (qn: number) => {
-            Text(qn === 80 ? '1080P' : (qn === 64 ? '720P' : (qn === 32 ? '480P' : '360P')))
-              .fontSize(11.5)
-              .fontWeight(this.downloadQn === qn ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.downloadQn === qn ? Tokens.accentInk : Tokens.dim)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.downloadQn === qn
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Tokens.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-              .onClick(() => {
-                Haptics.tick();
-                this.onSelectQn(qn);
-              })
-          }, (qn: number) => 'dqn_' + qn + '_' + (this.downloadQn === qn ? '1' : '0') + '_' + this.accentRev)
+            .flexShrink(0)
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(
+                this.availableQualities.length > 0 ? this.availableQualities : DEFAULT_OFFLINE_QUALITY_CHIPS,
+                (qn: number) => {
+                  Text(qualityBadgeText(qn))
+                    .id('player_dl_qn_' + String(qn))
+                    .fontSize(11.5)
+                    .fontWeight(this.effectiveDownloadQn() === qn ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.effectiveDownloadQn() === qn ? Tokens.accentInk : Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.effectiveDownloadQn() === qn
+                      ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                      : Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.onSelectQn(qn);
+                    })
+                },
+                (qn: number) => 'dqn_' + qn + '_' + (this.effectiveDownloadQn() === qn ? '1' : '0') + '_' + this.accentRev
+              )
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .layoutWeight(1)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)

@@ -18,6 +18,7 @@ import {
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -133,13 +134,10 @@ import {
   buildSubReplyPreviewStateSig,
   cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
-  COMMENT_FOLD_CHARS_PER_LINE_DEFAULT,
-  CommentFoldDecision,
   CommentJumpMatch,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
   deduplicateRowKeys,
-  estimateCommentCharsPerLine,
   formatSubReplyContent,
   hasOwnerReplied,
   isLongCommentText,
@@ -149,7 +147,6 @@ import {
   MainCommentLoadMoreStep,
   prependCommentIfMissing,
   removeCommentByRpid,
-  resolveCommentFoldDecision,
   resolveCommentJumpMatch,
   resolveMainCommentFirstPageState,
   resolveMainCommentFooterKind,
@@ -267,8 +264,6 @@ struct DynDetailCommentRowCard {
   @Prop ownerMid: number = 0;
   @Prop aiCommentFilterMode: string = 'off';
   @Prop aiCommentThreshold: number = 0;
-  @Prop commentFoldLines: number = 0;
-  @Prop foldCharsPerLine: number = COMMENT_FOLD_CHARS_PER_LINE_DEFAULT;
   @Prop boxLayoutVal: SiblingCommentBoxLayout = resolveSiblingCommentBoxLayout('card', 'standard', 12, 10, 34, 4);
   @Prop spacingVal: CardCommentSpacingMetrics = resolveCardCommentSpacing('standard', 12, 10, 34, 4);
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
@@ -303,14 +298,6 @@ struct DynDetailCommentRowCard {
     if (nextAiTh !== undefined) {
       this.aiCommentThreshold = nextAiTh;
     }
-    const nextFold: number | undefined = params['commentFoldLines'] as number | undefined;
-    if (nextFold !== undefined) {
-      this.commentFoldLines = nextFold;
-    }
-    const nextChars: number | undefined = params['foldCharsPerLine'] as number | undefined;
-    if (nextChars !== undefined) {
-      this.foldCharsPerLine = nextChars;
-    }
     const nextBox: SiblingCommentBoxLayout | undefined = params['boxLayoutVal'] as SiblingCommentBoxLayout | undefined;
     if (nextBox !== undefined) {
       this.boxLayoutVal = nextBox;
@@ -319,15 +306,6 @@ struct DynDetailCommentRowCard {
     if (nextSp !== undefined) {
       this.spacingVal = nextSp;
     }
-  }
-
-  private foldDecision(): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      this.row.item.content,
-      this.commentFoldLines,
-      this.row.expanded,
-      this.foldCharsPerLine
-    );
   }
 
   private itemBg(): ResourceColor {
@@ -445,15 +423,20 @@ struct DynDetailCommentRowCard {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          RichEmoteText({
+          FoldableCommentText({
             content: this.row.item.content,
             fontSizeVal: Tokens.fsBody,
             fontColorVal: this.pal.fg,
             lineHeightVal: 20,
-            maxLinesVal: this.foldDecision().maxLines,
             enableLinks: true,
             jumpLinks: this.row.item.jumpLinks ?? EMPTY_JUMP_LINKS,
             copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+            expanded: this.row.expanded,
+            sceneKey: 'dyn_main',
+            toggleId: 'dyn_comment_expand_toggle_' + this.row.item.rpid,
+            onToggleExpanded: () => {
+              this.onToggleExpanded(this.row.item.rpid);
+            },
             onSelectionActiveChange: (active: boolean) => {
               markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
             },
@@ -464,17 +447,6 @@ struct DynDetailCommentRowCard {
               this.onOpenCommentLink(link);
             }
           })
-
-          if (this.foldDecision().showToggle) {
-            Text(this.row.expanded ? '收起' : '展开全文')
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.pal.accent)
-              .padding({ top: 2, bottom: 2 })
-              .onClick(() => {
-                this.onToggleExpanded(this.row.item.rpid);
-              })
-          }
 
           if (this.row.item.images !== undefined && this.row.item.images.length > 0) {
             CommentImageStrip({
@@ -653,7 +625,6 @@ export struct DynamicDetailPage {
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
-  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('syncCommentSource') commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
@@ -830,7 +801,7 @@ export struct DynamicDetailPage {
           : 'an');
       rawKeys.push(
         c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
-        (expanded ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.mainCommentCharsPerLine() + '_' +
+        (expanded ? 'e' : 'c') + '_' +
         (isUp ? 'u' : '') + (c.upLiked === true ? 'l' : '') +
         (upRep ? 'r' : '') + '_' + (highlighted ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' +
         aiSig + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold)
@@ -1880,32 +1851,6 @@ export struct DynamicDetailPage {
     this.expandedCommentIds = toggleIdInList(this.expandedCommentIds, key);
   }
 
-  private mainCommentCharsPerLine(): number {
-    const readMax: number = resolveReadingMaxWidth(this.winWidthVp);
-    const outerW: number = readMax > 0 ? Math.min(this.winWidthVp, readMax) : this.winWidthVp;
-    const pad: number = resolvePagePad(this.winWidthVp);
-    const box: SiblingCommentBoxLayout = this.mainCommentBox();
-    const sp: CardCommentSpacingMetrics = this.mainCommentSpacing();
-    const textW: number = outerW - pad * 2 - box.itemPadH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private subCommentCharsPerLine(): number {
-    const sheetW: number = this.winWidthVp >= 600 ? Math.min(this.winWidthVp, 480) : this.winWidthVp;
-    const sp: FlatCommentSpacingMetrics = this.subCommentSpacing();
-    const textW: number = sheetW - sp.padH * 2 - sp.avatarSize - sp.rowGap;
-    return estimateCommentCharsPerLine(textW, Tokens.fsBody);
-  }
-
-  private subCommentFold(c: CommentItem): CommentFoldDecision {
-    return resolveCommentFoldDecision(
-      c.content,
-      this.commentFoldLines,
-      this.isCommentExpanded('dsub_' + c.rpid),
-      this.subCommentCharsPerLine()
-    );
-  }
-
   private toggleSubReplyLike(c: CommentItem, _idx: number): void {
     this.threadCtrl.toggleLikeInList(c, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; });
   }
@@ -2547,29 +2492,24 @@ export struct DynamicDetailPage {
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
-                  RichEmoteText({
+                  FoldableCommentText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: this.pal.fg,
                     lineHeightVal: 20,
-                    maxLinesVal: this.subCommentFold(c).maxLines,
                     enableLinks: true,
                     jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
                     copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+                    expanded: this.isCommentExpanded('dsub_' + c.rpid),
+                    sceneKey: 'dyn_sub',
+                    toggleId: 'dyn_sub_comment_expand_toggle_' + c.rpid,
+                    onToggleExpanded: () => {
+                      this.toggleCommentExpanded('dsub_' + c.rpid);
+                    },
                     onLinkClick: (link: CommentJumpLink) => {
                       this.openCommentLink(link, true);
                     }
                   })
-                  if (this.subCommentFold(c).showToggle) {
-                    Text(this.isCommentExpanded('dsub_' + c.rpid) ? '收起' : '展开全文')
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ top: 2, bottom: 2 })
-                      .onClick(() => {
-                        this.toggleCommentExpanded('dsub_' + c.rpid);
-                      })
-                  }
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
                       images: c.images,
@@ -2697,7 +2637,7 @@ export struct DynamicDetailPage {
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + this.commentFoldLines + '_' + this.subCommentCharsPerLine() + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
 
           ListItem() {
             Column() {
@@ -4211,8 +4151,6 @@ export struct DynamicDetailPage {
                       ownerMid: this.dyn.authorMid,
                       aiCommentFilterMode: this.aiCommentFilterMode,
                       aiCommentThreshold: this.aiCommentThreshold,
-                      commentFoldLines: this.commentFoldLines,
-                      foldCharsPerLine: this.mainCommentCharsPerLine(),
                       boxLayoutVal: this.mainCommentBox(),
                       spacingVal: this.mainCommentSpacing(),
                       copyTapGuard: this.copyTapGuard,

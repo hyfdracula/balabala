@@ -1,10 +1,13 @@
 import { fileIo } from '@kit.CoreFileKit';
+import vrRender, { Mp4RemuxResult } from 'libvr_render.so';
 import { AppCtx } from '../../common/AppCtx';
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
-import { OfflineCacheItem, VideoDetailModel } from '../../common/Types';
+import { OfflineCacheItem, PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
 import {
   VideoGalleryHelper,
   VideoGallerySaveResult,
@@ -14,7 +17,7 @@ import {
   dedupeGalleryItems,
   isGalleryAuthWindowValid
 } from '../../common/VideoGalleryRules';
-import { BiliVideoApi, CastStreamMeta, qualityLabelOf } from '../api/BiliVideoApi';
+import { BiliVideoApi, CastStreamMeta, qualityBadgeText } from '../api/BiliVideoApi';
 import { BiliHttp, StreamDownloadResult } from '../net/BiliHttp';
 import { DownloadSpeedEstimator } from '../net/MediaDownloadRules';
 import { NetUtil } from '../net/NetUtil';
@@ -24,6 +27,11 @@ import {
   shouldRetryStreamWithAuthoritativeCid,
   VideoCidResolution
 } from '../player/VideoCidRules';
+import {
+  computeDashDownloadPercent,
+  OfflineDashTrackSelection,
+  selectOfflineDashTracks
+} from './OfflineCacheQualityRules';
 import { AppSettings, PrefsStore } from './PrefsStore';
 
 export interface OfflineDownloadRequest {
@@ -42,9 +50,16 @@ export interface OfflineDownloadRequest {
   folderId: string;
   folderName: string;
   fallbackDurlUrl?: string;
+  preloadedBundle?: PlayStreamBundle;
   subtitleCuesJson?: string;
   saveToGallery?: boolean;
   galleryGrantAtMs?: number;
+}
+
+export interface OfflineMediaDownloadResult extends StreamDownloadResult {
+  actualQn: number;
+  usedDashRemux: boolean;
+  durationSec: number;
 }
 
 export interface OfflineQueueTaskSnapshot {
@@ -59,7 +74,7 @@ export interface OfflineQueueTaskSnapshot {
   cover: string;
   qualityLabel: string;
   folderName: string;
-  status: string; // 'queued' | 'downloading'
+  status: string; // 'queued' | 'downloading' | 'muxing'
   progress: number; // 0..100
   writtenBytes: number;
   totalBytes: number;
@@ -69,6 +84,7 @@ export interface OfflineQueueTaskSnapshot {
 class QueuedDownloadEntry {
   key: string;
   req: OfflineDownloadRequest;
+  actualQn: number = 80;
   status: string = 'queued';
   progress: number = 0;
   writtenBytes: number = 0;
@@ -79,6 +95,7 @@ class QueuedDownloadEntry {
 
   constructor(req: OfflineDownloadRequest) {
     this.req = req;
+    this.actualQn = req.qn > 0 ? req.qn : 80;
     this.key = OfflineCacheManager.keyOf(req.bvid, req.cid);
   }
 
@@ -104,7 +121,7 @@ class QueuedDownloadEntry {
       groupKey: this.req.groupKey,
       groupTitle: this.req.groupTitle,
       cover: this.req.cover,
-      qualityLabel: qualityLabelOf(this.req.qn).split(' ')[0],
+      qualityLabel: qualityBadgeText(this.actualQn),
       folderName: this.req.folderName,
       status: this.status,
       progress: this.progress,
@@ -328,7 +345,7 @@ export class OfflineCacheManager {
     if (!silentToast) {
       Haptics.tap();
       const label: string = req.partTitle !== '' ? req.partTitle : req.title;
-      const qShort: string = qualityLabelOf(req.qn).split(' ')[0];
+      const qShort: string = qualityBadgeText(req.qn > 0 ? req.qn : 80);
       if (OfflineCacheManager.activeTask !== null) {
         Toast.info('已加入缓存队列：' + label);
       } else {
@@ -433,6 +450,469 @@ export class OfflineCacheManager {
     if (hadAny) {
       Haptics.soft();
       Toast.info('已取消全部缓存任务');
+    }
+  }
+
+  private static unlinkSafe(filePath: string): void {
+    if (filePath === '') {
+      return;
+    }
+    try {
+      fileIo.unlinkSync(filePath);
+    } catch (_e) {
+    }
+  }
+
+  private static closeFdSafe(fd: number): void {
+    if (fd < 0) {
+      return;
+    }
+    try {
+      fileIo.closeSync(fd);
+    } catch (_e) {
+    }
+  }
+
+  private static buildTrackDownloadUrls(track: VideoStreamTrack, cfg: AppSettings, isAudio: boolean): string[] {
+    const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
+    const ordered: string[] = (isAudio && cfg.audioIgnoreCdn && !enforceDirectCell)
+      ? [track.baseUrl].concat(track.backupUrls)
+      : NetUtil.buildOrderedCdnUrls(
+          track.baseUrl,
+          track.backupUrls,
+          cfg.cdnNode,
+          cfg.biliDirectTraffic,
+          cfg.customCdnHost
+        );
+    const out: string[] = [];
+    for (let i = 0; i < ordered.length; i++) {
+      const u: string = ordered[i];
+      if (u !== '' && out.indexOf(u) < 0) {
+        out.push(u);
+      }
+    }
+    if (track.baseUrl !== '' && out.indexOf(track.baseUrl) < 0) {
+      out.push(track.baseUrl);
+    }
+    for (let i = 0; i < track.backupUrls.length; i++) {
+      const bu: string = track.backupUrls[i];
+      if (bu !== '' && out.indexOf(bu) < 0) {
+        out.push(bu);
+      }
+    }
+    return out;
+  }
+
+  private static async downloadSingleTrackToPath(
+    urls: string[],
+    dstPath: string,
+    expectedSizeBytes: number,
+    onProgress?: (written: number, total: number) => void,
+    shouldCancel?: () => boolean,
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void
+  ): Promise<StreamDownloadResult> {
+    let opened: fileIo.File | null = null;
+    try {
+      opened = fileIo.openSync(dstPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const res: StreamDownloadResult = await BiliHttp.downloadMediaToFd(
+        urls,
+        opened.fd,
+        expectedSizeBytes,
+        onProgress,
+        shouldCancel,
+        onRegisterCancel
+      );
+      OfflineCacheManager.closeFdSafe(opened.fd);
+      opened = null;
+      return res;
+    } catch (e) {
+      if (opened !== null) {
+        OfflineCacheManager.closeFdSafe(opened.fd);
+      }
+      return {
+        ok: false,
+        bytesWritten: 0,
+        totalBytes: 0,
+        statusCode: -1,
+        errorMsg: String(e),
+        usedUrl: ''
+      };
+    }
+  }
+
+  private static async copyFileToFdAsync(srcPath: string, dstFd: number): Promise<number> {
+    let srcFile: fileIo.File | null = null;
+    let totalWritten: number = 0;
+    try {
+      srcFile = fileIo.openSync(srcPath, fileIo.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(512 * 1024);
+      while (true) {
+        const readLen: number = await fileIo.read(srcFile.fd, buf);
+        if (readLen <= 0) {
+          break;
+        }
+        const chunk: ArrayBuffer = readLen === buf.byteLength ? buf : buf.slice(0, readLen);
+        let pos: number = 0;
+        while (pos < chunk.byteLength) {
+          const sliceBuf: ArrayBuffer = pos === 0 ? chunk : chunk.slice(pos);
+          const w: number = await fileIo.write(dstFd, sliceBuf);
+          if (w <= 0) {
+            throw new Error('写入目标文件字节数为 0');
+          }
+          pos += w;
+          totalWritten += w;
+        }
+      }
+      return totalWritten;
+    } finally {
+      if (srcFile !== null) {
+        OfflineCacheManager.closeFdSafe(srcFile.fd);
+      }
+    }
+  }
+
+  /**
+   * 优先通过 B 站 DASH 高清双轨（支持 1080P+ / 1080P60 / 4K / HDR 真彩 / 杜比视界 / 8K）下载并调用原生 OH_AVMuxer 无损封装为标准 MP4；
+   * 若目标视频无 DASH 可封装轨道或封装异常，自动降级回退单流 MP4 兜底，确保所有清晰度稳定落盘且不虚标清晰度标签。
+   */
+  static async downloadBestMediaToFile(
+    bvid: string,
+    cid: number,
+    qn: number,
+    epId: number,
+    outPartPath: string,
+    fallbackDurlUrl: string = '',
+    preloadedBundle?: PlayStreamBundle,
+    onProgress?: (written: number, total: number, pctOverride?: number) => void,
+    shouldCancel?: () => boolean,
+    onRegisterCancel?: (cancelFn: (() => void) | null) => void,
+    onStageChange?: (stage: 'downloading' | 'muxing') => void,
+    onResolvedQuality?: (actualQn: number) => void
+  ): Promise<OfflineMediaDownloadResult> {
+    const cancelledRes: OfflineMediaDownloadResult = {
+      ok: false,
+      bytesWritten: 0,
+      totalBytes: 0,
+      statusCode: -2,
+      errorMsg: '已取消下载',
+      usedUrl: '',
+      actualQn: qn,
+      usedDashRemux: false,
+      durationSec: 0
+    };
+    if (shouldCancel !== undefined && shouldCancel()) {
+      return cancelledRes;
+    }
+
+    const cfg: AppSettings = PrefsStore.settings();
+    const isCell: boolean = NetUtil.isCellular();
+    const preferAudioQn: number = isCell ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
+    const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+    const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+
+    let bundle: PlayStreamBundle | null = null;
+    try {
+      bundle = epId > 0
+        ? await BiliVideoApi.fetchBangumiPlayUrl(epId, cid, qn)
+        : await BiliVideoApi.fetchPlayUrl(bvid, cid, qn);
+    } catch (_be) {
+      bundle = null;
+    }
+    if ((bundle === null || bundle.dashVideos.length === 0) &&
+      preloadedBundle !== undefined && preloadedBundle.dashVideos.length > 0) {
+      bundle = preloadedBundle;
+    }
+    if (shouldCancel !== undefined && shouldCancel()) {
+      return cancelledRes;
+    }
+
+    const videoTmpPath: string = outPartPath + '.v.m4s';
+    const audioTmpPath: string = outPartPath + '.a.m4s';
+
+    if (bundle !== null && bundle.dashVideos.length > 0) {
+      for (let dvAttempt = 0; dvAttempt < 2; dvAttempt++) {
+        const excludeDv: boolean = dvAttempt > 0;
+        const selection: OfflineDashTrackSelection | null = selectOfflineDashTracks(bundle, qn, {
+          preferVideoCodec: cfg.preferVideoCodec,
+          preferAudioQuality: preferAudioQn,
+          hdrPlayEnabled: cfg.hdrPlayEnabled,
+          dvSupported: dvSupported,
+          hdrSupported: hdrSupported,
+          dolbyVisionMode: cfg.dolbyVisionMode,
+          excludeDolbyVision: excludeDv
+        });
+        if (selection === null) {
+          break;
+        }
+        if (onResolvedQuality !== undefined) {
+          onResolvedQuality(selection.actualQn);
+        }
+        const videoUrls: string[] = OfflineCacheManager.buildTrackDownloadUrls(selection.video, cfg, false);
+        const audioUrls: string[] = selection.audio !== null
+          ? OfflineCacheManager.buildTrackDownloadUrls(selection.audio, cfg, true)
+          : [];
+        const hasAudio: boolean = audioUrls.length > 0;
+        if (videoUrls.length === 0) {
+          break;
+        }
+
+        OfflineCacheManager.unlinkSafe(videoTmpPath);
+        OfflineCacheManager.unlinkSafe(audioTmpPath);
+        OfflineCacheManager.unlinkSafe(outPartPath);
+
+        let videoBytesFinal: number = 0;
+        let audioBytesFinal: number = 0;
+        const estAudio: number = hasAudio ? selection.estimatedAudioBytes : 0;
+
+        try {
+          if (onStageChange !== undefined) {
+            onStageChange('downloading');
+          }
+          const vRes: StreamDownloadResult = await OfflineCacheManager.downloadSingleTrackToPath(
+            videoUrls,
+            videoTmpPath,
+            selection.estimatedVideoBytes,
+            (written: number, total: number) => {
+              const effTotal: number = total > 0 ? total : selection.estimatedVideoBytes;
+              const pct: number = computeDashDownloadPercent('video', written, effTotal, hasAudio);
+              if (onProgress !== undefined) {
+                onProgress(written, effTotal + estAudio, pct);
+              }
+            },
+            shouldCancel,
+            onRegisterCancel
+          );
+          if (vRes.statusCode === -2 || (shouldCancel !== undefined && shouldCancel())) {
+            return cancelledRes;
+          }
+          if (!vRes.ok || vRes.bytesWritten <= 0) {
+            DiagLog.record(
+              'CACHE',
+              'dash_video_dl_fail qn=' + String(selection.actualQn) + ' code=' + String(vRes.statusCode)
+            );
+            break;
+          }
+          videoBytesFinal = vRes.bytesWritten;
+
+          if (hasAudio) {
+            const aRes: StreamDownloadResult = await OfflineCacheManager.downloadSingleTrackToPath(
+              audioUrls,
+              audioTmpPath,
+              selection.estimatedAudioBytes,
+              (written: number, total: number) => {
+                const effAudTotal: number = total > 0 ? total : selection.estimatedAudioBytes;
+                const pct: number = computeDashDownloadPercent('audio', written, effAudTotal, true);
+                if (onProgress !== undefined) {
+                  onProgress(videoBytesFinal + written, videoBytesFinal + effAudTotal, pct);
+                }
+              },
+              shouldCancel,
+              onRegisterCancel
+            );
+            if (aRes.statusCode === -2 || (shouldCancel !== undefined && shouldCancel())) {
+              return cancelledRes;
+            }
+            if (!aRes.ok || aRes.bytesWritten <= 0) {
+              DiagLog.record(
+                'CACHE',
+                'dash_audio_dl_fail qn=' + String(selection.actualQn) + ' code=' + String(aRes.statusCode)
+              );
+              break;
+            }
+            audioBytesFinal = aRes.bytesWritten;
+          }
+
+          if (onRegisterCancel !== undefined) {
+            onRegisterCancel(null);
+          }
+          if (onStageChange !== undefined) {
+            onStageChange('muxing');
+          }
+          const combinedBytes: number = videoBytesFinal + audioBytesFinal;
+          if (onProgress !== undefined) {
+            onProgress(combinedBytes, combinedBytes, computeDashDownloadPercent('mux', combinedBytes, combinedBytes, hasAudio));
+          }
+
+          const remuxStartMs: number = Date.now();
+          const muxRes: Mp4RemuxResult = await vrRender.muxDashToMp4(
+            videoTmpPath,
+            hasAudio ? audioTmpPath : '',
+            outPartPath
+          );
+          if (shouldCancel !== undefined && shouldCancel()) {
+            OfflineCacheManager.unlinkSafe(outPartPath);
+            return cancelledRes;
+          }
+          if (muxRes.ok && muxRes.outputBytes > 0) {
+            DiagLog.record(
+              'CACHE',
+              'dash_remux ok qn=' + String(selection.actualQn) +
+              ' vCodec=' + selection.video.codecs +
+              ' aCodec=' + (selection.audio !== null ? selection.audio.codecs : 'none') +
+              ' bytes=' + String(muxRes.outputBytes) +
+              ' vF=' + String(muxRes.videoFrames) +
+              ' aF=' + String(muxRes.audioFrames) +
+              ' muxMs=' + String(Date.now() - remuxStartMs)
+            );
+            const resolvedDurSec: number = muxRes.durationMs > 0
+              ? Math.floor(muxRes.durationMs / 1000)
+              : (bundle.durationMs > 0 ? Math.floor(bundle.durationMs / 1000) : 0);
+            return {
+              ok: true,
+              bytesWritten: muxRes.outputBytes,
+              totalBytes: muxRes.outputBytes,
+              statusCode: 200,
+              errorMsg: '',
+              usedUrl: videoUrls[0],
+              actualQn: selection.actualQn,
+              usedDashRemux: true,
+              durationSec: resolvedDurSec
+            };
+          }
+
+          DiagLog.record(
+            'CACHE',
+            'dash_remux fail qn=' + String(selection.actualQn) +
+            ' vCodec=' + selection.video.codecs +
+            ' err=' + muxRes.error
+          );
+          OfflineCacheManager.unlinkSafe(outPartPath);
+          if (!excludeDv && selection.actualQn === 126) {
+            // 杜比视界 (126) 封装不被系统支持时，严格沿 126 -> 125 (HDR 真彩) -> 120 (4K SDR) 自动降级重试
+            continue;
+          }
+          break;
+        } finally {
+          OfflineCacheManager.unlinkSafe(videoTmpPath);
+          OfflineCacheManager.unlinkSafe(audioTmpPath);
+        }
+      }
+    }
+
+    if (shouldCancel !== undefined && shouldCancel()) {
+      return cancelledRes;
+    }
+
+    // DASH 不可用或封装失败时的兼容兜底：回退单流 MP4 (durl)
+    const fallbackQn: number = Math.min(Math.max(16, qn), 80);
+    if (onStageChange !== undefined) {
+      onStageChange('downloading');
+    }
+    if (onResolvedQuality !== undefined) {
+      onResolvedQuality(fallbackQn);
+    }
+    let openedFd: fileIo.File | null = null;
+    try {
+      openedFd = fileIo.openSync(outPartPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const durlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
+        bvid,
+        cid,
+        fallbackQn,
+        epId,
+        openedFd.fd,
+        fallbackDurlUrl !== '' ? fallbackDurlUrl : (bundle !== null ? bundle.durlFallbackUrl : ''),
+        (written: number, total: number) => {
+          if (onProgress !== undefined) {
+            onProgress(written, total);
+          }
+        },
+        shouldCancel,
+        onRegisterCancel
+      );
+      OfflineCacheManager.closeFdSafe(openedFd.fd);
+      openedFd = null;
+      return {
+        ok: durlRes.ok,
+        bytesWritten: durlRes.bytesWritten,
+        totalBytes: durlRes.totalBytes,
+        statusCode: durlRes.statusCode,
+        errorMsg: durlRes.errorMsg,
+        usedUrl: durlRes.usedUrl,
+        actualQn: fallbackQn,
+        usedDashRemux: false,
+        durationSec: bundle !== null && bundle.durationMs > 0 ? Math.floor(bundle.durationMs / 1000) : 0
+      };
+    } catch (e) {
+      if (openedFd !== null) {
+        OfflineCacheManager.closeFdSafe(openedFd.fd);
+      }
+      return {
+        ok: false,
+        bytesWritten: 0,
+        totalBytes: 0,
+        statusCode: -1,
+        errorMsg: String(e),
+        usedUrl: '',
+        actualQn: fallbackQn,
+        usedDashRemux: false,
+        durationSec: 0
+      };
+    }
+  }
+
+  /**
+   * 导出至系统文件夹专用高画质下载管线：在沙箱临时目录完成 DASH 下载与无损 MP4 合流后流式写入目标 fd，并自动清理临时文件。
+   */
+  static async downloadBestMediaToTargetFd(
+    bvid: string,
+    cid: number,
+    qn: number,
+    epId: number,
+    targetFd: number,
+    fallbackDurlUrl: string = '',
+    preloadedBundle?: PlayStreamBundle
+  ): Promise<OfflineMediaDownloadResult> {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      const fbRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
+        bvid, cid, qn, epId, targetFd, fallbackDurlUrl
+      );
+      return {
+        ok: fbRes.ok,
+        bytesWritten: fbRes.bytesWritten,
+        totalBytes: fbRes.totalBytes,
+        statusCode: fbRes.statusCode,
+        errorMsg: fbRes.errorMsg,
+        usedUrl: fbRes.usedUrl,
+        actualQn: Math.min(Math.max(16, qn), 80),
+        usedDashRemux: false,
+        durationSec: 0
+      };
+    }
+    const tmpDir: string = ctx.cacheDir + '/offline_export_tmp';
+    try {
+      fileIo.mkdirSync(tmpDir);
+    } catch (_e) {
+    }
+    const safeTag: string = (bvid !== '' ? bvid : ('ep' + String(epId))) + '_' + String(cid) + '_' + String(Date.now());
+    const tmpMp4Path: string = tmpDir + '/' + safeTag + '.mp4';
+    try {
+      const dlRes: OfflineMediaDownloadResult = await OfflineCacheManager.downloadBestMediaToFile(
+        bvid,
+        cid,
+        qn,
+        epId,
+        tmpMp4Path,
+        fallbackDurlUrl,
+        preloadedBundle
+      );
+      if (!dlRes.ok || dlRes.bytesWritten <= 0) {
+        return dlRes;
+      }
+      const copiedBytes: number = await OfflineCacheManager.copyFileToFdAsync(tmpMp4Path, targetFd);
+      return {
+        ok: copiedBytes > 0,
+        bytesWritten: copiedBytes,
+        totalBytes: copiedBytes,
+        statusCode: copiedBytes > 0 ? 200 : -1,
+        errorMsg: copiedBytes > 0 ? '' : '写入目标文件失败',
+        usedUrl: dlRes.usedUrl,
+        actualQn: dlRes.actualQn,
+        usedDashRemux: dlRes.usedDashRemux,
+        durationSec: dlRes.durationSec
+      };
+    } finally {
+      OfflineCacheManager.unlinkSafe(tmpMp4Path);
     }
   }
 
@@ -655,7 +1135,6 @@ export class OfflineCacheManager {
     const safeBvid: string = bvid !== '' ? bvid : ('ep' + String(epId));
     let outPath: string = targetDir + '/' + safeBvid + '_' + String(cid) + '.mp4';
     let partPath: string = outPath + '.part';
-    let openedFd: fileIo.File | null = null;
     try {
       try {
         fileIo.mkdirSync(rootDir);
@@ -667,7 +1146,6 @@ export class OfflineCacheManager {
         } catch (_e) {
         }
       }
-      openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       let lastPct: number = -1;
       let lastEmitAt: number = 0;
       const speedEst: DownloadSpeedEstimator = new DownloadSpeedEstimator(2200);
@@ -677,12 +1155,13 @@ export class OfflineCacheManager {
           entry.triggerActiveCancel();
         }
       };
-      const reportProgress = (written: number, total: number): void => {
+      const reportProgress = (written: number, total: number, pctOverride?: number): void => {
         const now: number = Date.now();
         entry.writtenBytes = written;
         entry.totalBytes = total;
-        entry.speedBytesPerSec = speedEst.sample(now, written);
-        const pct: number = total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0;
+        entry.speedBytesPerSec = entry.status === 'muxing' ? 0 : speedEst.sample(now, written);
+        const computedPct: number = total > 0 ? Math.max(0, Math.min(99, Math.floor((written * 100) / total))) : 0;
+        const pct: number = pctOverride !== undefined ? Math.max(0, Math.min(99, pctOverride)) : computedPct;
         const changedEnough: boolean = Math.abs(pct - lastPct) >= 1 || lastPct < 0 || (now - lastEmitAt) >= 400;
         entry.progress = pct;
         if (changedEnough) {
@@ -691,19 +1170,36 @@ export class OfflineCacheManager {
           OfflineCacheManager.notifyQueueChanged(false);
         }
       };
-      let dlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
+      const handleStageChange = (stage: 'downloading' | 'muxing'): void => {
+        if (entry.status !== stage) {
+          entry.status = stage;
+          if (stage === 'muxing') {
+            entry.speedBytesPerSec = 0;
+            entry.progress = Math.max(entry.progress, 96);
+          }
+          OfflineCacheManager.notifyQueueChanged(true);
+        }
+      };
+      const handleResolvedQuality = (resolvedQn: number): void => {
+        if (resolvedQn > 0 && entry.actualQn !== resolvedQn) {
+          entry.actualQn = resolvedQn;
+          OfflineCacheManager.notifyQueueChanged(true);
+        }
+      };
+      let dlRes: OfflineMediaDownloadResult = await OfflineCacheManager.downloadBestMediaToFile(
         bvid,
         cid,
         qn,
         epId,
-        openedFd.fd,
+        partPath,
         req.fallbackDurlUrl ?? '',
+        req.preloadedBundle,
         reportProgress,
         (): boolean => entry.cancelled,
-        registerCancel
+        registerCancel,
+        handleStageChange,
+        handleResolvedQuality
       );
-      fileIo.closeSync(openedFd.fd);
-      openedFd = null;
 
       // 若推荐流/合集卡片携带的旧 cid 已失效导致拉流失败，先通过权威详情纠偏 cid 后重试下载
       if (!entry.cancelled && !dlRes.ok && dlRes.statusCode === -1 && epId <= 0 && bvid !== '' && cid > 0) {
@@ -712,10 +1208,7 @@ export class OfflineCacheManager {
           const authCidRes: VideoCidResolution = resolveAuthoritativeVideoCid(authDetail, cid);
           if (shouldRetryStreamWithAuthoritativeCid(cid, authCidRes)) {
             PlayPreloadCache.recordStaleCidRedirect(bvid, cid, authCidRes.cid);
-            try {
-              fileIo.unlinkSync(partPath);
-            } catch (_re) {
-            }
+            OfflineCacheManager.unlinkSafe(partPath);
             cid = authCidRes.cid;
             req.cid = cid;
             entry.key = OfflineCacheManager.keyOf(bvid, cid);
@@ -725,37 +1218,32 @@ export class OfflineCacheManager {
             lastEmitAt = 0;
             speedEst.reset();
             entry.speedBytesPerSec = 0;
-            openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-            dlRes = await OfflineCacheManager.downloadStreamToFd(
+            entry.status = 'downloading';
+            dlRes = await OfflineCacheManager.downloadBestMediaToFile(
               bvid,
               cid,
               qn,
               epId,
-              openedFd.fd,
+              partPath,
               '',
+              undefined,
               reportProgress,
               (): boolean => entry.cancelled,
-              registerCancel
+              registerCancel,
+              handleStageChange,
+              handleResolvedQuality
             );
-            fileIo.closeSync(openedFd.fd);
-            openedFd = null;
           }
         }
       }
 
       if (entry.cancelled || dlRes.statusCode === -2) {
-        try {
-          fileIo.unlinkSync(partPath);
-        } catch (_ue) {
-        }
+        OfflineCacheManager.unlinkSafe(partPath);
         return false;
       }
 
       if (!dlRes.ok || dlRes.bytesWritten <= 0) {
-        try {
-          fileIo.unlinkSync(partPath);
-        } catch (_ue) {
-        }
+        OfflineCacheManager.unlinkSafe(partPath);
         if (notifyIndividually) {
           Toast.err(dlRes.statusCode === -1
             ? '未能获取可离线缓存的视频流'
@@ -764,11 +1252,12 @@ export class OfflineCacheManager {
         return false;
       }
 
-      try {
-        fileIo.unlinkSync(outPath);
-      } catch (_oe) {
-      }
+      OfflineCacheManager.unlinkSafe(outPath);
       fileIo.renameSync(partPath, outPath);
+
+      const finalQn: number = dlRes.actualQn > 0 ? dlRes.actualQn : qn;
+      const finalQualityBadge: string = qualityBadgeText(finalQn);
+      const finalDurationSec: number = durationSec > 0 ? durationSec : dlRes.durationSec;
 
       const savedItem: OfflineCacheItem = {
         bvid: safeBvid,
@@ -776,10 +1265,10 @@ export class OfflineCacheManager {
         title: req.title,
         cover: cover,
         ownerName: req.ownerName,
-        qualityLabel: qualityLabelOf(qn).split(' ')[0],
+        qualityLabel: finalQualityBadge,
         filePath: outPath,
         sizeBytes: dlRes.bytesWritten,
-        durationSec: durationSec,
+        durationSec: finalDurationSec,
         createdAt: Date.now(),
         folderId: folderId,
         subtitleCuesJson: req.subtitleCuesJson ?? '',
@@ -803,7 +1292,7 @@ export class OfflineCacheManager {
             PrefsStore.markOfflineCachesSavedToGallery(gRes.savedKeys);
             if (notifyIndividually) {
               Haptics.success();
-              Toast.ok('已缓存并保存至系统图库（' + Format.bytes(dlRes.bytesWritten) + '）');
+              Toast.ok('已缓存 ' + finalQualityBadge + ' 并保存至系统图库（' + Format.bytes(dlRes.bytesWritten) + '）');
             }
             return true;
           }
@@ -813,27 +1302,18 @@ export class OfflineCacheManager {
           Haptics.success();
           const inBg: boolean = AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true;
           Toast.ok(inBg
-            ? ('已缓存至「' + folderName + '」，返回应用后将保存至图库')
-            : ('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '），正在保存至图库...'));
+            ? ('已缓存 ' + finalQualityBadge + ' 至「' + folderName + '」，返回应用后将保存至图库')
+            : ('已缓存 ' + finalQualityBadge + ' 至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '），正在保存至图库...'));
         }
         return true;
       }
       if (notifyIndividually) {
         Haptics.success();
-        Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '）');
+        Toast.ok('已缓存 ' + finalQualityBadge + ' 至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '）');
       }
       return true;
     } catch (_e) {
-      if (openedFd !== null) {
-        try {
-          fileIo.closeSync(openedFd.fd);
-        } catch (_ce) {
-        }
-      }
-      try {
-        fileIo.unlinkSync(partPath);
-      } catch (_ue) {
-      }
+      OfflineCacheManager.unlinkSafe(partPath);
       if (notifyIndividually && !entry.cancelled) {
         Toast.err('写入本机缓存失败');
       }

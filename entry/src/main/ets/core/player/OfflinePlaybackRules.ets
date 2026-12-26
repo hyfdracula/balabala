@@ -572,6 +572,9 @@ export function parseQualityNumberFromLabel(label: string): number {
   if (upper.indexOf('1080') >= 0) {
     return 80;
   }
+  if (upper.indexOf('720P60') >= 0) {
+    return 74;
+  }
   if (upper.indexOf('720') >= 0) {
     return 64;
   }

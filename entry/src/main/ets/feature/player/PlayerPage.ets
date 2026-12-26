@@ -244,7 +244,7 @@ import {
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
-import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
+import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
 import { AudioHandoffOptions, AudioPlayerManager } from '../../core/player/AudioPlayerManager';
@@ -346,7 +346,15 @@ import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
-import { OfflineCacheManager, OfflineDownloadRequest } from '../../core/storage/OfflineCacheManager';
+import {
+  OfflineCacheManager,
+  OfflineDownloadRequest,
+  OfflineMediaDownloadResult
+} from '../../core/storage/OfflineCacheManager';
+import {
+  buildDownloadSheetQualityOptions,
+  resolveInitialDownloadQuality
+} from '../../core/storage/OfflineCacheQualityRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyVideoNotInterested,
@@ -18024,11 +18032,27 @@ export struct PlayerPage {
       }
     }
     this.newCacheFolderDraft = '';
-    this.downloadQn = cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
-    if (this.downloadQn !== 80 && this.downloadQn !== 64 && this.downloadQn !== 32 && this.downloadQn !== 16) {
-      this.downloadQn = 80;
-    }
+    const availableQualities: number[] = this.resolveDownloadSheetQualities();
+    this.downloadQn = resolveInitialDownloadQuality({
+      defaultCacheQuality: cfg.defaultCacheQuality,
+      currentQuality: this.currentQuality,
+      preferredSessionQuality: this.resolvePreferredSessionQuality(),
+      availableQualities: availableQualities
+    });
     this.downloadSheetOpen = true;
+  }
+
+  private resolveDownloadSheetQualities(): number[] {
+    const cfg: AppSettings = PrefsStore.settings();
+    return buildDownloadSheetQualityOptions(
+      this.streamBundle,
+      cfg.defaultCacheQuality,
+      this.currentQuality,
+      this.resolvePreferredSessionQuality(),
+      this.hasMultiParts() || this.hasSeasonEpisodes(),
+      SafeArea.isDisplayDolbyVisionSupported(),
+      cfg.dolbyVisionMode
+    );
   }
 
   private resolveDownloadFolderName(folderId: string): string {
@@ -18048,7 +18072,12 @@ export struct PlayerPage {
       return this.downloadQn;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    return cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
+    return resolveInitialDownloadQuality({
+      defaultCacheQuality: cfg.defaultCacheQuality,
+      currentQuality: this.currentQuality,
+      preferredSessionQuality: this.resolvePreferredSessionQuality(),
+      availableQualities: this.resolveDownloadSheetQualities()
+    });
   }
 
   private buildPartDownloadReq(pt: VideoPagePart, idx: number): OfflineDownloadRequest {
@@ -18078,6 +18107,7 @@ export struct PlayerPage {
       folderId: folderId,
       folderName: this.resolveDownloadFolderName(folderId),
       fallbackDurlUrl: (isCur && this.streamBundle !== null) ? this.streamBundle.durlFallbackUrl : '',
+      preloadedBundle: (isCur && this.streamBundle !== null) ? this.streamBundle : undefined,
       subtitleCuesJson: (isCur && this.subtitleCues.length > 0) ? JSON.stringify(this.subtitleCues) : ''
     };
   }
@@ -18114,6 +18144,7 @@ export struct PlayerPage {
       folderId: folderId,
       folderName: this.resolveDownloadFolderName(folderId),
       fallbackDurlUrl: (isCur && this.streamBundle !== null) ? this.streamBundle.durlFallbackUrl : '',
+      preloadedBundle: (isCur && this.streamBundle !== null) ? this.streamBundle : undefined,
       subtitleCuesJson: (isCur && this.subtitleCues.length > 0) ? JSON.stringify(this.subtitleCues) : ''
     };
   }
@@ -18151,6 +18182,7 @@ export struct PlayerPage {
       folderId: folderId,
       folderName: this.resolveDownloadFolderName(folderId),
       fallbackDurlUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : '',
+      preloadedBundle: this.streamBundle !== null ? this.streamBundle : undefined,
       subtitleCuesJson: this.subtitleCues.length > 0 ? JSON.stringify(this.subtitleCues) : ''
     };
   }
@@ -18207,11 +18239,12 @@ export struct PlayerPage {
       return;
     }
     this.downloadSheetOpen = false;
-    const qn: number = this.downloadQn;
+    const qn: number = this.resolvedDownloadQn();
     const bvid: string = this.currentBvid;
     const cid: number = this.currentCid;
     const epId: number = this.currentEpId;
     const fallbackUrl: string = this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : '';
+    const bundleSnap: PlayStreamBundle | undefined = this.streamBundle !== null ? this.streamBundle : undefined;
     const fileName: string = this.sanitizeMp4FileName();
     let targetUri: string = '';
     try {
@@ -18231,29 +18264,31 @@ export struct PlayerPage {
 
     this.cachingOffline = true;
     Haptics.tap();
-    Toast.info('开始下载 ' + qualityLabelOf(qn).split(' ')[0] + ' 至所选文件夹...');
+    Toast.info('开始下载 ' + qualityBadgeText(qn) + ' 至所选文件夹...');
     let openedFd: fileIo.File | null = null;
     try {
       openedFd = fileIo.openSync(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      const dlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
+      const dlRes: OfflineMediaDownloadResult = await OfflineCacheManager.downloadBestMediaToTargetFd(
         bvid,
         cid,
         qn,
         epId,
         openedFd.fd,
-        fallbackUrl
+        fallbackUrl,
+        bundleSnap
       );
       fileIo.closeSync(openedFd.fd);
       openedFd = null;
       if (!dlRes.ok || dlRes.bytesWritten <= 0) {
         Toast.err(dlRes.statusCode === -1
           ? '未能获取可下载的视频流'
-          : (dlRes.statusCode > 0 ? ('视频流下载失败（HTTP ' + dlRes.statusCode + '）') : '视频流下载失败，请检查网络后重试'));
+          : (dlRes.statusCode > 0 ? ('视频流下载失败（HTTP ' + String(dlRes.statusCode) + '）') : '视频流下载失败，请检查网络后重试'));
         this.cachingOffline = false;
         return;
       }
+      const savedQnLabel: string = qualityBadgeText(dlRes.actualQn > 0 ? dlRes.actualQn : qn);
       Haptics.success();
-      Toast.ok('已保存至所选文件夹（' + Format.bytes(dlRes.bytesWritten) + '）');
+      Toast.ok('已保存 ' + savedQnLabel + ' 至所选文件夹（' + Format.bytes(dlRes.bytesWritten) + '）');
     } catch (_e) {
       if (openedFd !== null) {
         try {
@@ -18331,6 +18366,7 @@ export struct PlayerPage {
   downloadSheet() {
     PlayerDownloadSheetView({
       downloadQn: this.downloadQn,
+      availableQualities: this.resolveDownloadSheetQualities(),
       cacheFolders: this.cacheFolders,
       selectedFolderId: this.downloadFolderId,
       newCacheFolderDraft: this.newCacheFolderDraft,
