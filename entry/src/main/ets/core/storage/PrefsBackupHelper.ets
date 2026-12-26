@@ -5,6 +5,11 @@ import {
   AudioTrackItem,
   LocalAudioPlaylist
 } from '../../common/Types';
+import {
+  AUDIO_QUEUE_SNAPSHOT_MAX_ITEMS,
+  AudioQueueWindowSlice,
+  sliceAudioQueueWindow
+} from '../player/AudioResumeRules';
 import { normalizeDynLotteryFilterMode } from '../filter/DynamicLotteryRules';
 import {
   AppSettings,
@@ -255,7 +260,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar',
   'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode'
 ];
 
@@ -1155,12 +1160,17 @@ export function parseAudioQueueSnapshotJson(raw: string): AudioQueueSnapshot | n
     if (snap === null || typeof snap !== 'object' || !Array.isArray(snap.queue) || snap.queue.length === 0) {
       return null;
     }
+    const parsedDurMs: number = (typeof snap.durationMs === 'number' && Number.isFinite(snap.durationMs) && snap.durationMs > 0)
+      ? Math.floor(snap.durationMs)
+      : 0;
     return {
       queue: snap.queue,
       index: typeof snap.index === 'number' ? Math.max(0, Math.min(snap.queue.length - 1, Math.floor(snap.index))) : 0,
       positionMs: typeof snap.positionMs === 'number' && snap.positionMs > 0 ? Math.floor(snap.positionMs) : 0,
       loopMode: (snap.loopMode === 'single' || snap.loopMode === 'random' || snap.loopMode === 'list') ? snap.loopMode : 'list',
-      speed: typeof snap.speed === 'number' && snap.speed >= 0.5 && snap.speed <= 2.0 ? snap.speed : 1.0
+      speed: typeof snap.speed === 'number' && snap.speed >= 0.5 && snap.speed <= 2.0 ? snap.speed : 1.0,
+      videoReturnMode: snap.videoReturnMode === true ? true : undefined,
+      durationMs: parsedDurMs > 0 ? parsedDurMs : undefined
     };
   } catch (_e) {
     return null;
@@ -1168,14 +1178,18 @@ export function parseAudioQueueSnapshotJson(raw: string): AudioQueueSnapshot | n
 }
 
 export function serializeAudioQueueSnapshot(snap: AudioQueueSnapshot): string {
-  const cappedQueue: AudioTrackItem[] = snap.queue.length > 100 ? snap.queue.slice(0, 100) : snap.queue;
-  const clampedIdx: number = Math.max(0, Math.min(cappedQueue.length - 1, snap.index));
+  const win: AudioQueueWindowSlice = sliceAudioQueueWindow(snap.queue, snap.index, AUDIO_QUEUE_SNAPSHOT_MAX_ITEMS);
+  const cleanDurMs: number = (snap.durationMs !== undefined && Number.isFinite(snap.durationMs) && snap.durationMs > 0)
+    ? Math.floor(snap.durationMs)
+    : 0;
   const cleanSnap: AudioQueueSnapshot = {
-    queue: cappedQueue,
-    index: clampedIdx,
+    queue: win.queue,
+    index: win.index,
     positionMs: Math.max(0, Math.floor(snap.positionMs)),
     loopMode: snap.loopMode,
-    speed: snap.speed
+    speed: snap.speed,
+    videoReturnMode: snap.videoReturnMode === true ? true : undefined,
+    durationMs: cleanDurMs > 0 ? cleanDurMs : undefined
   };
   return JSON.stringify(cleanSnap);
 }

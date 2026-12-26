@@ -52,6 +52,12 @@ import {
   storyCompleteModeSummary
 } from './StoryFeedRules';
 import { storyBuildSideGestureHintText } from './StoryGestureRules';
+import {
+  STORY_CARD_HERO_TRANSITION_DEFAULT,
+  storyCardHeroMorePillText,
+  storyCardHeroStatusSubtitle,
+  storyCardHeroToggleToast
+} from './StoryCardHeroPolicy';
 import { StoryMediaQuickModel } from './StoryMediaControlController';
 
 /** Story 抽屉快捷「加入稍后再看」（向后兼容导出） */
@@ -159,6 +165,8 @@ export struct StoryMoreSheetView {
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink(StorageKeys.STORY_AUTO_ALL_VIDEOS) storyAutoAllVideos: boolean = false;
+  @StorageLink('longTakeTransitionOn') longTakeTransitionOn: boolean = true;
+  @StorageLink(StorageKeys.STORY_CARD_HERO_TRANSITION) storyCardHeroTransition: boolean = STORY_CARD_HERO_TRANSITION_DEFAULT;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
 
@@ -979,6 +987,46 @@ export struct StoryMoreSheetView {
             PrefsStore.saveSettings(nextCfg);
             Haptics.toggle(nextOn);
             Toast.ok(upd.toastText);
+          })
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+              .fontSize(17)
+              .fontColor([(this.longTakeTransitionOn && this.storyCardHeroTransition) ? Tokens.accent : Tokens.dim])
+            Column({ space: 1 }) {
+              Text('进入时封面展开过渡')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(storyCardHeroStatusSubtitle(this.longTakeTransitionOn, this.storyCardHeroTransition))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(storyCardHeroMorePillText(this.longTakeTransitionOn, this.storyCardHeroTransition))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor((this.longTakeTransitionOn && this.storyCardHeroTransition) ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor((this.longTakeTransitionOn && this.storyCardHeroTransition) ? Tokens.accent : Tokens.surface)
+          }
+          .id('story_more_card_hero_toggle')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .opacity(this.longTakeTransitionOn ? 1 : 0.72)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const nextOn: boolean = !this.storyCardHeroTransition;
+            const nextCfg: AppSettings = PrefsStore.settings();
+            nextCfg.storyCardHeroTransition = nextOn;
+            PrefsStore.saveSettings(nextCfg);
+            Haptics.toggle(nextOn);
+            Toast.ok(storyCardHeroToggleToast(this.longTakeTransitionOn, nextOn));
           })
 
           Divider()

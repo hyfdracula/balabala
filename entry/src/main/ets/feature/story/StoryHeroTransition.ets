@@ -5,6 +5,15 @@ import { Motion } from '../../common/Motion';
 import { avToBv } from '../../core/net/Md5';
 import { computeVideoRenderBox, VideoRenderBox } from '../../core/player/PlaybackTransport';
 
+export {
+  STORY_CARD_HERO_TRANSITION_DEFAULT,
+  normalizeStoryCardHeroTransition,
+  storyCardHeroMorePillText,
+  storyCardHeroStatusSubtitle,
+  storyCardHeroToggleToast,
+  storyShouldUseCardHeroTransition
+} from './StoryCardHeroPolicy';
+
 export const STORY_HERO_MODE_NONE: string = 'none';
 export const STORY_HERO_MODE_ORB: string = 'orb';
 export const STORY_HERO_MODE_CARD: string = 'card';

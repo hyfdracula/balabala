@@ -3,9 +3,11 @@
  * - direct（默认，延续 #271 既有默认行为）：去阻尼 1:1 轻滑过阈值即刻切换，边界保留提示；
  * - damped（原版阻尼预览）：保留弹性阻尼与边缘「上一位 / 下一位」液态玻璃图标浮标，松手切换、拉回取消；
  * - follow（#351/#465 卡片跟手平滑接续）：当前与相邻 UP 动态页左右紧贴接续、1:1 随手指连续平移，
- *   双槽原地晋升零闪烁、去除震感反馈、去除边界橡皮筋回弹与弹簧过冲。
+ *   双槽原地晋升零闪烁、去除震感反馈、去除边界橡皮筋回弹与弹簧过冲；
+ * - swiper（#680 原生无阻滑屏）：采用与首页「推荐 / 热门」一致的原生 Swiper + cachedCount(1) 独立分页容器，
+ *   零自定义 PanGesture 起手死区、C++ 渲染线程 120Hz 跟手与初速度继承弹簧物理、保留各 UP 独立滚动位置。
  */
-export type DynamicSwipeMode = 'direct' | 'damped' | 'follow';
+export type DynamicSwipeMode = 'direct' | 'damped' | 'follow' | 'swiper';
 
 export type FollowCommitCacheAction = 'use_cache' | 'use_stale_and_refresh' | 'keep_empty' | 'fetch_loading';
 export type DynamicSlotViewPhase = 'skeleton' | 'spinner' | 'empty' | 'list';
@@ -13,10 +15,16 @@ export type DynamicSlotViewPhase = 'skeleton' | 'spinner' | 'empty' | 'list';
 export const DYN_SWIPE_DIRECT: DynamicSwipeMode = 'direct';
 export const DYN_SWIPE_DAMPED: DynamicSwipeMode = 'damped';
 export const DYN_SWIPE_FOLLOW: DynamicSwipeMode = 'follow';
+export const DYN_SWIPE_SWIPER: DynamicSwipeMode = 'swiper';
 export const DYN_FOLLOW_SKELETON_MAX_MS: number = 1800;
 export const DYN_FOLLOW_LOADING_WATCHDOG_MS: number = 8000;
 export const DYN_EMPTY_CACHE_TTL_MS: number = 20000;
 export const DYN_DRAG_PREWARM_CANCEL_SLOP_VP: number = 10;
+export const DYN_SWIPER_EDGE_GUARD_VP: number = 24;
+export const DYN_SWIPER_DIR_RATIO: number = 1.2;
+export const DYN_SWIPER_PREFETCH_OFFSET_VP: number = 6;
+export const DYN_SWIPER_CLICK_GUARD_MS: number = 200;
+export const DYN_SWIPER_LOAD_MORE_LOOKAHEAD: number = 3;
 
 export interface DynamicWindowSliceMetrics {
   startIdx: number;
@@ -94,13 +102,25 @@ export function normalizeDynamicSwipeMode(
   rawMode: string | undefined | null,
   legacyDirectSwitch: boolean = true
 ): DynamicSwipeMode {
-  if (rawMode === DYN_SWIPE_DIRECT || rawMode === DYN_SWIPE_DAMPED || rawMode === DYN_SWIPE_FOLLOW) {
+  if (
+    rawMode === DYN_SWIPE_DIRECT ||
+    rawMode === DYN_SWIPE_DAMPED ||
+    rawMode === DYN_SWIPE_FOLLOW ||
+    rawMode === DYN_SWIPE_SWIPER
+  ) {
     return rawMode;
   }
   return legacyDirectSwitch ? DYN_SWIPE_DIRECT : DYN_SWIPE_DAMPED;
 }
 
+export function isDynamicNativeSwiperMode(mode: DynamicSwipeMode): boolean {
+  return mode === DYN_SWIPE_SWIPER;
+}
+
 export function dynamicSwipeModeShortLabel(mode: DynamicSwipeMode): string {
+  if (mode === DYN_SWIPE_SWIPER) {
+    return '无阻滑屏';
+  }
   if (mode === DYN_SWIPE_FOLLOW) {
     return '卡片跟手';
   }
@@ -111,6 +131,9 @@ export function dynamicSwipeModeShortLabel(mode: DynamicSwipeMode): string {
 }
 
 export function dynamicSwipeModeSubtitle(mode: DynamicSwipeMode): string {
+  if (mode === DYN_SWIPE_SWIPER) {
+    return '采用同首页推荐/热门的原生滑屏分页，完全无阻顺滑切 UP 并保留各自滚动位置';
+  }
   if (mode === DYN_SWIPE_FOLLOW) {
     return '相邻 UP 动态卡片左右紧贴接续，1:1 随手指平滑切换，无震感与回弹';
   }
@@ -121,6 +144,9 @@ export function dynamicSwipeModeSubtitle(mode: DynamicSwipeMode): string {
 }
 
 export function dynamicSwipeModeToastFeedback(mode: DynamicSwipeMode): string {
+  if (mode === DYN_SWIPE_SWIPER) {
+    return '已切换为「原生无阻滑屏（同首页手感）」';
+  }
   if (mode === DYN_SWIPE_FOLLOW) {
     return '已切换为「卡片跟手平滑滑动」';
   }
@@ -128,6 +154,113 @@ export function dynamicSwipeModeToastFeedback(mode: DynamicSwipeMode): string {
     return '已切换为「阻尼预览与松手切换」';
   }
   return '已切换为「去阻尼直接切换」';
+}
+
+/**
+ * 原生 Swiper 模式的横向手势仲裁（对齐 HomeTabPage / FavoritesTabSwipeHelper）：
+ * - 弹层打开或起手在横向直播条内时拒绝，避免抢占内部横滑；
+ * - 屏幕左右 24vp 留给系统侧滑返回手势；
+ * - 仅当纵向位移明显占优（absX < absY * 1.2）时让位于竖向滚动，横向起手零额外死区。
+ */
+export function shouldRejectDynamicSwiperPan(
+  startX: number | null,
+  winWidthVp: number,
+  offsetX: number,
+  offsetY: number,
+  overlayBlocked: boolean,
+  horizBarBlocked: boolean
+): boolean {
+  if (overlayBlocked || horizBarBlocked) {
+    return true;
+  }
+  const safeWidth: number = (Number.isFinite(winWidthVp) && winWidthVp > 100) ? winWidthVp : 390;
+  if (startX !== null && Number.isFinite(startX)) {
+    if (startX < DYN_SWIPER_EDGE_GUARD_VP || startX > (safeWidth - DYN_SWIPER_EDGE_GUARD_VP)) {
+      return true;
+    }
+  }
+  const absX: number = Number.isFinite(offsetX) ? Math.abs(offsetX) : 0;
+  const absY: number = Number.isFinite(offsetY) ? Math.abs(offsetY) : 0;
+  if ((absX > 0 || absY > 0) && absX < absY * DYN_SWIPER_DIR_RATIO) {
+    return true;
+  }
+  return false;
+}
+
+/** 根据 Swiper 实时拖拽偏移解析待预取的相邻页索引（-1 表示未达阈值或已在边界） */
+export function resolveDynamicSwiperPrefetchTarget(
+  currentIdx: number,
+  currentOffset: number,
+  totalPages: number
+): number {
+  if (!Number.isFinite(currentIdx) || !Number.isFinite(currentOffset) || !Number.isFinite(totalPages)) {
+    return -1;
+  }
+  const safeTotal: number = Math.floor(totalPages);
+  if (safeTotal <= 1) {
+    return -1;
+  }
+  const safeIdx: number = Math.max(0, Math.min(safeTotal - 1, Math.floor(currentIdx)));
+  if (currentOffset < -DYN_SWIPER_PREFETCH_OFFSET_VP && (safeIdx + 1) < safeTotal) {
+    return safeIdx + 1;
+  }
+  if (currentOffset > DYN_SWIPER_PREFETCH_OFFSET_VP && (safeIdx - 1) >= 0) {
+    return safeIdx - 1;
+  }
+  return -1;
+}
+
+/** 编程跨页切换期间屏蔽 Swiper 中间页回调，避免顶部 UP 选中高亮闪跳 */
+export function shouldAcceptDynamicSwiperTarget(programmaticTargetIdx: number, candidateIdx: number): boolean {
+  if (programmaticTargetIdx < 0) {
+    return true;
+  }
+  return candidateIdx === programmaticTargetIdx;
+}
+
+/** 跨 2 页及以上编程切 UP 时启用 SwiperAnimationMode.FAST_ANIMATION */
+export function shouldUseFastDynamicSwiperAnimation(fromIdx: number, targetIdx: number): boolean {
+  if (!Number.isFinite(fromIdx) || !Number.isFinite(targetIdx)) {
+    return false;
+  }
+  return Math.abs(targetIdx - fromIdx) > 1;
+}
+
+/** 拖拽中或滑屏结束 200ms 内阻断卡片误触点击 */
+export function isDynamicSwiperClickBlocked(swiperDragging: boolean, lastSwipeEndAt: number, nowMs: number): boolean {
+  if (swiperDragging) {
+    return true;
+  }
+  if (!Number.isFinite(lastSwipeEndAt) || !Number.isFinite(nowMs) || lastSwipeEndAt <= 0 || nowMs < lastSwipeEndAt) {
+    return false;
+  }
+  return (nowMs - lastSwipeEndAt) < DYN_SWIPER_CLICK_GUARD_MS;
+}
+
+/** 根据当前选中的 mid 在更新后的 UP 列表中定位新的 Swiper 页索引（0 = 全部动态） */
+export function resolveDynamicSwiperSyncIndex(selectedMid: number, upMids: number[]): number {
+  if (!Number.isFinite(selectedMid) || selectedMid <= 0) {
+    return 0;
+  }
+  for (let i = 0; i < upMids.length; i++) {
+    if (upMids[i] === selectedMid) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+/** 滑至 UP 列表尾段（距末位 3 位以内）时提前续拉更多关注 UP */
+export function shouldLoadMoreUpsForSwiperIndex(
+  targetIdx: number,
+  upCount: number,
+  upHasMore: boolean,
+  loadingMoreUps: boolean
+): boolean {
+  if (!upHasMore || loadingMoreUps || !Number.isFinite(upCount) || upCount <= 0 || !Number.isFinite(targetIdx)) {
+    return false;
+  }
+  return Math.floor(targetIdx) >= Math.max(1, Math.floor(upCount) - DYN_SWIPER_LOAD_MORE_LOOKAHEAD);
 }
 
 export function resolveDynamicSwipeTarget(selectedUpIdx: number, upCount: number, dir: number): number {
@@ -478,7 +611,7 @@ export function evaluateDynamicSwipeDrag(
   const safeX: number = Number.isFinite(rawX) ? rawX : 0;
   const safeStride: number = resolveFollowPageStrideVp(strideVp, 390);
   const absX: number = Math.abs(safeX);
-  if (absX < 3) {
+  if (mode === DYN_SWIPE_SWIPER || absX < 3) {
     return {
       dragOffsetX: 0,
       dragDirection: 0,
@@ -613,6 +746,17 @@ export function evaluateDynamicSwipeRelease(
   const safeVx: number = Number.isFinite(velocityX) ? velocityX : 0;
   const safeCurDrag: number = Number.isFinite(curDragX) ? curDragX : 0;
   const safeStride: number = resolveFollowPageStrideVp(strideVp, 390);
+  if (mode === DYN_SWIPE_SWIPER) {
+    return {
+      commit: false,
+      targetIdx: -1,
+      dir: 0,
+      finalDragOffsetX: 0,
+      snapDurationMs: 0,
+      legacyFromDragX: 0,
+      playHaptic: false
+    };
+  }
   const dir: number = safeX < -4 ? 1 : (safeX > 4 ? -1 : prevDir);
   const targetIdx: number = resolveDynamicSwipeTarget(selectedUpIdx, upCount, dir);
   const revThreshold: number = mode === DYN_SWIPE_FOLLOW ? 220 : 260;

@@ -16,6 +16,7 @@ import {
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
+  DYN_SWIPE_SWIPER,
   DynamicSwipeMode,
   dynamicSwipeModeShortLabel,
   dynamicSwipeModeSubtitle,
@@ -186,6 +187,11 @@ const DYN_SWIPE_MODE_OPTS: PickOption[] = [
     id: DYN_SWIPE_FOLLOW,
     label: '卡片跟手接续滑动（官方风格）',
     desc: '相邻 UP 动态卡片左右紧贴接续，1:1 随手指平滑切换，无震感与吸附回弹'
+  },
+  {
+    id: DYN_SWIPE_SWIPER,
+    label: '原生无阻滑屏（同首页手感）',
+    desc: '采用与首页推荐/热门相同的原生滑屏分页，零起手阻滞、预挂载相邻 UP 动态并保留各自滚动位置'
   }
 ];
 

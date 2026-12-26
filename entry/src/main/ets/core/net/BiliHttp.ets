@@ -972,7 +972,7 @@ export class BiliHttp {
     await BiliHttp.ensureBuvid();
     const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
     const res: HttpJsonResult = await BiliHttp.getJson(urlOrPath, signed, extraHeaders);
-    if (!res.ok && (res.code === -352 || res.code === -403)) {
+    if (!res.ok && (res.code === -352 || res.code === -403 || res.code === -400 || res.statusCode === 412)) {
       await BiliHttp.getWbiMixinKey(true);
       const retrySigned: Record<string, string> = await BiliHttp.signWbiParams(params);
       return BiliHttp.getJson(urlOrPath, retrySigned, extraHeaders);

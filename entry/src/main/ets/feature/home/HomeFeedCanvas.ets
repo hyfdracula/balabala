@@ -2557,7 +2557,9 @@ export struct HomeFeedCanvas {
               }
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
                 ForEach(this.visibleBangumiIndices(), (bIdx: number) => {
-                  Column({ space: 5 }) {
+                  // 外层独立容器专门承载番剧卡入场绽放 scale/opacity/translate，与内层 clickEffect 彻底隔离（#678 同款全仓收口）
+                  Stack() {
+                    Column({ space: 5 }) {
                     Stack({ alignContent: Alignment.BottomStart }) {
                       Image(this.bangumis[bIdx].cover)
                         .id('hl_home_bgm_' + this.bangumis[bIdx].seasonId + '_' + this.subIdNum)
@@ -2620,9 +2622,26 @@ export struct HomeFeedCanvas {
                       .maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
+                    }
+                    .width('100%')
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                    .onTouch((ev: TouchEvent) => {
+                      if (bIdx < this.bangumis.length) {
+                        const bm: BangumiCardItem = this.bangumis[bIdx];
+                        this.touchPrewarm.handleBangumiTouch(ev, bm.seasonId, bm.epId);
+                      }
+                    })
+                    .onClick(() => {
+                      if (bIdx < this.bangumis.length) {
+                        const bm: BangumiCardItem = this.bangumis[bIdx];
+                        Haptics.tap();
+                        this.openBangumi(bm, 'hl_home_bgm_' + bm.seasonId + '_' + this.subIdNum);
+                      }
+                    })
                   }
                   .width(this.bangumiItemWidthPercent())
                   .padding({ left: 4, right: 4, bottom: 12 })
+                  .animation(null)
                   .opacity((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered) ? 0 : 1)
                   .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
                     ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
@@ -2640,20 +2659,6 @@ export struct HomeFeedCanvas {
                   .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
                     ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
                     : null)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                  .onTouch((ev: TouchEvent) => {
-                    if (bIdx < this.bangumis.length) {
-                      const bm: BangumiCardItem = this.bangumis[bIdx];
-                      this.touchPrewarm.handleBangumiTouch(ev, bm.seasonId, bm.epId);
-                    }
-                  })
-                  .onClick(() => {
-                    if (bIdx < this.bangumis.length) {
-                      const bm: BangumiCardItem = this.bangumis[bIdx];
-                      Haptics.tap();
-                      this.openBangumi(bm, 'hl_home_bgm_' + bm.seasonId + '_' + this.subIdNum);
-                    }
-                  })
                 }, (bIdx: number) => bIdx < this.bangumis.length ? ('bgm_' + this.bangumis[bIdx].seasonId + '_' + this.subIdNum) : ('bgm_empty_' + bIdx))
               }
               .width('100%')

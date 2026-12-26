@@ -318,6 +318,7 @@ export struct PlayerIntroTabView {
   @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop @Watch('syncRelatedSource') relatedCols: number = 1;
   @Prop relatedEntered: boolean = false;
+  @Prop relatedBloomActive: boolean = false;
   @Prop panelWinW: number = 390;
   @Prop isCompactSplit: boolean = false;
   @Prop isWideSplit: boolean = false;
@@ -2729,7 +2730,7 @@ export struct PlayerIntroTabView {
                 flatContinuous: this.introLayout().relatedRowFlat,
                 flatPadH: this.introLayout().relatedRowPadH,
                 flatPadV: this.introLayout().relatedRowPadV,
-                enableBloom: row.rowIndex < 6,
+                enableBloom: this.relatedBloomActive && row.rowIndex < 6,
                 entered: this.relatedEntered,
                 distanceVp: row.rowIndex * 76,
                 onOpen: (v: VideoCardItem) => {
@@ -2754,7 +2755,7 @@ export struct PlayerIntroTabView {
                       flatContinuous: this.introLayout().relatedRowFlat,
                       flatPadH: this.introLayout().multiColItemPadH,
                       flatPadV: this.introLayout().relatedRowPadV,
-                      enableBloom: (row.rowIndex * row.cols + cIdx) < 8,
+                      enableBloom: this.relatedBloomActive && (row.rowIndex * row.cols + cIdx) < 8,
                       entered: this.relatedEntered,
                       distanceVp: (row.rowIndex * row.cols + cIdx) * 68,
                       onOpen: (v: VideoCardItem) => {
@@ -2826,6 +2827,7 @@ export struct PlayerRelatedTabView {
   @Prop @Watch('syncRelatedSource') relatedDataRev: number = 0;
   @Prop isCompactSplit: boolean = false;
   @Prop relatedEntered: boolean = false;
+  @Prop relatedBloomActive: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
   @Prop preloadReady: boolean = true;
@@ -2873,7 +2875,7 @@ export struct PlayerRelatedTabView {
             flatContinuous: this.relatedLayout().relatedRowFlat,
             flatPadH: this.relatedLayout().relatedRowPadH,
             flatPadV: this.relatedLayout().relatedRowPadV,
-            enableBloom: row.rowIndex < 6,
+            enableBloom: this.relatedBloomActive && row.rowIndex < 6,
             entered: this.relatedEntered,
             distanceVp: row.rowIndex * 76,
             onOpen: (v: VideoCardItem) => {

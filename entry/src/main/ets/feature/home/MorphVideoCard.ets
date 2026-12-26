@@ -1054,7 +1054,9 @@ export struct MorphVideoCard {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      // 单树常驻卡片主体（承载视觉样式、空间绽放与点击轻弹）
+      // 中间独立绽放容器专门承载条目入场 opacity/scale/translate 动画，与内层卡片 clickEffect 触控回弹彻底隔离（#678 同款全仓收口）
+      Stack({ alignContent: Alignment.TopStart }) {
+      // 单树常驻卡片主体（承载视觉样式与点击轻弹）
       Stack({ alignContent: Alignment.TopStart }) {
         // 1. 常驻封面容器（在左侧 148x92 缩略图与顶部全宽封面之间无缝飞移形变）
         Stack({ alignContent: Alignment.BottomStart }) {
@@ -1448,18 +1450,6 @@ export struct MorphVideoCard {
       .border(this.cardShellBorder())
       .shadow(this.homeCardBox().showShadow ? Mat.feedCardShadow(this.hdsOn, this.pal) : undefined)
       .clip(true)
-      .opacity(this.isCardRevealed() ? 1 : 0)
-      .animation(this.isAnimatingEnter()
-        ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
-      .scale({
-        x: this.isCardRevealed() ? 1 : this.enterStartScale(),
-        y: this.isCardRevealed() ? 1 : this.enterStartScale()
-      })
-      .translate({ y: this.isCardRevealed() ? 0 : this.enterStartLift() })
-      .animation(this.isAnimatingEnter()
-        ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.homeCardBox().showCardChrome ? 0.96 : 0.985 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -1483,6 +1473,22 @@ export struct MorphVideoCard {
         this.captureCoverForPlayer(this.homeCardBox().coverTopRadius);
         this.onOpen(this.item, this.geoKey());
       })
+      }
+      .width('100%')
+      .height('100%')
+      .animation(null)
+      .opacity(this.isCardRevealed() ? 1 : 0)
+      .animation(this.isAnimatingEnter()
+        ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
+        : null)
+      .scale({
+        x: this.isCardRevealed() ? 1 : this.enterStartScale(),
+        y: this.isCardRevealed() ? 1 : this.enterStartScale()
+      })
+      .translate({ y: this.isCardRevealed() ? 0 : this.enterStartLift() })
+      .animation(this.isAnimatingEnter()
+        ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
+        : null)
     }
     .position({ x: this.currentRect().x, y: this.currentRect().y })
     .width(this.currentRect().w)

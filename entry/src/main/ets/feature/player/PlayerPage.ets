@@ -361,6 +361,15 @@ import {
   filterListAfterNotInterested,
   VideoNotInterestedReason
 } from '../home/VideoCardView';
+import {
+  clearRelatedBloomSurface,
+  isRelatedBloomTargetActiveFor,
+  RelatedBloomTarget,
+  resolveRelatedBloomSettleMs,
+  resolveRelatedLoadBloomTarget,
+  resolveRelatedTabSwitchBloomTarget,
+  shouldSettleRelatedBloomOnScroll
+} from './PlayerRelatedBloomPolicy';
 import { setNotInterestedAutoNextPref } from '../home/VideoCardLayoutHelper';
 import {
   buildPlayerFeedbackCard,
@@ -1359,6 +1368,7 @@ export struct PlayerPage {
   @State private moreSheetOpen: boolean = false;
   @State private dafeiyuToolboxToggleTick: number = 0;
   @State private relatedEntered: boolean = true;
+  @State private relatedBloomTarget: RelatedBloomTarget = '';
   @State private castSheetOpen: boolean = false;
   @State private castSessionReady: boolean = false;
   @State private castState: CastStateSnapshot = CastManager.shared().snapshot();
@@ -1912,7 +1922,7 @@ export struct PlayerPage {
       this.flushPendingSecondaryLoads();
     }
     if (!suppressRelatedAnim && targetId === 'related' && this.related.length > 0) {
-      this.triggerRelatedEnterAnim(60);
+      this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
     }
     if (targetId === 'ai') {
       this.maybeAutoLoadAiSummary();
@@ -2030,7 +2040,7 @@ export struct PlayerPage {
         this.flushPendingSecondaryLoads();
       }
       if (!suppressRelatedAnimAndReset && this.activeTab === 'related' && this.related.length > 0) {
-        this.triggerRelatedEnterAnim(60);
+        this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
       }
       if (this.activeTab === 'ai') {
         this.maybeAutoLoadAiSummary();
@@ -2218,16 +2228,59 @@ export struct PlayerPage {
     }
   }
 
-  private triggerRelatedEnterAnim(delayMs: number = 72): void {
+  private settleRelatedBloomImmediately(): void {
     this.sessionScope.cancelSession('session.relatedEnter');
-    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || Motion.isEnterSuppressed()) {
+    this.sessionScope.cancelSession('session.relatedBloomEnd');
+    if (!this.relatedEntered) {
+      this.relatedEntered = true;
+    }
+    if (this.relatedBloomTarget !== '') {
+      this.relatedBloomTarget = '';
+    }
+  }
+
+  private settleRelatedBloomSurfaceOnScroll(surface: 'intro' | 'related', yOffset: number): void {
+    if (!shouldSettleRelatedBloomOnScroll(this.relatedBloomTarget, surface, yOffset)) {
+      return;
+    }
+    const nextTarget: RelatedBloomTarget = clearRelatedBloomSurface(this.relatedBloomTarget, surface);
+    if (nextTarget === '') {
+      this.settleRelatedBloomImmediately();
+    } else {
+      this.relatedBloomTarget = nextTarget;
+    }
+  }
+
+  private triggerRelatedEnterAnim(delayMs: number = 72, target?: RelatedBloomTarget): void {
+    this.sessionScope.cancelSession('session.relatedEnter');
+    this.sessionScope.cancelSession('session.relatedBloomEnd');
+    const resolvedTarget: RelatedBloomTarget = target !== undefined
+      ? target
+      : resolveRelatedLoadBloomTarget(
+        this.isFullscreen,
+        this.isBottomDualColumnPanel(),
+        this.activeTab,
+        this.effectiveDualRightTab(),
+        this.introScrollOffsetY,
+        this.relatedTabScrollOffsetY
+      );
+    if (resolvedTarget === '' || !Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || Motion.isEnterSuppressed()) {
+      this.relatedBloomTarget = '';
       this.relatedEntered = true;
       return;
     }
+    this.relatedBloomTarget = resolvedTarget;
     this.relatedEntered = false;
     this.sessionScope.scheduleSession('session.relatedEnter', delayMs, () => {
       if (!this.pageDisposed) {
         this.relatedEntered = true;
+      }
+    });
+    const settleMs: number = delayMs + resolveRelatedBloomSettleMs(Motion.speedFactor(this.animationSpeed));
+    this.sessionScope.scheduleSession('session.relatedBloomEnd', settleMs, () => {
+      if (!this.pageDisposed) {
+        this.relatedEntered = true;
+        this.relatedBloomTarget = '';
       }
     });
   }
@@ -3959,6 +4012,8 @@ export struct PlayerPage {
         if (deferredRelated.length > 0 && !this.isFullscreen) {
           if (skipRelEnterAnim) {
             this.sessionScope.cancelSession('session.relatedEnter');
+            this.sessionScope.cancelSession('session.relatedBloomEnd');
+            this.relatedBloomTarget = '';
             this.relatedEntered = true;
           } else {
             this.triggerRelatedEnterAnim(72);
@@ -4749,6 +4804,7 @@ export struct PlayerPage {
     this.isBuffering = true;
     this.playError = '';
     this.silentPausedByDoubleTap = false;
+    this.settleRelatedBloomImmediately();
     this.detail = null;
     this.related = [];
     this.streamBundle = null;
@@ -12181,6 +12237,8 @@ export struct PlayerPage {
     overrideStartMs: number = -1
   ): Promise<void> {
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.relatedBloomTarget = '';
+    this.relatedEntered = true;
     this.clearAutoNextBanner();
     this.cancelKeyboardRightHold(true);
     this.videoSessionSeq = sessionSeq;
@@ -13126,6 +13184,7 @@ export struct PlayerPage {
   private applyRestoredPipSnapshot(snap: PlayerPipSessionSnapshot, cfg: AppSettings): void {
     this.detail = snap.detail;
     this.related = snap.related.slice();
+    this.relatedBloomTarget = '';
     this.relatedEntered = this.related.length > 0;
     this.restoredRelatedBvid = this.related.length > 0 ? snap.bvid : '';
     this.comments = HomeFilterEngine.filterLocalBlockedComments(snap.comments.slice());
@@ -13233,6 +13292,7 @@ export struct PlayerPage {
       void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
         if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
           this.related = list;
+          this.relatedBloomTarget = '';
           this.relatedEntered = list.length > 0;
         }
       });
@@ -13434,6 +13494,8 @@ export struct PlayerPage {
     }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.relatedBloomTarget = '';
+    this.relatedEntered = true;
     this.clearAutoNextBanner();
     this.cancelKeyboardRightHold(true);
     this.videoSessionSeq = sessionSeq;
@@ -15282,11 +15344,14 @@ export struct PlayerPage {
     // 立即零重拉还原上一视频的相关推荐快照并保持卡片稳态可见：
     // 消除此前“先清空再错峰回填 -> 被 clearPendingSecondaryLoads 误清 -> 二次拉网重排并丢失原推荐卡片”的卡顿与刷丢问题
     this.sessionScope.cancelSession('session.relatedEnter');
+    this.sessionScope.cancelSession('session.relatedBloomEnd');
+    this.relatedBloomTarget = '';
     if (hasRestoredRelated) {
       this.relatedEntered = true;
       this.related = entry.relatedSnapshot.slice();
       this.restoredRelatedBvid = entry.bvid;
     } else {
+      this.relatedEntered = true;
       this.related = [];
       this.restoredRelatedBvid = '';
     }
@@ -15442,6 +15507,7 @@ export struct PlayerPage {
     };
     this.likeCount = 0;
     this.shareCount = 0;
+    this.settleRelatedBloomImmediately();
     this.related = [];
     this.restoredRelatedBvid = '';
     this.clearOwnerCardStats();
@@ -15674,6 +15740,7 @@ export struct PlayerPage {
     this.detail = buildStubDetailForCard(item, targetBvid);
     this.likeCount = item.likeCount;
     this.shareCount = 0;
+    this.settleRelatedBloomImmediately();
     this.related = [];
     this.restoredRelatedBvid = '';
     if (item.ownerMid > 0 && item.ownerMid !== this.ownerStatsMid) {
@@ -23318,6 +23385,7 @@ export struct PlayerPage {
       relatedDataRev: this.panelData.syncRelated(this.related),
       relatedCols: isDual ? 1 : this.panelMetrics.relatedCols,
       relatedEntered: this.relatedEntered,
+      relatedBloomActive: !this.isFullscreen && isRelatedBloomTargetActiveFor(this.relatedBloomTarget, 'intro'),
       panelWinW: this.panelMetrics.winW,
       isCompactSplit: isDual ? this.isCompactDualLeft() : this.panelMetrics.compactSplit,
       isWideSplit: isDual ? true : this.panelMetrics.wideSplit,
@@ -23457,6 +23525,7 @@ export struct PlayerPage {
       },
       onIntroScroll: (yOffset: number) => {
         this.introScrollOffsetY = Number.isFinite(yOffset) && yOffset > 0 ? yOffset : 0;
+        this.settleRelatedBloomSurfaceOnScroll('intro', this.introScrollOffsetY);
         const sc: boolean = yOffset > 140;
         if (sc !== this.introScrolled) {
           this.introScrolled = sc;
@@ -23635,6 +23704,7 @@ export struct PlayerPage {
       relatedDataRev: this.panelData.syncRelated(this.related),
       isCompactSplit: isDual ? this.isCompactDualRight() : this.panelMetrics.compactSplit,
       relatedEntered: this.relatedEntered,
+      relatedBloomActive: !this.isFullscreen && isRelatedBloomTargetActiveFor(this.relatedBloomTarget, 'related'),
       contentTopPad: this.playerPanelContentTopPadFor('related'),
       bottomInset: this.panelMetrics.bottomInset,
       preloadReady: this.heroPanelPreloadReady,
@@ -23651,6 +23721,7 @@ export struct PlayerPage {
       },
       onRelatedScroll: (yOffset: number) => {
         this.relatedTabScrollOffsetY = Number.isFinite(yOffset) && yOffset > 0 ? yOffset : 0;
+        this.settleRelatedBloomSurfaceOnScroll('related', this.relatedTabScrollOffsetY);
       },
       shouldBlockScrollForStageDrag: (scrollOffset: number, scrollSource: ScrollSource): boolean => {
         return this.shouldBlockPanelScrollForPortraitExpand(scrollOffset, scrollSource);
@@ -23881,7 +23952,7 @@ export struct PlayerPage {
                   this.flushPendingSecondaryLoads();
                 }
                 if (nextId === 'related' && this.related.length > 0) {
-                  this.triggerRelatedEnterAnim(60);
+                  this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
                 }
                 if (nextId === 'ai') {
                   this.maybeAutoLoadAiSummary();
@@ -23900,7 +23971,7 @@ export struct PlayerPage {
                   this.flushPendingSecondaryLoads();
                 }
                 if (nextId === 'related' && this.related.length > 0) {
-                  this.triggerRelatedEnterAnim(60);
+                  this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
                 }
                 if (nextId === 'ai') {
                   this.maybeAutoLoadAiSummary();
@@ -24008,7 +24079,7 @@ export struct PlayerPage {
             this.flushPendingSecondaryLoads();
           }
           if (nextId === 'related' && this.related.length > 0) {
-            this.triggerRelatedEnterAnim(60);
+            this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
           }
           if (nextId === 'ai') {
             this.maybeAutoLoadAiSummary();
@@ -24027,7 +24098,7 @@ export struct PlayerPage {
             this.flushPendingSecondaryLoads();
           }
           if (nextId === 'related' && this.related.length > 0) {
-            this.triggerRelatedEnterAnim(60);
+            this.triggerRelatedEnterAnim(60, resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY));
           }
           if (nextId === 'ai') {
             this.maybeAutoLoadAiSummary();

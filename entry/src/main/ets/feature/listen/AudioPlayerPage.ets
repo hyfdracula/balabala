@@ -1498,7 +1498,7 @@ export struct AudioPlayerPage {
             .fontColor(Tokens.accent)
             .onClick(() => {
               Haptics.tap();
-              void AudioPlayerManager.shared().jumpToIndex(Math.max(0, this.currentIdx));
+              void AudioPlayerManager.shared().retryCurrentTrack();
             })
         }
         .width('100%')

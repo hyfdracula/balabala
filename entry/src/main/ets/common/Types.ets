@@ -1049,4 +1049,6 @@ export interface AudioQueueSnapshot {
   positionMs: number;
   loopMode: string;
   speed: number;
+  videoReturnMode?: boolean;
+  durationMs?: number;
 }

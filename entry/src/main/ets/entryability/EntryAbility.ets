@@ -251,6 +251,7 @@ export default class EntryAbility extends UIAbility {
   onWillBackground(): void {
     DiagLog.record('APP', 'onWillBackground');
     PrefsStore.flushRecentSeenImmediate();
+    AudioPlayerManager.shared().flushSnapshotImmediate();
     AvPlayerController.notifyAppBackground(true);
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
@@ -258,6 +259,7 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
     PrefsStore.flushRecentSeenImmediate();
+    AudioPlayerManager.shared().flushSnapshotImmediate();
     AvPlayerController.notifyAppBackground(true);
     AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
   }
@@ -554,6 +556,7 @@ export default class EntryAbility extends UIAbility {
       } else if (ev === window.WindowStageEventType.HIDDEN) {
         DiagLog.record('APP', 'windowStage HIDDEN');
         PrefsStore.flushRecentSeenImmediate();
+        AudioPlayerManager.shared().flushSnapshotImmediate();
         AvPlayerController.notifyAppBackground(true);
         AppStorage.setOrCreate(StorageKeys.APP_IN_BACKGROUND, true);
       } else if (ev === window.WindowStageEventType.SHOWN ||
@@ -808,6 +811,7 @@ export default class EntryAbility extends UIAbility {
     this.expectSystemPageStackRestore = false;
     this.clearShortlinkRetryTimer();
     PrefsStore.flushRecentSeenImmediate();
+    AudioPlayerManager.shared().flushSnapshotImmediate();
     this.detachWindowStageEvents();
     disposePendingColdLaunchSplash();
     InAppPipManager.disposeAllHandoffs();

@@ -125,6 +125,7 @@ export class StorageKeys {
   static readonly AI_COMMENT_AVATAR_SCAN: string = 'aiCommentAvatarScan';
   static readonly DANMAKU_FONT_REV: string = 'danmakuFontRev';
   static readonly STORY_AUTO_ALL_VIDEOS: string = 'storyAutoAllVideos';
+  static readonly STORY_CARD_HERO_TRANSITION: string = 'storyCardHeroTransition';
   static readonly EXIT_CONFIRM_MODE: string = 'exitConfirmMode';
   static readonly IN_APP_PIP_SHOW_SEEK_BTNS: string = 'inAppPipShowSeekBtns';
   static readonly IN_APP_PIP_SHOW_EPISODE_BTNS: string = 'inAppPipShowEpisodeBtns';

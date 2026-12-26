@@ -18,6 +18,13 @@ import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { reconcileResumeWithActualDuration } from '../storage/WatchProgressHelper';
 import { LocalMpdServer } from './DashMpdBuilder';
 import {
+  buildPureAudioCandidateQueue,
+  isMediaUrlLikelyExpired,
+  PureAudioCandidate,
+  shouldRebuildPlayerForPureAudioSwitch,
+  shouldRefreshStreamFromApiOnRecover
+} from './AudioResumeRules';
+import {
   DOLBY_VISION_MODE_COMPAT,
   isDolbyVisionTrackPlayable,
   needsDolbyVisionBaseLayerNormalize
@@ -545,6 +552,8 @@ export class AvPlayerController implements SystemMediaHost {
   private fallbackAltBundle: PlayStreamBundle | null = null;
   private fallbackAltTrack: VideoStreamTrack | null = null;
   private fallbackAltAudio: VideoStreamTrack | null = null;
+  private pureAudioFallbackQueue: PureAudioCandidate[] = [];
+  private activeSourceFetchedAtMs: number = 0;
   private fallbackStage: number = 0; // 0=主链路, 1=已试反代DASH, 2=已试HDR/编码降级DASH, 3=已试Direct-MP4
   private currentDashMode: string = ''; // 'direct' | 'proxy' | 'mp4' | 'live' | 'local'
   private activeDashSid: number = 0;
@@ -785,6 +794,17 @@ export class AvPlayerController implements SystemMediaHost {
 
   isPureAudioStream(): boolean {
     return this.pureAudioStream;
+  }
+
+  /** 判断当前已装载的远程流 URL 是否已过期（跨天或长时暂停后避免在失效签名直链上死循环） */
+  isActiveMediaSourceLikelyExpired(nowMs: number = Date.now()): boolean {
+    if (this.disposed || this.liveStreamMode || this.currentDashMode === 'local') {
+      return false;
+    }
+    const urlToCheck: string = this.activeSourceDirectUrl !== ''
+      ? this.activeSourceDirectUrl
+      : this.activePrimaryVideoUrl;
+    return isMediaUrlLikelyExpired(urlToCheck, this.activeSourceFetchedAtMs, nowMs);
   }
 
   isAvSessionEnabled(): boolean {
@@ -1919,10 +1939,19 @@ export class AvPlayerController implements SystemMediaHost {
         }
       }
 
-      const shouldRefreshFromApi: boolean = !isLocalRecovery && this.callbacks.onRefreshStream !== undefined &&
-        (this.liveStreamMode || hadUpstreamErr || this.midRecoveryCount >= 2 ||
-          (this.pureAudioStream && reason.indexOf('premature') >= 0 && this.midRecoveryCount >= 1) ||
-          this.activeSourceBundle === null);
+      const streamExpiredNow: boolean = this.isActiveMediaSourceLikelyExpired(Date.now());
+      const shouldRefreshFromApi: boolean = shouldRefreshStreamFromApiOnRecover({
+        isLocalRecovery: isLocalRecovery,
+        hasRefreshCallback: this.callbacks.onRefreshStream !== undefined,
+        liveStreamMode: this.liveStreamMode,
+        hadUpstreamErr: hadUpstreamErr,
+        midRecoveryCount: this.midRecoveryCount,
+        pureAudioStream: this.pureAudioStream,
+        reason: reason,
+        hasActiveSourceBundle: this.activeSourceBundle !== null,
+        streamLikelyExpired: streamExpiredNow,
+        remainingPureAudioFallbacks: this.pureAudioFallbackQueue.length
+      });
       if (shouldRefreshFromApi && this.callbacks.onRefreshStream !== undefined) {
         let refreshed: boolean = false;
         try {
@@ -1991,6 +2020,16 @@ export class AvPlayerController implements SystemMediaHost {
         return;
       }
 
+      if (this.pureAudioStream && this.pureAudioFallbackQueue.length > 0) {
+        const nextCand: PureAudioCandidate | undefined = this.pureAudioFallbackQueue.shift();
+        if (nextCand !== undefined && nextCand.url !== '') {
+          this.activeSourceDirectUrl = nextCand.url;
+          this.fallbackStage = 0;
+          DiagLog.record('PLAYER', 'mid-recover pure-audio next candidate ' + nextCand.stageTag + ' qn=' + String(nextCand.trackId));
+          await this.loadDirectUrlInternal(gen, nextAttempt, nextCand.url, resumeMs, true, false);
+          return;
+        }
+      }
       const directUrl: string = this.activeSourceDirectUrl !== ''
         ? this.activeSourceDirectUrl
         : this.activeSourceFallbackDirectUrl;
@@ -2491,7 +2530,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     const stageAtArm: number = this.fallbackStage;
     const hasNextFallback: boolean = this.fallbackProxyBundle !== null || this.fallbackAltBundle !== null ||
-      this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null;
+      this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null ||
+      (this.pureAudioStream && this.pureAudioFallbackQueue.length > 0);
     if (this.currentDashMode === 'live' && this.hasNextLiveCandidate()) {
       // 直播节点（含 1.0~1.5s 抗抖动起播缓冲）6.8s 未完成准备才判定超时，避免误杀正常拉流中的高清/原画线路
       this.startupWatchdogTimer = setTimeout(() => {
@@ -2569,7 +2609,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     const stageAtArm: number = this.fallbackStage;
     const hasNextFallback: boolean = this.fallbackProxyBundle !== null || this.fallbackAltBundle !== null ||
-      this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null;
+      this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null ||
+      (this.pureAudioStream && this.pureAudioFallbackQueue.length > 0);
     if (this.liveStreamMode || (!hasNextFallback && !this.hasRecoverableSource())) {
       return;
     }
@@ -2778,6 +2819,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackProxyLadder = [];
     this.fallbackProxyAudio = null;
     this.fallbackProxyQuickTrack = null;
+    this.pureAudioFallbackQueue = [];
+    this.activeSourceFetchedAtMs = 0;
     this.liveCandidates = [];
     this.liveCandidateIdx = 0;
     this.liveStallTimestamps = [];
@@ -4617,6 +4660,23 @@ export class AvPlayerController implements SystemMediaHost {
       return;
     }
 
+    // 纯音频多级兜底队列：剩余 CDN -> 原始签名 URL -> 标准 AAC 降档 (30280/30232/30216) -> durl
+    if (this.pureAudioStream && this.pureAudioFallbackQueue.length > 0) {
+      if (this.activePrimaryVideoUrl !== '') {
+        NetUtil.reportHostFailure(this.activePrimaryVideoUrl);
+      }
+      const nextAudioCand: PureAudioCandidate | undefined = this.pureAudioFallbackQueue.shift();
+      if (nextAudioCand !== undefined && nextAudioCand.url !== '') {
+        this.isBufferingNow = true;
+        this.callbacks.onBuffering(true);
+        const nextAttempt: number = ++this.attemptGen;
+        this.activeSourceDirectUrl = nextAudioCand.url;
+        DiagLog.record('PLAYER', 'fallback -> pure-audio ' + nextAudioCand.stageTag + ' qn=' + String(nextAudioCand.trackId));
+        void this.loadDirectUrlInternal(gen, nextAttempt, nextAudioCand.url, this.pendingSeekMs, true);
+        return;
+      }
+    }
+
     // Stage 3 兜底：重建干净 AVPlayer 并回退同源 MP4 直链（支持按需懒拉取 html5 MP4，彻底绕开 MPD/DASH）
     if (this.fallbackStage < 3 && (this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null)) {
       this.fallbackStage = 3;
@@ -4643,6 +4703,9 @@ export class AvPlayerController implements SystemMediaHost {
           }
           if (resolvedUrl !== '') {
             void this.loadDirectUrlInternal(gen, nextAttempt, resolvedUrl, this.pendingSeekMs, true);
+          } else if (this.pureAudioStream && this.callbacks.onRefreshStream !== undefined &&
+            !this.recoveringMidPlayback && this.midRecoveryCount < 1) {
+            void this.recoverPlaybackAt(this.getBestResumePosMs(), 'pure-audio-all-candidates-failed', true, false);
           } else {
             DiagLog.record('PLAYER', 'unrecovered error (no mp4 fallback): ' + msg);
             this.callbacks.onError(msg);
@@ -4651,11 +4714,23 @@ export class AvPlayerController implements SystemMediaHost {
           if (this.disposed || gen !== this.loadGen || nextAttempt !== this.attemptGen) {
             return;
           }
-          DiagLog.record('PLAYER', 'unrecovered error (mp4 resolver failed): ' + msg);
-          this.callbacks.onError(msg);
+          if (this.pureAudioStream && this.callbacks.onRefreshStream !== undefined &&
+            !this.recoveringMidPlayback && this.midRecoveryCount < 1) {
+            void this.recoverPlaybackAt(this.getBestResumePosMs(), 'pure-audio-all-candidates-failed', true, false);
+          } else {
+            DiagLog.record('PLAYER', 'unrecovered error (mp4 resolver failed): ' + msg);
+            this.callbacks.onError(msg);
+          }
         });
         return;
       }
+    }
+
+    if (this.pureAudioStream && !this.recoveringMidPlayback &&
+      this.callbacks.onRefreshStream !== undefined && this.midRecoveryCount < 1) {
+      DiagLog.record('PLAYER', 'pure-audio fallbacks exhausted -> refresh stream via API');
+      void this.recoverPlaybackAt(this.getBestResumePosMs(), 'pure-audio-all-candidates-failed', true, false);
+      return;
     }
 
     DiagLog.record('PLAYER', 'unrecovered error: ' + msg);
@@ -4742,7 +4817,15 @@ export class AvPlayerController implements SystemMediaHost {
     }
     const prevPureAudio: boolean = this.pureAudioStream;
     const willPureAudio: boolean = audioOnly && bundle.dashAudios.length > 0;
-    const effectiveRebuild: boolean = forceRebuild || prevPureAudio !== willPureAudio;
+    const curAvState: string = this.player !== null ? this.getNativeState(this.player) : this.currentState;
+    const effectiveRebuild: boolean = shouldRebuildPlayerForPureAudioSwitch(
+      forceRebuild,
+      prevPureAudio,
+      willPureAudio,
+      this.playerLastHdrMode,
+      curAvState,
+      this.hadFatalError
+    );
     const gen: number = ++this.loadGen;
     const attempt: number = ++this.attemptGen;
     this.audioOnlyActive = audioOnly;
@@ -4834,10 +4917,13 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
+    this.pureAudioFallbackQueue = [];
+    this.activeSourceFetchedAtMs = Date.now();
     this.pendingSeekMs = effectiveStartMs;
     this.pendingSeekIsAutoResume = effectiveAutoResume && effectiveStartMs > 0;
 
-    // 仅音频模式（听视频 / 独立听）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
+    // 仅音频模式（听视频 / 独立听）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放；
+    // 完整保留全量 CDN 候选、原始签名 URL、标准 AAC 降档（30280/30232/30216）与 MP4 懒解析兜底，杜绝冷启动单节点失败断链
     if (audioOnly && bundle.dashAudios.length > 0) {
       this.pureAudioStream = true;
       this.notifyHdrState(false);
@@ -4850,18 +4936,18 @@ export class AvPlayerController implements SystemMediaHost {
         ? [pickedAudioOnly.baseUrl].concat(pickedAudioOnly.backupUrls ?? [])
         : NetUtil.buildOrderedCdnUrls(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
       const audioUrl: string = orderedAudioUrls.length > 0 ? orderedAudioUrls[0] : pickedAudioOnly.baseUrl;
-      let backupAudioUrl: string = '';
-      for (let i = 1; i < orderedAudioUrls.length; i++) {
-        const cand: string = orderedAudioUrls[i];
-        if (cand !== '' && cand !== audioUrl) {
-          backupAudioUrl = cand;
-          break;
-        }
-      }
-      if (backupAudioUrl !== '') {
-        this.fallbackDirectUrl = backupAudioUrl;
-        this.activeSourceFallbackDirectUrl = backupAudioUrl;
-      }
+      this.pureAudioFallbackQueue = buildPureAudioCandidateQueue(
+        bundle.dashAudios,
+        pickedAudioOnly.id,
+        audioUrl,
+        orderedAudioUrls,
+        this.fallbackDirectUrl
+      );
+      // 保留 fallbackDirectResolver 作最终兜底（清空 fallbackDirectUrl 防止 Stage 3 提前消费覆盖 resolver）
+      this.fallbackDirectUrl = '';
+      this.activeSourceFallbackDirectUrl = this.pureAudioFallbackQueue.length > 0
+        ? this.pureAudioFallbackQueue[0].url
+        : audioUrl;
       this.activeSourceDirectUrl = audioUrl;
       await this.loadDirectUrlInternal(gen, attempt, audioUrl, effectiveStartMs, effectiveRebuild, false, effectiveAutoResume);
       return pickedAudioOnly;
@@ -5538,6 +5624,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
+    this.pureAudioFallbackQueue = [];
+    this.activeSourceFetchedAtMs = Date.now();
     await this.loadDirectUrlInternal(gen, attempt, cleanUrl, effectiveDirectStartMs, forceRebuild, false, effectiveAutoResume);
   }
 
@@ -5726,12 +5814,18 @@ export class AvPlayerController implements SystemMediaHost {
     const proxyDead: boolean = this.currentDashMode === 'proxy' &&
       this.activeDashSid > 0 &&
       !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
-    if ((proxyDead || this.needsRebuildOnPlay) && this.hasRecoverableSource()) {
-      const why: string = proxyDead ? 'play-proxy-dead' : 'play-needs-rebuild';
+    const expiredAudioSource: boolean = this.pureAudioStream &&
+      !this.liveStreamMode &&
+      this.currentDashMode !== 'local' &&
+      this.callbacks.onRefreshStream !== undefined &&
+      this.isActiveMediaSourceLikelyExpired(nowPlayTs);
+    if ((proxyDead || this.needsRebuildOnPlay || expiredAudioSource) && this.hasRecoverableSource()) {
+      const why: string = expiredAudioSource ? 'play-expired-url' : (proxyDead ? 'play-proxy-dead' : 'play-needs-rebuild');
       this.needsRebuildOnPlay = false;
       this.clearPendingPlayPauseIntent();
       kickBgSession();
-      void this.recoverPlaybackAt(this.getFastResumePosMs(), why, true, true);
+      const targetPos: number = (st === 'completed' && !this.liveStreamMode) ? 0 : this.getFastResumePosMs();
+      void this.recoverPlaybackAt(targetPos, why, true, true);
       return true;
     }
     if (st === 'playing') {
@@ -6894,6 +6988,8 @@ export class AvPlayerController implements SystemMediaHost {
     this.fallbackProxyLadder = [];
     this.fallbackProxyAudio = null;
     this.fallbackProxyQuickTrack = null;
+    this.pureAudioFallbackQueue = [];
+    this.activeSourceFetchedAtMs = 0;
     this.liveCandidates = [];
     this.liveCandidateIdx = 0;
     this.liveStallTimestamps = [];

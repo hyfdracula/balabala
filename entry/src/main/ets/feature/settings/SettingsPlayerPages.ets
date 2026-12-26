@@ -130,6 +130,10 @@ import {
   storyCompleteModeSummary
 } from '../story/StoryFeedRules';
 import {
+  storyCardHeroStatusSubtitle,
+  storyCardHeroToggleToast
+} from '../story/StoryCardHeroPolicy';
+import {
   formatIntroShowVideoTagsSubtitle,
   formatIntroShowVideoTagsToast,
   formatIntroWrapChipsSubtitle,
@@ -557,6 +561,7 @@ export struct SettingsPlayerPage {
   private showControlsOnAutoPlayRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
+  private storyCardHeroRowY: number = -1;
   private storyQuickSwipeRowY: number = -1;
   private storyCompleteModeRowY: number = -1;
   private sleepTimerRowY: number = -1;
@@ -779,6 +784,8 @@ export struct SettingsPlayerPage {
       rowY = this.storyAutoVerticalRowY;
     } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
       rowY = this.storyAutoAllRowY;
+    } else if (this.anchorId === 'story_card_hero' && this.storyCardHeroRowY >= 0) {
+      rowY = this.storyCardHeroRowY;
     } else if (this.anchorId === 'story_quick_swipe' && this.storyQuickSwipeRowY >= 0) {
       rowY = this.storyQuickSwipeRowY;
     } else if (this.anchorId === 'story_complete_mode' && this.storyCompleteModeRowY >= 0) {
@@ -3331,6 +3338,29 @@ export struct SettingsPlayerPage {
                     this.tryScrollStoryQuickSwipeAnchor();
                   }
                 })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                title: '竖屏视频封面展开过渡',
+                subtitle: storyCardHeroStatusSubtitle(this.cfg.longTakeTransitionOn, this.cfg.storyCardHeroTransition),
+                isOn: this.cfg.storyCardHeroTransition,
+                disabled: !this.cfg.longTakeTransitionOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.storyCardHeroTransition = v; });
+                  Toast.ok(storyCardHeroToggleToast(this.cfg.longTakeTransitionOn, v));
+                }
+              })
+                .id('settings_story_card_hero_transition')
+                .backgroundColor(this.highlightAnchor === 'story_card_hero' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.storyCardHeroRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
               if (this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
@@ -3774,6 +3804,7 @@ export struct SettingsPlayerPage {
                 this.highlightAnchor === 'show_controls_on_auto_play' ||
                 this.highlightAnchor === 'story_auto_vertical' ||
                 this.highlightAnchor === 'story_auto_all' ||
+                this.highlightAnchor === 'story_card_hero' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
                 this.highlightAnchor === 'story_complete_mode' ||
                 this.highlightAnchor === 'pause_auto_next_comments' ||

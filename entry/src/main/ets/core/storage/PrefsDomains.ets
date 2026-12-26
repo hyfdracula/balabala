@@ -34,6 +34,7 @@ const APPEARANCE_FIELDS: Set<string> = new Set<string>([
   'animationSpeed',
   'reduceMotion',
   'longTakeTransitionOn',
+  'storyCardHeroTransition',
   'itemEnterAnim',
   'topBarMaskStyle',
   'topBarGlassMask',

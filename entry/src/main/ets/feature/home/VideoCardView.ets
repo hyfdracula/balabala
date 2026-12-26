@@ -150,9 +150,11 @@ export struct VideoCardView {
       this.largeCover = nextLarge;
     }
     const nextEntered: boolean | undefined = params['entered'] as boolean | undefined;
-    if (nextEntered !== undefined) {
-      this.entered = nextEntered;
-    }
+    this.entered = nextEntered !== false;
+    const nextEnableBloom: boolean | undefined = params['enableBloom'] as boolean | undefined;
+    this.enableBloom = nextEnableBloom === true;
+    const nextDistanceVp: number | undefined = params['distanceVp'] as number | undefined;
+    this.distanceVp = (nextDistanceVp !== undefined && Number.isFinite(nextDistanceVp)) ? nextDistanceVp : 0;
     const nextHideWl: boolean | undefined = params['hideWatchLater'] as boolean | undefined;
     if (nextHideWl !== undefined) {
       this.hideWatchLater = nextHideWl;
@@ -1024,8 +1026,12 @@ export struct VideoCardView {
   }
 
   build() {
-    if (this.largeCover) {
-      Column() {
+    // 外层独立容器专门承载条目入场 opacity/scale/translate 动画，与内层卡片的 clickEffect 触控回弹缩放彻底隔离：
+    // 防止鸿蒙 ArkUI 同一 RenderNode 上延迟 springMotion scale 与 clickEffect 互抢缩放通道，
+    // 导致用户在入场延迟窗口内轻触/滑动卡片时 scale 永久锁死在 0.72 而 opacity 已完成至 1.0。
+    Stack() {
+      if (this.largeCover) {
+        Column() {
         this.coverBox(Tokens.rMd, 1.77)
 
         Row({ space: 10 }) {
@@ -1103,18 +1109,6 @@ export struct VideoCardView {
       .border(Mat.cardBorder(this.hdsOn, this.pal))
       .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
-      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
-      .scale({
-        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
-        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
-      })
-      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -1252,18 +1246,6 @@ export struct VideoCardView {
         : Mat.cardBorder(this.hdsOn, this.pal))
       .shadow(this.flatContinuous ? undefined : Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
-      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
-      .scale({
-        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
-        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
-      })
-      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.flatContinuous ? 0.985 : 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -1355,18 +1337,6 @@ export struct VideoCardView {
       .border(Mat.cardBorder(this.hdsOn, this.pal))
       .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
-      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
-      .scale({
-        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
-        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
-      })
-      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.shouldUseBloom() && this.entered
-        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
-        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -1391,5 +1361,20 @@ export struct VideoCardView {
         this.onOpen(this.item, this.geoKey());
       })
     }
+    }
+    .width('100%')
+    .animation(null)
+    .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
+    .animation(this.shouldUseBloom() && this.entered
+      ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
+      : null)
+    .scale({
+      x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
+      y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
+    })
+    .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
+    .animation(this.shouldUseBloom() && this.entered
+      ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim, 12, this.animationSpeed)
+      : null)
   }
 }

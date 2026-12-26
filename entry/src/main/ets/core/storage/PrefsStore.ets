@@ -248,6 +248,7 @@ import {
   storyNormalizeVideoKey
 } from '../../feature/story/StoryFeedRules';
 import { STORY_SIDE_VERT_GESTURE_DEFAULT } from '../../feature/story/StoryGestureRules';
+import { STORY_CARD_HERO_TRANSITION_DEFAULT } from '../../feature/story/StoryCardHeroPolicy';
 import {
   PINCH_FULLSCREEN_MODE_DEFAULT,
   PinchFullscreenMode,
@@ -549,6 +550,7 @@ export interface AppSettings extends DockCustomSnapshot {
   motionMode: string; // 'vivid' | 'classic'
   animationSpeed: string; // 'elegant' | 'balanced' | 'fast'（优雅 / 均衡 / 快速）
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
+  storyCardHeroTransition: boolean; // 从视频卡片进竖屏 Story 页时播放封面展开一镜到底过渡（默认开启；关闭后跳过封面拉伸放大直接起播）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
@@ -789,7 +791,7 @@ export interface AppSettings extends DockCustomSnapshot {
   dynLayout: string; // '' (自动: 平板多列/手机大卡) | 'list' | 'grid2' | 'grid3' | 'large'
   dynShowUpBar: boolean;
   dynSwipeDirectSwitch: boolean; // 兼容旧版字段（与 dynSwipeMode === 'direct' 同步）
-  dynSwipeMode: DynamicSwipeMode; // 'direct' 去阻尼直接切换（默认）| 'damped' 阻尼预览浮标与松手切换 | 'follow' 卡片跟手接续滑动
+  dynSwipeMode: DynamicSwipeMode; // 'direct' 去阻尼直接切换（默认）| 'damped' 阻尼预览浮标与松手切换 | 'follow' 卡片跟手接续滑动 | 'swiper' 原生无阻滑屏（同首页手感）
   dynDetailTopBarAutoHide: boolean; // 动态详情页上滑浏览时自动隐藏左上角返回与标题按钮（默认关闭，保持原有常驻交互）
   blockGoodsDyn: boolean;
   blockSoftAdDyn: boolean; // 屏蔽纯文本淘口令、外卖/闪购密令与电商推广短链动态（默认关闭）
@@ -973,6 +975,7 @@ export function defaultAppSettings(): AppSettings {
     motionMode: MOTION_VIVID,
     animationSpeed: ANIM_SPEED_BALANCED,
     longTakeTransitionOn: true,
+    storyCardHeroTransition: STORY_CARD_HERO_TRANSITION_DEFAULT,
     itemEnterAnim: 'scale',
     homeLayout: 'grid2',
     homeColumns: 2,
@@ -1700,6 +1703,7 @@ export class PrefsStore {
         out.reduceMotion = out.motionMode === MOTION_CLASSIC;
         out.animationSpeed = Motion.normalizeAnimSpeed(mergeStr('animationSpeed', def.animationSpeed));
         out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
+        out.storyCardHeroTransition = mergeBool('storyCardHeroTransition', def.storyCardHeroTransition);
         out.itemEnterAnim = Motion.normalizeItemEnterAnim(mergeStr('itemEnterAnim', def.itemEnterAnim));
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
         out.homeColumns = out.homeLayout === 'grid3' ? 3 : (out.homeLayout === 'grid2' ? 2 : 1);
@@ -2988,6 +2992,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
     AppStorage.setOrCreate('animationSpeed', Motion.normalizeAnimSpeed(cfg.animationSpeed));
     AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
+    AppStorage.setOrCreate(StorageKeys.STORY_CARD_HERO_TRANSITION, cfg.storyCardHeroTransition);
     AppStorage.setOrCreate('itemEnterAnim', Motion.normalizeItemEnterAnim(cfg.itemEnterAnim));
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
@@ -5827,12 +5832,20 @@ export class PrefsStore {
     return parseAudioQueueSnapshotJson(PrefsStore.getStr('listen_queue_snap_v1', ''));
   }
 
-  static saveAudioQueueSnapshot(snap: AudioQueueSnapshot | null): void {
-    if (snap === null || snap.queue.length === 0) {
-      PrefsStore.putStr('listen_queue_snap_v1', '');
+  static saveAudioQueueSnapshot(snap: AudioQueueSnapshot | null, syncFlush: boolean = false): void {
+    const payload: string = (snap === null || snap.queue.length === 0) ? '' : serializeAudioQueueSnapshot(snap);
+    if (syncFlush) {
+      if (PrefsStore.pref === null) {
+        return;
+      }
+      try {
+        PrefsStore.pref.putSync('listen_queue_snap_v1', payload);
+        PrefsStore.flushPrefSync();
+      } catch (_e) {
+      }
       return;
     }
-    PrefsStore.putStr('listen_queue_snap_v1', serializeAudioQueueSnapshot(snap));
+    PrefsStore.putStr('listen_queue_snap_v1', payload);
   }
 
   private static liveEmoteUsageStorageKey(identity: string): string {

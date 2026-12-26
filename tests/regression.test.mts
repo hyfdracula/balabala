@@ -2238,6 +2238,36 @@ import {
   storyResolveHeroEntryMatchKey
 } from '../entry/src/main/ets/feature/story/StoryHeroTransition.ets';
 import {
+  STORY_CARD_HERO_TRANSITION_DEFAULT,
+  normalizeStoryCardHeroTransition,
+  storyCardHeroMorePillText,
+  storyCardHeroStatusSubtitle,
+  storyCardHeroToggleToast,
+  storyShouldUseCardHeroTransition
+} from '../entry/src/main/ets/feature/story/StoryCardHeroPolicy.ets';
+import {
+  clearRelatedBloomSurface,
+  isRelatedBloomTargetActiveFor,
+  RELATED_BLOOM_BASE_SETTLE_MS,
+  RELATED_BLOOM_MIN_SETTLE_MS,
+  RELATED_BLOOM_SCROLL_SETTLE_VP,
+  resolveRelatedBloomSettleMs,
+  resolveRelatedLoadBloomTarget,
+  resolveRelatedTabSwitchBloomTarget,
+  shouldSettleRelatedBloomOnScroll
+} from '../entry/src/main/ets/feature/player/PlayerRelatedBloomPolicy.ets';
+import {
+  buildPureAudioCandidateQueue,
+  decideAudioToggleWithLoadState,
+  extractMediaUrlDeadlineSec,
+  isMediaUrlLikelyExpired,
+  resolveAudioColdStartResumePosMs,
+  resolveAudioTrackFetchKind,
+  shouldRebuildPlayerForPureAudioSwitch,
+  shouldRefreshStreamFromApiOnRecover,
+  sliceAudioQueueWindow
+} from '../entry/src/main/ets/core/player/AudioResumeRules.ets';
+import {
   buildStoryRouteParamFromPlayerParam,
   pushFreshPlayerRoute,
   replaceFreshStoryRoute
@@ -2563,6 +2593,11 @@ import {
   DYN_SWIPE_DAMPED,
   DYN_SWIPE_DIRECT,
   DYN_SWIPE_FOLLOW,
+  DYN_SWIPE_SWIPER,
+  DYN_SWIPER_CLICK_GUARD_MS,
+  DYN_SWIPER_DIR_RATIO,
+  DYN_SWIPER_EDGE_GUARD_VP,
+  DYN_SWIPER_PREFETCH_OFFSET_VP,
   dynamicSwipeModeShortLabel,
   dynamicSwipeModeSubtitle,
   dynamicSwipeModeToastFeedback,
@@ -2570,26 +2605,34 @@ import {
   evaluateDynamicSwipeRelease,
   followSwipeCommitThresholdVp,
   isDynamicEmptyCacheFresh,
+  isDynamicNativeSwiperMode,
+  isDynamicSwiperClickBlocked,
   needsActiveWindowExpansion,
   normalizeDynamicSwipeMode,
   reconcileDynamicUpIndexByMid,
   resolveDynamicEffectiveViewportHeight,
   resolveDynamicPerColumnMinVirtualize,
   resolveDynamicSlotViewPhase,
+  resolveDynamicSwiperPrefetchTarget,
+  resolveDynamicSwiperSyncIndex,
   resolveDynamicSwipeTarget,
   resolveDynamicViewportWindowPolicy,
   resolveFollowCommitCacheAction,
   resolveFollowPageStrideVp,
   resolveOtherFollowSlot,
+  shouldAcceptDynamicSwiperTarget,
   shouldCancelTouchPrewarmByMove,
   shouldDeferFollowNeighborUiUpdate,
+  shouldLoadMoreUpsForSwiperIndex,
   shouldPlayDynamicSwipeHaptic,
   shouldRecoverStrandedFollowSkeleton,
+  shouldRejectDynamicSwiperPan,
   shouldReuseAdoptedNeighborWindows,
   shouldReusePreparedFollowNeighbor,
   shouldSkipDynamicFeedFallbackOnError,
   shouldSkipDynamicFeedFallbackOnTransportError,
-  shouldSkipWbiSpaceFallbackOnRiskControl
+  shouldSkipWbiSpaceFallbackOnRiskControl,
+  shouldUseFastDynamicSwiperAnimation
 } from '../entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets';
 import {
   ACTION_BAR_COIN,
@@ -54591,5 +54634,722 @@ describe('Suite 287: Long-Press Speed Release to 1.0x Anti-Stutter & Smooth Conv
       playerSrc.includes('this.avCtrl.setSpeed(outcome.nextSpeed);\r\n                            this.avCtrl.setLongPressBoostActive(false);'), true);
     assert.equal(storySrc.includes('ctrl.setSpeed(outcome.nextSpeed);\n                                ctrl.setLongPressBoostActive(false);') ||
       storySrc.includes('ctrl.setSpeed(outcome.nextSpeed);\r\n                                ctrl.setLongPressBoostActive(false);'), true);
+  });
+});
+
+// ============================================================================
+// Suite 288: Related & Home Feed Card Bloom Transform Isolation & Settle Lifecycle (#678)
+// ============================================================================
+describe('Suite 288: Related & Home Feed Card Bloom Transform Isolation & Settle Lifecycle (#678)', () => {
+  it('resolves targeted bloom surfaces across portrait, dual-column, comments/ai tabs, fullscreen & scroll offsets (#678)', () => {
+    assert.equal(RELATED_BLOOM_SCROLL_SETTLE_VP, 16);
+    assert.equal(RELATED_BLOOM_BASE_SETTLE_MS, 1150);
+    assert.equal(RELATED_BLOOM_MIN_SETTLE_MS, 620);
+
+    // Single-panel portrait/landscape tabs
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'intro', 'comments', 0, 0), 'intro');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'intro', 'comments', 16, 0), 'intro');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'intro', 'comments', 16.5, 0), '');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'related', 'related', 0, 0), 'related');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'related', 'related', 0, 48), '');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'comments', 'comments', 0, 0), '');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'ai', 'ai', 0, 0), '');
+    assert.equal(resolveRelatedLoadBloomTarget(true, false, 'intro', 'comments', 0, 0), '');
+
+    // Dual-column (foldable/tablet) bottom panel
+    assert.equal(resolveRelatedLoadBloomTarget(false, true, 'intro', 'comments', 0, 0), 'intro');
+    assert.equal(resolveRelatedLoadBloomTarget(false, true, 'intro', 'related', 0, 0), 'both');
+    assert.equal(resolveRelatedLoadBloomTarget(false, true, 'intro', 'related', 80, 0), 'related');
+    assert.equal(resolveRelatedLoadBloomTarget(false, true, 'intro', 'related', 0, 80), 'intro');
+    assert.equal(resolveRelatedLoadBloomTarget(false, true, 'intro', 'related', 80, 80), '');
+    assert.equal(resolveRelatedLoadBloomTarget(true, true, 'intro', 'related', 0, 0), '');
+    assert.equal(resolveRelatedLoadBloomTarget(false, false, 'intro', 'comments', Number.NaN, Number.NaN), 'intro');
+
+    // Explicit switch to Related tab never targets Intro tab
+    assert.equal(resolveRelatedTabSwitchBloomTarget(false, 0), 'related');
+    assert.equal(resolveRelatedTabSwitchBloomTarget(false, 16), 'related');
+    assert.equal(resolveRelatedTabSwitchBloomTarget(false, 24), '');
+    assert.equal(resolveRelatedTabSwitchBloomTarget(true, 0), '');
+
+    // Surface activation & scroll settle
+    assert.equal(isRelatedBloomTargetActiveFor('', 'intro'), false);
+    assert.equal(isRelatedBloomTargetActiveFor('', 'related'), false);
+    assert.equal(isRelatedBloomTargetActiveFor('intro', 'intro'), true);
+    assert.equal(isRelatedBloomTargetActiveFor('intro', 'related'), false);
+    assert.equal(isRelatedBloomTargetActiveFor('related', 'intro'), false);
+    assert.equal(isRelatedBloomTargetActiveFor('related', 'related'), true);
+    assert.equal(isRelatedBloomTargetActiveFor('both', 'intro'), true);
+    assert.equal(isRelatedBloomTargetActiveFor('both', 'related'), true);
+
+    assert.equal(shouldSettleRelatedBloomOnScroll('intro', 'intro', 16), false);
+    assert.equal(shouldSettleRelatedBloomOnScroll('intro', 'intro', 17), true);
+    assert.equal(shouldSettleRelatedBloomOnScroll('intro', 'related', 80), false);
+    assert.equal(shouldSettleRelatedBloomOnScroll('both', 'intro', 20), true);
+    assert.equal(shouldSettleRelatedBloomOnScroll('both', 'intro', Number.NaN), false);
+
+    assert.equal(clearRelatedBloomSurface('both', 'intro'), 'related');
+    assert.equal(clearRelatedBloomSurface('both', 'related'), 'intro');
+    assert.equal(clearRelatedBloomSurface('intro', 'intro'), '');
+    assert.equal(clearRelatedBloomSurface('intro', 'related'), 'intro');
+    assert.equal(clearRelatedBloomSurface('related', 'related'), '');
+    assert.equal(clearRelatedBloomSurface('', 'intro'), '');
+
+    // Speed-scaled auto-settle duration
+    assert.equal(resolveRelatedBloomSettleMs(1.0), 1150);
+    assert.equal(resolveRelatedBloomSettleMs(1.7), 1955);
+    assert.equal(resolveRelatedBloomSettleMs(0.52), 620);
+    assert.equal(resolveRelatedBloomSettleMs(0), 1150);
+    assert.equal(resolveRelatedBloomSettleMs(Number.NaN), 1150);
+  });
+
+  it('isolates bloom scale wrapper from clickEffect across VideoCardView, MorphVideoCard & HomeFeedCanvas bangumi cards, completes aboutToReuse sync & wires PlayerPage settle (#678)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerRelatedBloomPolicy.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/VideoCardView.ets'), 'utf8');
+    const morphSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/MorphVideoCard.ets'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+
+    // VideoCardView.aboutToReuse must sync enableBloom, distanceVp & safe entered default
+    const reuseStart = cardSrc.indexOf('aboutToReuse(params: Record<string, Object>): void');
+    const reuseEnd = cardSrc.indexOf('aboutToRecycle(): void', reuseStart);
+    assert.ok(reuseStart > 0 && reuseEnd > reuseStart);
+    const reuseBody = cardSrc.slice(reuseStart, reuseEnd);
+    assert.equal(reuseBody.includes("params['enableBloom']"), true, 'aboutToReuse must sync enableBloom');
+    assert.equal(reuseBody.includes("params['distanceVp']"), true, 'aboutToReuse must sync distanceVp');
+    assert.equal(reuseBody.includes('this.entered = nextEntered !== false;'), true, 'aboutToReuse must default omitted entered to true');
+
+    // VideoCardView.build must separate outer bloom Stack (.scale/.opacity/.animation) from inner clickEffect cards
+    const buildStart = cardSrc.indexOf('  build() {');
+    assert.ok(buildStart > 0);
+    const buildBody = cardSrc.slice(buildStart);
+    const scaleMatches = buildBody.match(/\.scale\(\{/g) || [];
+    assert.equal(scaleMatches.length, 1, 'VideoCardView.build should apply bloom .scale() once on the isolated outer Stack');
+    const outerBloomIdx = buildBody.indexOf('.opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)');
+    assert.ok(outerBloomIdx > 0);
+    const preOpacity = buildBody.slice(Math.max(0, outerBloomIdx - 60), outerBloomIdx);
+    assert.equal(preOpacity.includes('.animation(null)'), true, 'outer bloom Stack must reset animation before .opacity()');
+    const afterOuterOpacity = buildBody.slice(outerBloomIdx);
+    assert.equal(afterOuterOpacity.includes('.clickEffect('), false, 'outer bloom Stack must NEVER attach clickEffect alongside bloom .scale()');
+
+    // Sibling elevation: MorphVideoCard must isolate bloom .scale() from inner .clickEffect()
+    const morphBuildStart = morphSrc.indexOf('  build() {');
+    assert.ok(morphBuildStart > 0);
+    const morphBuildBody = morphSrc.slice(morphBuildStart);
+    const morphBloomIdx = morphBuildBody.indexOf('.opacity(this.isCardRevealed() ? 1 : 0)');
+    assert.ok(morphBloomIdx > 0);
+    const morphPreOpacity = morphBuildBody.slice(Math.max(0, morphBloomIdx - 60), morphBloomIdx);
+    assert.equal(morphPreOpacity.includes('.animation(null)'), true, 'MorphVideoCard bloom Stack must reset animation before .opacity()');
+    const morphAfterBloom = morphBuildBody.slice(morphBloomIdx);
+    assert.equal(morphAfterBloom.includes('.clickEffect('), false, 'MorphVideoCard bloom Stack must NEVER attach clickEffect alongside bloom .scale()');
+
+    // Sibling elevation: HomeFeedCanvas bangumi cards must isolate outer bloom Stack from inner .clickEffect()
+    const bgmStart = canvasSrc.indexOf('ForEach(this.visibleBangumiIndices()');
+    const bgmEnd = canvasSrc.indexOf("}, (bIdx: number) => bIdx < this.bangumis.length ? ('bgm_'", bgmStart);
+    assert.ok(bgmStart > 0 && bgmEnd > bgmStart);
+    const bgmBody = canvasSrc.slice(bgmStart, bgmEnd);
+    const bgmBloomIdx = bgmBody.indexOf('.opacity((bIdx < Motion.BLOOM_MAX_ITEMS');
+    assert.ok(bgmBloomIdx > 0);
+    const bgmPreOpacity = bgmBody.slice(Math.max(0, bgmBloomIdx - 60), bgmBloomIdx);
+    assert.equal(bgmPreOpacity.includes('.animation(null)'), true, 'HomeFeedCanvas bangumi bloom Stack must reset animation before .opacity()');
+    assert.equal(bgmBody.slice(bgmBloomIdx).includes('.clickEffect('), false, 'HomeFeedCanvas bangumi bloom Stack must NEVER attach clickEffect alongside bloom .scale()');
+
+    // PlayerIntroTabView & PlayerRelatedTabView gate enableBloom by relatedBloomActive
+    const activePropMatches = introSrc.match(/@Prop relatedBloomActive: boolean = false;/g) || [];
+    assert.equal(activePropMatches.length, 2, 'both PlayerIntroTabView and PlayerRelatedTabView must accept relatedBloomActive');
+    assert.equal(introSrc.includes('enableBloom: this.relatedBloomActive && row.rowIndex < 6'), true);
+    assert.equal(introSrc.includes('enableBloom: this.relatedBloomActive && (row.rowIndex * row.cols + cIdx) < 8'), true);
+
+    // PlayerPage targeted bloom & settle wiring
+    assert.equal(playerSrc.includes("@State private relatedBloomTarget: RelatedBloomTarget = '';"), true);
+    assert.equal(playerSrc.includes("this.sessionScope.scheduleSession('session.relatedBloomEnd'"), true);
+    assert.equal(playerSrc.includes("this.settleRelatedBloomSurfaceOnScroll('intro'"), true);
+    assert.equal(playerSrc.includes("this.settleRelatedBloomSurfaceOnScroll('related'"), true);
+    assert.equal(playerSrc.includes("isRelatedBloomTargetActiveFor(this.relatedBloomTarget, 'intro')"), true);
+    assert.equal(playerSrc.includes("isRelatedBloomTargetActiveFor(this.relatedBloomTarget, 'related')"), true);
+    assert.equal(playerSrc.includes('resolveRelatedTabSwitchBloomTarget(this.isFullscreen, this.relatedTabScrollOffsetY)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerRelatedBloomPolicy.ets', policySrc],
+      ['VideoCardView.ets', cardSrc],
+      ['MorphVideoCard.ets', morphSrc],
+      ['HomeFeedCanvas.ets', canvasSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 289: Audio Cold-Start & Next-Day Resume Reliability (#679)
+// ============================================================================
+describe('Suite 289: Audio Cold-Start & Next-Day Resume Reliability (#679)', () => {
+  it('detects Bilibili deadline expiry and wall-clock staleness while exempting local files', () => {
+    const nowMs = 1_766_700_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const freshUrl = `https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?deadline=${nowSec + 3600}&os=upos`;
+    const nearExpUrl = `https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?deadline=${nowSec + 60}&os=upos`;
+    const pastExpUrl = `https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?deadline=${nowSec - 7200}&os=upos`;
+    const noDeadlineUrl = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?os=upos';
+
+    assert.equal(extractMediaUrlDeadlineSec(freshUrl), nowSec + 3600);
+    assert.equal(extractMediaUrlDeadlineSec(noDeadlineUrl), 0);
+
+    assert.equal(isMediaUrlLikelyExpired(freshUrl, nowMs - 60_000, nowMs), false);
+    assert.equal(isMediaUrlLikelyExpired(nearExpUrl, nowMs - 60_000, nowMs), true);
+    assert.equal(isMediaUrlLikelyExpired(pastExpUrl, nowMs - 60_000, nowMs), true);
+    assert.equal(isMediaUrlLikelyExpired(noDeadlineUrl, nowMs - 50 * 60_000, nowMs), true);
+    assert.equal(isMediaUrlLikelyExpired(noDeadlineUrl, nowMs - 10 * 60_000, nowMs), false);
+    assert.equal(isMediaUrlLikelyExpired('file:///data/storage/el2/base/files/a.mp4', nowMs - 86_400_000, nowMs), false);
+    assert.equal(isMediaUrlLikelyExpired('/data/storage/el2/base/files/a.mp4', nowMs - 86_400_000, nowMs), false);
+  });
+
+  it('arbitrates audio toggle across cold start, in-flight buffering, expired URL, and completed replay', () => {
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: true,
+      loadInFlight: true,
+      loadAgeMs: 200,
+      nativeState: 'idle',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'pause');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: true,
+      loadAgeMs: 500,
+      nativeState: 'idle',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'noop_loading');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: true,
+      loadAgeMs: 500,
+      nativeState: 'initialized',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'noop_loading');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: true,
+      loadAgeMs: 7000,
+      nativeState: 'idle',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'reload_track');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: false,
+      loadAgeMs: 0,
+      nativeState: 'idle',
+      hasLiveController: false,
+      streamLikelyExpired: false
+    }), 'reload_track');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: false,
+      loadAgeMs: 0,
+      nativeState: 'paused',
+      hasLiveController: true,
+      streamLikelyExpired: true
+    }), 'reload_track');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: false,
+      loadAgeMs: 0,
+      nativeState: 'completed',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'replay_from_start');
+
+    assert.equal(decideAudioToggleWithLoadState({
+      uiPlaying: false,
+      loadInFlight: false,
+      loadAgeMs: 0,
+      nativeState: 'paused',
+      hasLiveController: true,
+      streamLikelyExpired: false
+    }), 'play');
+  });
+
+  it('breaks pure-audio expired-URL and exhausted-fallback recovery deadlock even on userTriggered #1', () => {
+    assert.equal(shouldRefreshStreamFromApiOnRecover({
+      isLocalRecovery: false,
+      hasRefreshCallback: true,
+      liveStreamMode: false,
+      hadUpstreamErr: false,
+      midRecoveryCount: 1,
+      pureAudioStream: true,
+      reason: 'resume-stuck-paused',
+      hasActiveSourceBundle: true,
+      streamLikelyExpired: true,
+      remainingPureAudioFallbacks: 3
+    }), true);
+
+    assert.equal(shouldRefreshStreamFromApiOnRecover({
+      isLocalRecovery: false,
+      hasRefreshCallback: true,
+      liveStreamMode: false,
+      hadUpstreamErr: false,
+      midRecoveryCount: 1,
+      pureAudioStream: true,
+      reason: 'play-resume-err-paused',
+      hasActiveSourceBundle: true,
+      streamLikelyExpired: false,
+      remainingPureAudioFallbacks: 0
+    }), true);
+
+    assert.equal(shouldRefreshStreamFromApiOnRecover({
+      isLocalRecovery: false,
+      hasRefreshCallback: true,
+      liveStreamMode: false,
+      hadUpstreamErr: false,
+      midRecoveryCount: 1,
+      pureAudioStream: true,
+      reason: 'play-resume-err-paused',
+      hasActiveSourceBundle: true,
+      streamLikelyExpired: false,
+      remainingPureAudioFallbacks: 2
+    }), false);
+
+    assert.equal(shouldRefreshStreamFromApiOnRecover({
+      isLocalRecovery: true,
+      hasRefreshCallback: true,
+      liveStreamMode: false,
+      hadUpstreamErr: false,
+      midRecoveryCount: 2,
+      pureAudioStream: true,
+      reason: 'resume-stuck-paused',
+      hasActiveSourceBundle: false,
+      streamLikelyExpired: true,
+      remainingPureAudioFallbacks: 0
+    }), false);
+  });
+
+  it('builds deduplicated pure-audio failover queue with original signed URLs, AAC downgrades, and durl', () => {
+    const mkTrack = (id: number, baseUrl: string, backupUrls: string[]) => ({
+      id,
+      label: String(id),
+      baseUrl,
+      backupUrls,
+      bandwidth: 192000,
+      mimeType: 'audio/mp4',
+      codecs: id === 30251 ? 'fLaC' : 'mp4a.40.2',
+      width: 0,
+      height: 0,
+      frameRate: '',
+      initRange: '',
+      indexRange: ''
+    });
+    const flac = mkTrack(30251, 'https://origin.bilivideo.com/flac.m4s', ['https://bak.bilivideo.com/flac.m4s']);
+    const aac192 = mkTrack(30280, 'https://origin.bilivideo.com/192k.m4s', ['https://bak.bilivideo.com/192k.m4s']);
+    const aac132 = mkTrack(30232, 'https://origin.bilivideo.com/132k.m4s', []);
+    const primaryOrdered = [
+      'https://mirrorcos.bilivideo.com/flac.m4s',
+      'https://mirrorhw.bilivideo.com/flac.m4s'
+    ];
+    const q = buildPureAudioCandidateQueue(
+      [flac, aac192, aac132],
+      30251,
+      primaryOrdered[0],
+      primaryOrdered,
+      'https://durl.bilivideo.com/fallback.mp4'
+    );
+    const urls = q.map((c) => c.url);
+    assert.equal(urls.includes(primaryOrdered[0]), false, 'primary already tried must be excluded');
+    assert.deepEqual(urls, [
+      'https://mirrorhw.bilivideo.com/flac.m4s',
+      'https://origin.bilivideo.com/flac.m4s',
+      'https://bak.bilivideo.com/flac.m4s',
+      'https://origin.bilivideo.com/192k.m4s',
+      'https://bak.bilivideo.com/192k.m4s',
+      'https://origin.bilivideo.com/132k.m4s',
+      'https://durl.bilivideo.com/fallback.mp4'
+    ]);
+  });
+
+  it('reuses virgin idle pooled AVPlayer on cold-start audio but still rebuilds dirty or video-used players', () => {
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(false, false, true, -1, 'idle', false), false);
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(false, false, true, 0, 'idle', false), true);
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(false, false, true, -1, 'prepared', false), true);
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(false, false, true, -1, 'idle', true), true);
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(true, true, true, -1, 'idle', false), true);
+    assert.equal(shouldRebuildPlayerForPureAudioSwitch(false, true, true, 0, 'paused', false), false);
+  });
+
+  it('classifies Bangumi cold-start tracks without bvid, resets near-end resume pos, and preserves index>=100 window', () => {
+    const bangumiTrack = {
+      key: 'av__12345',
+      bvid: '',
+      aid: 0,
+      cid: 12345,
+      title: 'Bangumi Ep 1',
+      artist: 'PGC',
+      artistMid: 0,
+      artistFace: '',
+      cover: '',
+      durationSec: 1440,
+      isBangumi: true,
+      seasonId: 99,
+      epId: 777
+    };
+    assert.equal(resolveAudioTrackFetchKind(bangumiTrack), 'bangumi');
+    assert.equal(resolveAudioTrackFetchKind({ ...bangumiTrack, isBangumi: false, bvid: 'BV1xx411c7mD' }), 'ugc');
+    assert.equal(resolveAudioTrackFetchKind({ ...bangumiTrack, localFilePath: '/tmp/a.mp4' }), 'local');
+    assert.equal(resolveAudioTrackFetchKind({ ...bangumiTrack, isLive: true, roomId: 666 }), 'live');
+    assert.equal(resolveAudioTrackFetchKind({ ...bangumiTrack, isBangumi: false, bvid: '' }), 'invalid');
+
+    assert.equal(resolveAudioColdStartResumePosMs(298_000, 300_000, false), 0);
+    assert.equal(resolveAudioColdStartResumePosMs(120_000, 300_000, false), 120_000);
+    assert.equal(resolveAudioColdStartResumePosMs(120_000, 300_000, true), 0);
+
+    const bigQueue = Array.from({ length: 340 }, (_, i) => ({
+      ...bangumiTrack,
+      key: `av_BV${i}_${i + 1}`,
+      bvid: `BV${i}`,
+      cid: i + 1,
+      title: `Ep ${i + 1}`,
+      isBangumi: false
+    }));
+    const win = sliceAudioQueueWindow(bigQueue, 337, 100);
+    assert.equal(win.queue.length, 100);
+    assert.equal(win.queue[win.index].bvid, 'BV337');
+    assert.equal(win.queue[win.index].cid, 338);
+  });
+
+  it('guards cold-start audio resume wiring, SleepTimerManager compatibility, Bangumi prewarm, synchronous flush & zero Emoji (#679)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioResumeRules.ets'), 'utf8');
+    const mgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const abilitySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const apSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
+
+    assert.equal(mgrSrc.includes('decideAudioToggleWithLoadState('), true);
+    assert.equal(mgrSrc.includes('resolveAudioTrackFetchKind('), true);
+    assert.equal(mgrSrc.includes('resolveAudioColdStartResumePosMs('), true);
+    assert.equal(mgrSrc.includes('flushSnapshotImmediate(): void'), true);
+    assert.equal(mgrSrc.includes('async retryCurrentTrack(): Promise<void>'), true);
+    assert.equal(mgrSrc.includes('SleepTimerManager.shared().consumeAfterCurrentStop(false, true)'), true);
+    assert.equal(mgrSrc.includes('this.clearSleepTimer('), false, 'AudioPlayerManager must keep SleepTimerManager integration without removed clearSleepTimer');
+    const prewarmIdx = mgrSrc.indexOf('private async prewarmTrackStream(');
+    assert.ok(prewarmIdx > 0);
+    assert.equal(mgrSrc.slice(prewarmIdx, prewarmIdx + 600).includes('fetchBangumiPlayUrl('), true, 'prewarmTrackStream must support Bangumi tracks without bvid');
+    assert.equal(avSrc.includes('buildPureAudioCandidateQueue('), true);
+    assert.equal(avSrc.includes('shouldRefreshStreamFromApiOnRecover('), true);
+    assert.equal(avSrc.includes('shouldRebuildPlayerForPureAudioSwitch('), true);
+    assert.equal(avSrc.includes('isActiveMediaSourceLikelyExpired('), true);
+    assert.equal(backupSrc.includes('sliceAudioQueueWindow('), true);
+    assert.equal(backupSrc.includes('videoReturnMode:'), true);
+    assert.equal(prefsSrc.includes('syncFlush: boolean = false'), true);
+    assert.equal(abilitySrc.includes('AudioPlayerManager.shared().flushSnapshotImmediate()'), true);
+    assert.equal(apSrc.includes('AudioPlayerManager.shared().retryCurrentTrack()'), true);
+    assert.equal(httpSrc.includes('res.statusCode === 412'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AudioResumeRules.ets', rulesSrc],
+      ['AudioPlayerManager.ets', mgrSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['EntryAbility.ets', abilitySrc],
+      ['AudioPlayerPage.ets', apSrc],
+      ['BiliHttp.ets', httpSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 290: Dynamic Native Frictionless Swiper Mode & Settings Opt-In (#680)
+// ============================================================================
+describe('Suite 290: Dynamic Native Frictionless Swiper Mode & Settings Opt-In (#680)', () => {
+  it('supports DYN_SWIPE_SWIPER opt-in while preserving direct default, legacy modes & general domain isolation', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.dynSwipeMode, DYN_SWIPE_DIRECT);
+    assert.equal(def.dynSwipeDirectSwitch, true);
+
+    assert.equal(normalizeDynamicSwipeMode(DYN_SWIPE_SWIPER, true), DYN_SWIPE_SWIPER);
+    assert.equal(normalizeDynamicSwipeMode(DYN_SWIPE_SWIPER, false), DYN_SWIPE_SWIPER);
+    assert.equal(isDynamicNativeSwiperMode(DYN_SWIPE_SWIPER), true);
+    assert.equal(isDynamicNativeSwiperMode(DYN_SWIPE_DIRECT), false);
+    assert.equal(isDynamicNativeSwiperMode(DYN_SWIPE_DAMPED), false);
+    assert.equal(isDynamicNativeSwiperMode(DYN_SWIPE_FOLLOW), false);
+
+    assert.equal(dynamicSwipeModeShortLabel(DYN_SWIPE_SWIPER), '无阻滑屏');
+    assert.ok(dynamicSwipeModeSubtitle(DYN_SWIPE_SWIPER).includes('首页'));
+    assert.ok(dynamicSwipeModeToastFeedback(DYN_SWIPE_SWIPER).includes('无阻滑屏'));
+
+    assert.equal(classifyPrefsFieldDomain('dynSwipeMode'), 'general');
+    const modified = { ...def, dynSwipeMode: DYN_SWIPE_SWIPER, dynSwipeDirectSwitch: false };
+    const diff = computeChangedPrefsDomains(def, modified);
+    assert.equal(diff.general, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.danmaku, false);
+
+    // Legacy JS pan evaluators are strict no-ops for DYN_SWIPE_SWIPER
+    const noopDrag = evaluateDynamicSwipeDrag(DYN_SWIPE_SWIPER, -120, 0, 5, 390, false, false);
+    assert.equal(noopDrag.dragOffsetX, 0);
+    assert.equal(noopDrag.shouldCommitImmediately, false);
+    assert.equal(noopDrag.showNeighborPane, false);
+    assert.equal(noopDrag.showEdgeOverlay, false);
+    const noopRel = evaluateDynamicSwipeRelease(DYN_SWIPE_SWIPER, -120, -400, -120, 1, 0, 5, 390, false);
+    assert.equal(noopRel.commit, false);
+    assert.equal(noopRel.targetIdx, -1);
+  });
+
+  it('arbitrates native Swiper pan gestures, edge guards, neighbor prefetch, programmatic jumps & UP pagination', () => {
+    assert.equal(DYN_SWIPER_EDGE_GUARD_VP, 24);
+    assert.ok(DYN_SWIPER_DIR_RATIO >= 1.1 && DYN_SWIPER_DIR_RATIO <= 1.3);
+    assert.equal(DYN_SWIPER_PREFETCH_OFFSET_VP, 6);
+    assert.equal(DYN_SWIPER_CLICK_GUARD_MS, 200);
+
+    // Overlay or horizontal live-strip touch blocks Swiper pan
+    assert.equal(shouldRejectDynamicSwiperPan(180, 390, -30, 2, true, false), true);
+    assert.equal(shouldRejectDynamicSwiperPan(180, 390, -30, 2, false, true), true);
+    // System back edge guard (left/right 24vp)
+    assert.equal(shouldRejectDynamicSwiperPan(12, 390, 30, 2, false, false), true);
+    assert.equal(shouldRejectDynamicSwiperPan(378, 390, -30, 2, false, false), true);
+    // Tablet wide width edge guard adapts to real winWidthVp
+    assert.equal(shouldRejectDynamicSwiperPan(380, 1024, -30, 2, false, false), false);
+    assert.equal(shouldRejectDynamicSwiperPan(1010, 1024, -30, 2, false, false), true);
+    // Vertical scroll dominance rejects; clean horizontal swipe passes immediately
+    assert.equal(shouldRejectDynamicSwiperPan(180, 390, 10, 20, false, false), true);
+    assert.equal(shouldRejectDynamicSwiperPan(180, 390, -18, 10, false, false), false);
+    assert.equal(shouldRejectDynamicSwiperPan(null, 390, 0, 0, false, false), false);
+
+    // Neighbor prefetch trigger on >6vp drag toward valid neighbor
+    assert.equal(resolveDynamicSwiperPrefetchTarget(0, -10, 5), 1);
+    assert.equal(resolveDynamicSwiperPrefetchTarget(0, 10, 5), -1);
+    assert.equal(resolveDynamicSwiperPrefetchTarget(2, 10, 5), 1);
+    assert.equal(resolveDynamicSwiperPrefetchTarget(2, -4, 5), -1);
+    assert.equal(resolveDynamicSwiperPrefetchTarget(4, -15, 5), -1);
+    assert.equal(resolveDynamicSwiperPrefetchTarget(0, -15, 1), -1);
+
+    // Programmatic multi-page jump guard & fast animation selection
+    assert.equal(shouldAcceptDynamicSwiperTarget(-1, 2), true);
+    assert.equal(shouldAcceptDynamicSwiperTarget(4, 2), false);
+    assert.equal(shouldAcceptDynamicSwiperTarget(4, 4), true);
+    assert.equal(shouldUseFastDynamicSwiperAnimation(0, 1), false);
+    assert.equal(shouldUseFastDynamicSwiperAnimation(0, 2), true);
+    assert.equal(shouldUseFastDynamicSwiperAnimation(5, 2), true);
+
+    // Post-swipe click guard
+    assert.equal(isDynamicSwiperClickBlocked(true, 0, 1000), true);
+    assert.equal(isDynamicSwiperClickBlocked(false, 1000, 1150), true);
+    assert.equal(isDynamicSwiperClickBlocked(false, 1000, 1200), false);
+    assert.equal(isDynamicSwiperClickBlocked(false, 0, 1000), false);
+
+    // Portal reorder sync index & tail loadMoreUps lookahead
+    assert.equal(resolveDynamicSwiperSyncIndex(0, [101, 202, 303]), 0);
+    assert.equal(resolveDynamicSwiperSyncIndex(202, [101, 202, 303]), 2);
+    assert.equal(resolveDynamicSwiperSyncIndex(999, [101, 202, 303]), 0);
+    assert.equal(shouldLoadMoreUpsForSwiperIndex(7, 10, true, false), true);
+    assert.equal(shouldLoadMoreUpsForSwiperIndex(6, 10, true, false), false);
+    assert.equal(shouldLoadMoreUpsForSwiperIndex(9, 10, false, false), false);
+    assert.equal(shouldLoadMoreUpsForSwiperIndex(9, 10, true, true), false);
+  });
+
+  it('guards native Swiper wiring, modular DynamicUpFeedPane virtualization parity, HOME_TAB_LIVE check, Settings UI/search & zero Emoji (#680)', () => {
+    const dynTabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const paneSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets'), 'utf8');
+    const polSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicSwipePolicy.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+
+    // DynamicTabPage native Swiper branch mirrors HomeTabPage physics and coexists with legacy modes
+    assert.equal(dynTabSrc.includes(".id('dyn_up_swiper')"), true);
+    assert.equal(dynTabSrc.includes('Swiper(this.upSwiperCtrl)'), true);
+    assert.equal(dynTabSrc.includes('LazyForEach(this.upSwiperDs,'), true);
+    assert.equal(dynTabSrc.includes('.cachedCount(1)'), true);
+    assert.equal(dynTabSrc.includes('.effectMode(EdgeEffect.Spring)'), true);
+    assert.equal(dynTabSrc.includes('Motion.swiperSpringFor(this.animationSpeed, this.motionMode)'), true);
+    assert.equal(dynTabSrc.includes('shouldRejectDynamicSwiperPan('), true);
+    assert.equal(dynTabSrc.includes('resolveDynamicSwiperPrefetchTarget('), true);
+    assert.equal(dynTabSrc.includes('DynamicUpFeedPane({'), true);
+    assert.equal(dynTabSrc.includes("@Provide('dynActiveMid')"), true);
+    assert.equal(dynTabSrc.includes("@Provide('dynSwiperHasPinnedUpBar')"), true);
+    assert.equal(dynTabSrc.includes("Motion.beginTransitionPriority('dyn_swiper'"), true);
+    assert.equal(dynTabSrc.includes("Motion.endTransitionPriority('dyn_swiper')"), true);
+    // Parity check: swiperHostCallbacks.onOpenAllFollowLive preserves hidden Live tab check
+    const hostCbIdx = dynTabSrc.indexOf('onOpenAllFollowLive: (): void => {');
+    assert.ok(hostCbIdx > 0);
+    assert.equal(dynTabSrc.slice(hostCbIdx, hostCbIdx + 360).includes('isHomeTabEnabled(PrefsStore.settings().homeTabs, HOME_TAB_LIVE)'), true);
+    // Parity check: DynamicUpFeedPane uses post-5469844 per-column & effective viewport height virtualization
+    assert.equal(paneSrc.includes("@Consume('dynActiveMid')"), true);
+    assert.equal(paneSrc.includes("@Consume('dynSwiperHasPinnedUpBar')"), true);
+    assert.equal(paneSrc.includes("@Consume('dynLayoutRev')"), true);
+    assert.equal(paneSrc.includes("@Consume('dynLiveUpsRev')"), true);
+    assert.equal(paneSrc.includes('FloatingRefreshTopSpacer'), true);
+    assert.equal(paneSrc.includes('disposeHiddenRefreshContent(this.hiddenRefreshContent)'), true);
+    assert.equal(paneSrc.includes('DynamicFeedCard({'), true);
+    assert.equal(paneSrc.includes('resolveDynamicViewportWindowPolicy('), true);
+    assert.equal(paneSrc.includes('resolveDynamicEffectiveViewportHeight('), true);
+    assert.equal(paneSrc.includes('resolveDynamicPerColumnMinVirtualize('), true);
+    assert.equal(paneSrc.includes('isDynamicEmptyCacheFresh('), true);
+    assert.equal(paneSrc.includes('page.filteredAll === true'), true);
+
+    // Settings UI, search index & PrefsStore closed-loop
+    assert.equal(setSrc.includes('DYN_SWIPE_SWIPER'), true);
+    assert.equal(setSrc.includes('原生无阻滑屏'), true);
+    assert.equal(prefsSrc.includes('dynSwipeMode: DYN_SWIPE_DIRECT'), true, 'default must stay DYN_SWIPE_DIRECT');
+    const hits = SETTINGS_SEARCH_INDEX.filter(
+      (it) => matchSettingsSearchRank(it, '动态 无阻滑屏 同首页', false, false) > 0
+    );
+    assert.ok(hits.some((it) => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'));
+    const piliHits = SETTINGS_SEARCH_INDEX.filter(
+      (it) => matchSettingsSearchRank(it, '动态 PiliPlus 无阻感', false, false) > 0
+    );
+    assert.ok(piliHits.some((it) => it.route === 'settings_dyn_comment' && it.anchorId === 'dyn_filter'));
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicSwipePolicy.ets', polSrc],
+      ['DynamicUpFeedPane.ets', paneSrc],
+      ['DynamicTabPage.ets', dynTabSrc],
+      ['SettingsDynCommentPage.ets', setSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct Play (#681)
+// ============================================================================
+describe('Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct Play (#681)', () => {
+  it('evaluates storyShouldUseCardHeroTransition truth table, normalization & UX copy deterministically', () => {
+    assert.equal(STORY_CARD_HERO_TRANSITION_DEFAULT, true);
+    assert.equal(storyShouldUseCardHeroTransition(true, true), true);
+    assert.equal(storyShouldUseCardHeroTransition(true, false), false);
+    assert.equal(storyShouldUseCardHeroTransition(false, true), false);
+    assert.equal(storyShouldUseCardHeroTransition(false, false), false);
+
+    assert.equal(normalizeStoryCardHeroTransition(false), false);
+    assert.equal(normalizeStoryCardHeroTransition(true), true);
+    assert.equal(normalizeStoryCardHeroTransition(undefined), true);
+    assert.equal(normalizeStoryCardHeroTransition(null), true);
+
+    assert.equal(storyCardHeroMorePillText(true, true), '已开启');
+    assert.equal(storyCardHeroMorePillText(true, false), '直接起播');
+    assert.equal(storyCardHeroMorePillText(false, true), '总开关已关');
+    assert.equal(storyCardHeroMorePillText(false, false), '总开关已关');
+
+    assert.ok(storyCardHeroStatusSubtitle(true, true).includes('关闭后去掉封面拉伸放大'));
+    assert.ok(storyCardHeroStatusSubtitle(true, false).includes('跳过封面拉伸放大'));
+    assert.ok(storyCardHeroStatusSubtitle(false, true).includes('一镜到底转场'));
+
+    assert.ok(storyCardHeroToggleToast(true, false).includes('直接开始播放'));
+    assert.ok(storyCardHeroToggleToast(false, false).includes('直接开始播放'));
+    assert.ok(storyCardHeroToggleToast(true, true).includes('已开启竖屏视频封面展开过渡'));
+    assert.ok(storyCardHeroToggleToast(false, true).includes('一镜到底转场'));
+  });
+
+  it('persists storyCardHeroTransition in narrow appearance domain, syncs AppStorage & round-trips backup (#681)', () => {
+    const prevCfg = { ...PrefsStore.settings() };
+    try {
+      const def = defaultAppSettings();
+      assert.equal(def.storyCardHeroTransition, true);
+      assert.equal(classifyPrefsFieldDomain('storyCardHeroTransition'), 'appearance');
+
+      const domains = computeChangedPrefsDomains(def, Object.assign({}, def, { storyCardHeroTransition: false }));
+      assert.deepEqual(domains, {
+        appearance: true,
+        danmaku: false,
+        playback: false,
+        filter: false,
+        general: false,
+        upRemarks: false,
+        any: true
+      });
+
+      const disabledCfg = Object.assign({}, prevCfg, { storyCardHeroTransition: false });
+      PrefsStore.saveSettings(disabledCfg);
+      assert.equal(PrefsStore.settings().storyCardHeroTransition, false);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.STORY_CARD_HERO_TRANSITION), false);
+
+      const reenabledCfg = Object.assign({}, prevCfg, { storyCardHeroTransition: true });
+      PrefsStore.saveSettings(reenabledCfg);
+      assert.equal(PrefsStore.settings().storyCardHeroTransition, true);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.STORY_CARD_HERO_TRANSITION), true);
+
+      const mergedOff = mergeBackupSettingsJsonPayload(
+        def,
+        { storyCardHeroTransition: false },
+        'merge'
+      ) as Record<string, unknown>;
+      assert.equal(mergedOff['storyCardHeroTransition'], false);
+    } finally {
+      PrefsStore.saveSettings(prevCfg);
+    }
+  });
+
+  it('indexes natural Chinese search queries & guards StoryPage, StoryMoreSheet, Settings UI & zero Emoji (#681)', () => {
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryCardHeroPolicy.ets'), 'utf8');
+    const storyHeroSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryHeroTransition.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8');
+    const playerSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const avSettingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    // StoryPage push/pop/canPush must all gate card hero through storyShouldUseCardHeroTransition
+    const gateMatches = storySrc.match(/storyShouldUseCardHeroTransition\(/g) ?? [];
+    assert.ok(gateMatches.length >= 3, 'StoryPage must gate armHeroPushIfAvailable, canHeroPopToCard, and canPush');
+    const armIdx = storySrc.indexOf('private armHeroPushIfAvailable(): void');
+    assert.ok(armIdx > 0);
+    const armBlock = storySrc.slice(armIdx, armIdx + 2400);
+    assert.equal(armBlock.includes('story_card_arm skipped_by_pref'), true);
+    assert.equal(armBlock.includes('HeroTransition.clearPendingPlayerSource()'), true);
+    // Ensure skipping card hero exits BEFORE setting heroPushSurfaceDeferred = true
+    const skipIdx = armBlock.indexOf('story_card_arm skipped_by_pref');
+    const deferIdx = armBlock.indexOf('this.heroPushSurfaceDeferred = true');
+    assert.ok(skipIdx > 0 && deferIdx > skipIdx, 'Skipping card hero must return before deferring StorySlideSurface mount');
+
+    // Unique semantic .id() anchors on all three UI entry points
+    assert.equal(moreSrc.includes(".id('story_more_card_hero_toggle')"), true);
+    assert.equal(playerSettingsSrc.includes(".id('settings_story_card_hero_transition')"), true);
+    assert.equal(playerSettingsSrc.includes("this.anchorId === 'story_card_hero'"), true);
+    assert.equal(avSettingsSrc.includes(".id('settings_av_story_card_hero_row')"), true);
+
+    // Settings search index matches natural Chinese phrasings
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_story_card_hero');
+    assert.ok(entry, 'sr_story_card_hero must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(entry!.route, 'settings_player');
+    assert.equal(entry!.anchorId, 'story_card_hero');
+    assert.equal(entry!.basic, true);
+    for (const q of ['竖屏封面拉伸', '竖屏视频直接播放', '去掉封面放大过渡', '封面展开过渡']) {
+      assert.ok(matchSettingsSearchRank(entry!, q, false, false) > 0, 'Expected search match for query: ' + q);
+    }
+
+    // Zero literal Emoji across all modified/created files
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryCardHeroPolicy.ets', policySrc],
+      ['StoryHeroTransition.ets', storyHeroSrc],
+      ['StoryMoreSheet.ets', moreSrc],
+      ['SettingsPlayerPages.ets', playerSettingsSrc],
+      ['SettingsAdvancedVisualPage.ets', avSettingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });

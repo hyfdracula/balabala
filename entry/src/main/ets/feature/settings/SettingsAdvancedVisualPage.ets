@@ -51,6 +51,10 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  storyCardHeroStatusSubtitle,
+  storyCardHeroToggleToast
+} from '../story/StoryCardHeroPolicy';
+import {
   AnchorPopupOptions,
   DockDynamicPreviewBadge,
   OptionSheetContent,
@@ -1923,6 +1927,21 @@ export struct SettingsAdvancedVisualPage {
                   Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
                 }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_portrait_on_rectangle_portrait'),
+                title: '竖屏视频封面展开过渡',
+                subtitle: storyCardHeroStatusSubtitle(this.cfg.longTakeTransitionOn, this.cfg.storyCardHeroTransition),
+                isOn: this.cfg.storyCardHeroTransition,
+                disabled: !this.cfg.longTakeTransitionOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_motion', 560),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.storyCardHeroTransition = v; });
+                  Toast.ok(storyCardHeroToggleToast(this.cfg.longTakeTransitionOn, v));
+                }
+              })
+                .id('settings_av_story_card_hero_row')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

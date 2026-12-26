@@ -184,7 +184,8 @@ import {
   storyComputeCardFlyerPlan,
   storyComputeHeroStageRect,
   storyComputeSlideShiftUp,
-  storyResolveHeroEntryMatchKey
+  storyResolveHeroEntryMatchKey,
+  storyShouldUseCardHeroTransition
 } from './StoryHeroTransition';
 import {
   STORY_HISTORY_MIN_WATCH_MS,
@@ -4617,10 +4618,14 @@ export struct StoryPage {
     const curKey: string = cur !== null ? storyResolveHeroEntryMatchKey(cur.bvid, cur.aid, cur.roomId) : '';
     const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
     const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    const cardHeroOn: boolean = storyShouldUseCardHeroTransition(
+      HeroTransition.isEnabled(),
+      PrefsStore.settings().storyCardHeroTransition
+    );
     return storyCanHeroPopToCard(
       this.heroMode,
       this.heroCardSource,
-      HeroTransition.isEnabled(),
+      cardHeroOn,
       this.currentIndex,
       this.heroEntrySeedIdx,
       curKey,
@@ -4784,6 +4789,11 @@ export struct StoryPage {
     }
     if (hasInitialItems) {
       HeroTransition.clearPendingStorySource();
+      if (!storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition)) {
+        HeroTransition.clearPendingPlayerSource();
+        DiagLog.record('HERO', 'story_card_arm skipped_by_pref');
+        return;
+      }
       const initList: VideoCardItem[] = this.param.initialItems!;
       const startIdx: number = this.param.startIndex !== undefined
         ? Math.max(0, Math.min(initList.length - 1, this.param.startIndex))
@@ -4863,10 +4873,12 @@ export struct StoryPage {
     }
     const handler: HeroPlayerHandler = {
       canPush: (): boolean => {
-        const hasSource: boolean = this.heroMode === STORY_HERO_MODE_CARD
-          ? this.heroCardSource !== null
-          : this.heroSource !== null;
-        return hasSource && HeroTransition.isEnabled() && !this.heroPushStarted;
+        if (this.heroMode === STORY_HERO_MODE_CARD) {
+          return this.heroCardSource !== null &&
+            storyShouldUseCardHeroTransition(HeroTransition.isEnabled(), PrefsStore.settings().storyCardHeroTransition) &&
+            !this.heroPushStarted;
+        }
+        return this.heroSource !== null && HeroTransition.isEnabled() && !this.heroPushStarted;
       },
       runPush: (proxy: NavigationTransitionProxy): void => {
         this.heroPushStarted = true;
