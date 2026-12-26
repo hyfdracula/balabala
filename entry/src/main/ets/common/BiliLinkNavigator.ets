@@ -246,9 +246,10 @@ export class BiliLinkNavigator {
     }
 
     if (parsed.kind === 'space' && parsed.mid > 0) {
+      const cleanName: string = titleHint.startsWith('@') ? titleHint.substring(1).trim() : titleHint;
       const upParam: UpSpaceRouteParam = {
         mid: Math.floor(parsed.mid),
-        name: titleHint !== '' ? titleHint : ('UID ' + Math.floor(parsed.mid)),
+        name: cleanName !== '' ? cleanName : ('UID ' + Math.floor(parsed.mid)),
         face: ''
       };
       opts.stack.pushPathByName('up_space', upParam);

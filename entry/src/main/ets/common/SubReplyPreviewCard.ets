@@ -1,3 +1,4 @@
+import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { RichEmoteText } from './RichEmoteText';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
@@ -216,6 +217,7 @@ export struct SubReplyPreviewCard {
                       maxLinesVal: 2,
                       enableLinks: true,
                       clickableLinks: false,
+                      mentionColorVal: this.forceGlass ? resolveCommentMentionColor(this.glassDark) : '',
                       jumpLinks: sr.jumpLinks ?? []
                     })
                   }

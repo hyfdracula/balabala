@@ -5,6 +5,10 @@ import {
   formatPlayerToastHintsStatusLabel,
   PLAYER_TOAST_HINTS_DEFAULT
 } from '../../common/PlaybackToastPolicy';
+import {
+  formatShowControlsOnAutoPlayStatusLabel,
+  PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT
+} from './PlayerControlsVisibilityPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
 import { SubtitleAiBadge } from '../../common/SubtitleAiBadge';
 import {
@@ -305,6 +309,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink('playbackRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
+  @StorageLink(StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY) showControlsOnAutoPlay: boolean = PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @State private notInterestedOpen: boolean = false;
 
@@ -1645,6 +1650,30 @@ export struct PlayerMoreOptionsSheetView {
               } else {
                 Toast.dismiss();
               }
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          Text('起播自动弹出控件')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(formatShowControlsOnAutoPlayStatusLabel(this.showControlsOnAutoPlay))
+            .id(this.isLive ? 'live_more_show_controls_on_autoplay_toggle' : 'player_more_show_controls_on_autoplay_toggle')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.showControlsOnAutoPlay ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.showControlsOnAutoPlay ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              const nextOn: boolean = !this.showControlsOnAutoPlay;
+              Haptics.toggle(nextOn);
+              PrefsStore.setShowControlsOnAutoPlay(nextOn);
+              Toast.ok(nextOn ? '已开启自动播放时弹出播放控件' : '已关闭自动起播弹出控件，下次起播生效');
             })
         }
         .width('100%')

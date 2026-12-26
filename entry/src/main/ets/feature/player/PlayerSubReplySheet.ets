@@ -2,6 +2,14 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
+import {
+  ActiveMentionSpanQuery,
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
@@ -91,7 +99,7 @@ export struct PlayerSubReplySheetView {
   @Prop subSortMode: number = SUB_REPLY_SORT_DEFAULT;
   @Prop subForceShowRoot: boolean = false;
   @Prop highlightSubRpid: string = '';
-  @Prop subReplyDraft: string = '';
+  @Prop @Watch('onSubReplyDraftPropChange') subReplyDraft: string = '';
   @Prop subReplyPics: UploadedDynPic[] = [];
   @Prop subReplyUploading: boolean = false;
   @Prop @Watch('onSubEmoteOpenChange') subEmoteOpen: boolean = false;
@@ -147,7 +155,7 @@ export struct PlayerSubReplySheetView {
   onToggleEmote: () => void = () => {};
   onPickEmote: (tok: string) => void = () => {};
   onDraftChange: (v: string) => void = () => {};
-  onSubmit: () => void = () => {};
+  onSubmit: (atNameToMid?: Record<string, number>) => void = () => {};
   onOpenComposer: () => void = () => {};
   onCloseComposer: () => void = () => {};
   onPreImeKeyEvent?: (ev: KeyEvent) => boolean;
@@ -173,7 +181,11 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = 390;
   @State private lastJumpedKey: string = '';
   @State private lastJumpedSec: number = -1;
+  @State private subMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private subMentionDismissedStart: number = -1;
+  @State private subMentionNames: string[] = [];
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private subSelectedMentions: Record<string, number> = {};
   private readonly sheetKeyAnchorId: string = KeyboardShortcuts.allocId('player_sub_sheet_key_anchor');
   private composerFocusTimer: number = -1;
   private sheetKeyFocusTimer: number = -1;
@@ -508,11 +520,68 @@ export struct PlayerSubReplySheetView {
     this.scheduleFocusSheetKeyAnchor(40);
   }
 
+  private isSubMentionPickerVisible(): boolean {
+    return this.subMentionQuery !== null &&
+      this.subMentionQuery.replaceStart !== this.subMentionDismissedStart;
+  }
+
+  private localSubMentionCandidates(): CommentMentionUser[] {
+    const extra: CommentItem[] = [];
+    if (this.hasSubRoot && this.subRoot.mid > 0) {
+      extra.push(this.subRoot);
+    }
+    if (this.hasReplyTarget && this.subReplyTarget.mid > 0) {
+      extra.push(this.subReplyTarget);
+    }
+    return buildLocalMentionCandidates(0, '', '', this.subReplies, extra, 12);
+  }
+
+  private onSubReplyDraftPropChange(): void {
+    if (this.subReplyDraft === '') {
+      this.subSelectedMentions = {};
+      this.subMentionNames = [];
+      this.subMentionQuery = null;
+      this.subMentionDismissedStart = -1;
+    }
+  }
+
+  private handleSubMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isSubMentionPickerVisible()) {
+      this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.subEmoteOpen) {
+      this.onToggleEmote();
+    }
+    if (this.subMentionQuery !== null) {
+      this.subMentionDismissedStart = -1;
+      return;
+    }
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertText('@');
+  }
+
+  private handlePickSubMention(user: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.subMentionQuery;
+    this.subSelectedMentions[user.uname] = user.mid;
+    this.subMentionQuery = null;
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertMention(
+      user.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
   private handleComposerSubmit(): void {
     const willPost: boolean = hasSubReplyPendingDraft(this.subReplyDraft, this.subReplyPics.length) &&
       BiliHttp.hasLoginCookie() && !this.subReplyUploading;
-    this.onSubmit();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(this.subReplyDraft, this.subSelectedMentions);
+    this.onSubmit(Object.keys(atMap).length > 0 ? atMap : undefined);
     if (willPost) {
+      this.subMentionQuery = null;
+      this.subMentionDismissedStart = -1;
       this.subInputCtrl.stopEditing();
       this.scheduleFocusSheetKeyAnchor(60);
     }
@@ -1736,25 +1805,40 @@ export struct PlayerSubReplySheetView {
           this.onPickPics();
         }
       })
-      if (this.subEmoteOpen) {
+      if (this.isSubMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.subMentionQuery !== null ? this.subMentionQuery.query : '',
+          localCandidates: this.localSubMentionCandidates(),
+          idPrefix: 'player_sub_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickSubMention(u);
+          },
+          onDismiss: () => {
+            this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.subEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.subInputCtrl.insertEmote(tok);
           }
         })
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
-            .fontSize(18)
+            .fontSize(17.5)
             .fontColor([this.subEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('player_sub_reply_emote_btn')
-        .width(36)
-        .height(36)
-        .borderRadius(18)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
+          if (this.subMentionQuery !== null) {
+            this.subMentionDismissedStart = this.subMentionQuery.replaceStart;
+          }
           if (!this.subEmoteOpen) {
             this.subInputCtrl.stopEditing();
           }
@@ -1762,13 +1846,30 @@ export struct PlayerSubReplySheetView {
         })
 
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('player_sub_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isSubMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleSubMentionButtonTap();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
-            .fontSize(17)
+            .fontSize(16.5)
             .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? this.pal.accent : this.pal.dim])
         }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           this.onPickPics();
@@ -1790,9 +1891,20 @@ export struct PlayerSubReplySheetView {
           padBottom: 9,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: popup,
+          enableMentionHighlight: true,
+          mentionNames: this.subMentionNames,
           inputController: this.subInputCtrl,
           onDraftChange: (v: string) => {
+            this.subMentionNames = syncDraftMentionNames(v, this.subSelectedMentions, this.localSubMentionCandidates());
             this.onDraftChange(v);
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.subMentionQuery = q;
+            if (q === null) {
+              this.subMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.subMentionDismissedStart && this.subEmoteOpen) {
+              this.onToggleEmote();
+            }
           },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {

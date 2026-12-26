@@ -1,5 +1,13 @@
+import {
+  ActiveMentionSpanQuery,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentPicStrip } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
+import { Haptics } from '../../common/Haptics';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -14,7 +22,8 @@ export struct PlayerCommentComposeSheetView {
   @Prop commentPics: UploadedDynPic[] = [];
   @Prop commentUploading: boolean = false;
   @Prop commentEmoteOpen: boolean = false;
-  @Prop commentDraft: string = '';
+  @Prop @Watch('onCommentDraftPropChange') commentDraft: string = '';
+  @Prop localMentionCandidates: CommentMentionUser[] = [];
 
   onClose: () => void = () => {};
   onRemovePic: (idx: number) => void = () => {};
@@ -22,7 +31,7 @@ export struct PlayerCommentComposeSheetView {
   onToggleEmote: () => void = () => {};
   onPickEmote: (tok: string) => void = () => {};
   onDraftChange: (v: string) => void = () => {};
-  onSubmit: () => void = () => {};
+  onSubmit: (atNameToMid?: Record<string, number>) => void = () => {};
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -30,7 +39,60 @@ export struct PlayerCommentComposeSheetView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
+  @State private activeMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private mentionDismissedStart: number = -1;
+  @State private mentionHighlightNames: string[] = [];
+
   private readonly composeInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private selectedMentions: Record<string, number> = {};
+
+  private isMentionPickerVisible(): boolean {
+    return this.activeMentionQuery !== null &&
+      this.activeMentionQuery.replaceStart !== this.mentionDismissedStart;
+  }
+
+  private onCommentDraftPropChange(): void {
+    if (this.commentDraft === '') {
+      this.selectedMentions = {};
+      this.mentionHighlightNames = [];
+      this.activeMentionQuery = null;
+      this.mentionDismissedStart = -1;
+    }
+  }
+
+  private handleMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isMentionPickerVisible()) {
+      this.mentionDismissedStart = this.activeMentionQuery !== null ? this.activeMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.commentEmoteOpen) {
+      this.onToggleEmote();
+    }
+    if (this.activeMentionQuery !== null) {
+      this.mentionDismissedStart = -1;
+      return;
+    }
+    this.mentionDismissedStart = -1;
+    this.composeInputCtrl.insertText('@');
+  }
+
+  private handlePickMention(user: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.activeMentionQuery;
+    this.selectedMentions[user.uname] = user.mid;
+    this.activeMentionQuery = null;
+    this.mentionDismissedStart = -1;
+    this.composeInputCtrl.insertMention(
+      user.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
+  private handleSubmitNow(): void {
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(this.commentDraft, this.selectedMentions);
+    this.onSubmit(Object.keys(atMap).length > 0 ? atMap : undefined);
+  }
 
   build() {
     Column({ space: 12 }) {
@@ -67,7 +129,19 @@ export struct PlayerCommentComposeSheetView {
         }
       })
 
-      if (this.commentEmoteOpen) {
+      if (this.isMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.activeMentionQuery !== null ? this.activeMentionQuery.query : '',
+          localCandidates: this.localMentionCandidates,
+          idPrefix: 'player_cmt_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickMention(u);
+          },
+          onDismiss: () => {
+            this.mentionDismissedStart = this.activeMentionQuery !== null ? this.activeMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.commentEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.composeInputCtrl.insertEmote(tok);
@@ -75,18 +149,21 @@ export struct PlayerCommentComposeSheetView {
         })
       }
 
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
-            .fontSize(19)
+            .fontSize(18)
             .fontColor([this.commentEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('player_comment_emote_btn')
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
+          if (this.activeMentionQuery !== null) {
+            this.mentionDismissedStart = this.activeMentionQuery.replaceStart;
+          }
           if (!this.commentEmoteOpen) {
             this.composeInputCtrl.stopEditing();
           }
@@ -94,13 +171,30 @@ export struct PlayerCommentComposeSheetView {
         })
 
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(17)
+            .fontColor([this.isMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('player_comment_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleMentionButtonTap();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
-            .fontSize(18)
+            .fontSize(17)
             .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
         }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           this.onPickPics();
@@ -120,13 +214,24 @@ export struct PlayerCommentComposeSheetView {
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: true,
+          enableMentionHighlight: true,
+          mentionNames: this.mentionHighlightNames,
           inputController: this.composeInputCtrl,
           onDraftChange: (v: string) => {
+            this.mentionHighlightNames = syncDraftMentionNames(v, this.selectedMentions, this.localMentionCandidates);
             this.onDraftChange(v);
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.activeMentionQuery = q;
+            if (q === null) {
+              this.mentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.mentionDismissedStart && this.commentEmoteOpen) {
+              this.onToggleEmote();
+            }
           },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-              this.onSubmit();
+              this.handleSubmitNow();
             }
           }
         })
@@ -136,12 +241,12 @@ export struct PlayerCommentComposeSheetView {
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal.accentInk)
-          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
-            this.onSubmit();
+            this.handleSubmitNow();
           })
       }
       .width('100%')

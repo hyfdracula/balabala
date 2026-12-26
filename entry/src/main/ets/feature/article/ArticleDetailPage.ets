@@ -7,6 +7,14 @@ import { ViewportWindowSlice } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import {
+  ActiveMentionSpanQuery,
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
@@ -300,6 +308,9 @@ export struct ArticleDetailPage {
   @State private commentUploading: boolean = false;
   @State private commentComposeOpen: boolean = false;
   @State private emoteOpen: boolean = false;
+  @State private commentMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private commentMentionDismissedStart: number = -1;
+  @State private commentMentionNames: string[] = [];
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   @State private subSheetOpen: boolean = false;
@@ -317,6 +328,9 @@ export struct ArticleDetailPage {
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private subComposerOpen: boolean = false;
+  @State private subMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private subMentionDismissedStart: number = -1;
+  @State private subMentionNames: string[] = [];
   @State private subForceShowRoot: boolean = false;
   @State private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
@@ -335,6 +349,8 @@ export struct ArticleDetailPage {
   private readonly commentFabBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private commentSelectedMentions: Record<string, number> = {};
+  private subSelectedMentions: Record<string, number> = {};
   private lastCommentLinkTapAt: number = 0;
   private lastCommentFoldTapAt: number = 0;
   private subComposerFocusTimer: number = -1;
@@ -471,7 +487,19 @@ export struct ArticleDetailPage {
         }
       })
 
-      if (this.emoteOpen) {
+      if (this.isMainMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.commentMentionQuery !== null ? this.commentMentionQuery.query : '',
+          localCandidates: this.localMainMentionCandidates(),
+          idPrefix: 'article_cmt_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickMainMention(u);
+          },
+          onDismiss: () => {
+            this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.emoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.commentInputCtrl.insertEmote(tok);
@@ -479,19 +507,22 @@ export struct ArticleDetailPage {
         })
       }
 
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
-            .fontSize(19)
+            .fontSize(18)
             .fontColor([this.emoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('article_cmt_emote_btn')
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
+          if (this.commentMentionQuery !== null) {
+            this.commentMentionDismissedStart = this.commentMentionQuery.replaceStart;
+          }
           if (!this.emoteOpen) {
             this.commentInputCtrl.stopEditing();
           }
@@ -499,13 +530,30 @@ export struct ArticleDetailPage {
         })
 
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isMainMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('article_cmt_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isMainMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleMainMentionButtonTap();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
-            .fontSize(18)
+            .fontSize(17)
             .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
         }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tap();
@@ -526,8 +574,21 @@ export struct ArticleDetailPage {
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: true,
+          enableMentionHighlight: true,
+          mentionNames: this.commentMentionNames,
           inputController: this.commentInputCtrl,
-          onDraftChange: (v: string) => { this.commentDraft = v; },
+          onDraftChange: (v: string) => {
+            this.commentMentionNames = syncDraftMentionNames(v, this.commentSelectedMentions, this.localMainMentionCandidates());
+            this.commentDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.commentMentionQuery = q;
+            if (q === null) {
+              this.commentMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.commentMentionDismissedStart && this.emoteOpen) {
+              this.emoteOpen = false;
+            }
+          },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.submitComment();
@@ -541,7 +602,7 @@ export struct ArticleDetailPage {
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal.accentInk)
-          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.pal.accent)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -1402,8 +1463,11 @@ export struct ArticleDetailPage {
       return;
     }
     const pics: UploadedDynPic[] = this.commentPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(txt, this.commentSelectedMentions);
     Haptics.confirm();
-    void BiliVideoApi.postComment(this.commentOid, this.commentType, txt, '', '', pics).then((ok: boolean) => {
+    void BiliVideoApi.postComment(
+      this.commentOid, this.commentType, txt, '', '', pics, Object.keys(atMap).length > 0 ? atMap : undefined
+    ).then((ok: boolean) => {
       if (this.pageDisposed) {
         return;
       }
@@ -1413,6 +1477,10 @@ export struct ArticleDetailPage {
         this.commentPics = [];
         this.emoteOpen = false;
         this.commentComposeOpen = false;
+        this.commentMentionQuery = null;
+        this.commentMentionDismissedStart = -1;
+        this.commentMentionNames = [];
+        this.commentSelectedMentions = {};
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
         this.commentSortMode = 2;
@@ -1710,6 +1778,89 @@ export struct ArticleDetailPage {
     });
   }
 
+  private isMainMentionPickerVisible(): boolean {
+    return this.commentMentionQuery !== null &&
+      this.commentMentionQuery.replaceStart !== this.commentMentionDismissedStart;
+  }
+
+  private isSubMentionPickerVisible(): boolean {
+    return this.subMentionQuery !== null &&
+      this.subMentionQuery.replaceStart !== this.subMentionDismissedStart;
+  }
+
+  private localMainMentionCandidates(): CommentMentionUser[] {
+    return buildLocalMentionCandidates(this.authorMid, this.authorName, this.authorFace, this.comments, undefined, 12);
+  }
+
+  private localSubMentionCandidates(): CommentMentionUser[] {
+    const extra: CommentItem[] = [];
+    if (this.subTarget !== null) {
+      extra.push(this.subTarget);
+    }
+    if (this.subReplyTarget !== null) {
+      extra.push(this.subReplyTarget);
+    }
+    return buildLocalMentionCandidates(this.authorMid, this.authorName, this.authorFace, this.subReplies, extra, 12);
+  }
+
+  private handleMainMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isMainMentionPickerVisible()) {
+      this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.emoteOpen) {
+      this.emoteOpen = false;
+    }
+    if (this.commentMentionQuery !== null) {
+      this.commentMentionDismissedStart = -1;
+      return;
+    }
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertText('@');
+  }
+
+  private handlePickMainMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.commentMentionQuery;
+    this.commentSelectedMentions[u.uname] = u.mid;
+    this.commentMentionQuery = null;
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
+  private handleSubMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isSubMentionPickerVisible()) {
+      this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.subEmoteOpen) {
+      this.subEmoteOpen = false;
+    }
+    if (this.subMentionQuery !== null) {
+      this.subMentionDismissedStart = -1;
+      return;
+    }
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertText('@');
+  }
+
+  private handlePickSubMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.subMentionQuery;
+    this.subSelectedMentions[u.uname] = u.mid;
+    this.subMentionQuery = null;
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
   private submitSubReplyNow(): void {
     const raw: string = this.subReplyDraft.trim();
     if ((raw === '' && this.subReplyPics.length === 0) || this.subTarget === null) {
@@ -1725,6 +1876,7 @@ export struct ArticleDetailPage {
     const finalMsg: string = formatSubReplyContent(textPart, childTarget);
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.subSelectedMentions);
     Haptics.confirm();
     this.threadCtrl.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics, (ok: boolean) => {
       if (!ok) {
@@ -1736,6 +1888,10 @@ export struct ArticleDetailPage {
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.subComposerOpen = false;
+      this.subMentionQuery = null;
+      this.subMentionDismissedStart = -1;
+      this.subMentionNames = [];
+      this.subSelectedMentions = {};
       this.clearSubComposerFocusTimer();
       this.subInputCtrl.stopEditing();
       this.threadCtrl.refreshSubRepliesAfterPost({
@@ -1753,7 +1909,7 @@ export struct ArticleDetailPage {
           }
         }
       });
-    });
+    }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
 
   private confirmDeleteMainComment(c: CommentItem): void {
@@ -2335,14 +2491,26 @@ export struct ArticleDetailPage {
           void this.pickArticleSubCommentPics();
         }
       })
-      if (this.subEmoteOpen) {
+      if (this.isSubMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.subMentionQuery !== null ? this.subMentionQuery.query : '',
+          localCandidates: this.localSubMentionCandidates(),
+          idPrefix: 'article_sub_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickSubMention(u);
+          },
+          onDismiss: () => {
+            this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.subEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.subInputCtrl.insertEmote(tok);
           }
         })
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
@@ -2355,10 +2523,30 @@ export struct ArticleDetailPage {
         .backgroundColor(this.commentInputFieldBg())
         .onClick(() => {
           Haptics.tick();
+          if (this.subMentionQuery !== null) {
+            this.subMentionDismissedStart = this.subMentionQuery.replaceStart;
+          }
           if (!this.subEmoteOpen) {
             this.subInputCtrl.stopEditing();
           }
           this.subEmoteOpen = !this.subEmoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('article_sub_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isSubMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.commentInputFieldBg())
+        .onClick(() => {
+          this.handleSubMentionButtonTap();
         })
 
         Stack({ alignContent: Alignment.Center }) {
@@ -2392,8 +2580,21 @@ export struct ArticleDetailPage {
           padBottom: 8,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: popup,
+          enableMentionHighlight: true,
+          mentionNames: this.subMentionNames,
           inputController: this.subInputCtrl,
-          onDraftChange: (v: string) => { this.subReplyDraft = v; },
+          onDraftChange: (v: string) => {
+            this.subMentionNames = syncDraftMentionNames(v, this.subSelectedMentions, this.localSubMentionCandidates());
+            this.subReplyDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.subMentionQuery = q;
+            if (q === null) {
+              this.subMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.subMentionDismissedStart && this.subEmoteOpen) {
+              this.subEmoteOpen = false;
+            }
+          },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.submitSubReplyNow();
@@ -2448,7 +2649,11 @@ export struct ArticleDetailPage {
     if (_dark && _qual === '__unused__') {
       return {};
     }
-    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    if (height === SheetSize.FIT_CONTENT) {
+      opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    }
+    return opts;
   }
 
   build() {
@@ -3139,6 +3344,8 @@ export struct ArticleDetailPage {
           .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
             this.emoteOpen = false;
+            this.commentMentionQuery = null;
+            this.commentMentionDismissedStart = -1;
           }))
       }
       .width('100%')

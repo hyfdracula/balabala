@@ -742,10 +742,16 @@ import {
   shouldRetargetHeroImageBox
 } from '../entry/src/main/ets/common/BigImageSizeRules.ets';
 import {
+  BIG_IMAGE_ACTION_BTN_HEIGHT_VP,
+  BIG_IMAGE_BASE_EDGE_PAD_COMPACT_VP,
+  BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP,
   decideBigImageWillDismiss,
+  estimateBigImageDotsWidthVp,
+  extractBigImageCutoutSideInsets,
   isNonEmptyBigImageUrl,
   nextMonotonicBigImageTick,
   normalizeBigImageUrl,
+  resolveBigImageChromeLayout,
   resolveBigImageOpenMountAction,
   resolveBigImagePaneTargetUrl,
   resolveBigImageSingleThumbUrl,
@@ -1520,6 +1526,25 @@ import {
   isPlainHttpWebUrl,
   planLinkOpen
 } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
+import {
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  buildMentionJumpLink,
+  COMMENT_MENTION_COLOR_DARK,
+  COMMENT_MENTION_COLOR_LIGHT,
+  enrichCommentListReplyMentions,
+  enrichReplyPrefixMentionLink,
+  extractMentionLinksFromContent,
+  extractReplyPrefixMentionName,
+  extractUnresolvedAtNamesFromDraft,
+  findActiveMentionAtCaret,
+  findEditorMentionHighlightRanges,
+  findMentionMatchesInPlainText,
+  mergeAndFilterMentionCandidates,
+  mergeMentionLinksIntoJumpLinks,
+  parseMentionSearchResponse,
+  resolveCommentMentionColor
+} from '../entry/src/main/ets/common/CommentMentionHelper.ets';
 import { AiCommentGuard } from '../entry/src/main/ets/core/filter/AiCommentGuard.ets';
 import {
   cloneDynamicItemWithStat,
@@ -1795,6 +1820,7 @@ import {
   geoResolveSplitDragStep,
   geoShouldUseCompactPanelTabs,
   geoShouldUseScrollableCommentSortBar,
+  geoShouldYieldWideSplitToBottomDual,
   geoSinglePanelAvailWidth,
   geoSpeedHudTopPad,
   geoSplitStageBounds,
@@ -1915,6 +1941,15 @@ import {
   recordPlayerCommentTouchMove,
   resetPlayerCommentSubReplyTapGuard
 } from '../entry/src/main/ets/feature/player/PlayerWatchRules.ets';
+import {
+  PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
+  formatShowControlsOnAutoPlayStatusLabel,
+  normalizeShowControlsOnAutoPlay,
+  predictPlayerSessionAutoPlay,
+  resolveControlsVisibleOnPlaybackCompleted,
+  resolveControlsVisibleOnSessionStart,
+  shouldRevealControlsOnSessionBlocked
+} from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
 import {
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
@@ -48246,7 +48281,9 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(indexSrc.includes('runShareCurrentBigImg()'), true);
     assert.equal(indexSrc.includes('runShareBatchBigImgs('), true);
     assert.equal(indexSrc.includes('this.savingBigImg || this.sharingBigImg || this.bigImgLoadingHd'), true);
-    assert.equal(indexSrc.includes('batchCount > 1 ? 150 : 104'), true);
+    assert.equal(indexSrc.includes('hasShareBtn: true'), true);
+    const bigImgRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageViewerRules.ets'), 'utf8');
+    assert.equal(bigImgRulesSrc.includes('hasShareBtn && batchCount > 1 ? 150 : 104'), true);
 
     // Whole-repo sibling parity: UpSpacePage own dynamic images directly open BigImageViewer/Gallery
     assert.equal(upSpaceSrc.includes("id('hl_up_img_' + d.id + '_' + idx)"), true);
@@ -52094,5 +52131,931 @@ describe('Suite 275: PC / Wide-Split Pre-First-Frame Stage Cover, Hero Flyer Con
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(helpersSrc), false, 'PlayerPureHelpers.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 276: BigImage Viewer Corner-Anchored Action Bar, Cutout Avoidance & Share Fusion (#667)
+// ============================================================================
+describe('Suite 276: BigImage Viewer Corner-Anchored Action Bar, Cutout Avoidance & Share Fusion (#667)', () => {
+  it('parses side cutout insets safely and ignores stale opposite-orientation snapshots', () => {
+    assert.deepEqual(extractBigImageCutoutSideInsets('', 390, 844), { leftInsetVp: 0, rightInsetVp: 0 });
+    assert.deepEqual(extractBigImageCutoutSideInsets('malformed', 390, 844), { leftInsetVp: 0, rightInsetVp: 0 });
+
+    // Portrait phone with top-only punch hole -> side insets stay 0
+    assert.deepEqual(
+      extractBigImageCutoutSideInsets('412,915|180,10,52,28|0,0,0,0|0,0,0,0|0,0,0,0', 412, 915),
+      { leftInsetVp: 0, rightInsetVp: 0 }
+    );
+
+    // Landscape phone with left punch-hole cutout (left=8, width=34 -> depth=42)
+    assert.deepEqual(
+      extractBigImageCutoutSideInsets('844,390|0,0,0,0|0,0,0,0|8,160,34,52|0,0,0,0', 844, 390),
+      { leftInsetVp: 42, rightInsetVp: 0 }
+    );
+
+    // Landscape phone rotated 270deg with right cutout (winW=844, right.left=804 -> depth=40)
+    assert.deepEqual(
+      extractBigImageCutoutSideInsets('844,390|0,0,0,0|804,160,32,52|0,0,0,0|0,0,0,0', 844, 390),
+      { leftInsetVp: 0, rightInsetVp: 40 }
+    );
+
+    // Orientation mismatch during rotation transition -> ignored to avoid stale horizontal shift
+    assert.deepEqual(
+      extractBigImageCutoutSideInsets('844,390|0,0,0,0|0,0,0,0|8,160,34,52|0,0,0,0', 390, 844),
+      { leftInsetVp: 0, rightInsetVp: 0 }
+    );
+
+    // Defensive clamp against abnormally wide cutout report
+    assert.deepEqual(
+      extractBigImageCutoutSideInsets('844,390|0,0,0,0|0,0,0,0|10,160,220,52|0,0,0,0', 844, 390),
+      { leftInsetVp: 96, rightInsetVp: 0 }
+    );
+  });
+
+  it('computes corner-anchored layout across portrait phone, compact phone, foldable, tablet, landscape cutout & share button fusion', () => {
+    assert.equal(estimateBigImageDotsWidthVp(1), 0);
+    assert.equal(estimateBigImageDotsWidthVp(2), 48);
+    assert.equal(estimateBigImageDotsWidthVp(3), 60);
+    assert.equal(estimateBigImageDotsWidthVp(9), 132);
+
+    // 1. Tablet / landscape wide screen single image (exact #667 user scenario)
+    const tabletSingle = resolveBigImageChromeLayout({
+      winW: 960,
+      winH: 640,
+      bottomInset: 18,
+      cutoutBoundsRaw: '',
+      imageCount: 1,
+      batchCount: 1,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false
+    });
+    assert.equal(tabletSingle.leftPad, BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP);
+    assert.equal(tabletSingle.rightPad, BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP);
+    assert.equal(tabletSingle.bottomOffset, 18);
+    assert.equal(tabletSingle.actionBtnHeight, BIG_IMAGE_ACTION_BTN_HEIGHT_VP);
+    assert.equal(tabletSingle.showDots, false);
+    assert.equal(tabletSingle.dotsInline, false);
+    assert.equal(tabletSingle.showBatchHint, false);
+    assert.equal(tabletSingle.statusAlignRight, false);
+    assert.equal(tabletSingle.bottomHostHeight, 8 + 38 + 6 + 4);
+    assert.equal(tabletSingle.bottomChromeInset, 18 + 6 + 38 + 12);
+
+    // 2. Compact portrait phone (360vp): 2 images fit dots inline (without share), 4 images stack above
+    const phone360Two = resolveBigImageChromeLayout({
+      winW: 360,
+      winH: 780,
+      bottomInset: 24,
+      cutoutBoundsRaw: '',
+      imageCount: 2,
+      batchCount: 2,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false
+    });
+    assert.equal(phone360Two.leftPad, BIG_IMAGE_BASE_EDGE_PAD_COMPACT_VP);
+    assert.equal(phone360Two.rightPad, BIG_IMAGE_BASE_EDGE_PAD_COMPACT_VP);
+    assert.equal(phone360Two.showDots, true);
+    assert.equal(phone360Two.dotsInline, true);
+    assert.equal(phone360Two.showBatchHint, true);
+
+    // With share button present at bottom-right corner on 360vp compact phone, dots stack cleanly above to avoid overlap
+    const phone360TwoWithShare = resolveBigImageChromeLayout({
+      winW: 360,
+      winH: 780,
+      bottomInset: 24,
+      cutoutBoundsRaw: '',
+      imageCount: 2,
+      batchCount: 2,
+      canSwitchQuality: true,
+      saving: false,
+      sharing: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false,
+      hasShareBtn: true
+    });
+    assert.equal(phone360TwoWithShare.showDots, true);
+    assert.equal(phone360TwoWithShare.dotsInline, false);
+
+    const phone360Four = resolveBigImageChromeLayout({
+      winW: 360,
+      winH: 780,
+      bottomInset: 24,
+      cutoutBoundsRaw: '',
+      imageCount: 4,
+      batchCount: 4,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false
+    });
+    assert.equal(phone360Four.showDots, true);
+    assert.equal(phone360Four.dotsInline, false);
+    assert.ok(phone360Four.bottomHostHeight > phone360Two.bottomHostHeight);
+
+    // 3. Unfolded foldable (720vp): all 9 dots fit cleanly inline between corner pills even with Share button
+    const foldableNine = resolveBigImageChromeLayout({
+      winW: 720,
+      winH: 800,
+      bottomInset: 20,
+      cutoutBoundsRaw: '',
+      imageCount: 9,
+      batchCount: 9,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false,
+      hasShareBtn: true
+    });
+    assert.equal(foldableNine.leftPad, BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP);
+    assert.equal(foldableNine.dotsInline, true);
+
+    // 4. Landscape phone with left camera cutout: pushes left corner clear of cutout while keeping right corner tight
+    const landCutout = resolveBigImageChromeLayout({
+      winW: 844,
+      winH: 390,
+      bottomInset: 12,
+      cutoutBoundsRaw: '844,390|0,0,0,0|0,0,0,0|8,160,34,52|0,0,0,0',
+      imageCount: 1,
+      batchCount: 1,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false
+    });
+    assert.equal(landCutout.leftPad, 54);
+    assert.equal(landCutout.rightPad, BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP);
+
+    // 5. Popover / saving / sharing state height expansion & batch-hint suppression
+    const qualityMenuOpen = resolveBigImageChromeLayout({
+      winW: 412,
+      winH: 915,
+      bottomInset: 28,
+      cutoutBoundsRaw: '',
+      imageCount: 3,
+      batchCount: 3,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: true
+    });
+    assert.equal(qualityMenuOpen.showBatchHint, false);
+    assert.ok(qualityMenuOpen.bottomHostHeight > tabletSingle.bottomHostHeight);
+
+    const saveMenuOpen = resolveBigImageChromeLayout({
+      winW: 412,
+      winH: 915,
+      bottomInset: 28,
+      cutoutBoundsRaw: '',
+      imageCount: 3,
+      batchCount: 3,
+      canSwitchQuality: true,
+      saving: false,
+      loadingHd: false,
+      saveMenuOpen: true,
+      qualityMenuOpen: false
+    });
+    assert.equal(saveMenuOpen.showBatchHint, false);
+    assert.ok(saveMenuOpen.bottomHostHeight > qualityMenuOpen.bottomHostHeight);
+
+    const saveShareBatchMenuOpen = resolveBigImageChromeLayout({
+      winW: 412,
+      winH: 915,
+      bottomInset: 28,
+      cutoutBoundsRaw: '',
+      imageCount: 3,
+      batchCount: 3,
+      canSwitchQuality: true,
+      saving: false,
+      sharing: false,
+      loadingHd: false,
+      saveMenuOpen: true,
+      qualityMenuOpen: false,
+      hasShareBtn: true
+    });
+    assert.ok(saveShareBatchMenuOpen.bottomHostHeight > saveMenuOpen.bottomHostHeight, '2-row save+share batch menu reserves extra host height');
+
+    const savingNow = resolveBigImageChromeLayout({
+      winW: 412,
+      winH: 915,
+      bottomInset: 28,
+      cutoutBoundsRaw: '',
+      imageCount: 3,
+      batchCount: 3,
+      canSwitchQuality: true,
+      saving: true,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false
+    });
+    assert.equal(savingNow.statusAlignRight, true);
+    assert.equal(savingNow.showBatchHint, false);
+
+    const sharingNow = resolveBigImageChromeLayout({
+      winW: 412,
+      winH: 915,
+      bottomInset: 28,
+      cutoutBoundsRaw: '',
+      imageCount: 3,
+      batchCount: 3,
+      canSwitchQuality: true,
+      saving: false,
+      sharing: true,
+      loadingHd: false,
+      saveMenuOpen: false,
+      qualityMenuOpen: false,
+      hasShareBtn: true
+    });
+    assert.equal(sharingNow.statusAlignRight, true);
+    assert.equal(sharingNow.showBatchHint, false);
+  });
+
+  it('wires Index.ets bigImgViewerCover to corner-anchored chrome layout preserving share controls with zero Emoji (#667)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageViewerRules.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+    assert.equal(indexSrc.includes('resolveBigImageChromeLayout({'), true);
+    assert.equal(indexSrc.includes('StorageKeys.CUTOUT_BOUNDS_VP'), true);
+    assert.equal(indexSrc.includes(".id('big_img_action_bar')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_quality_btn')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_save_btn')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_share_btn')"), true, 'share button must remain intact alongside corner-anchored save button');
+    assert.equal(indexSrc.includes(".id('big_img_menu_share_all_btn')"), true);
+    assert.equal(indexSrc.includes('.bottomOffset'), true);
+    assert.equal(indexSrc.includes('this.bigImgChromeLayout().leftPad'), true);
+    assert.equal(indexSrc.includes('this.bigImgChromeLayout().rightPad'), true);
+    assert.equal(indexSrc.includes('this.bigImgDotsPill(inScope)'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(rulesSrc), false, 'BigImageViewerRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(indexSrc), false, 'Index.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 277: Auto-Play Controls Auto-Popup Toggle, Session State Machine & Safety Reveal (#668)
+// ============================================================================
+describe('Suite 277: Auto-Play Controls Auto-Popup Toggle, Session State Machine & Safety Reveal (#668)', () => {
+  it('normalizes showControlsOnAutoPlay default and predicts auto-play / network hold across VOD, Bangumi, Offline, Live & PiP handoff (#668)', () => {
+    assert.equal(PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT, true);
+    assert.equal(normalizeShowControlsOnAutoPlay(true), true);
+    assert.equal(normalizeShowControlsOnAutoPlay(false), false);
+    assert.equal(normalizeShowControlsOnAutoPlay(undefined), true);
+    assert.equal(normalizeShowControlsOnAutoPlay(null), true);
+    assert.equal(formatShowControlsOnAutoPlayStatusLabel(true), '显示（默认）');
+    assert.equal(formatShowControlsOnAutoPlayStatusLabel(false), '已关闭');
+
+    const baseVod = {
+      adoptedLive: false,
+      adoptedIsPlaying: false,
+      forceAutoPlay: false,
+      autoPlayOnEnter: true,
+      autoPlayWifiOnly: false,
+      isCellular: false,
+      isOffline: false,
+      isBangumi: false,
+      isLive: false,
+      bypassNetworkHold: false,
+      dataSaverReadMode: false,
+      cellularWarn: false
+    };
+    assert.deepEqual(predictPlayerSessionAutoPlay(baseVod), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayOnEnter: false }), { willAutoPlay: false, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayOnEnter: false, forceAutoPlay: true }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, isCellular: true }), { willAutoPlay: false, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, dataSaverReadMode: true }), { willAutoPlay: false, willHitNetworkHold: true });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, cellularWarn: true }), { willAutoPlay: false, willHitNetworkHold: true });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, cellularWarn: true, bypassNetworkHold: true }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, autoPlayWifiOnly: true, dataSaverReadMode: true, isOffline: true }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, dataSaverReadMode: true, isBangumi: true }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, autoPlayWifiOnly: true, isLive: true }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, isLive: true, autoPlayOnEnter: false }), { willAutoPlay: false, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, adoptedLive: true, adoptedIsPlaying: true, autoPlayOnEnter: false }), { willAutoPlay: true, willHitNetworkHold: false });
+    assert.deepEqual(predictPlayerSessionAutoPlay({ ...baseVod, adoptedLive: true, adoptedIsPlaying: false, autoPlayOnEnter: true }), { willAutoPlay: false, willHitNetworkHold: false });
+  });
+
+  it('resolves controls visibility on session start, playback completion & async block fallbacks cleanly (#668)', () => {
+    // Default ON preserves legacy behavior across all cases
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: true, willAutoPlay: true }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: true, willAutoPlay: false }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: undefined, willAutoPlay: true }), true);
+
+    // Toggle OFF suppresses controls on clean auto-play, but reveals on paused/hold/error
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: false, willAutoPlay: true }), false);
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: false, willAutoPlay: false }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: false, willAutoPlay: true, hasNetworkHold: true }), true);
+    assert.equal(resolveControlsVisibleOnSessionStart({ showControlsOnAutoPlay: false, willAutoPlay: true, hasPlayError: true }), true);
+
+    // Playback completion: stopping/countdown/defer always reveals; single-loop / auto-advance honors toggle
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: false, willLoopSingle: false, willAutoAdvance: false, sleepStopTriggered: false }), true);
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: false, willLoopSingle: true, willAutoAdvance: false, sleepStopTriggered: true }), true);
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: false, willLoopSingle: true, willAutoAdvance: false, sleepStopTriggered: false }), false);
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: false, willLoopSingle: false, willAutoAdvance: true, sleepStopTriggered: false }), false);
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: true, willLoopSingle: true, willAutoAdvance: false, sleepStopTriggered: false }), true);
+    assert.equal(resolveControlsVisibleOnPlaybackCompleted({ showControlsOnAutoPlay: true, willLoopSingle: false, willAutoAdvance: true, sleepStopTriggered: false }), true);
+
+    // Async block safety reveal
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, false, true), false);
+    assert.equal(shouldRevealControlsOnSessionBlocked('network error', false, false, true), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', true, false, true), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, true, true), true);
+    assert.equal(shouldRevealControlsOnSessionBlocked('', false, false, false), true);
+  });
+
+  it('persists showControlsOnAutoPlay in narrow playback domain, wires Settings/Search/Toolbox/Player/Live/PiP & enforces zero Emoji (#668)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.showControlsOnAutoPlay, true, 'showControlsOnAutoPlay must default to true preserving existing behavior');
+    assert.equal(classifyPrefsFieldDomain('showControlsOnAutoPlay'), 'playback');
+    const diff = computeChangedPrefsDomains(def, { ...def, showControlsOnAutoPlay: false });
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.general, false);
+    assert.equal(diff.upRemarks, false);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_show_controls_on_autoplay');
+    assert.ok(regItem !== undefined, 'sr_player_show_controls_on_autoplay must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'show_controls_on_auto_play');
+    assert.equal(regItem!.basic, true);
+    for (const q of ['播放控件', '自动播放弹出控件', '不弹出播放控件', '隐藏控件', 'piliplus']) {
+      assert.ok(matchSettingsSearchRank(regItem!, q, false, true) > 0, `query "${q}" must match sr_player_show_controls_on_autoplay`);
+    }
+
+    const files: Array<[string, string]> = [
+      ['PlayerControlsVisibilityPolicy.ets', 'entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['InAppPip.ets', 'entry/src/main/ets/common/InAppPip.ets']
+    ];
+    const srcMap = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay'"), true);
+    assert.equal(srcMap.get('PrefsDomains.ets')!.includes("'showControlsOnAutoPlay'"), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'showControlsOnAutoPlay'"), true);
+
+    const prefsSrc = srcMap.get('PrefsStore.ets')!;
+    assert.equal(prefsSrc.includes('showControlsOnAutoPlay: boolean;'), true);
+    assert.equal(prefsSrc.includes('showControlsOnAutoPlay: PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("mergeBool('showControlsOnAutoPlay', def.showControlsOnAutoPlay)"), true);
+    assert.equal(prefsSrc.includes('static setShowControlsOnAutoPlay(enabled: boolean): void'), true);
+    assert.equal(prefsSrc.includes('StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY'), true);
+
+    const setPlayerSrc = srcMap.get('SettingsPlayerPages.ets')!;
+    assert.equal(setPlayerSrc.includes(".id('settings_player_show_controls_on_autoplay')"), true);
+    assert.equal(setPlayerSrc.includes('c.showControlsOnAutoPlay = v;'), true);
+    assert.equal(setPlayerSrc.includes("this.anchorId === 'show_controls_on_auto_play'"), true);
+
+    const moreSrc = srcMap.get('PlayerMoreOptionsSheet.ets')!;
+    assert.equal(moreSrc.includes("live_more_show_controls_on_autoplay_toggle"), true);
+    assert.equal(moreSrc.includes("player_more_show_controls_on_autoplay_toggle"), true);
+    assert.equal(moreSrc.includes('PrefsStore.setShowControlsOnAutoPlay(nextOn)'), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('applyControlsVisibilityForSessionStart('), true);
+    assert.equal(playerSrc.includes('revealControlsIfSessionBlocked('), true);
+    assert.equal(playerSrc.includes('resolveControlsVisibleOnPlaybackCompleted('), true);
+    assert.equal(playerSrc.includes("nextCand.kind === 'part' || nextCand.kind === 'season'"), true, 'part & season in-place auto-advance must honor showControlsOnAutoPlay');
+
+    const liveSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal(liveSrc.includes('predictPlayerSessionAutoPlay('), true);
+    assert.equal(liveSrc.includes('resolveControlsVisibleOnSessionStart('), true);
+
+    const pipSrc = srcMap.get('InAppPip.ets')!;
+    assert.equal(pipSrc.includes('resolveControlsVisibleOnSessionStart('), true);
+  });
+});
+
+// ============================================================================
+// Suite 278: PC / Wide-Screen Bottom Dual-Column Precedence & Multi-Device Invariants (#669)
+// ============================================================================
+describe('Suite 278: PC / Wide-Screen Bottom Dual-Column Precedence & Multi-Device Invariants (#669)', () => {
+  it('activates bottom dual-column on PC (MateBook Pro / 2in1), tablet landscape, and tri-fold when explicitly enabled while keeping default wide split intact', () => {
+    const prevTabletFn = SafeArea.isTabletOrDesktopDevice;
+    try {
+      // Simulate PC / 2in1 (MateBook Pro 3120x2080 @ 2.0x = 1560x1040vp, windowed 1040x700vp, 16:9 1920x1080vp)
+      SafeArea.isTabletOrDesktopDevice = () => true;
+
+      const pcMaxOff = computePlayerPanelMetrics({
+        winW: 1560, winH: 1040, topInset: 0, bottomInset: 0,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: false, hasCommentsTab: true
+      });
+      assert.equal(pcMaxOff.wideSplit, true, 'PC default (dualSettingOn=false) must keep left-right wide split');
+      assert.equal(pcMaxOff.bottomDual, false);
+
+      const pcMaxOn = computePlayerPanelMetrics({
+        winW: 1560, winH: 1040, topInset: 0, bottomInset: 0,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(pcMaxOn.wideSplit, false, 'PC with playerBottomDualColumn=true must yield wide split to bottom dual-column');
+      assert.equal(pcMaxOn.bottomDual, true, 'PC with playerBottomDualColumn=true must activate bottomDual');
+      assert.equal(pcMaxOn.scrollableSortBar, false, 'bottom dual right comment sort bar stays pinned');
+      assert.equal(pcMaxOn.relatedCols, 1);
+
+      const pcVpOn = makeVp({
+        winW: 1560, winH: 1040, panelWinW: 1560, panelWinH: 1040, topInset: 0,
+        largeScreen: true, dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(geoShouldYieldWideSplitToBottomDual(pcVpOn), true);
+      assert.equal(geoIsWideSplitLayout(pcVpOn), false);
+      assert.equal(geoEffectiveStageW(pcVpOn), 1560);
+      assert.equal(geoEffectiveStageH(pcVpOn), 520);
+      assert.equal(geoBottomDualLeftWidth(1560, 0.58), 905, 'user 58%:42% ratio applies on PC bottom dual');
+      assert.equal(geoBottomDualRightWidth(1560, 0.58), 655);
+
+      // Cross-ticket #663 x #669: non-fs fill adaptive stage on PC bottom dual respects max height cap & ultra-wide cinema fit
+      const pcFillUltraWide = makeVp({
+        winW: 1560, winH: 1040, panelWinW: 1560, panelWinH: 1040, topInset: 0,
+        videoW: 3840, videoH: 1080, largeScreen: true, dualSettingOn: true, hasCommentsTab: true,
+        aspectMode: 'fill', nonFsFillAdaptiveEnabled: true
+      });
+      assert.equal(geoEffectiveStageH(pcFillUltraWide), 439, '32:9 ultra-wide in PC bottom dual fill mode shrinks stage cleanly to 439vp');
+
+      // Direct geoIsBottomDualColumnEligible works even if caller did not mirror dualSettingOn onto vp
+      const pcVpBare = makeVp({ winW: 1560, winH: 1040, panelWinW: 1560, panelWinH: 1040, topInset: 0, largeScreen: true });
+      assert.equal(geoIsBottomDualColumnEligible(pcVpBare, true, true), true);
+      assert.equal(geoIsBottomDualColumnEligible(pcVpBare, false, true), false);
+
+      // Drag resize handle switches cleanly from wide-split handle to bottom-dual handle on PC
+      assert.equal(playerShouldShowSplitResizeHandle({
+        isFullscreen: false, isWideSplit: pcMaxOn.wideSplit, heroActive: false,
+        screenLocked: false, windowRotating: false, orientationTransitioning: false,
+        subSheetOpen: false, dragResizeEnabled: true
+      }), false);
+      assert.equal(playerShouldShowDualSplitResizeHandle({
+        isFullscreen: false, isWideSplit: pcMaxOn.wideSplit, isBottomDual: pcMaxOn.bottomDual,
+        heroActive: false, screenLocked: false, windowRotating: false,
+        orientationTransitioning: false, subSheetOpen: false, dragResizeEnabled: true
+      }), true);
+
+      // Standard PC floating window (1040x700) & 16:9 desktop (1920x1080) & Tablet landscape (1280x800)
+      for (const [w, h, top] of [[1040, 700, 0], [1920, 1080, 0], [1280, 800, 38]] as Array<[number, number, number]>) {
+        const m = computePlayerPanelMetrics({
+          winW: w, winH: h, topInset: top, bottomInset: 0,
+          isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+          dualSettingOn: true, hasCommentsTab: true
+        });
+        assert.equal(m.wideSplit, false, `${w}x${h} must yield wideSplit when dualSettingOn=true`);
+        assert.equal(m.bottomDual, true, `${w}x${h} must enable bottomDual when dualSettingOn=true`);
+      }
+
+      // Tri-fold unfolded (1061x744) & Pura X Max landscape (939x664)
+      SafeArea.isTabletOrDesktopDevice = () => false;
+      for (const [w, h] of [[1061, 744], [939, 664]] as Array<[number, number]>) {
+        const offM = computePlayerPanelMetrics({
+          winW: w, winH: h, topInset: 38, bottomInset: 20,
+          isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+          dualSettingOn: false, hasCommentsTab: true
+        });
+        assert.equal(offM.wideSplit, true, `${w}x${h} default keeps wideSplit`);
+        assert.equal(offM.bottomDual, false);
+
+        const onM = computePlayerPanelMetrics({
+          winW: w, winH: h, topInset: 38, bottomInset: 20,
+          isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+          dualSettingOn: true, hasCommentsTab: true
+        });
+        assert.equal(onM.wideSplit, false, `${w}x${h} yields wideSplit when dualSettingOn=true`);
+        assert.equal(onM.bottomDual, true, `${w}x${h} enables bottomDual when dualSettingOn=true`);
+      }
+    } finally {
+      SafeArea.isTabletOrDesktopDevice = prevTabletFn;
+    }
+  });
+
+  it('preserves strict boundaries on PC/wide screens for live rooms, portrait videos, hidden comments, compact-height windows, fullscreen, and phones', () => {
+    const prevTabletFn = SafeArea.isTabletOrDesktopDevice;
+    try {
+      SafeArea.isTabletOrDesktopDevice = () => true;
+
+      // 1. Live stream on PC always keeps left-right wide split even if dualSettingOn=true
+      const pcLive = computePlayerPanelMetrics({
+        winW: 1560, winH: 1040, topInset: 0, bottomInset: 0,
+        isLive: true, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: false
+      });
+      assert.equal(pcLive.wideSplit, true);
+      assert.equal(pcLive.bottomDual, false);
+
+      // 2. Comments tab disabled on PC cannot split dual-column -> falls back gracefully to wide split
+      const pcNoComments = computePlayerPanelMetrics({
+        winW: 1560, winH: 1040, topInset: 0, bottomInset: 0,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: false
+      });
+      assert.equal(pcNoComments.wideSplit, true);
+      assert.equal(pcNoComments.bottomDual, false);
+
+      // 3. Portrait 9:16 video on PC keeps full-height portrait split instead of squishing into top bar
+      const pcPortraitVideo = computePlayerPanelMetrics({
+        winW: 1560, winH: 1040, topInset: 0, bottomInset: 0,
+        isLive: false, videoW: 1080, videoH: 1920, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(pcPortraitVideo.wideSplit, true);
+      assert.equal(pcPortraitVideo.bottomDual, false);
+
+      // 4. Ultra-short PC floating window (1000x460, < 520vp compact height) stays in wide split
+      const pcShortWin = computePlayerPanelMetrics({
+        winW: 1000, winH: 460, topInset: 0, bottomInset: 0,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(pcShortWin.wideSplit, true);
+      assert.equal(pcShortWin.bottomDual, false);
+
+      // 5. Fullscreen on PC with dualSettingOn=true fills entire stage without wideSplit
+      const pcFsVp = makeVp({
+        winW: 1560, winH: 1040, panelWinW: 1560, panelWinH: 1040, topInset: 0,
+        isFullscreen: true, largeScreen: true, dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(geoIsWideSplitLayout(pcFsVp), false);
+      assert.equal(geoEffectiveStageW(pcFsVp), 1560);
+      assert.equal(geoEffectiveStageH(pcFsVp), 1040);
+
+      // 6. Foldable short landscape window (820x480) stays mutually exclusive: keeps wide split, never both true
+      SafeArea.isTabletOrDesktopDevice = () => false;
+      const foldShort = computePlayerPanelMetrics({
+        winW: 820, winH: 480, topInset: 38, bottomInset: 16,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: true,
+        dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(foldShort.wideSplit, true);
+      assert.equal(foldShort.bottomDual, false);
+
+      // 7. Phone portrait (390x844), phone landscape (844x390), Pura X 1:1 outer (326x326) never enter dual/split
+      for (const [w, h] of [[390, 844], [844, 390], [326, 326]] as Array<[number, number]>) {
+        const phoneM = computePlayerPanelMetrics({
+          winW: w, winH: h, topInset: 38, bottomInset: 28,
+          isLive: false, videoW: 1920, videoH: 1080, largeScreen: false,
+          dualSettingOn: true, hasCommentsTab: true
+        });
+        assert.equal(phoneM.wideSplit, false, `phone ${w}x${h} never enters wideSplit`);
+        assert.equal(phoneM.bottomDual, false, `phone ${w}x${h} never enters bottomDual`);
+      }
+
+      // 8. Pura X 16:10 inner landscape (707x440) still supports bottom dual-column
+      const puraXInner = computePlayerPanelMetrics({
+        winW: 707, winH: 440, topInset: 38, bottomInset: 16,
+        isLive: false, videoW: 1920, videoH: 1080, largeScreen: false,
+        dualSettingOn: true, hasCommentsTab: true
+      });
+      assert.equal(puraXInner.wideSplit, false);
+      assert.equal(puraXInner.bottomDual, true);
+    } finally {
+      SafeArea.isTabletOrDesktopDevice = prevTabletFn;
+    }
+  });
+
+  it('guards PlayerPage dual-column wiring, Settings copy/ID/search discovery & zero literal Emoji (#669)', () => {
+    const geoSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(geoSrc.includes('export function geoShouldYieldWideSplitToBottomDual('), true);
+    assert.equal(playerSrc.includes('dualSettingOn: this.playerBottomDualColumn,'), true);
+    assert.equal(playerSrc.includes("hasCommentsTab: this.hasPanelTab('comments'),"), true);
+    assert.equal(settingsSrc.includes(".id('settings_bottom_dual_column_toggle')"), true);
+    assert.equal(settingsSrc.includes('横屏左右分栏不受影响'), false, 'stale copy claiming landscape split ignores toggle must be removed');
+
+    const panelEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_panel_tabs');
+    assert.ok(panelEntry, 'sr_player_panel_tabs must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(panelEntry!, 'PC 双栏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(panelEntry!, '电脑双栏', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerLayoutGeometry.ets', geoSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 279: Comment @ Mention Blue Highlight, Click-to-Space Navigation, gRPC/REST Extraction & Rich Input Picker (#670)
+// ============================================================================
+describe('Suite 279: Comment @ Mention Blue Highlight, Click-to-Space Navigation, gRPC/REST Extraction & Rich Input Picker (#670)', () => {
+  it('extracts mentions from REST at_name_to_mid & members even without jump_url and decodes gRPC Content field 2 & field 7', () => {
+    assert.equal(resolveCommentMentionColor(false), COMMENT_MENTION_COLOR_LIGHT);
+    assert.equal(resolveCommentMentionColor(true), COMMENT_MENTION_COLOR_DARK);
+
+    const restNoJumpUrl = extractCommentJumpMeta({
+      message: '回复 @张三 :你看看 @影视飓风 说的对不对',
+      members: [
+        { mid: '112233', uname: '张三' },
+        { mid: 946974, uname: '影视飓风' }
+      ]
+    });
+    assert.equal(restNoJumpUrl.isGoods, false);
+    assert.equal(restNoJumpUrl.jumpLinks.length, 2);
+    assert.deepEqual(restNoJumpUrl.jumpLinks[0], {
+      key: '@张三',
+      title: '张三',
+      url: 'https://space.bilibili.com/112233',
+      kind: 'mention'
+    });
+    assert.deepEqual(restNoJumpUrl.jumpLinks[1], {
+      key: '@影视飓风',
+      title: '影视飓风',
+      url: 'https://space.bilibili.com/946974',
+      kind: 'mention'
+    });
+
+    const dedupRest = extractMentionLinksFromContent({
+      at_name_to_mid: { '影视飓风': 946974, '@老番茄': '546195' },
+      members: [{ mid: 946974, uname: '影视飓风' }, { mid: 0, uname: '无效' }]
+    });
+    assert.equal(dedupRest.length, 2);
+    assert.equal(dedupRest[0].url, 'https://space.bilibili.com/946974');
+    assert.equal(dedupRest[1].key, '@老番茄');
+    assert.equal(dedupRest[1].title, '老番茄');
+    assert.equal(dedupRest[1].url, 'https://space.bilibili.com/546195');
+
+    // Verify planLinkOpen routes mention URLs directly to UP space
+    const plan = planLinkOpen(dedupRest[0].url, 'mention');
+    assert.equal(plan.mode, 'bili');
+    assert.equal(plan.parsed?.kind, 'space');
+    assert.equal(plan.parsed?.mid, 946974);
+
+    // Encode a synthetic gRPC MainListReply with Content.menber (field 2) + Content.at_name_to_mid (field 7)
+    const memberV1Bytes: number[] = [];
+    appendIntField(memberV1Bytes, 1, 223344);
+    appendStringField(memberV1Bytes, 2, '测试楼主');
+    const menberEntryBytes: number[] = [];
+    appendStringField(menberEntryBytes, 1, '测试楼主');
+    appendBytesField(menberEntryBytes, 2, new Uint8Array(memberV1Bytes));
+
+    const atMapEntryBytes: number[] = [];
+    appendStringField(atMapEntryBytes, 1, '影视飓风');
+    appendVarintField(atMapEntryBytes, 2, 946974n);
+
+    const contentBytes: number[] = [];
+    appendStringField(contentBytes, 1, '回复 @测试楼主 :快看 @影视飓风 的新片');
+    appendBytesField(contentBytes, 2, new Uint8Array(menberEntryBytes));
+    appendBytesField(contentBytes, 7, new Uint8Array(atMapEntryBytes));
+
+    const replyInfoBytes: number[] = [];
+    appendVarintField(replyInfoBytes, 2, 888999n);
+    appendVarintField(replyInfoBytes, 3, 12345n);
+    appendIntField(replyInfoBytes, 4, 1);
+    appendVarintField(replyInfoBytes, 5, 777n);
+    appendBytesField(replyInfoBytes, 12, new Uint8Array(contentBytes));
+
+    const mainListBytes: number[] = [];
+    appendBytesField(mainListBytes, 2, new Uint8Array(replyInfoBytes));
+
+    const decoded = decodeMainListReply(new Uint8Array(mainListBytes));
+    assert.equal(decoded.replies.length, 1);
+    assert.deepEqual(decoded.replies[0].atMentions, [
+      { name: '测试楼主', mid: 223344 },
+      { name: '影视飓风', mid: 946974 }
+    ]);
+  });
+
+  it('tokenizes @ mentions as iconless mention_text with boundary/prefix-overlap/email guards, cache-kind separation & preserves links/timestamps', () => {
+    clearRichTextTokenCacheForTests();
+    const m1 = buildMentionJumpLink('张三', 1001)!;
+    const m2 = buildMentionJumpLink('张三丰', 1002)!;
+    const mQq = buildMentionJumpLink('qq', 1003)!;
+
+    // 1. Sub-reply prefix + body mention + link + timestamp: mentions must emit mention_text without link_icon
+    const segs = tokenizeRichText('回复 @张三 :你和 @张三丰 看 01:23 BV14hCPzSEm1', [m1, m2], true, true, 300);
+    const mentionSegs = segs.filter((s) => s.segKind === 'mention_text');
+    assert.equal(mentionSegs.length, 2);
+    assert.equal(mentionSegs[0].text, '@张三');
+    assert.equal(mentionSegs[0].linkTitle, '张三');
+    assert.equal(mentionSegs[0].url, 'https://space.bilibili.com/1001');
+    assert.equal(mentionSegs[1].text, '@张三丰');
+    assert.equal(mentionSegs[1].linkTitle, '张三丰');
+    assert.equal(mentionSegs[1].url, 'https://space.bilibili.com/1002');
+    // Only the BV link emits a link_icon; mentions emit zero link_icon
+    assert.equal(segs.filter((s) => s.segKind === 'link_icon').length, 1);
+    assert.equal(segs.filter((s) => s.segKind === 'time_text').length, 1);
+
+    // Cached tokenizer must distinguish kind='mention' vs kind='space' with identical key/url/title
+    const cachedSpace = tokenizeRichTextCached('看看 @张三', [{ key: '@张三', title: '张三', url: 'https://space.bilibili.com/1001', kind: 'space' }], true, false, 0, 1);
+    const cachedMention = tokenizeRichTextCached('看看 @张三', [m1], true, false, 0, 1);
+    assert.equal(cachedSpace.some((s) => s.segKind === 'link_icon'), true);
+    assert.equal(cachedMention.some((s) => s.segKind === 'mention_text'), true);
+    assert.equal(cachedMention.some((s) => s.segKind === 'link_icon'), false);
+
+    // 2. Prefix protection: replying to @张三 while body writes unmentioned @张三丰 must NOT partially highlight @张三 inside @张三丰
+    const prefixHits = findMentionMatchesInPlainText('回复 @张三 :我觉得@张三丰说的对', [m1]);
+    assert.equal(prefixHits.length, 1);
+    assert.equal(prefixHits[0].start, 3);
+    assert.equal(prefixHits[0].rawText, '@张三');
+
+    // 3. Compact Chinese fallback when server explicitly confirms mention without space
+    const compactHits = findMentionMatchesInPlainText('@张三你好呀', [m1]);
+    assert.equal(compactHits.length, 1);
+    assert.equal(compactHits[0].rawText, '@张三');
+
+    // 4. Email guard: 12345@qq.com must NEVER be highlighted as @qq
+    const emailHits = findMentionMatchesInPlainText('联系邮箱 12345@qq.com 即可', [mQq]);
+    assert.equal(emailHits.length, 0);
+
+    // 5. Fallback merge for lastPostedComment when POST /x/v2/reply/add omits members
+    const merged = mergeMentionLinksIntoJumpLinks(undefined, { '影视飓风': 946974, '未出现': 123 }, '看看 @影视飓风 吧');
+    assert.ok(merged !== undefined);
+    assert.equal(merged!.length, 1);
+    assert.equal(merged![0].key, '@影视飓风');
+    assert.equal(merged![0].kind, 'mention');
+
+    // 6. Self-reply & out-of-order sibling reply prefix enrichment when server omits content.members
+    assert.equal(extractReplyPrefixMentionName('回复 @超自研の美咕噜 : 复刻发布记得标清'), '超自研の美咕噜');
+    assert.equal(extractReplyPrefixMentionName('回复 @看番剧那可太好了:你好'), '看番剧那可太好了');
+    assert.equal(extractReplyPrefixMentionName('正文里出现 @张三 : 不算前缀'), '');
+
+    const selfEnriched = enrichReplyPrefixMentionLink(
+      undefined,
+      '回复 @超自研の美咕噜 : 补充一下视频链接',
+      555666,
+      '超自研の美咕噜',
+      0
+    );
+    assert.ok(selfEnriched !== undefined);
+    assert.equal(selfEnriched!.length, 1);
+    assert.equal(selfEnriched![0].key, '@超自研の美咕噜');
+    assert.equal(selfEnriched![0].url, 'https://space.bilibili.com/555666');
+    assert.equal(selfEnriched![0].kind, 'mention');
+
+    // Does not duplicate if server already returned the mention
+    const dedupSelf = enrichReplyPrefixMentionLink(
+      selfEnriched,
+      '回复 @超自研の美咕噜 : 补充一下视频链接',
+      555666,
+      '超自研の美咕噜',
+      0
+    );
+    assert.equal(dedupSelf?.length, 1);
+
+    // Out-of-order sibling batch enrichment
+    const batchA = {
+      rpid: '2', oid: '1', type: 1, mid: 1002, uname: '答主乙', avatar: '', level: 5,
+      content: '回复 @楼主甲 :确实如此', likeCount: 0, replyCount: 0, isLiked: false, isDisliked: false,
+      ctime: 2, location: '', isTop: false, isUpOwner: false, subReplies: [], images: [],
+      upLiked: false, upReplied: false
+    };
+    const batchB = {
+      rpid: '1', oid: '1', type: 1, mid: 1001, uname: '楼主甲', avatar: '', level: 6,
+      content: '原评论', likeCount: 0, replyCount: 0, isLiked: false, isDisliked: false,
+      ctime: 1, location: '', isTop: false, isUpOwner: false, subReplies: [], images: [],
+      upLiked: false, upReplied: false
+    };
+    enrichCommentListReplyMentions([batchA, batchB]);
+    assert.equal(batchA.jumpLinks?.length, 1);
+    assert.equal(batchA.jumpLinks?.[0].key, '@楼主甲');
+    assert.equal(batchA.jumpLinks?.[0].url, 'https://space.bilibili.com/1001');
+  });
+
+  it('tracks caret @ query across inline image spans, computes input highlight ranges, filters payloads & parses mention search', () => {
+    // Emote ImageSpan takes 1 editor offset unit while text spans use UTF-16 length
+    const spans = [
+      { isImage: false, textValue: '看下', imageSource: '' },      // [0, 2)
+      { isImage: true, textValue: '', imageSource: 'file://a.png' }, // [2, 3)
+      { isImage: false, textValue: ' @影视', imageSource: '' }       // [3, 7)
+    ];
+    const q = findActiveMentionAtCaret(spans, 7);
+    assert.deepEqual(q, { replaceStart: 4, replaceEnd: 7, query: '影视' });
+
+    // Email prefix must not open mention picker
+    assert.equal(
+      findActiveMentionAtCaret([{ isImage: false, textValue: 'abc@gm', imageSource: '' }], 6),
+      null
+    );
+    // Space after mention closes active query
+    assert.equal(
+      findActiveMentionAtCaret([{ isImage: false, textValue: '@影视飓风 ', imageSource: '' }], 6),
+      null
+    );
+
+    // Blue highlight ranges in EmoteRichInput with inline emote span
+    const hlSpans = [
+      { isImage: false, textValue: '回复 ', imageSource: '' },         // [0, 3)
+      { isImage: true, textValue: '', imageSource: 'file://doge.png' }, // [3, 4)
+      { isImage: false, textValue: ' @影视飓风 和 @张三 ', imageSource: '' } // [4, 16)
+    ];
+    const ranges = findEditorMentionHighlightRanges(hlSpans, ['张三', '影视飓风', '不存在']);
+    assert.deepEqual(ranges, [
+      { start: 5, end: 10, uname: '影视飓风' },
+      { start: 13, end: 16, uname: '张三' }
+    ]);
+
+    // Filter at_name_to_mid payload against edited message and scan unresolved @ names
+    const payload = buildMentionAtNameToMidPayload('赞同 @影视飓风 说的', { '影视飓风': 946974, '已被删除': 111 });
+    assert.deepEqual(payload, { '影视飓风': 946974 });
+
+    const unresolved = extractUnresolvedAtNamesFromDraft(
+      '回复 @旧楼主 :看看 @影视飓风 和 @老番茄 邮箱 test@qq.com',
+      { '影视飓风': 946974 }
+    );
+    assert.deepEqual(unresolved, ['老番茄']);
+
+    // Parse official /x/polymer/web-dynamic/v1/mention/search grouped response & merge with local candidates
+    const parsedRemote = parseMentionSearchResponse({
+      groups: [
+        {
+          group_name: '我关注的',
+          items: [
+            { uid: '946974', name: '影视飓风', face: '//i0.hdslb.com/bfs/face/a.jpg', fans: 9999999 }
+          ]
+        }
+      ]
+    });
+    assert.equal(parsedRemote.length, 1);
+    assert.equal(parsedRemote[0].mid, 946974);
+    assert.equal(parsedRemote[0].face, 'https://i0.hdslb.com/bfs/face/a.jpg');
+    assert.equal(parsedRemote[0].sourceTag, '关注');
+
+    const local = buildLocalMentionCandidates(546195, '老番茄', 'https://face/b.jpg', []);
+    const merged = mergeAndFilterMentionCandidates(local, parsedRemote, '影视', 10);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].uname, '影视飓风');
+  });
+
+  it('guards all comment hosts, rich text rendering, mention picker wiring, FIT_CONTENT keyboardAvoidMode, fullscreen nav & zero Emoji (#670)', () => {
+    const files: Array<[string, string]> = [
+      ['CommentMentionHelper.ets', 'entry/src/main/ets/common/CommentMentionHelper.ets'],
+      ['CommentMentionPickerBar.ets', 'entry/src/main/ets/common/CommentMentionPickerBar.ets'],
+      ['CommentLinkHelper.ets', 'entry/src/main/ets/common/CommentLinkHelper.ets'],
+      ['RichEmoteText.ets', 'entry/src/main/ets/common/RichEmoteText.ets'],
+      ['SubReplyPreviewCard.ets', 'entry/src/main/ets/common/SubReplyPreviewCard.ets'],
+      ['EmoteRichInput.ets', 'entry/src/main/ets/common/EmoteRichInput.ets'],
+      ['BiliLinkNavigator.ets', 'entry/src/main/ets/common/BiliLinkNavigator.ets'],
+      ['BiliReplyGrpcCodec.ets', 'entry/src/main/ets/core/api/BiliReplyGrpcCodec.ets'],
+      ['BiliCommentApi.ets', 'entry/src/main/ets/core/api/BiliCommentApi.ets'],
+      ['BiliVideoApi.ets', 'entry/src/main/ets/core/api/BiliVideoApi.ets'],
+      ['CommentThreadController.ets', 'entry/src/main/ets/core/comment/CommentThreadController.ets'],
+      ['PlayerCommentSheets.ets', 'entry/src/main/ets/feature/player/PlayerCommentSheets.ets'],
+      ['PlayerSubReplySheet.ets', 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryCommentSheet.ets', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'],
+      ['StorySubDialogView.ets', 'entry/src/main/ets/feature/story/StorySubDialogView.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'],
+      ['MessagesPage.ets', 'entry/src/main/ets/feature/mine/MessagesPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('RichEmoteText.ets')!.includes("seg.segKind === 'mention_text'"), true);
+    assert.equal(srcMap.get('RichEmoteText.ets')!.includes('this.resolvedMentionColor()'), true);
+    assert.equal(srcMap.get('SubReplyPreviewCard.ets')!.includes('resolveCommentMentionColor(this.glassDark)'), true);
+    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark)'), true);
+    assert.equal(srcMap.get('StorySubDialogView.ets')!.includes('mentionColorVal: resolveCommentMentionColor(this.themeDark)'), true);
+    assert.equal(srcMap.get('EmoteRichInput.ets')!.includes('insertMention('), true);
+    assert.equal(srcMap.get('EmoteRichInput.ets')!.includes('syncMentionSpanStyles('), true);
+    assert.equal(srcMap.get('BiliCommentApi.ets')!.includes("form['at_name_to_mid'] = JSON.stringify(resolvedAtMap)"), true);
+    assert.equal(srcMap.get('BiliCommentApi.ets')!.includes('/x/polymer/web-dynamic/v1/mention/search'), true);
+    assert.equal(srcMap.get('BiliCommentApi.ets')!.includes('enrichCommentListReplyMentions(subItems, [cleanRoot])'), true);
+    assert.equal(srcMap.get('BiliCommentApi.ets')!.includes('enrichCommentListReplyMentions(out)'), true);
+    assert.equal(srcMap.get('PlayerCommentSheets.ets')!.includes("id('player_comment_mention_btn')"), true);
+    assert.equal(srcMap.get('PlayerSubReplySheet.ets')!.includes("id('player_sub_mention_btn')"), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes("link.kind === 'mention'"), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true);
+    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes("id('story_cmt_mention_btn')"), true);
+    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes("id('story_sub_mention_btn')"), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes("id('dyn_detail_cmt_mention_btn')"), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes("id('dyn_detail_sub_mention_btn')"), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true);
+    assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes("id('article_cmt_mention_btn')"), true);
+    assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes("id('article_sub_mention_btn')"), true);
+    assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes('SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE'), true, 'ArticleDetailPage FIT_CONTENT compose sheet must set TRANSLATE_AND_RESIZE');
+    assert.equal(srcMap.get('MessagesPage.ets')!.includes("id('msg_thread_mention_btn')"), true);
   });
 });

@@ -51,6 +51,11 @@ export interface GrpcUrlRaw {
   goodsCmControl: number;
 }
 
+export interface GrpcMentionRaw {
+  name: string;
+  mid: number;
+}
+
 export interface GrpcReplyRaw {
   rpid: string;
   oid: string;
@@ -79,6 +84,7 @@ export interface GrpcReplyRaw {
   pictures: string[];
   emotes: GrpcEmoteRaw[];
   urls: GrpcUrlRaw[];
+  atMentions: GrpcMentionRaw[];
   subReplies: GrpcReplyRaw[];
 }
 
@@ -158,6 +164,7 @@ interface ContentDecoded {
   pictures: string[];
   emotes: GrpcEmoteRaw[];
   urls: GrpcUrlRaw[];
+  atMentions: GrpcMentionRaw[];
 }
 
 interface ReplyControlDecoded {
@@ -1678,11 +1685,96 @@ function decodePictureSrc(buf: Uint8Array, start: number, end: number): string {
   return '';
 }
 
+function decodeContentMemberMapEntry(buf: Uint8Array, start: number, end: number): GrpcMentionRaw | null {
+  let mapKey: string = '';
+  let member: MemberDecoded | null = null;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        mapKey = decodeUtf8Pure(buf, sl.start, sl.end);
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        member = decodeMemberV1(buf, sl.start, sl.end);
+      }
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  if (member === null || member.mid <= 0) {
+    return null;
+  }
+  const cleanName: string = member.name.trim() !== ''
+    ? member.name.trim()
+    : ((mapKey.trim() !== '' && !/^\d+$/.test(mapKey.trim())) ? mapKey.trim() : '');
+  if (cleanName === '') {
+    return null;
+  }
+  return { name: cleanName, mid: member.mid };
+}
+
+function decodeAtNameToMidMapEntry(buf: Uint8Array, start: number, end: number): GrpcMentionRaw | null {
+  let name: string = '';
+  let mid: number = 0;
+  let pos: number = start;
+  while (pos < end) {
+    const tagRes: VarintReadResult = readVarint(buf, pos, end);
+    if (!tagRes.ok) {
+      break;
+    }
+    pos = tagRes.nextPos;
+    const fnum: number = Number(tagRes.val >> 3n);
+    const wire: number = Number(tagRes.val & 7n);
+    if (fnum === 1 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      if (sl.ok) {
+        name = decodeUtf8Pure(buf, sl.start, sl.end).trim();
+      }
+      pos = sl.nextPos;
+    } else if (fnum === 2 && wire === 0) {
+      const v: VarintReadResult = readVarint(buf, pos, end);
+      if (v.val > 0n) {
+        mid = Number(v.val);
+      }
+      pos = v.nextPos;
+    } else {
+      pos = skipWireField(buf, pos, wire, end);
+    }
+  }
+  if (name === '' || mid <= 0) {
+    return null;
+  }
+  return { name: name, mid: mid };
+}
+
 function decodeContent(buf: Uint8Array, start: number, end: number): ContentDecoded {
   let message: string = '';
   const pictures: string[] = [];
   const emotes: GrpcEmoteRaw[] = [];
   const urls: GrpcUrlRaw[] = [];
+  const atMentions: GrpcMentionRaw[] = [];
+  const seenMentionNames: Set<string> = new Set<string>();
+  const pushMention = (m: GrpcMentionRaw | null): void => {
+    if (m === null || m.name === '' || m.mid <= 0) {
+      return;
+    }
+    if (!seenMentionNames.has(m.name)) {
+      seenMentionNames.add(m.name);
+      atMentions.push(m);
+    }
+  };
   let pos: number = start;
   while (pos < end) {
     const tagRes: VarintReadResult = readVarint(buf, pos, end);
@@ -1698,6 +1790,12 @@ function decodeContent(buf: Uint8Array, start: number, end: number): ContentDeco
         message = decodeUtf8Pure(buf, sl.start, sl.end);
       }
       pos = sl.nextPos;
+    } else if (fnum === 2 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        pushMention(decodeContentMemberMapEntry(buf, sl.start, sl.end));
+      }
     } else if (fnum === 3 && wire === 2) {
       const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
       pos = sl.nextPos;
@@ -1716,6 +1814,12 @@ function decodeContent(buf: Uint8Array, start: number, end: number): ContentDeco
           urls.push(u);
         }
       }
+    } else if (fnum === 7 && wire === 2) {
+      const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
+      pos = sl.nextPos;
+      if (sl.ok) {
+        pushMention(decodeAtNameToMidMapEntry(buf, sl.start, sl.end));
+      }
     } else if (fnum === 9 && wire === 2) {
       const sl: ByteSliceResult = readLengthDelimited(buf, pos, end);
       pos = sl.nextPos;
@@ -1729,7 +1833,7 @@ function decodeContent(buf: Uint8Array, start: number, end: number): ContentDeco
       pos = skipWireField(buf, pos, wire, end);
     }
   }
-  return { message: message, pictures: pictures, emotes: emotes, urls: urls };
+  return { message: message, pictures: pictures, emotes: emotes, urls: urls, atMentions: atMentions };
 }
 
 function decodeCardLabelText(buf: Uint8Array, start: number, end: number): string {
@@ -2006,6 +2110,7 @@ function decodeReplyInfo(
     pictures: content !== null ? content.pictures : [],
     emotes: content !== null ? content.emotes : [],
     urls: content !== null ? content.urls : [],
+    atMentions: content !== null ? content.atMentions : [],
     subReplies: subs
   };
 }

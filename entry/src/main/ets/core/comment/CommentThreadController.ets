@@ -654,7 +654,8 @@ export class CommentThreadController {
     rootRpid: string,
     parentRpid: string,
     pics: UploadedDynPic[],
-    onDone: (ok: boolean) => void
+    onDone: (ok: boolean) => void,
+    atNameToMid?: Record<string, number>
   ): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可发表评论');
@@ -665,7 +666,7 @@ export class CommentThreadController {
       onDone(false);
       return;
     }
-    void BiliVideoApi.postComment(oid, type, msg, rootRpid, parentRpid, pics).then((ok: boolean) => {
+    void BiliVideoApi.postComment(oid, type, msg, rootRpid, parentRpid, pics, atNameToMid).then((ok: boolean) => {
       if (this.disposed) {
         return;
       }

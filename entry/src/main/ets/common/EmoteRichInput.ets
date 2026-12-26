@@ -1,6 +1,14 @@
 import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
 import {
+  ActiveMentionSpanQuery,
+  EditorMentionHighlightRange,
+  findActiveMentionAtCaret,
+  findEditorMentionHighlightRanges,
+  normalizeMentionUname,
+  resolveCommentMentionColor
+} from './CommentMentionHelper';
+import {
   classifyExternalDraftChange,
   computeClampedCaretOffset,
   computeEditorSpansLength,
@@ -37,12 +45,16 @@ export class EmoteRichInputController {
   private insertHandler: ((token: string, explicitUrl: string) => void) | null = null;
   private clearHandler: (() => void) | null = null;
   private stopEditingHandler: (() => void) | null = null;
+  private insertMentionHandler: ((uname: string, replaceStart: number, replaceEnd: number) => void) | null = null;
+  private insertTextHandler: ((text: string) => void) | null = null;
   private pendingInserts: PendingEmoteInsert[] = [];
 
   attach(
     onInsert: (token: string, explicitUrl: string) => void,
     onClear: () => void,
-    onStopEditing?: () => void
+    onStopEditing?: () => void,
+    onInsertMention?: (uname: string, replaceStart: number, replaceEnd: number) => void,
+    onInsertText?: (text: string) => void
   ): number {
     this.bindSeq += 1;
     const id: number = this.bindSeq;
@@ -50,6 +62,8 @@ export class EmoteRichInputController {
     this.insertHandler = onInsert;
     this.clearHandler = onClear;
     this.stopEditingHandler = onStopEditing ?? null;
+    this.insertMentionHandler = onInsertMention ?? null;
+    this.insertTextHandler = onInsertText ?? null;
     if (this.pendingInserts.length > 0) {
       const queued: PendingEmoteInsert[] = this.pendingInserts.slice();
       this.pendingInserts = [];
@@ -67,6 +81,8 @@ export class EmoteRichInputController {
     this.insertHandler = null;
     this.clearHandler = null;
     this.stopEditingHandler = null;
+    this.insertMentionHandler = null;
+    this.insertTextHandler = null;
   }
 
   stopEditing(): void {
@@ -84,6 +100,27 @@ export class EmoteRichInputController {
       this.insertHandler(clean, explicitUrl);
     } else if (this.pendingInserts.length < 32) {
       this.pendingInserts.push({ token: clean, explicitUrl: explicitUrl });
+    }
+  }
+
+  /** 在当前光标处（或替换正在输入的 `@查询词` 区间）插入蓝字高亮的 `@用户名 `。 */
+  insertMention(uname: string, replaceStart: number = -1, replaceEnd: number = -1): void {
+    const clean: string = normalizeMentionUname(uname);
+    if (clean === '') {
+      return;
+    }
+    if (this.insertMentionHandler !== null) {
+      this.insertMentionHandler(clean, replaceStart, replaceEnd);
+    }
+  }
+
+  /** 在当前光标处插入普通文本片段（如点击 `@` 按钮插入 `@` 并立即触发候选联想）。 */
+  insertText(text: string): void {
+    if (text === '') {
+      return;
+    }
+    if (this.insertTextHandler !== null) {
+      this.insertTextHandler(text);
     }
   }
 
@@ -146,6 +183,8 @@ export struct EmoteRichInput {
   @Prop enterKey: EnterKeyType = EnterKeyType.NEW_LINE;
   @Prop autoFocus: boolean = false;
   @Prop enableEmoteImages: boolean = true;
+  @Prop enableMentionHighlight: boolean = false;
+  @Prop @Watch('onMentionNamesChange') mentionNames: string[] = [];
   @Prop @Watch('onExtraEmotesChange') extraEmoteUrls: Record<string, string> = {};
 
   inputController?: EmoteRichInputController;
@@ -153,6 +192,7 @@ export struct EmoteRichInput {
   onSubmitInput: (enterKey: EnterKeyType) => void = () => {};
   onInputFocus?: () => void;
   onInputBlur?: () => void;
+  onMentionQueryChange?: (query: ActiveMentionSpanQuery | null) => void;
 
   @StorageLink('themeDark') @Watch('onThemeOrStyleChange') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) @Watch('onThemeOrStyleChange') pal: ThemePalette = currentThemePalette();
@@ -173,6 +213,8 @@ export struct EmoteRichInput {
   private renderSeq: number = 0;
   private clearEpoch: number = 0;
   private pendingReadyInserts: PendingEmoteInsert[] = [];
+  private lastMentionHighlightSig: string = '';
+  private lastEmittedMentionQuerySig: string = '';
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -191,6 +233,12 @@ export struct EmoteRichInput {
             } catch (_e) {
             }
           }
+        },
+        (uname: string, replaceStart: number, replaceEnd: number) => {
+          this.handleInsertMention(uname, replaceStart, replaceEnd);
+        },
+        (plainText: string) => {
+          this.handleInsertPlainText(plainText);
         }
       );
     }
@@ -228,6 +276,17 @@ export struct EmoteRichInput {
     return {
       fontColor: this.resolvedFontColor(),
       fontSize: this.fontSizeVal,
+      fontWeight: FontWeight.Normal,
+      lineHeight: this.resolvedLineHeight(),
+      halfLeading: true
+    };
+  }
+
+  private buildMentionTextStyle(): RichEditorTextStyle {
+    return {
+      fontColor: resolveCommentMentionColor(this.themeDark),
+      fontSize: this.fontSizeVal,
+      fontWeight: FontWeight.Medium,
       lineHeight: this.resolvedLineHeight(),
       halfLeading: true
     };
@@ -295,6 +354,7 @@ export struct EmoteRichInput {
     if (!this.editorReady) {
       return;
     }
+    this.lastMentionHighlightSig = '';
     this.applyTypingStyle();
     try {
       const spans = this.richCtrl.getSpans();
@@ -307,6 +367,152 @@ export struct EmoteRichInput {
       }
     } catch (_e) {
     }
+    if (this.enableMentionHighlight && !this.hasActiveImePreview()) {
+      this.syncMentionSpanStyles(true);
+    }
+  }
+
+  private onMentionNamesChange(): void {
+    if (!this.enableMentionHighlight || !this.editorReady || this.disposed) {
+      return;
+    }
+    if (!this.hasActiveImePreview()) {
+      this.syncMentionSpanStyles(false);
+    }
+  }
+
+  private emitMentionQueryIfChanged(caretOverride: number = -1): void {
+    if (this.onMentionQueryChange === undefined || !this.editorReady || this.disposed) {
+      return;
+    }
+    let caret: number = caretOverride;
+    if (caret < 0) {
+      try {
+        if (this.richCtrl.isEditing()) {
+          caret = this.richCtrl.getCaretOffset();
+        } else {
+          caret = this.lastCaretOffset;
+        }
+      } catch (_e) {
+        caret = this.lastCaretOffset;
+      }
+    }
+    const q: ActiveMentionSpanQuery | null = findActiveMentionAtCaret(this.readAllSpanLikes(), caret);
+    const sig: string = q === null ? '' : (String(q.replaceStart) + ':' + String(q.replaceEnd) + ':' + q.query);
+    if (sig !== this.lastEmittedMentionQuerySig) {
+      this.lastEmittedMentionQuerySig = sig;
+      this.onMentionQueryChange(q);
+    }
+  }
+
+  private syncMentionSpanStyles(force: boolean = false): void {
+    if (!this.enableMentionHighlight || !this.editorReady || this.disposed || this.isProgrammaticEdit) {
+      return;
+    }
+    const spans: EmoteInputSpanLike[] = this.readAllSpanLikes();
+    if (spans.length === 0) {
+      this.lastMentionHighlightSig = '';
+      return;
+    }
+    const ranges: EditorMentionHighlightRange[] = findEditorMentionHighlightRanges(spans, this.mentionNames);
+    let rangeSig: string = '';
+    for (let i = 0; i < ranges.length; i++) {
+      rangeSig += String(ranges[i].start) + '-' + String(ranges[i].end) + ',';
+    }
+    const sig: string = (this.themeDark ? 'd' : 'l') + '|' + String(this.fontSizeVal) + '|' +
+      String(computeEditorSpansLength(spans)) + '|' + rangeSig;
+    if (!force && sig === this.lastMentionHighlightSig) {
+      return;
+    }
+    this.lastMentionHighlightSig = sig;
+    this.isProgrammaticEdit = true;
+    try {
+      this.richCtrl.updateSpanStyle({
+        start: 0,
+        end: -1,
+        textStyle: this.buildTextStyle()
+      });
+      if (ranges.length > 0) {
+        const mentionStyle: RichEditorTextStyle = this.buildMentionTextStyle();
+        for (let i = 0; i < ranges.length; i++) {
+          this.richCtrl.updateSpanStyle({
+            start: ranges[i].start,
+            end: ranges[i].end,
+            textStyle: mentionStyle
+          });
+        }
+      }
+      this.applyTypingStyle();
+    } catch (_e) {
+    } finally {
+      this.isProgrammaticEdit = false;
+    }
+  }
+
+  private handleInsertMention(rawUname: string, replaceStart: number, replaceEnd: number): void {
+    const cleanName: string = normalizeMentionUname(rawUname);
+    if (cleanName === '' || this.disposed || !this.editorReady) {
+      return;
+    }
+    const totalLen: number = this.currentTotalLength();
+    const mentionToken: string = '@' + cleanName;
+    this.isProgrammaticEdit = true;
+    try {
+      let insertOffset: number;
+      if (replaceStart >= 0 && replaceEnd >= replaceStart && replaceEnd <= totalLen) {
+        if (replaceEnd > replaceStart) {
+          this.richCtrl.deleteSpans({ start: replaceStart, end: replaceEnd });
+        }
+        insertOffset = replaceStart;
+      } else {
+        insertOffset = this.resolveInsertOffset();
+      }
+      this.richCtrl.addTextSpan(mentionToken, {
+        offset: insertOffset,
+        style: this.enableMentionHighlight ? this.buildMentionTextStyle() : this.buildTextStyle()
+      });
+      this.richCtrl.addTextSpan(' ', {
+        offset: insertOffset + mentionToken.length,
+        style: this.buildTextStyle()
+      });
+      const nextCaret: number = insertOffset + mentionToken.length + 1;
+      this.lastCaretOffset = nextCaret;
+      if (this.richCtrl.isEditing()) {
+        this.richCtrl.setCaretOffset(nextCaret);
+      }
+      this.applyTypingStyle();
+    } catch (_e) {
+    } finally {
+      this.isProgrammaticEdit = false;
+    }
+    this.lastMentionHighlightSig = '';
+    this.syncDraftFromEditor();
+    this.emitMentionQueryIfChanged(this.lastCaretOffset);
+  }
+
+  private handleInsertPlainText(rawText: string): void {
+    if (rawText === '' || this.disposed || !this.editorReady) {
+      return;
+    }
+    this.isProgrammaticEdit = true;
+    try {
+      const offset: number = this.resolveInsertOffset();
+      this.richCtrl.addTextSpan(rawText, {
+        offset: offset,
+        style: this.buildTextStyle()
+      });
+      const nextCaret: number = offset + rawText.length;
+      this.lastCaretOffset = nextCaret;
+      if (this.richCtrl.isEditing()) {
+        this.richCtrl.setCaretOffset(nextCaret);
+      }
+      this.applyTypingStyle();
+    } catch (_e) {
+    } finally {
+      this.isProgrammaticEdit = false;
+    }
+    this.syncDraftFromEditor();
+    this.emitMentionQueryIfChanged(this.lastCaretOffset);
   }
 
   private onEmoteMapRevChange(): void {
@@ -486,6 +692,13 @@ export struct EmoteRichInput {
     this.pendingReadyInserts = [];
     this.lastSyncedText = '';
     this.lastCaretOffset = 0;
+    this.lastMentionHighlightSig = '';
+    if (this.lastEmittedMentionQuerySig !== '') {
+      this.lastEmittedMentionQuerySig = '';
+      if (this.onMentionQueryChange !== undefined) {
+        this.onMentionQueryChange(null);
+      }
+    }
     if (!this.editorReady) {
       return;
     }
@@ -562,6 +775,10 @@ export struct EmoteRichInput {
     } catch (_e) {
     } finally {
       this.isProgrammaticEdit = false;
+    }
+    if (this.enableMentionHighlight && !this.hasActiveImePreview()) {
+      this.lastMentionHighlightSig = '';
+      this.syncMentionSpanStyles(true);
     }
   }
 
@@ -788,6 +1005,7 @@ export struct EmoteRichInput {
       .onSelectionChange((range: RichEditorRange) => {
         if (!this.isProgrammaticEdit && range !== undefined && range.end !== undefined && range.end >= 0) {
           this.lastCaretOffset = range.end;
+          this.emitMentionQueryIfChanged(range.end);
         }
       })
       .onDidChange((_rangeBefore: TextRange, rangeAfter: TextRange) => {
@@ -800,20 +1018,38 @@ export struct EmoteRichInput {
         }
         this.syncDraftFromEditor();
         if (this.lastSyncedText === '') {
+          this.lastMentionHighlightSig = '';
           this.applyTypingStyle();
         } else if (!this.hasActiveImePreview()) {
           this.tryUpgradeInlineEmoteTokens();
+          if (this.enableMentionHighlight) {
+            this.syncMentionSpanStyles(false);
+          }
         }
+        this.emitMentionQueryIfChanged(this.lastCaretOffset);
       })
       .onDeleteComplete(() => {
         if (this.isProgrammaticEdit) {
           return;
         }
         this.renderSeq += 1;
+        try {
+          if (this.richCtrl.isEditing()) {
+            const c: number = this.richCtrl.getCaretOffset();
+            if (Number.isFinite(c) && c >= 0) {
+              this.lastCaretOffset = c;
+            }
+          }
+        } catch (_e) {
+        }
         this.syncDraftFromEditor();
         if (this.lastSyncedText === '') {
+          this.lastMentionHighlightSig = '';
           this.applyTypingStyle();
+        } else if (this.enableMentionHighlight && !this.hasActiveImePreview()) {
+          this.syncMentionSpanStyles(false);
         }
+        this.emitMentionQueryIfChanged(this.lastCaretOffset);
       })
       .onCopy((event?: CopyEvent) => {
         this.handleCopyOrCut(false, () => {

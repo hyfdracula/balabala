@@ -76,6 +76,7 @@ import {
   resolveOfflinePlaybackCandidate
 } from '../core/player/OfflinePlaybackRules';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
+import { resolveControlsVisibleOnSessionStart } from '../feature/player/PlayerControlsVisibilityPolicy';
 import {
   resolveAuthoritativeVideoCid,
   shouldRetryStreamWithAuthoritativeCid,
@@ -490,6 +491,10 @@ export struct InAppPipOverlay {
     this.dmHitBridge.setMirror(this.pipDmCtrl.getBridge());
     this.syncDanmakuSettingsFromPrefs(false);
     this.queueStatus = resolvePipQueueStatus(this.payload);
+    this.controlsShown = resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
+      willAutoPlay: true
+    });
     this.syncPositionForOpen();
     this.colorHost.setOnRuntimeError((kind: 'vpe') => {
       this.handleColorPipelineFallback(kind);
@@ -1434,12 +1439,20 @@ export struct InAppPipOverlay {
     this.currentMs = nextPayload.startMs;
     this.durationMs = nextPayload.duration > 0 ? nextPayload.duration * 1000 : 0;
     this.isBuffering = true;
-    this.controlsShown = true;
+    const nextPipCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: PrefsStore.settings().showControlsOnAutoPlay,
+      willAutoPlay: true
+    });
+    this.controlsShown = nextPipCtrlVisible;
     this.syncColorDisplayState();
     if (toastText !== '') {
       Toast.playerInfo(toastText);
     }
-    this.scheduleHideControls();
+    if (nextPipCtrlVisible) {
+      this.scheduleHideControls();
+    } else {
+      this.clearHideTimer();
+    }
     if (this.effectiveSurfaceId() !== '') {
       void this.startPlayback(nextPayload, false);
     }
@@ -1528,7 +1541,13 @@ export struct InAppPipOverlay {
     }
     if (this.activeKey === '') {
       this.syncPositionForOpen();
-      this.controlsShown = true;
+      this.controlsShown = resolveControlsVisibleOnSessionStart({
+        showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
+        willAutoPlay: true
+      });
+      if (!this.controlsShown) {
+        this.clearHideTimer();
+      }
     } else {
       this.onViewportChanged();
     }
@@ -1585,7 +1604,9 @@ export struct InAppPipOverlay {
         this.pipDmCtrl.setPlaying(nextPlaying);
         if (nextPlaying) {
           this.isBuffering = false;
-          this.scheduleHideControls();
+          if (this.controlsShown) {
+            this.scheduleHideControls();
+          }
         }
         this.syncAutoSystemPiP();
       },
@@ -1674,6 +1695,7 @@ export struct InAppPipOverlay {
           return;
         }
         this.isBuffering = false;
+        this.controlsShown = true;
       },
       onVideoSize: (w: number, h: number) => {
         if (seq !== this.playSeq) {
@@ -1905,7 +1927,10 @@ export struct InAppPipOverlay {
       this.durationMs = liveDur > 0 ? liveDur : (p.duration * 1000);
       this.isHdrActive = this.resolvePipHdrBoost(adopted.isHdr || ctrl.isHdrActive(), ctrl);
       this.syncColorDisplayState();
-      if (this.isPlaying) {
+      if (!this.isPlaying) {
+        this.controlsShown = true;
+        this.clearHideTimer();
+      } else if (this.controlsShown) {
         this.scheduleHideControls();
       }
       ctrl.syncPipContentSize(this.videoW, this.videoH);

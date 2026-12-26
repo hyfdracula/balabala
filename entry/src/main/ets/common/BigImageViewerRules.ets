@@ -177,3 +177,217 @@ export function nextMonotonicBigImageTick(nowMs: number, prevTick: number, seqFa
   const safeSeq: number = Number.isFinite(seqFallback) && seqFallback > 0 ? Math.floor(seqFallback) : 1;
   return Math.max(safeNow, safePrev + 1, safeSeq);
 }
+
+/** 底部贴角按钮高度（vp，兼顾触控舒适度与鸿蒙 SaveButton 安全控件最小边界要求） */
+export const BIG_IMAGE_ACTION_BTN_HEIGHT_VP: number = 38;
+/** 手机竖屏/紧凑窗贴角左右边距（vp） */
+export const BIG_IMAGE_BASE_EDGE_PAD_COMPACT_VP: number = 16;
+/** 折叠屏展开/平板/横屏宽窗贴角左右边距（vp） */
+export const BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP: number = 20;
+/** 宽屏边距切换断点（vp） */
+export const BIG_IMAGE_WIDE_BREAKPOINT_VP: number = 600;
+/** 横屏侧边摄像头挖孔避让额外呼吸留白（vp） */
+export const BIG_IMAGE_CUTOUT_EXTRA_GAP_VP: number = 12;
+/** 单侧挖孔避让硬上限（vp），防异常上报把按钮推向画面中央 */
+const BIG_IMAGE_CUTOUT_MAX_VP: number = 96;
+/** 内联指示点与左右贴角按钮碰撞判定预留宽度（vp，为大字体预留余量） */
+const BIG_IMAGE_QUALITY_BTN_RESERVE_VP: number = 98;
+const BIG_IMAGE_SAVE_BTN_RESERVE_VP: number = 128;
+const BIG_IMAGE_SHARE_BTN_RESERVE_VP: number = 84;
+const BIG_IMAGE_DOTS_SAFE_GAP_VP: number = 24;
+
+export interface BigImageCutoutSideInsets {
+  leftInsetVp: number;
+  rightInsetVp: number;
+}
+
+export interface BigImageChromeLayoutInput {
+  winW: number;
+  winH: number;
+  bottomInset: number;
+  cutoutBoundsRaw: string;
+  imageCount: number;
+  batchCount: number;
+  canSwitchQuality: boolean;
+  saving: boolean;
+  loadingHd: boolean;
+  saveMenuOpen: boolean;
+  qualityMenuOpen: boolean;
+  sharing?: boolean;
+  hasShareBtn?: boolean;
+}
+
+export interface BigImageChromeLayout {
+  leftPad: number;
+  rightPad: number;
+  bottomOffset: number;
+  innerTopPad: number;
+  innerBottomPad: number;
+  actionBtnHeight: number;
+  showDots: boolean;
+  dotsInline: boolean;
+  statusAlignRight: boolean;
+  showBatchHint: boolean;
+  bottomHostHeight: number;
+  bottomChromeInset: number;
+}
+
+function parseSideCutoutToken(tok: string): number[] {
+  const parts: string[] = tok.split(',');
+  if (parts.length !== 4) {
+    return [0, 0, 0, 0];
+  }
+  const l: number = Number(parts[0]);
+  const t: number = Number(parts[1]);
+  const w: number = Number(parts[2]);
+  const h: number = Number(parts[3]);
+  if (!Number.isFinite(l) || !Number.isFinite(t) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return [0, 0, 0, 0];
+  }
+  return [Math.max(0, l), Math.max(0, t), w, h];
+}
+
+/**
+ * 从 SafeArea.serializeCutoutSnapshot 的序列化字符串（winW,winH|top|right|left|bottom）
+ * 中提取左右侧物理挖孔入侵深度（vp）。若快照方向与当前窗口方向不一致（旋转过渡态），返回 0 避免错位避让。
+ */
+export function extractBigImageCutoutSideInsets(
+  cutoutRaw: string | undefined | null,
+  curWinW: number,
+  curWinH: number
+): BigImageCutoutSideInsets {
+  if (cutoutRaw === undefined || cutoutRaw === null || cutoutRaw === '') {
+    return { leftInsetVp: 0, rightInsetVp: 0 };
+  }
+  const segs: string[] = cutoutRaw.split('|');
+  if (segs.length !== 5) {
+    return { leftInsetVp: 0, rightInsetVp: 0 };
+  }
+  const dims: string[] = segs[0].split(',');
+  if (dims.length !== 2) {
+    return { leftInsetVp: 0, rightInsetVp: 0 };
+  }
+  const snapW: number = Number(dims[0]);
+  const snapH: number = Number(dims[1]);
+  if (!Number.isFinite(snapW) || !Number.isFinite(snapH) || snapW <= 0 || snapH <= 0) {
+    return { leftInsetVp: 0, rightInsetVp: 0 };
+  }
+  if (Number.isFinite(curWinW) && Number.isFinite(curWinH) && curWinW > 100 && curWinH > 100) {
+    const snapLandscape: boolean = snapW > snapH;
+    const curLandscape: boolean = curWinW > curWinH;
+    if (snapLandscape !== curLandscape) {
+      return { leftInsetVp: 0, rightInsetVp: 0 };
+    }
+  }
+  const rightRect: number[] = parseSideCutoutToken(segs[2]);
+  const leftRect: number[] = parseSideCutoutToken(segs[3]);
+  let leftInset: number = 0;
+  if (leftRect[2] > 0 && leftRect[3] > 0) {
+    leftInset = Math.min(BIG_IMAGE_CUTOUT_MAX_VP, Math.max(0, Math.ceil(leftRect[0] + leftRect[2])));
+  }
+  let rightInset: number = 0;
+  if (rightRect[2] > 0 && rightRect[3] > 0) {
+    const edgeDepth: number = snapW > rightRect[0] ? (snapW - rightRect[0]) : rightRect[2];
+    rightInset = Math.min(BIG_IMAGE_CUTOUT_MAX_VP, Math.max(0, Math.ceil(edgeDepth)));
+  }
+  return { leftInsetVp: leftInset, rightInsetVp: rightInset };
+}
+
+/**
+ * 估算多图底部圆点指示胶囊宽度（vp）：左右各 10vp 内边距 + 16vp 当前点 + (N-1)*(6vp 点 + 6vp 间距)。
+ */
+export function estimateBigImageDotsWidthVp(imageCount: number): number {
+  const safeCount: number = Number.isFinite(imageCount) ? Math.floor(imageCount) : 0;
+  if (safeCount <= 1) {
+    return 0;
+  }
+  return 20 + 16 + (safeCount - 1) * 12;
+}
+
+/**
+ * 计算全屏大图查看器贴角悬浮操作栏的跨端布局几何（直板手机 / 横屏手机 / 折叠屏 / 平板 / 2in1）：
+ * - 画质切换按钮固定在左下角，保存与分享按钮组固定在右下角，彻底让开画面中下部核心字幕/配文区；
+ * - 横屏存在侧边挖孔时自动避让摄像头开孔，保障 SaveButton 安全控件不被遮挡；
+ * - 多图模式下优先把指示圆点内联在左右角按钮中间空隙，极窄屏多图自动退避至上方一行防碰撞；
+ * - 批量保存/分享提示改为右对齐置于右下按钮正上方，不顶高底部主按钮。
+ */
+export function resolveBigImageChromeLayout(input: BigImageChromeLayoutInput): BigImageChromeLayout {
+  const winW: number = Number.isFinite(input.winW) && input.winW > 100 ? input.winW : 390;
+  const winH: number = Number.isFinite(input.winH) && input.winH > 100 ? input.winH : 844;
+  const safeBottomInset: number = Number.isFinite(input.bottomInset) && input.bottomInset > 0
+    ? Math.ceil(input.bottomInset)
+    : 0;
+  const imageCount: number = Number.isFinite(input.imageCount) && input.imageCount > 0
+    ? Math.floor(input.imageCount)
+    : 0;
+  const batchCount: number = Number.isFinite(input.batchCount) && input.batchCount > 0
+    ? Math.floor(input.batchCount)
+    : 0;
+  const busy: boolean = input.saving || input.sharing === true;
+  const hasShareBtn: boolean = input.hasShareBtn === true;
+
+  const basePad: number = winW >= BIG_IMAGE_WIDE_BREAKPOINT_VP
+    ? BIG_IMAGE_BASE_EDGE_PAD_WIDE_VP
+    : BIG_IMAGE_BASE_EDGE_PAD_COMPACT_VP;
+  const cutoutSides: BigImageCutoutSideInsets = extractBigImageCutoutSideInsets(
+    input.cutoutBoundsRaw,
+    winW,
+    winH
+  );
+  const leftPad: number = cutoutSides.leftInsetVp > 0
+    ? Math.max(basePad, cutoutSides.leftInsetVp + BIG_IMAGE_CUTOUT_EXTRA_GAP_VP)
+    : basePad;
+  const rightPad: number = cutoutSides.rightInsetVp > 0
+    ? Math.max(basePad, cutoutSides.rightInsetVp + BIG_IMAGE_CUTOUT_EXTRA_GAP_VP)
+    : basePad;
+
+  const innerTopPad: number = 8;
+  const innerBottomPad: number = 6;
+  const bottomOffset: number = Math.max(6, safeBottomInset);
+  const actionBtnHeight: number = BIG_IMAGE_ACTION_BTN_HEIGHT_VP;
+
+  const showDots: boolean = imageCount > 1 && imageCount <= 9;
+  const dotsW: number = showDots ? estimateBigImageDotsWidthVp(imageCount) : 0;
+  const leftReserved: number = leftPad + (input.canSwitchQuality ? BIG_IMAGE_QUALITY_BTN_RESERVE_VP : 0);
+  const rightReserved: number = rightPad + BIG_IMAGE_SAVE_BTN_RESERVE_VP + (hasShareBtn ? BIG_IMAGE_SHARE_BTN_RESERVE_VP : 0);
+  const symmetricCenterSpan: number = winW - 2 * Math.max(leftReserved, rightReserved);
+  const dotsInline: boolean = showDots && symmetricCenterSpan >= (dotsW + BIG_IMAGE_DOTS_SAFE_GAP_VP);
+
+  const statusAlignRight: boolean = busy || !input.canSwitchQuality;
+  const showBatchHint: boolean = batchCount > 1 && !busy && !input.saveMenuOpen && !input.qualityMenuOpen;
+
+  let stackedExtra: number = 0;
+  if (showDots && !dotsInline) {
+    stackedExtra += 8 + 20;
+  }
+  if (busy || input.loadingHd) {
+    stackedExtra += 8 + 36;
+  }
+  if (input.saveMenuOpen && !busy) {
+    stackedExtra += 8 + (hasShareBtn && batchCount > 1 ? 150 : 104);
+  } else if (input.qualityMenuOpen && input.canSwitchQuality) {
+    stackedExtra += 8 + 48;
+  }
+  if (showBatchHint) {
+    stackedExtra += 8 + 26;
+  }
+
+  const bottomHostHeight: number = innerTopPad + actionBtnHeight + stackedExtra + innerBottomPad + 4;
+  const idleStackedForAvoid: number = (showDots && !dotsInline ? 28 : 0) + (batchCount > 1 ? 30 : 0);
+  const bottomChromeInset: number = bottomOffset + innerBottomPad + actionBtnHeight + idleStackedForAvoid + 12;
+
+  return {
+    leftPad: leftPad,
+    rightPad: rightPad,
+    bottomOffset: bottomOffset,
+    innerTopPad: innerTopPad,
+    innerBottomPad: innerBottomPad,
+    actionBtnHeight: actionBtnHeight,
+    showDots: showDots,
+    dotsInline: dotsInline,
+    statusAlignRight: statusAlignRight,
+    showBatchHint: showBatchHint,
+    bottomHostHeight: bottomHostHeight,
+    bottomChromeInset: bottomChromeInset
+  };
+}

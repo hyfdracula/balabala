@@ -103,6 +103,10 @@ export interface PlayerViewport {
   videoH: number;
   /** 折叠屏展开态 / 平板等大屏形态（来自 `SafeArea.isLargeScreenFormFactor()`） */
   largeScreen: boolean;
+  /** 用户是否开启「大屏 / 折叠屏下方双栏布局」（默认 false，避免影响直播间与未传该字段的旧调用方） */
+  dualSettingOn?: boolean;
+  /** 当前信息面板是否包含评论页签（缺省按 true 处理；隐藏评论页签时不拆下方双栏） */
+  hasCommentsTab?: boolean;
   /** 横屏左右分栏用户持久化视频区占比（0 或未传表示自动对齐官方默认 67.5%） */
   wideSplitRatio?: number;
   /** 竖屏视频左右分栏时的会话级临时视频区占比（0 或未传表示按真实比例自动铺满） */
@@ -164,10 +168,30 @@ export function geoIsPortraitSplitLayout(vp: PlayerViewport): boolean {
     geoIsWideSplitViewportForPortrait(vp);
 }
 
-/** 大屏横向左右分栏（左视频舞台 + 右信息栏），直板机横屏永不进入。 */
+/**
+ * 判定当前大屏横屏视口（PC / 2in1、平板横屏、三折叠展开态等）是否应将原本的左右分栏让位给「视频下方双栏」：
+ * - 仅在用户显式开启 `dualSettingOn`、非全屏、非直播、存在评论页签、非竖屏视频分栏且窗口高度充裕（>= 520vp，避免极矮窗压扁舞台与双栏）时让位；
+ * - 默认未开启开关（`dualSettingOn !== true`）时恒返回 `false`，100% 保持既有的横屏左右分栏体验（#669）。
+ */
+export function geoShouldYieldWideSplitToBottomDual(vp: PlayerViewport): boolean {
+  if (vp.dualSettingOn !== true || vp.isFullscreen || vp.isLive || vp.hasCommentsTab === false) {
+    return false;
+  }
+  if (geoIsPortraitSplitLayout(vp)) {
+    return false;
+  }
+  return vp.winW >= BREAKPOINT_SM_END && !isCompactHeight(vp.winH);
+}
+
+/** 大屏横向左右分栏（左视频舞台 + 右信息栏），直板机横屏永不进入；用户开启「大屏 / 折叠屏下方双栏布局」且视口高度充裕时让位于下方双栏。 */
 export function geoIsWideSplitLayout(vp: PlayerViewport): boolean {
-  return (!vp.isFullscreen && vp.largeScreen && vp.winW >= 820 && vp.winW > vp.winH) ||
-    geoIsPortraitSplitLayout(vp);
+  if (geoIsPortraitSplitLayout(vp)) {
+    return true;
+  }
+  if (!vp.isFullscreen && vp.largeScreen && vp.winW >= 820 && vp.winW > vp.winH) {
+    return !geoShouldYieldWideSplitToBottomDual(vp);
+  }
+  return false;
 }
 
 /**
@@ -426,14 +450,34 @@ export function geoIsBottomDualColumnEligible(
   dualSettingOn: boolean,
   hasCommentsTab: boolean
 ): boolean {
+  if (!dualSettingOn || vp.isLive || !hasCommentsTab) {
+    return false;
+  }
   const hasHeightRoom: boolean = !isCompactHeight(vp.panelWinH) ||
     (vp.panelWinH >= 420 && isSquareOrWideScreen(vp.panelWinW, vp.panelWinH));
-  return dualSettingOn &&
-    !geoIsWideSplitLayout(vp) &&
-    !vp.isLive &&
-    hasCommentsTab &&
-    vp.panelWinW >= BREAKPOINT_SM_END &&
-    hasHeightRoom;
+  if (vp.panelWinW < BREAKPOINT_SM_END || !hasHeightRoom) {
+    return false;
+  }
+  // 统一以传入的 dualSettingOn / hasCommentsTab 判定左右分栏是否让位，避免调用方未在 vp 上冗余填充开关字段时误被 wideSplit 拦截（#669）
+  const effectiveVp: PlayerViewport = {
+    winW: vp.winW,
+    winH: vp.winH,
+    stageW: vp.stageW,
+    stageH: vp.stageH,
+    panelWinW: vp.panelWinW,
+    panelWinH: vp.panelWinH,
+    topInset: vp.topInset,
+    isFullscreen: vp.isFullscreen,
+    isLive: vp.isLive,
+    videoW: vp.videoW,
+    videoH: vp.videoH,
+    largeScreen: vp.largeScreen,
+    dualSettingOn: dualSettingOn,
+    hasCommentsTab: hasCommentsTab,
+    aspectMode: vp.aspectMode,
+    nonFsFillAdaptiveEnabled: vp.nonFsFillAdaptiveEnabled
+  };
+  return !geoIsWideSplitLayout(effectiveVp);
 }
 
 /**
@@ -1151,6 +1195,8 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     videoW: input.videoW,
     videoH: input.videoH,
     largeScreen: input.largeScreen,
+    dualSettingOn: input.dualSettingOn,
+    hasCommentsTab: input.hasCommentsTab,
     wideSplitRatio: input.wideSplitRatio,
     portraitSplitRatio: input.portraitSplitRatio,
     dragStageWidthVp: input.dragStageWidthVp,

@@ -14,6 +14,14 @@ import {
   TopGradientBlurBackdrop
 } from '../../common/Chrome';
 import {
+  ActiveMentionSpanQuery,
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
+import {
   CommentImageStrip,
   CommentPicStrip,
   pickAndUploadCommentPics
@@ -457,6 +465,10 @@ export struct MessagesPage {
   @State private threadUploading: boolean = false;
   @State private threadEmoteOpen: boolean = false;
   @State private threadComposerOpen: boolean = false;
+  @State private threadMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private threadMentionDismissedStart: number = -1;
+  @State private threadMentionNames: string[] = [];
+  private threadSelectedMentions: Record<string, number> = {};
   @State private threadSourceMsg: MessageFeedItem | null = null;
   private threadReqSeq: number = 0;
   private threadComposerFocusTimer: number = -1;
@@ -1506,6 +1518,51 @@ export struct MessagesPage {
     }
   }
 
+  private isThreadMentionPickerVisible(): boolean {
+    return this.threadMentionQuery !== null &&
+      this.threadMentionQuery.replaceStart !== this.threadMentionDismissedStart;
+  }
+
+  private localThreadMentionCandidates(): CommentMentionUser[] {
+    const extra: CommentItem[] = [];
+    if (this.threadRoot !== null) {
+      extra.push(this.threadRoot);
+    }
+    if (this.threadReplyTarget !== null) {
+      extra.push(this.threadReplyTarget);
+    }
+    return buildLocalMentionCandidates(0, '', '', this.threadReplies, extra, 12);
+  }
+
+  private handleThreadMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isThreadMentionPickerVisible()) {
+      this.threadMentionDismissedStart = this.threadMentionQuery !== null ? this.threadMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.threadEmoteOpen) {
+      this.threadEmoteOpen = false;
+    }
+    if (this.threadMentionQuery !== null) {
+      this.threadMentionDismissedStart = -1;
+      return;
+    }
+    this.threadMentionDismissedStart = -1;
+    this.threadInputCtrl.insertText('@');
+  }
+
+  private handlePickThreadMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.threadMentionQuery;
+    this.threadSelectedMentions[u.uname] = u.mid;
+    this.threadMentionQuery = null;
+    this.threadMentionDismissedStart = -1;
+    this.threadInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
   private submitThreadReply(): void {
     const raw: string = this.threadDraft.trim();
     if ((raw === '' && this.threadPics.length === 0) || this.threadRoot === null) {
@@ -1525,8 +1582,11 @@ export struct MessagesPage {
     const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.threadPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.threadSelectedMentions);
     Haptics.confirm();
-    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics).then((ok: boolean) => {
+    void BiliVideoApi.postComment(
+      root.oid, root.type, finalMsg, root.rpid, parentId, pics, Object.keys(atMap).length > 0 ? atMap : undefined
+    ).then((ok: boolean) => {
       if (this.pageDisposed) {
         return;
       }
@@ -1536,6 +1596,10 @@ export struct MessagesPage {
         this.threadReplyTarget = null;
         this.threadEmoteOpen = false;
         this.threadComposerOpen = false;
+        this.threadMentionQuery = null;
+        this.threadMentionDismissedStart = -1;
+        this.threadMentionNames = [];
+        this.threadSelectedMentions = {};
         this.clearThreadComposerFocusTimer();
         this.threadInputCtrl.stopEditing();
         Haptics.success();
@@ -2057,14 +2121,26 @@ export struct MessagesPage {
           void this.pickThreadPics();
         }
       })
-      if (this.threadEmoteOpen) {
+      if (this.isThreadMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.threadMentionQuery !== null ? this.threadMentionQuery.query : '',
+          localCandidates: this.localThreadMentionCandidates(),
+          idPrefix: 'msg_thread_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickThreadMention(u);
+          },
+          onDismiss: () => {
+            this.threadMentionDismissedStart = this.threadMentionQuery !== null ? this.threadMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.threadEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.threadInputCtrl.insertEmote(tok);
           }
         })
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
@@ -2077,10 +2153,30 @@ export struct MessagesPage {
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
+          if (this.threadMentionQuery !== null) {
+            this.threadMentionDismissedStart = this.threadMentionQuery.replaceStart;
+          }
           if (!this.threadEmoteOpen) {
             this.threadInputCtrl.stopEditing();
           }
           this.threadEmoteOpen = !this.threadEmoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isThreadMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('msg_thread_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isThreadMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleThreadMentionButtonTap();
         })
 
         Stack({ alignContent: Alignment.Center }) {
@@ -2113,8 +2209,21 @@ export struct MessagesPage {
           padBottom: 8,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: popup,
+          enableMentionHighlight: true,
+          mentionNames: this.threadMentionNames,
           inputController: this.threadInputCtrl,
-          onDraftChange: (v: string) => { this.threadDraft = v; },
+          onDraftChange: (v: string) => {
+            this.threadMentionNames = syncDraftMentionNames(v, this.threadSelectedMentions, this.localThreadMentionCandidates());
+            this.threadDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.threadMentionQuery = q;
+            if (q === null) {
+              this.threadMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.threadMentionDismissedStart && this.threadEmoteOpen) {
+              this.threadEmoteOpen = false;
+            }
+          },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.submitThreadReply();

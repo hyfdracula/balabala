@@ -1,5 +1,16 @@
 import { DiagLog } from '../../common/DiagLog';
 import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
+import {
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  enrichCommentListReplyMentions,
+  enrichReplyPrefixMentionLink,
+  extractReplyPrefixMentionName,
+  extractUnresolvedAtNamesFromDraft,
+  mergeMentionLinksIntoJumpLinks,
+  normalizeMentionUname,
+  parseMentionSearchResponse
+} from '../../common/CommentMentionHelper';
 import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, normalizeOfficialVerifyType } from '../../common/OfficialVerifyRules';
 import { AccountProfile, CommentItem, UploadedDynPic } from '../../common/Types';
@@ -260,9 +271,25 @@ function parseCommentObj(
   const replyCtrl: Record<string, Object> | null = asObj(raw['reply_control']);
   const upAction: Record<string, Object> | null = asObj(raw['up_action']);
 
+  const unameVal: string = member !== null ? asStr(member['uname']) : '用户';
+  if (commentMid > 0 && unameVal !== '' && unameVal !== '用户') {
+    BiliCommentApi.rememberMentionMid(unameVal, commentMid);
+  }
+
   const jumpMeta: CommentJumpExtractResult = extractCommentJumpMeta(contentObj);
   const isGoods: boolean = jumpMeta.isGoods;
-  const jumpLinks = jumpMeta.jumpLinks;
+  const contentText: string = contentObj !== null ? asStr(contentObj['message']) : '';
+  const prefixTargetName: string = extractReplyPrefixMentionName(contentText);
+  const prefixCachedMid: number = prefixTargetName !== ''
+    ? BiliCommentApi.lookupCachedMentionMid(prefixTargetName)
+    : 0;
+  const enrichedJumpLinks = enrichReplyPrefixMentionLink(
+    jumpMeta.jumpLinks.length > 0 ? jumpMeta.jumpLinks : undefined,
+    contentText,
+    commentMid,
+    unameVal,
+    prefixCachedMid
+  );
 
   const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
   const blockSoftAd: boolean = PrefsStore.settings().blockSoftAdComment;
@@ -339,15 +366,15 @@ function parseCommentObj(
   const parentRpid: string = (rawParentRpid !== '' && rawParentRpid !== '0') ? rawParentRpid : '';
   const dialogRpid: string = (rawDialogRpid !== '' && rawDialogRpid !== '0') ? rawDialogRpid : '';
 
-  return {
+  const item: CommentItem = {
     rpid: rpid,
     oid: oid,
     type: type,
     mid: commentMid,
-    uname: member !== null ? asStr(member['uname']) : '用户',
+    uname: unameVal,
     avatar: member !== null ? Format.avatarUrl(asStr(member['avatar']), 96) : '',
     level: levelInfo !== null ? asNum(levelInfo['current_level']) : 0,
-    content: contentObj !== null ? asStr(contentObj['message']) : '',
+    content: contentText,
     likeCount: asNum(raw['like']),
     replyCount: asNum(raw['rcount']),
     isLiked: asNum(raw['action']) === 1,
@@ -359,7 +386,7 @@ function parseCommentObj(
     subReplies: subs,
     isGoods: isGoods,
     images: imgs,
-    jumpLinks: jumpLinks.length > 0 ? jumpLinks : undefined,
+    jumpLinks: enrichedJumpLinks,
     upLiked: upLiked,
     upReplied: upReplied,
     sign: sign,
@@ -369,6 +396,10 @@ function parseCommentObj(
     parentRpid: parentRpid !== '' ? parentRpid : undefined,
     dialogRpid: dialogRpid !== '' ? dialogRpid : undefined
   };
+  if (subs.length > 0) {
+    enrichCommentListReplyMentions(subs, [item]);
+  }
+  return item;
 }
 
 function registerGrpcEmotes(raw: GrpcReplyRaw): void {
@@ -419,9 +450,18 @@ function extractGrpcJumpMeta(raw: GrpcReplyRaw): CommentJumpExtractResult {
     };
     jumpUrlDict[u.key] = entryRec;
   }
+  const atNameDict: Record<string, Object> = {};
+  for (let i = 0; i < raw.atMentions.length; i++) {
+    const m = raw.atMentions[i];
+    if (m.name !== '' && m.mid > 0) {
+      atNameDict[m.name] = m.mid;
+      BiliCommentApi.rememberMentionMid(m.name, m.mid);
+    }
+  }
   const contentWrap: Record<string, Object> = {
     'message': raw.message,
-    'jump_url': jumpUrlDict
+    'jump_url': jumpUrlDict,
+    'at_name_to_mid': atNameDict
   };
   const extracted: CommentJumpExtractResult = extractCommentJumpMeta(contentWrap);
   return {
@@ -441,8 +481,23 @@ function convertGrpcReplyObj(
   if (raw.rpid === '') {
     return null;
   }
+  const grpcUname: string = raw.uname !== '' ? raw.uname : '用户';
+  if (raw.mid > 0 && raw.uname !== '') {
+    BiliCommentApi.rememberMentionMid(raw.uname, raw.mid);
+  }
   registerGrpcEmotes(raw);
   const jumpMeta: CommentJumpExtractResult = extractGrpcJumpMeta(raw);
+  const grpcPrefixName: string = extractReplyPrefixMentionName(raw.message);
+  const grpcPrefixMid: number = grpcPrefixName !== ''
+    ? BiliCommentApi.lookupCachedMentionMid(grpcPrefixName)
+    : 0;
+  const enrichedGrpcJumpLinks = enrichReplyPrefixMentionLink(
+    jumpMeta.jumpLinks.length > 0 ? jumpMeta.jumpLinks : undefined,
+    raw.message,
+    raw.mid,
+    grpcUname,
+    grpcPrefixMid
+  );
   const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
   const blockSoftAd: boolean = PrefsStore.settings().blockSoftAdComment;
 
@@ -488,12 +543,12 @@ function convertGrpcReplyObj(
   const parentRpid: string = (raw.parentRpid !== '' && raw.parentRpid !== '0') ? raw.parentRpid : '';
   const dialogRpid: string = (raw.dialogRpid !== '' && raw.dialogRpid !== '0') ? raw.dialogRpid : '';
 
-  return {
+  const item: CommentItem = {
     rpid: raw.rpid,
     oid: oid,
     type: type,
     mid: raw.mid,
-    uname: raw.uname !== '' ? raw.uname : '用户',
+    uname: grpcUname,
     avatar: raw.avatar !== '' ? Format.avatarUrl(raw.avatar, 96) : '',
     level: raw.level,
     content: raw.message,
@@ -508,7 +563,7 @@ function convertGrpcReplyObj(
     subReplies: subs,
     isGoods: jumpMeta.isGoods,
     images: imgs,
-    jumpLinks: jumpMeta.jumpLinks.length > 0 ? jumpMeta.jumpLinks : undefined,
+    jumpLinks: enrichedGrpcJumpLinks,
     upLiked: upLiked,
     upReplied: upReplied,
     sign: '',
@@ -518,6 +573,10 @@ function convertGrpcReplyObj(
     parentRpid: parentRpid !== '' ? parentRpid : undefined,
     dialogRpid: dialogRpid !== '' ? dialogRpid : undefined
   };
+  if (subs.length > 0) {
+    enrichCommentListReplyMentions(subs, [item]);
+  }
+  return item;
 }
 
 function normalizeReplyOid(oid: string): string {
@@ -536,6 +595,194 @@ export class BiliCommentApi {
   private static commentCursorMap: Map<string, CommentCursorState> = new Map<string, CommentCursorState>();
   private static commentMetaMap: Map<string, CommentFetchMeta> = new Map<string, CommentFetchMeta>();
   private static subReplyCursorMap: Map<string, SubReplyCursorState> = new Map<string, SubReplyCursorState>();
+  private static mentionMidCache: Map<string, number> = new Map<string, number>();
+
+  /** 缓存用户名到 UID 的精确映射（B 站昵称全局唯一，供输入框手打 @ 实时显蓝与发评回填零延迟复用） */
+  static rememberMentionMid(rawUname: string, mid: number): void {
+    const uname: string = normalizeMentionUname(rawUname);
+    const safeMid: number = Number.isFinite(mid) && mid > 0 ? Math.floor(mid) : 0;
+    if (uname === '' || safeMid <= 0) {
+      return;
+    }
+    BiliCommentApi.mentionMidCache.delete(uname);
+    BiliCommentApi.mentionMidCache.set(uname, safeMid);
+    while (BiliCommentApi.mentionMidCache.size > 400) {
+      const first: IteratorResult<string> = BiliCommentApi.mentionMidCache.keys().next();
+      if (first.done) {
+        break;
+      }
+      BiliCommentApi.mentionMidCache.delete(first.value);
+    }
+  }
+
+  /** 查询已缓存的精确用户名对应 UID（未命中返回 0） */
+  static lookupCachedMentionMid(rawUname: string): number {
+    const uname: string = normalizeMentionUname(rawUname);
+    if (uname === '') {
+      return 0;
+    }
+    const direct: number | undefined = BiliCommentApi.mentionMidCache.get(uname);
+    if (direct !== undefined && direct > 0) {
+      return direct;
+    }
+    const low: string = uname.toLowerCase();
+    let matched: number = 0;
+    BiliCommentApi.mentionMidCache.forEach((v: number, k: string) => {
+      if (matched <= 0 && k.toLowerCase() === low && v > 0) {
+        matched = v;
+      }
+    });
+    return matched;
+  }
+
+  /**
+   * 检索评论区可 @ 提及用户：
+   * - 优先调用官方 `/x/polymer/web-dynamic/v1/mention/search`（空关键词返回常用联系人与关注列表，有关键词返回实时联想）；
+   * - 有关键词且结果偏少时自动补充 WBI `search_type=bili_user`，支持 @ 全站任意用户（不局限于已关注）。
+   */
+  static async searchMentionUsers(keyword: string): Promise<CommentMentionUser[]> {
+    const kw: string = keyword.trim();
+    const out: CommentMentionUser[] = [];
+    const seenMids: Set<number> = new Set<number>();
+    const appendUser = (u: CommentMentionUser): void => {
+      if (u.mid <= 0 || u.uname === '' || seenMids.has(u.mid)) {
+        return;
+      }
+      seenMids.add(u.mid);
+      BiliCommentApi.rememberMentionMid(u.uname, u.mid);
+      out.push(u);
+    };
+
+    try {
+      if (BiliHttp.hasLoginCookie()) {
+        await BiliHttp.ensureBuvid();
+        const params: Record<string, string> = {};
+        if (kw !== '') {
+          params['keyword'] = kw;
+        }
+        const res: HttpJsonResult = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/polymer/web-dynamic/v1/mention/search',
+          params,
+          {
+            'Referer': 'https://www.bilibili.com/',
+            'Origin': 'https://www.bilibili.com'
+          }
+        );
+        if (res.ok && res.raw !== null) {
+          const parsed: CommentMentionUser[] = parseMentionSearchResponse(asObj(res.raw['data']));
+          for (let i = 0; i < parsed.length; i++) {
+            const p: CommentMentionUser = parsed[i];
+            appendUser({
+              mid: p.mid,
+              uname: p.uname,
+              face: p.face !== '' ? Format.avatarUrl(p.face, 96) : '',
+              sign: p.sign,
+              officialVerify: p.officialVerify,
+              sourceTag: p.sourceTag
+            });
+          }
+        }
+      }
+    } catch (_e) {
+    }
+
+    // 有搜索词且 mention/search 结果不足 5 人时，补充站内全量用户检索以支持 @ 未关注用户
+    if (kw !== '' && out.length < 5) {
+      try {
+        const searchRes: HttpJsonResult = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/web-interface/wbi/search/type',
+          {
+            'search_type': 'bili_user',
+            'keyword': kw,
+            'page': '1',
+            'page_size': '8'
+          },
+          {
+            'Referer': 'https://search.bilibili.com/upuser?keyword=' + encodeURIComponent(kw),
+            'Origin': 'https://search.bilibili.com'
+          }
+        );
+        if (searchRes.ok && searchRes.raw !== null) {
+          const dataObj: Record<string, Object> | null = asObj(searchRes.raw['data']);
+          const resultArr = dataObj !== null ? dataObj['result'] : undefined;
+          if (Array.isArray(resultArr)) {
+            for (let i = 0; i < resultArr.length && out.length < 15; i++) {
+              const row: Record<string, Object> | null = asObj(resultArr[i] as Object);
+              if (row === null) {
+                continue;
+              }
+              const mid: number = asNum(row['mid'], 0);
+              const rawName: string = asStr(row['uname']).replace(/<[^>]+>/g, '').trim();
+              if (mid <= 0 || rawName === '') {
+                continue;
+              }
+              const rawPic: string = asStr(row['upic']).trim();
+              const fans: number = asNum(row['fans'], 0);
+              const ovObj: Record<string, Object> | null = asObj(row['official_verify']);
+              const ovType: number = ovObj !== null ? normalizeOfficialVerifyType(asNum(ovObj['type'], -1)) : -1;
+              appendUser({
+                mid: mid,
+                uname: rawName,
+                face: rawPic !== '' ? Format.avatarUrl(rawPic, 96) : '',
+                sign: fans > 0 ? ('粉丝 ' + Format.count(fans)) : asStr(row['usign']).trim(),
+                officialVerify: ovType
+              });
+            }
+          }
+        }
+      } catch (_e) {
+      }
+    }
+    return out;
+  }
+
+  private static async resolvePostAtNameToMid(
+    cleanMsg: string,
+    provided?: Record<string, number>
+  ): Promise<Record<string, number>> {
+    const resolved: Record<string, number> = buildMentionAtNameToMidPayload(cleanMsg, provided);
+    const unresolved: string[] = extractUnresolvedAtNamesFromDraft(cleanMsg, resolved);
+    if (unresolved.length === 0) {
+      return resolved;
+    }
+    let resolvedCount: number = Object.keys(resolved).length;
+    const remoteQueue: string[] = [];
+    for (let i = 0; i < unresolved.length && resolvedCount < 10; i++) {
+      const name: string = unresolved[i];
+      const cachedMid: number = BiliCommentApi.lookupCachedMentionMid(name);
+      if (cachedMid > 0) {
+        resolved[name] = cachedMid;
+        resolvedCount += 1;
+      } else if (remoteQueue.length < 5) {
+        remoteQueue.push(name);
+      }
+    }
+    for (let i = 0; i < remoteQueue.length && resolvedCount < 10; i++) {
+      const targetName: string = remoteQueue[i];
+      const targetLow: string = targetName.toLowerCase();
+      try {
+        const users: CommentMentionUser[] = await BiliCommentApi.searchMentionUsers(targetName);
+        let exactMid: number = 0;
+        let ciMid: number = 0;
+        for (let j = 0; j < users.length; j++) {
+          if (users[j].uname === targetName) {
+            exactMid = users[j].mid;
+            break;
+          }
+          if (ciMid <= 0 && users[j].uname.toLowerCase() === targetLow) {
+            ciMid = users[j].mid;
+          }
+        }
+        const hitMid: number = exactMid > 0 ? exactMid : ciMid;
+        if (hitMid > 0) {
+          resolved[targetName] = hitMid;
+          resolvedCount += 1;
+        }
+      } catch (_e) {
+      }
+    }
+    return resolved;
+  }
 
   private static defaultCommentFetchMeta(): CommentFetchMeta {
     return {
@@ -1721,6 +1968,7 @@ export class BiliCommentApi {
       deferredHotItems: nextDeferredHot
     });
 
+    enrichCommentListReplyMentions(preparedItems);
     const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(
       preparedItems, acceptedPage.detectedUpMid, false
     );
@@ -1810,6 +2058,7 @@ export class BiliCommentApi {
       }
       const cleanRootList: CommentItem[] = HomeFilterEngine.filterLocalBlockedComments([rootItem]);
       const cleanRoot: CommentItem = cleanRootList.length > 0 ? cleanRootList[0] : rootItem;
+      enrichCommentListReplyMentions(subItems, [cleanRoot]);
       const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(subItems, detectedUpMid, true);
       AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
       const dropped: number = Math.max(0, subItems.length - outcome.items.length);
@@ -2175,6 +2424,10 @@ export class BiliCommentApi {
       const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
       const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
       const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const rootMemberObj: Record<string, Object> | null = asObj(rootObj['member']);
+      if (rootMemberObj !== null) {
+        BiliCommentApi.rememberMentionMid(asStr(rootMemberObj['uname']), asNum(rootMemberObj['mid']));
+      }
       const rawReplies = rootObj['replies'];
       const out: CommentItem[] = [];
       if (Array.isArray(rawReplies)) {
@@ -2208,6 +2461,7 @@ export class BiliCommentApi {
     };
 
     const finalize = (rawItems: CommentItem[], detectedUpMid: number): CommentItem[] => {
+      enrichCommentListReplyMentions(rawItems);
       const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(rawItems, detectedUpMid, true);
       AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
       return outcome.items;
@@ -2607,6 +2861,7 @@ export class BiliCommentApi {
     }
 
     const finalize = (rawItems: CommentItem[], detectedUpMid: number): CommentItem[] => {
+      enrichCommentListReplyMentions(rawItems);
       const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(rawItems, detectedUpMid, true);
       AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
       return outcome.items;
@@ -2722,6 +2977,10 @@ export class BiliCommentApi {
       const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
       const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
       const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const rootMemberObj: Record<string, Object> | null = asObj(rootObj['member']);
+      if (rootMemberObj !== null) {
+        BiliCommentApi.rememberMentionMid(asStr(rootMemberObj['uname']), asNum(rootMemberObj['mid']));
+      }
       const rawReplies = rootObj['replies'];
       const out: CommentItem[] = [];
       if (Array.isArray(rawReplies)) {
@@ -2810,6 +3069,7 @@ export class BiliCommentApi {
         }
         const nextOff: string = decoded.nextOffset;
         const hasMore: boolean = !decoded.isEnd && out.length > 0 && nextOff !== '' && nextOff !== cleanOffset;
+        enrichCommentListReplyMentions(out);
         const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
         AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
         return {
@@ -2899,6 +3159,7 @@ export class BiliCommentApi {
       !reachedDialogMax &&
       out.length >= safeSize &&
       (nextMinFloor > minFloor || nextOffset !== '');
+    enrichCommentListReplyMentions(out);
     const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
     AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
     return {
@@ -2987,7 +3248,8 @@ export class BiliCommentApi {
     message: string,
     root: string = '',
     parent: string = '',
-    pictures?: UploadedDynPic[]
+    pictures?: UploadedDynPic[],
+    atNameToMid?: Record<string, number>
   ): Promise<boolean> {
     BiliCommentApi.lastCommentError = '';
     BiliCommentApi.lastPostedComment = null;
@@ -3001,6 +3263,9 @@ export class BiliCommentApi {
         : ((effectiveOid === '' || effectiveOid === '0') ? '视频标识无效，请稍后重试' : '请输入评论内容或选择图片');
       return false;
     }
+    const resolvedAtMap: Record<string, number> = clean.indexOf('@') >= 0
+      ? await BiliCommentApi.resolvePostAtNameToMid(clean, atNameToMid)
+      : {};
     const form: Record<string, string> = {
       'type': String(type),
       'oid': effectiveOid,
@@ -3011,6 +3276,9 @@ export class BiliCommentApi {
     if (root !== '') {
       form['root'] = root;
       form['parent'] = parent !== '' ? parent : root;
+    }
+    if (Object.keys(resolvedAtMap).length > 0) {
+      form['at_name_to_mid'] = JSON.stringify(resolvedAtMap);
     }
     if (hasPics && pictures !== undefined) {
       const picArr: ReplyPicturePayload[] = [];
@@ -3036,7 +3304,33 @@ export class BiliCommentApi {
       const dataObj: Record<string, Object> | null = asObj(res.raw['data']);
       const replyObj: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['reply']) : null;
       if (replyObj !== null) {
-        BiliCommentApi.lastPostedComment = parseCommentObj(replyObj, effectiveOid, type, false, new Set<string>());
+        const parsedPosted: CommentItem | null = parseCommentObj(replyObj, effectiveOid, type, false, new Set<string>());
+        if (parsedPosted !== null) {
+          // 若服务端即刻回包省略了 members/at_name_to_mid，本地补齐已解析的 @ 提及与回复目标，确保发出瞬间即显蓝可点
+          const fallbackMentions: Record<string, number> = {};
+          const rKeys: string[] = Object.keys(resolvedAtMap);
+          for (let i = 0; i < rKeys.length; i++) {
+            fallbackMentions[rKeys[i]] = resolvedAtMap[rKeys[i]];
+          }
+          const replyPrefixMatch: RegExpMatchArray | null = parsedPosted.content.match(/^回复\s*@([^\s:：]+)\s*[:：]/);
+          if (replyPrefixMatch !== null && replyPrefixMatch.length > 1) {
+            const pName: string = normalizeMentionUname(replyPrefixMatch[1]);
+            if (pName !== '' && fallbackMentions[pName] === undefined) {
+              const pMid: number = BiliCommentApi.lookupCachedMentionMid(pName);
+              if (pMid > 0) {
+                fallbackMentions[pName] = pMid;
+              }
+            }
+          }
+          if (Object.keys(fallbackMentions).length > 0) {
+            parsedPosted.jumpLinks = mergeMentionLinksIntoJumpLinks(
+              parsedPosted.jumpLinks,
+              fallbackMentions,
+              parsedPosted.content
+            );
+          }
+          BiliCommentApi.lastPostedComment = parsedPosted;
+        }
       }
     }
     return res.ok;

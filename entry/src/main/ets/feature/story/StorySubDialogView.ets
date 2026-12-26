@@ -2,6 +2,7 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
+import { resolveCommentMentionColor } from '../../common/CommentMentionHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -342,6 +343,7 @@ export struct StorySubDialogView {
                       lineHeightVal: 20,
                       maxLinesVal: this.dialogCommentFold(dc).maxLines,
                       enableLinks: true,
+                      mentionColorVal: resolveCommentMentionColor(this.themeDark),
                       jumpLinks: dc.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,

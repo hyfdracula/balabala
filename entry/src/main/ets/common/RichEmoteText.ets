@@ -1,5 +1,6 @@
 import { ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { RichTextSegment, tokenizeRichTextCached } from './CommentLinkHelper';
+import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
 import { StorageKeys } from './StorageKeys';
@@ -30,6 +31,7 @@ export struct RichEmoteText {
   @Prop enableLinks: boolean = false;
   @Prop clickableLinks: boolean = true;
   @Prop linkColorVal: string = '';
+  @Prop mentionColorVal: string = '';
   @Prop underlineLinks: boolean = false;
   @Prop jumpLinks: CommentJumpLink[] = [];
   @Prop enableTimestamps: boolean = false;
@@ -136,6 +138,16 @@ export struct RichEmoteText {
     return this.pal.accent;
   }
 
+  private resolvedMentionColor(): string {
+    if (this.mentionColorVal !== '') {
+      return this.mentionColorVal;
+    }
+    if (this.linkColorVal !== '') {
+      return this.linkColorVal;
+    }
+    return resolveCommentMentionColor(this.themeDark);
+  }
+
   private linkSymbolOf(kind: string): Resource {
     if (kind === 'video' || kind === 'bangumi') {
       return $r('sys.symbol.play_circle');
@@ -210,6 +222,19 @@ export struct RichEmoteText {
             .decoration(this.underlineLinks
               ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
               : { type: TextDecorationType.None })
+        } else if (seg.segKind === 'mention_text' && this.clickableLinks && this.onLinkClick !== undefined) {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.resolvedMentionColor())
+            .onClick(() => {
+              this.triggerLinkClick(seg);
+            })
+        } else if (seg.segKind === 'mention_text') {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.resolvedMentionColor())
         } else if (seg.segKind === 'time_text' && this.onTimestampClick !== undefined && seg.timeSec >= 0) {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
@@ -231,7 +256,7 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontColor(this.resolvedTextColor())
         }
-      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
+      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.mentionColorVal)
     }
     .fontSize(this.fontSizeVal)
     .lineHeight(this.lineHeightVal)

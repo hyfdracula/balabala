@@ -20,6 +20,7 @@ import {
 } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
+import { buildLocalMentionCandidates } from '../../common/CommentMentionHelper';
 import { pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -680,6 +681,13 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { shouldFetchIntroVideoTags } from './PlayerIntroChipLayoutHelpers';
 import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
+import {
+  PlayerSessionAutoPlayPrediction,
+  predictPlayerSessionAutoPlay,
+  resolveControlsVisibleOnPlaybackCompleted,
+  resolveControlsVisibleOnSessionStart,
+  shouldRevealControlsOnSessionBlocked
+} from './PlayerControlsVisibilityPolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
 import {
@@ -1908,7 +1916,19 @@ export struct PlayerPage {
 
   private onBottomDualColumnChange(): void {
     if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
+    if (this.splitDragStageW > 0) { this.splitDragStageW = -1; }
     this.syncPanelViewportIfVisible();
+    if (!this.pageDisposed && !this.isFullscreen) {
+      const nextW: number = this.effectiveStageW();
+      const nextH: number = this.effectiveStageH();
+      if (Math.abs(nextW - this.stageW) >= 1) {
+        this.stageW = nextW;
+      }
+      if (Math.abs(nextH - this.stageH) >= 1) {
+        this.stageH = nextH;
+      }
+      this.clampVideoPan();
+    }
     this.syncDualColumnLayoutState();
   }
 
@@ -2070,8 +2090,22 @@ export struct PlayerPage {
       }
     }
     if (tabsChanged) {
+      const prevWideSplit: boolean = this.panelMetrics.wideSplit;
       this.panelTabs = nextTabs;
       this.syncPanelViewportIfVisible();
+      if (prevWideSplit !== this.panelMetrics.wideSplit && !this.pageDisposed && !this.isFullscreen) {
+        if (this.splitDragStageW > 0) { this.splitDragStageW = -1; }
+        if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
+        const nextW: number = this.effectiveStageW();
+        const nextH: number = this.effectiveStageH();
+        if (Math.abs(nextW - this.stageW) >= 1) {
+          this.stageW = nextW;
+        }
+        if (Math.abs(nextH - this.stageH) >= 1) {
+          this.stageH = nextH;
+        }
+        this.clampVideoPan();
+      }
       this.syncCommentTabLabel();
       if (!this.hasPanelTab(this.activeTab)) {
         this.activeTab = 'intro';
@@ -2301,20 +2335,37 @@ export struct PlayerPage {
         this.pipDmCtrl.setPlaying(false);
         this.playStartPending = false;
         this.silentPausedByDoubleTap = false;
-        this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
         this.syncAutoSystemPiP();
+        const cfgComp: AppSettings = PrefsStore.settings();
         if (SleepTimerManager.shared().consumeAfterCurrentStop(this.param.isLive === true, false)) {
+          this.controlsVisible = resolveControlsVisibleOnPlaybackCompleted({
+            showControlsOnAutoPlay: cfgComp.showControlsOnAutoPlay,
+            willLoopSingle: false,
+            willAutoAdvance: false,
+            sleepStopTriggered: true
+          });
           return;
         }
         if (this.playLoopMode === 'single') {
+          const loopCtrlVisible: boolean = resolveControlsVisibleOnPlaybackCompleted({
+            showControlsOnAutoPlay: cfgComp.showControlsOnAutoPlay,
+            willLoopSingle: true,
+            willAutoAdvance: false,
+            sleepStopTriggered: false
+          });
+          this.controlsVisible = loopCtrlVisible;
+          if (loopCtrlVisible) {
+            this.scheduleAutoHideControls();
+          } else {
+            this.clearHideTimer();
+          }
           this.seekAndSync(0);
           if (this.avCtrl !== null) {
             this.avCtrl.play();
           }
           return;
         }
-        const cfgComp: AppSettings = PrefsStore.settings();
         const inBgOrPipComp: boolean = this.appBackgrounded || AvPlayerController.isAppInBackground() ||
           this.enteringPip || this.isSystemPipInFlight();
         if (!inBgOrPipComp && resolvePlayerCompleteExitFullscreenAction({
@@ -2324,6 +2375,7 @@ export struct PlayerPage {
           this.toggleFullscreen();
         }
         let didAutoAdvance: boolean = false;
+        let advancedViaEpisode: boolean = false;
         const nextCand: PlayerAutoNextCandidate | null = this.resolveAutoNextCandidate(this.playLoopMode, cfgComp.autoPlayNext);
         const autoDec: PlayerCompleteAutoNextDecision = resolvePlayerCompleteAutoNext({
           playLoopMode: this.playLoopMode,
@@ -2337,10 +2389,32 @@ export struct PlayerPage {
         });
         if (autoDec.action === 'immediate' && nextCand !== null) {
           didAutoAdvance = this.executeAutoNextCandidate(nextCand, this.playLoopMode, false);
+          advancedViaEpisode = didAutoAdvance && (nextCand.kind === 'part' || nextCand.kind === 'season');
         } else if (autoDec.action === 'countdown' && nextCand !== null) {
           this.startAutoNextCountdown(nextCand, autoDec.countdownSec);
         } else if (autoDec.action === 'defer_comments' && nextCand !== null) {
           this.enterAutoNextDeferred(nextCand, autoDec.toastText);
+        }
+        if (!didAutoAdvance) {
+          this.controlsVisible = resolveControlsVisibleOnPlaybackCompleted({
+            showControlsOnAutoPlay: cfgComp.showControlsOnAutoPlay,
+            willLoopSingle: false,
+            willAutoAdvance: false,
+            sleepStopTriggered: false
+          });
+        } else if (advancedViaEpisode) {
+          const epCtrlVisible: boolean = resolveControlsVisibleOnPlaybackCompleted({
+            showControlsOnAutoPlay: cfgComp.showControlsOnAutoPlay,
+            willLoopSingle: false,
+            willAutoAdvance: true,
+            sleepStopTriggered: false
+          });
+          this.controlsVisible = epCtrlVisible;
+          if (epCtrlVisible) {
+            this.scheduleAutoHideControls();
+          } else {
+            this.clearHideTimer();
+          }
         }
         if (inBgOrPipComp && resolvePlayerCompleteExitFullscreenAction({
           isFullscreen: this.isFullscreen, exitFullscreenOnComplete: cfgComp.exitFullscreenOnComplete,
@@ -2356,6 +2430,7 @@ export struct PlayerPage {
         this.playStartPending = false;
         this.isBuffering = false;
         this.playError = msg;
+        this.revealControlsIfSessionBlocked(true);
         this.flushPendingSecondaryLoads();
       },
       onStutterDowngrade: () => {
@@ -2668,6 +2743,16 @@ export struct PlayerPage {
     const hasSnapDetail: boolean = this.hasRestoredPipDetail();
     const skipWarmForOffline: boolean = shouldSkipNetworkWarmupForRoute(this.param);
     const forceAutoPlayFromBgListen: boolean = this.param.fromBgListen === true && this.param.bgListenWasPlaying === true;
+    const isInitialBangumiRoute: boolean = this.param.isBangumi === true &&
+      ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0);
+    this.applyControlsVisibilityForSessionStart(
+      cfg,
+      adoptedOk,
+      this.isPlaying,
+      forceAutoPlayFromBgListen,
+      skipWarmForOffline,
+      isInitialBangumiRoute
+    );
     // 优先消费点击卡片瞬间发起的全局预热任务，否则在 aboutToAppear 立即并行预拉取详情 + 播放流 + 首帧字节（显式离线入口跳过网络预热直启本地播放）
     if (skipWarmForOffline && this.param.isLive !== true) {
       this.prefetchedBvid = '';
@@ -2751,7 +2836,6 @@ export struct PlayerPage {
       this.initialSessionBooted = true;
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, forceAutoPlayFromBgListen);
     }
-    this.scheduleAutoHideControls();
   }
 
   private clearVolPanelSyncTimers(): void {
@@ -4641,7 +4725,6 @@ export struct PlayerPage {
     this.isPlaying = false;
     this.isBuffering = true;
     this.playError = '';
-    this.controlsVisible = true;
     this.silentPausedByDoubleTap = false;
     this.detail = null;
     this.related = [];
@@ -4740,12 +4823,13 @@ export struct PlayerPage {
     this.tryAutoExpandPortraitForCurrentSession(false);
     this.scrollIntroToTop();
     this.scrollRelatedTabToTop();
-    this.scheduleAutoHideControls();
+    let adoptedOkRebind: boolean = false;
     if (incoming.fromInAppPip === true || incoming.fromBgListen === true) {
       const reuseKey: string = InAppPipManager.makeMediaKey(
         this.currentBvid, this.currentCid, incoming.roomId ?? 0, this.currentEpId
       );
       if (this.adoptInAppPipHandoff(reuseKey, true, cfg, true)) {
+        adoptedOkRebind = true;
         this.bindAvPipStateListener();
       }
     }
@@ -4753,7 +4837,18 @@ export struct PlayerPage {
     DiagLog.record('NAV', 'player_reuse_rebind bv=' + this.currentBvid + ' tok=' + String(nextTok));
 
     const rebindForceAutoPlay: boolean = incoming.fromBgListen === true && incoming.bgListenWasPlaying === true;
-    if (!shouldSkipNetworkWarmupForRoute(incoming) && incoming.isBangumi === true && ((incoming.seasonId ?? 0) > 0 || (incoming.epId ?? 0) > 0)) {
+    const rebindIsOffline: boolean = shouldSkipNetworkWarmupForRoute(incoming);
+    const rebindIsBangumi: boolean = !rebindIsOffline && incoming.isBangumi === true &&
+      ((incoming.seasonId ?? 0) > 0 || (incoming.epId ?? 0) > 0);
+    this.applyControlsVisibilityForSessionStart(
+      cfg,
+      adoptedOkRebind,
+      this.isPlaying,
+      rebindForceAutoPlay,
+      rebindIsOffline,
+      rebindIsBangumi
+    );
+    if (rebindIsBangumi) {
       void this.loadBangumiSession(incoming.seasonId ?? 0, incoming.epId ?? 0, 0, rebindForceAutoPlay);
     } else if (this.currentBvid !== '' || this.sessionExplicitLocalPath !== '') {
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, rebindForceAutoPlay);
@@ -5068,6 +5163,8 @@ export struct PlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
+      dualSettingOn: this.playerBottomDualColumn,
+      hasCommentsTab: this.hasPanelTab('comments'),
       wideSplitRatio: this.playerWideSplitRatio,
       portraitSplitRatio: this.portraitSplitRatio,
       dragStageWidthVp: this.splitDragStageW,
@@ -11694,9 +11791,56 @@ export struct PlayerPage {
     }
   }
 
+  private applyControlsVisibilityForSessionStart(
+    cfg: AppSettings,
+    adoptedLive: boolean,
+    adoptedIsPlaying: boolean,
+    forceAutoPlay: boolean,
+    isOffline: boolean,
+    isBangumi: boolean
+  ): void {
+    const pred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
+      adoptedLive: adoptedLive,
+      adoptedIsPlaying: adoptedIsPlaying,
+      forceAutoPlay: forceAutoPlay,
+      autoPlayOnEnter: cfg.autoPlayOnEnter,
+      autoPlayWifiOnly: cfg.autoPlayWifiOnly,
+      isCellular: NetUtil.isCellular(),
+      isOffline: isOffline,
+      isBangumi: isBangumi,
+      isLive: this.param.isLive === true,
+      bypassNetworkHold: this.bypassNetworkHold,
+      dataSaverReadMode: cfg.dataSaverReadMode,
+      cellularWarn: cfg.cellularWarn
+    });
+    const nextVisible: boolean = resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
+      willAutoPlay: pred.willAutoPlay,
+      hasNetworkHold: pred.willHitNetworkHold || this.dataSaverHold || this.cellularConfirmHold,
+      hasPlayError: this.playError !== ''
+    });
+    this.controlsVisible = nextVisible;
+    if (nextVisible) {
+      this.scheduleAutoHideControls();
+    } else {
+      this.clearHideTimer();
+    }
+  }
+
+  private revealControlsIfSessionBlocked(allowAutoPlay: boolean): void {
+    if (shouldRevealControlsOnSessionBlocked(
+      this.playError,
+      this.dataSaverHold,
+      this.cellularConfirmHold,
+      allowAutoPlay
+    ) && !this.controlsVisible) {
+      this.controlsVisible = true;
+    }
+  }
+
   private scheduleAutoHideControls(): void {
     this.clearHideTimer();
-    if (this.pageDisposed) {
+    if (this.pageDisposed || !this.controlsVisible) {
       return;
     }
     const timeoutMs: number = PrefsStore.settings().extendControlsDuration ? 12000 : 3600;
@@ -12063,6 +12207,7 @@ export struct PlayerPage {
       this.isBuffering = false;
       this.commentsLoading = false;
       this.playError = '加载番剧信息失败，请稍后重试';
+      this.revealControlsIfSessionBlocked(true);
       return;
     }
     this.detail = detail;
@@ -12176,6 +12321,7 @@ export struct PlayerPage {
           }
           const bCfg: AppSettings = PrefsStore.settings();
           const allowAutoPlay: boolean = (forceAutoPlay || (bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
+          this.revealControlsIfSessionBlocked(allowAutoPlay);
           const bgmDurMs: number = resolveEffectiveVideoPartDurationMs(
             this.durationMs, 0, stream.durationMs, 0,
             detail.duration > 0 ? detail.duration : this.param.duration, 1
@@ -12233,6 +12379,7 @@ export struct PlayerPage {
           }
           this.isBuffering = false;
           this.playError = '该剧集需大会员或当前地区不可播放';
+          this.revealControlsIfSessionBlocked(true);
         }
       }
     }
@@ -13149,6 +13296,7 @@ export struct PlayerPage {
       const tCover: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
       this.avCtrl.setMetadata(this.resolveAvSessionTitle(), tAuthor, tCover, this.durationMs);
       const allowAutoPlay: boolean = (forceAutoPlay || cfg.autoPlayOnEnter) && this.isPlaybackPermitted();
+      this.revealControlsIfSessionBlocked(allowAutoPlay);
       this.switchingVideoSession = false;
       this.isBuffering = true;
       this.avCtrl.setNextStartAutoResume(resumeDecision.isAutoResume);
@@ -13320,6 +13468,7 @@ export struct PlayerPage {
           this.isBuffering = false;
           this.commentsLoading = false;
           this.playError = '本地缓存文件已缺失或损坏，请联网后重新缓存';
+          this.revealControlsIfSessionBlocked(true);
           return;
         }
         this.sessionPreferOffline = false;
@@ -13429,6 +13578,7 @@ export struct PlayerPage {
       this.isBuffering = false;
       this.commentsLoading = false;
       this.playError = '获取视频详情失败，请检查网络连接';
+      this.revealControlsIfSessionBlocked(true);
       return;
     }
 
@@ -13530,12 +13680,14 @@ export struct PlayerPage {
         this.switchingVideoSession = false;
         this.isBuffering = false;
         this.dataSaverHold = true;
+        this.revealControlsIfSessionBlocked(false);
         return;
       }
       if (cfg.cellularWarn) {
         this.switchingVideoSession = false;
         this.isBuffering = false;
         this.cellularConfirmHold = true;
+        this.revealControlsIfSessionBlocked(false);
         return;
       }
     }
@@ -13751,6 +13903,7 @@ export struct PlayerPage {
       const tCover: string = detailMatchesNow && this.detail !== null ? this.detail.cover : this.param.cover;
       const allowAutoPlay: boolean = (forceAutoPlay || (cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
       willAutoPlay = allowAutoPlay;
+      this.revealControlsIfSessionBlocked(allowAutoPlay);
       if (detailMatchesNow || !this.switchedInPlace) {
         this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
       }
@@ -13891,6 +14044,7 @@ export struct PlayerPage {
         }
         this.isBuffering = false;
         this.playError = '未能解析到可播放地址';
+        this.revealControlsIfSessionBlocked(true);
       }
     }
 
@@ -15027,8 +15181,14 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = entry.duration > 0 ? entry.duration * 1000 : 0;
     this.applySessionPos(entry.resumeMs > 0 ? entry.resumeMs : 0, true);
-    this.controlsVisible = true;
-    this.scheduleAutoHideControls();
+    this.applyControlsVisibilityForSessionStart(
+      PrefsStore.settings(),
+      false,
+      false,
+      forceAutoPlay,
+      false,
+      entry.isBangumi && (entry.seasonId > 0 || entry.epId > 0)
+    );
     this.sessionForceShowAiTab = false;
     this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), entry.isBangumi);
 
@@ -15212,8 +15372,7 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = 0;
     this.applySessionPos(safeStart, true);
-    this.controlsVisible = true;
-    this.scheduleAutoHideControls();
+    this.applyControlsVisibilityForSessionStart(PrefsStore.settings(), false, false, true, false, true);
     this.scrollIntroToTop();
     this.scrollRelatedTabToTop();
     this.sessionForceShowAiTab = false;
@@ -15288,6 +15447,13 @@ export struct PlayerPage {
         if (closeSubSheet) {
           this.prepareReopenSubSheetOnReturn();
           this.closeSubReplySheet(false);
+        }
+        if (this.isFullscreen && (link.kind === 'mention' || link.kind === 'space' ||
+          link.kind === 'article' || link.kind === 'opus' || link.kind === 'dynamic')) {
+          this.isFullscreen = false;
+          this.fsCommentDrawerOpen = false;
+          this.infoPanelMounted = true;
+          this.exitFullscreenForPageLeave();
         }
       },
       onInPlaceVideo: (parsed: ParsedBiliLink, titleHint: string): boolean => {
@@ -15442,8 +15608,14 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = item.duration > 0 ? item.duration * 1000 : 0;
     this.applySessionPos(0, true);
-    this.controlsVisible = true;
-    this.scheduleAutoHideControls();
+    this.applyControlsVisibilityForSessionStart(
+      PrefsStore.settings(),
+      false,
+      false,
+      forceAutoPlay,
+      this.sessionPreferOffline,
+      false
+    );
     this.scrollIntroToTop();
     this.scrollRelatedTabToTop();
     if (this.avCtrl !== null) {
@@ -19166,7 +19338,7 @@ export struct PlayerPage {
     }
   }
 
-  private submitComment(): void {
+  private submitComment(atNameToMid?: Record<string, number>): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可发表评论');
       return;
@@ -19196,7 +19368,7 @@ export struct PlayerPage {
       this.commentComposeOpen = false;
       this.commentSortMode = 2;
       void this.loadVideoComments(oid, 2, sessionSeq);
-    });
+    }, atNameToMid);
   }
 
   private resetSubDialogState(): void {
@@ -19849,6 +20021,12 @@ export struct PlayerPage {
       commentUploading: this.commentUploading,
       commentEmoteOpen: this.commentEmoteOpen,
       commentDraft: this.commentDraft,
+      localMentionCandidates: buildLocalMentionCandidates(
+        this.resolveCurrentOwnerMid(),
+        this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+        this.detail !== null ? this.detail.ownerFace : this.param.ownerFace,
+        this.comments
+      ),
       onClose: () => {
         this.commentComposeOpen = false;
       },
@@ -19871,8 +20049,8 @@ export struct PlayerPage {
       onDraftChange: (v: string) => {
         this.commentDraft = v;
       },
-      onSubmit: () => {
-        this.submitComment();
+      onSubmit: (atNameToMid?: Record<string, number>) => {
+        this.submitComment(atNameToMid);
       }
     })
   }
@@ -19971,7 +20149,7 @@ export struct PlayerPage {
     return this.panelData.resolveCurrentSeasonEpIdx(this.currentBvid, this.currentCid);
   }
 
-  private submitSubReply(): void {
+  private submitSubReply(atNameToMid?: Record<string, number>): void {
     const raw: string = this.subReplyDraft.trim();
     if ((raw === '' && this.subReplyPics.length === 0) || this.subRoot === null) {
       return;
@@ -20034,7 +20212,7 @@ export struct PlayerPage {
           }
         });
       }
-    });
+    }, atNameToMid);
   }
 
   @Builder
@@ -20244,8 +20422,8 @@ export struct PlayerPage {
       onDraftChange: (v: string) => {
         this.subReplyDraft = v;
       },
-      onSubmit: () => {
-        this.submitSubReply();
+      onSubmit: (atNameToMid?: Record<string, number>) => {
+        this.submitSubReply(atNameToMid);
       },
       onOpenComposer: () => {
         this.cancelKeyboardRightHold(true);
@@ -20364,6 +20542,7 @@ export struct PlayerPage {
   private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen, this.glassStrength, this.pal);
     opts.preferType = SheetType.BOTTOM;
+    opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     return opts;
   }
 

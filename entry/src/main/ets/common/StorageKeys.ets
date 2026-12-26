@@ -180,6 +180,7 @@ export class StorageKeys {
   static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
+  static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';

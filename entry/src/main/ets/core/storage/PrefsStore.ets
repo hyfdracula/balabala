@@ -205,6 +205,10 @@ import {
   HOME_REFRESH_ROWS_DEFAULT,
   normalizeHomeRefreshRows
 } from '../../common/HomeRefreshPolicy';
+import {
+  PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
+  normalizeShowControlsOnAutoPlay
+} from '../../feature/player/PlayerControlsVisibilityPolicy';
 import { Haptics } from '../../common/Haptics';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
@@ -631,6 +635,7 @@ export interface AppSettings extends DockCustomSnapshot {
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
   playerToastHintsOn: boolean; // 播放期间显示续播、连播、空降跳过、倍速、画质、字幕与手势等轻提示（默认开启）
+  showControlsOnAutoPlay: boolean; // 进入视频/切集/直播/小窗自动播放时自动弹出播放控件数秒（默认开启，关闭后直接纯净起播）
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
   fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
   fullscreenClockShowTime: boolean; // 全屏状态信息：显示系统时间（默认 true）
@@ -1052,6 +1057,7 @@ export function defaultAppSettings(): AppSettings {
     showRelatedVideos: true,
     keepScreenOn: true,
     playerToastHintsOn: PLAYER_TOAST_HINTS_DEFAULT,
+    showControlsOnAutoPlay: PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
     fullscreenClockShowTime: true,
@@ -1813,6 +1819,9 @@ export class PrefsStore {
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
         out.playerToastHintsOn = normalizePlayerToastHintsOn(mergeBool('playerToastHintsOn', def.playerToastHintsOn));
+        out.showControlsOnAutoPlay = normalizeShowControlsOnAutoPlay(
+          mergeBool('showControlsOnAutoPlay', def.showControlsOnAutoPlay)
+        );
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
         const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
         out.fullscreenClockMode = (rawFsClockMode === 'controls_only' || rawFsClockMode === 'always')
@@ -2921,6 +2930,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setShowControlsOnAutoPlay(enabled: boolean): void {
+    const safe: boolean = normalizeShowControlsOnAutoPlay(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.showControlsOnAutoPlay === safe) {
+      AppStorage.setOrCreate(StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY, safe);
+      return;
+    }
+    s.showControlsOnAutoPlay = safe;
+    PrefsStore.saveSettings(s);
+  }
+
   static saveAudioMiniRightYRatio(ratio: number): void {
     const safe: number = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0.12;
     const rounded: number = Math.round(safe * 1000) / 1000;
@@ -3055,6 +3075,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_TAGS, cfg.showVideoTags);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
+    AppStorage.setOrCreate(
+      StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY,
+      normalizeShowControlsOnAutoPlay(cfg.showControlsOnAutoPlay)
+    );
     AppStorage.setOrCreate(StorageKeys.SPONSOR_SHOW_BAR_SEGMENTS, cfg.sponsorShowBarSegments);
     AppStorage.setOrCreate(
       StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY,

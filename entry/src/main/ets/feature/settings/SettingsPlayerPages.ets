@@ -554,6 +554,7 @@ export struct SettingsPlayerPage {
   private opWallSeq: number = 0;
   private anchorScrolled: boolean = false;
   private behaviorCardY: number = -1;
+  private showControlsOnAutoPlayRowY: number = -1;
   private storyAutoVerticalRowY: number = -1;
   private storyAutoAllRowY: number = -1;
   private storyQuickSwipeRowY: number = -1;
@@ -772,7 +773,9 @@ export struct SettingsPlayerPage {
       return;
     }
     let rowY: number = -1;
-    if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
+    if (this.anchorId === 'show_controls_on_auto_play' && this.showControlsOnAutoPlayRowY >= 0) {
+      rowY = this.showControlsOnAutoPlayRowY;
+    } else if (this.anchorId === 'story_auto_vertical' && this.storyAutoVerticalRowY >= 0) {
       rowY = this.storyAutoVerticalRowY;
     } else if (this.anchorId === 'story_auto_all' && this.storyAutoAllRowY >= 0) {
       rowY = this.storyAutoAllRowY;
@@ -3191,6 +3194,28 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                icon: $r('sys.symbol.uiwindow_split_2x1_fill'),
+                title: '自动播放时弹出播放控件',
+                subtitle: '开启后（默认）进入视频、切集或直播自动播放时短暂显示控制栏；关闭后直接纯净起播，点按画面随时呼出（暂停、流量拦截或报错时仍自动显示）',
+                isOn: this.cfg.showControlsOnAutoPlay,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_behavior', 40),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.showControlsOnAutoPlay = v; });
+                  Toast.ok(v ? '已开启自动播放时弹出播放控件' : '已关闭自动起播弹出控件，将直接纯净播放');
+                }
+              })
+                .id('settings_player_show_controls_on_autoplay')
+                .backgroundColor(this.highlightAnchor === 'show_controls_on_auto_play' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.showControlsOnAutoPlayRowY = rowY;
+                    this.tryScrollStoryQuickSwipeAnchor();
+                  }
+                })
+              SettingsDivider()
+              SettingsToggleRow({
                 icon: $r('sys.symbol.sun_max'),
                 title: '播放时保持屏幕常亮',
                 subtitle: '视频、竖屏连刷、直播与悬浮小窗播放期间防止自动息屏（纯音频听视频与暂停时自动释放省电）',
@@ -3746,6 +3771,7 @@ export struct SettingsPlayerPage {
               this.playerInfoBoxStyle,
               this.hdsOn,
               this.highlightAnchor === 'behavior' ||
+                this.highlightAnchor === 'show_controls_on_auto_play' ||
                 this.highlightAnchor === 'story_auto_vertical' ||
                 this.highlightAnchor === 'story_auto_all' ||
                 this.highlightAnchor === 'story_quick_swipe' ||
@@ -4219,15 +4245,16 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.uiwindow_split_1x2'),
                   title: '大屏 / 折叠屏下方双栏布局',
-                  subtitle: '展开屏或宽视口下视频区下方采用双栏：左简介与推荐、右评论区（默认关闭，单屏窄视口与横屏左右分栏不受影响）',
+                  subtitle: '展开屏、平板或 PC 宽视口下视频区下方采用双栏：左简介与推荐、右评论区；关闭时宽横屏保持左右分栏（默认关闭，单屏窄视口、极矮窗与直播间不受影响）',
                   isOn: this.cfg.playerBottomDualColumn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_panel', 400),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.playerBottomDualColumn = v; });
-                    Toast.ok(v ? '已开启大屏/折叠屏下方双栏布局' : '已恢复单栏标签切换布局');
+                    Toast.ok(v ? '已开启大屏/PC下方双栏布局' : '已关闭下方双栏，宽横屏恢复左右分栏');
                   }
                 })
+                  .id('settings_bottom_dual_column_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
@@ -4276,7 +4303,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
                   title: '大屏分栏视频区比例',
-                  subtitle: '三折叠展开态与平板左右分栏时视频与评论区宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
+                  subtitle: '三折叠展开态、平板与 PC 横屏左右分栏时视频与评论区宽度占比（未开启下方双栏时生效；开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
                   valueText: this.wideSplitRatioSummaryText(),
                   showArrow: false,
                   entered: this.entered,
@@ -4288,7 +4315,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.uiwindow_split_1x2'),
                   title: '下方双栏评论区比例',
-                  subtitle: '折叠屏 / 宽视口下方双栏时左简介与右评论宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
+                  subtitle: '折叠屏、平板与 PC 下方双栏时左简介与右评论宽度占比（开启上方拖拽开关后，也可在播放页直接左右拖动调节）',
                   valueText: this.dualSplitRatioSummaryText(),
                   showArrow: false,
                   entered: this.entered,

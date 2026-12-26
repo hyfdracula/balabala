@@ -199,6 +199,11 @@ import {
   playerScalePresetLabel
 } from '../player/PlayerPureHelpers';
 import {
+  PlayerSessionAutoPlayPrediction,
+  predictPlayerSessionAutoPlay,
+  resolveControlsVisibleOnSessionStart
+} from '../player/PlayerControlsVisibilityPolicy';
+import {
   applyFsStatusQuickSide,
   LiveControlMetrics,
   PlayerControlLayoutConfig,
@@ -2104,6 +2109,7 @@ export struct LivePlayerPage {
           this.isPlaying = false;
           this.isBuffering = false;
           this.playError = '直播已结束或连接中断';
+          this.controlsVisible = true;
         }
       },
       onError: (msg: string) => {
@@ -2111,6 +2117,7 @@ export struct LivePlayerPage {
           this.isBuffering = false;
           this.isPlaying = false;
           this.playError = msg !== '' ? msg : '直播加载失败，点击重试';
+          this.controlsVisible = true;
         }
       },
       onLiveLoudnessGainChange: (gainDb: number) => {
@@ -2417,6 +2424,7 @@ export struct LivePlayerPage {
     if (roomId <= 0) {
       this.isBuffering = false;
       this.playError = '无效的直播间号';
+      this.controlsVisible = true;
       return;
     }
     const seq: number = this.sessionScope.nextSession();
@@ -2449,6 +2457,16 @@ export struct LivePlayerPage {
         this.firstFrameReady = true;
         this.isBuffering = false;
         this.isPlaying = this.avCtrl.getState() === 'playing';
+        const adoptedCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
+          showControlsOnAutoPlay: PrefsStore.settings().showControlsOnAutoPlay,
+          willAutoPlay: this.isPlaying
+        });
+        this.controlsVisible = adoptedCtrlVisible;
+        if (adoptedCtrlVisible) {
+          this.scheduleHideControls();
+        } else {
+          this.sessionScope.cancelPage('live_hide_ctrl');
+        }
       }
     }
     if (adoptedHandoff === null) {
@@ -2551,11 +2569,16 @@ export struct LivePlayerPage {
     if (urls.length === 0) {
       this.isBuffering = false;
       this.playError = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : '当前直播间未开播或流地址不可用';
+      this.controlsVisible = true;
       return;
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(this.resolvedRoomTitle(), this.resolvedAnchorName(), this.resolvedRoomCover(), 0);
-      await this.avCtrl.loadLiveStream(urls, PrefsStore.settings().autoPlayOnEnter, forceRebuild);
+      const allowLiveAutoPlay: boolean = PrefsStore.settings().autoPlayOnEnter;
+      if (!allowLiveAutoPlay && !this.controlsVisible) {
+        this.controlsVisible = true;
+      }
+      await this.avCtrl.loadLiveStream(urls, allowLiveAutoPlay, forceRebuild);
     }
   }
 
@@ -3705,6 +3728,28 @@ export struct LivePlayerPage {
     });
     if (!this.navPushTransitionActive) {
       this.volCtrl.scheduleWarmup(260);
+    }
+    const livePred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
+      adoptedLive: false,
+      adoptedIsPlaying: false,
+      forceAutoPlay: false,
+      autoPlayOnEnter: cfg.autoPlayOnEnter,
+      autoPlayWifiOnly: cfg.autoPlayWifiOnly,
+      isCellular: false,
+      isOffline: false,
+      isBangumi: false,
+      isLive: true,
+      bypassNetworkHold: false,
+      dataSaverReadMode: false,
+      cellularWarn: false
+    });
+    const initLiveCtrlVisible: boolean = resolveControlsVisibleOnSessionStart({
+      showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
+      willAutoPlay: livePred.willAutoPlay
+    });
+    this.controlsVisible = initLiveCtrlVisible;
+    if (!initLiveCtrlVisible) {
+      this.sessionScope.cancelPage('live_hide_ctrl');
     }
     const rid: number = this.currentRoomId();
     if (rid > 0) {

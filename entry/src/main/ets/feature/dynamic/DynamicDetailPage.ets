@@ -8,6 +8,14 @@ import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../c
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import {
+  ActiveMentionSpanQuery,
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Format } from '../../common/Format';
@@ -698,6 +706,9 @@ export struct DynamicDetailPage {
   @State private replyToTarget: CommentItem | null = null;
   @State private commentComposeOpen: boolean = false;
   @State private commentEmoteOpen: boolean = false;
+  @State private commentMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private commentMentionDismissedStart: number = -1;
+  @State private commentMentionNames: string[] = [];
 
   // 楼中楼半模态
   @State private subSheetOpen: boolean = false;
@@ -715,6 +726,9 @@ export struct DynamicDetailPage {
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private subComposerOpen: boolean = false;
+  @State private subMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private subMentionDismissedStart: number = -1;
+  @State private subMentionNames: string[] = [];
   @State @Watch('syncCommentSource') private expandedCommentIds: string[] = [];
   @State @Watch('syncCommentSource') private unfoldedAiCommentIds: string[] = [];
   @State private subForceShowRoot: boolean = false;
@@ -859,6 +873,8 @@ export struct DynamicDetailPage {
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly repostInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private commentSelectedMentions: Record<string, number> = {};
+  private subSelectedMentions: Record<string, number> = {};
   private subComposerFocusTimer: number = -1;
   private subScrollTimer: number = -1;
 
@@ -1781,6 +1797,7 @@ export struct DynamicDetailPage {
     const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
     const rootId: string = this.replyToTarget !== null ? this.replyToTarget.rpid : '';
     const pics: UploadedDynPic[] = this.commentPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(msg, this.commentSelectedMentions);
     Haptics.confirm();
     this.threadCtrl.postComment(oid, ctype, msg, rootId, '', pics, (ok: boolean) => {
       if (ok) {
@@ -1792,9 +1809,13 @@ export struct DynamicDetailPage {
         this.commentPics = [];
         this.replyToTarget = null;
         this.commentComposeOpen = false;
+        this.commentMentionQuery = null;
+        this.commentMentionDismissedStart = -1;
+        this.commentMentionNames = [];
+        this.commentSelectedMentions = {};
         void this.loadComments();
       }
-    });
+    }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
 
   private cloneCommentWithLike(cur: CommentItem, nextLiked: boolean): CommentItem {
@@ -1889,6 +1910,89 @@ export struct DynamicDetailPage {
     this.threadCtrl.toggleLikeInList(c, () => this.subReplies, (next: CommentItem[]) => { this.subReplies = next; });
   }
 
+  private isMainMentionPickerVisible(): boolean {
+    return this.commentMentionQuery !== null &&
+      this.commentMentionQuery.replaceStart !== this.commentMentionDismissedStart;
+  }
+
+  private isSubMentionPickerVisible(): boolean {
+    return this.subMentionQuery !== null &&
+      this.subMentionQuery.replaceStart !== this.subMentionDismissedStart;
+  }
+
+  private localMainMentionCandidates(): CommentMentionUser[] {
+    return buildLocalMentionCandidates(this.dyn.authorMid, this.dyn.authorName, this.dyn.authorFace, this.comments, undefined, 12);
+  }
+
+  private localSubMentionCandidates(): CommentMentionUser[] {
+    const extra: CommentItem[] = [];
+    if (this.subTarget !== null) {
+      extra.push(this.subTarget);
+    }
+    if (this.subReplyTarget !== null) {
+      extra.push(this.subReplyTarget);
+    }
+    return buildLocalMentionCandidates(this.dyn.authorMid, this.dyn.authorName, this.dyn.authorFace, this.subReplies, extra, 12);
+  }
+
+  private handleMainMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isMainMentionPickerVisible()) {
+      this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.commentEmoteOpen) {
+      this.commentEmoteOpen = false;
+    }
+    if (this.commentMentionQuery !== null) {
+      this.commentMentionDismissedStart = -1;
+      return;
+    }
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertText('@');
+  }
+
+  private handlePickMainMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.commentMentionQuery;
+    this.commentSelectedMentions[u.uname] = u.mid;
+    this.commentMentionQuery = null;
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
+  private handleSubMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isSubMentionPickerVisible()) {
+      this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.subEmoteOpen) {
+      this.subEmoteOpen = false;
+    }
+    if (this.subMentionQuery !== null) {
+      this.subMentionDismissedStart = -1;
+      return;
+    }
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertText('@');
+  }
+
+  private handlePickSubMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.subMentionQuery;
+    this.subSelectedMentions[u.uname] = u.mid;
+    this.subMentionQuery = null;
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
   private submitSubReplyNow(): void {
     const raw: string = this.subReplyDraft.trim();
     if ((raw === '' && this.subReplyPics.length === 0) || this.subTarget === null) {
@@ -1904,6 +2008,7 @@ export struct DynamicDetailPage {
     const finalMsg: string = formatSubReplyContent(textPart, childTarget);
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.subSelectedMentions);
     Haptics.confirm();
     this.threadCtrl.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics, (ok: boolean) => {
       if (!ok) {
@@ -1919,6 +2024,10 @@ export struct DynamicDetailPage {
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.subComposerOpen = false;
+      this.subMentionQuery = null;
+      this.subMentionDismissedStart = -1;
+      this.subMentionNames = [];
+      this.subSelectedMentions = {};
       this.clearSubComposerFocusTimer();
       this.subInputCtrl.stopEditing();
       this.threadCtrl.refreshSubRepliesAfterPost({
@@ -1937,7 +2046,7 @@ export struct DynamicDetailPage {
           }
         }
       });
-    });
+    }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
 
   private confirmDeleteMainComment(c: CommentItem): void {
@@ -2710,14 +2819,26 @@ export struct DynamicDetailPage {
           void this.pickSubCommentPics();
         }
       })
-      if (this.subEmoteOpen) {
+      if (this.isSubMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.subMentionQuery !== null ? this.subMentionQuery.query : '',
+          localCandidates: this.localSubMentionCandidates(),
+          idPrefix: 'dyn_sub_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickSubMention(u);
+          },
+          onDismiss: () => {
+            this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.subEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.subInputCtrl.insertEmote(tok);
           }
         })
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
             .fontSize(18)
@@ -2730,10 +2851,30 @@ export struct DynamicDetailPage {
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
+          if (this.subMentionQuery !== null) {
+            this.subMentionDismissedStart = this.subMentionQuery.replaceStart;
+          }
           if (!this.subEmoteOpen) {
             this.subInputCtrl.stopEditing();
           }
           this.subEmoteOpen = !this.subEmoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('dyn_detail_sub_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isSubMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleSubMentionButtonTap();
         })
 
         Stack({ alignContent: Alignment.Center }) {
@@ -2766,8 +2907,21 @@ export struct DynamicDetailPage {
           padBottom: 8,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: popup,
+          enableMentionHighlight: true,
+          mentionNames: this.subMentionNames,
           inputController: this.subInputCtrl,
-          onDraftChange: (v: string) => { this.subReplyDraft = v; },
+          onDraftChange: (v: string) => {
+            this.subMentionNames = syncDraftMentionNames(v, this.subSelectedMentions, this.localSubMentionCandidates());
+            this.subReplyDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.subMentionQuery = q;
+            if (q === null) {
+              this.subMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.subMentionDismissedStart && this.subEmoteOpen) {
+              this.subEmoteOpen = false;
+            }
+          },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.submitSubReplyNow();
@@ -2846,7 +3000,19 @@ export struct DynamicDetailPage {
         }
       })
 
-      if (this.commentEmoteOpen) {
+      if (this.isMainMentionPickerVisible()) {
+        CommentMentionPickerBar({
+          query: this.commentMentionQuery !== null ? this.commentMentionQuery.query : '',
+          localCandidates: this.localMainMentionCandidates(),
+          idPrefix: 'dyn_cmt_mention',
+          onPick: (u: CommentMentionUser) => {
+            this.handlePickMainMention(u);
+          },
+          onDismiss: () => {
+            this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+          }
+        })
+      } else if (this.commentEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
             this.commentInputCtrl.insertEmote(tok);
@@ -2854,19 +3020,22 @@ export struct DynamicDetailPage {
         })
       }
 
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face_smiling'))
-            .fontSize(19)
+            .fontSize(18)
             .fontColor([this.commentEmoteOpen ? this.pal.accent : this.pal.dim])
         }
         .id('dyn_detail_cmt_emote_btn')
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.pal.surface2)
         .onClick(() => {
           Haptics.tick();
+          if (this.commentMentionQuery !== null) {
+            this.commentMentionDismissedStart = this.commentMentionQuery.replaceStart;
+          }
           if (!this.commentEmoteOpen) {
             this.commentInputCtrl.stopEditing();
           }
@@ -2874,13 +3043,30 @@ export struct DynamicDetailPage {
         })
 
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isMainMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.pal.dim])
+        }
+        .id('dyn_detail_cmt_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isMainMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.pal.surface2)
+        .onClick(() => {
+          this.handleMainMentionButtonTap();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
-            .fontSize(18)
+            .fontSize(17)
             .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? this.pal.accent : this.pal.dim])
         }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
         .onClick(() => {
           Haptics.tap();
@@ -2901,9 +3087,20 @@ export struct DynamicDetailPage {
           padBottom: 10,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: true,
+          enableMentionHighlight: true,
+          mentionNames: this.commentMentionNames,
           inputController: this.commentInputCtrl,
           onDraftChange: (v: string) => {
+            this.commentMentionNames = syncDraftMentionNames(v, this.commentSelectedMentions, this.localMainMentionCandidates());
             this.commentDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.commentMentionQuery = q;
+            if (q === null) {
+              this.commentMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.commentMentionDismissedStart && this.commentEmoteOpen) {
+              this.commentEmoteOpen = false;
+            }
           },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
@@ -3054,7 +3251,11 @@ export struct DynamicDetailPage {
     if (_dark && _qual === '__unused__') {
       return {};
     }
-    return Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    if (height === SheetSize.FIT_CONTENT) {
+      opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    }
+    return opts;
   }
 
   build() {
@@ -4189,6 +4390,8 @@ export struct DynamicDetailPage {
           .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), this.buildSheetOpts(SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
             this.replyToTarget = null;
+            this.commentMentionQuery = null;
+            this.commentMentionDismissedStart = -1;
           }))
       }
       .width('100%')

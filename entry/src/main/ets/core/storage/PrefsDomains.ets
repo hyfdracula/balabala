@@ -180,6 +180,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'showRelatedVideos',
   'keepScreenOn',
   'playerToastHintsOn',
+  'showControlsOnAutoPlay',
   'showFullscreenLockBtn',
   'fullscreenClockMode',
   'fullscreenClockShowTime',

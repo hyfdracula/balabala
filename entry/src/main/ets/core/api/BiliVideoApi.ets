@@ -1,5 +1,6 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
+import { CommentMentionUser } from '../../common/CommentMentionHelper';
 import { VideoPubdateCache } from '../../common/CoverPubTimePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -1605,9 +1606,22 @@ export class BiliVideoApi {
     message: string,
     root: string = '',
     parent: string = '',
-    pictures?: UploadedDynPic[]
+    pictures?: UploadedDynPic[],
+    atNameToMid?: Record<string, number>
   ): Promise<boolean> {
-    return await BiliCommentApi.postComment(oid, type, message, root, parent, pictures);
+    return await BiliCommentApi.postComment(oid, type, message, root, parent, pictures, atNameToMid);
+  }
+
+  static async searchMentionUsers(keyword: string): Promise<CommentMentionUser[]> {
+    return await BiliCommentApi.searchMentionUsers(keyword);
+  }
+
+  static rememberMentionMid(rawUname: string, mid: number): void {
+    BiliCommentApi.rememberMentionMid(rawUname, mid);
+  }
+
+  static lookupCachedMentionMid(rawUname: string): number {
+    return BiliCommentApi.lookupCachedMentionMid(rawUname);
   }
 
   static async dislikeComment(oid: string, type: number, rpid: string, dislike: boolean): Promise<boolean> {

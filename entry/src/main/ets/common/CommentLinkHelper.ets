@@ -5,6 +5,11 @@ import {
   parseBiliLink,
   unwrapSocialBridgeBiliUrl
 } from './BiliLinkParser';
+import {
+  extractMentionLinksFromContent,
+  findMentionMatchesInPlainText,
+  MentionPlainMatch
+} from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { CommentJumpLink } from './Types';
 
@@ -20,7 +25,7 @@ export interface LinkOpenPlan {
 }
 
 export interface RichTextSegment {
-  segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text' | 'time_text'
+  segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text' | 'time_text' | 'mention_text'
   text: string;
   url: string;
   large: boolean;
@@ -321,7 +326,7 @@ export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
 }
 
 function registerGlobalLink(link: CommentJumpLink): void {
-  if (link.kind === 'web' || !isBiliSiteUrlOrId(link.key)) {
+  if (link.kind === 'web' || link.kind === 'mention' || !isBiliSiteUrlOrId(link.key)) {
     return;
   }
   const normKey: string = normalizeLinkLookupKey(link.key);
@@ -361,127 +366,141 @@ export function extractCommentJumpMeta(contentObj: Record<string, Object> | null
     isGoods = true;
   }
   const jumpUrl: Record<string, Object> | null = asObj(contentObj['jump_url']);
-  if (jumpUrl === null) {
-    return { isGoods: isGoods, jumpLinks: links };
-  }
-  const jKeys: string[] = Object.keys(jumpUrl);
-  for (let i = 0; i < jKeys.length; i++) {
-    const rawKey: string = jKeys[i];
-    const cleanKey: string = rawKey.trim();
-    if (cleanKey === '') {
-      continue;
-    }
-    const entry: Record<string, Object> | null = asObj(jumpUrl[rawKey]);
-    const keyLow: string = cleanKey.toLowerCase();
-    const pcUrl: string = entry !== null ? asStr(entry['pc_url']).trim() : '';
-    const appSchema: string = entry !== null ? asStr(entry['app_url_schema']).trim() : '';
-    const entryUrl: string = entry !== null ? asStr(entry['url']).trim() : '';
-    let entryGoods: boolean = false;
-    if (keyLow.indexOf('taobao') >= 0 || keyLow.indexOf('jd.com') >= 0 ||
-      keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0 ||
-      isCommercialUrl(cleanKey) || isCommercialUrl(pcUrl) ||
-      isCommercialUrl(appSchema) || isCommercialUrl(entryUrl)) {
-      entryGoods = true;
-    }
-    const extra: Record<string, Object> | null = entry !== null ? asObj(entry['extra']) : null;
-    if (!entryGoods && entry !== null) {
-      if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
-        asNum(extra['goods_cm_control']) > 0 || asStr(extra['goods_prefetched_cache']).trim() !== '' ||
-        (extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0))) {
-        entryGoods = true;
-      } else if (asStr(entry['icon_position']) !== '' && asStr(entry['prefix_icon']).indexOf('shop') >= 0) {
-        entryGoods = true;
-      }
-    }
-    if (entryGoods) {
-      isGoods = true;
-      continue;
-    }
-
-    // 跳过评论蓝字搜索词（非站内链接）
-    if (extra !== null && (extra['is_word_search'] === true || asNum(extra['is_word_search']) === 1)) {
-      continue;
-    }
-    if (pcUrl.toLowerCase().indexOf('search.bilibili.com') >= 0 ||
-      appSchema.toLowerCase().indexOf('bilibili://search') === 0) {
-      continue;
-    }
-
-    // 从候选地址中选取最直接的可解析 B 站目标（优先直达非短链，其次保留原短链）
-    const candidates: string[] = [];
-    if (pcUrl !== '') {
-      candidates.push(pcUrl);
-    }
-    if (appSchema !== '') {
-      candidates.push(appSchema);
-    }
-    if (entryUrl !== '') {
-      candidates.push(entryUrl);
-    }
-    candidates.push(cleanKey);
-
-    let chosenUrl: string = '';
-    let chosenParsed: ParsedBiliLink | null = null;
-    for (let j = 0; j < candidates.length; j++) {
-      const cand: string = candidates[j];
-      if (!isBiliSiteUrlOrId(cand)) {
+  if (jumpUrl !== null) {
+    const jKeys: string[] = Object.keys(jumpUrl);
+    for (let i = 0; i < jKeys.length; i++) {
+      const rawKey: string = jKeys[i];
+      const cleanKey: string = rawKey.trim();
+      if (cleanKey === '') {
         continue;
       }
-      const parsed: ParsedBiliLink | null = parseBiliLink(cand);
-      if (parsed === null) {
+      const entry: Record<string, Object> | null = asObj(jumpUrl[rawKey]);
+      const keyLow: string = cleanKey.toLowerCase();
+      const pcUrl: string = entry !== null ? asStr(entry['pc_url']).trim() : '';
+      const appSchema: string = entry !== null ? asStr(entry['app_url_schema']).trim() : '';
+      const entryUrl: string = entry !== null ? asStr(entry['url']).trim() : '';
+      let entryGoods: boolean = false;
+      if (keyLow.indexOf('taobao') >= 0 || keyLow.indexOf('jd.com') >= 0 ||
+        keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0 ||
+        isCommercialUrl(cleanKey) || isCommercialUrl(pcUrl) ||
+        isCommercialUrl(appSchema) || isCommercialUrl(entryUrl)) {
+        entryGoods = true;
+      }
+      const extra: Record<string, Object> | null = entry !== null ? asObj(entry['extra']) : null;
+      if (!entryGoods && entry !== null) {
+        if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
+          asNum(extra['goods_cm_control']) > 0 || asStr(extra['goods_prefetched_cache']).trim() !== '' ||
+          (extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0))) {
+          entryGoods = true;
+        } else if (asStr(entry['icon_position']) !== '' && asStr(entry['prefix_icon']).indexOf('shop') >= 0) {
+          entryGoods = true;
+        }
+      }
+      if (entryGoods) {
+        isGoods = true;
         continue;
       }
-      if (parsed.kind !== 'shortlink') {
-        chosenUrl = cand;
-        chosenParsed = parsed;
-        break;
+
+      // 跳过评论蓝字搜索词（非站内链接）
+      if (extra !== null && (extra['is_word_search'] === true || asNum(extra['is_word_search']) === 1)) {
+        continue;
       }
-      if (chosenParsed === null) {
-        chosenUrl = cand;
-        chosenParsed = parsed;
+      if (pcUrl.toLowerCase().indexOf('search.bilibili.com') >= 0 ||
+        appSchema.toLowerCase().indexOf('bilibili://search') === 0) {
+        continue;
       }
-    }
-    if (chosenParsed === null || chosenUrl === '') {
-      let fallbackWebUrl: string = '';
+
+      // 从候选地址中选取最直接的可解析 B 站目标（优先直达非短链，其次保留原短链）
+      const candidates: string[] = [];
+      if (pcUrl !== '') {
+        candidates.push(pcUrl);
+      }
+      if (appSchema !== '') {
+        candidates.push(appSchema);
+      }
+      if (entryUrl !== '') {
+        candidates.push(entryUrl);
+      }
+      candidates.push(cleanKey);
+
+      let chosenUrl: string = '';
+      let chosenParsed: ParsedBiliLink | null = null;
       for (let j = 0; j < candidates.length; j++) {
-        const candNorm: string = normalizeHttpScheme(candidates[j]);
-        if (candNorm === '' || isCommercialUrl(candNorm)) {
+        const cand: string = candidates[j];
+        if (!isBiliSiteUrlOrId(cand)) {
           continue;
         }
-        if (candNorm.toLowerCase().indexOf('search.bilibili.com') >= 0) {
+        const parsed: ParsedBiliLink | null = parseBiliLink(cand);
+        if (parsed === null) {
           continue;
         }
-        if (isPlainHttpWebUrl(candNorm)) {
-          fallbackWebUrl = candNorm;
+        if (parsed.kind !== 'shortlink') {
+          chosenUrl = cand;
+          chosenParsed = parsed;
           break;
         }
+        if (chosenParsed === null) {
+          chosenUrl = cand;
+          chosenParsed = parsed;
+        }
       }
-      if (fallbackWebUrl === '') {
+      if (chosenParsed === null || chosenUrl === '') {
+        let fallbackWebUrl: string = '';
+        for (let j = 0; j < candidates.length; j++) {
+          const candNorm: string = normalizeHttpScheme(candidates[j]);
+          if (candNorm === '' || isCommercialUrl(candNorm)) {
+            continue;
+          }
+          if (candNorm.toLowerCase().indexOf('search.bilibili.com') >= 0) {
+            continue;
+          }
+          if (isPlainHttpWebUrl(candNorm)) {
+            fallbackWebUrl = candNorm;
+            break;
+          }
+        }
+        if (fallbackWebUrl === '') {
+          continue;
+        }
+        const webApiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
+        const webDisplayTitle: string = isPlainHttpWebUrl(normalizeHttpScheme(cleanKey))
+          ? cleanKey
+          : ((webApiTitle !== '' && webApiTitle !== '网页链接') ? webApiTitle : cleanKey);
+        links.push({
+          key: cleanKey,
+          title: webDisplayTitle,
+          url: fallbackWebUrl,
+          kind: 'web'
+        });
         continue;
       }
-      const webApiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
-      const webDisplayTitle: string = isPlainHttpWebUrl(normalizeHttpScheme(cleanKey))
-        ? cleanKey
-        : ((webApiTitle !== '' && webApiTitle !== '网页链接') ? webApiTitle : cleanKey);
-      links.push({
-        key: cleanKey,
-        title: webDisplayTitle,
-        url: fallbackWebUrl,
-        kind: 'web'
-      });
-      continue;
-    }
 
-    const apiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
-    const title: string = friendlyLinkTitle(apiTitle, cleanKey, chosenParsed);
-    const item: CommentJumpLink = {
-      key: cleanKey,
-      title: title,
-      url: chosenUrl,
-      kind: chosenParsed.kind
-    };
-    links.push(item);
-    registerGlobalLink(item);
+      const apiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
+      const title: string = friendlyLinkTitle(apiTitle, cleanKey, chosenParsed);
+      const item: CommentJumpLink = {
+        key: cleanKey,
+        title: title,
+        url: chosenUrl,
+        kind: chosenParsed.kind
+      };
+      links.push(item);
+      registerGlobalLink(item);
+    }
+  }
+
+  // 合并评论正文中的 @ 提及用户（at_name_to_mid / members），即使 jump_url 为空也完整保留
+  const mentionLinks: CommentJumpLink[] = extractMentionLinksFromContent(contentObj);
+  if (mentionLinks.length > 0) {
+    const existingKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < links.length; i++) {
+      existingKeys.add(links[i].key);
+    }
+    for (let i = 0; i < mentionLinks.length; i++) {
+      if (!existingKeys.has(mentionLinks[i].key)) {
+        existingKeys.add(mentionLinks[i].key);
+        links.push(mentionLinks[i]);
+      }
+    }
   }
   return { isGoods: isGoods, jumpLinks: links };
 }
@@ -722,10 +741,15 @@ function scanPlainTextLinks(
   }
   const matches: RawLinkMatch[] = [];
 
-  // 1. 显式 jump_url 键值子串匹配（覆盖非 URL 锚文本或 API 提供的完整链接）
+  // 1. 显式 jump_url 键值子串匹配与边界安全 @ 提及匹配
+  const mentionLinks: CommentJumpLink[] = [];
   for (let i = 0; i < jumpLinks.length; i++) {
     const jl: CommentJumpLink = jumpLinks[i];
     if (jl.key === '') {
+      continue;
+    }
+    if (jl.kind === 'mention') {
+      mentionLinks.push(jl);
       continue;
     }
     let searchFrom: number = 0;
@@ -741,6 +765,17 @@ function scanPlainTextLinks(
         link: jl
       });
       searchFrom = pos + jl.key.length;
+    }
+  }
+  if (mentionLinks.length > 0) {
+    const mHits: MentionPlainMatch[] = findMentionMatchesInPlainText(plainText, mentionLinks);
+    for (let i = 0; i < mHits.length; i++) {
+      matches.push({
+        start: mHits[i].start,
+        end: mHits[i].end,
+        rawText: mHits[i].rawText,
+        link: mHits[i].link
+      });
     }
   }
 
@@ -825,27 +860,40 @@ function scanPlainTextLinks(
     if (cur.start > cursor) {
       pushPlainOrTimeText(plainText.substring(cursor, cur.start), enableTimestamps, maxDurationSec, out);
     }
-    const displayTitle: string = cur.link.title !== '' ? cur.link.title : cur.rawText;
-    out.push({
-      segKind: 'link_icon',
-      text: '',
-      url: cur.link.url,
-      large: false,
-      linkKind: cur.link.kind,
-      linkKey: cur.rawText,
-      linkTitle: displayTitle,
-      timeSec: -1
-    });
-    out.push({
-      segKind: 'link_text',
-      text: '\u2009' + displayTitle + '\u2009',
-      url: cur.link.url,
-      large: false,
-      linkKind: cur.link.kind,
-      linkKey: cur.rawText,
-      linkTitle: displayTitle,
-      timeSec: -1
-    });
+    if (cur.link.kind === 'mention') {
+      out.push({
+        segKind: 'mention_text',
+        text: cur.rawText,
+        url: cur.link.url,
+        large: false,
+        linkKind: 'mention',
+        linkKey: cur.rawText,
+        linkTitle: cur.link.title !== '' ? cur.link.title : cur.rawText.replace(/^@+/, ''),
+        timeSec: -1
+      });
+    } else {
+      const displayTitle: string = cur.link.title !== '' ? cur.link.title : cur.rawText;
+      out.push({
+        segKind: 'link_icon',
+        text: '',
+        url: cur.link.url,
+        large: false,
+        linkKind: cur.link.kind,
+        linkKey: cur.rawText,
+        linkTitle: displayTitle,
+        timeSec: -1
+      });
+      out.push({
+        segKind: 'link_text',
+        text: '\u2009' + displayTitle + '\u2009',
+        url: cur.link.url,
+        large: false,
+        linkKind: cur.link.kind,
+        linkKey: cur.rawText,
+        linkTitle: displayTitle,
+        timeSec: -1
+      });
+    }
     cursor = cur.end;
   }
 
@@ -921,7 +969,7 @@ function buildRichTextCacheKey(
   if (enableLinks && jumpLinks.length > 0) {
     const parts: string[] = [];
     for (let i = 0; i < jumpLinks.length; i++) {
-      parts.push(jumpLinks[i].key + '>' + jumpLinks[i].url + '>' + jumpLinks[i].title);
+      parts.push(jumpLinks[i].kind + ':' + jumpLinks[i].key + '>' + jumpLinks[i].url + '>' + jumpLinks[i].title);
     }
     jlSig = '|j:' + parts.join(',');
   }

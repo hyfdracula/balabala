@@ -5,6 +5,14 @@ import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import {
+  ActiveMentionSpanQuery,
+  buildLocalMentionCandidates,
+  buildMentionAtNameToMidPayload,
+  CommentMentionUser,
+  resolveCommentMentionColor
+} from '../../common/CommentMentionHelper';
+import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
+import {
   CommentImageStrip,
   CommentPicStrip,
   pickAndUploadCommentPics
@@ -387,6 +395,9 @@ export struct StoryCommentSheetView {
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
   @State private commentEmoteOpen: boolean = false;
+  @State private commentMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private commentMentionDismissedStart: number = -1;
+  @State private commentMentionNames: string[] = [];
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   @State private lastJumpedKey: string = '';
@@ -411,6 +422,9 @@ export struct StoryCommentSheetView {
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private subComposerOpen: boolean = false;
+  @State private subMentionQuery: ActiveMentionSpanQuery | null = null;
+  @State private subMentionDismissedStart: number = -1;
+  @State private subMentionNames: string[] = [];
   @State private subDialogOpen: boolean = false;
   @State private subDialogAnchorRpid: string = '';
   @State private subDialogReplies: CommentItem[] = [];
@@ -441,6 +455,8 @@ export struct StoryCommentSheetView {
   private readonly sortSwiperCtrl: SwiperController = new SwiperController();
   private readonly commentInputCtrl: EmoteRichInputController = new EmoteRichInputController();
   private readonly subInputCtrl: EmoteRichInputController = new EmoteRichInputController();
+  private commentSelectedMentions: Record<string, number> = {};
+  private subSelectedMentions: Record<string, number> = {};
   private swiperWidthVp: number = 390;
   private swiperDragging: boolean = false;
   private gestureSwipeActive: boolean = false;
@@ -2012,6 +2028,93 @@ export struct StoryCommentSheetView {
     this.toggleSubOrDialogLike(c);
   }
 
+  private isMainMentionPickerVisible(): boolean {
+    return this.commentMentionQuery !== null &&
+      this.commentMentionQuery.replaceStart !== this.commentMentionDismissedStart;
+  }
+
+  private isSubMentionPickerVisible(): boolean {
+    return this.subMentionQuery !== null &&
+      this.subMentionQuery.replaceStart !== this.subMentionDismissedStart;
+  }
+
+  private localMainMentionCandidates(): CommentMentionUser[] {
+    return buildLocalMentionCandidates(0, '', '', this.feedFor(this.commentSortMode).comments, undefined, 12);
+  }
+
+  private localSubMentionCandidates(): CommentMentionUser[] {
+    const extra: CommentItem[] = [];
+    if (this.subRoot !== null) {
+      extra.push(this.subRoot);
+    }
+    if (this.subReplyTarget !== null) {
+      extra.push(this.subReplyTarget);
+    }
+    return buildLocalMentionCandidates(0, '', '', this.subReplies, extra, 12);
+  }
+
+  private handleMainMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isMainMentionPickerVisible()) {
+      this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.commentEmoteOpen) {
+      this.animateReading(() => {
+        this.commentEmoteOpen = false;
+      });
+    }
+    if (this.commentMentionQuery !== null) {
+      this.commentMentionDismissedStart = -1;
+      return;
+    }
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertText('@');
+  }
+
+  private handlePickMainMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.commentMentionQuery;
+    this.commentSelectedMentions[u.uname] = u.mid;
+    this.commentMentionQuery = null;
+    this.commentMentionDismissedStart = -1;
+    this.commentInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
+  private handleSubMentionButtonTap(): void {
+    Haptics.tick();
+    if (this.isSubMentionPickerVisible()) {
+      this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+      return;
+    }
+    if (this.subEmoteOpen) {
+      this.animateReading(() => {
+        this.subEmoteOpen = false;
+      });
+    }
+    if (this.subMentionQuery !== null) {
+      this.subMentionDismissedStart = -1;
+      return;
+    }
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertText('@');
+  }
+
+  private handlePickSubMention(u: CommentMentionUser): void {
+    const q: ActiveMentionSpanQuery | null = this.subMentionQuery;
+    this.subSelectedMentions[u.uname] = u.mid;
+    this.subMentionQuery = null;
+    this.subMentionDismissedStart = -1;
+    this.subInputCtrl.insertMention(
+      u.uname,
+      q !== null ? q.replaceStart : -1,
+      q !== null ? q.replaceEnd : -1
+    );
+  }
+
   private submitSubReply(): void {
     if (this.subRoot === null) {
       return;
@@ -2033,6 +2136,7 @@ export struct StoryCommentSheetView {
     const finalMsg: string = formatSubReplyContent(raw, target);
     const parentRpid: string = target !== null ? target.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.subSelectedMentions);
     Haptics.confirm();
     this.threadCtrl.postComment(root.oid, root.type, finalMsg, root.rpid, parentRpid, pics, (ok: boolean) => {
       if (!ok) {
@@ -2044,6 +2148,10 @@ export struct StoryCommentSheetView {
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.subComposerOpen = false;
+      this.subMentionQuery = null;
+      this.subMentionDismissedStart = -1;
+      this.subMentionNames = [];
+      this.subSelectedMentions = {};
       this.clearSubComposerFocusTimer();
       this.subInputCtrl.stopEditing();
       const nextSubTotal: number = Math.max(this.commentServerTotal, this.activeLoadedCount) + 1;
@@ -2079,7 +2187,7 @@ export struct StoryCommentSheetView {
           }
         });
       }
-    });
+    }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
 
   private confirmDeleteMainComment(c: CommentItem): void {
@@ -2149,12 +2257,17 @@ export struct StoryCommentSheetView {
       return;
     }
     const pics: UploadedDynPic[] = this.commentPics.slice();
+    const atMap: Record<string, number> = buildMentionAtNameToMidPayload(msg, this.commentSelectedMentions);
     Haptics.confirm();
     this.threadCtrl.postComment(oid, 1, msg, '', '', pics, (ok: boolean) => {
       if (ok && this.commentOid === oid) {
         this.commentDraft = '';
         this.commentPics = [];
         this.commentEmoteOpen = false;
+        this.commentMentionQuery = null;
+        this.commentMentionDismissedStart = -1;
+        this.commentMentionNames = [];
+        this.commentSelectedMentions = {};
         const nextMainTotal: number = Math.max(this.commentServerTotal, this.activeLoadedCount) + 1;
         this.commentServerTotal = nextMainTotal;
         this.notifyServerTotal(oid, nextMainTotal, false);
@@ -2165,7 +2278,7 @@ export struct StoryCommentSheetView {
         this.resetScrollerToTop(otherMode);
         void this.loadCommentsForSort(this.commentSortMode, true);
       }
-    });
+    }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
 
   private triggerTimestampJump(key: string, sec: number, label: string): void {
@@ -2546,6 +2659,7 @@ export struct StoryCommentSheetView {
                         lineHeightVal: 20,
                         maxLinesVal: this.subCommentFold(sc).maxLines,
                         enableLinks: true,
+                        mentionColorVal: resolveCommentMentionColor(this.themeDark),
                         jumpLinks: sc.jumpLinks ?? [],
                         enableTimestamps: true,
                         maxTimestampSec: this.maxTimestampSec,
@@ -2949,7 +3063,24 @@ export struct StoryCommentSheetView {
         },
         onAddMore: () => { void this.pickSubPics(); }
       })
-      if (this.subEmoteOpen) {
+      if (this.isSubMentionPickerVisible()) {
+        Column() {
+          CommentMentionPickerBar({
+            query: this.subMentionQuery !== null ? this.subMentionQuery.query : '',
+            localCandidates: this.localSubMentionCandidates(),
+            idPrefix: 'story_sub_mention',
+            forceGlass: this.hdsOn,
+            onPick: (u: CommentMentionUser) => {
+              this.handlePickSubMention(u);
+            },
+            onDismiss: () => {
+              this.subMentionDismissedStart = this.subMentionQuery !== null ? this.subMentionQuery.replaceStart : -1;
+            }
+          })
+        }
+        .width('100%')
+        .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
+      } else if (this.subEmoteOpen) {
         Column() {
           EmotePickerBar({
             onPick: (token: string) => {
@@ -2960,7 +3091,7 @@ export struct StoryCommentSheetView {
         .width('100%')
         .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.picture_on_square'))
             .fontSize(17)
@@ -2977,6 +3108,24 @@ export struct StoryCommentSheetView {
         })
 
         Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.at'))
+            .fontSize(16.5)
+            .fontColor([this.isSubMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.dimColor()])
+        }
+        .id('story_sub_mention_btn')
+        .accessibilityText('提及用户')
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isSubMentionPickerVisible()
+          ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+          : this.ctrlBg())
+        .border(this.isSubMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.glassBorder())
+        .onClick(() => {
+          this.handleSubMentionButtonTap();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.face'))
             .fontSize(17)
             .fontColor([this.subEmoteOpen ? this.pal.accent : this.dimColor()])
@@ -2989,6 +3138,9 @@ export struct StoryCommentSheetView {
         .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
         .onClick(() => {
           Haptics.tick();
+          if (this.subMentionQuery !== null) {
+            this.subMentionDismissedStart = this.subMentionQuery.replaceStart;
+          }
           if (!this.subEmoteOpen) {
             this.subInputCtrl.stopEditing();
           }
@@ -3015,8 +3167,23 @@ export struct StoryCommentSheetView {
           padBottom: 9,
           enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
           autoFocus: popup,
+          enableMentionHighlight: true,
+          mentionNames: this.subMentionNames,
           inputController: this.subInputCtrl,
-          onDraftChange: (v: string) => { this.subReplyDraft = v; },
+          onDraftChange: (v: string) => {
+            this.subMentionNames = syncDraftMentionNames(v, this.subSelectedMentions, this.localSubMentionCandidates());
+            this.subReplyDraft = v;
+          },
+          onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+            this.subMentionQuery = q;
+            if (q === null) {
+              this.subMentionDismissedStart = -1;
+            } else if (q.replaceStart !== this.subMentionDismissedStart && this.subEmoteOpen) {
+              this.animateReading(() => {
+                this.subEmoteOpen = false;
+              });
+            }
+          },
           onSubmitInput: (enterKey: EnterKeyType) => {
             if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
               this.submitSubReply();
@@ -3377,7 +3544,24 @@ export struct StoryCommentSheetView {
             void this.pickCommentPics();
           }
         })
-        if (this.commentEmoteOpen) {
+        if (this.isMainMentionPickerVisible()) {
+          Column() {
+            CommentMentionPickerBar({
+              query: this.commentMentionQuery !== null ? this.commentMentionQuery.query : '',
+              localCandidates: this.localMainMentionCandidates(),
+              idPrefix: 'story_cmt_mention',
+              forceGlass: this.hdsOn,
+              onPick: (u: CommentMentionUser) => {
+                this.handlePickMainMention(u);
+              },
+              onDismiss: () => {
+                this.commentMentionDismissedStart = this.commentMentionQuery !== null ? this.commentMentionQuery.replaceStart : -1;
+              }
+            })
+          }
+          .width('100%')
+          .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
+        } else if (this.commentEmoteOpen) {
           Column() {
             EmotePickerBar({
               onPick: (token: string) => {
@@ -3388,7 +3572,7 @@ export struct StoryCommentSheetView {
           .width('100%')
           .transition(Motion.panelTransition(this.motionMode, this.animationSpeed))
         }
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
               .fontSize(17)
@@ -3405,6 +3589,24 @@ export struct StoryCommentSheetView {
           })
 
           Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.at'))
+              .fontSize(16.5)
+              .fontColor([this.isMainMentionPickerVisible() ? resolveCommentMentionColor(this.themeDark) : this.dimColor()])
+          }
+          .id('story_cmt_mention_btn')
+          .accessibilityText('提及用户')
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(this.isMainMentionPickerVisible()
+            ? (this.themeDark ? '#264DB6FF' : '#1A0078C8')
+            : this.ctrlBg())
+          .border(this.isMainMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.glassBorder())
+          .onClick(() => {
+            this.handleMainMentionButtonTap();
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.face'))
               .fontSize(17)
               .fontColor([this.commentEmoteOpen ? this.pal.accent : this.dimColor()])
@@ -3417,6 +3619,9 @@ export struct StoryCommentSheetView {
           .border(this.commentEmoteOpen ? { width: 0, color: Color.Transparent } : this.glassBorder())
           .onClick(() => {
             Haptics.tick();
+            if (this.commentMentionQuery !== null) {
+              this.commentMentionDismissedStart = this.commentMentionQuery.replaceStart;
+            }
             if (!this.commentEmoteOpen) {
               this.commentInputCtrl.stopEditing();
             }
@@ -3442,8 +3647,23 @@ export struct StoryCommentSheetView {
             padTop: 9,
             padBottom: 9,
             enterKey: this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE,
+            enableMentionHighlight: true,
+            mentionNames: this.commentMentionNames,
             inputController: this.commentInputCtrl,
-            onDraftChange: (v: string) => { this.commentDraft = v; },
+            onDraftChange: (v: string) => {
+              this.commentMentionNames = syncDraftMentionNames(v, this.commentSelectedMentions, this.localMainMentionCandidates());
+              this.commentDraft = v;
+            },
+            onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
+              this.commentMentionQuery = q;
+              if (q === null) {
+                this.commentMentionDismissedStart = -1;
+              } else if (q.replaceStart !== this.commentMentionDismissedStart && this.commentEmoteOpen) {
+                this.animateReading(() => {
+                  this.commentEmoteOpen = false;
+                });
+              }
+            },
             onSubmitInput: (enterKey: EnterKeyType) => {
               if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
                 this.submitComment();
@@ -4023,6 +4243,7 @@ struct StoryCommentSortPane {
                       lineHeightVal: 20,
                       maxLinesVal: this.mainCommentFold(c).maxLines,
                       enableLinks: true,
+                      mentionColorVal: resolveCommentMentionColor(this.themeDark),
                       jumpLinks: c.jumpLinks ?? [],
                       enableTimestamps: true,
                       maxTimestampSec: this.maxTimestampSec,
