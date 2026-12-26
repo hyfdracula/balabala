@@ -571,7 +571,8 @@ export function playerComputeClampedLongPressSpeedStep(
   currentIdx: number,
   speeds: number[] = LONG_SLIDE_SPEEDS,
   stepVp: number = 48,
-  hysteresisVp: number = 34
+  hysteresisVp: number = 34,
+  slideSpeedEnabled: boolean = true
 ): ClampedLongPressSpeedStep {
   const safeAnchorX: number = Number.isFinite(anchorX) ? anchorX : 0;
   const safeX: number = Number.isFinite(x) ? x : safeAnchorX;
@@ -592,6 +593,14 @@ export function playerComputeClampedLongPressSpeedStep(
   const safeCurrentIdx: number = Number.isFinite(currentIdx)
     ? Math.max(0, Math.min(maxIdx, Math.round(currentIdx)))
     : safeBaseIdx;
+  if (!slideSpeedEnabled) {
+    return {
+      nextIdx: safeCurrentIdx,
+      nextAnchorX: safeAnchorX,
+      clampedLow: false,
+      clampedHigh: false
+    };
+  }
 
   const dx: number = safeX - safeAnchorX;
   const nextIdx: number = playerComputeLongPressSpeedStep(
@@ -627,6 +636,46 @@ export function playerComputeClampedLongPressSpeedStep(
     clampedLow: false,
     clampedHigh: false
   };
+}
+
+/**
+ * 长按倍速顶部 HUD 底部操作提示文案（PlayerSpeedHudOverlay 与 StorySpeedHudOverlay 共用）：
+ * - 关闭「长按左右滑动实时调速」时自动移除「左右调速 · 」前缀，避免界面提示与实际手势脱节。
+ */
+export function playerFormatLongPressHudHint(
+  isSwipeUnlockActive: boolean,
+  unlockMode: string,
+  armed: boolean,
+  slideSpeedEnabled: boolean
+): string {
+  if (isSwipeUnlockActive) {
+    if (armed) {
+      return '已触发解锁区';
+    }
+    const unlockLabel: string = unlockMode === 'slide_down' ? '下滑取消锁定' : '上滑取消锁定';
+    return slideSpeedEnabled ? ('左右调速 · ' + unlockLabel) : unlockLabel;
+  }
+  if (armed) {
+    return '已触发锁定区';
+  }
+  return slideSpeedEnabled ? '左右调速 · 上滑锁定' : '上滑锁定';
+}
+
+/**
+ * 长按倍速 HUD 在原生玻璃 Tabs 作用域内的宿主高度（PlayerSpeedHudOverlay 与 StorySpeedHudOverlay 共用）：
+ * - 随「左右滑调速档位条」与「上滑锁定提示行」显隐自适应高度，避免隐藏行后在玻璃容器内垂直偏下。
+ */
+export function playerComputeLongPressHudHostHeight(
+  slideSpeedEnabled: boolean,
+  slideUpLockEnabled: boolean
+): number {
+  if (slideSpeedEnabled && slideUpLockEnabled) {
+    return 94;
+  }
+  if (slideSpeedEnabled || slideUpLockEnabled) {
+    return 72;
+  }
+  return 48;
 }
 
 /**

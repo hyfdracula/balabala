@@ -52,6 +52,48 @@ import {
   shouldSuppressSaveButtonClick
 } from '../entry/src/main/ets/common/ImageSaveRules.ets';
 import {
+  buildShareImageCacheStem,
+  buildShareImageFilename,
+  buildShareImageRecordTitle,
+  buildShareImageResultMessage,
+  canBatchShareImages,
+  canTriggerBigImageShare,
+  formatShareImageProgressText,
+  IMAGE_SHARE_CACHE_MAX_FILES,
+  IMAGE_SHARE_CACHE_SUBDIR,
+  IMAGE_SHARE_DOWNLOAD_CONCURRENCY,
+  IMAGE_SHARE_LONG_PRESS_DURATION_MS,
+  IMAGE_SHARE_LONG_PRESS_SUPPRESS_CLICK_MS,
+  IMAGE_SHARE_MAX_BATCH_COUNT,
+  isLocalImageSourceUrl,
+  normalizeShareBatchImageUrls,
+  resolveShareImageDotExt,
+  resolveShareImageFormatPlan,
+  shouldSuppressShareButtonClick
+} from '../entry/src/main/ets/common/ImageShareRules.ets';
+import {
+  buildActiveContinuePayload,
+  CONTINUE_PARAM_BVID,
+  CONTINUE_PARAM_CID,
+  CONTINUE_PARAM_COVER,
+  CONTINUE_PARAM_MS,
+  CONTINUE_PARAM_OWNER,
+  CONTINUE_PARAM_TITLE,
+  extractContinuationPlayParams,
+  hasNonEmptyRouterPageStack,
+  isContinuationLaunchReason,
+  isWindowRestoreLaunchReason,
+  LAUNCH_REASON_APP_RECOVERY,
+  LAUNCH_REASON_CONTINUATION,
+  LAUNCH_REASON_PREPARE_CONTINUATION,
+  PAGE_STACK_PARAM_KEY,
+  parseSupportContinuePageStack,
+  populateContinueWantParams,
+  resolveContinuationLaunchPlan,
+  resolveWindowStageRestoreAction,
+  SUPPORT_CONTINUE_PAGE_STACK_KEY
+} from '../entry/src/main/ets/common/ContinuationLifecyclePolicy.ets';
+import {
   applyLocalBagDeduction,
   buildLiveSendBagV1Form,
   buildLiveSendBagV2Query,
@@ -817,10 +859,12 @@ import {
   formatSubReplyPreviewBody,
   hasOwnerReplied,
   isCommentByOwner,
+  isHotPageSubPreviewDepleted,
   isLongCommentText,
   MAIN_COMMENT_LOAD_MORE_MAX_AUTO_SKIP,
   MAIN_COMMENT_SCROLL_PRELOAD_VP,
   MAX_CONSECUTIVE_EMPTY_SUB_PAGES,
+  mergeCommentListsPreferringSubReplies,
   mergeUniqueComments,
   normalizeCommentSubPreviewCount,
   normalizeSubReplySortMode,
@@ -839,9 +883,11 @@ import {
   resolveSubReplyLoadPrevOutcome,
   resolveSubReplyPostedRefreshList,
   resolveSubReplyPreviewPlan,
+  resolveWbiCursorInitialSource,
   revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
   shouldFoldSubReplyPreview,
+  shouldPreferWbiCursorForMainComments,
   shouldTagSubReplyPreview,
   shouldTriggerScrollLoadMore,
   sortSubRepliesLocal,
@@ -1507,6 +1553,7 @@ import {
   playerComputeClampedLongPressSpeedStep,
   playerComputeClampedVerticalStep,
   playerComputeLongPressSpeedStep,
+  playerComputeLongPressHudHostHeight,
   playerComputeLongPressVerticalArm,
   playerComputePinchZoomStep,
   playerComputeZoomHudMetrics,
@@ -1514,6 +1561,7 @@ import {
   playerEvalBrightnessHaptic,
   playerEvalSeekHaptic,
   playerFinishPinchZoom,
+  playerFormatLongPressHudHint,
   playerIsInEdgeDeadzone,
   playerIsVideoZoomed,
   playerMaxVideoPanBounds,
@@ -1934,6 +1982,7 @@ import {
   storyResolveHeroEntryMatchKey
 } from '../entry/src/main/ets/feature/story/StoryHeroTransition.ets';
 import {
+  buildStoryRouteParamFromPlayerParam,
   pushFreshPlayerRoute,
   replaceFreshStoryRoute
 } from '../entry/src/main/ets/common/NavRouteHelper.ets';
@@ -47601,6 +47650,649 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
       ['SettingsAppearancePages.ets', appearSrc],
       ['SettingsPage.ets', settingsSrc],
       ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 253: Main Comment Hot Channel & Sub-Reply Preview Consistency (#630)
+// ============================================================================
+describe('Suite 253: Main Comment Hot Channel & Sub-Reply Preview Consistency (#630)', () => {
+  const mkCmt = (
+    rpid: string,
+    replyCount: number,
+    subRpids: string[],
+    opts?: { isTop?: boolean; upLiked?: boolean; upReplied?: boolean; isUpOwner?: boolean }
+  ): CommentItem => ({
+    rpid,
+    oid: '117839373539326',
+    type: 1,
+    mid: 1001,
+    uname: 'user_' + rpid,
+    avatar: '',
+    level: 5,
+    content: 'body_' + rpid,
+    likeCount: 100,
+    replyCount,
+    isLiked: false,
+    ctime: 1700000000,
+    location: '',
+    isTop: opts?.isTop === true,
+    isUpOwner: opts?.isUpOwner === true,
+    upLiked: opts?.upLiked,
+    upReplied: opts?.upReplied,
+    subReplies: subRpids.map((sr) => ({
+      rpid: sr,
+      oid: '117839373539326',
+      type: 1,
+      mid: 2002,
+      uname: 'sub_' + sr,
+      avatar: '',
+      level: 4,
+      content: 'sub_body_' + sr,
+      likeCount: 10,
+      replyCount: 0,
+      isLiked: false,
+      ctime: 1700000010,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: []
+    }))
+  });
+
+  it('prefers WBI classic cursor channel for mode=3 hot feed without seekRpid or guest gRPC (#630)', () => {
+    assert.equal(shouldPreferWbiCursorForMainComments(3, '', false), true);
+    assert.equal(shouldPreferWbiCursorForMainComments(3, '   ', false), true);
+    assert.equal(shouldPreferWbiCursorForMainComments(2, '', false), false);
+    assert.equal(shouldPreferWbiCursorForMainComments(0, '', false), false);
+    assert.equal(shouldPreferWbiCursorForMainComments(3, '327959693088', false), false);
+    assert.equal(shouldPreferWbiCursorForMainComments(3, '', true), false);
+
+    assert.equal(resolveWbiCursorInitialSource(2, '{"type":1}'), 'wbi_cursor');
+    assert.equal(resolveWbiCursorInitialSource(2, ''), 'wbi_cursor');
+    assert.equal(resolveWbiCursorInitialSource(0, ''), 'wbi_cursor');
+    assert.equal(resolveWbiCursorInitialSource(0, '{"offset":"abc"}'), 'wbi_main');
+  });
+
+  it('detects server-side sub-reply preview depletion accurately without false positives (#630)', () => {
+    assert.equal(
+      isHotPageSubPreviewDepleted([
+        mkCmt('1', 34, []),
+        mkCmt('2', 14, ['201', '202']),
+        mkCmt('3', 7, []),
+        mkCmt('4', 0, [])
+      ]),
+      true
+    );
+    assert.equal(
+      isHotPageSubPreviewDepleted([
+        mkCmt('1', 34, ['101', '102']),
+        mkCmt('2', 14, ['201', '202']),
+        mkCmt('3', 1, []),
+        mkCmt('4', 4, ['401', '402'])
+      ]),
+      false
+    );
+    assert.equal(
+      isHotPageSubPreviewDepleted([
+        mkCmt('1', 2, []),
+        mkCmt('2', 1, []),
+        mkCmt('3', 0, [])
+      ]),
+      false
+    );
+  });
+
+  it('merges dual-channel hot comment pages while preserving pinned order and richer subReplies (#630)', () => {
+    const topFromPagNoSubs = mkCmt('top1', 12, [], { isTop: true, upLiked: true });
+    const topFromClassicWithSubs = mkCmt('top1', 12, ['s1', 's2'], { isTop: false, upReplied: true });
+    const hotFromClassic = mkCmt('h1', 34, ['h1a', 'h1b']);
+    const hotFromPagNoSubs = mkCmt('h1', 34, []);
+    const onlyClassic = mkCmt('c1', 5, ['c1a']);
+    const onlyPag = mkCmt('p1', 3, ['p1a']);
+
+    const merged = mergeCommentListsPreferringSubReplies(
+      [topFromClassicWithSubs, hotFromClassic, onlyClassic],
+      [topFromPagNoSubs, hotFromPagNoSubs, onlyPag]
+    );
+    assert.deepEqual(merged.map((c) => c.rpid), ['top1', 'h1', 'c1', 'p1']);
+    assert.equal(merged[0].isTop, true, 'Merged pinned comment must retain isTop');
+    assert.equal(merged[0].upLiked, true, 'Merged pinned comment must retain upLiked');
+    assert.equal(merged[0].upReplied, true, 'Merged pinned comment must retain upReplied');
+    assert.deepEqual(merged[0].subReplies.map((s) => s.rpid), ['s1', 's2'], 'Pinned comment must keep populated subReplies instead of replies:null copy');
+    assert.deepEqual(merged[1].subReplies.map((s) => s.rpid), ['h1a', 'h1b']);
+  });
+
+  it('guards BiliCommentApi & CommentThreadHelpers wiring, #283/#485/gRPC invariants, and zero Emoji (#630)', () => {
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliCommentApi.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
+
+    assert.equal(apiSrc.includes('shouldPreferWbiCursorForMainComments(mode, cleanSeekRpid, useGuestGrpc)'), true);
+    assert.equal(apiSrc.includes('resolveWbiCursorInitialSource(pWbiCur.nextCursor, pWbiCur.nextOffset)'), true);
+    assert.equal(apiSrc.includes('isHotPageSubPreviewDepleted(acceptedPage.items)'), true);
+    assert.equal(apiSrc.includes('mergeCommentListsPreferringSubReplies(pClassic.items, acceptedPage.items)'), true);
+    assert.equal(apiSrc.includes("acceptedSource !== 'grpc_main'"), true, 'Must keep guest gRPC guard');
+    assert.equal(apiSrc.includes('rankHotCommentsPage('), true, 'Must preserve #283 hot ranking & deferredHotItems');
+    assert.equal(apiSrc.includes('ISSUE630'), false, 'Temporary diagnostic log tags must be removed');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(apiSrc), false, 'BiliCommentApi.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helperSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 254: Dynamic & BigImageViewer Original Image Share Pipeline & UpSpace Sibling (#632)
+// ============================================================================
+describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeline & UpSpace Sibling (#632)', () => {
+  it('resolves ShareKit format compatibility, UTD dot extensions, local URI detection, and deterministic ASCII cache keys', () => {
+    assert.deepEqual(resolveShareImageFormatPlan('jpg'), { ext: 'jpg', needTranscodeToJpeg: false });
+    assert.deepEqual(resolveShareImageFormatPlan('.JPEG'), { ext: 'jpg', needTranscodeToJpeg: false });
+    assert.deepEqual(resolveShareImageFormatPlan('png'), { ext: 'png', needTranscodeToJpeg: false });
+    assert.deepEqual(resolveShareImageFormatPlan('gif'), { ext: 'gif', needTranscodeToJpeg: false });
+    assert.deepEqual(resolveShareImageFormatPlan('webp'), { ext: 'jpg', needTranscodeToJpeg: true });
+    assert.deepEqual(resolveShareImageFormatPlan('avif'), { ext: 'jpg', needTranscodeToJpeg: true });
+    assert.deepEqual(resolveShareImageFormatPlan('heic'), { ext: 'jpg', needTranscodeToJpeg: true });
+    assert.deepEqual(resolveShareImageFormatPlan('bmp'), { ext: 'jpg', needTranscodeToJpeg: true });
+    assert.deepEqual(resolveShareImageFormatPlan(''), { ext: 'jpg', needTranscodeToJpeg: true });
+
+    assert.equal(resolveShareImageDotExt('jpg'), '.jpg');
+    assert.equal(resolveShareImageDotExt('JPEG'), '.jpg');
+    assert.equal(resolveShareImageDotExt('png'), '.png');
+    assert.equal(resolveShareImageDotExt('gif'), '.gif');
+    assert.equal(resolveShareImageDotExt('webp'), '.webp');
+    assert.equal(resolveShareImageDotExt('unknown'), '');
+
+    assert.equal(isLocalImageSourceUrl('file://com.balabala.app/data/storage/el2/base/a.jpg'), true);
+    assert.equal(isLocalImageSourceUrl('/data/storage/el2/base/haps/entry/files/a.png'), true);
+    assert.equal(isLocalImageSourceUrl('//i0.hdslb.com/bfs/new_dyn/a.jpg'), false);
+    assert.equal(isLocalImageSourceUrl('https://i0.hdslb.com/bfs/new_dyn/a.jpg'), false);
+    assert.equal(isLocalImageSourceUrl('  '), false);
+
+    const stemA = buildShareImageCacheStem('http://i0.hdslb.com/bfs/new_dyn/pic1.jpg@720w.webp');
+    const stemB = buildShareImageCacheStem('https://i0.hdslb.com/bfs/new_dyn/pic1.jpg@1920w.webp');
+    const stemC = buildShareImageCacheStem('//i0.hdslb.com/bfs/new_dyn/pic1.jpg');
+    const stemOther = buildShareImageCacheStem('https://i0.hdslb.com/bfs/new_dyn/pic2.jpg');
+    assert.equal(stemA, stemB);
+    assert.equal(stemB, stemC);
+    assert.notEqual(stemA, stemOther);
+    assert.equal(/^bili_img_[0-9a-f]{16}$/.test(stemA), true);
+    assert.equal(buildShareImageFilename('https://i0.hdslb.com/bfs/new_dyn/anim.gif', 'gif'), buildShareImageCacheStem('https://i0.hdslb.com/bfs/new_dyn/anim.gif') + '.gif');
+  });
+
+  it('deduplicates, preserves order, caps batch share count, and formats titles/progress/results and click guards', () => {
+    assert.equal(IMAGE_SHARE_CACHE_SUBDIR, 'share_images');
+    assert.equal(IMAGE_SHARE_CACHE_MAX_FILES >= IMAGE_SHARE_MAX_BATCH_COUNT, true);
+    assert.equal(IMAGE_SHARE_MAX_BATCH_COUNT, 20);
+    assert.equal(IMAGE_SHARE_DOWNLOAD_CONCURRENCY, 3);
+    assert.equal(IMAGE_SHARE_LONG_PRESS_DURATION_MS >= 350, true);
+
+    const raw = [
+      ' ',
+      'https://i0.hdslb.com/bfs/new_dyn/1.jpg@720w.webp',
+      'http://i0.hdslb.com/bfs/new_dyn/1.jpg',
+      '//i1.hdslb.com/bfs/new_dyn/2.png',
+      'https://i2.hdslb.com/bfs/new_dyn/3.gif'
+    ];
+    const plan = normalizeShareBatchImageUrls(raw);
+    assert.deepEqual(plan.urls, [
+      'https://i0.hdslb.com/bfs/new_dyn/1.jpg@720w.webp',
+      '//i1.hdslb.com/bfs/new_dyn/2.png',
+      'https://i2.hdslb.com/bfs/new_dyn/3.gif'
+    ]);
+    assert.equal(plan.truncatedCount, 0);
+    assert.equal(canBatchShareImages(raw), true);
+    assert.equal(canBatchShareImages(['https://i0.hdslb.com/bfs/new_dyn/only.jpg']), false);
+
+    const over = Array.from({ length: 24 }, (_v, idx) => 'https://i0.hdslb.com/bfs/new_dyn/p' + String(idx) + '.jpg');
+    const capped = normalizeShareBatchImageUrls(over);
+    assert.equal(capped.urls.length, IMAGE_SHARE_MAX_BATCH_COUNT);
+    assert.equal(capped.truncatedCount, 4);
+
+    assert.equal(buildShareImageRecordTitle(0, 1), '哔哩哔哩图片');
+    assert.equal(buildShareImageRecordTitle(2, 9), '哔哩哔哩图片 3/9');
+    assert.equal(formatShareImageProgressText('download', 0, 1), '正在准备分享原图...');
+    assert.equal(formatShareImageProgressText('download', 4, 9), '正在准备分享原图 4/9...');
+    assert.equal(formatShareImageProgressText('open', 9, 9), '正在拉起系统分享...');
+
+    assert.equal(buildShareImageResultMessage(1, 0, 1, false, 0), '');
+    assert.equal(buildShareImageResultMessage(9, 0, 9, false, 0), '');
+    assert.equal(buildShareImageResultMessage(0, 1, 1, false, 0), '图片下载失败，请检查网络后重试');
+    assert.equal(buildShareImageResultMessage(0, 0, 1, true, 0), '拉起系统分享失败，请稍后重试');
+    assert.equal(buildShareImageResultMessage(7, 2, 9, false, 0), '已分享 7 张原图，2 张加载失败');
+    assert.equal(buildShareImageResultMessage(20, 0, 20, false, 4), '单次最多分享 20 张，已选取前 20 张原图');
+
+    assert.equal(shouldSuppressShareButtonClick(0, 5000, true), true);
+    assert.equal(shouldSuppressShareButtonClick(0, 5000, false), false);
+    assert.equal(shouldSuppressShareButtonClick(5000, 5000 + IMAGE_SHARE_LONG_PRESS_SUPPRESS_CLICK_MS - 1, false), true);
+    assert.equal(shouldSuppressShareButtonClick(5000, 5000 + IMAGE_SHARE_LONG_PRESS_SUPPRESS_CLICK_MS, false), false);
+
+    assert.equal(canTriggerBigImageShare(false, false, false), true);
+    assert.equal(canTriggerBigImageShare(true, false, false), false);
+    assert.equal(canTriggerBigImageShare(false, true, false), false);
+    assert.equal(canTriggerBigImageShare(false, false, true), false);
+  });
+
+  it('wires ImageShareHelper, ImageSaveHelper, Index BigImageViewer & UpSpacePage sibling dynamic photos with zero Emoji (#632)', () => {
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageShareRules.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageShareHelper.ets'), 'utf8');
+    const saveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ImageSaveHelper.ets'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+    const upSpaceSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+
+    assert.equal(saveSrc.includes('static detectMagicExt(buf: ArrayBuffer): string'), true);
+    assert.equal(saveSrc.includes('static async downloadOriginalImage(rawUrl: string): Promise<DownloadedImage | null>'), true);
+    assert.equal(saveSrc.includes('static async transcodeImageToJpeg(srcBuf: ArrayBuffer): Promise<ArrayBuffer | null>'), true);
+
+    assert.equal(helperSrc.includes('resolveShareStorageBaseDir('), true);
+    assert.equal(helperSrc.includes('systemShare.SharePreviewMode.DETAIL'), true);
+    assert.equal(helperSrc.includes('systemShare.SharePreviewMode.DEFAULT'), true);
+    assert.equal(helperSrc.includes('systemShare.SelectionMode.SINGLE'), true);
+    assert.equal(helperSrc.includes('systemShare.SelectionMode.BATCH'), true);
+    assert.equal(helperSrc.includes('pruneShareImageCache(dir, keepPaths)'), true);
+    assert.equal(helperSrc.includes('StorageKeys.APP_IN_BACKGROUND'), true);
+    assert.equal(helperSrc.includes('shareSingleImage('), true);
+    assert.equal(helperSrc.includes('shareBatchImages('), true);
+
+    assert.equal(indexSrc.includes("id('big_img_share_btn')"), true);
+    assert.equal(indexSrc.includes("id('big_img_menu_share_one_btn')"), true);
+    assert.equal(indexSrc.includes("id('big_img_menu_share_all_btn')"), true);
+    assert.equal(indexSrc.includes('onShareBigImgClick()'), true);
+    assert.equal(indexSrc.includes('onLongPressShareAllBigImgs()'), true);
+    assert.equal(indexSrc.includes('runShareCurrentBigImg()'), true);
+    assert.equal(indexSrc.includes('runShareBatchBigImgs('), true);
+    assert.equal(indexSrc.includes('this.savingBigImg || this.sharingBigImg || this.bigImgLoadingHd'), true);
+    assert.equal(indexSrc.includes('batchCount > 1 ? 150 : 104'), true);
+
+    // Whole-repo sibling parity: UpSpacePage own dynamic images directly open BigImageViewer/Gallery
+    assert.equal(upSpaceSrc.includes("id('hl_up_img_' + d.id + '_' + idx)"), true);
+    assert.equal(upSpaceSrc.includes("'hl_up_img_' + d.id + '_0'"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['ImageShareRules.ets', rulesSrc],
+      ['ImageShareHelper.ets', helperSrc],
+      ['ImageSaveHelper.ets', saveSrc],
+      ['Index.ets', indexSrc],
+      ['UpSpacePage.ets', upSpaceSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 255: Story & Player Long-Press Horizontal Speed Slide Setting Gate (#638)
+// ============================================================================
+describe('Suite 255: Story & Player Long-Press Horizontal Speed Slide Setting Gate (#638)', () => {
+  it('blocks horizontal speed stepping and preserves anchor/index when slideSpeedEnabled is false', () => {
+    const storyRight = playerComputeClampedLongPressSpeedStep(
+      520, 200, 2, 2, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP, false
+    );
+    assert.equal(storyRight.nextIdx, 2);
+    assert.equal(storyRight.nextAnchorX, 200);
+    assert.equal(storyRight.clampedLow, false);
+    assert.equal(storyRight.clampedHigh, false);
+
+    const storyLeft = playerComputeClampedLongPressSpeedStep(
+      -120, 200, 2, 2, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP, false
+    );
+    assert.equal(storyLeft.nextIdx, 2);
+    assert.equal(storyLeft.nextAnchorX, 200);
+    assert.equal(storyLeft.clampedLow, false);
+    assert.equal(storyLeft.clampedHigh, false);
+
+    const storyLocked = playerComputeClampedLongPressSpeedStep(
+      10, 240, 3, 3, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP, false
+    );
+    assert.equal(storyLocked.nextIdx, 3);
+    assert.equal(storyLocked.nextAnchorX, 240);
+
+    const playerOff = playerComputeClampedLongPressSpeedStep(380, 200, 4, 4, LONG_SLIDE_SPEEDS, 48, 34, false);
+    assert.equal(playerOff.nextIdx, 4);
+    assert.equal(playerOff.nextAnchorX, 200);
+
+    const storyOn = playerComputeClampedLongPressSpeedStep(
+      260, 200, 2, 2, STORY_SPEEDS, STORY_SPEED_STEP_VP, STORY_SPEED_HYSTERESIS_VP, true
+    );
+    assert.equal(storyOn.nextIdx, 3);
+
+    const clampedIdx = playerComputeClampedLongPressSpeedStep(500, 100, 2, 99, STORY_SPEEDS, 52, 36, false);
+    assert.equal(clampedIdx.nextIdx, STORY_SPEEDS.length - 1);
+    assert.equal(clampedIdx.nextAnchorX, 100);
+  });
+
+  it('formats long-press HUD footer hint and adaptive glass host height consistently for Player & Story (#638)', () => {
+    assert.equal(playerFormatLongPressHudHint(false, 'long_press', false, true), '左右调速 · 上滑锁定');
+    assert.equal(playerFormatLongPressHudHint(false, 'long_press', false, false), '上滑锁定');
+    assert.equal(playerFormatLongPressHudHint(false, 'long_press', true, true), '已触发锁定区');
+    assert.equal(playerFormatLongPressHudHint(false, 'long_press', true, false), '已触发锁定区');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_up', false, true), '左右调速 · 上滑取消锁定');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_up', false, false), '上滑取消锁定');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_down', false, true), '左右调速 · 下滑取消锁定');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_down', false, false), '下滑取消锁定');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_up', true, true), '已触发解锁区');
+    assert.equal(playerFormatLongPressHudHint(true, 'slide_down', true, false), '已触发解锁区');
+
+    assert.equal(playerComputeLongPressHudHostHeight(true, true), 94);
+    assert.equal(playerComputeLongPressHudHostHeight(false, true), 72);
+    assert.equal(playerComputeLongPressHudHostHeight(true, false), 72);
+    assert.equal(playerComputeLongPressHudHostHeight(false, false), 48);
+  });
+
+  it('wires longPressSlideSpeed gating in StoryPage, StoryGestureOverlay & PlayerGestureOverlay with zero literal Emoji (#638)', () => {
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'), 'utf8');
+    const playerOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'), 'utf8');
+
+    const moveBoostIdx = storySrc.indexOf('const swipeUnlock: boolean = this.isStorySwipeUnlockActive();');
+    assert.ok(moveBoostIdx >= 0);
+    const moveBoostBlock = storySrc.slice(Math.max(0, moveBoostIdx - 220), moveBoostIdx + 1600);
+    assert.equal(moveBoostBlock.includes('if (cfg.longPressSlideSpeed)'), true);
+    assert.equal(moveBoostBlock.includes('playerComputeClampedLongPressSpeedStep('), true);
+    assert.ok(
+      moveBoostBlock.indexOf('if (cfg.longPressSlideSpeed)') < moveBoostBlock.indexOf('playerComputeClampedLongPressSpeedStep('),
+      'StoryPage must check cfg.longPressSlideSpeed before invoking playerComputeClampedLongPressSpeedStep'
+    );
+
+    assert.equal(storyOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true'), true);
+    assert.equal(storyOverlaySrc.includes('if (this.isSlideSpeedEnabled())'), true);
+    assert.equal(storyOverlaySrc.includes('playerFormatLongPressHudHint('), true);
+    assert.equal(storyOverlaySrc.includes('playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), true)'), true);
+    assert.equal(storyOverlaySrc.includes("'左右调速 · '"), false);
+
+    assert.equal(playerOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true'), true);
+    assert.equal(playerOverlaySrc.includes('this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideUpLock : true'), true);
+    assert.equal(playerOverlaySrc.includes('playerFormatLongPressHudHint('), true);
+    assert.equal(playerOverlaySrc.includes('playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), this.isSlideUpLockEnabled())'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerGestureEngine.ets', engineSrc],
+      ['StoryPage.ets', storySrc],
+      ['StoryGestureOverlay.ets', storyOverlaySrc],
+      ['PlayerGestureOverlay.ets', playerOverlaySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 256: Continuation Cold-Start Restore, Story Parity & #626/#629 Coexistence (#640)
+// ============================================================================
+describe('Suite 256: ContinuationLifecyclePolicy, EntryAbility Cold-Start Restore & Whole-Repo Siblings (#640 x #626 x #629)', () => {
+  it('builds sanitized ActiveContinuePayload shared by PlayerPage & StoryPage and populates wantParam (#640)', () => {
+    assert.equal(buildActiveContinuePayload('   ', 1, 2, 3, 'T', 'C', 'O', 4, 'F', 10), undefined);
+    const built = buildActiveContinuePayload(' BV1xx411c7mD ', 123.8, 456.9, 67890.7, 'Demo', 'https://c', 'UP', 99.2, 'https://f', 120.5);
+    assert.deepEqual(built, {
+      bvid: 'BV1xx411c7mD',
+      aid: 123,
+      cid: 456,
+      title: 'Demo',
+      cover: 'https://c',
+      ownerName: 'UP',
+      ownerMid: 99,
+      ownerFace: 'https://f',
+      duration: 120,
+      progressMs: 67890
+    });
+    const sanitized = buildActiveContinuePayload('BV1ab411c7mD', -1, Number.NaN, -50, '', '', '', -5, '', -10);
+    assert.deepEqual(sanitized, {
+      bvid: 'BV1ab411c7mD',
+      aid: 0,
+      cid: 0,
+      title: '',
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0,
+      progressMs: 0
+    });
+
+    const bag: Record<string, Object> = {};
+    assert.equal(
+      populateContinueWantParams(bag, '  BV1xx411c7mD  ', 12345.9, 67890.8, 'Demo Title', 'https://cover', 'UP'),
+      true
+    );
+    assert.equal(bag[SUPPORT_CONTINUE_PAGE_STACK_KEY], false);
+    assert.equal(bag[CONTINUE_PARAM_BVID], 'BV1xx411c7mD');
+    assert.equal(bag[CONTINUE_PARAM_CID], 12345);
+    assert.equal(bag[CONTINUE_PARAM_MS], 67890);
+    assert.equal(bag[CONTINUE_PARAM_TITLE], 'Demo Title');
+    assert.equal(bag[CONTINUE_PARAM_COVER], 'https://cover');
+    assert.equal(bag[CONTINUE_PARAM_OWNER], 'UP');
+
+    const emptyBag: Record<string, Object> = {};
+    assert.equal(populateContinueWantParams(emptyBag, '   ', 100, 200, 'T', 'C', 'O'), false);
+    assert.equal(Object.keys(emptyBag).length, 0);
+
+    const negBag: Record<string, Object> = {};
+    assert.equal(populateContinueWantParams(negBag, 'BV1ab411c7mD', -10, Number.NaN, '', '', ''), true);
+    assert.equal(negBag[CONTINUE_PARAM_CID], 0);
+    assert.equal(negBag[CONTINUE_PARAM_MS], 0);
+  });
+
+  it('extracts continuation playback parameters from both numeric and string IPC payloads', () => {
+    assert.equal(extractContinuationPlayParams(undefined), null);
+    assert.equal(extractContinuationPlayParams({}), null);
+    assert.equal(extractContinuationPlayParams({ [CONTINUE_PARAM_BVID]: '   ' }), null);
+    assert.equal(extractContinuationPlayParams({ [CONTINUE_PARAM_BVID]: 12345 as unknown as Object }), null);
+
+    const parsedNum = extractContinuationPlayParams({
+      [CONTINUE_PARAM_BVID]: ' BV1ab411c7mD ',
+      [CONTINUE_PARAM_CID]: 998877.7,
+      [CONTINUE_PARAM_MS]: 42150.4
+    });
+    assert.deepEqual(parsedNum, { bvid: 'BV1ab411c7mD', cid: 998877, startMs: 42150 });
+
+    const parsedStr = extractContinuationPlayParams({
+      [CONTINUE_PARAM_BVID]: 'BV1cd411c7mD',
+      [CONTINUE_PARAM_CID]: '334455',
+      [CONTINUE_PARAM_MS]: '18000'
+    });
+    assert.deepEqual(parsedStr, { bvid: 'BV1cd411c7mD', cid: 334455, startMs: 18000 });
+
+    const parsedInvalid = extractContinuationPlayParams({
+      [CONTINUE_PARAM_BVID]: 'BV1ef411c7mD',
+      [CONTINUE_PARAM_CID]: 'not-a-number',
+      [CONTINUE_PARAM_MS]: -500
+    });
+    assert.deepEqual(parsedInvalid, { bvid: 'BV1ef411c7mD', cid: 0, startMs: 0 });
+  });
+
+  it('classifies continuation launch reasons and Router pageStack flags accurately', () => {
+    assert.equal(isContinuationLaunchReason(LAUNCH_REASON_CONTINUATION), true);
+    assert.equal(isContinuationLaunchReason(1), false);
+    assert.equal(isContinuationLaunchReason(LAUNCH_REASON_APP_RECOVERY), false);
+    assert.equal(isContinuationLaunchReason(LAUNCH_REASON_PREPARE_CONTINUATION), false);
+
+    assert.equal(isWindowRestoreLaunchReason(LAUNCH_REASON_CONTINUATION), true);
+    assert.equal(isWindowRestoreLaunchReason(LAUNCH_REASON_APP_RECOVERY), true);
+    assert.equal(isWindowRestoreLaunchReason(1), false);
+
+    assert.equal(parseSupportContinuePageStack(undefined), true);
+    assert.equal(parseSupportContinuePageStack({}), true);
+    assert.equal(parseSupportContinuePageStack({ [SUPPORT_CONTINUE_PAGE_STACK_KEY]: true }), true);
+    assert.equal(parseSupportContinuePageStack({ [SUPPORT_CONTINUE_PAGE_STACK_KEY]: false }), false);
+
+    assert.equal(hasNonEmptyRouterPageStack(undefined), false);
+    assert.equal(hasNonEmptyRouterPageStack({ [PAGE_STACK_PARAM_KEY]: '   ' }), false);
+    assert.equal(hasNonEmptyRouterPageStack({ [PAGE_STACK_PARAM_KEY]: '{"routerStack":[{"url":"pages/Index"}]}' }), true);
+  });
+
+  it('resolves cold-start, legacy cross-version, hot-start and headless continuation plans cleanly', () => {
+    assert.deepEqual(resolveContinuationLaunchPlan(1, true, false, undefined), {
+      isContinuation: false,
+      shouldSyncMissionContinueState: false,
+      shouldApplyThemeEarly: false,
+      shouldCallRestoreWindowStage: false,
+      expectSystemPageStackRestore: false
+    });
+
+    assert.deepEqual(
+      resolveContinuationLaunchPlan(LAUNCH_REASON_CONTINUATION, true, false, {
+        [SUPPORT_CONTINUE_PAGE_STACK_KEY]: false,
+        [CONTINUE_PARAM_BVID]: 'BV1xx411c7mD'
+      }),
+      {
+        isContinuation: true,
+        shouldSyncMissionContinueState: true,
+        shouldApplyThemeEarly: true,
+        shouldCallRestoreWindowStage: true,
+        expectSystemPageStackRestore: false
+      }
+    );
+
+    assert.deepEqual(
+      resolveContinuationLaunchPlan(LAUNCH_REASON_CONTINUATION, true, false, {
+        [PAGE_STACK_PARAM_KEY]: '{"routerStack":[{"url":"pages/Index"}]}',
+        [CONTINUE_PARAM_BVID]: 'BV1xx411c7mD'
+      }),
+      {
+        isContinuation: true,
+        shouldSyncMissionContinueState: true,
+        shouldApplyThemeEarly: true,
+        shouldCallRestoreWindowStage: true,
+        expectSystemPageStackRestore: true
+      }
+    );
+
+    assert.deepEqual(
+      resolveContinuationLaunchPlan(LAUNCH_REASON_CONTINUATION, true, false, {
+        [CONTINUE_PARAM_BVID]: 'BV1xx411c7mD'
+      }),
+      {
+        isContinuation: true,
+        shouldSyncMissionContinueState: true,
+        shouldApplyThemeEarly: true,
+        shouldCallRestoreWindowStage: true,
+        expectSystemPageStackRestore: false
+      }
+    );
+
+    assert.deepEqual(
+      resolveContinuationLaunchPlan(LAUNCH_REASON_CONTINUATION, false, true, {
+        [SUPPORT_CONTINUE_PAGE_STACK_KEY]: false,
+        [CONTINUE_PARAM_BVID]: 'BV1xx411c7mD'
+      }),
+      {
+        isContinuation: true,
+        shouldSyncMissionContinueState: true,
+        shouldApplyThemeEarly: false,
+        shouldCallRestoreWindowStage: false,
+        expectSystemPageStackRestore: false
+      }
+    );
+
+    assert.deepEqual(
+      resolveContinuationLaunchPlan(LAUNCH_REASON_CONTINUATION, false, false, {
+        [SUPPORT_CONTINUE_PAGE_STACK_KEY]: false
+      }),
+      {
+        isContinuation: true,
+        shouldSyncMissionContinueState: true,
+        shouldApplyThemeEarly: true,
+        shouldCallRestoreWindowStage: true,
+        expectSystemPageStackRestore: false
+      }
+    );
+  });
+
+  it('decides onWindowStageRestore load vs chrome-rebind without splash hang or destructive hot-start reload', () => {
+    assert.equal(resolveWindowStageRestoreAction(false, false, false, false), 'load_content');
+    assert.equal(resolveWindowStageRestoreAction(false, false, true, true), 'bind_existing_chrome');
+    assert.equal(resolveWindowStageRestoreAction(false, false, true, false), 'load_content');
+    assert.equal(resolveWindowStageRestoreAction(true, false, false, true), 'bind_existing_chrome');
+    assert.equal(resolveWindowStageRestoreAction(true, false, false, false), 'bind_existing_chrome');
+    assert.equal(resolveWindowStageRestoreAction(false, true, false, false), 'skip_in_flight');
+  });
+
+  it('forwards startMs into StoryRouteParam.initialResumeMs when continuation redirects to StoryPage (#640)', () => {
+    const spWithProgress = buildStoryRouteParamFromPlayerParam({
+      bvid: 'BV1GJ411x7h7',
+      aid: 80433022,
+      cid: 0,
+      title: 'BV1GJ411x7h7',
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0,
+      startMs: 35600.9
+    });
+    assert.equal(spWithProgress.initialResumeMs, 35600);
+    assert.equal(spWithProgress.initialItems?.length, 1);
+    assert.equal(spWithProgress.initialItems?.[0].progressSec, 35);
+
+    const spSmall = buildStoryRouteParamFromPlayerParam({
+      bvid: 'BV1GJ411x7h7',
+      aid: 80433022,
+      cid: 0,
+      title: 'BV1GJ411x7h7',
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0,
+      startMs: 500
+    });
+    assert.equal(spSmall.initialResumeMs, undefined);
+
+    const spNone = buildStoryRouteParamFromPlayerParam({
+      bvid: 'BV1GJ411x7h7',
+      aid: 80433022,
+      cid: 0,
+      title: 'BV1GJ411x7h7',
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0
+    });
+    assert.equal(spNone.initialResumeMs, undefined);
+  });
+
+  it('verifies EntryAbility #640 x #626 x #629 fusion, AppCtx live mission sync, StoryPage source parity & zero Emoji', () => {
+    const entrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/entryability/EntryAbility.ets'), 'utf8');
+    const policySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/ContinuationLifecyclePolicy.ets'), 'utf8');
+    const appCtxSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/AppCtx.ets'), 'utf8');
+    const settingsPlayerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(entrySrc.includes('onWindowStageRestore(windowStage: window.WindowStage): void'), true);
+    assert.equal(entrySrc.includes('this.context.restoreWindowStage(new LocalStorage())'), true);
+    assert.equal(entrySrc.includes('wantParam[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false;'), true);
+    assert.equal(entrySrc.includes('this.handleContinuationLaunch(want, launchParam, true);'), true);
+    assert.equal(entrySrc.includes('this.handleContinuationLaunch(want, launchParam, false);'), true);
+    assert.equal(entrySrc.includes('this.mainContentLoaded = false;'), true);
+    assert.equal(entrySrc.includes('this.mainContentLoaded = true;'), true);
+    // Coexistence with #626 & #629 launch splash suppression
+    assert.equal(entrySrc.includes('this.coldLaunchIncomingPending = this.handleIncomingLink(want);'), true);
+    assert.equal(entrySrc.includes('armColdLaunchSplash('), true);
+    assert.equal(entrySrc.includes('disposePendingColdLaunchSplash()'), true);
+    // Unified AppCtx.syncMissionContinueState across EntryAbility & SettingsPlayerPages
+    assert.equal(appCtxSrc.includes('static syncMissionContinueState(enabled: boolean): void'), true);
+    assert.equal(appCtxSrc.includes('setMissionContinueState(state)'), true);
+    assert.equal(entrySrc.includes('AppCtx.syncMissionContinueState('), true);
+    assert.equal(settingsPlayerSrc.includes('AppCtx.syncMissionContinueState(v);'), true);
+    // Whole-repo sibling parity: StoryPage publishes/clears activeContinuePlay via shared builder
+    assert.equal(storySrc.includes('buildActiveContinuePayload('), true);
+    assert.equal(storySrc.includes("AppStorage.setOrCreate('activeContinuePlay', payload)"), true);
+    assert.equal(storySrc.includes("AppStorage.setOrCreate('activeContinuePlay', undefined)"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['EntryAbility.ets', entrySrc],
+      ['ContinuationLifecyclePolicy.ets', policySrc],
+      ['AppCtx.ets', appCtxSrc],
+      ['SettingsPlayerPages.ets', settingsPlayerSrc],
+      ['StoryPage.ets', storySrc]
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }

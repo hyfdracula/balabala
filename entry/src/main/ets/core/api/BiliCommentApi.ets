@@ -33,8 +33,12 @@ import { AiCommentGuard } from '../filter/AiCommentGuard';
 import {
   CommentFetchMeta,
   computeReverseSubReplyPagePlan,
+  isHotPageSubPreviewDepleted,
+  mergeCommentListsPreferringSubReplies,
   mergeUniqueComments,
   resolveEffectiveSubReplySort,
+  resolveWbiCursorInitialSource,
+  shouldPreferWbiCursorForMainComments,
   sortSubRepliesLocal,
   SUB_REPLY_SORT_HOT,
   SUB_REPLY_SORT_TIME_ASC,
@@ -1400,7 +1404,33 @@ export class BiliCommentApi {
         }
       }
 
-      // 1. 优先走 WBI 签名新版主评论接口（支持完整分页、正确按热度/按时间排序与高抗风控）
+      // 1a. 按热度（mode=3 且非 seek_rpid）优先走 WBI 经典热度游标通道（next=0，不带 pagination_str）：
+      //     避免 B 站 Web pagination_str 个性化探索流对 ~55%~65% 主评论省略 replies 预览并混入冷启动低赞水评
+      if (acceptedPage === null && shouldPreferWbiCursorForMainComments(mode, cleanSeekRpid, useGuestGrpc)) {
+        const pWbiCur: ParsedCommentPage | null = await tryWbiCursorMain(0, false);
+        if (closedCode !== 0) {
+          AiCommentGuard.resetScopeStats(effectiveOid, type);
+          BiliCommentApi.putCommentMetaForMode(metaKey, mode, {
+            ok: true,
+            closed: true,
+            errorCode: closedCode,
+            errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+            rawCount: 0,
+            filteredOutCount: 0,
+            hasMore: false,
+            serverTotalCount: 0
+          });
+          return [];
+        }
+        if (pWbiCur !== null && (pWbiCur.items.length > 0 || pWbiCur.serverTotal === 0)) {
+          acceptedPage = pWbiCur;
+          acceptedSource = resolveWbiCursorInitialSource(pWbiCur.nextCursor, pWbiCur.nextOffset);
+        } else if (pWbiCur !== null && silentEmptyFallback === null) {
+          silentEmptyFallback = pWbiCur;
+        }
+      }
+
+      // 1. 按时间排序、评论定位或经典热度游标异常时，走 WBI 签名 pagination_str 主评论接口
       if (acceptedPage === null) {
         const pWbi: ParsedCommentPage | null = await tryWbiMain('', true);
         if (closedCode !== 0) {
@@ -1425,40 +1455,19 @@ export class BiliCommentApi {
         }
       }
 
-      // 1b. 按热度（mode=3）首屏若检测到 B 站 session_id 探索流混入低赞水评，补拉经典热度游标（不带 pagination_str）融合去重
+      // 1b. 按热度（mode=3）降级走 pagination_str 时，若检测到冷启动低赞污染或楼中楼预览批量缺失，补拉经典热度游标融合去重
       //     （未登录 gRPC 通道严禁混入 Web 游客 3 条截断游标）
       if (mode === 3 && cleanSeekRpid === '' && acceptedPage !== null &&
-        acceptedSource !== 'grpc_main' && BiliCommentApi.isHotPageColdStartPolluted(acceptedPage)) {
+        acceptedSource !== 'grpc_main' && acceptedSource !== 'wbi_cursor' &&
+        (BiliCommentApi.isHotPageColdStartPolluted(acceptedPage) || isHotPageSubPreviewDepleted(acceptedPage.items))) {
         let pClassic: ParsedCommentPage | null = await tryWbiCursorMain(0, false);
         if (pClassic === null || pClassic.items.length === 0) {
           pClassic = await tryCursorMain(0);
         }
         if (pClassic !== null && pClassic.items.length > 0) {
-          const mergedItems: CommentItem[] = [];
-          const mergeSeen: Set<string> = new Set<string>();
-          for (let i = 0; i < acceptedPage.items.length; i++) {
-            const c: CommentItem = acceptedPage.items[i];
-            if (c.isTop && !mergeSeen.has(c.rpid)) {
-              mergeSeen.add(c.rpid);
-              mergedItems.push(c);
-            }
-          }
-          for (let i = 0; i < pClassic.items.length; i++) {
-            const c: CommentItem = pClassic.items[i];
-            if (!mergeSeen.has(c.rpid)) {
-              mergeSeen.add(c.rpid);
-              mergedItems.push(c);
-            }
-          }
-          for (let i = 0; i < acceptedPage.items.length; i++) {
-            const c: CommentItem = acceptedPage.items[i];
-            if (!mergeSeen.has(c.rpid)) {
-              mergeSeen.add(c.rpid);
-              mergedItems.push(c);
-            }
-          }
-          const keepWbiPaging: boolean = !acceptedPage.isEnd && acceptedPage.nextOffset !== '';
-          const adoptClassicPaging: boolean = !keepWbiPaging && !pClassic.isEnd && pClassic.nextCursor > 0;
+          const mergedItems: CommentItem[] = mergeCommentListsPreferringSubReplies(pClassic.items, acceptedPage.items);
+          const adoptClassicPaging: boolean = !pClassic.isEnd && pClassic.nextCursor > 0;
+          const keepWbiPaging: boolean = !adoptClassicPaging && !acceptedPage.isEnd && acceptedPage.nextOffset !== '';
           acceptedPage = {
             items: mergedItems,
             detectedUpMid: acceptedPage.detectedUpMid > 0 ? acceptedPage.detectedUpMid : pClassic.detectedUpMid,
@@ -1574,7 +1583,7 @@ export class BiliCommentApi {
             hopPage = pGrpc;
             hopSource = 'grpc_main';
           }
-        } else if (curCursor !== undefined && curCursor.source === 'wbi_main' && curCursor.nextOffset !== '') {
+        } else if (curCursor !== undefined && (curCursor.source === 'wbi_main' || (curCursor.source === 'wbi_cursor' && curCursor.nextCursor <= 0)) && curCursor.nextOffset !== '') {
           const pWbi: ParsedCommentPage | null = await tryWbiMain(curCursor.nextOffset, false);
           if (pWbi !== null) {
             hopPage = pWbi;

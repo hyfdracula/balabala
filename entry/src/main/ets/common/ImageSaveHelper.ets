@@ -38,7 +38,7 @@ export interface ImageBatchSaveResult {
   message: string;
 }
 
-interface DownloadedImage {
+export interface DownloadedImage {
   data: ArrayBuffer;
   ext: string;
 }
@@ -169,6 +169,18 @@ export class ImageSaveHelper {
       return null;
     }
     return { data: res.data, ext: ext };
+  }
+
+  static detectMagicExt(buf: ArrayBuffer): string {
+    return ImageSaveHelper.sniffMagicExt(buf);
+  }
+
+  static async downloadOriginalImage(rawUrl: string): Promise<DownloadedImage | null> {
+    return await ImageSaveHelper.downloadImage(rawUrl);
+  }
+
+  static async transcodeImageToJpeg(srcBuf: ArrayBuffer): Promise<ArrayBuffer | null> {
+    return await ImageSaveHelper.transcodeToJpeg(srcBuf);
   }
 
   private static async downloadImage(rawUrl: string): Promise<DownloadedImage | null> {

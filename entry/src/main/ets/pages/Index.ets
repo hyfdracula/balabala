@@ -64,6 +64,17 @@ import {
   normalizeBatchImageUrls,
   shouldSuppressSaveButtonClick
 } from '../common/ImageSaveRules';
+import {
+  ImageShareHelper,
+  ImageShareProgress,
+  ImageShareResult
+} from '../common/ImageShareHelper';
+import {
+  canTriggerBigImageShare,
+  formatShareImageProgressText,
+  IMAGE_SHARE_LONG_PRESS_DURATION_MS,
+  shouldSuppressShareButtonClick
+} from '../common/ImageShareRules';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { LegalDocKind } from '../common/LegalDocs';
@@ -230,6 +241,8 @@ struct Index {
   @State private viewerImgUrl: string = '';
   @State private savingBigImg: boolean = false;
   @State private savingBigImgText: string = '正在保存原图...';
+  @State private sharingBigImg: boolean = false;
+  @State private sharingBigImgText: string = '正在准备分享原图...';
   @State private bigImgSaveMenuOpen: boolean = false;
   // 大图一镜到底 / 默认缩放淡入双模式状态
   @State private bigImgHeroMode: boolean = false;
@@ -287,6 +300,8 @@ struct Index {
   private bigImgSaveSeq: number = 0;
   private bigImgLastSaveGrantAt: number = 0;
   private bigImgSaveLongPressAt: number = 0;
+  private bigImgShareSeq: number = 0;
+  private bigImgShareLongPressAt: number = 0;
   private bigImgTimers: number[] = [];
   private bigImgHandoffTimer: number = -1;
   private bigImgSwipeGuardTimer: number = -1;
@@ -375,6 +390,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.bigImgShareSeq += 1;
     this.finishLaunchSplash();
     this.clearClipboardTimers();
     this.exitConfirmOpen = false;
@@ -1000,7 +1016,7 @@ struct Index {
 
   private handleBigImgCanvasLongPress(): void {
     if (!this.bigImgOpen || this.bigImgClosing || this.bigImgDragging ||
-      this.bigImgSwiping || this.bigImgHeroStage || this.savingBigImg) {
+      this.bigImgSwiping || this.bigImgHeroStage || this.savingBigImg || this.sharingBigImg) {
       return;
     }
     Haptics.long();
@@ -1117,6 +1133,9 @@ struct Index {
     this.bigImgQualityMenuOpen = false;
     this.bigImgSaveMenuOpen = false;
     this.bigImgLoadingHd = false;
+    this.bigImgShareSeq += 1;
+    this.sharingBigImg = false;
+    this.sharingBigImgText = '正在准备分享原图...';
     this.bigImgQuality = PrefsStore.loadBigImgQuality();
     this.bigImgDragX = 0;
     this.bigImgDragY = 0;
@@ -1347,6 +1366,9 @@ struct Index {
     this.bigImgQualityMenuOpen = false;
     this.bigImgSaveMenuOpen = false;
     this.bigImgLoadingHd = false;
+    this.bigImgShareSeq += 1;
+    this.sharingBigImg = false;
+    this.sharingBigImgText = '正在准备分享原图...';
     this.bigImgSource = null;
     this.bigImgNatW = 0;
     this.bigImgNatH = 0;
@@ -1926,6 +1948,9 @@ struct Index {
     this.bigImgQualityMenuOpen = false;
     this.bigImgSaveMenuOpen = false;
     this.bigImgLoadingHd = false;
+    this.bigImgShareSeq += 1;
+    this.sharingBigImg = false;
+    this.sharingBigImgText = '正在准备分享原图...';
     this.clearBigImgTimers();
     const seq: number = this.bigImgAnimSeq;
     const isZoomedNow: boolean = this.bigImgZoomed || this.bigImgCurScale > 1.02;
@@ -2000,7 +2025,7 @@ struct Index {
   }
 
   private async onSaveBigImgClick(result: SaveButtonOnClickResult, error?: BusinessError<void>): Promise<void> {
-    if (shouldSuppressSaveButtonClick(this.bigImgSaveLongPressAt, Date.now(), this.savingBigImg)) {
+    if (shouldSuppressSaveButtonClick(this.bigImgSaveLongPressAt, Date.now(), this.savingBigImg || this.sharingBigImg)) {
       return;
     }
     const targetUrl: string = this.viewerImgUrl !== '' ? this.viewerImgUrl : this.bigImg;
@@ -2059,7 +2084,7 @@ struct Index {
   }
 
   private onLongPressSaveAllBigImgs(): void {
-    if (this.savingBigImg || this.bigImgClosing || this.bigImgBatchCount() <= 1) {
+    if (this.savingBigImg || this.sharingBigImg || this.bigImgClosing || this.bigImgBatchCount() <= 1) {
       return;
     }
     const now: number = Date.now();
@@ -2075,7 +2100,7 @@ struct Index {
     result: SaveButtonOnClickResult,
     error?: BusinessError<void>
   ): Promise<void> {
-    if (this.savingBigImg || this.bigImgBatchCount() <= 1) {
+    if (this.savingBigImg || this.sharingBigImg || this.bigImgBatchCount() <= 1) {
       return;
     }
     if (result === SaveButtonOnClickResult.CANCELED_BY_USER) {
@@ -2098,7 +2123,7 @@ struct Index {
   }
 
   private async runBatchSaveBigImgs(rawUrls: string[], useSecurityAuth: boolean): Promise<void> {
-    if (this.savingBigImg) {
+    if (this.savingBigImg || this.sharingBigImg) {
       return;
     }
     const urls: string[] = normalizeBatchImageUrls(rawUrls);
@@ -2155,6 +2180,149 @@ struct Index {
     }
   }
 
+  private onShareBigImgClick(): void {
+    if (shouldSuppressShareButtonClick(this.bigImgShareLongPressAt, Date.now(), this.savingBigImg || this.sharingBigImg)) {
+      return;
+    }
+    this.bigImgQualityMenuOpen = false;
+    this.bigImgSaveMenuOpen = false;
+    void this.runShareCurrentBigImg();
+  }
+
+  private onLongPressShareAllBigImgs(): void {
+    if (!canTriggerBigImageShare(this.bigImgClosing, this.savingBigImg, this.sharingBigImg) ||
+      this.bigImgBatchCount() <= 1) {
+      return;
+    }
+    this.bigImgShareLongPressAt = Date.now();
+    this.bigImgQualityMenuOpen = false;
+    this.bigImgSaveMenuOpen = false;
+    Haptics.long();
+    void this.runShareBatchBigImgs(this.bigImgUrls.slice());
+  }
+
+  private async runShareCurrentBigImg(): Promise<void> {
+    if (!canTriggerBigImageShare(this.bigImgClosing, this.savingBigImg, this.sharingBigImg)) {
+      return;
+    }
+    const targetUrl: string = this.viewerImgUrl !== '' ? this.viewerImgUrl : this.bigImg;
+    if (targetUrl === '') {
+      this.showViewerToast('图片地址无效', true);
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      this.showViewerToast('分享环境未就绪，请重试', true);
+      return;
+    }
+    Haptics.tap();
+    this.bigImgShareSeq += 1;
+    const seq: number = this.bigImgShareSeq;
+    this.sharingBigImgText = formatShareImageProgressText('download', 0, 1);
+    this.sharingBigImg = true;
+
+    let res: ImageShareResult;
+    try {
+      res = await ImageShareHelper.shareSingleImage(
+        ctx,
+        targetUrl,
+        (): boolean => this.pageDisposed || seq !== this.bigImgShareSeq || this.bigImgClosing || !this.bigImgOpen
+      );
+    } catch (e) {
+      DiagLog.record('SHARE', 'IMG_SHARE single unexpected err=' + String(e));
+      res = {
+        ok: false,
+        sharedCount: 0,
+        failedCount: 1,
+        totalCount: 1,
+        truncatedCount: 0,
+        message: '拉起系统分享失败，请稍后重试'
+      };
+    }
+
+    if (seq === this.bigImgShareSeq) {
+      this.sharingBigImg = false;
+      this.sharingBigImgText = '正在准备分享原图...';
+    }
+    if (res.canceled === true) {
+      if (res.message !== '') {
+        this.showViewerToast(res.message, false);
+      }
+      return;
+    }
+    if (res.ok) {
+      if (res.message !== '') {
+        this.showViewerToast(res.message, false);
+      }
+    } else if (res.message !== '') {
+      this.showViewerToast(res.message, true);
+    }
+  }
+
+  private async runShareBatchBigImgs(rawUrls: string[]): Promise<void> {
+    if (!canTriggerBigImageShare(this.bigImgClosing, this.savingBigImg, this.sharingBigImg)) {
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      this.showViewerToast('分享环境未就绪，请重试', true);
+      return;
+    }
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      this.showViewerToast('图片地址无效', true);
+      return;
+    }
+    this.bigImgShareSeq += 1;
+    const seq: number = this.bigImgShareSeq;
+    this.sharingBigImgText = formatShareImageProgressText('download', 0, urls.length);
+    this.sharingBigImg = true;
+
+    const onProgress = (p: ImageShareProgress): void => {
+      if (seq === this.bigImgShareSeq) {
+        this.sharingBigImgText = formatShareImageProgressText(p.phase, p.completed, p.total);
+      }
+    };
+
+    let res: ImageShareResult;
+    try {
+      res = await ImageShareHelper.shareBatchImages(
+        ctx,
+        urls,
+        onProgress,
+        (): boolean => this.pageDisposed || seq !== this.bigImgShareSeq || this.bigImgClosing || !this.bigImgOpen
+      );
+    } catch (e) {
+      DiagLog.record('SHARE', 'IMG_SHARE batch unexpected err=' + String(e));
+      res = {
+        ok: false,
+        sharedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        truncatedCount: 0,
+        message: '拉起系统分享失败，请稍后重试'
+      };
+    }
+
+    if (seq === this.bigImgShareSeq) {
+      this.sharingBigImg = false;
+      this.sharingBigImgText = '正在准备分享原图...';
+    }
+    if (res.canceled === true) {
+      if (res.message !== '') {
+        this.showViewerToast(res.message, false);
+      }
+      return;
+    }
+    if (res.ok) {
+      if (res.message !== '') {
+        this.showViewerToast(res.message, false);
+      }
+    } else if (res.message !== '') {
+      this.showViewerToast(res.message, true);
+    }
+  }
+
   private isBigImgGlassActive(): boolean {
     return this.glassStrength >= 0 && this.playerGlassTier.length > 0 && this.hdsOn && this.materialQuality !== 'smooth';
   }
@@ -2179,12 +2347,12 @@ struct Index {
     if (batchCount > 1) {
       h += 10 + 24;
     }
-    if (this.bigImgSaveMenuOpen && !this.savingBigImg) {
-      h += 10 + 102;
+    if (this.bigImgSaveMenuOpen && !this.savingBigImg && !this.sharingBigImg) {
+      h += 10 + (batchCount > 1 ? 150 : 104);
     } else if (this.bigImgQualityMenuOpen && this.canSwitchCurBigImgQuality()) {
       h += 10 + 44;
     }
-    if (this.savingBigImg || this.bigImgLoadingHd) {
+    if (this.savingBigImg || this.sharingBigImg || this.bigImgLoadingHd) {
       h += 10 + 34;
     }
     if (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) {
@@ -2396,6 +2564,39 @@ struct Index {
   }
 
   @Builder
+  bigImgMenuShareOneBtn(bright: boolean) {
+    Row({ space: 5 }) {
+      SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+        .fontSize(15)
+        .fontColor([bright ? '#FF111318' : '#FFFFFFFF'])
+      Text('分享图片')
+        .fontSize(13.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(bright ? '#FF111318' : '#FFFFFFFF')
+        .maxLines(1)
+        .maxFontScale(1.15)
+    }
+    .id('big_img_menu_share_one_btn')
+    .accessibilityText('分享当前图片')
+    .height(38)
+    .padding({ left: 16, right: 18 })
+    .backgroundColor(bright ? '#FFF2F4F8' : '#FF2A3040')
+    .border({
+      width: bright ? 0 : 1,
+      color: bright ? Color.Transparent : '#4DFFFFFF',
+      radius: Tokens.rPill
+    })
+    .borderRadius(Tokens.rPill)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.bigImgSaveMenuOpen = false;
+      this.bigImgQualityMenuOpen = false;
+      void this.runShareCurrentBigImg();
+    })
+  }
+
+  @Builder
   bigImgBottomBarInner(inScope: boolean) {
     Column({ space: 10 }) {
       if (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) {
@@ -2452,7 +2653,7 @@ struct Index {
         .hitTestBehavior(HitTestMode.None)
       }
 
-      if (this.savingBigImg || this.bigImgLoadingHd) {
+      if (this.savingBigImg || this.sharingBigImg || this.bigImgLoadingHd) {
         Row({ space: 6 }) {
           LoadingProgress()
             .width(14)
@@ -2460,7 +2661,9 @@ struct Index {
             .color(Mat.floatingUsesColorInvert(this.isBigImgGlassActive(), inScope, this.materialQuality, this.glassStrength)
               ? Tokens.accent
               : '#FFFFFF')
-          Text(this.savingBigImg ? this.savingBigImgText : this.bigImgLoadingHintText())
+          Text(this.savingBigImg
+            ? this.savingBigImgText
+            : (this.sharingBigImg ? this.sharingBigImgText : this.bigImgLoadingHintText()))
             .id('big_img_status_text')
             .fontSize(12.5)
             .fontColor(Mat.videoCtrlFg(
@@ -2508,11 +2711,11 @@ struct Index {
         .hitTestBehavior(HitTestMode.None)
       }
 
-      if (this.bigImgSaveMenuOpen && !this.savingBigImg) {
+      if (this.bigImgSaveMenuOpen && !this.savingBigImg && !this.sharingBigImg) {
         Column({ space: 8 }) {
           Text(this.bigImgBatchCount() > 1
-            ? ('保存原图 · 共 ' + String(this.bigImgBatchCount()) + ' 张')
-            : '保存原图')
+            ? ('图片操作 · 共 ' + String(this.bigImgBatchCount()) + ' 张原图')
+            : '图片操作')
             .id('big_img_save_menu_title')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
@@ -2543,7 +2746,7 @@ struct Index {
               .textIconSpace(5)
               .padding({ left: 16, right: 18, top: 8, bottom: 8 })
               .userCancelEvent(true)
-              .enabled(!this.savingBigImg)
+              .enabled(!this.savingBigImg && !this.sharingBigImg)
               .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
                 this.bigImgSaveMenuOpen = false;
                 this.bigImgQualityMenuOpen = false;
@@ -2567,15 +2770,50 @@ struct Index {
                 .textIconSpace(5)
                 .padding({ left: 16, right: 18, top: 8, bottom: 8 })
                 .userCancelEvent(true)
-                .enabled(!this.savingBigImg)
+                .enabled(!this.savingBigImg && !this.sharingBigImg)
                 .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
                   this.bigImgSaveMenuOpen = false;
                   this.bigImgQualityMenuOpen = false;
                   void this.onSaveAllBigImgsFromSaveButton(result, error);
                 })
+            } else {
+              this.bigImgMenuShareOneBtn(true)
             }
           }
           .alignItems(VerticalAlign.Center)
+
+          if (this.bigImgBatchCount() > 1) {
+            Row({ space: 8 }) {
+              this.bigImgMenuShareOneBtn(false)
+
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                  .fontSize(15)
+                  .fontColor(['#FF111318'])
+                Text('分享全部')
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FF111318')
+                  .maxLines(1)
+                  .maxFontScale(1.15)
+              }
+              .id('big_img_menu_share_all_btn')
+              .accessibilityText('分享全部图片')
+              .height(38)
+              .padding({ left: 16, right: 18 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#FFF2F4F8')
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.bigImgSaveMenuOpen = false;
+                this.bigImgQualityMenuOpen = false;
+                Haptics.tap();
+                void this.runShareBatchBigImgs(this.bigImgUrls.slice());
+              })
+            }
+            .alignItems(VerticalAlign.Center)
+          }
         }
         .id('big_img_save_menu')
         .padding({ left: 14, right: 14, top: 10, bottom: 12 })
@@ -2696,7 +2934,7 @@ struct Index {
         .transition(Motion.pillFloatTransition(this.animationSpeed))
       }
 
-      Row({ space: 10 }) {
+      Row({ space: 8 }) {
         if (this.canSwitchCurBigImgQuality()) {
           Row({ space: 5 }) {
             SymbolGlyph($r('sys.symbol.picture_on_square'))
@@ -2711,6 +2949,8 @@ struct Index {
             Text(this.bigImgQualityLabel(this.bigImgQuality))
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
+              .maxLines(1)
+              .maxFontScale(1.15)
               .fontColor(Mat.videoCtrlFg(
                 this.isBigImgGlassActive(),
                 inScope,
@@ -2730,7 +2970,7 @@ struct Index {
           }
           .id('big_img_quality_btn')
           .height(40)
-          .padding({ left: 15, right: 13 })
+          .padding({ left: 14, right: 12 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.videoCtrlBg(
             this.isBigImgGlassActive(),
@@ -2804,9 +3044,9 @@ struct Index {
             .borderStyle(BorderStyle.Solid)
             .borderColor('#4DFFFFFF')
             .textIconSpace(6)
-            .padding({ left: 18, right: 20, top: 8, bottom: 8 })
+            .padding({ left: 16, right: 18, top: 8, bottom: 8 })
             .userCancelEvent(true)
-            .enabled(!this.savingBigImg)
+            .enabled(!this.savingBigImg && !this.sharingBigImg)
             .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
               this.bigImgQualityMenuOpen = false;
               this.bigImgSaveMenuOpen = false;
@@ -2854,18 +3094,92 @@ struct Index {
               this.onLongPressSaveAllBigImgs();
             })
         )
+
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+            .fontSize(15)
+            .fontColor([Mat.videoCtrlIcon(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            )])
+          Text('分享')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .maxLines(1)
+            .maxFontScale(1.15)
+            .fontColor(Mat.videoCtrlFg(
+              this.isBigImgGlassActive(),
+              inScope,
+              this.materialQuality,
+              '#FFFFFF',
+              this.glassStrength
+            ))
+        }
+        .id('big_img_share_btn')
+        .accessibilityText('分享图片')
+        .height(40)
+        .padding({ left: 15, right: 16 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.videoCtrlBg(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          '#E6242936'
+        ))
+        .backgroundEffect(Mat.videoCtrlEffect(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .border(Mat.videoCtrlBorder(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality,
+          { width: 1, color: '#4DFFFFFF' },
+          this.glassStrength
+        ))
+        .shadow(Mat.videoCtrlShadow(
+          this.isBigImgGlassActive(),
+          inScope,
+          this.materialQuality
+        ))
+        .systemMaterial(Mat.videoCtrl(
+          this.isBigImgGlassActive(),
+          true,
+          inScope,
+          this.themeDark,
+          this.materialQuality,
+          this.glassStrength
+        ))
+        .alignItems(VerticalAlign.Center)
+        .opacity((this.savingBigImg || this.sharingBigImg) ? 0.55 : 1)
+        .enabled(!this.savingBigImg && !this.sharingBigImg)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .priorityGesture(
+          LongPressGesture({ repeat: false, duration: IMAGE_SHARE_LONG_PRESS_DURATION_MS })
+            .onAction(() => {
+              this.onLongPressShareAllBigImgs();
+            })
+        )
+        .onClick(() => {
+          this.onShareBigImgClick();
+        })
       }
       .alignItems(VerticalAlign.Center)
 
       if (this.bigImgBatchCount() > 1) {
-        Text('长按保存按钮或图片可保存全部 ' + String(this.bigImgBatchCount()) + ' 张原图')
+        Text('长按图片可保存或分享全部 ' + String(this.bigImgBatchCount()) + ' 张原图')
           .id('big_img_batch_hint')
           .fontSize(11)
           .fontColor('#D9FFFFFF')
           .padding({ left: 10, right: 10, top: 3, bottom: 3 })
           .borderRadius(Tokens.rPill)
           .backgroundColor('#66000000')
-          .opacity((this.savingBigImg || this.bigImgSaveMenuOpen || this.bigImgQualityMenuOpen) ? 0 : 1)
+          .opacity((this.savingBigImg || this.sharingBigImg || this.bigImgSaveMenuOpen || this.bigImgQualityMenuOpen) ? 0 : 1)
           .animation(Motion.fadeOpts(140, this.animationSpeed))
           .hitTestBehavior(HitTestMode.None)
       }
@@ -3171,7 +3485,7 @@ struct Index {
     .parallelGesture(
       PanGesture({ direction: PanDirection.Down, distance: 12 })
         .onActionStart((ev: GestureEvent) => {
-          if (this.bigImgClosing || this.savingBigImg || this.bigImgSwiping ||
+          if (this.bigImgClosing || this.savingBigImg || this.sharingBigImg || this.bigImgSwiping ||
             this.bigImgZoomed || this.bigImgPinching || this.bigImgPanning || this.bigImgVertPanned ||
             ev.fingerList.length >= 2) {
             return;

@@ -4,6 +4,7 @@ import {
   resolvePagePad,
   resolveReadingMaxWidth
 } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import {
@@ -4401,7 +4402,10 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.appContinueOn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_pip', 560),
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.appContinueOn = v; });
+                    AppCtx.syncMissionContinueState(v);
+                  }
                 })
               }
             }

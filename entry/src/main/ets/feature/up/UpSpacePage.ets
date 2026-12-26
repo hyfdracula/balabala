@@ -3292,12 +3292,53 @@ export struct UpSpacePage {
                 } else if (d.images.length > 0) {
                   Row({ space: 6 }) {
                     ForEach(d.images.slice(0, 3), (img: string, idx: number) => {
-                      Image(img)
-                        .width(86)
-                        .height(86)
-                        .borderRadius(Tokens.rSm)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
+                      Stack({ alignContent: Alignment.Center }) {
+                        Image(img)
+                          .id('hl_up_img_' + d.id + '_' + idx)
+                          .width(86)
+                          .height(86)
+                          .borderRadius(Tokens.rSm)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                        if (d.images.length > 3 && idx === 2) {
+                          Stack({ alignContent: Alignment.Center }) {
+                            Text('+' + (d.images.length - 3))
+                              .fontSize(13)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor('#FFFFFF')
+                          }
+                          .width(86)
+                          .height(86)
+                          .borderRadius(Tokens.rSm)
+                          .backgroundColor('#80000000')
+                        }
+                      }
+                      .width(86)
+                      .height(86)
+                      .onClick(() => {
+                        Haptics.tap();
+                        if (d.images.length === 1) {
+                          HeroTransition.openBigImage(
+                            this.getUIContext(),
+                            d.images[0],
+                            'hl_up_img_' + d.id + '_0',
+                            Tokens.rSm
+                          );
+                        } else {
+                          const nodeIds: string[] = [];
+                          const maxShown: number = Math.min(3, d.images.length);
+                          for (let k = 0; k < maxShown; k++) {
+                            nodeIds.push('hl_up_img_' + d.id + '_' + k);
+                          }
+                          HeroTransition.openBigImageGallery(
+                            this.getUIContext(),
+                            d.images,
+                            idx,
+                            nodeIds,
+                            Tokens.rSm
+                          );
+                        }
+                      })
                     }, (img: string, idx: number) => d.id + '_uimg_' + idx)
                   }
                   .width('100%')

@@ -114,12 +114,24 @@ function buildStoryCardFromPlayerParam(param: PlayerRouteParam): VideoCardItem {
   };
 }
 
+export function buildStoryRouteParamFromPlayerParam(param: PlayerRouteParam): StoryRouteParam {
+  const resumeMs: number | undefined =
+    (param.startMs !== undefined && Number.isFinite(param.startMs) && param.startMs >= 1000)
+      ? Math.floor(param.startMs)
+      : undefined;
+  return {
+    initialItems: [buildStoryCardFromPlayerParam(param)],
+    startIndex: 0,
+    initialResumeMs: resumeMs
+  };
+}
+
 /**
  * 强制以 LaunchMode.NEW_INSTANCE 压入播放页：
  * - 若上一次退场自定义转场仍在途，先温和收敛避免新旧转场叠帧触发系统复用或丢回调；
  * - 规避鸿蒙 Navigation 在默认 STANDARD 模式下复用刚退栈/缓存的同名 'player' NavDestination，
  *   杜绝退出视频后点击下一个视频仍进入上一个视频的问题；
- * - 当用户开启「所有视频默认进 Story 连刷（不限比例）」时，普通视频自动直达 Story 竖屏连刷页。
+ * - 当用户开启「所有视频默认进 Story 连刷（不限比例）」时，普通视频自动直达 Story 竖屏连刷页并透传续播进度。
  */
 export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRouteParam, animated: boolean = true): void {
   if (HeroTransition.isPopInFlight()) {
@@ -130,10 +142,7 @@ export function pushFreshPlayerRoute(stack: NavPathStack, param: PlayerRoutePara
   }
   if (shouldRedirectPlayerParamToStory(param)) {
     HeroTransition.clearPendingStorySource();
-    const sp: StoryRouteParam = {
-      initialItems: [buildStoryCardFromPlayerParam(param)],
-      startIndex: 0
-    };
+    const sp: StoryRouteParam = buildStoryRouteParamFromPlayerParam(param);
     pushFreshStoryRoute(stack, sp, animated);
     return;
   }

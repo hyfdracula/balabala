@@ -1,6 +1,6 @@
-import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want, wantConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { App, window } from '@kit.ArkUI';
+import { App, UIContext, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import { Adaptive } from '../common/Adaptive';
@@ -14,6 +14,15 @@ import {
   ParsedBiliLink,
   ShareRecordLike
 } from '../common/BiliLinkParser';
+import {
+  ContinuationLaunchPlan,
+  ContinuationPlayParams,
+  extractContinuationPlayParams,
+  populateContinueWantParams,
+  resolveContinuationLaunchPlan,
+  resolveWindowStageRestoreAction,
+  WindowStageRestoreAction
+} from '../common/ContinuationLifecyclePolicy';
 import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
@@ -56,6 +65,10 @@ export default class EntryAbility extends UIAbility {
   private incomingLinkSeq: number = 0;
   private shortlinkRetryTimer: number = -1;
   private coldLaunchIncomingPending: boolean = false;
+  private mainContentLoaded: boolean = false;
+  private windowLoadInFlight: boolean = false;
+  private windowStageGen: number = 0;
+  private expectSystemPageStackRestore: boolean = false;
 
   private clearShortlinkRetryTimer(): void {
     if (this.shortlinkRetryTimer >= 0) {
@@ -84,8 +97,8 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    hilog.info(0x0000, TAG, 'EntryAbility onCreate');
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(0x0000, TAG, 'EntryAbility onCreate launchReason=%{public}d', launchParam.launchReason);
     this.configureImageMemoryCache();
     AppCtx.bindAbility(this.context);
     PrefsStore.init(this.context);
@@ -109,6 +122,7 @@ export default class EntryAbility extends UIAbility {
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
     PrefsStore.syncRuntimeAppStorage(cfg);
     applyAccentColor(cfg.accentId);
+    AppCtx.syncMissionContinueState(cfg.appContinueOn);
 
     if (this.context.config !== undefined && this.context.config.colorMode !== undefined) {
       AppStorage.setOrCreate('sysDark',
@@ -116,11 +130,66 @@ export default class EntryAbility extends UIAbility {
     }
     reconcileAlternateIconStateAsync();
     this.coldLaunchIncomingPending = this.handleIncomingLink(want);
+    this.handleContinuationLaunch(want, launchParam, true);
   }
 
-  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    hilog.info(0x0000, TAG, 'EntryAbility onNewWant');
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(0x0000, TAG, 'EntryAbility onNewWant launchReason=%{public}d', launchParam.launchReason);
     this.handleIncomingLink(want);
+    this.handleContinuationLaunch(want, launchParam, false);
+  }
+
+  private handleContinuationLaunch(
+    want: Want,
+    launchParam: AbilityConstant.LaunchParam,
+    isColdStart: boolean
+  ): void {
+    const plan: ContinuationLaunchPlan = resolveContinuationLaunchPlan(
+      launchParam.launchReason,
+      isColdStart,
+      this.mainContentLoaded,
+      want.parameters
+    );
+    if (!plan.isContinuation) {
+      return;
+    }
+    hilog.info(
+      0x0000,
+      TAG,
+      'continuation launch cold=%{public}d loaded=%{public}d restore=%{public}d sysStack=%{public}d',
+      isColdStart ? 1 : 0,
+      this.mainContentLoaded ? 1 : 0,
+      plan.shouldCallRestoreWindowStage ? 1 : 0,
+      plan.expectSystemPageStackRestore ? 1 : 0
+    );
+    DiagLog.record(
+      'APP',
+      'continuation cold=' + (isColdStart ? '1' : '0') +
+        ' loaded=' + (this.mainContentLoaded ? '1' : '0') +
+        ' restore=' + (plan.shouldCallRestoreWindowStage ? '1' : '0') +
+        ' sysStack=' + (plan.expectSystemPageStackRestore ? '1' : '0')
+    );
+    if (plan.shouldSyncMissionContinueState) {
+      AppCtx.syncMissionContinueState(PrefsStore.settings().appContinueOn);
+    }
+    if (plan.shouldApplyThemeEarly) {
+      const cfg: AppSettings = PrefsStore.settings();
+      const sysDark: boolean = AppStorage.get<boolean>('sysDark') === true;
+      applyAccentColor(cfg.accentId);
+      applyTheme(cfg.themeMode, sysDark);
+    }
+    this.expectSystemPageStackRestore = plan.expectSystemPageStackRestore;
+    if (plan.shouldCallRestoreWindowStage) {
+      try {
+        this.context.restoreWindowStage(new LocalStorage());
+      } catch (err) {
+        const be: BusinessError = err as BusinessError;
+        this.expectSystemPageStackRestore = false;
+        hilog.error(0x0000, TAG, 'restoreWindowStage failed code=%{public}d msg=%{public}s',
+          be.code ?? -1, be.message ?? '');
+        DiagLog.record('ERR', 'restoreWindowStage code=' + String(be.code ?? -1));
+      }
+    }
   }
 
   onForeground(): void {
@@ -192,12 +261,18 @@ export default class EntryAbility extends UIAbility {
     if (active === undefined || active.bvid === '') {
       return AbilityConstant.OnContinueResult.MISMATCH;
     }
-    wantParam['balabala_continue_bvid'] = active.bvid;
-    wantParam['balabala_continue_cid'] = active.cid;
-    wantParam['balabala_continue_ms'] = active.progressMs;
-    wantParam['balabala_continue_title'] = active.title;
-    wantParam['balabala_continue_cover'] = active.cover;
-    wantParam['balabala_continue_owner'] = active.ownerName;
+    // 全站采用单页 Navigation（NavPathStack）而非多页 Router；显式关闭系统默认 Router 页面栈迁移，
+    // 统一交由目标端 onWindowStageRestore 初始化窗口并按接续参数直达播放页与断点进度。
+    wantParam[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false;
+    populateContinueWantParams(
+      wantParam,
+      active.bvid,
+      active.cid,
+      active.progressMs,
+      active.title,
+      active.cover,
+      active.ownerName
+    );
     return AbilityConstant.OnContinueResult.AGREE;
   }
 
@@ -235,7 +310,7 @@ export default class EntryAbility extends UIAbility {
     hilog.info(
       0x0000,
       TAG,
-      'dispatchIncomingLink seq=%{public}d kind=%{public}s bv=%{public}s aid=%{public}d ep=%{public}d ss=%{public}d room=%{public}d mid=%{public}d',
+      'dispatchIncomingLink seq=%{public}d kind=%{public}s bv=%{public}s aid=%{public}d ep=%{public}d ss=%{public}d room=%{public}d mid=%{public}d ms=%{public}d',
       seq,
       link.kind,
       link.bvid,
@@ -243,7 +318,8 @@ export default class EntryAbility extends UIAbility {
       link.epId,
       link.seasonId,
       link.roomId,
-      link.mid
+      link.mid,
+      link.startMs
     );
     DiagLog.record(
       'LINK',
@@ -384,30 +460,26 @@ export default class EntryAbility extends UIAbility {
     }
 
     // 1. 优先恢复跨设备接续播放
-    if (want.parameters !== undefined) {
-      const cBvid: Object | undefined = want.parameters['balabala_continue_bvid'];
-      if (typeof cBvid === 'string' && cBvid !== '') {
-        const cMs: number = Number(want.parameters['balabala_continue_ms'] ?? 0);
-        const cCid: number = Number(want.parameters['balabala_continue_cid'] ?? 0);
-        const seq: number = ++this.incomingLinkSeq;
-        const contLink: ParsedBiliLink = {
-          kind: 'video',
-          bvid: cBvid,
-          aid: bvToAv(cBvid),
-          cid: Number.isFinite(cCid) && cCid > 0 ? Math.floor(cCid) : 0,
-          pageIndex: 0,
-          startMs: Number.isFinite(cMs) && cMs > 0 ? Math.floor(cMs) : 0,
-          seasonId: 0,
-          epId: 0,
-          roomId: 0,
-          mid: 0,
-          articleId: '',
-          shortUrl: '',
-          sourceUri: 'continue://' + cBvid
-        };
-        this.dispatchParsedIncomingLink(contLink, seq);
-        return true;
-      }
+    const contParams: ContinuationPlayParams | null = extractContinuationPlayParams(want.parameters);
+    if (contParams !== null) {
+      const seq: number = ++this.incomingLinkSeq;
+      const contLink: ParsedBiliLink = {
+        kind: 'video',
+        bvid: contParams.bvid,
+        aid: bvToAv(contParams.bvid),
+        cid: contParams.cid,
+        pageIndex: 0,
+        startMs: contParams.startMs,
+        seasonId: 0,
+        epId: 0,
+        roomId: 0,
+        mid: 0,
+        articleId: '',
+        shortUrl: '',
+        sourceUri: 'continue://' + contParams.bvid
+      };
+      this.dispatchParsedIncomingLink(contLink, seq);
+      return true;
     }
 
     // 2. 外部哔哩哔哩链接（受「用 BalaBala 打开哔哩哔哩链接」开关控制；用户主动系统分享始终响应）
@@ -434,7 +506,7 @@ export default class EntryAbility extends UIAbility {
     return false;
   }
 
-  onWindowStageCreate(windowStage: window.WindowStage): void {
+  private attachWindowStageEvents(windowStage: window.WindowStage): void {
     AppCtx.bindAbility(this.context);
     this.detachWindowStageEvents();
     this.windowStageRef = windowStage;
@@ -472,14 +544,157 @@ export default class EntryAbility extends UIAbility {
       windowStage.on('windowStageEvent', stageCb);
     } catch (_we) {
     }
+  }
+
+  private hasMainWindowLoadedPage(win: window.Window): boolean {
+    try {
+      const ui: UIContext = win.getUIContext();
+      if (ui === undefined || ui === null) {
+        return false;
+      }
+      const stackSize: number = ui.getRouter().getStackSize();
+      if (Number.isFinite(stackSize) && stackSize > 0) {
+        return true;
+      }
+      const stateName: string = ui.getRouter().getState().name;
+      return typeof stateName === 'string' && stateName !== '';
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.expectSystemPageStackRestore = false;
+    this.attachWindowStageEvents(windowStage);
+    void this.setupWindowAndLoad(windowStage);
+  }
+
+  /**
+   * 鸿蒙跨设备应用接续（冷启动与热启动）及状态恢复的窗口回调：
+   * 系统在该路径下不会调用 onWindowStageCreate，必须在此接管窗口初始化与主页面加载，
+   * 否则冷启动接续时主窗口始终无 UIContent，永久卡在启动页。
+   */
+  onWindowStageRestore(windowStage: window.WindowStage): void {
+    hilog.info(
+      0x0000,
+      TAG,
+      'EntryAbility onWindowStageRestore loaded=%{public}d inFlight=%{public}d sysStack=%{public}d',
+      this.mainContentLoaded ? 1 : 0,
+      this.windowLoadInFlight ? 1 : 0,
+      this.expectSystemPageStackRestore ? 1 : 0
+    );
+    DiagLog.record(
+      'APP',
+      'onWindowStageRestore loaded=' + (this.mainContentLoaded ? '1' : '0') +
+        ' inFlight=' + (this.windowLoadInFlight ? '1' : '0') +
+        ' sysStack=' + (this.expectSystemPageStackRestore ? '1' : '0')
+    );
+    this.attachWindowStageEvents(windowStage);
+
+    let winHasPage: boolean = false;
+    if (!this.mainContentLoaded && this.expectSystemPageStackRestore) {
+      try {
+        const win: window.Window = windowStage.getMainWindowSync();
+        winHasPage = this.hasMainWindowLoadedPage(win);
+      } catch (_e) {
+        winHasPage = false;
+      }
+    }
+
+    const action: WindowStageRestoreAction = resolveWindowStageRestoreAction(
+      this.mainContentLoaded,
+      this.windowLoadInFlight,
+      this.expectSystemPageStackRestore,
+      winHasPage
+    );
+    const wasColdSystemRestored: boolean = !this.mainContentLoaded && this.expectSystemPageStackRestore && winHasPage;
+    this.expectSystemPageStackRestore = false;
+
+    if (action === 'skip_in_flight') {
+      return;
+    }
+    if (action === 'bind_existing_chrome') {
+      this.coldLaunchIncomingPending = false;
+      disposePendingColdLaunchSplash();
+      void this.configureRestoredWindowChrome(windowStage, wasColdSystemRestored);
+      return;
+    }
     void this.setupWindowAndLoad(windowStage);
   }
 
   onWindowStageDestroy(): void {
+    this.windowStageGen++;
+    this.mainContentLoaded = false;
+    this.windowLoadInFlight = false;
+    this.expectSystemPageStackRestore = false;
     this.detachWindowStageEvents();
   }
 
+  private async configureRestoredWindowChrome(
+    windowStage: window.WindowStage,
+    needsInitialLayoutSetup: boolean
+  ): Promise<void> {
+    const gen: number = this.windowStageGen;
+    try {
+      const win: window.Window = windowStage.getMainWindowSync();
+      this.mainContentLoaded = true;
+      AppCtx.bindWindow(win);
+      this.configureImageMemoryCache();
+
+      if (needsInitialLayoutSetup) {
+        SafeArea.preloadSavedInsets(this.context);
+        const sysDark: boolean = AppStorage.get<boolean>('sysDark') === true;
+        const cfg: AppSettings = PrefsStore.settings();
+        applyAccentColor(cfg.accentId);
+        applyTheme(cfg.themeMode, sysDark);
+        try {
+          win.setWindowBackgroundColor(Tokens.bg);
+        } catch (_e) {
+        }
+        SafeArea.attach(win);
+        const initTasks: Array<Promise<void>> = [
+          win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
+            hilog.error(0x0000, TAG, 'restore layoutFullScreen failed: %{public}s', JSON.stringify(e));
+          }),
+          win.setWindowSystemBarEnable(['status']).catch((e: BusinessError) => {
+            hilog.error(0x0000, TAG, 'restore barEnable failed: %{public}s', JSON.stringify(e));
+          })
+        ];
+        await Promise.all(initTasks);
+        if (gen !== this.windowStageGen) {
+          return;
+        }
+        await SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg, true);
+        if (gen !== this.windowStageGen) {
+          return;
+        }
+        SafeArea.refreshInsets(win);
+        SafeArea.syncWindowBackground(Tokens.bg, true);
+        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+      } else {
+        SafeArea.attach(win);
+        SafeArea.syncWindowBackground(
+          (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) ? '#000000' : Tokens.bg,
+          false
+        );
+        if (SafeArea.shouldHideSystemBars()) {
+          SafeArea.syncImmersiveBarsNow();
+        }
+        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+      }
+
+      Adaptive.attach(win);
+      DisplayScale.attachWindowStage(windowStage, win);
+      SafeArea.setKeyboardResize(win);
+    } catch (err) {
+      hilog.error(0x0000, TAG, 'configureRestoredWindowChrome failed: %{public}s', JSON.stringify(err));
+      DiagLog.record('ERR', 'restore chrome: ' + String(err));
+    }
+  }
+
   private async setupWindowAndLoad(windowStage: window.WindowStage): Promise<void> {
+    const gen: number = ++this.windowStageGen;
+    this.windowLoadInFlight = true;
     try {
       const win: window.Window = windowStage.getMainWindowSync();
       AppCtx.bindWindow(win);
@@ -508,16 +723,27 @@ export default class EntryAbility extends UIAbility {
         })
       ];
       await Promise.all(initTasks);
+      if (gen !== this.windowStageGen) {
+        return;
+      }
       await SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg, true);
+      if (gen !== this.windowStageGen) {
+        return;
+      }
       SafeArea.refreshInsets(win);
       Adaptive.attach(win);
 
       windowStage.loadContent('pages/Index', (err) => {
+        if (gen !== this.windowStageGen) {
+          return;
+        }
+        this.windowLoadInFlight = false;
         if (err.code) {
           hilog.error(0x0000, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
           DiagLog.record('ERR', 'loadContent code=' + String(err.code) + ' ' + err.message);
           return;
         }
+        this.mainContentLoaded = true;
         AppCtx.bindWindow(win);
         this.configureImageMemoryCache();
         SafeArea.attach(win);
@@ -528,6 +754,9 @@ export default class EntryAbility extends UIAbility {
         SafeArea.setKeyboardResize(win);
       });
     } catch (err) {
+      if (gen === this.windowStageGen) {
+        this.windowLoadInFlight = false;
+      }
       hilog.error(0x0000, TAG, 'window setup failed: %{public}s', JSON.stringify(err));
       DiagLog.record('ERR', 'window setup: ' + String(err));
     }
@@ -535,6 +764,10 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    this.windowStageGen++;
+    this.mainContentLoaded = false;
+    this.windowLoadInFlight = false;
+    this.expectSystemPageStackRestore = false;
     this.clearShortlinkRetryTimer();
     PrefsStore.flushRecentSeenImmediate();
     this.detachWindowStageEvents();

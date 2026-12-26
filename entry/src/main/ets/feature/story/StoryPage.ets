@@ -8,6 +8,7 @@ import {
 } from '../../common/AiContentLabel';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { buildActiveContinuePayload } from '../../common/ContinuationLifecyclePolicy';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -32,6 +33,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import {
+  ActiveContinuePayload,
   DanmakuItem,
   FavFolderItem,
   PlayStreamBundle,
@@ -651,6 +653,7 @@ export struct StoryPage {
   private longPressBaseIdx: number = 2;
   private longPressCurrentIdx: number = 2;
   private lastUiTimeSyncTs: number = 0;
+  private lastContinueSyncTs: number = 0;
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
   private panSeekStartOffsetX: number = 0;
@@ -2048,6 +2051,7 @@ export struct StoryPage {
           }
           if (this.pageActive && !this.isSeeking && !this.isPanSeeking) {
             this.maybeTickStoryHistory(itemId, ms);
+            this.syncActiveContinuePlay(ms, false);
             if (!this.heroActive) {
               this.checkStorySponsorAtMs(ms, false);
             }
@@ -3586,6 +3590,40 @@ export struct StoryPage {
     }
   }
 
+  private syncActiveContinuePlay(ms: number, force: boolean = false): void {
+    if (this.pageDisposed || !this.pageActive) {
+      return;
+    }
+    const nowTs: number = Date.now();
+    if (!force && (nowTs - this.lastContinueSyncTs) < 1500) {
+      return;
+    }
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur === null) {
+      return;
+    }
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    const bv: string = (slot !== null && slot.bvid !== '') ? slot.bvid : this.resolveItemBvid(cur);
+    const cid: number = (slot !== null && slot.cid > 0) ? slot.cid : (this.currentCid > 0 ? this.currentCid : cur.cid);
+    const durSec: number = (slot !== null && slot.durationMs > 0) ? Math.floor(slot.durationMs / 1000) : cur.duration;
+    const payload: ActiveContinuePayload | undefined = buildActiveContinuePayload(
+      bv,
+      cur.aid,
+      cid,
+      ms,
+      cur.title,
+      cur.cover,
+      cur.ownerName,
+      cur.ownerMid,
+      cur.ownerFace,
+      durSec
+    );
+    if (payload !== undefined) {
+      this.lastContinueSyncTs = nowTs;
+      AppStorage.setOrCreate('activeContinuePlay', payload);
+    }
+  }
+
   private activateSlide(idx: number, forceFresh: boolean = false): void {
     if (!this.pageActive || idx < 0 || idx >= this.items.length) {
       return;
@@ -3637,6 +3675,7 @@ export struct StoryPage {
     this.subCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000, targetItem.duration);
     this.sponsorCtrl.resetForSlide(subInitBv, subInitCid, targetItem.duration * 1000);
     this.onlineCtrl.resetForSlide(subInitBv, subInitCid);
+    this.syncActiveContinuePlay(existingSlot !== undefined ? Math.max(0, existingSlot.currentMs) : 0, true);
     if (subInitBv !== '' && subInitCid > 0) {
       this.loadStorySubtitlesForActive(subInitBv, subInitCid);
       this.loadStorySponsorForActive(subInitBv, subInitCid);
@@ -5172,6 +5211,7 @@ export struct StoryPage {
     }
     PrefsStore.flushLocalHistoryNow();
     PrefsStore.flushRecentSeenImmediate();
+    AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.pageActive = false;
     this.pageDisposed = true;
     this.pageTrans.unbind();
@@ -7607,6 +7647,7 @@ export struct StoryPage {
                       this.lastTouchX = tx;
                       this.lastTouchY = ty;
                       if (this.gestureHud.longPressBoosting) {
+                        const cfg: AppSettings = PrefsStore.settings();
                         const dy: number = ty - this.longPressStartY;
                         const swipeUnlock: boolean = this.isStorySwipeUnlockActive();
                         const vertRes: LongPressVerticalResult = playerComputeLongPressVerticalArm(
@@ -7624,28 +7665,31 @@ export struct StoryPage {
                           this.gestureHud.longPressLockArmed = vertRes.armed;
                           Haptics.tick();
                         }
-                        const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
-                          tx,
-                          this.longPressStartX,
-                          this.longPressBaseIdx,
-                          this.longPressCurrentIdx,
-                          STORY_SPEEDS,
-                          STORY_SPEED_STEP_VP,
-                          STORY_SPEED_HYSTERESIS_VP
-                        );
-                        this.longPressStartX = speedStep.nextAnchorX;
-                        const nextIdx: number = speedStep.nextIdx;
-                        if (nextIdx !== this.longPressCurrentIdx) {
-                          this.longPressCurrentIdx = nextIdx;
-                          const nextSp: number = STORY_SPEEDS[nextIdx];
-                          if (nextSp !== this.playbackSpeed) {
-                            this.playbackSpeed = nextSp;
-                            this.dmHitBridge.setPlaybackSpeed(nextSp);
-                            const ctrl: AvPlayerController | null = this.activeCtrl();
-                            if (ctrl !== null) {
-                              ctrl.setSpeed(nextSp);
+                        if (cfg.longPressSlideSpeed) {
+                          const speedStep: ClampedLongPressSpeedStep = playerComputeClampedLongPressSpeedStep(
+                            tx,
+                            this.longPressStartX,
+                            this.longPressBaseIdx,
+                            this.longPressCurrentIdx,
+                            STORY_SPEEDS,
+                            STORY_SPEED_STEP_VP,
+                            STORY_SPEED_HYSTERESIS_VP,
+                            cfg.longPressSlideSpeed
+                          );
+                          this.longPressStartX = speedStep.nextAnchorX;
+                          const nextIdx: number = speedStep.nextIdx;
+                          if (nextIdx !== this.longPressCurrentIdx) {
+                            this.longPressCurrentIdx = nextIdx;
+                            const nextSp: number = STORY_SPEEDS[nextIdx];
+                            if (nextSp !== this.playbackSpeed) {
+                              this.playbackSpeed = nextSp;
+                              this.dmHitBridge.setPlaybackSpeed(nextSp);
+                              const ctrl: AvPlayerController | null = this.activeCtrl();
+                              if (ctrl !== null) {
+                                ctrl.setSpeed(nextSp);
+                              }
+                              Haptics.tick();
                             }
-                            Haptics.tick();
                           }
                         }
                       }
@@ -8824,6 +8868,7 @@ export struct StoryPage {
       }
       this.syncKeepScreenOnState(true);
       this.mediaCtrl.onShown();
+      this.syncActiveContinuePlay(Math.max(0, this.currentMs), true);
       if (this.colorPlan.wantWideGamut) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
@@ -9030,6 +9075,7 @@ export struct StoryPage {
         return;
       }
       PrefsStore.flushRecentSeenImmediate();
+      AppStorage.setOrCreate('activeContinuePlay', undefined);
       this.needsRelationResyncOnShow = true;
       this.pageActive = false;
       this.setStoryScreenLocked(false, false);

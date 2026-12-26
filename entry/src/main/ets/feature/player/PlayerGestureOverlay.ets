@@ -7,6 +7,8 @@ import { Tokens } from '../../common/Tokens';
 import { VideoShotCache, VideoShotPreviewCanvas } from '../../core/player/VideoShotPreview';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import {
+  playerComputeLongPressHudHostHeight,
+  playerFormatLongPressHudHint,
   PlayerGestureHudModel,
   playerComputeZoomHudMetrics,
   ZoomHudMetrics
@@ -48,9 +50,17 @@ export struct PlayerSpeedHudOverlay {
     return (mode === 'slide_up' || mode === 'slide_down') ? mode : 'long_press';
   }
 
+  private isSlideSpeedEnabled(): boolean {
+    return this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true;
+  }
+
+  private isSlideUpLockEnabled(): boolean {
+    return this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideUpLock : true;
+  }
+
   private isSwipeUnlockActiveInLongPress(): boolean {
     return this.hud.longPressEnteredFromLocked &&
-      PrefsStore.settings().longPressSlideUpLock &&
+      this.isSlideUpLockEnabled() &&
       this.speedLockUnlockModeNow() !== 'long_press';
   }
 
@@ -86,7 +96,7 @@ export struct PlayerSpeedHudOverlay {
           .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
           .textShadow(HUD_TEXT_SHADOW)
       }
-      if (PrefsStore.settings().longPressSlideSpeed) {
+      if (this.isSlideSpeedEnabled()) {
         Row({ space: 6 }) {
           ForEach(LONG_SLIDE_SPEEDS, (sp: number) => {
             Text(sp + 'x')
@@ -100,7 +110,7 @@ export struct PlayerSpeedHudOverlay {
           }, (sp: number) => 'lps_' + sp)
         }
       }
-      if (PrefsStore.settings().longPressSlideUpLock) {
+      if (this.isSlideUpLockEnabled()) {
         Row({ space: 4 }) {
           SymbolGlyph((this.isSwipeUnlockActiveInLongPress() && this.speedLockUnlockModeNow() === 'slide_down')
             ? $r('sys.symbol.chevron_down')
@@ -109,14 +119,12 @@ export struct PlayerSpeedHudOverlay {
             .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
               : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true)])
-          Text(this.isSwipeUnlockActiveInLongPress()
-            ? (this.hud.longPressUnlockArmed
-              ? '已触发解锁区'
-              : ((PrefsStore.settings().longPressSlideSpeed ? '左右调速 · ' : '')
-                + (this.speedLockUnlockModeNow() === 'slide_down' ? '下滑取消锁定' : '上滑取消锁定')))
-            : (this.hud.longPressLockArmed
-              ? '已触发锁定区'
-              : (PrefsStore.settings().longPressSlideSpeed ? '左右调速 · 上滑锁定' : '上滑锁定')))
+          Text(playerFormatLongPressHudHint(
+            this.isSwipeUnlockActiveInLongPress(),
+            this.speedLockUnlockModeNow(),
+            this.isSwipeUnlockActiveInLongPress() ? this.hud.longPressUnlockArmed : this.hud.longPressLockArmed,
+            this.isSlideSpeedEnabled()
+          ))
             .fontSize(10.5)
             .fontColor((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
@@ -329,7 +337,7 @@ export struct PlayerSpeedHudOverlay {
             .barHeight('100%')
             .divider(null)
             .width(Math.min(280, Math.max(220, this.stageW - 24)))
-            .height(94)
+            .height(playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), this.isSlideUpLockEnabled()))
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None)

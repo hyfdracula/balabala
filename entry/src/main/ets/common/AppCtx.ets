@@ -1,4 +1,4 @@
-import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { AbilityConstant, bundleManager, common, Want } from '@kit.AbilityKit';
 import { display, promptAction, UIContext, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { DisplayScale } from './DisplayScale';
@@ -53,6 +53,22 @@ export class AppCtx {
 
   static abilityOrNull(): common.UIAbilityContext | null {
     return AppCtx.abilityCtx;
+  }
+
+  /** 同步鸿蒙系统任务级跨设备应用接续开关状态（EntryAbility 启动/接续与设置页实时切换共用） */
+  static syncMissionContinueState(enabled: boolean): void {
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityCtx;
+    if (ctx === null) {
+      return;
+    }
+    const state: AbilityConstant.ContinueState = enabled
+      ? AbilityConstant.ContinueState.ACTIVE
+      : AbilityConstant.ContinueState.INACTIVE;
+    try {
+      void ctx.setMissionContinueState(state).catch((_err: BusinessError) => {
+      });
+    } catch (_e) {
+    }
   }
 
   static ui(): UIContext | null {

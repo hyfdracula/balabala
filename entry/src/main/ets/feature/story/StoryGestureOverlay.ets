@@ -6,7 +6,11 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { Tokens } from '../../common/Tokens';
 import { VR_FOV_DEFAULT } from '../../core/player/VrController';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import { PlayerGestureHudModel } from '../player/PlayerGestureEngine';
+import {
+  playerComputeLongPressHudHostHeight,
+  playerFormatLongPressHudHint,
+  PlayerGestureHudModel
+} from '../player/PlayerGestureEngine';
 import { STORY_SPEEDS, storySpeedUnlockModeNow } from './StorySlideAndHelpers';
 
 const STORY_HUD_TEXT_SHADOW: Array<ShadowOptions> = [
@@ -38,6 +42,10 @@ export struct StorySpeedHudOverlay {
 
   private unlockModeNow(): string {
     return this.settingsRev >= 0 ? storySpeedUnlockModeNow() : 'long_press';
+  }
+
+  private isSlideSpeedEnabled(): boolean {
+    return this.settingsRev >= 0 ? PrefsStore.settings().longPressSlideSpeed : true;
   }
 
   private isSwipeUnlockActive(): boolean {
@@ -115,15 +123,17 @@ export struct StorySpeedHudOverlay {
           .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
           .textShadow(STORY_HUD_TEXT_SHADOW)
       }
-      Row({ space: 8 }) {
-        ForEach(STORY_SPEEDS, (sp: number) => {
-          Text(sp + 'x')
-            .fontSize(11)
-            .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.playbackSpeed === sp
-              ? Tokens.accent
-              : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
-        }, (sp: number) => 'ssp_' + sp)
+      if (this.isSlideSpeedEnabled()) {
+        Row({ space: 8 }) {
+          ForEach(STORY_SPEEDS, (sp: number) => {
+            Text(sp + 'x')
+              .fontSize(11)
+              .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.playbackSpeed === sp
+                ? Tokens.accent
+                : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
+          }, (sp: number) => 'ssp_' + sp)
+        }
       }
       Row({ space: 4 }) {
         SymbolGlyph((this.isSwipeUnlockActive() && this.unlockModeNow() === 'slide_down')
@@ -133,11 +143,12 @@ export struct StorySpeedHudOverlay {
           .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
             ? Tokens.accent
             : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true)])
-        Text(this.isSwipeUnlockActive()
-          ? (this.hud.longPressUnlockArmed
-            ? '已触发解锁区'
-            : ('左右调速 · ' + (this.unlockModeNow() === 'slide_down' ? '下滑取消锁定' : '上滑取消锁定')))
-          : (this.hud.longPressLockArmed ? '已触发锁定区' : '左右调速 · 上滑锁定'))
+        Text(playerFormatLongPressHudHint(
+          this.isSwipeUnlockActive(),
+          this.unlockModeNow(),
+          this.isSwipeUnlockActive() ? this.hud.longPressUnlockArmed : this.hud.longPressLockArmed,
+          this.isSlideSpeedEnabled()
+        ))
           .fontSize(10.5)
           .fontColor((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
             ? Tokens.accent
@@ -205,7 +216,7 @@ export struct StorySpeedHudOverlay {
             .barHeight('100%')
             .divider(null)
             .width(268)
-            .height(94)
+            .height(playerComputeLongPressHudHostHeight(this.isSlideSpeedEnabled(), true))
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None)

@@ -1412,3 +1412,154 @@ export function formatSubDialogSubtitle(count: number, hasMore: boolean): string
   }
   return '楼中楼完整对话';
 }
+
+// ============================================================================
+// Main Comment Channel & Sub-Reply Preview Hydration Policy (#630)
+// ============================================================================
+
+/**
+ * 判定主评论首屏是否应优先走 WBI 经典热度游标通道（`/x/v2/reply/wbi/main?next=0&ps=20&plat=1`）：
+ * - B 站 `/x/v2/reply/wbi/main` 在 `mode=3`（按热度）携带 `pagination_str` 时会命中 Web 端探索/个性化流，
+ *   导致约 50%~65% 的有回复主评论 `replies` 被服务端置 `null`（即使高赞热评也仅展示「共 x 条回复」），
+ *   同时混入低赞冷启动探索评论；
+ * - 改用同接口 WBI 签名经典 `next` 游标通道后，热度排序稳定且 96%~100% 保留服务端内嵌楼中楼预览；
+ * - 游客全评 gRPC（`useGuestGrpc`）、按时间排序（`mode=2`）及评论直达定位（`seekRpid`）维持原通道不变。
+ */
+export function shouldPreferWbiCursorForMainComments(
+  mode: number,
+  seekRpid: string,
+  useGuestGrpc: boolean
+): boolean {
+  return !useGuestGrpc && mode === 3 && seekRpid.trim() === '';
+}
+
+/**
+ * 结算 `tryWbiCursorMain` 首屏成功后的后续翻页游标源：
+ * - 若返回有效数字 `nextCursor > 0` 或无 `nextOffset`，保持 `'wbi_cursor'` 持续沿经典热度游标翻页；
+ * - 若服务端未返回数字 `nextCursor` 但给出了 `nextOffset`，平滑切至 `'wbi_main'`，避免第 2 页误跌回老接口。
+ */
+export function resolveWbiCursorInitialSource(nextCursor: number, nextOffset: string): string {
+  if (nextCursor > 0 || nextOffset.trim() === '') {
+    return 'wbi_cursor';
+  }
+  return 'wbi_main';
+}
+
+/**
+ * 检测按热度首屏是否存在服务端批量省略楼中楼预览的现象（降级走 `wbi_main` 时的第二道防线）：
+ * 当本页至少 3 条主评论存在回复（`replyCount > 0`），且其中半数及以上 `subReplies` 为空时返回 `true`。
+ */
+export function isHotPageSubPreviewDepleted(items: CommentItem[]): boolean {
+  let withReplies: number = 0;
+  let missingPreview: number = 0;
+  for (let i = 0; i < items.length; i++) {
+    const c: CommentItem = items[i];
+    if (c.replyCount > 0) {
+      withReplies += 1;
+      if (c.subReplies.length === 0) {
+        missingPreview += 1;
+      }
+    }
+  }
+  return withReplies >= 3 && (missingPreview * 2) >= withReplies;
+}
+
+/**
+ * 合并双通道主评论列表并按 `rpid` 去重：
+ * - 置顶评论（`isTop`）始终保持在顶部；
+ * - 同一 `rpid` 同时存在于主/副列表时，优先保留 `subReplies` 更完整的副本并合并 `isTop`/`upLiked`/`upReplied` 标记，
+ *   避免 `pagination_str` 返回的 `replies: null` 副本覆盖经典热度游标返回的有效楼中楼预览。
+ */
+export function mergeCommentListsPreferringSubReplies(
+  primary: CommentItem[],
+  secondary: CommentItem[]
+): CommentItem[] {
+  const bestByRpid: Map<string, CommentItem> = new Map<string, CommentItem>();
+  const register = (item: CommentItem): void => {
+    const existing: CommentItem | undefined = bestByRpid.get(item.rpid);
+    if (existing === undefined) {
+      bestByRpid.set(item.rpid, item);
+      return;
+    }
+    const mergedTop: boolean = existing.isTop || item.isTop;
+    const mergedUpOwner: boolean = existing.isUpOwner || item.isUpOwner;
+    const mergedUpLiked: boolean = existing.upLiked === true || item.upLiked === true;
+    const mergedUpReplied: boolean = existing.upReplied === true || item.upReplied === true;
+    const mergedReplyCount: number = Math.max(existing.replyCount, item.replyCount);
+    const chosen: CommentItem = item.subReplies.length > existing.subReplies.length ? item : existing;
+    const needsPatch: boolean =
+      (mergedTop && !chosen.isTop) ||
+      (mergedUpOwner && !chosen.isUpOwner) ||
+      (mergedUpLiked && chosen.upLiked !== true) ||
+      (mergedUpReplied && chosen.upReplied !== true) ||
+      mergedReplyCount > chosen.replyCount;
+    if (!needsPatch) {
+      bestByRpid.set(item.rpid, chosen);
+      return;
+    }
+    bestByRpid.set(item.rpid, {
+      rpid: chosen.rpid,
+      oid: chosen.oid,
+      type: chosen.type,
+      mid: chosen.mid,
+      uname: chosen.uname,
+      avatar: chosen.avatar,
+      level: chosen.level,
+      content: chosen.content,
+      likeCount: chosen.likeCount,
+      replyCount: mergedReplyCount,
+      isLiked: chosen.isLiked,
+      isDisliked: chosen.isDisliked,
+      ctime: chosen.ctime,
+      location: chosen.location,
+      isTop: mergedTop,
+      isUpOwner: mergedUpOwner,
+      subReplies: chosen.subReplies,
+      isGoods: chosen.isGoods,
+      images: chosen.images,
+      jumpLinks: chosen.jumpLinks,
+      upLiked: mergedUpLiked,
+      upReplied: mergedUpReplied,
+      sign: chosen.sign,
+      vipStatus: chosen.vipStatus,
+      officialVerify: chosen.officialVerify,
+      aiBotScore: chosen.aiBotScore,
+      aiBotReason: chosen.aiBotReason,
+      aiBotRuleHit: chosen.aiBotRuleHit,
+      rootRpid: chosen.rootRpid,
+      parentRpid: chosen.parentRpid,
+      dialogRpid: chosen.dialogRpid
+    });
+  };
+  for (let i = 0; i < primary.length; i++) {
+    register(primary[i]);
+  }
+  for (let i = 0; i < secondary.length; i++) {
+    register(secondary[i]);
+  }
+  const out: CommentItem[] = [];
+  const emitted: Set<string> = new Set<string>();
+  const emitTops = (list: CommentItem[]): void => {
+    for (let i = 0; i < list.length; i++) {
+      const best: CommentItem | undefined = bestByRpid.get(list[i].rpid);
+      if (best !== undefined && best.isTop && !emitted.has(best.rpid)) {
+        emitted.add(best.rpid);
+        out.push(best);
+      }
+    }
+  };
+  const emitNormals = (list: CommentItem[]): void => {
+    for (let i = 0; i < list.length; i++) {
+      const best: CommentItem | undefined = bestByRpid.get(list[i].rpid);
+      if (best !== undefined && !emitted.has(best.rpid)) {
+        emitted.add(best.rpid);
+        out.push(best);
+      }
+    }
+  };
+  emitTops(primary);
+  emitTops(secondary);
+  emitNormals(primary);
+  emitNormals(secondary);
+  return out;
+}
