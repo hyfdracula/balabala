@@ -194,6 +194,20 @@ import {
   storyShouldSwiperYieldToSideGesture,
   storyTwoFingerHoldBroken
 } from './StoryGestureRules';
+import {
+  STORY_PURE_PAUSED_HINT_TEXT,
+  StorySingleTapTimerAction,
+  StoryStageTapAction,
+  normalizeStoryTapMode,
+  storyPureModeEnterToast,
+  storyResolveSingleTapTimerAction,
+  storyResolveStageTapAction,
+  storyShouldShowCenterPlayOrb,
+  storyShouldShowTopBar,
+  storyShouldShowTopImmersiveBtn,
+  storyShouldSuppressSpeedLockedPill,
+  storyTapDoubleWindowMs
+} from './StoryTapModePolicy';
 import { StoryMediaControlController, StoryMediaQuickModel } from './StoryMediaControlController';
 import { PlayerVolumePanelHost, PlayerVolumePanelModel } from '../player/PlayerVolumePanelHost';
 import {
@@ -373,6 +387,7 @@ export struct StoryPage {
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
+  @StorageLink(StorageKeys.STORY_TAP_MODE) storyTapMode: string = PrefsStore.settings().storyTapMode;
   @StorageLink(StorageKeys.STORY_PURE_SHOW_DANMAKU) storyPureShowDanmaku: boolean = PrefsStore.settings().storyPureShowDanmaku;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
@@ -568,6 +583,7 @@ export struct StoryPage {
   private onWindowRotatingChange(): void {
     if (this.pageDisposed || this.windowRotating) {
       if (this.windowRotating) {
+        this.clearSingleTapTimer();
         this.resetTwoFingerImmersiveState();
         this.resetStorySideMediaDrag();
       }
@@ -740,6 +756,7 @@ export struct StoryPage {
   });
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
+  private lastCenterOrbResumeMs: number = 0;
   private twoFingerHoldTimer: number = -1;
   private activeFingerCount: number = 0;
   private twoFingerActive: boolean = false;
@@ -1313,7 +1330,7 @@ export struct StoryPage {
       this.stageW,
       this.activeSlideIsVr || this.activeSlideVrOn,
       this.playerQuickAudioBtn,
-      !(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)
+      storyShouldShowTopImmersiveBtn(this.storyTwoFingerImmersive, this.storyTapMode, this.storyHideImmersiveBtn)
     );
   }
 
@@ -2927,6 +2944,7 @@ export struct StoryPage {
    * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
    */
   private setPureImmersiveMode(on: boolean, fromGesture: boolean = false): void {
+    this.clearSingleTapTimer();
     if (this.pureImmersiveMode === on) {
       return;
     }
@@ -2946,9 +2964,7 @@ export struct StoryPage {
       this.moreSheetOpen = false;
       this.subtitleSheetOpen = false;
       SafeArea.enterImmersiveBars(this.immersiveBarToken);
-      Toast.playerInfo(this.storyTwoFingerImmersive
-        ? '纯净沉浸模式：双指长按、暂停或按返回键退出'
-        : '纯净沉浸模式：暂停或按返回键退出');
+      Toast.playerInfo(storyPureModeEnterToast(this.storyTapMode, this.storyTwoFingerImmersive));
     } else {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       Toast.playerInfo('已退出纯净沉浸模式');
@@ -3177,7 +3193,7 @@ export struct StoryPage {
       hasVrBtn: this.activeSlideIsVr || this.activeSlideVrOn,
       hasSubtitlePill: this.shouldShowStoryTopSubtitlePill(),
       hasAudioBtn: this.playerQuickAudioBtn,
-      hasImmersiveBtn: !(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)
+      hasImmersiveBtn: storyShouldShowTopImmersiveBtn(this.storyTwoFingerImmersive, this.storyTapMode, this.storyHideImmersiveBtn)
     });
   }
 
@@ -3800,6 +3816,7 @@ export struct StoryPage {
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.lastResumeTapMs = 0;
+    this.lastCenterOrbResumeMs = 0;
     this.danmakus = [];
     this.dmHitBridge.setItems([]);
     this.dmHitBridge.setTimeMs(0);
@@ -4016,14 +4033,18 @@ export struct StoryPage {
     }, 760);
   }
 
-  private resumeCurrentPlayback(): void {
+  private resumeCurrentPlayback(fromCenterOrb: boolean = false): void {
     this.clearSingleTapTimer();
     Haptics.tap();
     if (this.playError !== '') {
       this.activateSlide(this.currentIndex, true);
       return;
     }
-    this.lastResumeTapMs = Date.now();
+    const nowMs: number = Date.now();
+    this.lastResumeTapMs = nowMs;
+    if (fromCenterOrb) {
+      this.lastCenterOrbResumeMs = nowMs;
+    }
     const slot: StoryPlayerSlot | null = this.activeSlot();
     if (slot === null) {
       this.activateSlide(this.currentIndex, true);
@@ -4047,8 +4068,35 @@ export struct StoryPage {
     }
   }
 
+  private pauseCurrentPlayback(fromDoubleTap: boolean = false): void {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot === null) {
+      return;
+    }
+    slot.wantPlay = false;
+    this.isPlaying = false;
+    this.isBuffering = false;
+    slot.ctrl.pause();
+    if (fromDoubleTap && this.pureImmersiveMode && normalizeStoryTapMode(this.storyTapMode) === 'pure_toggle') {
+      Toast.playerInfo(STORY_PURE_PAUSED_HINT_TEXT);
+    }
+  }
+
   private handleStageTap(): void {
-    if (this.screenLocked) {
+    const action: StoryStageTapAction = storyResolveStageTapAction({
+      tapMode: this.storyTapMode,
+      screenLocked: this.screenLocked,
+      twoFingerBlocked: this.shouldBlockSingleFingerForTwoFinger(),
+      playError: this.playError,
+      isPlaying: this.isPlaying,
+      firstFrameReady: this.firstFrameReady,
+      isBuffering: this.isBuffering,
+      hasPendingSingleTap: this.singleTapTimer >= 0,
+      nowMs: Date.now(),
+      lastResumeTapMs: this.lastResumeTapMs,
+      lastCenterOrbResumeMs: this.lastCenterOrbResumeMs
+    });
+    if (action === 'toggle_lock_hint') {
       this.lockHintVisible = !this.lockHintVisible;
       if (this.lockHintVisible) {
         this.scheduleHideLockHint();
@@ -4057,58 +4105,55 @@ export struct StoryPage {
       }
       return;
     }
-    if (this.shouldBlockSingleFingerForTwoFinger()) {
+    if (action === 'ignore') {
       return;
     }
-    if (this.playError !== '') {
+    if (action === 'retry_error') {
       this.clearSingleTapTimer();
       Haptics.tap();
       this.activateSlide(this.currentIndex, true);
       return;
     }
-    // 暂停态单击任意舞台区域 0ms 立即续播（避免 220ms 延时被连点/双击点赞吞掉导致无法继续播放）
-    if (!this.isPlaying) {
-      if (!this.firstFrameReady && this.isBuffering) {
-        return;
-      }
-      if (Date.now() - this.lastResumeTapMs < 320) {
-        return;
-      }
-      this.resumeCurrentPlayback();
+    if (action === 'resume_immediate') {
+      this.resumeCurrentPlayback(false);
       return;
     }
-    // 刚恢复播放 320ms 内的第二次点击（如双击续播习惯）不误触重新暂停
-    if (Date.now() - this.lastResumeTapMs < 320) {
-      return;
-    }
-    if (this.singleTapTimer >= 0) {
-      // 220ms 内再次点击判定为双击点赞 + 飘心动画，取消单击暂停
+    if (action === 'double_like') {
       this.clearSingleTapTimer();
       Haptics.confirm();
       this.spawnHeartAt(this.lastTouchX, this.lastTouchY);
       this.toggleLikeCurrent(true);
       return;
     }
+    if (action === 'double_toggle_play_pause') {
+      this.clearSingleTapTimer();
+      if (this.isPlaying) {
+        Haptics.tap();
+        this.pauseCurrentPlayback(true);
+      } else if (this.firstFrameReady || !this.isBuffering) {
+        this.resumeCurrentPlayback(false);
+      }
+      return;
+    }
     this.singleTapTimer = setTimeout(() => {
       this.singleTapTimer = -1;
-      Haptics.tap();
-      if (this.playError !== '') {
+      const timerAction: StorySingleTapTimerAction = storyResolveSingleTapTimerAction(this.storyTapMode, this.playError);
+      if (timerAction === 'retry_error') {
+        Haptics.tap();
         this.activateSlide(this.currentIndex, true);
         return;
       }
-      const slot: StoryPlayerSlot | null = this.activeSlot();
-      if (slot !== null) {
-        const wantPlay: boolean = !this.isPlaying;
-        if (wantPlay) {
-          this.resumeCurrentPlayback();
-        } else {
-          slot.wantPlay = false;
-          this.isPlaying = false;
-          this.isBuffering = false;
-          slot.ctrl.pause();
-        }
+      if (timerAction === 'toggle_pure_immersive') {
+        this.setPureImmersiveMode(!this.pureImmersiveMode, true);
+        return;
       }
-    }, 220);
+      Haptics.tap();
+      if (this.isPlaying) {
+        this.pauseCurrentPlayback(false);
+      } else {
+        this.resumeCurrentPlayback(false);
+      }
+    }, storyTapDoubleWindowMs(this.storyTapMode));
   }
 
   private onDanmakuSettingsRev(): void {
@@ -7113,7 +7158,7 @@ export struct StoryPage {
       .backgroundColor(Color.Transparent)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
       .onClick(() => {
-        this.resumeCurrentPlayback();
+        this.resumeCurrentPlayback(true);
       })
     } else {
       Stack({ alignContent: Alignment.Center }) {
@@ -7134,7 +7179,7 @@ export struct StoryPage {
       .systemMaterial(this.sCtrlMaterial(inScope))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
       .onClick(() => {
-        this.resumeCurrentPlayback();
+        this.resumeCurrentPlayback(true);
       })
     }
   }
@@ -7475,8 +7520,8 @@ export struct StoryPage {
             })
           }
 
-          // 纯净沉浸图标按钮（默认常驻；开启双指长按切换沉浸且手动勾选隐藏按钮时收起，暂停后仍保留「退出纯净」兜底）
-          if (!(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)) {
+          // 纯净沉浸图标按钮（默认常驻；启用单击纯净或双指长按并手动勾选隐藏按钮时收起，暂停或单击/返回键仍可退出）
+          if (storyShouldShowTopImmersiveBtn(this.storyTwoFingerImmersive, this.storyTapMode, this.storyHideImmersiveBtn)) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.eye_slash'))
                 .fontSize(this.storyCtrlMetrics().topActionIcon)
@@ -7778,6 +7823,7 @@ export struct StoryPage {
       sponsorBadgeText: this.playbackRev >= 0 && this.sponsorModel.segments.length >= 0 && this.sponsorModel.draftStartSec >= -1
         ? this.sponsorCtrl.moreBadgeText() : '',
       screenLocked: this.screenLocked,
+      pureImmersiveMode: this.pureImmersiveMode,
       bottomInset: this.bottomInset,
       onBrightnessChange: (pct: number, mode: SliderChangeMode) => {
         this.mediaCtrl.onBrightnessSliderChange(pct, mode);
@@ -7814,6 +7860,7 @@ export struct StoryPage {
       onOpenSubtitle: () => { this.moreSheetOpen = false; this.subtitleSheetOpen = true; },
       onOpenSponsor: () => { this.moreSheetOpen = false; this.sponsorSheetOpen = true; },
       onToggleScreenLock: () => { this.setStoryScreenLocked(!this.screenLocked, true); },
+      onTogglePureImmersive: () => { this.moreSheetOpen = false; this.setPureImmersiveMode(!this.pureImmersiveMode); },
       onToggleAutoNext: (enabled: boolean) => { setNotInterestedAutoNextPref(enabled); },
       onSelectNotInterested: (reason: VideoNotInterestedReason) => { this.handleStoryNotInterested(reason); }
     })
@@ -8516,6 +8563,7 @@ export struct StoryPage {
                           if (this.twoFingerTriggered) {
                             return;
                           }
+                          this.clearSingleTapTimer();
                           this.resetStorySideMediaDrag();
                           this.storyPinching = true;
                           this.clearTwoFingerHoldTimer();
@@ -8647,6 +8695,7 @@ export struct StoryPage {
                             if (this.twoFingerTriggered) {
                               return;
                             }
+                            this.clearSingleTapTimer();
                             this.storyPinching = true;
                             this.clearTwoFingerHoldTimer();
                             const slot: StoryPlayerSlot | null = this.activeSlot();
@@ -8684,8 +8733,17 @@ export struct StoryPage {
                     })
                 }
 
-                // 暂停大播放按钮（受「暂停时显示中央暂停图标」开关控制；跟随画面中心挂载并绑定点击，点按 0ms 立即续播）
-                if (idx === this.currentIndex && !this.screenLocked && this.centerPlayBtn && !this.isPlaying && !this.isBuffering && this.playError === '') {
+                // 暂停大播放按钮（受「暂停时显示中央暂停图标」与类官方纯净态规则控制；点按 0ms 立即续播）
+                if (storyShouldShowCenterPlayOrb(
+                  idx === this.currentIndex,
+                  this.screenLocked,
+                  this.centerPlayBtn,
+                  this.isPlaying,
+                  this.isBuffering,
+                  this.playError,
+                  this.pureImmersiveMode,
+                  this.storyTapMode
+                )) {
                   if (!this.centerPlayBtnMinimal && !this.isStoryMinimalChrome() && this.useNativeStoryCtrlGlass()) {
                     WithTheme({ colorMode: ThemeColorMode.DARK }) {
                       Tabs({ barPosition: BarPosition.End }) {
@@ -9124,7 +9182,7 @@ export struct StoryPage {
           speedBeforeBoost: this.speedBeforeBoost,
           stageW: this.storyViewportWidth(),
           topPad: storyComputeSpeedHudTopPad(this.topInset, this.hasStoryTopSecondRow(), this.hasStoryVrRow()),
-          suppressLockedPill: (this.pureImmersiveMode || this.screenLocked) && this.isPlaying,
+          suppressLockedPill: storyShouldSuppressSpeedLockedPill(this.pureImmersiveMode, this.screenLocked, this.isPlaying, this.storyTapMode),
           useNativeGlass: this.useNativeStoryCtrlGlass(),
           immersiveActive: this.isStoryControlsImmersiveActive(),
           themeDark: this.themeDark,
@@ -9138,7 +9196,7 @@ export struct StoryPage {
         })
 
         // 顶部返回按钮与右上角弹幕设置/清晰度/纯净沉浸控制栏（支持可选沉浸光感，默认原始黑色模糊）
-        if (!this.screenLocked && (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '')) {
+        if (storyShouldShowTopBar(this.screenLocked, this.pureImmersiveMode, this.isPlaying, this.playError, this.storyTapMode)) {
           if (this.useNativeStoryCtrlGlass()) {
             WithTheme({ colorMode: ThemeColorMode.DARK }) {
               Tabs({ barPosition: BarPosition.End }) {

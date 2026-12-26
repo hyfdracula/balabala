@@ -160,6 +160,7 @@ import {
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentJumpMatch,
+  resolveDetailCommentSectionTopY,
   resolveDetailCommentWindow,
   resolveMainCommentFirstPageState,
   resolveMainCommentFooterKind,
@@ -373,8 +374,11 @@ export struct ArticleDetailPage {
   private pageScroller: Scroller = new Scroller();
   private scrollViewH: number = 0;
   private scrollContentH: number = 0;
+  private commentSectionWrapperY: number = 0;
+  private commentListOffsetInSectionY: number = 0;
   private commentsSectionTopY: number = 0;
   private lastCommentWindowScrollY: number = -1;
+  private lastMeasuredWinWidthVp: number = 0;
   private measuredCommentH: Map<string, number> = new Map<string, number>();
   private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
@@ -868,6 +872,18 @@ export struct ArticleDetailPage {
     return this.comments.slice(w.startIdx, w.endIdx);
   }
 
+  private updateCommentsSectionTopY(): void {
+    const nextTopY: number = resolveDetailCommentSectionTopY(
+      this.commentSectionWrapperY,
+      this.commentListOffsetInSectionY,
+      420
+    );
+    if (Math.abs(nextTopY - this.commentsSectionTopY) >= 4) {
+      this.commentsSectionTopY = nextTopY;
+      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+    }
+  }
+
   private syncArticleCommentWindow(scrollY: number, force: boolean): void {
     const total: number = this.comments.length;
     if (total === 0) {
@@ -878,7 +894,13 @@ export struct ArticleDetailPage {
       this.lastCommentWindowScrollY = 0;
       return;
     }
-    if (!force && this.lastCommentWindowScrollY >= 0 && Math.abs(scrollY - this.lastCommentWindowScrollY) < 96) {
+    const widthChanged: boolean = this.lastMeasuredWinWidthVp > 0 &&
+      Math.abs(this.winWidthVp - this.lastMeasuredWinWidthVp) >= 24;
+    if (widthChanged) {
+      this.measuredCommentH.clear();
+    }
+    this.lastMeasuredWinWidthVp = this.winWidthVp;
+    if (!force && !widthChanged && this.lastCommentWindowScrollY >= 0 && Math.abs(scrollY - this.lastCommentWindowScrollY) < 96) {
       return;
     }
     this.lastCommentWindowScrollY = scrollY;
@@ -898,7 +920,12 @@ export struct ArticleDetailPage {
       }
     }
     const vh: number = this.scrollViewH > 120 ? this.scrollViewH : (this.winHeightVp > 120 ? this.winHeightVp : 844);
-    const estTop: number = this.commentsSectionTopY > 0 ? this.commentsSectionTopY : 420;
+    const estTop: number = resolveDetailCommentSectionTopY(
+      this.commentSectionWrapperY,
+      this.commentListOffsetInSectionY,
+      420
+    );
+    this.commentsSectionTopY = estTop;
     const next: ViewportWindowSlice = resolveDetailCommentWindow(
       heights,
       this.mainCommentBox().listSpace,
@@ -1077,6 +1104,10 @@ export struct ArticleDetailPage {
   private async loadArticle(): Promise<void> {
     this.loading = true;
     this.errorMsg = '';
+    this.commentSectionWrapperY = 0;
+    this.commentListOffsetInSectionY = 0;
+    this.commentsSectionTopY = 0;
+    this.lastCommentWindowScrollY = -1;
     const cleanId: string = this.param.id.replace(/^cv/i, '').trim();
     if (cleanId === '') {
       this.errorMsg = '无效的专栏或图文 ID';
@@ -3307,13 +3338,14 @@ export struct ArticleDetailPage {
                     Blank().height(this.resolveArticleCommentWindow().bottomSpacerVp)
                   }
                   }
+                  .id('article_comment_list')
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)
                   .onAreaChange((_o: Area, n: Area) => {
                     const y: number = Number(n.position.y);
-                    if (Number.isFinite(y) && y > 0 && Math.abs(y - this.commentsSectionTopY) >= 8) {
-                      this.commentsSectionTopY = y;
-                      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
+                    if (Number.isFinite(y) && y >= 0 && Math.abs(y - this.commentListOffsetInSectionY) >= 4) {
+                      this.commentListOffsetInSectionY = y;
+                      this.updateCommentsSectionTopY();
                     }
                   })
 
@@ -3325,7 +3357,15 @@ export struct ArticleDetailPage {
                   })
                   }
                 }
+                .id('article_comment_section')
                 .width('100%')
+                .onAreaChange((_o: Area, n: Area) => {
+                  const y: number = Number(n.position.y);
+                  if (Number.isFinite(y) && y > 0 && Math.abs(y - this.commentSectionWrapperY) >= 4) {
+                    this.commentSectionWrapperY = y;
+                    this.updateCommentsSectionTopY();
+                  }
+                })
               }
 
               Blank().height((this.commentOid !== '' && !this.commentClosed) ? (this.bottomInset + 86) : (this.bottomInset + 20))
@@ -3348,14 +3388,16 @@ export struct ArticleDetailPage {
           .onAreaChange((_oldArea: Area, newArea: Area) => {
             const h: number = Number(newArea.height);
             if (Number.isFinite(h) && h > 0) {
+              const changed: boolean = Math.abs(h - this.scrollViewH) >= 4;
               this.scrollViewH = h;
-              this.syncArticleCommentWindow(this.currentArticleScrollY(), false);
+              this.syncArticleCommentWindow(this.currentArticleScrollY(), changed);
             }
           })
           .onDidScroll(() => {
             this.checkArticleCommentsAutoLoad(false);
           })
           .onScrollStop(() => {
+            this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
             this.checkArticleCommentsAutoLoad(false);
           })
           .onScrollEdge((side: Edge) => {

@@ -58,6 +58,15 @@ import {
   storyCardHeroStatusSubtitle,
   storyCardHeroToggleToast
 } from './StoryCardHeroPolicy';
+import {
+  STORY_TAP_MODES,
+  STORY_TAP_MODE_DEFAULT,
+  StoryTapMode,
+  normalizeStoryTapMode,
+  storyMorePureModeSubtitle,
+  storyTapModeChipLabel,
+  storyTapModeSwitchToast
+} from './StoryTapModePolicy';
 import { StoryMediaQuickModel } from './StoryMediaControlController';
 
 /** Story 抽屉快捷「加入稍后再看」（向后兼容导出） */
@@ -134,6 +143,7 @@ export struct StoryMoreSheetView {
   @Prop sponsorStatusText: string = '';
   @Prop sponsorBadgeText: string = '';
   @Prop screenLocked: boolean = false;
+  @Prop pureImmersiveMode: boolean = false;
   @Prop bottomInset: number = 0;
 
   onBrightnessChange: (pctValue: number, mode: SliderChangeMode) => void = () => {};
@@ -151,6 +161,7 @@ export struct StoryMoreSheetView {
   onOpenSleepTimer: () => void = () => {};
   onCaptureVideoFrame: () => void = () => {};
   onToggleScreenLock: () => void = () => {};
+  onTogglePureImmersive: () => void = () => {};
   onToggleAutoNext: (enabled: boolean) => void = () => {};
   onSelectNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
 
@@ -160,6 +171,8 @@ export struct StoryMoreSheetView {
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink(StorageKeys.PLAYBACK_REV) playbackRev: number = 0;
   @StorageLink(StorageKeys.STORY_COMPLETE_MODE) storyCompleteMode: string = STORY_COMPLETE_MODE_DEFAULT;
+  @StorageLink(StorageKeys.STORY_TAP_MODE) storyTapMode: string = STORY_TAP_MODE_DEFAULT;
+  @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = false;
   @StorageLink(StorageKeys.WATCH_LATER_REV) watchLaterRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @StorageLink(StorageKeys.VERTICAL_LANDSCAPE_FS_BTN) verticalLandscapeFsBtn: boolean = VERTICAL_LANDSCAPE_FS_BTN_DEFAULT;
@@ -665,6 +678,41 @@ export struct StoryMoreSheetView {
           })
 
           Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.eye_slash'))
+              .fontSize(17)
+              .fontColor([Tokens.accent])
+            Column({ space: 1 }) {
+              Text('纯净沉浸模式')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text(storyMorePureModeSubtitle(this.pureImmersiveMode, this.storyTapMode, this.storyTwoFingerImmersive))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.pureImmersiveMode ? '退出纯净' : '进入纯净')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+          }
+          .id('story_more_pure_mode_btn')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onTogglePureImmersive();
+          })
+
+          Row({ space: 10 }) {
             SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
               .fontSize(17)
               .fontColor([Tokens.accent])
@@ -810,6 +858,56 @@ export struct StoryMoreSheetView {
             .width('100%')
           }
           .id('story_more_ctrl_scale_row')
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 6 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.hand_tap'))
+                  .fontSize(15)
+                  .fontColor([Tokens.accent])
+                Text('点击手势')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .alignItems(VerticalAlign.Center)
+              Blank()
+              Text(storyTapModeChipLabel(this.storyTapMode))
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(STORY_TAP_MODES, (mode: StoryTapMode) => {
+                Text(storyTapModeChipLabel(mode))
+                  .id('story_more_tap_mode_' + mode)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeStoryTapMode(this.storyTapMode) === mode ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeStoryTapMode(this.storyTapMode) === mode ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeStoryTapMode(this.storyTapMode) === mode ? Tokens.accent : Tokens.surface)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    PrefsStore.setStoryTapMode(mode);
+                    Toast.playerInfo(storyTapModeSwitchToast(mode));
+                  })
+              }, (mode: StoryTapMode) => 'sttap_' + mode)
+            }
+            .width('100%')
+          }
+          .id('story_more_tap_mode_row')
           .width('100%')
           .padding({ left: 12, right: 12, top: 10, bottom: 6 })
           .borderRadius(Tokens.rMd)

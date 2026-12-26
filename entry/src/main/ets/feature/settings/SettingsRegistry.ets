@@ -84,7 +84,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
-      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 两侧亮音与双指沉浸、智感握姿' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 单击纯净与两侧亮音、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
     ]
   },
@@ -1068,6 +1068,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'gesture'
   },
   {
+    id: 'sr_story_tap_mode',
+    title: 'Story 点击手势（单击进入/退出纯净模式 · 双击暂停/播放 · 单手友好）',
+    simpleTitle: 'Story 点击手势（单击纯净 / 双击暂停）',
+    subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷（亦可直接在 Story 更多操作切换）',
+    keywords: 'Story story 竖屏 竖屏模式 竖屏纯净 竖屏纯净模式 连刷 纯净 纯净模式 纯净沉浸 沉浸 单击纯净 单击进入纯净 单击退出纯净 单击隐藏 单击显隐 双击暂停 双击播放 双击暂停播放 单手 单手操作 单手纯净 单手纯净模式 类官方 官方逻辑 点击手势 竖屏点击 竖屏手势 双击点赞 飘心 眼睛按钮 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'story_gesture',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
     id: 'sr_story_side_vertical_gesture',
     title: 'Story 两侧竖滑调亮度/音量（竖屏视频亮度与音量调节）',
     subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',
@@ -1080,9 +1092,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_story_two_finger_immersive',
-    title: 'Story 双指长按切换纯净沉浸（保留原按钮 / 可选隐藏顶部按钮）',
+    title: 'Story 双指长按切换纯净沉浸（可与单击纯净 / 顶部按钮并存，支持隐藏顶部按钮）',
     subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',
-    keywords: 'Story story 竖屏 连刷 沉浸 纯净沉浸 纯净 双指 双指长按 长按 眼睛 沉浸按钮 隐藏沉浸按钮 手势',
+    keywords: 'Story story 竖屏 连刷 沉浸 纯净沉浸 纯净 纯净模式 双指 双指长按 长按 眼睛 沉浸按钮 隐藏沉浸按钮 单击纯净 手势',
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'story_gesture',

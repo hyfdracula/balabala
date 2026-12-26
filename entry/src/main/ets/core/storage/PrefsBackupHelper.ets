@@ -10,6 +10,7 @@ import {
   AudioQueueWindowSlice,
   sliceAudioQueueWindow
 } from '../player/AudioResumeRules';
+import { normalizeAudioLoopMode } from '../player/AudioLoopModeRules';
 import { normalizeDynLotteryFilterMode } from '../filter/DynamicLotteryRules';
 import {
   AppSettings,
@@ -260,7 +261,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'danmakuOpacity', 'danmakuFontScale', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerNonFsFillAdaptive', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'openBiliLinks', 'clipboardLinkPrompt',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity'
 ];
 
@@ -1170,7 +1171,7 @@ export function parseAudioQueueSnapshotJson(raw: string): AudioQueueSnapshot | n
       queue: snap.queue,
       index: typeof snap.index === 'number' ? Math.max(0, Math.min(snap.queue.length - 1, Math.floor(snap.index))) : 0,
       positionMs: typeof snap.positionMs === 'number' && snap.positionMs > 0 ? Math.floor(snap.positionMs) : 0,
-      loopMode: (snap.loopMode === 'single' || snap.loopMode === 'random' || snap.loopMode === 'list') ? snap.loopMode : 'list',
+      loopMode: normalizeAudioLoopMode(snap.loopMode),
       speed: typeof snap.speed === 'number' && snap.speed >= 0.5 && snap.speed <= 2.0 ? snap.speed : 1.0,
       videoReturnMode: snap.videoReturnMode === true ? true : undefined,
       durationMs: parsedDurMs > 0 ? parsedDurMs : undefined
@@ -1189,7 +1190,7 @@ export function serializeAudioQueueSnapshot(snap: AudioQueueSnapshot): string {
     queue: win.queue,
     index: win.index,
     positionMs: Math.max(0, Math.floor(snap.positionMs)),
-    loopMode: snap.loopMode,
+    loopMode: normalizeAudioLoopMode(snap.loopMode),
     speed: snap.speed,
     videoReturnMode: snap.videoReturnMode === true ? true : undefined,
     durationMs: cleanDurMs > 0 ? cleanDurMs : undefined

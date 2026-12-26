@@ -23,6 +23,17 @@ import {
   volumeSlideSensitivityShortLabel,
   volumeSlideSensitivityToastText
 } from '../player/PlayerVolumeRules';
+import {
+  StoryTapMode,
+  normalizeStoryTapMode,
+  storyGestureHelpImmersiveSummary,
+  storyHasGestureImmersiveEntry,
+  storyTapModeOptionDesc,
+  storyTapModeOptionLabel,
+  storyTapModeSettingSubtitle,
+  storyTapModeShortLabel,
+  storyTapModeSwitchToast
+} from '../story/StoryTapModePolicy';
 import { LongPressHudConfigSheet } from './LongPressHudConfigSheet';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsToast } from './SettingsSearchRules';
@@ -145,6 +156,19 @@ const SPEED_LOCK_UNLOCK_OPTS: PickOption[] = [
   { id: 'long_press', label: '长按松手取消（默认）', desc: '保留原有交互：锁定倍速后再次长按松手即可恢复原倍速，上滑可重新锁定' },
   { id: 'slide_up', label: '长按上滑取消锁定', desc: '与上滑锁速逻辑动效一致：锁定倍速后长按上滑松手恢复原倍速，仅长按左右滑仍保持锁定' },
   { id: 'slide_down', label: '长按下滑取消锁定', desc: '与上滑锁速对称的反向动效：锁定倍速后长按下滑松手恢复原倍速，仅长按左右滑仍保持锁定' }
+];
+
+const STORY_TAP_MODE_OPTS: PickOption[] = [
+  {
+    id: 'classic',
+    label: storyTapModeOptionLabel('classic'),
+    desc: storyTapModeOptionDesc('classic')
+  },
+  {
+    id: 'pure_toggle',
+    label: storyTapModeOptionLabel('pure_toggle'),
+    desc: storyTapModeOptionDesc('pure_toggle')
+  }
 ];
 
 function optLabel(opts: PickOption[], id: string): string {
@@ -481,6 +505,24 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'storyTapMode') {
+      OptionSheetContent({
+        title: 'Story 竖屏点击手势',
+        options: STORY_TAP_MODE_OPTS,
+        selectedId: normalizeStoryTapMode(this.cfg.storyTapMode),
+        onPick: (id: string) => {
+          const nextMode: StoryTapMode = normalizeStoryTapMode(id);
+          this.save((c: AppSettings) => {
+            c.storyTapMode = nextMode;
+            if (!storyHasGestureImmersiveEntry(c.storyTwoFingerImmersive, nextMode)) {
+              c.storyHideImmersiveBtn = false;
+            }
+          }, false);
+          this.sheetOpen = false;
+          Toast.ok(storyTapModeSwitchToast(nextMode));
+        }
+      })
+        .id('settings_gesture_story_tap_mode_sheet')
     } else if (this.sheetKind === 'pinchFullscreen') {
       OptionSheetContent({
         title: '双指放大进退全屏',
@@ -1071,6 +1113,18 @@ export struct SettingsGesturePage {
               .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_story', n); })
 
             Column() {
+              SettingsLinkRow({
+                icon: $r('sys.symbol.hand_tap'),
+                title: 'Story 点击手势',
+                subtitle: storyTapModeSettingSubtitle(this.cfg.storyTapMode),
+                valueText: storyTapModeShortLabel(this.cfg.storyTapMode),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_story', 520),
+                onTap: () => { this.openSheet('storyTapMode'); }
+              })
+                .id('settings_story_tap_mode')
+              SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.slider_horizontal_2'),
                 title: 'Story 两侧竖滑调亮度/音量',
@@ -1099,32 +1153,34 @@ export struct SettingsGesturePage {
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => {
                     c.storyTwoFingerImmersive = v;
-                    if (!v) {
+                    if (!storyHasGestureImmersiveEntry(v, c.storyTapMode)) {
                       c.storyHideImmersiveBtn = false;
                     }
                   }, false);
                 }
               })
+                .id('settings_story_two_finger_immersive')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.eye_slash'),
                 title: '隐藏 Story 顶部沉浸按钮',
-                subtitle: !this.cfg.storyTwoFingerImmersive
-                  ? '需先开启上方「Story 双指长按切换纯净沉浸」后才可隐藏顶部眼睛按钮'
-                  : '默认保留顶部按钮与双指长按并存；开启后隐藏右上角眼睛按钮（暂停与返回键仍可退出纯净模式）',
-                isOn: this.cfg.storyTwoFingerImmersive && this.cfg.storyHideImmersiveBtn,
-                disabled: !this.cfg.storyTwoFingerImmersive,
+                subtitle: !storyHasGestureImmersiveEntry(this.cfg.storyTwoFingerImmersive, this.cfg.storyTapMode)
+                  ? '需先将上方「Story 点击手势」切为「单击纯净 / 双击暂停」或开启「Story 双指长按切换纯净沉浸」后才可隐藏顶部眼睛按钮'
+                  : '默认保留顶部按钮与手势并存；开启后隐藏右上角眼睛按钮（通过单击/双指长按或返回键仍可随时进出纯净模式）',
+                isOn: storyHasGestureImmersiveEntry(this.cfg.storyTwoFingerImmersive, this.cfg.storyTapMode) && this.cfg.storyHideImmersiveBtn,
+                disabled: !storyHasGestureImmersiveEntry(this.cfg.storyTwoFingerImmersive, this.cfg.storyTapMode),
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_story', 520),
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => {
                     c.storyHideImmersiveBtn = v;
-                    if (v) {
+                    if (v && !storyHasGestureImmersiveEntry(c.storyTwoFingerImmersive, c.storyTapMode)) {
                       c.storyTwoFingerImmersive = true;
                     }
                   }, false);
                 }
               })
+                .id('settings_story_hide_immersive_btn')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
@@ -1261,11 +1317,11 @@ export struct SettingsGesturePage {
               Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'
                 ? '画面左/右侧边缘上下滑调亮度与音量，中间上下滑切视频（更多操作内亦提供滑条）'
                 : '侧滑手势已关闭（可在 Story 更多操作内使用亮度与音量滑条）')).fontSize(12).fontColor(Tokens.dim)
-              Text('Story 沉浸：' + (this.cfg.storyTwoFingerImmersive
-                ? (this.cfg.storyHideImmersiveBtn
-                  ? '双指长按 0.45 秒切换纯净沉浸（已隐藏顶部眼睛按钮，暂停/返回键仍可退出）'
-                  : '顶部沉浸按钮 + 双指长按 0.45 秒并存（与单指长按倍速、双指捏合互斥）')
-                : '顶部沉浸按钮切换（默认，可在上方开启双指长按手势）')).fontSize(12).fontColor(Tokens.dim)
+              Text('Story 沉浸：' + storyGestureHelpImmersiveSummary(
+                this.cfg.storyTapMode,
+                this.cfg.storyTwoFingerImmersive,
+                this.cfg.storyHideImmersiveBtn
+              )).fontSize(12).fontColor(Tokens.dim)
             }
             .width('100%')
             .padding(14)

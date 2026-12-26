@@ -77,6 +77,7 @@ import {
   syncCachedSystemAiHdrEnabled
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { storyImmersiveTriggerSummary } from '../story/StoryTapModePolicy';
 import {
   formatNonFsFillAdaptiveSubtitle
 } from '../player/PlayerAspectFillRules';
@@ -985,10 +986,11 @@ export struct SettingsPlayerPage {
   }
 
   private storyImmersiveTriggerSummary(): string {
-    if (!this.cfg.storyTwoFingerImmersive) {
-      return '仅顶部按钮';
-    }
-    return this.cfg.storyHideImmersiveBtn ? '仅双指长按' : '按钮 + 双指长按';
+    return storyImmersiveTriggerSummary(
+      this.cfg.storyTapMode,
+      this.cfg.storyTwoFingerImmersive,
+      this.cfg.storyHideImmersiveBtn
+    );
   }
 
   private pipControlsValueText(): string {
@@ -3462,8 +3464,8 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.hand_raised_fingers_spread'),
-                title: 'Story 双指长按切换沉浸',
-                subtitle: '前往「手势操控」开启双指长按切换纯净沉浸，或按需隐藏右上角眼睛按钮',
+                title: 'Story 纯净沉浸手势',
+                subtitle: '前往「手势操控」切换单击进退纯净 / 双击暂停、双指长按切换沉浸，或按需隐藏右上角眼睛按钮',
                 valueText: this.storyImmersiveTriggerSummary(),
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),

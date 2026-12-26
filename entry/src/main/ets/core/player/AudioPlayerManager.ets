@@ -25,6 +25,18 @@ import { isResumePositionCompleted, isWatchProgressCompleted } from '../storage/
 import { WatchProgressSync } from '../storage/WatchProgressSync';
 import { AvPlayerController, PlayerCallbacks } from './AvPlayerController';
 import {
+  AUDIO_LOOP_MODE_LIST,
+  AudioAutoCompleteDecision,
+  AudioLoopMode,
+  cycleAudioLoopMode,
+  normalizeAudioLoopMode,
+  resolveAudioAutoCompleteDecision,
+  resolveAudioNextIndex,
+  resolveAudioPrevIndex,
+  shouldEnableNativeSingleLoop,
+  shouldPrewarmNextAudioTrack
+} from './AudioLoopModeRules';
+import {
   AudioSmartToggleAction,
   AudioTrackFetchKind,
   decideAudioToggleWithLoadState,
@@ -84,7 +96,7 @@ export function audioQualityShortLabel(qn: number): string {
 /**
  * 全局独立音频播放引擎（BiliMusic 音频能力核心）：
  * - 独立持有纯音频模式 AvPlayerController，完全脱离 PlayerPage 生命周期，支持跨页收听、锁屏/蓝牙切歌与后台保活；
- * - 支持队列管理、顺序/单曲/随机循环、倍速、定时关闭、音质切换（Hi-Res/杜比/192K/132K/64K）、
+ * - 支持队列管理、列表循环/顺序播放/播完暂停/单曲循环/随机播放、倍速、定时关闭、音质切换（Hi-Res/杜比/192K/132K/64K）、
  *   曲末自动预热下一首流与后台切歌宽限保活；
  * - 自动同步字幕（作为实时滚动歌词）、章节目录、分 P 展开，以及与完整视频播放页的断点互转。
  */
@@ -150,7 +162,7 @@ export class AudioPlayerManager {
   private posMs: number = 0;
   private durMs: number = 0;
   private speed: number = 1.0;
-  private loopMode: string = 'list'; // 'list' | 'single' | 'random'
+  private loopMode: AudioLoopMode = AUDIO_LOOP_MODE_LIST;
   private qualityLabel: string = '音频';
   private activeAudioQn: number = 0;
   private errorMsg: string = '';
@@ -182,15 +194,17 @@ export class AudioPlayerManager {
       return;
     }
     this.initialized = true;
+    const savedLoopMode: AudioLoopMode = PrefsStore.loadAudioLoopMode();
     const snap: AudioQueueSnapshot | null = PrefsStore.loadAudioQueueSnapshot();
     if (snap === null || snap.queue.length === 0) {
+      this.loopMode = savedLoopMode;
       this.syncAppStorage(false);
       return;
     }
     this.queue = snap.queue;
     this.currentIdx = snap.index;
     this.posMs = snap.positionMs;
-    this.loopMode = snap.loopMode;
+    this.loopMode = normalizeAudioLoopMode(snap.loopMode);
     this.speed = snap.speed;
     this.videoReturnMode = snap.videoReturnMode === true;
     const cur: AudioTrackItem | null = this.getCurrentTrack();
@@ -200,6 +214,10 @@ export class AudioPlayerManager {
       this.posMs = resolveAudioColdStartResumePosMs(this.posMs, this.durMs, cur.isLive === true);
     }
     this.syncAppStorage(true);
+  }
+
+  getLoopMode(): AudioLoopMode {
+    return this.loopMode;
   }
 
   getQueue(): AudioTrackItem[] {
@@ -351,9 +369,9 @@ export class AudioPlayerManager {
         }
       }
     }
-    // 2. 曲末最后 15 秒预热下一首流地址，确保锁屏/后台跨曲零卡顿秒切
-    if (!cur.isLive && this.loopMode !== 'single' && this.durMs > 25000 && (this.durMs - this.posMs) <= 15000) {
-      const nextIdx: number = this.computeNextIndex(false);
+    // 2. 曲末最后 15 秒预热下一首流地址，确保锁屏/后台跨曲零卡顿秒切（单曲循环 / 播完暂停 / 顺序播放末尾自动跳过）
+    if (shouldPrewarmNextAudioTrack(this.loopMode, cur.isLive === true, this.queue.length, this.currentIdx, this.durMs, this.posMs)) {
+      const nextIdx: number = this.computeNextIndex(true);
       if (nextIdx >= 0 && nextIdx !== this.currentIdx) {
         const nextTrack: AudioTrackItem = this.queue[nextIdx];
         if (!nextTrack.isLive && (nextTrack.localFilePath ?? '') === '' && this.prewarmedKey !== nextTrack.key) {
@@ -436,15 +454,14 @@ export class AudioPlayerManager {
         });
       }
     }
-    if (SleepTimerManager.shared().consumeAfterCurrentStop(false, true)) {
-      this.isPlaying = false;
-      this.posMs = 0;
-      AppStorage.setOrCreate('audioPlaying', false);
-      AppStorage.setOrCreate('audioPosMs', 0);
-      this.persistSnapshot(true);
-      return;
-    }
-    if (this.loopMode === 'single') {
+    const sleepConsumed: boolean = SleepTimerManager.shared().consumeAfterCurrentStop(false, true);
+    const decision: AudioAutoCompleteDecision = resolveAudioAutoCompleteDecision(
+      sleepConsumed,
+      this.queue.length,
+      this.currentIdx,
+      this.loopMode
+    );
+    if (decision.action === 'replay_single') {
       AvPlayerController.extendBackgroundSwitchGrace(5000);
       if (this.ctrl !== null && !this.ctrl.isDisposed()) {
         this.ctrl.seekTo(0);
@@ -452,58 +469,28 @@ export class AudioPlayerManager {
       }
       return;
     }
-    const nextIdx: number = this.computeNextIndex(true);
-    if (nextIdx >= 0) {
+    if (decision.action === 'play_next' && decision.nextIndex >= 0) {
       // 锁屏后台跨曲切换前延长 AUDIO_PLAYBACK 长时任务保活窗口，防异步拉流间隙被冻结
       AvPlayerController.extendBackgroundSwitchGrace(8500);
-      void this.loadTrackAt(nextIdx, 0, true, false);
-    } else {
-      this.isPlaying = false;
-      this.posMs = 0;
-      AppStorage.setOrCreate('audioPlaying', false);
-      AppStorage.setOrCreate('audioPosMs', 0);
-      this.persistSnapshot(true);
+      void this.loadTrackAt(decision.nextIndex, 0, true, false);
+      return;
+    }
+    this.isPlaying = false;
+    this.posMs = 0;
+    AppStorage.setOrCreate('audioPlaying', false);
+    AppStorage.setOrCreate('audioPosMs', 0);
+    this.persistSnapshot(true);
+    if (decision.foregroundToast !== '' && !AvPlayerController.isAppInBackground()) {
+      Toast.playerInfo(decision.foregroundToast);
     }
   }
 
   private computeNextIndex(fromAutoComplete: boolean): number {
-    const n: number = this.queue.length;
-    if (n === 0) {
-      return -1;
-    }
-    if (n === 1) {
-      return (this.loopMode === 'list' && fromAutoComplete) ? -1 : 0;
-    }
-    if (this.loopMode === 'random') {
-      let pick: number = Math.floor(Math.random() * n);
-      if (pick === this.currentIdx) {
-        pick = (this.currentIdx + 1) % n;
-      }
-      return pick;
-    }
-    const next: number = this.currentIdx + 1;
-    if (next < n) {
-      return next;
-    }
-    return 0;
+    return resolveAudioNextIndex(this.queue.length, this.currentIdx, this.loopMode, fromAutoComplete);
   }
 
   private computePrevIndex(): number {
-    const n: number = this.queue.length;
-    if (n === 0) {
-      return -1;
-    }
-    if (n === 1) {
-      return 0;
-    }
-    if (this.loopMode === 'random') {
-      let pick: number = Math.floor(Math.random() * n);
-      if (pick === this.currentIdx) {
-        pick = (this.currentIdx - 1 + n) % n;
-      }
-      return pick;
-    }
-    return (this.currentIdx - 1 + n) % n;
+    return resolveAudioPrevIndex(this.queue.length, this.currentIdx, this.loopMode);
   }
 
   private syncAppStorage(bumpQueueRev: boolean): void {
@@ -520,7 +507,7 @@ export class AudioPlayerManager {
     AppStorage.setOrCreate('audioPosMs', this.posMs);
     AppStorage.setOrCreate('audioDurMs', this.durMs);
     AppStorage.setOrCreate('audioSpeed', this.speed);
-    AppStorage.setOrCreate('audioLoopMode', this.loopMode);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_LOOP_MODE, this.loopMode);
     AppStorage.setOrCreate('audioQualityLabel', this.qualityLabel);
     AppStorage.setOrCreate('audioSleepMode', SleepTimerManager.shared().getModeMin());
     AppStorage.setOrCreate('audioSleepRemainSec', SleepTimerManager.shared().getRemainSec());
@@ -576,7 +563,10 @@ export class AudioPlayerManager {
     if (tracks.length === 0) {
       return;
     }
-    this.initialized = true;
+    if (!this.initialized) {
+      this.loopMode = PrefsStore.loadAudioLoopMode();
+      this.initialized = true;
+    }
     // 互斥关闭应用内视频小窗，彻底杜绝双轨重叠与浮层冲突
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
@@ -603,7 +593,10 @@ export class AudioPlayerManager {
     if (tracks.length === 0) {
       return;
     }
-    this.initialized = true;
+    if (!this.initialized) {
+      this.loopMode = PrefsStore.loadAudioLoopMode();
+      this.initialized = true;
+    }
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
     }
@@ -974,6 +967,11 @@ export class AudioPlayerManager {
     }
     const prevIdx: number = this.computePrevIndex();
     if (prevIdx < 0) {
+      if (cur !== null && !cur.isLive && this.posMs > 3000) {
+        this.seekTo(0);
+      } else {
+        Toast.playerInfo('已到听单开头');
+      }
       return;
     }
     AvPlayerController.extendBackgroundSwitchGrace(8000);
@@ -1113,23 +1111,20 @@ export class AudioPlayerManager {
     }
   }
 
-  cycleLoopMode(): string {
-    if (this.loopMode === 'list') {
-      this.setLoopMode('single');
-    } else if (this.loopMode === 'single') {
-      this.setLoopMode('random');
-    } else {
-      this.setLoopMode('list');
-    }
-    return this.loopMode;
+  cycleLoopMode(): AudioLoopMode {
+    const next: AudioLoopMode = cycleAudioLoopMode(this.loopMode);
+    this.setLoopMode(next);
+    return next;
   }
 
   setLoopMode(mode: string): void {
-    const safe: string = (mode === 'single' || mode === 'random') ? mode : 'list';
+    const safe: AudioLoopMode = normalizeAudioLoopMode(mode);
     this.loopMode = safe;
-    AppStorage.setOrCreate('audioLoopMode', safe);
+    this.prewarmedKey = '';
+    AppStorage.setOrCreate(StorageKeys.AUDIO_LOOP_MODE, safe);
+    PrefsStore.saveAudioLoopMode(safe, true);
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
-      this.ctrl.setLooping(safe === 'single');
+      this.ctrl.setLooping(shouldEnableNativeSingleLoop(safe));
     }
     this.persistSnapshot(true);
   }
@@ -1159,7 +1154,10 @@ export class AudioPlayerManager {
   }
 
   stopAndDismiss(): void {
-    this.initialized = true;
+    if (!this.initialized) {
+      this.loopMode = PrefsStore.loadAudioLoopMode();
+      this.initialized = true;
+    }
     this.loadSeq += 1;
     this.loadInFlight = false;
     if (this.ctrl !== null && !this.ctrl.isDisposed()) {
@@ -1315,7 +1313,7 @@ export class AudioPlayerManager {
       ctrl.setBackgroundPlayPolicy(playerResolveAudioManagerBgPlayPolicy(this.videoReturnMode));
       ctrl.setMetadata(track.title, track.artist, track.cover, this.durMs);
       ctrl.setSpeed(this.speed);
-      ctrl.setLooping(this.loopMode === 'single');
+      ctrl.setLooping(shouldEnableNativeSingleLoop(this.loopMode));
 
       let fetchKind: AudioTrackFetchKind = resolveAudioTrackFetchKind(track);
 

@@ -48,6 +48,7 @@ import {
   LIVE_AUDIO_BOOST_DEFAULT,
   normalizeLiveAudioBoostMode
 } from '../player/LiveAudioLoudnessRules';
+import { AUDIO_LOOP_MODE_LIST, AudioLoopMode, normalizeAudioLoopMode } from '../player/AudioLoopModeRules';
 import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
@@ -221,6 +222,12 @@ import {
   PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT,
   normalizeShowControlsOnAutoPlay
 } from '../../feature/player/PlayerControlsVisibilityPolicy';
+import {
+  STORY_TAP_MODE_DEFAULT,
+  StoryTapMode,
+  normalizeStoryTapMode,
+  storyHasGestureImmersiveEntry
+} from '../../feature/story/StoryTapModePolicy';
 import { Haptics } from '../../common/Haptics';
 import { filterValidHomeSnapshotRecords } from '../../common/StartupResiliencePolicy';
 import {
@@ -854,8 +861,9 @@ export interface AppSettings extends DockCustomSnapshot {
   storyPureShowDanmaku: boolean; // Story 竖屏纯净沉浸模式是否保留弹幕显示（默认关闭保持既有纯净体验）
   storySubtitleOn: boolean; // Story 竖屏连刷默认开启 CC / AI 字幕（默认跟随 subtitleOn）
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
-  storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
+  storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启单击纯净或双指长按任一手势后可用，默认保留原按钮）
   storySideVerticalGesture: boolean; // Story 模式左/右侧边缘上下滑动调节亮度与音量（中间区保持上下滑切视频，默认开启）
+  storyTapMode: StoryTapMode; // 'classic'（默认：单击暂停/双击点赞）| 'pure_toggle'（类官方：单击进退纯净/双击暂停播放）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   storyReportQuickSwipe: boolean; // Story 模式 1 秒内快划时向 B 站上报轻量观看进度（默认关闭，不污染观看历史）
   storyCompleteMode: string; // 'follow' | 'next' | 'single' | 'pause'（Story 播完行为，默认 follow 跟随播放设置）
@@ -1287,6 +1295,7 @@ export function defaultAppSettings(): AppSettings {
     storyTwoFingerImmersive: false,
     storyHideImmersiveBtn: false,
     storySideVerticalGesture: STORY_SIDE_VERT_GESTURE_DEFAULT,
+    storyTapMode: STORY_TAP_MODE_DEFAULT,
     storyCommentExpandMode: 'auto',
     storyReportQuickSwipe: false,
     storyCompleteMode: STORY_COMPLETE_MODE_DEFAULT,
@@ -1481,6 +1490,7 @@ export class PrefsStore {
   private static cachedDislikedSet: Set<string> | null = null;
   private static cachedBlockedMids: number[] | null = null;
   private static cachedBlockedKeywords: string[] | null = null;
+  private static cachedAudioLoopMode: AudioLoopMode | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
   private static homeSnapshotSyncHook: ((items: VideoCardItem[]) => void) | null = null;
@@ -1537,6 +1547,7 @@ export class PrefsStore {
     PrefsStore.cachedLocalHistory = null;
     PrefsStore.cachedBlockedMids = null;
     PrefsStore.cachedBlockedKeywords = null;
+    PrefsStore.cachedAudioLoopMode = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
 
@@ -2319,7 +2330,8 @@ export class PrefsStore {
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
         out.storyPureShowDanmaku = mergeBool('storyPureShowDanmaku', def.storyPureShowDanmaku);
         out.storyTwoFingerImmersive = mergeBool('storyTwoFingerImmersive', def.storyTwoFingerImmersive);
-        out.storyHideImmersiveBtn = out.storyTwoFingerImmersive
+        out.storyTapMode = normalizeStoryTapMode(mergeStr('storyTapMode', def.storyTapMode));
+        out.storyHideImmersiveBtn = storyHasGestureImmersiveEntry(out.storyTwoFingerImmersive, out.storyTapMode)
           ? mergeBool('storyHideImmersiveBtn', def.storyHideImmersiveBtn)
           : false;
         out.storySideVerticalGesture = mergeBool('storySideVerticalGesture', def.storySideVerticalGesture);
@@ -2889,7 +2901,8 @@ export class PrefsStore {
     if (next.danmakuFontFamily === 'custom' && next.danmakuCustomFontPath === '') {
       next.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
     }
-    if (!next.storyTwoFingerImmersive) {
+    next.storyTapMode = normalizeStoryTapMode(next.storyTapMode);
+    if (!storyHasGestureImmersiveEntry(next.storyTwoFingerImmersive, next.storyTapMode)) {
       next.storyHideImmersiveBtn = false;
     }
     next.storyCompleteMode = normalizeStoryCompleteMode(next.storyCompleteMode);
@@ -3154,6 +3167,17 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setStoryTapMode(mode: string): void {
+    const safe: StoryTapMode = normalizeStoryTapMode(mode);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.storyTapMode === safe) {
+      AppStorage.setOrCreate(StorageKeys.STORY_TAP_MODE, safe);
+      return;
+    }
+    s.storyTapMode = safe;
+    PrefsStore.saveSettings(s);
+  }
+
   static setAutoPlayNext(enabled: boolean): void {
     const safe: boolean = enabled === true;
     const s: AppSettings = PrefsStore.settings();
@@ -3408,8 +3432,13 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_STORY_BTN, cfg.playerLandscapeStoryBtn);
     AppStorage.setOrCreate(StorageKeys.PINCH_FULLSCREEN_MODE, normalizePinchFullscreenMode(cfg.pinchFullscreenMode));
     DanmakuFontManager.ensureActiveFontLoaded(cfg.danmakuFontFamily, cfg.danmakuCustomFontPath);
+    const normStoryTapMode: StoryTapMode = normalizeStoryTapMode(cfg.storyTapMode);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
-    AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
+    AppStorage.setOrCreate(StorageKeys.STORY_TAP_MODE, normStoryTapMode);
+    AppStorage.setOrCreate(
+      'storyHideImmersiveBtn',
+      storyHasGestureImmersiveEntry(cfg.storyTwoFingerImmersive, normStoryTapMode) && cfg.storyHideImmersiveBtn
+    );
     AppStorage.setOrCreate(StorageKeys.STORY_SIDE_VERT_GESTURE, cfg.storySideVerticalGesture);
     AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
     AppStorage.setOrCreate(StorageKeys.STORY_PURE_SHOW_DANMAKU, cfg.storyPureShowDanmaku);
@@ -5245,6 +5274,8 @@ export class PrefsStore {
     PrefsStore.saveBangumiEpisodeSortDesc(false);
     PrefsStore.saveHistoryLocalOnly(false);
     PrefsStore.saveBigImgQuality('orig');
+    PrefsStore.saveAudioLoopMode(AUDIO_LOOP_MODE_LIST);
+    AppStorage.setOrCreate(StorageKeys.AUDIO_LOOP_MODE, AUDIO_LOOP_MODE_LIST);
 
     PrefsStore.saveSettings(next);
     const saved: AppSettings = PrefsStore.settings();
@@ -6179,6 +6210,34 @@ export class PrefsStore {
 
   static clearRecentAudioTracks(): void {
     PrefsStore.putStr('listen_recent_tracks_v1', '[]');
+  }
+
+  static loadAudioLoopMode(): AudioLoopMode {
+    if (PrefsStore.cachedAudioLoopMode !== null) {
+      return PrefsStore.cachedAudioLoopMode;
+    }
+    const mode: AudioLoopMode = normalizeAudioLoopMode(PrefsStore.getStr('listen_loop_mode_v1', ''));
+    if (PrefsStore.pref !== null) {
+      PrefsStore.cachedAudioLoopMode = mode;
+    }
+    return mode;
+  }
+
+  static saveAudioLoopMode(mode: string, syncFlush: boolean = false): void {
+    const safe: AudioLoopMode = normalizeAudioLoopMode(mode);
+    PrefsStore.cachedAudioLoopMode = safe;
+    if (syncFlush) {
+      if (PrefsStore.pref === null) {
+        return;
+      }
+      try {
+        PrefsStore.pref.putSync('listen_loop_mode_v1', safe);
+        PrefsStore.flushPrefSync();
+      } catch (_e) {
+      }
+      return;
+    }
+    PrefsStore.putStr('listen_loop_mode_v1', safe);
   }
 
   static loadAudioQueueSnapshot(): AudioQueueSnapshot | null {

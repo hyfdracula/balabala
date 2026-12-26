@@ -1669,7 +1669,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.hand_tap'),
                       title: '手势操控',
-                      subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/长按调速、双指缩放与智感握姿',
+                      subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/长按调速、Story 单击纯净、双指缩放与智感握姿',
                       valueText: this.gesturePresetLabel(),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),

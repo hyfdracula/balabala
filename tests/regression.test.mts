@@ -19,6 +19,33 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  STORY_PURE_PAUSED_HINT_TEXT,
+  STORY_PURE_TAP_DOUBLE_WINDOW_MS,
+  STORY_RESUME_GUARD_MS,
+  STORY_TAP_DOUBLE_WINDOW_MS,
+  STORY_TAP_MODES,
+  STORY_TAP_MODE_DEFAULT,
+  normalizeStoryTapMode,
+  storyGestureHelpImmersiveSummary,
+  storyHasGestureImmersiveEntry,
+  storyImmersiveTriggerSummary,
+  storyMorePureModeSubtitle,
+  storyPureModeEnterToast,
+  storyResolveSingleTapTimerAction,
+  storyResolveStageTapAction,
+  storyShouldShowCenterPlayOrb,
+  storyShouldShowTopBar,
+  storyShouldShowTopImmersiveBtn,
+  storyShouldSuppressSpeedLockedPill,
+  storyTapDoubleWindowMs,
+  storyTapModeChipLabel,
+  storyTapModeOptionDesc,
+  storyTapModeOptionLabel,
+  storyTapModeSettingSubtitle,
+  storyTapModeShortLabel,
+  storyTapModeSwitchToast
+} from '../entry/src/main/ets/feature/story/StoryTapModePolicy.ets';
+import {
   countDisabledGlassRegions,
   countEnabledGlassRegions,
   defaultGlassRegionFlags,
@@ -1163,6 +1190,7 @@ import {
   findSubDialogAnchorScrollIndex,
   formatSubDialogSubtitle,
   estimateMainCommentHeightVp,
+  resolveDetailCommentSectionTopY,
   resolveDetailCommentWindow
 } from '../entry/src/main/ets/core/comment/CommentThreadHelpers.ets';
 import {
@@ -1753,8 +1781,34 @@ import {
   mergeBackupSettingsJsonPayload,
   mergeBackupStringLists,
   mergeBackupUpEntries,
-  sanitizeBackupFontPath
+  parseAudioQueueSnapshotJson,
+  sanitizeBackupFontPath,
+  serializeAudioQueueSnapshot
 } from '../entry/src/main/ets/core/storage/PrefsBackupHelper.ets';
+import {
+  AUDIO_LOOP_LONG_PRESS_MS,
+  AUDIO_LOOP_LONG_PRESS_TAP_COOLDOWN_MS,
+  AUDIO_LOOP_MODE_CYCLE_ORDER,
+  AUDIO_LOOP_MODE_LIST,
+  AUDIO_LOOP_MODE_OPTIONS,
+  AUDIO_LOOP_MODE_ORDER,
+  AUDIO_LOOP_MODE_PAUSE,
+  AUDIO_LOOP_MODE_RANDOM,
+  AUDIO_LOOP_MODE_SINGLE,
+  audioLoopModeA11yText,
+  audioLoopModeLabel,
+  audioLoopModeShortLabel,
+  audioLoopModeToast,
+  cycleAudioLoopMode,
+  isAudioLoopModeHighlighted,
+  normalizeAudioLoopMode,
+  resolveAudioAutoCompleteDecision,
+  resolveAudioNextIndex,
+  resolveAudioPrevIndex,
+  shouldEnableNativeSingleLoop,
+  shouldPrewarmNextAudioTrack,
+  shouldSuppressAudioLoopTapAfterLongPress
+} from '../entry/src/main/ets/core/player/AudioLoopModeRules.ets';
 import {
   extractDisplayFileNameFromUri,
   MAX_BACKUP_FILE_BYTES,
@@ -60853,6 +60907,559 @@ describe('Suite 329: Cold-Start Fault Isolation, Custom Sideload BundleName & Le
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 330: Story Single-Tap Pure Mode & Double-Tap Play/Pause Gesture Mode (#722)
+// ============================================================================
+describe('Suite 330: Story Single-Tap Pure Mode & Double-Tap Play/Pause Gesture Mode (#722)', () => {
+  it('defaults to classic coexistence mode, normalizes inputs, and arbitrates classic vs pure_toggle tap state machine (#722)', () => {
+    assert.equal(STORY_TAP_MODE_DEFAULT, 'classic');
+    assert.deepEqual(STORY_TAP_MODES, ['classic', 'pure_toggle']);
+    assert.equal(STORY_TAP_DOUBLE_WINDOW_MS, 220);
+    assert.equal(STORY_PURE_TAP_DOUBLE_WINDOW_MS, 320);
+    assert.equal(STORY_RESUME_GUARD_MS, 320);
+    assert.equal(storyTapDoubleWindowMs('classic'), 220);
+    assert.equal(storyTapDoubleWindowMs('pure_toggle'), 320);
+    assert.equal(storyTapDoubleWindowMs('invalid'), 220);
+
+    assert.equal(normalizeStoryTapMode(undefined), 'classic');
+    assert.equal(normalizeStoryTapMode(null), 'classic');
+    assert.equal(normalizeStoryTapMode(''), 'classic');
+    assert.equal(normalizeStoryTapMode('unknown'), 'classic');
+    assert.equal(normalizeStoryTapMode('classic'), 'classic');
+    assert.equal(normalizeStoryTapMode('pure_toggle'), 'pure_toggle');
+
+    const baseTap = {
+      tapMode: 'classic',
+      screenLocked: false,
+      twoFingerBlocked: false,
+      playError: '',
+      isPlaying: true,
+      firstFrameReady: true,
+      isBuffering: false,
+      hasPendingSingleTap: false,
+      nowMs: 5000,
+      lastResumeTapMs: 0,
+      lastCenterOrbResumeMs: 0
+    };
+
+    for (const mode of ['classic', 'pure_toggle']) {
+      assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: mode, screenLocked: true }), 'toggle_lock_hint');
+      assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: mode, twoFingerBlocked: true }), 'ignore');
+      assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: mode, playError: '网络错误' }), 'retry_error');
+    }
+
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic' }), 'arm_single_tap');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic', hasPendingSingleTap: true }), 'double_like');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic', lastResumeTapMs: 4800 }), 'ignore');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic', isPlaying: false }), 'resume_immediate');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic', isPlaying: false, firstFrameReady: false, isBuffering: true }), 'ignore');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'classic', isPlaying: false, lastResumeTapMs: 4800 }), 'ignore');
+    assert.equal(storyResolveSingleTapTimerAction('classic', ''), 'toggle_play_pause');
+    assert.equal(storyResolveSingleTapTimerAction('classic', 'err'), 'retry_error');
+
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', isPlaying: true }), 'arm_single_tap');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', isPlaying: false }), 'arm_single_tap');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', isPlaying: true, hasPendingSingleTap: true }), 'double_toggle_play_pause');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', isPlaying: false, hasPendingSingleTap: true }), 'double_toggle_play_pause');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', lastResumeTapMs: 4900, lastCenterOrbResumeMs: 0 }), 'arm_single_tap');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', lastCenterOrbResumeMs: 4800 }), 'ignore');
+    assert.equal(storyResolveStageTapAction({ ...baseTap, tapMode: 'pure_toggle', lastCenterOrbResumeMs: 4680 }), 'arm_single_tap');
+    assert.equal(storyResolveSingleTapTimerAction('pure_toggle', ''), 'toggle_pure_immersive');
+    assert.equal(storyResolveSingleTapTimerAction('pure_toggle', 'err'), 'retry_error');
+  });
+
+  it('governs pure-mode top bar, center play orb, locked speed pill, top eye button hiding & copy helpers (#722)', () => {
+    assert.equal(storyHasGestureImmersiveEntry(false, 'classic'), false);
+    assert.equal(storyHasGestureImmersiveEntry(true, 'classic'), true);
+    assert.equal(storyHasGestureImmersiveEntry(false, 'pure_toggle'), true);
+    assert.equal(storyHasGestureImmersiveEntry(true, 'pure_toggle'), true);
+
+    assert.equal(storyShouldShowTopImmersiveBtn(false, 'classic', true), true, 'cannot hide eye button without gesture entry');
+    assert.equal(storyShouldShowTopImmersiveBtn(false, 'pure_toggle', false), true, 'eye button remains visible by default');
+    assert.equal(storyShouldShowTopImmersiveBtn(false, 'pure_toggle', true), false, 'pure_toggle unlocks hiding top eye button');
+    assert.equal(storyShouldShowTopImmersiveBtn(true, 'classic', true), false);
+
+    assert.equal(storyShouldShowTopBar(true, false, false, '', 'classic'), false);
+    assert.equal(storyShouldShowTopBar(false, false, true, '', 'pure_toggle'), true);
+    assert.equal(storyShouldShowTopBar(false, true, true, '', 'classic'), false);
+    assert.equal(storyShouldShowTopBar(false, true, false, '', 'classic'), true);
+    assert.equal(storyShouldShowTopBar(false, true, true, '', 'pure_toggle'), false);
+    assert.equal(storyShouldShowTopBar(false, true, false, '', 'pure_toggle'), false);
+    assert.equal(storyShouldShowTopBar(false, true, false, '加载失败', 'pure_toggle'), true);
+
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, true, false, false, '', false, 'classic'), true);
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, true, false, false, '', true, 'classic'), true);
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, true, false, false, '', false, 'pure_toggle'), true);
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, true, false, false, '', true, 'pure_toggle'), false);
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, false, false, false, '', false, 'pure_toggle'), false);
+    assert.equal(storyShouldShowCenterPlayOrb(true, false, true, true, false, '', false, 'pure_toggle'), false);
+
+    assert.equal(storyShouldSuppressSpeedLockedPill(false, false, true, 'classic'), false);
+    assert.equal(storyShouldSuppressSpeedLockedPill(true, false, true, 'classic'), true);
+    assert.equal(storyShouldSuppressSpeedLockedPill(true, false, false, 'classic'), false);
+    assert.equal(storyShouldSuppressSpeedLockedPill(true, false, false, 'pure_toggle'), true);
+    assert.equal(storyShouldSuppressSpeedLockedPill(false, true, true, 'classic'), true);
+
+    assert.ok(storyPureModeEnterToast('pure_toggle', false).includes('单击退出'));
+    assert.ok(storyPureModeEnterToast('pure_toggle', true).includes('双指长按'));
+    assert.ok(storyPureModeEnterToast('classic', false).includes('暂停或按返回键退出'));
+    assert.equal(storyTapModeShortLabel('classic'), '暂停 / 点赞');
+    assert.equal(storyTapModeShortLabel('pure_toggle'), '纯净 / 暂停');
+    assert.equal(storyTapModeChipLabel('classic'), '单击暂停 · 双击点赞');
+    assert.equal(storyTapModeChipLabel('pure_toggle'), '单击纯净 · 双击暂停');
+    assert.ok(storyTapModeOptionLabel('pure_toggle').includes('类官方'));
+    assert.ok(storyTapModeOptionDesc('pure_toggle').includes('单手友好'));
+    assert.ok(storyTapModeSettingSubtitle('pure_toggle').includes('纯净沉浸'));
+    assert.ok(storyTapModeSwitchToast('pure_toggle').includes('单击进入/退出纯净模式'));
+    assert.ok(storyMorePureModeSubtitle(false, 'pure_toggle', false).includes('单击画面'));
+    assert.ok(storyMorePureModeSubtitle(true, 'pure_toggle', false).includes('退出'));
+    assert.ok(storyGestureHelpImmersiveSummary('pure_toggle', false, false).includes('单击画面'));
+    assert.ok(storyGestureHelpImmersiveSummary('pure_toggle', false, true).includes('已隐藏顶部眼睛按钮'));
+    assert.ok(STORY_PURE_PAUSED_HINT_TEXT.includes('双击继续'));
+
+    // Sibling summary in SettingsPlayerPages reflects both pure_toggle and twoFinger entries accurately
+    assert.equal(storyImmersiveTriggerSummary('classic', false, false), '仅顶部按钮');
+    assert.equal(storyImmersiveTriggerSummary('classic', true, false), '按钮 + 双指长按');
+    assert.equal(storyImmersiveTriggerSummary('classic', true, true), '仅双指长按');
+    assert.equal(storyImmersiveTriggerSummary('pure_toggle', false, false), '按钮 + 单击');
+    assert.equal(storyImmersiveTriggerSummary('pure_toggle', false, true), '仅单击纯净');
+    assert.equal(storyImmersiveTriggerSummary('pure_toggle', true, false), '单击 + 双指');
+    assert.equal(storyImmersiveTriggerSummary('pure_toggle', true, true), '单击 / 双指');
+  });
+
+  it('closes PrefsDomains, PrefsStore, PrefsResetHelper (#716), SettingsPlayerPages sibling, SettingsRegistry & zero Emoji (#722)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.storyTapMode, 'classic');
+    assert.equal(classifyPrefsFieldDomain('storyTapMode'), 'playback');
+    const diff = computeChangedPrefsDomains(def, Object.assign({}, def, { storyTapMode: 'pure_toggle' }));
+    assert.deepEqual(diff, {
+      appearance: false,
+      danmaku: false,
+      playback: true,
+      filter: false,
+      general: false,
+      upRemarks: false,
+      any: true
+    });
+
+    // Cross-ticket #722 x #716: global reset restores storyTapMode -> classic & storyHideImmersiveBtn -> false
+    const prevCfg = JSON.parse(JSON.stringify(PrefsStore.settings()));
+    try {
+      const dirty = JSON.parse(JSON.stringify(defaultAppSettings()));
+      dirty.storyTapMode = 'pure_toggle';
+      dirty.storyHideImmersiveBtn = true;
+      PrefsStore.saveSettings(dirty);
+      assert.equal(PrefsStore.settings().storyTapMode, 'pure_toggle');
+      assert.equal(PrefsStore.settings().storyHideImmersiveBtn, true);
+      assert.equal(AppStorage.get<string>(StorageKeys.STORY_TAP_MODE), 'pure_toggle');
+      assert.equal(AppStorage.get<boolean>('storyHideImmersiveBtn'), true);
+      PrefsStore.resetToDefaults();
+      assert.equal(PrefsStore.settings().storyTapMode, 'classic');
+      assert.equal(PrefsStore.settings().storyHideImmersiveBtn, false);
+      assert.equal(AppStorage.get<string>(StorageKeys.STORY_TAP_MODE), 'classic');
+      assert.equal(AppStorage.get<boolean>('storyHideImmersiveBtn'), false);
+    } finally {
+      PrefsStore.saveSettings(prevCfg);
+    }
+
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_story_tap_mode');
+    assert.ok(entry !== undefined, 'sr_story_tap_mode must be registered in SettingsRegistry');
+    assert.equal(entry!.route, 'settings_gesture');
+    assert.equal(entry!.anchorId, 'story_gesture');
+    assert.equal(entry!.basic, true);
+    for (const q of ['单击纯净', '双击暂停', '竖屏纯净模式', 'Story 点击手势', '单手纯净']) {
+      assert.ok(matchSettingsSearchRank(entry!, q, false, false) > 0, 'Expected search match for: ' + q);
+    }
+
+    const files: Array<[string, string]> = [
+      ['StoryTapModePolicy.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryTapModePolicy.ets'), 'utf8')],
+      ['StoryPage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8')],
+      ['StoryMoreSheet.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryMoreSheet.ets'), 'utf8')],
+      ['SettingsGesturePage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'), 'utf8')],
+      ['SettingsPlayerPages.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8')],
+      ['SettingsRegistry.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8')],
+      ['SettingsPage.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPage.ets'), 'utf8')],
+      ['StorageKeys.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8')],
+      ['PrefsStore.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8')],
+      ['PrefsDomains.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8')],
+      ['PrefsBackupHelper.ets', fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8')]
+    ];
+    const byName = new Map(files);
+
+    assert.equal(byName.get('StorageKeys.ets')!.includes("STORY_TAP_MODE: string = 'storyTapMode'"), true);
+    assert.equal(byName.get('PrefsDomains.ets')!.includes("'storyTapMode'"), true);
+    assert.equal(byName.get('PrefsBackupHelper.ets')!.includes("'storyTapMode'"), true);
+
+    const prefsSrc = byName.get('PrefsStore.ets')!;
+    assert.equal(prefsSrc.includes('storyTapMode: StoryTapMode;'), true);
+    assert.equal(prefsSrc.includes('storyTapMode: STORY_TAP_MODE_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("mergeStr('storyTapMode'"), true);
+    assert.equal(prefsSrc.includes('static setStoryTapMode('), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.STORY_TAP_MODE'), true);
+    assert.equal(prefsSrc.includes('storyHasGestureImmersiveEntry('), true);
+
+    const storySrc = byName.get('StoryPage.ets')!;
+    assert.equal(storySrc.includes('@StorageLink(StorageKeys.STORY_TAP_MODE) storyTapMode'), true);
+    assert.equal(storySrc.includes('storyResolveStageTapAction('), true);
+    assert.equal(storySrc.includes('storyResolveSingleTapTimerAction('), true);
+    assert.equal(storySrc.includes('storyShouldShowTopBar('), true);
+    assert.equal(storySrc.includes('storyShouldShowCenterPlayOrb('), true);
+    assert.equal(storySrc.includes('storyShouldShowTopImmersiveBtn('), true);
+    assert.equal(storySrc.includes('storyShouldSuppressSpeedLockedPill('), true);
+    assert.equal(storySrc.includes('storyPureModeEnterToast('), true);
+    assert.equal(storySrc.includes('storyTapDoubleWindowMs('), true);
+    assert.equal(storySrc.includes('this.resumeCurrentPlayback(true)'), true);
+
+    const moreSrc = byName.get('StoryMoreSheet.ets')!;
+    assert.equal(moreSrc.includes(".id('story_more_pure_mode_btn')"), true);
+    assert.equal(moreSrc.includes(".id('story_more_tap_mode_row')"), true);
+    assert.equal(moreSrc.includes("'story_more_tap_mode_' + mode"), true);
+    assert.equal(moreSrc.includes('PrefsStore.setStoryTapMode(mode)'), true);
+    assert.equal(moreSrc.includes('Scroll('), false, 'StoryMoreSheet must stay free of nested Scroll');
+
+    const gestureSrc = byName.get('SettingsGesturePage.ets')!;
+    assert.equal(gestureSrc.includes(".id('settings_story_tap_mode')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_story_tap_mode_sheet')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_story_two_finger_immersive')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_story_hide_immersive_btn')"), true);
+    assert.equal(gestureSrc.includes('storyGestureHelpImmersiveSummary('), true);
+
+    const playerSetSrc = byName.get('SettingsPlayerPages.ets')!;
+    assert.equal(playerSetSrc.includes('storyImmersiveTriggerSummary('), true, 'SettingsPlayerPages sibling must reflect storyTapMode');
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of files) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 331: Audio Listen Playback Modes ('pause' & 'order') + Persistence + Sibling AudioQueueSheetView (#724)
+// ============================================================================
+describe('Suite 331: Audio Listen Playback Modes (Pause-After-Current & Sequential-Order) (#724)', () => {
+  it('normalizes all 5 modes, preserves existing 3-step tap cycle cadence, and exposes labels/highlights/native-loop rules (#724)', () => {
+    assert.deepEqual(AUDIO_LOOP_MODE_CYCLE_ORDER, ['list', 'single', 'random', 'order', 'pause']);
+    assert.equal(AUDIO_LOOP_MODE_OPTIONS.length, 5);
+
+    assert.equal(normalizeAudioLoopMode('list'), AUDIO_LOOP_MODE_LIST);
+    assert.equal(normalizeAudioLoopMode('single'), AUDIO_LOOP_MODE_SINGLE);
+    assert.equal(normalizeAudioLoopMode('random'), AUDIO_LOOP_MODE_RANDOM);
+    assert.equal(normalizeAudioLoopMode('order'), AUDIO_LOOP_MODE_ORDER);
+    assert.equal(normalizeAudioLoopMode('pause'), AUDIO_LOOP_MODE_PAUSE);
+    assert.equal(normalizeAudioLoopMode(''), AUDIO_LOOP_MODE_LIST);
+    assert.equal(normalizeAudioLoopMode('unknown'), AUDIO_LOOP_MODE_LIST);
+    assert.equal(normalizeAudioLoopMode(undefined), AUDIO_LOOP_MODE_LIST);
+    assert.equal(normalizeAudioLoopMode(null), AUDIO_LOOP_MODE_LIST);
+
+    assert.equal(cycleAudioLoopMode('list'), 'single');
+    assert.equal(cycleAudioLoopMode('single'), 'random');
+    assert.equal(cycleAudioLoopMode('random'), 'order');
+    assert.equal(cycleAudioLoopMode('order'), 'pause');
+    assert.equal(cycleAudioLoopMode('pause'), 'list');
+    assert.equal(cycleAudioLoopMode('invalid'), 'single');
+
+    assert.equal(audioLoopModeLabel('list'), '列表循环');
+    assert.equal(audioLoopModeLabel('order'), '顺序播放');
+    assert.equal(audioLoopModeLabel('pause'), '播完暂停');
+    assert.equal(audioLoopModeLabel('single'), '单曲循环');
+    assert.equal(audioLoopModeLabel('random'), '随机播放');
+
+    assert.equal(audioLoopModeShortLabel('list'), '循环');
+    assert.equal(audioLoopModeShortLabel('order'), '顺序');
+    assert.equal(audioLoopModeShortLabel('pause'), '播完停');
+    assert.equal(audioLoopModeShortLabel('single'), '单曲');
+    assert.equal(audioLoopModeShortLabel('random'), '随机');
+
+    assert.ok(audioLoopModeToast('order').includes('顺序播放'));
+    assert.ok(audioLoopModeToast('pause').includes('播完暂停'));
+    assert.ok(audioLoopModeA11yText('pause').includes('播完暂停'));
+    assert.ok(audioLoopModeA11yText('order').includes('顺序播放'));
+
+    assert.equal(isAudioLoopModeHighlighted('list'), false);
+    assert.equal(isAudioLoopModeHighlighted('single'), true);
+    assert.equal(isAudioLoopModeHighlighted('random'), true);
+    assert.equal(isAudioLoopModeHighlighted('order'), true);
+    assert.equal(isAudioLoopModeHighlighted('pause'), true);
+
+    assert.equal(shouldEnableNativeSingleLoop('single'), true);
+    assert.equal(shouldEnableNativeSingleLoop('list'), false);
+    assert.equal(shouldEnableNativeSingleLoop('order'), false);
+    assert.equal(shouldEnableNativeSingleLoop('pause'), false);
+    assert.equal(shouldEnableNativeSingleLoop('random'), false);
+  });
+
+  it('enforces exact auto-complete, manual next/prev, prewarm suppression, and sleep-timer precedence across all 5 modes (#724)', () => {
+    for (const mode of ['list', 'single', 'random', 'order', 'pause']) {
+      assert.equal(resolveAudioNextIndex(0, 0, mode, true), -1);
+      assert.equal(resolveAudioNextIndex(0, 0, mode, false), -1);
+      assert.equal(resolveAudioPrevIndex(0, 0, mode), -1);
+    }
+
+    assert.equal(resolveAudioNextIndex(1, 0, 'pause', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 0, 'pause', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 1, 'pause', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 2, 'pause', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 0, 'pause', false), 1);
+    assert.equal(resolveAudioNextIndex(3, 1, 'pause', false), 2);
+    assert.equal(resolveAudioNextIndex(3, 2, 'pause', false), -1);
+    assert.equal(resolveAudioNextIndex(1, 0, 'pause', false), -1);
+    assert.equal(resolveAudioPrevIndex(3, 2, 'pause'), 1);
+    assert.equal(resolveAudioPrevIndex(3, 0, 'pause'), -1);
+
+    assert.equal(resolveAudioNextIndex(1, 0, 'order', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 0, 'order', true), 1);
+    assert.equal(resolveAudioNextIndex(3, 1, 'order', true), 2);
+    assert.equal(resolveAudioNextIndex(3, 2, 'order', true), -1);
+    assert.equal(resolveAudioNextIndex(3, 0, 'order', false), 1);
+    assert.equal(resolveAudioNextIndex(3, 2, 'order', false), -1);
+    assert.equal(resolveAudioPrevIndex(3, 1, 'order'), 0);
+    assert.equal(resolveAudioPrevIndex(3, 0, 'order'), -1);
+
+    assert.equal(resolveAudioNextIndex(1, 0, 'list', true), -1);
+    assert.equal(resolveAudioNextIndex(1, 0, 'list', false), 0);
+    assert.equal(resolveAudioNextIndex(3, 0, 'list', true), 1);
+    assert.equal(resolveAudioNextIndex(3, 2, 'list', true), 0);
+    assert.equal(resolveAudioNextIndex(3, 2, 'list', false), 0);
+    assert.equal(resolveAudioPrevIndex(3, 0, 'list'), 2);
+
+    assert.equal(resolveAudioNextIndex(3, 1, 'single', true), 1);
+    assert.equal(resolveAudioNextIndex(3, 2, 'single', false), 0);
+    assert.equal(resolveAudioPrevIndex(3, 0, 'single'), 2);
+    assert.notEqual(resolveAudioNextIndex(3, 1, 'random', true, 0.4), 1);
+    assert.notEqual(resolveAudioPrevIndex(3, 1, 'random', 0.4), 1);
+    assert.equal(resolveAudioNextIndex(1, 0, 'random', true, 0.5), 0);
+
+    assert.equal(shouldPrewarmNextAudioTrack('pause', false, 3, 0, 120000, 110000), false);
+    assert.equal(shouldPrewarmNextAudioTrack('single', false, 3, 0, 120000, 110000), false);
+    assert.equal(shouldPrewarmNextAudioTrack('order', false, 3, 0, 120000, 110000), true);
+    assert.equal(shouldPrewarmNextAudioTrack('order', false, 3, 1, 120000, 110000), true);
+    assert.equal(shouldPrewarmNextAudioTrack('order', false, 3, 2, 120000, 110000), false);
+    assert.equal(shouldPrewarmNextAudioTrack('list', false, 3, 2, 120000, 110000), true);
+    assert.equal(shouldPrewarmNextAudioTrack('list', true, 3, 0, 120000, 110000), false);
+    assert.equal(shouldPrewarmNextAudioTrack('list', false, 3, 0, 120000, 90000), false);
+    assert.equal(shouldPrewarmNextAudioTrack('list', false, 1, 0, 120000, 110000), false);
+
+    assert.equal(resolveAudioAutoCompleteDecision(true, 3, 0, 'single').action, 'stop_sleep');
+    assert.equal(resolveAudioAutoCompleteDecision(true, 3, 0, 'list').action, 'stop_sleep');
+    assert.equal(resolveAudioAutoCompleteDecision(false, 3, 1, 'single').action, 'replay_single');
+
+    const pauseDec = resolveAudioAutoCompleteDecision(false, 3, 0, 'pause');
+    assert.equal(pauseDec.action, 'stop_pause_mode');
+    assert.equal(pauseDec.nextIndex, -1);
+    assert.ok(pauseDec.foregroundToast.includes('暂停'));
+
+    const orderMidDec = resolveAudioAutoCompleteDecision(false, 3, 1, 'order');
+    assert.equal(orderMidDec.action, 'play_next');
+    assert.equal(orderMidDec.nextIndex, 2);
+
+    const orderEndDec = resolveAudioAutoCompleteDecision(false, 3, 2, 'order');
+    assert.equal(orderEndDec.action, 'stop_order_end');
+    assert.equal(orderEndDec.nextIndex, -1);
+    assert.ok(orderEndDec.foregroundToast.includes('列表'));
+
+    const listWrapDec = resolveAudioAutoCompleteDecision(false, 3, 2, 'list');
+    assert.equal(listWrapDec.action, 'play_next');
+    assert.equal(listWrapDec.nextIndex, 0);
+
+    const listSingleDec = resolveAudioAutoCompleteDecision(false, 1, 0, 'list');
+    assert.equal(listSingleDec.action, 'stop_list_end');
+    assert.equal(listSingleDec.nextIndex, -1);
+
+    assert.equal(AUDIO_LOOP_LONG_PRESS_MS, 380);
+    assert.equal(shouldSuppressAudioLoopTapAfterLongPress(false, 0, 1000), false);
+    assert.equal(shouldSuppressAudioLoopTapAfterLongPress(true, 1000, 1900), true);
+    assert.equal(shouldSuppressAudioLoopTapAfterLongPress(false, 2000, 2010), true);
+    assert.equal(
+      shouldSuppressAudioLoopTapAfterLongPress(false, 2000, 2000 + AUDIO_LOOP_LONG_PRESS_TAP_COOLDOWN_MS - 1),
+      true
+    );
+    assert.equal(
+      shouldSuppressAudioLoopTapAfterLongPress(false, 2000, 2000 + AUDIO_LOOP_LONG_PRESS_TAP_COOLDOWN_MS),
+      false
+    );
+  });
+
+  it('persists order & pause modes cleanly, resets with #716, aligns sibling AudioQueueSheetView (#710) & uses inlineFallbackOnly GlassToastHost (#724)', () => {
+    const sampleTrack = {
+      key: 'av_BV1test724_1001',
+      bvid: 'BV1test724',
+      aid: 1001,
+      cid: 1001,
+      title: '测试音频',
+      artist: '测试UP',
+      artistMid: 42,
+      artistFace: '',
+      cover: '',
+      durationSec: 180
+    };
+    for (const mode of ['order', 'pause', 'list', 'single', 'random']) {
+      const json = serializeAudioQueueSnapshot({
+        queue: [sampleTrack],
+        index: 0,
+        positionMs: 12000,
+        loopMode: mode,
+        speed: 1.0
+      });
+      const parsed = parseAudioQueueSnapshotJson(json);
+      assert.ok(parsed !== null);
+      assert.equal(parsed!.loopMode, mode, 'AudioQueueSnapshot must preserve loopMode=' + mode);
+    }
+    const invalidParsed = parseAudioQueueSnapshotJson(JSON.stringify({
+      queue: [sampleTrack],
+      index: 0,
+      positionMs: 0,
+      loopMode: 'corrupted_mode',
+      speed: 1.0
+    }));
+    assert.ok(invalidParsed !== null);
+    assert.equal(invalidParsed!.loopMode, 'list');
+
+    assert.equal(StorageKeys.AUDIO_LOOP_MODE, 'audioLoopMode');
+
+    // Cross-ticket #724 x #716: PrefsStore.resetToDefaults resets standalone listen_loop_mode_v1 & AppStorage
+    const prevCfg = JSON.parse(JSON.stringify(PrefsStore.settings()));
+    const prevLoop = PrefsStore.loadAudioLoopMode();
+    try {
+      PrefsStore.saveAudioLoopMode('pause');
+      assert.equal(PrefsStore.loadAudioLoopMode(), 'pause');
+      PrefsStore.resetToDefaults();
+      assert.equal(PrefsStore.loadAudioLoopMode(), AUDIO_LOOP_MODE_LIST);
+      assert.equal(AppStorage.get<string>(StorageKeys.AUDIO_LOOP_MODE), AUDIO_LOOP_MODE_LIST);
+    } finally {
+      PrefsStore.saveAudioLoopMode(prevLoop);
+      PrefsStore.saveSettings(prevCfg);
+    }
+
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioLoopModeRules.ets'), 'utf8');
+    const mgrSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AudioPlayerManager.ets'), 'utf8');
+    const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets'), 'utf8');
+    const queueSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/listen/AudioQueueSheetView.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+
+    assert.equal(mgrSrc.includes('resolveAudioAutoCompleteDecision('), true);
+    assert.equal(mgrSrc.includes('shouldPrewarmNextAudioTrack('), true);
+    assert.equal(mgrSrc.includes('shouldEnableNativeSingleLoop('), true);
+    assert.equal(mgrSrc.includes('PrefsStore.loadAudioLoopMode()'), true);
+    assert.equal(mgrSrc.includes('PrefsStore.saveAudioLoopMode(safe, true)'), true);
+    assert.equal(prefsSrc.includes("PrefsStore.getStr('listen_loop_mode_v1', '')"), true);
+    assert.equal(backupSrc.includes('normalizeAudioLoopMode(snap.loopMode)'), true);
+
+    assert.equal(pageSrc.includes("id('audio_player_loop_btn')"), true);
+    assert.equal(pageSrc.includes("id('audio_player_queue_loop_btn')"), true);
+    assert.equal(pageSrc.includes("id('audio_loop_opt_' + item.id)"), true);
+    assert.equal(pageSrc.includes("this.sheetKind === 'loop'"), true);
+    assert.equal(pageSrc.includes("this.openSheet('loop')"), true);
+    assert.equal(
+      pageSrc.includes("Row() {\n        GlassToastHost({ inlineFallbackOnly: true })\n      }\n      .width('100%')\n      .height('100%')\n      .hitTestBehavior(HitTestMode.None)") ||
+      pageSrc.includes("Row() {\r\n        GlassToastHost({ inlineFallbackOnly: true })\r\n      }\r\n      .width('100%')\r\n      .height('100%')\r\n      .hitTestBehavior(HitTestMode.None)"),
+      true,
+      'AudioPlayerPage GlassToastHost must use inlineFallbackOnly: true + HitTestMode.None so it never competes with root SubWindow or blocks transport controls'
+    );
+    assert.equal(pageSrc.includes("$r('sys.symbol.order_play')"), true);
+    assert.equal(pageSrc.includes("$r('sys.symbol.pause_circle')"), true);
+    assert.equal(pageSrc.includes("$r('sys.symbol.repeat_1')"), true);
+    assert.equal(pageSrc.includes("$r('sys.symbol.shuffle')"), true);
+    assert.equal(pageSrc.includes("$r('sys.symbol.repeat')"), true);
+
+    // Sibling AudioQueueSheetView (#710) unified with all 5 audio loop modes
+    assert.equal(queueSrc.includes('StorageKeys.AUDIO_LOOP_MODE'), true);
+    assert.equal(queueSrc.includes('audioLoopModeLabel(this.audioLoopMode)'), true);
+    assert.equal(queueSrc.includes('audioLoopModeToast(nextMode)'), true);
+    assert.equal(queueSrc.includes('isAudioLoopModeHighlighted(this.audioLoopMode)'), true);
+    assert.equal(queueSrc.includes("$r('sys.symbol.order_play')"), true);
+    assert.equal(queueSrc.includes("$r('sys.symbol.pause_circle')"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['AudioLoopModeRules.ets', rulesSrc],
+      ['AudioPlayerManager.ets', mgrSrc],
+      ['AudioPlayerPage.ets', pageSrc],
+      ['AudioQueueSheetView.ets', queueSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 332: ArticleDetailPage Comment Window Scroll-Root Coordinate Fix (#725)
+// ============================================================================
+describe('Suite 332: ArticleDetailPage Comment Section Coordinate Space & Non-Blank Windowing (#725)', () => {
+  it('composes Scroll-root comment top offset strictly from wrapperTopY + listOffsetInWrapperY without collapsing to inner ~50vp offset', () => {
+    assert.equal(resolveDetailCommentSectionTopY(3400, 56, 420), 3456);
+    assert.equal(resolveDetailCommentSectionTopY(220, 52, 420), 272);
+    assert.equal(resolveDetailCommentSectionTopY(3400, 0, 420), 3400);
+    assert.equal(resolveDetailCommentSectionTopY(0, 56, 420), 420);
+    assert.equal(resolveDetailCommentSectionTopY(Number.NaN, 56, 420), 420);
+    assert.equal(resolveDetailCommentSectionTopY(-10, -5, 420), 420);
+    assert.equal(resolveDetailCommentSectionTopY(1800, Number.NaN, 420), 1800);
+  });
+
+  it('prevents long-article comment blank-void regression across article bottom, deep scroll, sort switch & lazy image growth', () => {
+    const hs: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      hs.push(130);
+    }
+    const gap = 8;
+    const vh = 844;
+
+    const brokenWin = resolveDetailCommentWindow(hs, gap, 3200, 56, vh, -1, 6);
+    assert.ok(brokenWin.startIdx >= 12, 'broken inner-relative offset erroneously skipped leading comments');
+    assert.ok(brokenWin.topSpacerVp > 1500, 'broken inner-relative offset generated huge blank topSpacerVp');
+
+    const sectionTop = resolveDetailCommentSectionTopY(3400, 56, 420);
+    assert.equal(sectionTop, 3456);
+
+    const atHeaderWin = resolveDetailCommentWindow(hs, gap, 3200, sectionTop, vh, -1, 6);
+    assert.equal(atHeaderWin.startIdx, 0);
+    assert.equal(atHeaderWin.topSpacerVp, 0);
+    assert.ok(atHeaderWin.endIdx >= 5, `expected leading comments mounted, got endIdx=${atHeaderWin.endIdx}`);
+
+    const atTopWin = resolveDetailCommentWindow(hs, gap, 3456, sectionTop, vh, -1, 6);
+    assert.equal(atTopWin.startIdx, 0);
+    assert.equal(atTopWin.topSpacerVp, 0);
+    assert.ok(atTopWin.endIdx >= 7);
+
+    const deepWin = resolveDetailCommentWindow(hs, gap, 4356, sectionTop, vh, -1, 6);
+    assert.ok(deepWin.startIdx > 0 && deepWin.endIdx <= 20);
+    assert.ok(deepWin.topSpacerVp < 900, `topSpacerVp (${deepWin.topSpacerVp}) must stay above viewport top (900)`);
+    const mountedSpan = (deepWin.endIdx - deepWin.startIdx) * (130 + gap);
+    assert.ok(deepWin.topSpacerVp + mountedSpan >= 900 + vh, 'mounted comments must cover entire viewport height');
+
+    const expandedTop = resolveDetailCommentSectionTopY(4800, 56, 420);
+    const afterImgLoadWin = resolveDetailCommentWindow(hs, gap, 4600, expandedTop, vh, -1, 6);
+    assert.equal(afterImgLoadWin.startIdx, 0);
+    assert.equal(afterImgLoadWin.topSpacerVp, 0);
+    assert.ok(afterImgLoadWin.endIdx >= 5);
+  });
+
+  it('guards ArticleDetailPage two-level Scroll coordinate composition, width/stop resync, #712/#717/#719 preservation & zero Emoji (#725)', () => {
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const cmtHelpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
+
+    assert.equal(artSrc.includes('resolveDetailCommentSectionTopY('), true);
+    assert.equal(artSrc.includes('this.commentSectionWrapperY'), true);
+    assert.equal(artSrc.includes('this.commentListOffsetInSectionY'), true);
+    assert.equal(artSrc.includes('this.updateCommentsSectionTopY()'), true);
+    assert.equal(artSrc.includes("id('article_comment_section')"), true);
+    assert.equal(artSrc.includes("id('article_comment_list')"), true);
+    assert.equal(artSrc.includes('this.lastMeasuredWinWidthVp'), true);
+
+    assert.equal(artSrc.includes('resolveDetailCommentWindow('), true);
+    assert.equal(artSrc.includes('this.visibleArticleComments()'), true);
+    assert.equal(artSrc.includes('resolveSubReplySheetChrome('), true);
+    assert.equal(artSrc.includes('this.lastCommentLinkTapAt'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(artSrc), false, 'ArticleDetailPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(cmtHelpSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
   });
 });
 

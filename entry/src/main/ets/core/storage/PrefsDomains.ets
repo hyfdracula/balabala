@@ -309,6 +309,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'storyTwoFingerImmersive',
   'storyHideImmersiveBtn',
   'storySideVerticalGesture',
+  'storyTapMode',
   'storyCommentExpandMode',
   'storyReportQuickSwipe',
   'storyCompleteMode',

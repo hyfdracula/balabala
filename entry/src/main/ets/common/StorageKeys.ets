@@ -100,6 +100,7 @@ export class StorageKeys {
   static readonly AUDIO_DUR_MS: string = 'audioDurMs';
   static readonly AUDIO_ERROR: string = 'audioError';
   static readonly AUDIO_QUALITY_LABEL: string = 'audioQualityLabel';
+  static readonly AUDIO_LOOP_MODE: string = 'audioLoopMode';
   static readonly AUDIO_SLEEP_MODE: string = 'audioSleepMode';
   static readonly AUDIO_SLEEP_REMAIN_SEC: string = 'audioSleepRemainSec';
   static readonly SLEEP_TIMER_MODE: string = 'sleepTimerMode';
@@ -194,6 +195,7 @@ export class StorageKeys {
   static readonly AUTO_PLAY_NEXT: string = 'autoPlayNext';
   static readonly PAUSE_AUTO_NEXT_ON_COMMENTS: string = 'pauseAutoNextOnComments';
   static readonly STORY_SIDE_VERT_GESTURE: string = 'storySideVerticalGesture';
+  static readonly STORY_TAP_MODE: string = 'storyTapMode';
   static readonly KEEP_SCREEN_ON: string = 'keepScreenOn';
   static readonly PLAYER_TOAST_HINTS_ON: string = 'playerToastHintsOn';
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';

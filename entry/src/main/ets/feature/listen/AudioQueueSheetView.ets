@@ -1,8 +1,16 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AudioTrackItem } from '../../common/Types';
+import {
+  AudioLoopMode,
+  audioLoopModeLabel,
+  audioLoopModeToast,
+  isAudioLoopModeHighlighted,
+  normalizeAudioLoopMode
+} from '../../core/player/AudioLoopModeRules';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import {
   buildEpisodeLocateSig,
@@ -14,7 +22,7 @@ import {
 /**
  * 华为音乐风格当前播放列表半模态内容组件：
  * - 供全局迷你播控条（底部条 / 右侧展开胶囊）与全屏音频台复用；
- * - 顶栏提供曲目数、一键切换循环模式（列表循环 / 单曲循环 / 随机播放）与清空按钮；
+ * - 顶栏提供曲目数、一键切换播放模式（列表循环 / 单曲循环 / 随机播放 / 顺序播放 / 播完暂停）与清空按钮；
  * - 列表自动定位当前播放曲目，支持单曲封面缩略图、正在播放高亮态、一键切歌与单条移出。
  */
 @Component
@@ -26,7 +34,7 @@ export struct AudioQueueSheetView {
   @StorageLink('audioTrackKey') @Watch('onTrackOrQueueChanged') audioTrackKey: string = '';
   @StorageLink('audioQueueRev') @Watch('onTrackOrQueueChanged') audioQueueRev: number = 0;
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
-  @StorageLink('audioLoopMode') audioLoopMode: string = 'list';
+  @StorageLink(StorageKeys.AUDIO_LOOP_MODE) audioLoopMode: string = 'list';
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -110,23 +118,24 @@ export struct AudioQueueSheetView {
   }
 
   private loopIcon(): Resource {
-    if (this.audioLoopMode === 'single') {
+    const m: AudioLoopMode = normalizeAudioLoopMode(this.audioLoopMode);
+    if (m === 'single') {
       return $r('sys.symbol.repeat_1');
     }
-    if (this.audioLoopMode === 'random') {
+    if (m === 'random') {
       return $r('sys.symbol.shuffle');
+    }
+    if (m === 'order') {
+      return $r('sys.symbol.order_play');
+    }
+    if (m === 'pause') {
+      return $r('sys.symbol.pause_circle');
     }
     return $r('sys.symbol.repeat');
   }
 
   private loopText(): string {
-    if (this.audioLoopMode === 'single') {
-      return '单曲循环';
-    }
-    if (this.audioLoopMode === 'random') {
-      return '随机播放';
-    }
-    return '列表循环';
+    return audioLoopModeLabel(this.audioLoopMode);
   }
 
   build() {
@@ -151,33 +160,34 @@ export struct AudioQueueSheetView {
         .alignItems(VerticalAlign.Center)
         .layoutWeight(1)
 
-        // 循环模式快捷切换胶囊（对齐华为音乐播放列表顶栏）
+        // 播放模式快捷切换胶囊（对齐华为音乐播放列表顶栏，全 5 态同步）
         Row({ space: 4 }) {
           SymbolGlyph(this.loopIcon())
             .fontSize(13.5)
             .maxFontScale(1.12)
-            .fontColor([this.audioLoopMode === 'single'
+            .fontColor([isAudioLoopModeHighlighted(this.audioLoopMode)
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Tokens.dim])
           Text(this.loopText())
             .fontSize(12)
             .maxFontScale(1.12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.audioLoopMode === 'single'
+            .fontColor(isAudioLoopModeHighlighted(this.audioLoopMode)
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Tokens.fg)
         }
         .id(this.idPrefix + '_loop_btn')
+        .accessibilityText('切换播放模式，当前' + this.loopText())
         .height(30)
         .padding({ left: 10, right: 10 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
+        .backgroundColor(isAudioLoopModeHighlighted(this.audioLoopMode) ? Tokens.accentSoft : Tokens.surface2)
         .alignItems(VerticalAlign.Center)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
         .onClick(() => {
           Haptics.tick();
-          const nextMode: string = AudioPlayerManager.shared().cycleLoopMode();
-          Toast.playerInfo(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
+          const nextMode: AudioLoopMode = AudioPlayerManager.shared().cycleLoopMode();
+          Toast.playerInfo(audioLoopModeToast(nextMode));
         })
 
         if (this.queueList.length > 0) {

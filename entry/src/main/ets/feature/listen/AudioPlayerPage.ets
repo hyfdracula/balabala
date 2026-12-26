@@ -1,6 +1,7 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
+import { GlassToastHost } from '../../common/GlassToastHost';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, GLASS_TOP_BAR_ON_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -22,6 +23,19 @@ import {
 } from '../../common/Types';
 import { BiliVideoApi, qualityLabelOf, VideoActionResult, VideoRelationState } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import {
+  AUDIO_LOOP_LONG_PRESS_MS,
+  AUDIO_LOOP_MODE_OPTIONS,
+  AudioLoopMode,
+  AudioLoopModeOption,
+  audioLoopModeA11yText,
+  audioLoopModeLabel,
+  audioLoopModeShortLabel,
+  audioLoopModeToast,
+  isAudioLoopModeHighlighted,
+  normalizeAudioLoopMode,
+  shouldSuppressAudioLoopTapAfterLongPress
+} from '../../core/player/AudioLoopModeRules';
 import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/AudioPlayerManager';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -71,7 +85,7 @@ interface QualityChoiceItem {
 /**
  * 沉浸式全屏音频播放器（BiliMusic 风格全功能音频台）：
  * - 手机竖屏支持「唱片 / 歌词字幕 / 章节分P」无缝切换，平板与折叠屏展开态自动启用左右双栏分屏；
- * - 支持实时音质切换（Hi-Res / 杜比 / 192K / 132K / 64K）、倍速、顺序/单曲/随机循环、定时关闭、
+ * - 支持实时音质切换（Hi-Res / 杜比 / 192K / 132K / 64K）、倍速、列表循环/顺序播放/播完暂停/单曲循环/随机播放、定时关闭、
  *   本地自建歌单收藏、多 P/合集一键展开队列以及一键无缝跳转至视频播放页断点续看。
  */
 @Component
@@ -92,7 +106,7 @@ export struct AudioPlayerPage {
   @StorageLink('audioPosMs') @Watch('onPosMsUpdate') audioPosMs: number = 0;
   @StorageLink('audioDurMs') audioDurMs: number = 0;
   @StorageLink('audioSpeed') audioSpeed: number = 1.0;
-  @StorageLink('audioLoopMode') audioLoopMode: string = 'list';
+  @StorageLink(StorageKeys.AUDIO_LOOP_MODE) audioLoopMode: string = 'list';
   @StorageLink('audioQualityLabel') audioQualityLabel: string = '音频';
   @StorageLink('audioQueueRev') @Watch('syncManagerData') audioQueueRev: number = 0;
   @StorageLink('audioMetaRev') @Watch('syncManagerData') audioMetaRev: number = 0;
@@ -136,10 +150,12 @@ export struct AudioPlayerPage {
   private likePending: boolean = false;
   private likeReqSeq: number = 0;
 
-  @State private sheetKind: string = ''; // '' | 'queue' | 'quality' | 'speed' | 'sleep' | 'playlist'
+  @State private sheetKind: string = ''; // '' | 'queue' | 'quality' | 'speed' | 'sleep' | 'playlist' | 'loop'
   @State private sheetOpen: boolean = false;
   @State private localPlaylists: LocalAudioPlaylist[] = [];
   @State private newPlaylistDraft: string = '';
+  private loopLongPressActive: boolean = false;
+  private lastLoopLongPressTs: number = 0;
 
   private lyricScroller: Scroller = new Scroller();
   private queueListScroller: ListScroller = new ListScroller();
@@ -205,6 +221,8 @@ export struct AudioPlayerPage {
     this.lastChaptersPartsHeightVp = 0;
     this.lastLocatedQueueSig = '';
     this.lastLocatedChaptersPartsSig = '';
+    this.loopLongPressActive = false;
+    this.lastLoopLongPressTs = 0;
     this.syncManagerData();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
   }
@@ -223,6 +241,8 @@ export struct AudioPlayerPage {
     this.chaptersPartsUserBrowsed = false;
     this.lastLocatedQueueSig = '';
     this.lastLocatedChaptersPartsSig = '';
+    this.loopLongPressActive = false;
+    this.lastLoopLongPressTs = 0;
     if (this.swipeCollapseActive) {
       this.swipeCollapseActive = false;
       AppStorage.setOrCreate(StorageKeys.AUDIO_PLAYER_EXPAND_DRAGGING, false);
@@ -566,13 +586,24 @@ export struct AudioPlayerPage {
   }
 
   private loopLabel(): string {
-    if (this.audioLoopMode === 'single') {
-      return '单曲循环';
+    return audioLoopModeLabel(this.audioLoopMode);
+  }
+
+  private loopSymbolRes(mode: string): Resource {
+    const m: AudioLoopMode = normalizeAudioLoopMode(mode);
+    if (m === 'single') {
+      return $r('sys.symbol.repeat_1');
     }
-    if (this.audioLoopMode === 'random') {
-      return '随机播放';
+    if (m === 'random') {
+      return $r('sys.symbol.shuffle');
     }
-    return '列表循环';
+    if (m === 'order') {
+      return $r('sys.symbol.order_play');
+    }
+    if (m === 'pause') {
+      return $r('sys.symbol.pause_circle');
+    }
+    return $r('sys.symbol.repeat');
   }
 
   private sleepShortLabel(): string {
@@ -1178,17 +1209,53 @@ export struct AudioPlayerPage {
   @Builder
   queueListView() {
     Column({ space: 8 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('当前播放队列（' + String(this.queueList.length) + '）')
           .fontSize(Tokens.fsBody)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
+
+        Row({ space: 4 }) {
+          SymbolGlyph(this.loopSymbolRes(this.audioLoopMode))
+            .fontSize(12.5)
+            .maxFontScale(1.12)
+            .fontColor([isAudioLoopModeHighlighted(this.audioLoopMode)
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Tokens.dim])
+          Text(this.loopLabel())
+            .fontSize(11.5)
+            .maxFontScale(1.12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(isAudioLoopModeHighlighted(this.audioLoopMode)
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Tokens.dim)
+            .maxLines(1)
+        }
+        .id('audio_player_queue_loop_btn')
+        .accessibilityText('切换播放模式，当前' + this.loopLabel())
+        .height(28)
+        .padding({ left: 9, right: 10 })
+        .borderRadius(14)
+        .backgroundColor(isAudioLoopModeHighlighted(this.audioLoopMode) ? Tokens.accentSoft : Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          Haptics.tick();
+          const nextMode: AudioLoopMode = AudioPlayerManager.shared().cycleLoopMode();
+          Toast.playerInfo(audioLoopModeToast(nextMode));
+        })
+
         if (this.queueList.length > 0) {
           Text('清空')
             .fontSize(12.5)
             .fontColor(Tokens.dim)
-            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .flexShrink(0)
             .onClick(() => {
               Haptics.soft();
               this.sheetOpen = false;
@@ -1197,6 +1264,7 @@ export struct AudioPlayerPage {
         }
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       List({ space: 6, initialIndex: this.queueInitialIndex(), scroller: this.queueListScroller }) {
         ForEach(this.queueList, (tr: AudioTrackItem, idx: number) => {
@@ -1282,26 +1350,26 @@ export struct AudioPlayerPage {
   transportMainRowInner() {
     Row() {
       Column({ space: 1.5 }) {
-        SymbolGlyph(this.audioLoopMode === 'random'
-          ? $r('sys.symbol.arrow_left_arrow_right')
-          : $r('sys.symbol.arrow_clockwise'))
+        SymbolGlyph(this.loopSymbolRes(this.audioLoopMode))
           .fontSize(18)
           .maxFontScale(1.15)
-          .fontColor([this.audioLoopMode === 'single'
+          .fontColor([isAudioLoopModeHighlighted(this.audioLoopMode)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : Mat.floatingIcon(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength)])
-        Text(this.audioLoopMode === 'single' ? '单曲' : (this.audioLoopMode === 'random' ? '随机' : '循环'))
-          .fontSize(9.5)
+        Text(audioLoopModeShortLabel(this.audioLoopMode))
+          .fontSize(audioLoopModeShortLabel(this.audioLoopMode).length >= 3 ? 8.5 : 9.5)
           .maxFontScale(1.1)
           .maxLines(1)
-          .fontColor(this.audioLoopMode === 'single'
+          .fontColor(isAudioLoopModeHighlighted(this.audioLoopMode)
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : Mat.floatingSubFg(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       }
+      .id('audio_player_loop_btn')
+      .accessibilityText(audioLoopModeA11yText(this.audioLoopMode))
       .width(46)
       .height(46)
       .borderRadius(23)
-      .backgroundColor(this.capsuleBg(this.audioLoopMode === 'single'))
+      .backgroundColor(this.capsuleBg(isAudioLoopModeHighlighted(this.audioLoopMode)))
       .backgroundEffect(Mat.floatingEffect(this.isChromeGlassOn(), true, false, this.themeDark, this.materialQuality, this.glassStrength))
       .border(Mat.floatingBorder(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality, this.glassStrength))
       .shadow(Mat.floatingShadow(this.isChromeGlassOn(), true, this.themeDark, this.materialQuality))
@@ -1309,11 +1377,36 @@ export struct AudioPlayerPage {
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-      .onClick(() => {
-        Haptics.tick();
-        const nextMode: string = AudioPlayerManager.shared().cycleLoopMode();
-        Toast.playerInfo(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
+      .onTouch((ev: TouchEvent) => {
+        if (ev.type === TouchType.Down) {
+          this.loopLongPressActive = false;
+        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          if (this.loopLongPressActive) {
+            this.loopLongPressActive = false;
+            this.lastLoopLongPressTs = Date.now();
+          }
+        }
       })
+      .onClick(() => {
+        if (shouldSuppressAudioLoopTapAfterLongPress(this.loopLongPressActive, this.lastLoopLongPressTs, Date.now())) {
+          return;
+        }
+        Haptics.tick();
+        const nextMode: AudioLoopMode = AudioPlayerManager.shared().cycleLoopMode();
+        Toast.playerInfo(audioLoopModeToast(nextMode));
+      })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: AUDIO_LOOP_LONG_PRESS_MS })
+          .onAction(() => {
+            this.loopLongPressActive = true;
+            this.lastLoopLongPressTs = Date.now();
+            this.openSheet('loop');
+          })
+          .onActionCancel(() => {
+            this.loopLongPressActive = false;
+            this.lastLoopLongPressTs = Date.now();
+          })
+      )
 
       Blank()
 
@@ -1787,6 +1880,70 @@ export struct AudioPlayerPage {
             this.sheetOpen = false;
           }
         })
+      } else if (this.sheetKind === 'loop') {
+        Text('选择播放模式')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .width('100%')
+        Column({ space: 8 }) {
+          ForEach(AUDIO_LOOP_MODE_OPTIONS, (item: AudioLoopModeOption) => {
+            Row({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph(this.loopSymbolRes(item.id))
+                  .fontSize(18)
+                  .maxFontScale(1.15)
+                  .fontColor([normalizeAudioLoopMode(this.audioLoopMode) === item.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(normalizeAudioLoopMode(this.audioLoopMode) === item.id
+                ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                : Tokens.surface3)
+              .flexShrink(0)
+
+              Column({ space: 2 }) {
+                Text(item.label)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(normalizeAudioLoopMode(this.audioLoopMode) === item.id ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(normalizeAudioLoopMode(this.audioLoopMode) === item.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Tokens.fg)
+                Text(item.desc)
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim)
+                  .maxLines(2)
+              }
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
+              .alignItems(HorizontalAlign.Start)
+
+              if (normalizeAudioLoopMode(this.audioLoopMode) === item.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                  .flexShrink(0)
+              }
+            }
+            .id('audio_loop_opt_' + item.id)
+            .width('100%')
+            .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(normalizeAudioLoopMode(this.audioLoopMode) === item.id ? Tokens.accentSoft : Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .onClick(() => {
+              Haptics.tick();
+              AudioPlayerManager.shared().setLoopMode(item.id);
+              this.sheetOpen = false;
+              Toast.playerOk(item.toastText);
+            })
+          }, (item: AudioLoopModeOption) => 'alo_' + item.id)
+        }
+        .width('100%')
       } else if (this.sheetKind === 'playlist') {
         Text('收藏到本地歌单')
           .fontSize(Tokens.fsSection)
@@ -2016,7 +2173,16 @@ export struct AudioPlayerPage {
         bottom: Math.max(18, this.bottomInset + 14)
       })
 
-      // 独立 0x0 锚点承载队列 / 音质 / 倍速 / 定时 / 加歌单半模态弹窗（同步联动原生液态玻璃与全局光感强度）
+      // bindContentCover 模态层正常由顶层 SubWindow Toast 覆盖；仅当主宿主降级为内联兜底时镜像渲染（inlineFallbackOnly = true 避免与主宿主争抢子窗），
+      // 外层宿主必须显式设置 HitTestMode.None，否则 ArkUI 自定义组件外框会拦截下方所有播控按钮触控
+      Row() {
+        GlassToastHost({ inlineFallbackOnly: true })
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
+
+      // 独立 0x0 锚点承载队列 / 音质 / 倍速 / 定时 / 播放模式 / 加歌单半模态弹窗（同步联动原生液态玻璃与全局光感强度）
       Row()
         .width(0)
         .height(0)

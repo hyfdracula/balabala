@@ -1579,6 +1579,30 @@ export function estimateMainCommentHeightVp(c: CommentItem, isFolded: boolean = 
 }
 
 /**
+ * 合成详情页外层 `Scroll` 坐标系下的主评论列表真实顶部偏移（vp）：
+ * - ArkUI `Area.position.y` 始终相对直接父容器，而非外层 `Scroll` 内容根节点；
+ * - 评论区外层包装容器（`wrapperTopY`）为 `Scroll` 根 `Column` 的直接子节点，反映标题/作者/正文总高度；
+ * - 评论列表内层容器（`listOffsetInWrapperY`）为评论区包装容器的直接子节点，反映「评论 N」标题栏与横幅高度；
+ * - 仅当 `wrapperTopY > 0` 已测量时才累加两者，防止仅收到内层约 50vp 相对偏移时误把正文高度归零，
+ *   导致长专栏下滑到评论区后 `resolveDetailCommentWindow` 误算巨大 `topSpacerVp` 将评论区整体推成空白。
+ */
+export function resolveDetailCommentSectionTopY(
+  wrapperTopY: number,
+  listOffsetInWrapperY: number,
+  fallbackTopY: number = 420
+): number {
+  const safeWrapper: number = Number.isFinite(wrapperTopY) && wrapperTopY > 0 ? wrapperTopY : 0;
+  const safeInner: number = Number.isFinite(listOffsetInWrapperY) && listOffsetInWrapperY > 0
+    ? listOffsetInWrapperY
+    : 0;
+  if (safeWrapper > 0) {
+    return safeWrapper + safeInner;
+  }
+  const safeFallback: number = Number.isFinite(fallbackTopY) && fallbackTopY > 0 ? fallbackTopY : 420;
+  return Math.max(safeFallback, safeInner);
+}
+
+/**
  * 计算详情页主评论区在外层 Scroll 中的可见索引窗口：
  * - 评论列表 <= minVirtualizeCount（默认 6）时全量挂载零额外占位；
  * - 首屏停留在正文区时扣除正文高度（sectionTopY），仅挂载视口附近评论避免首屏/POP 过挂载；
