@@ -143,8 +143,20 @@ export class AppCtx {
       return px / customD;
     }
     try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      if (d !== undefined && d.densityPixels > 0) {
+      let d: display.Display | null = null;
+      if (AppCtx.mainWin !== null) {
+        try {
+          const props: window.WindowProperties = AppCtx.mainWin.getWindowProperties();
+          if (typeof props.displayId === 'number' && props.displayId >= 0) {
+            d = display.getDisplayByIdSync(props.displayId);
+          }
+        } catch (_wd) {
+        }
+      }
+      if (d === null) {
+        d = display.getDefaultDisplaySync();
+      }
+      if (d !== undefined && d !== null && d.densityPixels > 0) {
         return px / d.densityPixels;
       }
     } catch (_e) {

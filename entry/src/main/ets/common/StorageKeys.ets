@@ -52,6 +52,9 @@ export class StorageKeys {
   static readonly DOCK_DYNAMIC_BADGE_MODE: string = 'dockDynamicBadgeMode';
   static readonly TABLET_NAV_MODE: string = 'tabletNavMode';
   static readonly TABLET_NAV_COLLAPSED: string = 'tabletNavCollapsed';
+  static readonly CAR_AUTO_LARGE_SCREEN: string = 'carAutoLargeScreen';
+  static readonly CAR_LARGE_SCREEN_ACTIVE: string = 'carLargeScreenActive';
+  static readonly CAR_MOBILITY_SOURCE: string = 'carMobilitySource';
   static readonly DYN_UNREAD_COUNT: string = 'dynUnreadCount';
   static readonly DYN_UNREAD_DOT: string = 'dynUnreadDot';
   static readonly APP_IN_BACKGROUND: string = 'appInBackground';
@@ -202,6 +205,7 @@ export class StorageKeys {
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
+  static readonly OFFLINE_PLAY_EXPAND_LIST: string = 'offlinePlayExpandList';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';
   static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';
   static readonly WIDGET_NAV_REQ: string = 'widgetNavReq';

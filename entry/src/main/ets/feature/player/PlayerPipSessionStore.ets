@@ -19,6 +19,7 @@ import {
 } from '../../common/Types';
 import { UpCollectionItem } from '../../core/api/BiliUserApi';
 import { PlayerHistoryEntry } from './PlayerModels';
+import { OfflinePanelOverride } from './PlayerOfflineListPolicy';
 
 export const PIP_SESSION_SNAPSHOT_TTL_MS: number = 30 * 60 * 1000;
 export const PIP_SESSION_SNAPSHOT_MAX_ENTRIES: number = 2;
@@ -112,6 +113,7 @@ export interface PlayerPipSessionSnapshot {
   audioOnlyMode: boolean;
   localFilePath?: string;
   offlineQualityLabel?: string;
+  offlinePanelOverride?: OfflinePanelOverride;
 }
 
 /** 独立直播间应用内小窗 <-> 完整直播页会话快照（与点播共用同一有界 LRU / TTL 仓库，消除直播小窗放大后的聊天气泡与主播信息白屏重载）。 */

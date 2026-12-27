@@ -492,11 +492,15 @@ import {
   playerResolveLongPressEndOutcome,
   playerResolveSlideSeekSpanMs,
   playerResolveVideoScalePreset,
+  playerShouldCancelPinchForTouchCount,
   playerShouldShowZoomResetPill,
   resolvePlayPauseControlsOutcome,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode,
+  VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS,
+  VIDEO_ZOOM_HUD_SETTLE_HIDE_MS,
+  VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS,
   VIDEO_ZOOM_POST_PINCH_GUARD_MS,
   VideoPanPoint,
   VideoPinchFinishResult,
@@ -789,6 +793,13 @@ import {
 } from './PlayerControlsVisibilityPolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
+import { PlayerOfflineListPanel } from './PlayerOfflineListPanel';
+import {
+  buildOfflineExpandedCards, formatOfflinePanelSwitchToast, formatOfflinePlayExpandListToast,
+  normalizeOfflinePanelOverride, OFFLINE_PLAY_EXPAND_LIST_DEFAULT, OfflinePanelOverride,
+  resolveActiveOfflineCacheIndex, resolveOfflineExpandedPlaylistSync, resolveOfflinePanelBackStep,
+  shouldShowOfflineListPanel
+} from './PlayerOfflineListPolicy';
 import {
   cyclePlaylistLoopMode, formatPlaylistFsBadgeText, isSamePlaylistItemTarget, normalizePlayerPlaylistKind,
   removePlaylistItemByKey, resolveActivePlaylistIndex, resolvePlayerFabLiftForPlaylistBar,
@@ -1054,6 +1065,7 @@ export struct PlayerPage {
     videoW: 16,
     videoH: 9,
     largeScreen: SafeArea.isLargeScreenFormFactor(),
+    carDisplayActive: SafeArea.isCarLargeScreenActive(),
     panelLayoutMode: PrefsStore.settings().playerPanelLayoutMode,
     dualSettingOn: PrefsStore.settings().playerBottomDualColumn,
     hasCommentsTab: true,
@@ -1253,6 +1265,11 @@ export struct PlayerPage {
   @State private coinCharging: boolean = false;
   @State private cachingOffline: boolean = false;
   @StorageLink('offlineCacheBusy') private offlineCacheBusy: boolean = false;
+  @StorageLink(StorageKeys.OFFLINE_PLAY_EXPAND_LIST) @Watch('onOfflineListModeDepsChange') private offlinePlayExpandList: boolean = OFFLINE_PLAY_EXPAND_LIST_DEFAULT;
+  @StorageLink(StorageKeys.MINE_ASSETS_TICK) @Watch('onOfflineAssetsTick') private offlineAssetsTick: number = 0;
+  @State @Watch('onOfflineListModeDepsChange') private isOfflineSessionActive: boolean = false;
+  @State @Watch('onOfflineListModeDepsChange') private offlinePanelOverride: OfflinePanelOverride = 'auto';
+  @State private offlineCachesRev: number = 0;
   @State private activeLocalFilePath: string = '';
   @State private activeOfflineQualityLabel: string = '';
   private sessionPreferOffline: boolean = false;
@@ -1862,6 +1879,9 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       return this.fsCommentDrawerOpen;
     }
+    if (this.isOfflineListPanelActive()) {
+      return false;
+    }
     if (this.isBottomDualColumnPanel()) {
       return this.effectiveDualRightTab() === 'comments';
     }
@@ -2292,6 +2312,7 @@ export struct PlayerPage {
     }
     Haptics.tap();
     this.moreSheetOpen = false;
+    if (this.isOfflineListPanelActive()) { this.offlinePanelOverride = 'detail'; }
     this.aiSubMode = 'summary';
     let tabAdded: boolean = false;
     if (!this.hasPanelTab('ai')) {
@@ -2895,6 +2916,10 @@ export struct PlayerPage {
     this.durationMs = this.param.duration * 1000;
     this.sessionPreferOffline = shouldSkipNetworkWarmupForRoute(this.param);
     this.sessionExplicitLocalPath = this.param.localFilePath !== undefined ? this.param.localFilePath.trim() : '';
+    this.isOfflineSessionActive = this.sessionPreferOffline;
+    this.offlinePanelOverride = 'auto';
+    if (this.isOfflineSessionActive) { this.syncOfflineListCaches(this.offlinePlayExpandList); }
+    this.syncPlayerBottomFabState(true);
     this.syncWatchLaterFromCache(this.currentBvid, this.currentAid);
 
     // 若由应用内悬浮小窗或竖屏 Story 无缝移交，直接接管活跃 AvPlayerController（热换绑 Surface，零卡顿、不从头重启）
@@ -5178,6 +5203,8 @@ export struct PlayerPage {
     this.activeOfflineSubtitleCues = [];
     this.sessionPreferOffline = shouldSkipNetworkWarmupForRoute(incoming);
     this.sessionExplicitLocalPath = incoming.localFilePath !== undefined ? incoming.localFilePath.trim() : '';
+    this.isOfflineSessionActive = this.sessionPreferOffline;
+    this.offlinePanelOverride = 'auto';
     this.durationMs = incoming.duration > 0 ? incoming.duration * 1000 : 0;
     this.hasPlayerDuration = false;
     this.applySessionPos(0, true);
@@ -5246,6 +5273,8 @@ export struct PlayerPage {
       this.playlistKind = 'custom';
       this.playlistSheetOpen = false;
     }
+    if (this.isOfflineSessionActive) { this.syncOfflineListCaches(this.offlinePlayExpandList); }
+    this.syncPlayerBottomFabState(true);
     const hasCommentJump: boolean = incoming.commentJump !== undefined;
     if (incoming.commentJump !== undefined) {
       this.pendingCommentJump = incoming.commentJump;
@@ -5633,6 +5662,7 @@ export struct PlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
+      carDisplayActive: SafeArea.isCarLargeScreenActive(),
       panelLayoutMode: this.playerPanelLayoutMode,
       dualSettingOn: this.playerBottomDualColumn,
       hasCommentsTab: this.hasPanelTab('comments'),
@@ -6012,10 +6042,21 @@ export struct PlayerPage {
       Haptics.tick();
       Toast.playerInfo('已缩放至 ' + this.scalePresetLabel(res.scale) + '，可单指拖动平移');
     }
-    this.gestureHud.showZoomHud(900);
+    this.gestureHud.showZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
+  }
+
+  private armPinchIdleWatchdog(): void {
+    this.sessionScope.schedulePage('player.pinchIdle', VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS, () => {
+      if (!this.pageDisposed && this.isPinching) { this.finishPinchZoom(false); }
+    });
+  }
+
+  private clearPinchIdleWatchdog(): void {
+    this.sessionScope.cancelPage('player.pinchIdle');
   }
 
   private resetVideoZoom(flashHud: boolean = false): void {
+    this.clearPinchIdleWatchdog();
     this.isPinching = false;
     resetPinchFullscreenSession(this.pinchFsState);
     const changed: boolean = Math.abs(this.videoScale - 1.0) > 0.001 ||
@@ -6030,7 +6071,7 @@ export struct PlayerPage {
       this.gestureHud.clearFsSwipeHud();
     }
     if (flashHud) {
-      this.gestureHud.showZoomHud(700);
+      this.gestureHud.showZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
     } else {
       this.gestureHud.hideZoomHudNow();
     }
@@ -6106,6 +6147,7 @@ export struct PlayerPage {
 
   /** 统一清理中断/切后台/旋转/切视频残留的瞬态手势锁标志，杜绝偶发拖屏失效 */
   private resetTransientGestureState(): void {
+    this.clearPinchIdleWatchdog();
     this.stopTripleCharge();
     this.stopCoinCharge();
     this.cancelDragForPinch();
@@ -6119,13 +6161,13 @@ export struct PlayerPage {
         this.videoPanY = 0;
       } else {
         this.clampVideoPan();
-        this.gestureHud.scheduleHideZoomHud();
       }
     } else if (wasPinchFs) {
       this.videoScale = 1.0;
       this.videoPanX = 0;
       this.videoPanY = 0;
     }
+    this.gestureHud.hideZoomHudNow();
     this.panDownValid = false;
     if (this.splitDragStageW > 0) {
       this.splitDragStageW = -1;
@@ -6272,6 +6314,7 @@ export struct PlayerPage {
   }
 
   private finishPinchZoom(commitPinchFs: boolean = true): void {
+    this.clearPinchIdleWatchdog();
     if (!this.isPinching) {
       return;
     }
@@ -6318,7 +6361,7 @@ export struct PlayerPage {
       this.videoPanX = res.panX;
       this.videoPanY = res.panY;
     });
-    this.gestureHud.scheduleHideZoomHud();
+    this.gestureHud.scheduleHideZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
   }
 
   private isPortraitVideo(): boolean {
@@ -6491,6 +6534,7 @@ export struct PlayerPage {
       !this.heroPushRunning &&
       !(this.subSheetOpen && !this.subSheetDismissing) &&
       this.param.isLive !== true &&
+      !this.isOfflineListPanelActive() &&
       commentsVisible &&
       this.isVideoIdleForCommentCollapse();
   }
@@ -6551,6 +6595,7 @@ export struct PlayerPage {
       !this.heroPushRunning &&
       !(this.subSheetOpen && !this.subSheetDismissing) &&
       this.param.isLive !== true &&
+      !this.isOfflineListPanelActive() &&
       commentsVisible;
   }
   private enterVideoCollapseCompositor(startProgress: number, explicitBounds?: VideoCollapseBounds): boolean {
@@ -7501,7 +7546,7 @@ export struct PlayerPage {
     return playerShouldShowDualSplitResizeHandle({
       isFullscreen: this.isFullscreen,
       isWideSplit: this.isWideSplitLayout(),
-      isBottomDual: this.isBottomDualColumnPanel(),
+      isBottomDual: this.isBottomDualColumnPanel() && !this.isOfflineListPanelActive(),
       dragResizeEnabled: this.playerSplitDragResizeOn,
       heroActive: this.heroActive,
       screenLocked: this.screenLocked,
@@ -9784,6 +9829,7 @@ export struct PlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
+      carDisplayActive: SafeArea.isCarLargeScreenActive(),
       panelLayoutMode: this.playerPanelLayoutMode,
       dualSettingOn: this.playerBottomDualColumn,
       hasCommentsTab: this.hasPanelTab('comments'),
@@ -11056,7 +11102,121 @@ export struct PlayerPage {
       : resolveActivePlaylistIndex(this.playlistItems, this.currentBvid, this.currentAid, this.currentCid, this.playlistIdx);
   }
 
+  private offlineCacheTotalCount(): number {
+    return this.panelData.offlineCaches.length > 0 ? this.panelData.offlineCaches.length : (this.playlistKind === 'offline' ? this.playlistItems.length : 0);
+  }
+
+  private isOfflineListPanelActive(): boolean {
+    return shouldShowOfflineListPanel({
+      isLive: this.param.isLive === true, isOfflineSession: this.isOfflineSessionActive || this.activeLocalFilePath !== '',
+      expandListSetting: this.offlinePlayExpandList, panelOverride: this.offlinePanelOverride, offlineCacheCount: this.offlineCacheTotalCount()
+    });
+  }
+
+  private syncOfflineListCaches(syncPlaylistWhenExpanded: boolean = false): void {
+    const caches: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    this.offlineCachesRev = this.panelData.syncOfflineCaches(caches, PrefsStore.loadCacheFolders());
+    const syncOut = resolveOfflineExpandedPlaylistSync(
+      syncPlaylistWhenExpanded, this.param.isLive === true, caches, this.playlistItems.length, this.playlistKind,
+      this.currentBvid, this.currentCid, this.currentEpId, this.activeLocalFilePath, this.playlistIdx
+    );
+    if (syncOut.shouldReplacePlaylist) {
+      this.playlistItems = syncOut.cards;
+      this.playlistKind = 'offline';
+      this.playlistTitle = '全部离线视频';
+      this.playlistIdx = syncOut.activeIdx;
+    }
+  }
+
+  private onOfflineAssetsTick(): void {
+    if (!this.pageDisposed && this.param.isLive !== true && (this.isOfflineSessionActive || this.activeLocalFilePath !== '' || this.panelData.offlineCaches.length > 0)) {
+      this.syncOfflineListCaches(this.offlinePlayExpandList || this.offlinePanelOverride === 'list');
+    }
+  }
+
+  private onOfflineListModeDepsChange(): void {
+    if (this.pageDisposed || this.param.isLive === true) { return; }
+    if ((this.isOfflineSessionActive || this.activeLocalFilePath !== '') && (this.offlinePlayExpandList || this.offlinePanelOverride === 'list')) {
+      this.syncOfflineListCaches(true);
+    }
+    if (this.isOfflineListPanelActive() && this.videoCollapsed) { this.resetVideoCollapseImmediate(); }
+    this.syncPlayerBottomFabState(false);
+  }
+
+  private selectOfflineListItem(_card: VideoCardItem, origIdx: number): void {
+    const caches: OfflineCacheItem[] = this.panelData.offlineCaches;
+    if (origIdx < 0 || origIdx >= caches.length) { return; }
+    if (origIdx === resolveActiveOfflineCacheIndex(caches, this.currentBvid, this.currentCid, this.currentEpId, this.activeLocalFilePath)) {
+      this.scheduleAutoHideControls();
+      return;
+    }
+    Haptics.tick();
+    const allCards: VideoCardItem[] = buildOfflineExpandedCards(caches);
+    const prevIdx: number = this.playlistIdx;
+    this.playlistItems = allCards;
+    this.playlistKind = 'offline';
+    this.playlistTitle = '全部离线视频';
+    this.playlistIdx = origIdx;
+    this.switchToVideo(allCards[origIdx], true, 'manual_playlist_pick', true, prevIdx);
+  }
+
+  private switchOfflinePanelMode(targetMode: 'detail' | 'list'): void {
+    this.moreSheetOpen = false;
+    if (this.param.isLive === true || (!this.isOfflineSessionActive && this.activeLocalFilePath === '')) { return; }
+    Haptics.tick();
+    if (targetMode === 'detail') {
+      this.offlinePanelOverride = 'detail';
+      if (this.isFullscreen) { this.applyFullscreenState(false, false); }
+      this.syncPlayerBottomFabState(false);
+      if (NetUtil.getCompactNetworkStatus().connected && this.currentBvid !== '' && !this.currentBvid.startsWith('ep')) {
+        if (!isAuthoritativeVideoDetail(this.detail)) {
+          this.attachParallelDetailTask(BiliVideoApi.fetchDetail(this.currentBvid), this.currentBvid, this.currentCid, this.videoSessionSeq);
+        }
+        if (this.pendingSecondaryLoad !== null) {
+          this.flushPendingSecondaryLoads();
+        } else if (this.loadedCommentOid === '' && !this.commentClosed && this.comments.length === 0) {
+          this.scheduleSecondaryLoads(this.currentBvid, this.currentCid, this.resolveCommentOid(this.currentBvid, this.currentAid), PrefsStore.settings(), false, this.videoSessionSeq);
+        }
+      }
+      Toast.playerInfo(formatOfflinePanelSwitchToast('detail', this.offlinePlayExpandList));
+      return;
+    }
+    this.syncOfflineListCaches(true);
+    if (this.panelData.offlineCaches.length === 0) { Toast.playerInfo('暂无可展开的离线缓存视频'); return; }
+    this.offlinePanelOverride = 'list';
+    if (this.videoCollapsed) { this.resetVideoCollapseImmediate(); }
+    if (this.isFullscreen) { this.applyFullscreenState(false, false); }
+    this.syncPlayerBottomFabState(false);
+    Toast.playerInfo(formatOfflinePanelSwitchToast('list', this.offlinePlayExpandList));
+  }
+
+  private toggleOfflineExpandSettingFromMenu(enabled: boolean): void {
+    Haptics.toggle(enabled);
+    this.offlinePanelOverride = 'auto';
+    PrefsStore.setOfflinePlayExpandList(enabled);
+    if (enabled) {
+      this.syncOfflineListCaches(true);
+      if (this.videoCollapsed) { this.resetVideoCollapseImmediate(); }
+    }
+    this.syncPlayerBottomFabState(false);
+    Toast.ok(formatOfflinePlayExpandListToast(enabled));
+  }
+
+  private tryRestoreOfflinePanelOnBack(): boolean {
+    const res = resolveOfflinePanelBackStep(
+      this.param.isLive === true, this.isFullscreen, this.isOfflineSessionActive || this.activeLocalFilePath !== '',
+      this.offlinePlayExpandList, this.offlinePanelOverride, this.panelData.offlineCaches.length
+    );
+    if (!res.consumed) { return false; }
+    this.offlinePanelOverride = res.nextOverride;
+    if (res.returningToList && this.videoCollapsed) { this.resetVideoCollapseImmediate(); }
+    this.syncPlayerBottomFabState(false);
+    if (res.toastText !== '') { Toast.playerInfo(res.toastText); }
+    return true;
+  }
+
   private shouldShowIntroPlaylistBar(): boolean {
+    if (this.isOfflineListPanelActive()) { return false; }
     return shouldShowPlayerPlaylistBar({ isLive: this.param.isLive === true, isFullscreen: this.isFullscreen, playlistCount: this.playlistItems.length });
   }
 
@@ -14087,7 +14247,8 @@ export struct PlayerPage {
       userOverrodeAspectInVideo: this.userOverrodeAspectInVideo,
       userOverrodeAspectInFullscreen: this.userOverrodeAspectInFullscreen, audioOnlyMode: this.audioOnlyMode,
       localFilePath: this.activeLocalFilePath !== '' ? this.activeLocalFilePath : undefined,
-      offlineQualityLabel: this.activeOfflineQualityLabel !== '' ? this.activeOfflineQualityLabel : undefined
+      offlineQualityLabel: this.activeOfflineQualityLabel !== '' ? this.activeOfflineQualityLabel : undefined,
+      offlinePanelOverride: this.offlinePanelOverride !== 'auto' ? this.offlinePanelOverride : undefined
     };
   }
 
@@ -14172,6 +14333,9 @@ export struct PlayerPage {
     if (snap.localFilePath !== undefined && snap.localFilePath !== '') {
       this.activeLocalFilePath = snap.localFilePath;
       this.activeOfflineQualityLabel = snap.offlineQualityLabel ?? '';
+      this.isOfflineSessionActive = true;
+      this.offlinePanelOverride = normalizeOfflinePanelOverride(snap.offlinePanelOverride);
+      this.syncOfflineListCaches(this.offlinePlayExpandList || this.offlinePanelOverride === 'list');
     }
     this.syncColorDisplayState();
     if (snap.detail !== null && snap.detail.isBangumi === true) { this.panelTabs = buildPlayerPanelTabs(cfg, true); }
@@ -14301,6 +14465,9 @@ export struct PlayerPage {
     }
     this.activeLocalFilePath = decision.localFilePath;
     this.activeOfflineQualityLabel = hyd.qualityLabel;
+    this.isOfflineSessionActive = true;
+    this.syncOfflineListCaches(this.offlinePlayExpandList || this.offlinePanelOverride === 'list');
+    this.syncPlayerBottomFabState(false);
     this.dataSaverHold = false;
     this.cellularConfirmHold = false;
     this.playError = '';
@@ -16296,6 +16463,8 @@ export struct PlayerPage {
     this.activeOfflineQualityLabel = '';
     this.sessionPreferOffline = entry.preferOffline === true || (entry.localFilePath !== undefined && entry.localFilePath !== '');
     this.sessionExplicitLocalPath = entry.localFilePath ?? '';
+    this.isOfflineSessionActive = this.sessionPreferOffline;
+    if (!this.isOfflineSessionActive) { this.offlinePanelOverride = 'auto'; } else { this.syncOfflineListCaches(false); }
     if (entry.videoWidth > 0 && entry.videoHeight > 0) {
       this.videoW = entry.videoWidth;
       this.videoH = entry.videoHeight;
@@ -16766,6 +16935,8 @@ export struct PlayerPage {
     this.activeOfflineQualityLabel = '';
     this.sessionPreferOffline = item.preferOffline === true || (item.localFilePath !== undefined && item.localFilePath.trim() !== '');
     this.sessionExplicitLocalPath = item.localFilePath !== undefined ? item.localFilePath.trim() : '';
+    this.isOfflineSessionActive = this.sessionPreferOffline;
+    if (!this.isOfflineSessionActive) { this.offlinePanelOverride = 'auto'; } else { this.syncOfflineListCaches(false); }
     this.currentTrackId = item.trackId !== undefined ? item.trackId : '';
     this.detail = buildStubDetailForCard(item, targetBvid);
     this.likeCount = item.likeCount;
@@ -16964,6 +17135,9 @@ export struct PlayerPage {
       this.activeOfflineQualityLabel = '';
       this.sessionPreferOffline = false;
       this.sessionExplicitLocalPath = '';
+      this.isOfflineSessionActive = false;
+      this.offlinePanelOverride = 'auto';
+      this.syncPlayerBottomFabState(false);
     }
     this.currentQuality = effectivePlayQn;
     this.playError = '';
@@ -17378,6 +17552,10 @@ export struct PlayerPage {
     if (this.dualDragLeftW > 0) { this.dualDragLeftW = -1; }
     this.reconcileFoldOrientation(false);
     this.syncColorDisplayState();
+    const nextStageW: number = this.effectiveStageW();
+    const nextStageH: number = this.effectiveStageH();
+    if (Math.abs(nextStageW - this.stageW) >= 1) { this.stageW = nextStageW; }
+    if (Math.abs(nextStageH - this.stageH) >= 1) { this.stageH = nextStageH; }
     this.syncPanelViewportIfVisible();
     this.syncDualColumnLayoutState();
   }
@@ -18451,6 +18629,9 @@ export struct PlayerPage {
       return;
     }
     if (this.popVideoHistory()) {
+      return;
+    }
+    if (this.tryRestoreOfflinePanelOnBack()) {
       return;
     }
     if (this.tryAutoBgListenOnLeave(false)) {
@@ -22301,9 +22482,9 @@ export struct PlayerPage {
       videoMirrored: this.videoMirrored,
       sponsorTileLabel: this.sponsorToolTileLabel(),
       sponsorTileActive: this.sponsorDraftStartSec >= 0 || this.sponsorSegments.length > 0,
-      aiSummaryActive: this.isBottomDualColumnPanel()
+      aiSummaryActive: !this.isOfflineListPanelActive() && (this.isBottomDualColumnPanel()
         ? this.effectiveDualRightTab() === 'ai'
-        : this.activeTab === 'ai',
+        : this.activeTab === 'ai'),
       dafeiyuTileLabel: this.dafeiyuToolTileLabel(),
       aiCommentFilterMode: this.aiCommentFilterMode,
       autoSystemPipEnabled: this.autoSystemPipEnabled,
@@ -22363,6 +22544,11 @@ export struct PlayerPage {
       currentZoneName: resolvePlayerMoreFeedbackMeta(this.currentBvid, this.currentAid, this.detail, this.param).zoneName,
       showBackHomeTile: true,
       playStackClearCount: this.clearablePlayStackCount(),
+      isPlayingOffline: this.isOfflineSessionActive || this.activeLocalFilePath !== '',
+      offlineListPanelActive: this.isOfflineListPanelActive(),
+      offlineCacheCount: this.offlineCacheTotalCount(),
+      onToggleOfflinePanelView: () => { this.switchOfflinePanelMode(this.isOfflineListPanelActive() ? 'detail' : 'list'); },
+      onToggleOfflineExpandSetting: (enabled: boolean) => { this.toggleOfflineExpandSettingFromMenu(enabled); },
       onOpenQualitySheet: () => {
         Haptics.tap();
         this.moreSheetOpen = false;
@@ -24116,6 +24302,8 @@ export struct PlayerPage {
     .shadow(this.ctrlShadow(inScope))
     .systemMaterial(this.ctrlMaterial(true, inScope))
     .alignItems(VerticalAlign.Center)
+    .id('player_zoom_reset_pill')
+    .accessibilityText('还原画面缩放')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .onClick(() => {
       Haptics.soft();
@@ -24192,6 +24380,7 @@ export struct PlayerPage {
   /** 沉浸光感单栏评论区下滑时自动隐藏悬浮顶栏，避免顶部功能胶囊跟随遮挡视野 */
   private isPlayerPanelHeaderHidden(): boolean {
     return this.isPlayerPanelImmersiveActive() &&
+      !this.isOfflineListPanelActive() &&
       !this.isBottomDualColumnPanel() &&
       this.activeTab === 'comments' &&
       this.commentPanelHeaderHidden;
@@ -24226,6 +24415,7 @@ export struct PlayerPage {
   }
 
   private bottomFabKind(): BottomFabKind {
+    if (this.isOfflineListPanelActive()) { return 'none'; }
     return playerBottomFabKind({
       bottomDualColumn: this.isBottomDualColumnPanel(),
       dualRightTab: this.effectiveDualRightTab(),
@@ -25646,6 +25836,9 @@ export struct PlayerPage {
                   this.panDownValid = Number.isFinite(x) && Number.isFinite(y);
                 } else {
                   this.panDownValid = false;
+                  if (playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)) {
+                    this.finishPinchZoom(false);
+                  }
                 }
                 this.lastTouchX = x;
                 this.lastTouchY = y;
@@ -25653,6 +25846,9 @@ export struct PlayerPage {
                 this.longPressStartY = y;
                 this.gestureHud.longPressLockArmed = false;
               } else if (ev.type === TouchType.Move) {
+                if (playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)) {
+                  this.finishPinchZoom(false);
+                }
                 this.lastTouchX = x;
                 this.lastTouchY = y;
                 if (this.longPressBoosting && !this.gestureHud.keyboardSpeedBoosting) {
@@ -25983,6 +26179,7 @@ export struct PlayerPage {
                       }
                       // 无论缩小（如 0.25x）还是放大状态，单指拖动均可直接平移画面
                       if (this.isVideoZoomed() && !this.audioOnlyMode) {
+                        this.gestureHud.hideZoomHudNow();
                         this.dragMode = 'pan';
                         this.panBaseX = this.videoPanX;
                         this.panBaseY = this.videoPanY;
@@ -26200,10 +26397,11 @@ export struct PlayerPage {
                       }
                     })
                 ),
-                PinchGesture({ fingers: 2, distance: 12 })
+                PinchGesture({ fingers: 2, distance: 12, isFingerCountLimited: true })
                   .onActionStart(() => {
                     if (this.vrModeActive && !this.screenLocked && !this.audioOnlyMode &&
                       !this.dataSaverHold && !this.cellularConfirmHold) {
+                      this.clearPinchIdleWatchdog();
                       this.cancelDragForPinch();
                       this.isPinching = true;
                       resetPinchFullscreenSession(this.pinchFsState);
@@ -26224,18 +26422,20 @@ export struct PlayerPage {
                       canZoomStart
                     );
                     if (branch === 'none') {
+                      this.clearPinchIdleWatchdog();
                       this.isPinching = false;
                       return;
                     }
                     this.cancelDragForPinch();
                     this.isPinching = true;
+                    this.armPinchIdleWatchdog();
                     this.pinchBaseScale = this.videoScale;
                     this.pinchBasePanX = this.videoPanX;
                     this.pinchBasePanY = this.videoPanY;
                     this.pinchHitEdge = false;
                     this.pinchLastSide = this.videoScale < 1.0 ? -1 : (this.videoScale > 1.0 ? 1 : 0);
                     if (branch === 'zoom') {
-                      this.gestureHud.showZoomHud(0);
+                      this.gestureHud.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
                     }
                   })
                   .onActionUpdate((e: GestureEvent) => {
@@ -26251,6 +26451,7 @@ export struct PlayerPage {
                     if (!this.isPinching) {
                       return;
                     }
+                    this.armPinchIdleWatchdog();
                     const canZoomNow: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn);
                     const pfStep: PinchSessionStepOutcome = stepPinchSession(
                       this.pinchFsState,
@@ -26301,7 +26502,7 @@ export struct PlayerPage {
                     this.videoScale = step.scale;
                     this.videoPanX = step.panX;
                     this.videoPanY = step.panY;
-                    this.gestureHud.zoomHudVisible = true;
+                    this.gestureHud.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
                   })
                   .onActionEnd(() => {
                     if (this.vrModeActive) {
@@ -26578,6 +26779,7 @@ export struct PlayerPage {
             vrModeActive: this.vrModeActive,
             vrFovDeg: this.vrFovDeg,
             videoScale: this.videoScale,
+            pinchZoomMode: this.playbackRev >= 0 ? PrefsStore.settings().pinchZoomMode : 'free',
             isDraggingSlider: this.isDraggingSlider,
             dragPreviewMs: this.dragPreviewMs,
             durationMs: this.durationMs,
@@ -27805,7 +28007,18 @@ export struct PlayerPage {
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)
                 }
                 Stack({ alignContent: Alignment.Top }) {
-                  if (this.isBottomDualColumnPanel()) {
+                  if (this.isOfflineListPanelActive()) {
+                    PlayerOfflineListPanel({
+                      offlineCachesRev: this.offlineCachesRev, currentBvid: this.currentBvid, currentCid: this.currentCid,
+                      currentEpId: this.currentEpId, activeLocalFilePath: this.activeLocalFilePath, playLoopMode: this.playLoopMode,
+                      immersive: true, wideSplit: this.panelMetrics.wideSplit, isCompactSplit: this.panelMetrics.compactSplit,
+                      panelWinW: this.panelMetrics.winW, topInset: this.panelMetrics.topInset, headerTopPad: this.playerPanelHeaderTopPad(),
+                      bottomInset: this.panelMetrics.bottomInset, panelData: this.panelData,
+                      onSelectItem: (card: VideoCardItem, origIdx: number) => { this.selectOfflineListItem(card, origIdx); },
+                      onCycleLoopMode: () => { this.setLoopMode(cyclePlaylistLoopMode(this.playLoopMode)); },
+                      onOpenMoreOptions: () => { this.dafeiyuToolboxToggleTick = 0; this.moreSheetOpen = true; }
+                    })
+                  } else if (this.isBottomDualColumnPanel()) {
                     this.playerDualBottomContent(true)
                   } else {
                     this.playerPanelSwiper(true)
@@ -27947,6 +28160,18 @@ export struct PlayerPage {
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)
                 }
                 Column() {
+                  if (this.isOfflineListPanelActive()) {
+                    PlayerOfflineListPanel({
+                      offlineCachesRev: this.offlineCachesRev, currentBvid: this.currentBvid, currentCid: this.currentCid,
+                      currentEpId: this.currentEpId, activeLocalFilePath: this.activeLocalFilePath, playLoopMode: this.playLoopMode,
+                      immersive: false, wideSplit: this.panelMetrics.wideSplit, isCompactSplit: this.panelMetrics.compactSplit,
+                      panelWinW: this.panelMetrics.winW, topInset: this.panelMetrics.topInset, headerTopPad: this.playerPanelHeaderTopPad(),
+                      bottomInset: this.panelMetrics.bottomInset, panelData: this.panelData,
+                      onSelectItem: (card: VideoCardItem, origIdx: number) => { this.selectOfflineListItem(card, origIdx); },
+                      onCycleLoopMode: () => { this.setLoopMode(cyclePlaylistLoopMode(this.playLoopMode)); },
+                      onOpenMoreOptions: () => { this.dafeiyuToolboxToggleTick = 0; this.moreSheetOpen = true; }
+                    })
+                  } else {
                   if (this.panelMetrics.wideSplit) {
                     Row()
                       .width('100%')
@@ -28035,6 +28260,7 @@ export struct PlayerPage {
                     .border({ width: { bottom: 0.5 }, color: this.pal.lineSoft })
 
                     this.playerPanelSwiper(false)
+                  }
                   }
                 }
                 .layoutWeight(1)
@@ -29012,6 +29238,10 @@ export struct PlayerPage {
         return true;
       }
       if (this.popVideoHistory()) {
+        Haptics.soft();
+        return true;
+      }
+      if (this.tryRestoreOfflinePanelOnBack()) {
         Haptics.soft();
         return true;
       }

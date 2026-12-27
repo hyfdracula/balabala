@@ -1,10 +1,17 @@
 import {
+  Adaptive,
   normalizeDualSplitRatio,
   normalizeWideSplitRatio,
   resolvePagePad,
   resolveReadingMaxWidth
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
+import { CarDisplayMonitor } from '../../common/CarDisplayMonitor';
+import {
+  CarMobilitySource,
+  carAutoLargeScreenSubtitle,
+  carAutoLargeScreenToast
+} from '../../common/CarDisplayPolicy';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import {
@@ -156,6 +163,10 @@ import {
   playerPanelLayoutModeToast,
   playerPanelLayoutModeToLegacyBool
 } from '../player/PlayerPanelLayoutPolicy';
+import {
+  formatOfflinePlayExpandListSubtitle,
+  formatOfflinePlayExpandListToast
+} from '../player/PlayerOfflineListPolicy';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsShortLabel } from './SettingsSearchRules';
@@ -544,6 +555,8 @@ export struct SettingsPlayerPage {
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
+  @StorageLink(StorageKeys.CAR_LARGE_SCREEN_ACTIVE) carLargeScreenActive: boolean = false;
+  @StorageLink(StorageKeys.CAR_MOBILITY_SOURCE) carMobilitySource: string = 'none';
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -3824,6 +3837,20 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_landscape_fs_fill_keep_fit_toggle_simple')
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '离线播放下方展开全部离线视频',
+                  subtitle: formatOfflinePlayExpandListSubtitle(true),
+                  isOn: this.cfg.offlinePlayExpandList,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.offlinePlayExpandList = v; });
+                    Toast.ok(formatOfflinePlayExpandListToast(v));
+                  }
+                })
+                .id('settings_offline_play_expand_list_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -3905,6 +3932,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'show_video_tags' ||
+                  this.highlightAnchor === 'offline_play_list' ||
                   this.highlightAnchor === 'screen_panel')),
               this.winWidthVp
             ))
@@ -3938,6 +3966,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);
+                this.recordAnchor('offline_play_list', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -4611,6 +4640,20 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '离线播放下方展开全部离线视频',
+                  subtitle: formatOfflinePlayExpandListSubtitle(false),
+                  isOn: this.cfg.offlinePlayExpandList,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.offlinePlayExpandList = v; });
+                    Toast.ok(formatOfflinePlayExpandListToast(v));
+                  }
+                })
+                  .id('settings_offline_play_expand_list_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.person_2'),
                   title: '显示同时在看人数',
                   isOn: this.cfg.showOnlineWatching,
@@ -4632,7 +4675,8 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'video_bgm' ||
                   this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
-                  this.highlightAnchor === 'show_video_tags',
+                  this.highlightAnchor === 'show_video_tags' ||
+                  this.highlightAnchor === 'offline_play_list',
                 this.winWidthVp
               ))
               .clip(true)
@@ -4658,6 +4702,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);
+                this.recordAnchor('offline_play_list', n);
               })
             }
 
@@ -4741,7 +4786,7 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.Interconnection_ic_multiscreen_collaboration'),
                   title: '应用接续',
-                  subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
+                  subtitle: '跨设备接续播放（手机 / 平板 / 车机流转），接续后从断点续播',
                   isOn: this.cfg.appContinueOn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_pip', 560),
@@ -4750,6 +4795,27 @@ export struct SettingsPlayerPage {
                     AppCtx.syncMissionContinueState(v);
                   }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.car_fill'),
+                  title: '流转到车机自动切换大屏模式',
+                  subtitle: carAutoLargeScreenSubtitle(
+                    this.cfg.carAutoLargeScreen,
+                    this.carLargeScreenActive,
+                    this.carMobilitySource as CarMobilitySource
+                  ),
+                  isOn: this.cfg.carAutoLargeScreen,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_pip', 560),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.carAutoLargeScreen = v; });
+                    CarDisplayMonitor.pollMobilityStatus(false);
+                    SafeArea.refreshCarDisplayState(v);
+                    Adaptive.refreshFromWindow(true, true);
+                    Toast.ok(carAutoLargeScreenToast(v));
+                  }
+                })
+                  .id('settings_car_auto_large_screen_toggle')
               }
             }
             .width('100%')

@@ -7,6 +7,14 @@ import { colorSpaceManager, hdrCapability } from '@kit.ArkGraphics2D';
 import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
+import { CarDisplayMonitor } from './CarDisplayMonitor';
+import {
+  CarDisplayState,
+  evaluateCarDisplayState,
+  inactiveCarDisplayState,
+  resolveLargeScreenFormFactor,
+  shouldAutoExpandCarWindow
+} from './CarDisplayPolicy';
 import { DiagLog } from './DiagLog';
 import { DisplayScale } from './DisplayScale';
 import { KeepScreenOnCoordinator } from './KeepScreenOnGuard';
@@ -203,6 +211,9 @@ export class SafeArea {
   private static cachedDeviceType: string = '';
   private static cachedFoldableReady: boolean = false;
   private static cachedFoldable: boolean = false;
+  private static carDisplayEvaluated: boolean = false;
+  private static carDisplayState: CarDisplayState = inactiveCarDisplayState();
+  private static lastCarAutoExpandedDisplayId: number = -1;
 
   private static resolvedDeviceType(): string {
     if (SafeArea.cachedDeviceType !== '') {
@@ -441,7 +452,7 @@ export class SafeArea {
 
   static isCurrentDisplayLandscapeInverted(): boolean {
     try {
-      const disp: display.Display = display.getDefaultDisplaySync();
+      const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
       return disp.rotation === 1;
     } catch (_e) {
       return false;
@@ -475,7 +486,32 @@ export class SafeArea {
     await SafeArea.applyOrientationIfNeeded(win, target, true);
   }
 
-  /** 优先解析主窗口当前所在物理屏幕（兼容折叠屏内外屏实时切换），失败回退默认屏 */
+  /** 获取当前主窗口所在屏幕 ID（优先窗口属性，其次 Ability Configuration，最终回退默认屏 ID） */
+  static currentWindowDisplayId(): number {
+    if (SafeArea.mainWin !== null) {
+      try {
+        const props: window.WindowProperties = SafeArea.mainWin.getWindowProperties();
+        if (typeof props.displayId === 'number' && Number.isFinite(props.displayId) && props.displayId >= 0) {
+          return Math.floor(props.displayId);
+        }
+      } catch (_winIdErr) {
+      }
+    }
+    const cfgId: number = CarDisplayMonitor.getConfigDisplayId();
+    if (cfgId >= 0) {
+      return cfgId;
+    }
+    try {
+      const defDisp: display.Display = display.getDefaultDisplaySync();
+      if (defDisp !== undefined && typeof defDisp.id === 'number' && defDisp.id >= 0) {
+        return Math.floor(defDisp.id);
+      }
+    } catch (_defErr) {
+    }
+    return 0;
+  }
+
+  /** 优先解析主窗口当前所在物理/虚拟屏幕（兼容折叠屏内外屏与车机超级桌面/HiCar 扩展屏），失败回退默认屏 */
   private static resolveCurrentWindowDisplay(): display.Display {
     if (SafeArea.mainWin !== null) {
       try {
@@ -486,7 +522,19 @@ export class SafeArea {
       } catch (_winDispErr) {
       }
     }
+    const cfgId: number = CarDisplayMonitor.getConfigDisplayId();
+    if (cfgId >= 0) {
+      try {
+        return display.getDisplayByIdSync(cfgId);
+      } catch (_cfgDispErr) {
+      }
+    }
     return display.getDefaultDisplaySync();
+  }
+
+  /** 对外公开当前主窗口所在屏幕实例（供弹幕刷新率、VR 陀螺仪朝向等跨模块统一对齐折叠屏与车机扩展屏） */
+  static currentWindowDisplay(): display.Display {
+    return SafeArea.resolveCurrentWindowDisplay();
   }
 
   /** 检测当前屏幕支持的视频 HDR 格式标签列表（按 HDR Vivid / HDR10 / HLG / AIHDR 排序去重，优先读取主窗口所在屏幕兼容折叠屏内外屏） */
@@ -1309,7 +1357,7 @@ export class SafeArea {
     }
     try {
       if (canIUse('SystemCapability.Window.SessionManager')) {
-        const disp: display.Display = display.getDefaultDisplaySync();
+        const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
         const corners: Array<display.RoundedCorner> = disp.getRoundedCorner();
         if (corners !== undefined && corners !== null && corners.length > 0) {
           let bl: number = 0;
@@ -1573,6 +1621,9 @@ export class SafeArea {
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.lastCutoutBoundsVp = '';
     SafeArea.cutoutInitialized = false;
+    SafeArea.carDisplayEvaluated = false;
+    SafeArea.carDisplayState = inactiveCarDisplayState();
+    SafeArea.lastCarAutoExpandedDisplayId = -1;
     SafeArea.mainWin = null;
   }
 
@@ -1667,48 +1718,177 @@ export class SafeArea {
     return SafeArea.resolvedIsFoldable();
   }
 
-  /** 判定当前设备是否为平板 / 2in1 桌面形态（不含手机与各类折叠屏） */
+  /** 判定当前设备是否为平板 / 2in1 / 车机终端形态（不含手机与各类折叠屏） */
   static isTabletOrDesktopDevice(): boolean {
     const devType: string = SafeArea.resolvedDeviceType();
-    return devType === 'tablet' || devType === '2in1';
+    return devType === 'tablet' || devType === '2in1' || devType === 'car';
   }
 
-  /** 判定当前是否为平板 / 2in1 / 展开态大屏折叠机等自由横竖屏形态 */
-  static isLargeScreenFormFactor(): boolean {
-    const devType: string = SafeArea.resolvedDeviceType();
-    if (devType === 'tablet' || devType === '2in1') {
-      return true;
+  /** 判定当前窗口是否处于手机流转到车机（或原生车机）大屏模式 */
+  static isCarLargeScreenActive(): boolean {
+    if (!SafeArea.carDisplayEvaluated) {
+      SafeArea.refreshCarDisplayState(false);
     }
-    if (devType === 'phone' && !SafeArea.resolvedIsFoldable()) {
-      return false;
-    }
+    return SafeArea.carDisplayState.active;
+  }
+
+  private static clearStaleOrientationForCarLargeScreen(win: window.Window): void {
+    let curOrient: window.Orientation = window.Orientation.UNSPECIFIED;
     try {
-      // 折叠屏开合切换瞬间 display.getDefaultDisplaySync() 可能滞后于已切换的主窗口尺寸；
-      // 非分屏/悬浮窗态下主窗口即完整屏幕，优先按实时窗口短边判定，避免外屏<->内屏瞬间形态误判。
-      if (SafeArea.mainWin !== null && !SafeArea.isMultiWindowMode(SafeArea.mainWin)) {
-        try {
-          const rect: window.Rect = SafeArea.mainWin.getWindowProperties().windowRect;
-          if (rect !== undefined && rect.width > 0 && rect.height > 0) {
-            const shortVp: number = SafeArea.toVp(SafeArea.mainWin, Math.min(rect.width, rect.height));
-            if (shortVp > 0) {
-              return shortVp >= 600;
-            }
-          }
-        } catch (_we) {
-        }
+      curOrient = win.getPreferredOrientation();
+    } catch (_e) {
+      return;
+    }
+    if (!SafeArea.playerPortraitLocked && !SafeArea.playerScreenLocked && !SafeArea.isStaleOrientationPolicy(curOrient)) {
+      return;
+    }
+    SafeArea.playerPortraitLocked = false;
+    SafeArea.playerScreenLocked = false;
+    SafeArea.forcedLandscapeFromLargePortrait = false;
+    void SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), true);
+  }
+
+  private static tryExpandCarLargeScreenWindow(win: window.Window): void {
+    SafeArea.clearStaleOrientationForCarLargeScreen(win);
+    try {
+      if (!canIUse('SystemCapability.Window.SessionManager')) {
+        return;
       }
-      const disp: display.Display = display.getDefaultDisplaySync();
-      const customD: number = DisplayScale.activeCustomDensity();
-      const density: number = customD > 0 ? customD : disp.densityPixels;
-      if (density > 0 && disp.width > 0 && disp.height > 0) {
-        const shortEdgeVp: number = Math.min(disp.width, disp.height) / density;
-        if (shortEdgeVp >= 600) {
-          return true;
-        }
+      const status: window.WindowStatusType = win.getWindowStatus();
+      if (status === window.WindowStatusType.FLOATING) {
+        void SafeArea.syncLandscapeMultiWindow(true, false);
+        void win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE).catch(() => {});
       }
     } catch (_e) {
     }
-    return false;
+  }
+
+  /**
+   * 实时评估当前主窗口的车机超级桌面 / HiCar / 外部大屏连接态，并在首次迁入车机屏时释放手机竖屏锁、
+   * 按需请求车机大屏展开；流转回手机主屏时自动清理临时横向多窗状态。
+   */
+  static refreshCarDisplayState(allowWindowExpand: boolean = false): CarDisplayState {
+    const wasActive: boolean = SafeArea.carDisplayState.active;
+    const devType: string = SafeArea.resolvedDeviceType();
+    const enabled: boolean = CarDisplayMonitor.isAutoLargeScreenEnabled();
+    const winDisplayId: number = SafeArea.currentWindowDisplayId();
+    let defaultDisplayId: number = 0;
+    try {
+      const defDisp: display.Display = display.getDefaultDisplaySync();
+      if (defDisp !== undefined && typeof defDisp.id === 'number' && defDisp.id >= 0) {
+        defaultDisplayId = Math.floor(defDisp.id);
+      }
+    } catch (_de) {
+    }
+
+    let dispWVp: number = 0;
+    let dispHVp: number = 0;
+    try {
+      const curDisp: display.Display = SafeArea.resolveCurrentWindowDisplay();
+      const customD: number = DisplayScale.activeCustomDensity();
+      const density: number = curDisp.densityPixels > 0 ? curDisp.densityPixels : (customD > 0 ? customD : 3.0);
+      if (density > 0 && curDisp.width > 0 && curDisp.height > 0) {
+        dispWVp = Math.round(curDisp.width / density);
+        dispHVp = Math.round(curDisp.height / density);
+      }
+    } catch (_ce) {
+    }
+
+    let winWVp: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 0;
+    let winHVp: number = AppStorage.get<number>('playerWinHeightVp') ?? AppStorage.get<number>('winHeightVp') ?? 0;
+    const win: window.Window | null = SafeArea.mainWin;
+    if (win !== null) {
+      try {
+        const rect: window.Rect = win.getWindowProperties().windowRect;
+        if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+          const rw: number = Math.round(SafeArea.pxToVpRaw(win, rect.width));
+          const rh: number = Math.round(SafeArea.pxToVpRaw(win, rect.height));
+          if (rw > 0 && rh > 0) {
+            winWVp = rw;
+            winHVp = rh;
+          }
+        }
+      } catch (_we) {
+      }
+    }
+
+    const next: CarDisplayState = evaluateCarDisplayState({
+      enabled: enabled,
+      deviceType: devType,
+      winDisplayId: winDisplayId,
+      defaultDisplayId: defaultDisplayId,
+      displayWidthVp: dispWVp,
+      displayHeightVp: dispHVp,
+      winWidthVp: winWVp,
+      winHeightVp: winHVp,
+      signals: CarDisplayMonitor.getSignalSnapshot()
+    });
+
+    SafeArea.carDisplayEvaluated = true;
+    SafeArea.carDisplayState = next;
+    CarDisplayMonitor.publishState(next);
+
+    if (next.active) {
+      if (win !== null) {
+        SafeArea.clearStaleOrientationForCarLargeScreen(win);
+        if (allowWindowExpand && shouldAutoExpandCarWindow(next, SafeArea.lastCarAutoExpandedDisplayId)) {
+          SafeArea.lastCarAutoExpandedDisplayId = next.matchedDisplayId;
+          SafeArea.tryExpandCarLargeScreenWindow(win);
+        }
+      }
+    } else if (wasActive) {
+      SafeArea.lastCarAutoExpandedDisplayId = -1;
+      if (!SafeArea.fullscreenActive &&
+        (SafeArea.landscapeMultiWinCoord.wantEnabled() || SafeArea.landscapeMultiWinCoord.isApplied())) {
+        void SafeArea.syncLandscapeMultiWindow(false);
+      }
+    }
+    return next;
+  }
+
+  /** 判定当前是否为平板 / 2in1 / 车机 / 展开态大屏折叠机 / 手机流转车机大屏等自由横竖屏形态 */
+  static isLargeScreenFormFactor(): boolean {
+    const devType: string = SafeArea.resolvedDeviceType();
+    const carActive: boolean = SafeArea.isCarLargeScreenActive();
+    const foldable: boolean = SafeArea.resolvedIsFoldable();
+    if (devType === 'tablet' || devType === '2in1' || devType === 'car' || carActive) {
+      return true;
+    }
+    if (devType === 'phone' && !foldable) {
+      return false;
+    }
+    let multiWin: boolean = false;
+    let winShortEdgeVp: number = 0;
+    let displayShortEdgeVp: number = 0;
+    try {
+      if (SafeArea.mainWin !== null) {
+        multiWin = SafeArea.isMultiWindowMode(SafeArea.mainWin);
+        if (!multiWin) {
+          try {
+            const rect: window.Rect = SafeArea.mainWin.getWindowProperties().windowRect;
+            if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+              winShortEdgeVp = SafeArea.toVp(SafeArea.mainWin, Math.min(rect.width, rect.height));
+            }
+          } catch (_we) {
+          }
+        }
+      }
+      const disp: display.Display = SafeArea.resolveCurrentWindowDisplay();
+      const customD: number = DisplayScale.activeCustomDensity();
+      const density: number = customD > 0 ? customD : disp.densityPixels;
+      if (density > 0 && disp.width > 0 && disp.height > 0) {
+        displayShortEdgeVp = Math.min(disp.width, disp.height) / density;
+      }
+    } catch (_e) {
+    }
+    return resolveLargeScreenFormFactor({
+      deviceType: devType,
+      foldable: foldable,
+      carDisplayActive: carActive,
+      multiWindow: multiWin,
+      winShortEdgeVp: winShortEdgeVp,
+      displayShortEdgeVp: displayShortEdgeVp
+    });
   }
 
   /** 判定当前主窗口是否为近似正方形屏（如双折叠方形内屏，长短边比 < 1.2，点击全屏不应强转 90°） */
@@ -2219,7 +2399,7 @@ export class SafeArea {
         // 系统自然横屏触发自动全屏时，延后至本次旋转动画结束后再对齐 USER_ROTATION_LANDSCAPE*，
         // 避免旋转中段重复下发方向策略打断系统同步事务
         try {
-          const rot: number = display.getDefaultDisplaySync().rotation;
+          const rot: number = SafeArea.resolveCurrentWindowDisplay().rotation;
           if (rot === 1 || rot === 3) {
             const desired: window.Orientation = rot === 1
               ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
@@ -2374,15 +2554,9 @@ export class SafeArea {
       }
     }
 
-    // 窗口亮度跟随系统（WindowProperties.brightness === -1）：优先查当前物理屏亮度条位置，次选系统设置库
+    // 窗口亮度跟随系统（WindowProperties.brightness === -1）：优先查当前物理/扩展屏亮度条位置，次选系统设置库
     if (displayId < 0) {
-      try {
-        const disp: display.Display = display.getDefaultDisplaySync();
-        if (typeof disp.id === 'number' && Number.isInteger(disp.id) && disp.id >= 0) {
-          displayId = disp.id;
-        }
-      } catch (_e) {
-      }
+      displayId = SafeArea.currentWindowDisplayId();
     }
     let dispPos: number | undefined = undefined;
     let dispNits: number | undefined = undefined;

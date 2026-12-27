@@ -1,4 +1,10 @@
-import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_MAX, VIDEO_SCALE_MIN, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
+import {
+  formatVideoScale,
+  LONG_SLIDE_SPEEDS,
+  VIDEO_SCALE_MAX,
+  VIDEO_SCALE_MIN,
+  VIDEO_SCALE_SNAP_EPS
+} from './PlayerModels';
 
 export type PlayerDragMode =
   '' | 'pending' | 'seek' | 'fullscreen' | 'brightness' | 'volume' | 'pan' | 'vr_look' | 'portrait_expand';
@@ -865,6 +871,70 @@ export function playerComputeZoomHudMetrics(videoScale: number): ZoomHudMetrics 
 /** 双指缩放松手后的短时单指防误触窗口（毫秒，避免先后抬指误触发亮音/单击） */
 export const VIDEO_ZOOM_POST_PINCH_GUARD_MS: number = 150;
 
+/** 双指缩放进行中无持续更新时的 HUD 兜底自动隐藏超时（毫秒，防止外设/系统手势打断漏发结束回调导致悬浮条滞留） */
+export const VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS: number = 2200;
+
+/** 双指捏合会话无持续更新时的残留锁态自愈超时（毫秒，略长于 HUD 兜底并自动调用 finishPinchZoom 解除 isPinching） */
+export const VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS: number = 2600;
+
+/** 双指缩放松手或切换倍率后的缩放提示淡出延迟（毫秒，留足阅读「画面缩放」说明与还原指引的时间） */
+export const VIDEO_ZOOM_HUD_SETTLE_HIDE_MS: number = 1100;
+
+export interface ZoomHudCopy {
+  scaleText: string;
+  captionText: string;
+  a11yText: string;
+}
+
+/**
+ * 统一构造点播页与直播间共享的画面缩放 HUD 文案（SSOT）：
+ * - 明确标示「画面缩放」语义（避免仅有放大镜图标与 4.0x 引发误解为搜索或倍速）；
+ * - 缩放态根据当前还原模式给出可操作的复位指引，1.0x 态提示已还原默认比例。
+ */
+export function playerFormatZoomHudCopy(videoScale: number, pinchZoomMode: string): ZoomHudCopy {
+  const safeScale: number = Number.isFinite(videoScale)
+    ? Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, videoScale))
+    : 1.0;
+  const scaleText: string = formatVideoScale(safeScale);
+  const zoomed: boolean = playerIsVideoZoomed(safeScale);
+  const captionText: string = zoomed
+    ? (pinchZoomMode === 'piliplus' ? '画面缩放 · 点上方按钮可还原' : '画面缩放 · 轻触屏幕可还原')
+    : '画面缩放 · 已还原默认比例';
+  const a11yText: string = zoomed
+    ? ('画面缩放 ' + scaleText + '，' + (pinchZoomMode === 'piliplus' ? '点击上方还原按钮恢复默认' : '轻触屏幕显示还原按钮'))
+    : '画面缩放 1.0x，已还原默认比例';
+  return { scaleText, captionText, a11yText };
+}
+
+/** 播放页 / 直播间工具箱「画面缩放」右侧状态副标题：真实反映当前缩放状态与双指手势开关状态。 */
+export function playerFormatToolboxZoomSubtitle(
+  isVideoZoomed: boolean,
+  videoScale: number,
+  pinchZoomOn: boolean
+): string {
+  if (isVideoZoomed) {
+    return formatVideoScale(videoScale) + ' · 单指拖动可平移';
+  }
+  return pinchZoomOn ? '支持双指捏合 / 0.25x~4x' : '双指手势已关 · 可点选倍率';
+}
+
+/** 播放页 / 直播间工具箱「双指缩放手势」快捷开关胶囊文案。 */
+export function playerFormatPinchZoomToggleLabel(pinchZoomOn: boolean): string {
+  return pinchZoomOn ? '已开启（默认）' : '已关闭';
+}
+
+/** 播放页 / 直播间工具箱切换「双指缩放手势」后的轻提示文案。 */
+export function playerFormatPinchZoomToggleToast(pinchZoomOn: boolean): string {
+  return pinchZoomOn
+    ? '已开启双指画面缩放手势（0.25x~4x）'
+    : '已关闭双指画面缩放手势（仍可在此手动调节或还原）';
+}
+
+/** 活跃双指捏合期间若检测到 3 指及以上触点（如三指下滑截屏/误触手掌），立即收敛捏合防误缩放。 */
+export function playerShouldCancelPinchForTouchCount(touchCount: number, isPinching: boolean): boolean {
+  return isPinching && Number.isFinite(touchCount) && touchCount >= 3;
+}
+
 export interface VideoPanBounds {
   maxX: number;
   maxY: number;
@@ -1253,7 +1323,7 @@ export class PlayerGestureHudModel {
     }
   }
 
-  scheduleHideZoomHud(delayMs: number = 850): void {
+  scheduleHideZoomHud(delayMs: number = VIDEO_ZOOM_HUD_SETTLE_HIDE_MS): void {
     this.clearZoomHudTimer();
     this.zoomHudHideTimer = setTimeout(() => {
       this.zoomHudHideTimer = -1;
@@ -1460,6 +1530,7 @@ export class PlayerGestureHudModel {
     this.seekCancelArmed = false;
     this.clearFsSwipeHud();
     this.clearCenterBarHud();
+    this.hideZoomHudNow();
   }
 
   /** 释放全部内部定时器，必须在 `aboutToDisappear` 中调用。 */

@@ -3,6 +3,8 @@ import {
   CommentItem,
   LiveDanmakuMsg,
   LiveSuperChatMsg,
+  OfflineCacheFolder,
+  OfflineCacheItem,
   SubtitleCue,
   VideoBgmTrack,
   VideoCardItem,
@@ -25,6 +27,8 @@ export class PlayerPanelDataStore {
   seasonEpisodes: VideoSeasonEpisode[] = [];
   related: VideoCardItem[] = [];
   playlistItems: VideoCardItem[] = [];
+  offlineCaches: OfflineCacheItem[] = [];
+  offlineCacheFolders: OfflineCacheFolder[] = [];
   comments: CommentItem[] = [];
   expandedCommentIds: string[] = [];
   unfoldedAiCommentIds: string[] = [];
@@ -40,6 +44,7 @@ export class PlayerPanelDataStore {
   seasonDataRev: number = 0;
   relatedDataRev: number = 0;
   playlistDataRev: number = 0;
+  offlineCachesRev: number = 0;
   commentsDataRev: number = 0;
   metaDataRev: number = 0;
   viewPointsDataRev: number = 0;
@@ -156,6 +161,20 @@ export class PlayerPanelDataStore {
     return this.playlistDataRev;
   }
 
+  syncOfflineCaches(nextCaches: OfflineCacheItem[], nextFolders: OfflineCacheFolder[]): number {
+    const sameCaches: boolean = this.offlineCaches === nextCaches ||
+      (this.offlineCaches.length === 0 && nextCaches.length === 0);
+    const sameFolders: boolean = this.offlineCacheFolders === nextFolders ||
+      (this.offlineCacheFolders.length === 0 && nextFolders.length === 0);
+    this.offlineCaches = nextCaches;
+    this.offlineCacheFolders = nextFolders;
+    if (sameCaches && sameFolders) {
+      return this.offlineCachesRev;
+    }
+    this.offlineCachesRev += 1;
+    return this.offlineCachesRev;
+  }
+
   syncComments(
     nextComments: CommentItem[],
     nextExpandedIds: string[],
@@ -242,6 +261,8 @@ export class PlayerPanelDataStore {
     this.seasonEpisodes = [];
     this.related = [];
     this.playlistItems = [];
+    this.offlineCaches = [];
+    this.offlineCacheFolders = [];
     this.comments = [];
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];

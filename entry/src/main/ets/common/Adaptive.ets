@@ -1,5 +1,6 @@
 import { display, window } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
+import { shouldExcludeSquareWideScreenOverride } from './CarDisplayPolicy';
 import { DisplayScale } from './DisplayScale';
 import { SafeArea } from './SafeArea';
 import { Tokens } from './Tokens';
@@ -256,7 +257,10 @@ export function isSquareOrWideScreen(widthVp: number, heightVp: number): boolean
   if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp) || widthVp <= 100 || heightVp <= 100) {
     return false;
   }
-  if (SafeArea.isTabletOrDesktopDevice()) {
+  if (shouldExcludeSquareWideScreenOverride(
+    SafeArea.isTabletOrDesktopDevice() ? 'tablet' : '',
+    SafeArea.isCarLargeScreenActive()
+  )) {
     return false;
   }
   const shortEdge: number = Math.min(widthVp, heightVp);
@@ -323,6 +327,7 @@ export class Adaptive {
   private static foldListening: boolean = false;
   private static modeListening: boolean = false;
   private static displayChangeListening: boolean = false;
+  private static displayAddRemoveListening: boolean = false;
   private static foldSettleTimer: number = -1;
   private static foldSettleTimer2: number = -1;
   private static bgViewportSettleTimer: number = -1;
@@ -332,6 +337,8 @@ export class Adaptive {
   private static fold: FoldState = 'folded';
   private static displayMode: number = 0;
   private static lastLargeScreen: boolean = false;
+  private static lastCarLargeScreen: boolean = false;
+  private static lastDisplayId: number = -1;
   private static metricsRev: number = 0;
   private static playerMetricsRev: number = 0;
   private static foldRev: number = 0;
@@ -360,7 +367,18 @@ export class Adaptive {
   private static readonly handleResize: (size: window.Size) => void = (size: window.Size): void => {
     const prevW: number = Adaptive.widthVp;
     const prevH: number = Adaptive.heightVp;
-    Adaptive.updateFromPx(size.width, size.height, false);
+    const curDisplayId: number = SafeArea.currentWindowDisplayId();
+    const displayChanged: boolean = Adaptive.lastDisplayId >= 0 && curDisplayId !== Adaptive.lastDisplayId;
+    Adaptive.lastDisplayId = curDisplayId;
+    if (displayChanged) {
+      DisplayScale.onDisplayOrFoldChanged();
+    }
+    SafeArea.refreshCarDisplayState(true);
+    Adaptive.updateFromPx(size.width, size.height, displayChanged);
+    if (displayChanged) {
+      SafeArea.refreshCurrentInsets();
+      return;
+    }
     if (!SafeArea.isRotationInProgress() &&
       (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20)) {
       if (SafeArea.shouldHideSystemBars()) {
@@ -403,7 +421,7 @@ export class Adaptive {
       Adaptive.scheduleFoldSettleRefresh();
     };
 
-  private static readonly handleDisplayChange: (_displayId: number) => void = (_displayId: number): void => {
+  private static syncDisplaySnapshotOnChange(): boolean {
     let nextFold: FoldState = Adaptive.fold;
     let nextMode: number = Adaptive.displayMode;
     try {
@@ -416,12 +434,23 @@ export class Adaptive {
       }
     } catch (_e) {
     }
+    const curDisplayId: number = SafeArea.currentWindowDisplayId();
+    const displayIdChanged: boolean = Adaptive.lastDisplayId >= 0 && curDisplayId !== Adaptive.lastDisplayId;
+    Adaptive.lastDisplayId = curDisplayId;
+    const carActive: boolean = SafeArea.refreshCarDisplayState(true).active;
     const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
-    const foldOrFormChanged: boolean = nextFold !== Adaptive.fold ||
+    const changed: boolean = nextFold !== Adaptive.fold ||
       nextMode !== Adaptive.displayMode ||
+      displayIdChanged ||
+      carActive !== Adaptive.lastCarLargeScreen ||
       nowLarge !== Adaptive.lastLargeScreen;
     Adaptive.fold = nextFold;
     Adaptive.displayMode = nextMode;
+    return changed;
+  }
+
+  private static readonly handleDisplayChange: (_displayId: number) => void = (_displayId: number): void => {
+    const foldOrFormChanged: boolean = Adaptive.syncDisplaySnapshotOnChange();
     if (foldOrFormChanged) {
       DisplayScale.onDisplayOrFoldChanged();
     }
@@ -581,8 +610,14 @@ export class Adaptive {
     // 仅以真实视口宽度判断大屏分栏，防止华为 Pura X 等 16:10 阔折叠展开时因 fold==='expanded' 误触平板双栏导致裁切
     const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
     const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
+    const curDisplayId: number = SafeArea.currentWindowDisplayId();
+    const displayIdChanged: boolean = Adaptive.lastDisplayId >= 0 && curDisplayId !== Adaptive.lastDisplayId;
+    Adaptive.lastDisplayId = curDisplayId;
+    const carNow: boolean = SafeArea.isCarLargeScreenActive();
+    const carChanged: boolean = carNow !== Adaptive.lastCarLargeScreen;
+    Adaptive.lastCarLargeScreen = carNow;
     const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
-    const largeChanged: boolean = nowLarge !== Adaptive.lastLargeScreen;
+    const largeChanged: boolean = nowLarge !== Adaptive.lastLargeScreen || carChanged || displayIdChanged;
     Adaptive.lastLargeScreen = nowLarge;
     // 播放页专用视口键始终同步实时刷新，确保旋转首帧零延迟响应
     if (AppStorage.get<number>('playerWinWidthVp') !== Adaptive.widthVp) {
@@ -673,6 +708,9 @@ export class Adaptive {
       Adaptive.fold = 'folded';
     }
     Adaptive.displayMode = Adaptive.readCurrentDisplayMode();
+    Adaptive.lastDisplayId = SafeArea.currentWindowDisplayId();
+    SafeArea.refreshCarDisplayState(true);
+    Adaptive.lastCarLargeScreen = SafeArea.isCarLargeScreenActive();
     Adaptive.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
     try {
       const rect = win.getWindowProperties().windowRect;
@@ -716,6 +754,14 @@ export class Adaptive {
       } catch (_e) {
       }
     }
+    if (!Adaptive.displayAddRemoveListening) {
+      try {
+        display.on('add', Adaptive.handleDisplayChange);
+        display.on('remove', Adaptive.handleDisplayChange);
+        Adaptive.displayAddRemoveListening = true;
+      } catch (_e) {
+      }
+    }
   }
 
   static detach(): void {
@@ -748,6 +794,16 @@ export class Adaptive {
       }
       Adaptive.displayChangeListening = false;
     }
+    if (Adaptive.displayAddRemoveListening) {
+      try {
+        display.off('add', Adaptive.handleDisplayChange);
+        display.off('remove', Adaptive.handleDisplayChange);
+      } catch (_e) {
+      }
+      Adaptive.displayAddRemoveListening = false;
+    }
+    Adaptive.lastDisplayId = -1;
+    Adaptive.lastCarLargeScreen = false;
     SafeArea.setRotationFinishedHook(null);
     Adaptive.boundWin = null;
   }

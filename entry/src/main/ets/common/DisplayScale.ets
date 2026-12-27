@@ -196,8 +196,18 @@ export class DisplayScale {
     }
     if (defaultD <= 0 || systemD <= 0) {
       try {
-        const d: display.Display = display.getDefaultDisplaySync();
-        if (d !== undefined && Number.isFinite(d.densityPixels) && d.densityPixels >= DENSITY_MIN && d.densityPixels <= DENSITY_MAX) {
+        let d: display.Display | null = null;
+        try {
+          const props: window.WindowProperties = win.getWindowProperties();
+          if (typeof props.displayId === 'number' && props.displayId >= 0) {
+            d = display.getDisplayByIdSync(props.displayId);
+          }
+        } catch (_wd) {
+        }
+        if (d === null) {
+          d = display.getDefaultDisplaySync();
+        }
+        if (d !== undefined && d !== null && Number.isFinite(d.densityPixels) && d.densityPixels >= DENSITY_MIN && d.densityPixels <= DENSITY_MAX) {
           if (systemD <= 0) {
             systemD = d.densityPixels;
           }

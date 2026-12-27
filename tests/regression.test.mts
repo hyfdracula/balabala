@@ -19,6 +19,46 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  CAR_AUTO_LARGE_SCREEN_DEFAULT,
+  CAR_WIDE_SPLIT_MIN_ASPECT_RATIO,
+  CAR_WIDE_SPLIT_MIN_WIDTH_VP,
+  EXTERNAL_LARGE_DISPLAY_MIN_WIDTH_VP,
+  carAutoLargeScreenSubtitle,
+  carAutoLargeScreenToast,
+  carMobilitySourceLabel,
+  emptyCarMobilitySignal,
+  emptyCarMobilitySignalSnapshot,
+  evaluateCarDisplayState,
+  isCarWideSplitViewportEligible,
+  isSmartMobilityPhoneDesktopMirror,
+  normalizeCarAutoLargeScreen,
+  parseSmartMobilityDisplayId,
+  resolveLargeScreenFormFactor,
+  shouldAutoExpandCarWindow,
+  shouldExcludeSquareWideScreenOverride
+} from '../entry/src/main/ets/common/CarDisplayPolicy.ets';
+import {
+  buildOfflineExpandedCards,
+  buildStableOfflineExpandedEntries,
+  computeOfflineCachesTotalBytes,
+  formatOfflineListCountBadge,
+  formatOfflinePanelSwitchToast,
+  formatOfflinePlayExpandListSubtitle,
+  formatOfflinePlayExpandListToast,
+  normalizeOfflinePanelOverride,
+  normalizeOfflinePlayExpandList,
+  OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
+  resolveActiveOfflineCacheIndex,
+  resolveOfflineExpandedPlaylistSync,
+  resolveOfflineListColumns,
+  resolveOfflineListContentTopPadVp,
+  resolveOfflineListHeaderHeightVp,
+  resolveOfflineListItemTitle,
+  resolveOfflineMenuViewAction,
+  resolveOfflinePanelBackStep,
+  shouldShowOfflineListPanel
+} from '../entry/src/main/ets/feature/player/PlayerOfflineListPolicy.ets';
+import {
   STORY_PURE_PAUSED_HINT_TEXT,
   STORY_PURE_TAP_DOUBLE_WINDOW_MS,
   STORY_RESUME_GUARD_MS,
@@ -1962,6 +2002,10 @@ import {
   playerEvalSeekHaptic,
   playerFinishPinchZoom,
   playerFormatLongPressHudHint,
+  playerFormatPinchZoomToggleLabel,
+  playerFormatPinchZoomToggleToast,
+  playerFormatToolboxZoomSubtitle,
+  playerFormatZoomHudCopy,
   playerIsInEdgeDeadzone,
   playerIsSwipeUnlockActive,
   playerIsVideoZoomed,
@@ -1973,12 +2017,16 @@ import {
   playerResolveSeekHapticStepMs,
   playerResolveSlideSeekSpanMs,
   playerResolveVideoScalePreset,
+  playerShouldCancelPinchForTouchCount,
   playerShouldShowZoomResetPill,
   resolvePlayPauseControlsOutcome,
   SEEK_HAPTIC_MIN_INTERVAL_MS,
   SeekHapticTracker,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode,
+  VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS,
+  VIDEO_ZOOM_HUD_SETTLE_HIDE_MS,
+  VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS,
   VIDEO_ZOOM_POST_PINCH_GUARD_MS
 } from '../entry/src/main/ets/feature/player/PlayerGestureEngine.ets';
 import type { CommentItem, VideoCardItem, VideoDetailModel } from '../entry/src/main/ets/common/Types.ets';
@@ -32090,8 +32138,8 @@ describe('Suite 163: Unified Pinch-to-Zoom, Pan & Reset SSOT Across LivePlayerPa
     const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'), 'utf8');
 
-    // LivePlayerPage: PinchGesture + gesture judge + single-finger all-direction pan + self-healing onTouch
-    assert.equal(liveSrc.includes('PinchGesture({ fingers: 2, distance: 12 })'), true);
+    // LivePlayerPage: PinchGesture (exact 2-finger guard) + gesture judge + single-finger all-direction pan + self-healing onTouch
+    assert.equal(liveSrc.includes('PinchGesture({ fingers: 2, distance: 12, isFingerCountLimited: true })'), true);
     assert.equal(liveSrc.includes('.onGestureRecognizerJudgeBegin('), true);
     assert.equal(liveSrc.includes('GestureControl.GestureType.PINCH_GESTURE'), true);
     assert.equal(liveSrc.includes('PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })'), true);
@@ -62765,6 +62813,718 @@ describe('Suite 337: System Screen Brightness Probe & No-Jump Gesture Baseline (
     assert.equal(liveSrc.includes('SafeArea.getScreenBrightness(this.brightnessVal)'), true);
   });
 });
+
+// ============================================================================
+// Suite 338: Self-Explanatory Zoom HUD, Anti-Stuck Watchdog, 3-Finger Guard & Toolbox Toggle (#732)
+// ============================================================================
+describe('Suite 338: Self-Explanatory Zoom HUD, Anti-Stuck Watchdog, 3-Finger Guard & Toolbox Toggle (#732)', () => {
+  it('formats self-explanatory zoom HUD copy, toolbox subtitle/toggle copy & 3-finger cancellation guard (#732)', () => {
+    assert.ok(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS >= 1800 && VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS <= 3000);
+    assert.ok(VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS > VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
+    assert.ok(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS >= 900 && VIDEO_ZOOM_HUD_SETTLE_HIDE_MS <= 1600);
+
+    const z4Free = playerFormatZoomHudCopy(4.0, 'free');
+    assert.equal(z4Free.scaleText, '4.0x');
+    assert.equal(z4Free.captionText, '画面缩放 · 轻触屏幕可还原');
+    assert.ok(z4Free.a11yText.includes('画面缩放 4.0x'));
+
+    const z4Pili = playerFormatZoomHudCopy(4.0, 'piliplus');
+    assert.equal(z4Pili.scaleText, '4.0x');
+    assert.equal(z4Pili.captionText, '画面缩放 · 点上方按钮可还原');
+
+    const zMin = playerFormatZoomHudCopy(0.25, 'free');
+    assert.equal(zMin.scaleText, '0.25x');
+    assert.equal(zMin.captionText, '画面缩放 · 轻触屏幕可还原');
+
+    const zDefault = playerFormatZoomHudCopy(1.0, 'free');
+    assert.equal(zDefault.scaleText, '1.0x');
+    assert.equal(zDefault.captionText, '画面缩放 · 已还原默认比例');
+
+    const zNaN = playerFormatZoomHudCopy(Number.NaN, 'free');
+    assert.equal(zNaN.scaleText, '1.0x');
+
+    // Toolbox status reflects both zoomed state and pinchZoomOn preference truthfully
+    assert.equal(playerFormatToolboxZoomSubtitle(true, 4.0, false), '4.0x · 单指拖动可平移');
+    assert.equal(playerFormatToolboxZoomSubtitle(false, 1.0, true), '支持双指捏合 / 0.25x~4x');
+    assert.equal(playerFormatToolboxZoomSubtitle(false, 1.0, false), '双指手势已关 · 可点选倍率');
+    assert.equal(playerFormatPinchZoomToggleLabel(true), '已开启（默认）');
+    assert.equal(playerFormatPinchZoomToggleLabel(false), '已关闭');
+    assert.ok(playerFormatPinchZoomToggleToast(true).includes('已开启双指画面缩放手势'));
+    assert.ok(playerFormatPinchZoomToggleToast(false).includes('已关闭双指画面缩放手势'));
+
+    // 3+ finger touch guard only triggers while actively pinching
+    assert.equal(playerShouldCancelPinchForTouchCount(2, true), false);
+    assert.equal(playerShouldCancelPinchForTouchCount(3, false), false);
+    assert.equal(playerShouldCancelPinchForTouchCount(3, true), true);
+    assert.equal(playerShouldCancelPinchForTouchCount(4, true), true);
+    assert.equal(playerShouldCancelPinchForTouchCount(Number.NaN, true), false);
+
+    // Atomic transient HUD reset must also clear zoomHudVisible to prevent stuck center HUD
+    const hud = new PlayerGestureHudModel();
+    hud.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
+    assert.equal(hud.zoomHudVisible, true);
+    hud.resetTransientOverlays();
+    assert.equal(hud.zoomHudVisible, false);
+    hud.disposeTimers();
+  });
+
+  it('indexes sr_pinch_zoom for zoom/magnifying-glass queries without stealing sr_pinch_fullscreen (#732)', () => {
+    const entry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_pinch_zoom');
+    assert.ok(entry, 'sr_pinch_zoom must exist in SETTINGS_SEARCH_INDEX');
+    assert.equal(entry!.route, 'settings_gesture');
+    assert.equal(entry!.anchorId, 'pinch_zoom');
+
+    for (const q of ['放大镜', '关闭双指缩放', '画面缩放', '误触放大', '倍率滑块']) {
+      const ranked = SETTINGS_SEARCH_INDEX
+        .map((it) => ({ id: it.id, score: matchSettingsSearchRank(it, q, false, false) }))
+        .filter((r) => r.score > 0)
+        .sort((a, b) => b.score - a.score);
+      assert.ok(ranked.length > 0, 'Expected search hit for: ' + q);
+      assert.equal(ranked[0].id, 'sr_pinch_zoom', 'Expected sr_pinch_zoom top-1 for: ' + q);
+    }
+  });
+
+  it('wires anti-stuck watchdogs, exact 2-finger guard, self-explanatory HUD & toolbox toggle across VOD/Live/Settings with zero Emoji (#732)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerGestureEngine.ets', 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'],
+      ['PlayerGestureOverlay.ets', 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['SettingsGesturePage.ets', 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const overlaySrc = srcMap.get('PlayerGestureOverlay.ets')!;
+    assert.equal(overlaySrc.includes('playerFormatZoomHudCopy(this.videoScale, this.pinchZoomMode)'), true);
+    assert.equal(overlaySrc.includes(".id('player_zoom_hud')"), true);
+    assert.equal(overlaySrc.includes(".id('player_zoom_hud_caption')"), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('PinchGesture({ fingers: 2, distance: 12, isFingerCountLimited: true })'), true);
+    assert.equal(playerSrc.includes('this.gestureHud.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);'), true);
+    assert.equal(playerSrc.includes('this.gestureHud.zoomHudVisible = true;'), false, 'PlayerPage must not bypass showZoomHud watchdog');
+    assert.equal(playerSrc.includes('this.armPinchIdleWatchdog();'), true);
+    assert.equal(playerSrc.includes('playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)'), true);
+    assert.equal(playerSrc.includes(".id('player_zoom_reset_pill')"), true);
+    assert.equal(playerSrc.includes("pinchZoomMode: this.playbackRev >= 0 ? PrefsStore.settings().pinchZoomMode : 'free'"), true);
+
+    const liveSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal(liveSrc.includes('PinchGesture({ fingers: 2, distance: 12, isFingerCountLimited: true })'), true);
+    assert.equal(liveSrc.includes('this.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);'), true);
+    assert.equal(liveSrc.includes('this.armPinchIdleWatchdog();'), true);
+    assert.equal(liveSrc.includes('playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)'), true);
+    assert.equal(liveSrc.includes('playerFormatZoomHudCopy(this.videoScale, mode)'), true);
+    assert.equal(liveSrc.includes(".id('live_zoom_hud_caption')"), true);
+    assert.equal(liveSrc.includes('if (this.isBuffering && this.playError === \'\' && !this.zoomHudVisible)'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not introduce raw timers');
+
+    const moreSrc = srcMap.get('PlayerMoreOptionsSheet.ets')!;
+    assert.equal(moreSrc.includes('playerFormatToolboxZoomSubtitle('), true);
+    assert.equal(moreSrc.includes('playerFormatPinchZoomToggleLabel('), true);
+    assert.equal(moreSrc.includes('playerFormatPinchZoomToggleToast('), true);
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_pinch_zoom_toggle' : 'player_more_pinch_zoom_toggle'"), true);
+    assert.equal(moreSrc.includes("this.isLive ? 'live_more_zoom_reset_btn' : 'player_more_zoom_reset_btn'"), true);
+
+    const gestureSrc = srcMap.get('SettingsGesturePage.ets')!;
+    assert.equal(gestureSrc.includes(".id('settings_gesture_pinch_zoom')"), true);
+    assert.equal(gestureSrc.includes(".id('settings_gesture_pinch_mode')"), true);
+    assert.equal(gestureSrc.includes("this.anchorId === 'pinch_zoom'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 339: Phone-to-Car Automatic Large-Screen Mode Adaptation (#733)
+// ============================================================================
+describe('Suite 339: Phone-to-Car Automatic Large-Screen Mode Adaptation (#733)', () => {
+  it('parses CarKit SmartMobility metadata and evaluates SuperLauncher / HiCar / CarHop / ExternalDisplay accurately (#733)', () => {
+    assert.equal(CAR_AUTO_LARGE_SCREEN_DEFAULT, true);
+    assert.equal(EXTERNAL_LARGE_DISPLAY_MIN_WIDTH_VP, 600);
+    assert.equal(CAR_WIDE_SPLIT_MIN_WIDTH_VP, 680);
+    assert.equal(CAR_WIDE_SPLIT_MIN_ASPECT_RATIO, 1.25);
+
+    assert.equal(parseSmartMobilityDisplayId(undefined), -1);
+    assert.equal(parseSmartMobilityDisplayId({}), -1);
+    assert.equal(parseSmartMobilityDisplayId({ DISPLAY_ID: 1000 }), 1000);
+    assert.equal(parseSmartMobilityDisplayId({ DISPLAY_ID: '2048' }), 2048);
+    assert.equal(parseSmartMobilityDisplayId({ DISPLAY_ID: -1 }), -1);
+    assert.equal(parseSmartMobilityDisplayId({ DISPLAY_ID: 'abc' }), -1);
+
+    assert.equal(isSmartMobilityPhoneDesktopMirror(undefined), false);
+    assert.equal(isSmartMobilityPhoneDesktopMirror({ IS_PHONE_DESKTOP: true }), true);
+    assert.equal(isSmartMobilityPhoneDesktopMirror({ IS_PHONE_DESKTOP: 1 }), true);
+    assert.equal(isSmartMobilityPhoneDesktopMirror({ IS_PHONE_DESKTOP: 'true' }), true);
+    assert.equal(isSmartMobilityPhoneDesktopMirror({ IS_PHONE_DESKTOP: false }), false);
+
+    assert.equal(normalizeCarAutoLargeScreen(undefined), true);
+    assert.equal(normalizeCarAutoLargeScreen(false), false);
+    assert.equal(normalizeCarAutoLargeScreen(true), true);
+
+    const noSignals = emptyCarMobilitySignalSnapshot();
+
+    // 1. Straight phone on default phone display (portrait or rotated landscape) -> NEVER triggers car mode
+    const phonePortrait = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 0,
+      defaultDisplayId: 0,
+      displayWidthVp: 390,
+      displayHeightVp: 844,
+      winWidthVp: 390,
+      winHeightVp: 844,
+      signals: noSignals
+    });
+    assert.equal(phonePortrait.active, false);
+    assert.equal(phonePortrait.source, 'none');
+
+    const phoneLandscape = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 0,
+      defaultDisplayId: 0,
+      displayWidthVp: 844,
+      displayHeightVp: 390,
+      winWidthVp: 844,
+      winHeightVp: 390,
+      signals: noSignals
+    });
+    assert.equal(phoneLandscape.active, false);
+    assert.equal(phoneLandscape.source, 'none');
+
+    // 2. Straight phone streamed to HarmonyOS Super Launcher car screen (1920x1080@2.0x = 960x540vp, shortEdge < 600vp!)
+    const superLauncherReady = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 1000,
+      defaultDisplayId: 0,
+      displayWidthVp: 960,
+      displayHeightVp: 540,
+      winWidthVp: 960,
+      winHeightVp: 540,
+      signals: {
+        superLauncher: { running: true, displayId: 1000, isPhoneDesktop: false },
+        hicar: emptyCarMobilitySignal(),
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(superLauncherReady.active, true);
+    assert.equal(superLauncherReady.source, 'super_launcher');
+    assert.equal(superLauncherReady.matchedDisplayId, 1000);
+    assert.equal(superLauncherReady.shouldRequestLandscapeWindow, false);
+
+    // 3. Super Launcher initially launches in narrow portrait phone window (400x720vp) on a wide landscape car display (1280x720vp)
+    const superLauncherNarrowWin = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 1000,
+      defaultDisplayId: 0,
+      displayWidthVp: 1280,
+      displayHeightVp: 720,
+      winWidthVp: 400,
+      winHeightVp: 720,
+      signals: {
+        superLauncher: { running: true, displayId: 1000, isPhoneDesktop: false },
+        hicar: emptyCarMobilitySignal(),
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(superLauncherNarrowWin.active, true);
+    assert.equal(superLauncherNarrowWin.source, 'super_launcher');
+    assert.equal(superLauncherNarrowWin.shouldRequestLandscapeWindow, true);
+    assert.equal(shouldAutoExpandCarWindow(superLauncherNarrowWin, -1), true);
+    assert.equal(shouldAutoExpandCarWindow(superLauncherNarrowWin, 1000), false); // single-shot per displayId
+
+    // 4. Super Launcher running on display 1000, but app window is still on phone main display 0 -> MUST NOT trigger
+    const superLauncherOtherScreen = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 0,
+      defaultDisplayId: 0,
+      displayWidthVp: 390,
+      displayHeightVp: 844,
+      winWidthVp: 390,
+      winHeightVp: 844,
+      signals: {
+        superLauncher: { running: true, displayId: 1000, isPhoneDesktop: false },
+        hicar: emptyCarMobilitySignal(),
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(superLauncherOtherScreen.active, false);
+
+    // 5. HiCar running with IS_PHONE_DESKTOP mirror on narrow screen -> skipped; on landscape car screen -> active
+    const hicarPhoneMirror = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 2,
+      defaultDisplayId: 0,
+      displayWidthVp: 390,
+      displayHeightVp: 844,
+      winWidthVp: 390,
+      winHeightVp: 844,
+      signals: {
+        superLauncher: emptyCarMobilitySignal(),
+        hicar: { running: true, displayId: 2, isPhoneDesktop: true },
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(hicarPhoneMirror.active, false);
+
+    const hicarWide = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 2,
+      defaultDisplayId: 0,
+      displayWidthVp: 1280,
+      displayHeightVp: 480,
+      winWidthVp: 1280,
+      winHeightVp: 480,
+      signals: {
+        superLauncher: emptyCarMobilitySignal(),
+        hicar: { running: true, displayId: 2, isPhoneDesktop: false },
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(hicarWide.active, true);
+    assert.equal(hicarWide.source, 'hicar');
+
+    // 6. Fallback without CarKit (e.g. emulator HiCar extended screen or external wide car display)
+    const externalFallback = evaluateCarDisplayState({
+      enabled: true,
+      deviceType: 'phone',
+      winDisplayId: 3,
+      defaultDisplayId: 0,
+      displayWidthVp: 1024,
+      displayHeightVp: 600,
+      winWidthVp: 1024,
+      winHeightVp: 600,
+      signals: noSignals
+    });
+    assert.equal(externalFallback.active, true);
+    assert.equal(externalFallback.source, 'external_display');
+
+    // 7. User disables carAutoLargeScreen -> returns inactive on phone streaming; native car device stays active
+    const disabledStreaming = evaluateCarDisplayState({
+      enabled: false,
+      deviceType: 'phone',
+      winDisplayId: 1000,
+      defaultDisplayId: 0,
+      displayWidthVp: 1280,
+      displayHeightVp: 720,
+      winWidthVp: 1280,
+      winHeightVp: 720,
+      signals: {
+        superLauncher: { running: true, displayId: 1000, isPhoneDesktop: false },
+        hicar: emptyCarMobilitySignal(),
+        carHop: emptyCarMobilitySignal()
+      }
+    });
+    assert.equal(disabledStreaming.active, false);
+
+    const nativeCarHost = evaluateCarDisplayState({
+      enabled: false,
+      deviceType: 'car',
+      winDisplayId: 0,
+      defaultDisplayId: 0,
+      displayWidthVp: 1280,
+      displayHeightVp: 720,
+      winWidthVp: 1280,
+      winHeightVp: 720,
+      signals: noSignals
+    });
+    assert.equal(nativeCarHost.active, true);
+    assert.equal(nativeCarHost.isCarHost, true);
+    assert.equal(nativeCarHost.source, 'car_device');
+  });
+
+  it('promotes form factor & wide-split player layout across car screens while preserving phone/tablet/foldable invariants (#733)', () => {
+    assert.equal(resolveLargeScreenFormFactor({
+      deviceType: 'phone',
+      foldable: false,
+      carDisplayActive: false,
+      multiWindow: false,
+      winShortEdgeVp: 390,
+      displayShortEdgeVp: 390
+    }), false);
+    assert.equal(resolveLargeScreenFormFactor({
+      deviceType: 'phone',
+      foldable: false,
+      carDisplayActive: true,
+      multiWindow: false,
+      winShortEdgeVp: 480,
+      displayShortEdgeVp: 480
+    }), true);
+    assert.equal(resolveLargeScreenFormFactor({
+      deviceType: 'car',
+      foldable: false,
+      carDisplayActive: false,
+      multiWindow: false,
+      winShortEdgeVp: 540,
+      displayShortEdgeVp: 540
+    }), true);
+    assert.equal(resolveLargeScreenFormFactor({
+      deviceType: 'phone',
+      foldable: true,
+      carDisplayActive: true,
+      multiWindow: true,
+      winShortEdgeVp: 480,
+      displayShortEdgeVp: 380
+    }), true);
+
+    assert.equal(shouldExcludeSquareWideScreenOverride('phone', false), false);
+    assert.equal(shouldExcludeSquareWideScreenOverride('phone', true), true);
+    assert.equal(shouldExcludeSquareWideScreenOverride('car', false), true);
+    assert.equal(shouldExcludeSquareWideScreenOverride('tablet', false), true);
+
+    assert.equal(isCarWideSplitViewportEligible(760, 480, false, true, true), true);
+    assert.equal(isCarWideSplitViewportEligible(760, 480, false, true, false), false);
+    assert.equal(isCarWideSplitViewportEligible(720, 680, false, true, true), false);
+
+    const carSplit960 = computePlayerPanelMetrics({
+      winW: 960,
+      winH: 540,
+      topInset: 0,
+      bottomInset: 0,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true,
+      carDisplayActive: true,
+      panelLayoutMode: 'auto',
+      dualSettingOn: false,
+      hasCommentsTab: true
+    });
+    assert.equal(carSplit960.wideSplit, true);
+    assert.equal(carSplit960.bottomDual, false);
+
+    const carSplit760 = computePlayerPanelMetrics({
+      winW: 760,
+      winH: 480,
+      topInset: 0,
+      bottomInset: 0,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true,
+      carDisplayActive: true,
+      panelLayoutMode: 'auto',
+      dualSettingOn: false,
+      hasCommentsTab: true
+    });
+    assert.equal(carSplit760.wideSplit, true);
+
+    const foldable760 = computePlayerPanelMetrics({
+      winW: 760,
+      winH: 480,
+      topInset: 24,
+      bottomInset: 16,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true,
+      carDisplayActive: false,
+      panelLayoutMode: 'auto',
+      dualSettingOn: false,
+      hasCommentsTab: true
+    });
+    assert.equal(foldable760.wideSplit, false);
+
+    assert.equal(carMobilitySourceLabel('super_launcher'), '超级桌面');
+    assert.equal(carMobilitySourceLabel('hicar'), 'HUAWEI HiCar');
+    assert.equal(carAutoLargeScreenSubtitle(true, true, 'super_launcher').includes('超级桌面'), true);
+    assert.equal(carAutoLargeScreenSubtitle(false, false, 'none').includes('关闭后'), true);
+    assert.equal(carAutoLargeScreenToast(true).includes('自动切换大屏模式'), true);
+  });
+
+  it('wires CarDisplayMonitor, SafeArea, Adaptive, EntryAbility, PrefsStore/Backup/Reset, Settings & module.json5 with zero Emoji (#733)', () => {
+    const files: Array<[string, string]> = [
+      ['CarDisplayPolicy.ets', 'entry/src/main/ets/common/CarDisplayPolicy.ets'],
+      ['CarDisplayMonitor.ets', 'entry/src/main/ets/common/CarDisplayMonitor.ets'],
+      ['SafeArea.ets', 'entry/src/main/ets/common/SafeArea.ets'],
+      ['Adaptive.ets', 'entry/src/main/ets/common/Adaptive.ets'],
+      ['DisplayScale.ets', 'entry/src/main/ets/common/DisplayScale.ets'],
+      ['AppCtx.ets', 'entry/src/main/ets/common/AppCtx.ets'],
+      ['EntryAbility.ets', 'entry/src/main/ets/entryability/EntryAbility.ets'],
+      ['DanmakuOverlay.ets', 'entry/src/main/ets/core/danmaku/DanmakuOverlay.ets'],
+      ['VrController.ets', 'entry/src/main/ets/core/player/VrController.ets'],
+      ['PlayerLayoutGeometry.ets', 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['module.json5', 'entry/src/main/module.json5']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('module.json5')!.includes('ohos.permission.ACCESS_CAR_DISTRIBUTED_ENGINE'), true);
+    assert.equal(srcMap.get('CarDisplayMonitor.ets')!.includes("awareness.on('smartMobilityStatus'"), true);
+    assert.equal(srcMap.get('CarDisplayMonitor.ets')!.includes(".off('smartMobilityStatus'"), true);
+    assert.equal(srcMap.get('Adaptive.ets')!.includes("display.on('add', Adaptive.handleDisplayChange)"), true);
+    assert.equal(srcMap.get('Adaptive.ets')!.includes("display.off('add', Adaptive.handleDisplayChange)"), true);
+    assert.equal(srcMap.get('SafeArea.ets')!.includes('resolveLargeScreenFormFactor({'), true);
+    assert.equal(srcMap.get('SafeArea.ets')!.includes('SafeArea.resolveCurrentWindowDisplay()'), true);
+    assert.equal(srcMap.get('SafeArea.ets')!.includes('displayId = SafeArea.currentWindowDisplayId();'), true);
+    assert.equal(srcMap.get('DanmakuOverlay.ets')!.includes('SafeArea.currentWindowDisplay()'), true);
+    assert.equal(srcMap.get('VrController.ets')!.includes('SafeArea.currentWindowDisplay()'), true);
+    assert.equal(srcMap.get('EntryAbility.ets')!.includes("this.runInitStep('car_display_monitor'"), true);
+    assert.equal(srcMap.get('EntryAbility.ets')!.includes('CarDisplayMonitor.dispose()'), true);
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('carDisplayActive: SafeArea.isCarLargeScreenActive()'), true);
+    assert.equal(srcMap.get('LivePlayerPage.ets')!.includes('carDisplayActive: SafeArea.isCarLargeScreenActive()'), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'carAutoLargeScreen'"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_car_auto_large_screen_toggle')"), true);
+    assert.equal(srcMap.get('SettingsRegistry.ets')!.includes("id: 'sr_car_auto_large_screen'"), true);
+
+    assert.equal(classifyPrefsFieldDomain('carAutoLargeScreen'), 'playback');
+    const defaults = defaultAppSettings();
+    assert.equal(defaults.carAutoLargeScreen, true);
+    const modified = JSON.parse(JSON.stringify(defaults));
+    modified.carAutoLargeScreen = false;
+    const summary = summarizeResetImpact(modified, defaults);
+    assert.equal(summary.totalModified, 1);
+    assert.equal(summary.playbackModified, 1);
+    const resetBack = buildResetAppSettings(modified, defaults);
+    assert.equal(resetBack.carAutoLargeScreen, true);
+  });
+});
+
+// ============================================================================
+// Suite 340: Offline Playback Expanded Video List Panel, Three-Dot Detail Entry & Toggle (#734)
+// ============================================================================
+describe('Suite 340: Offline Playback Expanded Video List Panel, Three-Dot Detail Entry & Toggle (#734)', () => {
+  it('enforces coexistence default (false) and arbitrates offline list panel visibility, three-dot action, and back step cleanly (#734)', () => {
+    assert.equal(OFFLINE_PLAY_EXPAND_LIST_DEFAULT, false);
+    assert.equal(normalizeOfflinePlayExpandList(undefined), false);
+    assert.equal(normalizeOfflinePlayExpandList(null), false);
+    assert.equal(normalizeOfflinePlayExpandList(false), false);
+    assert.equal(normalizeOfflinePlayExpandList(true), true);
+    assert.equal(normalizeOfflinePanelOverride(undefined), 'auto');
+    assert.equal(normalizeOfflinePanelOverride('detail'), 'detail');
+    assert.equal(normalizeOfflinePanelOverride('list'), 'list');
+    assert.equal(normalizeOfflinePanelOverride('bad'), 'auto');
+
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: true, expandListSetting: false, panelOverride: 'auto', offlineCacheCount: 5
+    }), false);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: true, expandListSetting: true, panelOverride: 'auto', offlineCacheCount: 5
+    }), true);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: true, expandListSetting: true, panelOverride: 'detail', offlineCacheCount: 5
+    }), false);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: true, expandListSetting: false, panelOverride: 'list', offlineCacheCount: 5
+    }), true);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: true, isOfflineSession: true, expandListSetting: true, panelOverride: 'auto', offlineCacheCount: 5
+    }), false);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: false, expandListSetting: true, panelOverride: 'list', offlineCacheCount: 5
+    }), false);
+    assert.equal(shouldShowOfflineListPanel({
+      isLive: false, isOfflineSession: true, expandListSetting: true, panelOverride: 'auto', offlineCacheCount: 0
+    }), false);
+
+    assert.equal(resolveOfflineMenuViewAction(true, true, false, 3), 'none');
+    assert.equal(resolveOfflineMenuViewAction(false, false, false, 3), 'none');
+    assert.equal(resolveOfflineMenuViewAction(false, true, true, 3), 'open_detail');
+    assert.equal(resolveOfflineMenuViewAction(false, true, false, 3), 'open_list');
+    assert.equal(resolveOfflineMenuViewAction(false, true, false, 0), 'none');
+
+    const backToList = resolveOfflinePanelBackStep(false, false, true, true, 'detail', 4);
+    assert.equal(backToList.consumed, true);
+    assert.equal(backToList.nextOverride, 'auto');
+    assert.equal(backToList.returningToList, true);
+    assert.ok(backToList.toastText.includes('离线'));
+
+    const backToDetail = resolveOfflinePanelBackStep(false, false, true, false, 'list', 4);
+    assert.equal(backToDetail.consumed, true);
+    assert.equal(backToDetail.nextOverride, 'auto');
+    assert.equal(backToDetail.returningToList, false);
+    assert.ok(backToDetail.toastText.includes('详情'));
+
+    assert.equal(resolveOfflinePanelBackStep(false, true, true, true, 'detail', 4).consumed, false);
+    assert.equal(resolveOfflinePanelBackStep(false, false, true, true, 'auto', 4).consumed, false);
+    assert.equal(resolveOfflinePanelBackStep(false, false, false, true, 'detail', 4).consumed, false);
+    assert.equal(resolveOfflinePanelBackStep(false, false, true, true, 'detail', 0).consumed, false);
+  });
+
+  it('builds complete offline list entries with path/bvid/cid/epId matching, playlist sync, reverse sort, reference reuse & multi-device geometry (#734)', () => {
+    const caches = [
+      {
+        bvid: 'BV1AA1111111', cid: 101, title: '合集教程', cover: 'https://i0.hdslb.com/1.jpg',
+        ownerName: 'UP甲', qualityLabel: '1080P', filePath: '/data/storage/el2/base/files/off_1.mp4',
+        sizeBytes: 1024 * 1024 * 50, durationSec: 320, createdAt: 1000, folderId: 'f_study',
+        partIndex: 1, partTitle: '第一章 入门'
+      },
+      {
+        bvid: 'BV1AA1111111', cid: 102, title: '合集教程', cover: 'https://i0.hdslb.com/2.jpg',
+        ownerName: 'UP甲', qualityLabel: '1080P', filePath: '/data/storage/el2/base/files/off_2.mp4',
+        sizeBytes: 1024 * 1024 * 80, durationSec: 480, createdAt: 2000, folderId: 'f_study',
+        partIndex: 2, partTitle: '第二章 进阶'
+      },
+      {
+        bvid: 'ep998877', cid: 303, epId: 998877, title: '番剧第1话', cover: 'https://i0.hdslb.com/3.jpg',
+        ownerName: '番剧官方', qualityLabel: '4K', filePath: '/data/storage/el2/base/files/off_3.mp4',
+        sizeBytes: 1024 * 1024 * 120, durationSec: 1440, createdAt: 3000
+      }
+    ];
+    const folders = [{ id: 'f_study', name: '学习课程', createdAt: 500 }];
+
+    assert.equal(resolveActiveOfflineCacheIndex(caches, 'BV1AA1111111', 102, 0, ''), 1);
+    assert.equal(resolveActiveOfflineCacheIndex(caches, '', 0, 998877, ''), 2);
+    assert.equal(resolveActiveOfflineCacheIndex(caches, 'BV1OTHER', 999, 0, 'file:///data/storage/el2/base/files/off_1.mp4'), 0);
+    assert.equal(resolveActiveOfflineCacheIndex(caches, 'BV1NONE', 888, 0, ''), -1);
+
+    const cards = buildOfflineExpandedCards(caches);
+    assert.equal(cards.length, 3);
+    assert.equal(cards[1].preferOffline, true);
+    assert.equal(cards[1].localFilePath, '/data/storage/el2/base/files/off_2.mp4');
+    assert.equal(cards[2].epId, 998877);
+
+    // Playlist sync helper replaces empty or 'offline' playlist, never clobbers non-offline custom playlists
+    const syncOk = resolveOfflineExpandedPlaylistSync(true, false, caches, 0, 'custom', 'BV1AA1111111', 102, 0, '', -1);
+    assert.equal(syncOk.shouldReplacePlaylist, true);
+    assert.equal(syncOk.cards.length, 3);
+    assert.equal(syncOk.activeIdx, 1);
+    const syncSkipCustom = resolveOfflineExpandedPlaylistSync(true, false, caches, 4, 'fav', 'BV1AA1111111', 102, 0, '', 2);
+    assert.equal(syncSkipCustom.shouldReplacePlaylist, false);
+    assert.equal(syncSkipCustom.activeIdx, 2);
+
+    const entriesAsc = buildStableOfflineExpandedEntries([], caches, folders, 1, false);
+    assert.equal(entriesAsc.length, 3);
+    assert.equal(entriesAsc[0].active, false);
+    assert.equal(entriesAsc[1].active, true);
+    assert.equal(entriesAsc[1].folderName, '学习课程');
+    assert.equal(entriesAsc[1].displayTitle, 'P2 第二章 进阶 · 合集教程');
+    assert.equal(resolveOfflineListItemTitle(caches[2]), '番剧第1话');
+
+    const entriesReused = buildStableOfflineExpandedEntries(entriesAsc, caches, folders, 1, false);
+    assert.equal(entriesReused[0], entriesAsc[0]);
+    assert.equal(entriesReused[1], entriesAsc[1]);
+
+    const entriesDesc = buildStableOfflineExpandedEntries(entriesAsc, caches, folders, 1, true);
+    assert.equal(entriesDesc[0].origIdx, 2);
+    assert.equal(entriesDesc[1].origIdx, 1);
+    assert.equal(entriesDesc[1].active, true);
+    assert.equal(entriesDesc[2].origIdx, 0);
+
+    assert.equal(computeOfflineCachesTotalBytes(caches), 1024 * 1024 * 250);
+    assert.equal(formatOfflineListCountBadge(1, 3), '2/3');
+    assert.equal(formatOfflineListCountBadge(-1, 3), '共 3 个');
+    assert.equal(formatOfflineListCountBadge(0, 0), '');
+
+    assert.equal(resolveOfflineListColumns(390, false), 1);
+    assert.equal(resolveOfflineListColumns(720, false), 2);
+    assert.equal(resolveOfflineListColumns(1080, true), 1);
+    assert.ok(resolveOfflineListContentTopPadVp(true, 8) >= resolveOfflineListHeaderHeightVp(8));
+    assert.equal(resolveOfflineListContentTopPadVp(false, 8), 10);
+
+    assert.ok(formatOfflinePlayExpandListSubtitle(true).includes('三点菜单'));
+    assert.ok(formatOfflinePlayExpandListToast(true).includes('展开全部离线视频'));
+    assert.ok(formatOfflinePanelSwitchToast('detail', true).includes('返回'));
+    assert.ok(formatOfflinePanelSwitchToast('list', false).includes('离线'));
+  });
+
+  it('closes PrefsDomains, PrefsStore, PrefsResetHelper (#716), PrefsBackupHelper, Settings, PlayerPage & zero Emoji (#734)', () => {
+    assert.equal(StorageKeys.OFFLINE_PLAY_EXPAND_LIST, 'offlinePlayExpandList');
+    const def = defaultAppSettings();
+    assert.equal(def.offlinePlayExpandList, false);
+    assert.equal(classifyPrefsFieldDomain('offlinePlayExpandList'), 'playback');
+
+    const enabledCfg = Object.assign({}, def, { offlinePlayExpandList: true });
+    const diff = computeChangedPrefsDomains(def, enabledCfg);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.general, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.OFFLINE_PLAY_EXPAND_LIST), false);
+    PrefsStore.syncRuntimeAppStorage(enabledCfg);
+    assert.equal(AppStorage.get(StorageKeys.OFFLINE_PLAY_EXPAND_LIST), true);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.OFFLINE_PLAY_EXPAND_LIST), false);
+
+    const resetRes = buildResetAppSettings(enabledCfg, def);
+    assert.equal(resetRes.offlinePlayExpandList, false);
+    const resetSum = summarizeResetImpact(enabledCfg, def);
+    assert.equal(resetSum.totalModified, 1);
+    assert.equal(resetSum.playbackModified, 1);
+
+    const srItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_offline_play_expand_list');
+    assert.ok(srItem !== undefined, 'sr_offline_play_expand_list must be registered in SettingsRegistry');
+    assert.equal(srItem.route, 'settings_player');
+    assert.equal(srItem.anchorId, 'offline_play_list');
+    assert.ok(matchSettingsSearchRank(srItem, '离线 视频 列表', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(srItem, '三点菜单 详情页', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(srItem, 'piliplus 离线', false, false) > 0);
+
+    const files: Array<[string, string]> = [
+      ['PlayerOfflineListPolicy.ets', 'entry/src/main/ets/feature/player/PlayerOfflineListPolicy.ets'],
+      ['PlayerOfflineListPanel.ets', 'entry/src/main/ets/feature/player/PlayerOfflineListPanel.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['PlayerPanelDataStore.ets', 'entry/src/main/ets/feature/player/PlayerPanelDataStore.ets'],
+      ['PlayerPipSessionStore.ets', 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsSimpleModePage.ets', 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const panelSrc = srcMap.get('PlayerOfflineListPanel.ets')!;
+    assert.equal(panelSrc.includes(".id('player_offline_list_panel')"), true);
+    assert.equal(panelSrc.includes("headerElId('loop_btn')"), true);
+    assert.equal(panelSrc.includes("headerElId('sort_btn')"), true);
+    assert.equal(panelSrc.includes("headerElId('more_btn')"), true);
+    assert.equal(panelSrc.includes('Text(String(entry.origIdx + 1))'), true);
+    assert.equal(panelSrc.includes('scrollToItemInGroup('), true);
+    assert.equal(panelSrc.includes('onScrollVisibleContentChange('), true);
+
+    const moreSrc = srcMap.get('PlayerMoreOptionsSheet.ets')!;
+    assert.equal(moreSrc.includes(".id('player_more_offline_view_switch_btn')"), true);
+    assert.equal(moreSrc.includes(".id('player_more_offline_expand_default_toggle')"), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('PlayerOfflineListPanel({'), true);
+    assert.equal(playerSrc.includes('this.tryRestoreOfflinePanelOnBack()'), true);
+    assert.equal(playerSrc.includes('this.isBottomDualColumnPanel() && !this.isOfflineListPanelActive()'), true);
+    assert.equal(playerSrc.includes('StorageKeys.OFFLINE_PLAY_EXPAND_LIST'), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'offlinePlayExpandList'"), true);
+    assert.equal(srcMap.get('SettingsPage.ets')!.includes(".id('settings_offline_play_expand_list_row')"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_offline_play_expand_list_toggle')"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_offline_play_expand_list_toggle_simple')"), true);
+  });
+});
+
 
 
 

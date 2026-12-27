@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
+import { CarDisplayMonitor } from '../common/CarDisplayMonitor';
 import {
   extractBiliUriFromShareRecords,
   extractIncomingUriFromWant,
@@ -196,6 +197,13 @@ export default class EntryAbility extends UIAbility {
       applyAccentColor(cfg.accentId);
       AppCtx.syncMissionContinueState(cfg.appContinueOn);
     });
+    this.runInitStep('car_display_monitor', () => {
+      CarDisplayMonitor.init(this.context, () => {
+        SafeArea.refreshCarDisplayState(true);
+        DisplayScale.onDisplayOrFoldChanged();
+        Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress(), true);
+      });
+    });
 
     this.runInitStep('sys_color_mode', () => {
       if (this.context.config !== undefined && this.context.config.colorMode !== undefined) {
@@ -277,6 +285,12 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     DiagLog.record('APP', 'onForeground');
     DisplayScale.onForeground();
+    if (this.context.config !== undefined) {
+      CarDisplayMonitor.updateConfigDisplayId(this.context.config.displayId);
+    }
+    CarDisplayMonitor.pollMobilityStatus(false);
+    SafeArea.refreshCarDisplayState(true);
+    Adaptive.refreshFromWindow(false, false);
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
     AudioPlayerManager.shared().syncForegroundState();
@@ -362,8 +376,19 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    const displayIdChanged: boolean = CarDisplayMonitor.updateConfigDisplayId(newConfig.displayId);
+    if (displayIdChanged) {
+      CarDisplayMonitor.pollMobilityStatus(false);
+      SafeArea.refreshCarDisplayState(true);
+    }
     DisplayScale.onConfigurationUpdate(newConfig);
-    Adaptive.refreshFromWindow(!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress());
+    if (displayIdChanged) {
+      DisplayScale.onDisplayOrFoldChanged();
+    }
+    Adaptive.refreshFromWindow(
+      !SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress(),
+      displayIdChanged
+    );
     const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (isApplyingColorMode()) {
       return;
@@ -907,6 +932,7 @@ export default class EntryAbility extends UIAbility {
     SleepTimerManager.shared().dispose();
     WidgetSyncBridge.dispose();
     AvPlayerController.teardownBackgroundTasks();
+    CarDisplayMonitor.dispose();
     DisplayScale.detach();
     Adaptive.detach();
     SafeArea.detach();

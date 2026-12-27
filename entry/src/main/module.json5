@@ -45,6 +45,9 @@
       },
       {
         "name": "ohos.permission.GYROSCOPE"
+      },
+      {
+        "name": "ohos.permission.ACCESS_CAR_DISTRIBUTED_ENGINE"
       }
     ],
     "deliveryWithInstall": true,

@@ -82,7 +82,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '播放与手势',
     items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、直播音量增强、画质与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '定时关闭、竖屏模式（Story 连刷）、后台播放、屏幕常亮、锁屏、仅音频/听音乐、自动播放、按键大小与控件位置、播放页信息区样式、大屏分栏与评论区调节、发现视频音乐、小窗播控、车机大屏流转、直播音量增强、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
       { id: 'gesture', title: '手势操控', subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/进度与亮度震感/长按倍速、双指放大进退全屏与画面缩放、Story 单击纯净与两侧亮音、智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
@@ -122,6 +122,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
+      { id: 'offline_play_list', title: '离线播放下方展开全部离线视频', subtitle: '播放离线缓存时下方直接展开全部离线列表自由切换，视频详情页从三点菜单进入' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
       { id: 'exit_confirm', title: '退出应用二次确认', subtitle: '自由切换确认弹框、连续两次侧滑退出或直接退出' },
       { id: 'clear_cache', title: '清除缓存' },
@@ -833,13 +834,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_pip',
-    title: '悬浮小窗、返回自动小窗、小窗播控按钮与应用接续',
+    title: '悬浮小窗、返回自动小窗、小窗播控按钮、应用接续与车机大屏流转',
     subtitle: '播放与手势 → 播放设置 → 窗口与接续',
-    keywords: '小窗 悬浮小窗 应用内小窗 返回自动小窗 自动小窗 小窗播控 小窗按钮 小窗快进 小窗快退 快进快退 小窗上下集 上一集 下一集 小窗时间 极简小窗 接续 应用接续 流转 跨设备',
+    keywords: '小窗 悬浮小窗 应用内小窗 返回自动小窗 自动小窗 小窗播控 小窗按钮 小窗快进 小窗快退 快进快退 小窗上下集 上一集 下一集 小窗时间 极简小窗 接续 应用接续 流转 跨设备 车机 超级桌面 HiCar 大屏模式',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'window_pip',
     basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_car_auto_large_screen',
+    title: '流转到车机自动切换大屏模式（超级桌面 / HUAWEI HiCar）',
+    subtitle: '播放与手势 → 播放设置 → 窗口与接续',
+    keywords: '车机 超级桌面 HiCar hicar 鸿蒙智行 车机流转 手机流转 大屏 大屏模式 宽屏 横屏 中控屏 车载 融合桌面 分栏 自动切换 跨屏 扩展屏',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'window_pip',
+    basic: false,
     simpleId: 'play_settings'
   },
   {
@@ -988,6 +1000,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_gesture',
     anchorId: 'pinch_fullscreen',
+    basic: true,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_pinch_zoom',
+    title: '双指缩放画面（0.25x~4x 画面缩放手势开关与还原按钮模式）',
+    simpleTitle: '双指缩放画面（防误触开关与还原按钮）',
+    subtitle: '播放与手势 → 手势操控 → 长按与缩放（播放页工具箱亦可快速切换）',
+    keywords: '双指缩放 画面缩放 视频缩放 播放页缩放 双指捏合缩放 放大镜 放大镜图标 4.0x 倍率 倍率滑块 缩放滑块 误触放大 误触缩放 突然放大 关闭缩放 关闭双指缩放 停用缩放 还原按钮 自由缩放 PiliPlus 播放页 直播 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'pinch_zoom',
     basic: true,
     simpleId: 'gesture'
   },
@@ -1606,6 +1630,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'cache_save_gallery'
   },
   {
+    id: 'sr_offline_play_expand_list',
+    title: '离线播放下方展开全部离线视频（对齐官方 / PiliPlus，详情页从三点菜单进入）',
+    simpleTitle: '离线播放下方展开全部离线视频',
+    subtitle: '同步与通用 / 播放设置 → 离线缓存播放视图',
+    keywords: '离线 离线缓存 离线视频 离线播放 离线列表 展开列表 全部离线 视频详情 详情页 三点菜单 切换视频 piliplus 官方 缓存列表',
+    group: '同步与通用',
+    route: 'settings_player',
+    anchorId: 'offline_play_list',
+    basic: true,
+    simpleId: 'offline_play_list'
+  },
+  {
     id: 'sr_links_fav',
     title: '用 BalaBala 打开哔哩哔哩链接（QQ / 微信唤起引导、默认应用说明与首页剪贴板粘贴直达）',
     subtitle: '同步与通用 → 用 BalaBala 打开哔哩哔哩链接',
@@ -1742,6 +1778,8 @@ const SETTINGS_QUERY_LEXICON: string[] = [
   '原生无阻滑屏', '无阻滑屏', '无阻滑动', '完全无阻', '无阻感', '同首页', '首页手感',
   '下拉全屏', '下滑全屏', '上滑全屏', '上拉全屏', '下拉进全屏', '下滑进全屏', '上滑进全屏',
   '双指放大进退全屏', '双指放大全屏', '双指进入全屏', '双指进全屏', '双指放大', '双指全屏', '双指捏合', '放大全屏',
+  '双指缩放', '画面缩放', '视频缩放', '放大镜', '误触放大', '误触缩放', '还原按钮', '倍率滑块',
+  '超级桌面', '车机流转', '大屏模式', '离线列表', '离线视频', '离线播放', '离线缓存', '三点菜单', '车机',
   '进退全屏', '进入全屏', '退出全屏', '中区竖滑', '全屏手势', '竖滑全屏', '平板', '大屏',
   '自动连播', '自动播放', '播放控件', '自动弹出', '单集循环', '播完暂停', '后台播放', '后台听视频', '仅音频',
   '关闭启动页', '跳过启动页', '直接进主页', '启动画面', '启动页',
@@ -1784,7 +1822,10 @@ const SETTINGS_QUERY_SYNONYMS: Record<string, string[]> = {
   '直接播放': ['直接播放', '直接起播', '立即播放'],
   '直接起播': ['直接起播', '直接播放', '立即播放'],
   '封面拉伸': ['封面拉伸', '封面放大', '展开过渡', '封面过渡'],
-  '封面放大': ['封面放大', '封面拉伸', '展开过渡', '封面过渡']
+  '封面放大': ['封面放大', '封面拉伸', '展开过渡', '封面过渡'],
+  '放大镜': ['放大镜', '画面缩放', '双指缩放'],
+  '双指缩放': ['双指缩放', '画面缩放', '视频缩放'],
+  '画面缩放': ['画面缩放', '双指缩放', '视频缩放']
 };
 
 const SETTINGS_QUERY_CONNECTORS: string = '的了和与或进到为成把给用个去在里中开关';

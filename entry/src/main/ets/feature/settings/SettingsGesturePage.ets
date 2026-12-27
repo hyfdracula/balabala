@@ -219,6 +219,7 @@ export struct SettingsGesturePage {
   private longZoomCardY: number = -1;
   private longPressHudRowY: number = -1;
   private pinchFsRowY: number = -1;
+  private pinchZoomRowY: number = -1;
   private highlightTimer: number = -1;
   private lastRev: number = -1;
 
@@ -337,6 +338,11 @@ export struct SettingsGesturePage {
     } else if (this.anchorId === 'pinch_fullscreen' && this.pinchFsRowY >= 0) {
       this.anchorScrolled = true;
       const absY: number = this.longZoomCardY + this.pinchFsRowY;
+      const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    } else if (this.anchorId === 'pinch_zoom' && this.pinchZoomRowY >= 0) {
+      this.anchorScrolled = true;
+      const absY: number = this.longZoomCardY + this.pinchZoomRowY;
       const targetY: number = Math.max(0, absY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
     }
@@ -1059,12 +1065,21 @@ export struct SettingsGesturePage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.hand_zoom_in'),
                 title: '双指缩放',
-                subtitle: '播放时双指捏合或工具箱缩放画面（0.25x~4x），缩放后均可单指拖动平移',
+                subtitle: '播放时双指捏合缩放画面（0.25x~4x），缩放后可单指拖动平移；关闭可防误触放大（仍可在工具箱手动调节）',
                 isOn: this.cfg.pinchZoomOn,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
               })
+                .id('settings_gesture_pinch_zoom')
+                .backgroundColor(this.highlightAnchor === 'pinch_zoom' ? Tokens.accentSoft : Color.Transparent)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const rowY: number = Number(n.position.y);
+                  if (Number.isFinite(rowY) && rowY >= 0) {
+                    this.pinchZoomRowY = rowY;
+                    this.tryScrollLongZoomRowAnchor();
+                  }
+                })
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.aspectratio'),
@@ -1077,11 +1092,12 @@ export struct SettingsGesturePage {
                 cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onTap: () => { this.openSheet('pinchMode'); }
               })
+                .id('settings_gesture_pinch_mode')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
             .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom' || this.highlightAnchor === 'long_press_hud' || this.highlightAnchor === 'pinch_fullscreen', this.winWidthVp))
+            .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'long_zoom' || this.highlightAnchor === 'long_press_hud' || this.highlightAnchor === 'pinch_fullscreen' || this.highlightAnchor === 'pinch_zoom', this.winWidthVp))
             .clip(true)
             .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
             .animation(this.useBloom() && this.entered

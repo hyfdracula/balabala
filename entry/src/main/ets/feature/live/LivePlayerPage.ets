@@ -272,15 +272,21 @@ import {
   playerComputePinchZoomStep,
   playerComputeZoomHudMetrics,
   playerFinishPinchZoom,
+  playerFormatZoomHudCopy,
   playerIsInEdgeDeadzone,
   playerIsVideoZoomed,
   playerResolveVideoScalePreset,
+  playerShouldCancelPinchForTouchCount,
   playerShouldShowZoomResetPill,
+  VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS,
+  VIDEO_ZOOM_HUD_SETTLE_HIDE_MS,
+  VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS,
   VIDEO_ZOOM_POST_PINCH_GUARD_MS,
   VideoPanPoint,
   VideoPinchFinishResult,
   VideoPinchStepResult,
   VideoScalePresetResult,
+  ZoomHudCopy,
   ZoomHudMetrics
 } from '../player/PlayerGestureEngine';
 import { PlayerSystemVolumeController } from '../player/PlayerSystemVolumeController';
@@ -403,6 +409,7 @@ export struct LivePlayerPage {
     videoW: 16,
     videoH: 9,
     largeScreen: SafeArea.isLargeScreenFormFactor(),
+    carDisplayActive: SafeArea.isCarLargeScreenActive(),
     dualSettingOn: false,
     hasCommentsTab: false,
     wideSplitRatio: PrefsStore.settings().playerWideSplitRatio
@@ -727,6 +734,7 @@ export struct LivePlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
+      carDisplayActive: SafeArea.isCarLargeScreenActive(),
       wideSplitRatio: this.playerWideSplitRatio,
       dragStageWidthVp: this.splitDragStageW,
       audioOnlyMode: this.audioOnlyMode,
@@ -937,7 +945,7 @@ export struct LivePlayerPage {
     }
   }
 
-  private scheduleHideZoomHud(delayMs: number = 850): void {
+  private scheduleHideZoomHud(delayMs: number = VIDEO_ZOOM_HUD_SETTLE_HIDE_MS): void {
     this.sessionScope.schedulePage('live_zoom_hud', delayMs, () => {
       if (!this.pageDisposed) {
         this.zoomHudVisible = false;
@@ -948,6 +956,23 @@ export struct LivePlayerPage {
   private hideZoomHudNow(): void {
     this.sessionScope.cancelPage('live_zoom_hud');
     this.zoomHudVisible = false;
+  }
+
+  private armPinchIdleWatchdog(): void {
+    this.sessionScope.schedulePage('live_pinch_idle', VIDEO_ZOOM_PINCH_IDLE_WATCHDOG_MS, () => {
+      if (!this.pageDisposed && this.isPinching) {
+        this.finishPinchZoom(false);
+      }
+    });
+  }
+
+  private clearPinchIdleWatchdog(): void {
+    this.sessionScope.cancelPage('live_pinch_idle');
+  }
+
+  private liveZoomCopy(): ZoomHudCopy {
+    const mode: string = this.playbackRev >= 0 ? PrefsStore.settings().pinchZoomMode : 'free';
+    return playerFormatZoomHudCopy(this.videoScale, mode);
   }
 
   private clearLivePinchFsHud(): void {
@@ -972,6 +997,7 @@ export struct LivePlayerPage {
   }
 
   private resetVideoZoom(flashHud: boolean = false): void {
+    this.clearPinchIdleWatchdog();
     this.isPinching = false;
     this.isZoomInteracting = false;
     resetPinchFullscreenSession(this.pinchFsState);
@@ -980,7 +1006,7 @@ export struct LivePlayerPage {
     this.videoPanX = 0;
     this.videoPanY = 0;
     if (flashHud) {
-      this.showZoomHud(700);
+      this.showZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
     } else {
       this.hideZoomHudNow();
     }
@@ -1016,7 +1042,7 @@ export struct LivePlayerPage {
       Haptics.tick();
       Toast.playerInfo('已缩放至 ' + playerScalePresetLabel(res.scale) + '，可单指拖动平移');
     }
-    this.showZoomHud(900);
+    this.showZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
   }
 
   private cancelDragForPinch(): void {
@@ -1028,6 +1054,7 @@ export struct LivePlayerPage {
   }
 
   private finishPinchZoom(commitPinchFs: boolean = true): void {
+    this.clearPinchIdleWatchdog();
     if (!this.isPinching) {
       return;
     }
@@ -1070,11 +1097,12 @@ export struct LivePlayerPage {
     this.videoScale = res.scale;
     this.videoPanX = res.panX;
     this.videoPanY = res.panY;
-    this.scheduleHideZoomHud();
+    this.scheduleHideZoomHud(VIDEO_ZOOM_HUD_SETTLE_HIDE_MS);
   }
 
   /** 统一清理中断/旋转/切后台/锁屏残留的瞬态手势与缩放锁态，防止拖屏或双指缩放卡死 */
   private resetTransientGestureState(): void {
+    this.clearPinchIdleWatchdog();
     this.cancelDragForPinch();
     const wasPinchFs: boolean = isPinchFullscreenActiveBranch(this.pinchFsState.branch);
     resetPinchFullscreenSession(this.pinchFsState);
@@ -1088,7 +1116,6 @@ export struct LivePlayerPage {
         this.videoPanY = 0;
       } else {
         this.clampVideoPan();
-        this.scheduleHideZoomHud();
       }
     } else if (this.isZoomInteracting) {
       this.isZoomInteracting = false;
@@ -1098,6 +1125,7 @@ export struct LivePlayerPage {
         this.videoPanY = 0;
       }
     }
+    this.hideZoomHudNow();
     this.panDownValid = false;
   }
 
@@ -1197,6 +1225,7 @@ export struct LivePlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       largeScreen: SafeArea.isLargeScreenFormFactor(),
+      carDisplayActive: SafeArea.isCarLargeScreenActive(),
       dualSettingOn: false,
       hasCommentsTab: false,
       wideSplitRatio: this.playerWideSplitRatio,
@@ -4985,50 +5014,64 @@ export struct LivePlayerPage {
   @Builder
   liveZoomHud() {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
-      Row({ space: 10 }) {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(16)
-          .fontColor(['#FFFFFF'])
+      Column({ space: 5 }) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
 
-        Stack({ alignContent: Alignment.Center }) {
-          Row()
-            .width(104)
-            .height(4)
-            .borderRadius(2)
-            .backgroundColor('#6BFFFFFF')
-            .border({ width: 0.5, color: '#33000000' })
-          Row()
-            .width(1.5)
-            .height(8)
-            .borderRadius(1)
-            .backgroundColor('#C4FFFFFF')
-          if (this.zoomMetrics().barWidth > 0) {
+          Stack({ alignContent: Alignment.Center }) {
             Row()
-              .width(this.zoomMetrics().barWidth)
+              .width(104)
               .height(4)
               .borderRadius(2)
-              .backgroundColor(this.pal.accent)
-              .position({ x: this.zoomMetrics().barStartX, y: 2 })
+              .backgroundColor('#6BFFFFFF')
+              .border({ width: 0.5, color: '#33000000' })
+            Row()
+              .width(1.5)
+              .height(8)
+              .borderRadius(1)
+              .backgroundColor('#C4FFFFFF')
+            if (this.zoomMetrics().barWidth > 0) {
+              Row()
+                .width(this.zoomMetrics().barWidth)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor(this.pal.accent)
+                .position({ x: this.zoomMetrics().barStartX, y: 2 })
+            }
           }
-        }
-        .width(104)
-        .height(8)
+          .width(104)
+          .height(8)
 
-        Text(formatVideoScale(this.videoScale))
-          .fontSize(this.isFullscreen ? 14 : 13)
+          Text(this.liveZoomCopy().scaleText)
+            .fontSize(this.isFullscreen ? 14 : 13)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(!this.isVideoZoomed() ? this.pal.accent : '#FFFFFF')
+            .textShadow({ radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 })
+            .width(46)
+            .textAlign(TextAlign.End)
+        }
+        .alignItems(VerticalAlign.Center)
+
+        Text(this.liveZoomCopy().captionText)
+          .id('live_zoom_hud_caption')
+          .fontSize(10.5)
           .maxFontScale(1.15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(!this.isVideoZoomed() ? this.pal.accent : '#FFFFFF')
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(!this.isVideoZoomed() ? this.pal.accent : '#D9FFFFFF')
           .textShadow({ radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 })
-          .width(46)
-          .textAlign(TextAlign.End)
       }
       .id('live_zoom_hud')
-      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor('#CC000000')
+      .accessibilityText(this.liveZoomCopy().a11yText)
+      .padding({ left: 15, right: 15, top: 9, bottom: 8 })
+      .borderRadius(18)
+      .backgroundColor('#DB000000')
       .border({ width: 0.5, color: '#38FFFFFF' })
-      .alignItems(VerticalAlign.Center)
+      .alignItems(HorizontalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
     }
   }
@@ -5287,6 +5330,13 @@ export struct LivePlayerPage {
                   this.panDownValid = Number.isFinite(x) && Number.isFinite(y);
                 } else {
                   this.panDownValid = false;
+                  if (playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)) {
+                    this.finishPinchZoom(false);
+                  }
+                }
+              } else if (ev.type === TouchType.Move) {
+                if (playerShouldCancelPinchForTouchCount(ev.touches.length, this.isPinching)) {
+                  this.finishPinchZoom(false);
                 }
               } else if (ev.type === TouchType.Up) {
                 if (ev.touches.length <= 1) {
@@ -5346,6 +5396,7 @@ export struct LivePlayerPage {
                       const startY: number = pt[1];
                       // 无论缩小（如 0.25x）还是放大状态，单指拖动均可直接平移画面
                       if (this.isVideoZoomed() && !this.audioOnlyMode) {
+                        this.hideZoomHudNow();
                         this.gestureKind = 'pan';
                         this.isZoomInteracting = true;
                         this.panBaseX = this.videoPanX;
@@ -5462,7 +5513,7 @@ export struct LivePlayerPage {
                       this.volCtrl.resetGestureHaptics();
                     })
                 ),
-                PinchGesture({ fingers: 2, distance: 12 })
+                PinchGesture({ fingers: 2, distance: 12, isFingerCountLimited: true })
                   .onActionStart(() => {
                     const pinchCfg: AppSettings = PrefsStore.settings();
                     const canZoomStart: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, pinchCfg.pinchZoomOn);
@@ -5472,25 +5523,28 @@ export struct LivePlayerPage {
                       canZoomStart
                     );
                     if (branch === 'none') {
+                      this.clearPinchIdleWatchdog();
                       this.isPinching = false;
                       return;
                     }
                     this.cancelDragForPinch();
                     this.isPinching = true;
                     this.isZoomInteracting = true;
+                    this.armPinchIdleWatchdog();
                     this.pinchBaseScale = this.videoScale;
                     this.pinchBasePanX = this.videoPanX;
                     this.pinchBasePanY = this.videoPanY;
                     this.pinchHitEdge = false;
                     this.pinchLastSide = this.videoScale < 1.0 ? -1 : (this.videoScale > 1.0 ? 1 : 0);
                     if (branch === 'zoom') {
-                      this.showZoomHud(0);
+                      this.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
                     }
                   })
                   .onActionUpdate((ev: GestureEvent) => {
                     if (!this.isPinching) {
                       return;
                     }
+                    this.armPinchIdleWatchdog();
                     const canZoomNow: boolean = playerCanPinchZoom(this.screenLocked, this.audioOnlyMode, PrefsStore.settings().pinchZoomOn);
                     const pfStep: PinchSessionStepOutcome = stepPinchSession(
                       this.pinchFsState,
@@ -5541,7 +5595,7 @@ export struct LivePlayerPage {
                     this.videoScale = step.scale;
                     this.videoPanX = step.panX;
                     this.videoPanY = step.panY;
-                    this.zoomHudVisible = true;
+                    this.showZoomHud(VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS);
                   })
                   .onActionEnd(() => {
                     this.finishPinchZoom(true);
@@ -5552,8 +5606,8 @@ export struct LivePlayerPage {
               )
             )
 
-          // 缓冲指示 / 错误重试
-          if (this.isBuffering && this.playError === '') {
+          // 缓冲指示 / 错误重试（居中缩放 HUD 展示时隐藏缓冲圈，避免双中心叠层透光误看作滑块异常）
+          if (this.isBuffering && this.playError === '' && !this.zoomHudVisible) {
             LoadingProgress()
               .width(38)
               .height(38)

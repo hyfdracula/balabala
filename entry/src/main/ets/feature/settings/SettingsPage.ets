@@ -49,6 +49,10 @@ import {
 } from '../../core/storage/OfflineCacheQualityRules';
 import { normalizeWidgetDataSource, widgetDataSourceBadge } from '../../widget/WidgetProtocol';
 import { isContinuousPlayerInfoBox } from '../player/PlayerInfoBoxStylePolicy';
+import {
+  formatOfflinePlayExpandListSubtitle,
+  formatOfflinePlayExpandListToast
+} from '../player/PlayerOfflineListPolicy';
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 import {
   summarizeHomeFeed,
@@ -1143,6 +1147,21 @@ export struct SettingsPage {
                         }
                       })
                         .id('settings_search_hit_' + it.id)
+                    } else if (it.id === 'sr_offline_play_expand_list') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.list_bullet'),
+                        title: '离线播放下方展开全部离线视频',
+                        subtitle: formatOfflinePlayExpandListSubtitle(true),
+                        isOn: this.cfg.offlinePlayExpandList,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.offlinePlayExpandList = v; });
+                          Toast.ok(formatOfflinePlayExpandListToast(v));
+                        }
+                      })
+                        .id('settings_search_hit_' + it.id)
                     } else if (it.route === '__exit_confirm__') {
                       SettingsLinkRow({
                         icon: $r('sys.symbol.exclamationmark_circle_fill'),
@@ -1935,7 +1954,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
-                'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
+                'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
               ])) {
                 SettingsGroupTitle({
                   label: '同步与通用',
@@ -2091,8 +2110,26 @@ export struct SettingsPage {
                     })
                       .id('settings_cache_save_gallery_row')
                   }
-                  if (this.isRowVis('quick_fav')) {
+                  if (this.isRowVis('offline_play_list')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.list_bullet'),
+                      title: '离线播放下方展开全部离线视频',
+                      subtitle: formatOfflinePlayExpandListSubtitle(true),
+                      isOn: this.cfg.offlinePlayExpandList,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.offlinePlayExpandList = v; });
+                        Toast.ok(formatOfflinePlayExpandListToast(v));
+                      }
+                    })
+                      .id('settings_offline_play_expand_list_row')
+                  }
+                  if (this.isRowVis('quick_fav')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -2108,7 +2145,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2126,7 +2163,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2145,7 +2182,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('reset_defaults')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({

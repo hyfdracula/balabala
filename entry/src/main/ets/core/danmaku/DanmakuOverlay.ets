@@ -3,6 +3,7 @@ import { image } from '@kit.ImageKit';
 import displaySync from '@ohos.graphics.displaySync';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
+import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
 import { DanmakuItem } from '../../common/Types';
 import { matchAnyPattern } from '../filter/HomeFilterEngine';
@@ -582,7 +583,7 @@ export struct DanmakuOverlay {
 
   private queryDisplayMaxRefreshHz(): number {
     try {
-      const d: display.Display = display.getDefaultDisplaySync();
+      const d: display.Display = SafeArea.currentWindowDisplay();
       let maxHz: number = (d !== undefined && Number.isFinite(d.refreshRate) && d.refreshRate > 0) ? d.refreshRate : 60;
       const supported: Array<number> | undefined = d.supportedRefreshRates;
       if (Array.isArray(supported)) {

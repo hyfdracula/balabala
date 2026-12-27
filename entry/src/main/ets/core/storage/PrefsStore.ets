@@ -23,6 +23,10 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { normalizeDualSplitRatio, normalizeWideSplitRatio } from '../../common/Adaptive';
+import {
+  CAR_AUTO_LARGE_SCREEN_DEFAULT,
+  normalizeCarAutoLargeScreen
+} from '../../common/CarDisplayPolicy';
 import { CLIPBOARD_LINK_PROMPT_DEFAULT } from '../../common/ClipboardLinkRules';
 import {
   LAUNCH_SPLASH_ICON_FOLLOW,
@@ -272,6 +276,10 @@ import {
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
 import {
+  OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
+  normalizeOfflinePlayExpandList
+} from '../../feature/player/PlayerOfflineListPolicy';
+import {
   WIDGET_DATA_SOURCE_DEFAULT,
   WidgetDataSource,
   normalizeWidgetDataSource
@@ -413,7 +421,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download',
-  'cache_quality', 'cache_save_gallery', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
+  'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
 
@@ -752,6 +760,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoPip: boolean;
   reduceMotion: boolean;
   appContinueOn: boolean;
+  carAutoLargeScreen: boolean; // 手机通过超级桌面 / HiCar 流转到车机时自动切换大屏模式（默认开启）
 
   // 画质、音质、引擎与线路
   defaultQuality: number; // 兼容旧字段（同步 wifiQuality）
@@ -980,6 +989,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 跟随播放清晰度 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 74 | 64 | 32 | 16
   autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
+  offlinePlayExpandList: boolean; // 离线缓存播放时下方直接展开全部离线视频列表，视频详情页从三点菜单进入（默认关闭，保持原有详情页）
   showVipBadge: boolean;
   simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
   simpleSettingsVisibleIds: string[]; // 简洁模式下设置页显示的条目 ID 列表
@@ -1189,6 +1199,7 @@ export function defaultAppSettings(): AppSettings {
     autoPip: false,
     reduceMotion: false,
     appContinueOn: true,
+    carAutoLargeScreen: CAR_AUTO_LARGE_SCREEN_DEFAULT,
 
     defaultQuality: 80,
     wifiQuality: 120,
@@ -1406,6 +1417,7 @@ export function defaultAppSettings(): AppSettings {
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
     autoSaveCacheToGallery: AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
+    offlinePlayExpandList: OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
     showVipBadge: true,
     simpleSettingsMode: false,
     simpleSettingsVisibleIds: DEFAULT_SIMPLE_SETTINGS_ITEMS.slice(),
@@ -2077,6 +2089,9 @@ export class PrefsStore {
         out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
         out.autoPip = mergeBool('autoPip', def.autoPip);
         out.appContinueOn = mergeBool('appContinueOn', def.appContinueOn);
+        out.carAutoLargeScreen = normalizeCarAutoLargeScreen(
+          mergeBool('carAutoLargeScreen', def.carAutoLargeScreen)
+        );
 
         out.wifiQuality = mergeNum('wifiQuality', def.wifiQuality);
         out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
@@ -2639,6 +2654,9 @@ export class PrefsStore {
         out.autoSaveCacheToGallery = normalizeAutoSaveCacheToGallery(
           mergeBool('autoSaveCacheToGallery', def.autoSaveCacheToGallery)
         );
+        out.offlinePlayExpandList = normalizeOfflinePlayExpandList(
+          mergeBool('offlinePlayExpandList', def.offlinePlayExpandList)
+        );
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
         out.simpleSettingsMode = mergeBool('simpleSettingsMode', def.simpleSettingsMode);
         const rawSimpleSettings = parsed['simpleSettingsVisibleIds'];
@@ -3023,6 +3041,8 @@ export class PrefsStore {
       saveCacheQn === 74 || saveCacheQn === 64 || saveCacheQn === 32 || saveCacheQn === 16)
       ? saveCacheQn
       : 0;
+    next.carAutoLargeScreen = normalizeCarAutoLargeScreen(next.carAutoLargeScreen);
+    next.offlinePlayExpandList = normalizeOfflinePlayExpandList(next.offlinePlayExpandList);
     next.commentFoldLines = normalizeCommentFoldLines(next.commentFoldLines);
     next.commentSubPreviewCount = normalizeCommentSubPreviewCount(next.commentSubPreviewCount);
     next.commentCardSpacing = normalizeCommentCardSpacing(next.commentCardSpacing);
@@ -3125,6 +3145,17 @@ export class PrefsStore {
       return;
     }
     s.autoSaveCacheToGallery = next;
+    PrefsStore.saveSettings(s);
+  }
+
+  static setOfflinePlayExpandList(enabled: boolean): void {
+    const next: boolean = normalizeOfflinePlayExpandList(enabled);
+    const s: AppSettings = PrefsStore.settings();
+    if (s.offlinePlayExpandList === next) {
+      AppStorage.setOrCreate(StorageKeys.OFFLINE_PLAY_EXPAND_LIST, next);
+      return;
+    }
+    s.offlinePlayExpandList = next;
     PrefsStore.saveSettings(s);
   }
 
@@ -3374,6 +3405,7 @@ export class PrefsStore {
     );
     AppStorage.setOrCreate(StorageKeys.PLAYER_PANEL_LAYOUT_MODE, resolvedPanelLayoutMode);
     AppStorage.setOrCreate('playerBottomDualColumn', playerPanelLayoutModeToLegacyBool(resolvedPanelLayoutMode));
+    AppStorage.setOrCreate(StorageKeys.CAR_AUTO_LARGE_SCREEN, normalizeCarAutoLargeScreen(cfg.carAutoLargeScreen));
     AppStorage.setOrCreate('playerWideSplitRatio', normalizeWideSplitRatio(cfg.playerWideSplitRatio));
     AppStorage.setOrCreate(StorageKeys.PLAYER_SPLIT_DRAG_RESIZE_ON, cfg.playerSplitDragResizeOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_DUAL_SPLIT_RATIO, normalizeDualSplitRatio(cfg.playerDualSplitRatio));
@@ -3398,6 +3430,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(
       StorageKeys.AUTO_SAVE_CACHE_TO_GALLERY,
       normalizeAutoSaveCacheToGallery(cfg.autoSaveCacheToGallery)
+    );
+    AppStorage.setOrCreate(
+      StorageKeys.OFFLINE_PLAY_EXPAND_LIST,
+      normalizeOfflinePlayExpandList(cfg.offlinePlayExpandList)
     );
     AppStorage.setOrCreate(StorageKeys.CLIPBOARD_LINK_PROMPT, cfg.clipboardLinkPrompt);
     AppStorage.setOrCreate(StorageKeys.WIDGET_DATA_SOURCE, normalizeWidgetDataSource(cfg.widgetDataSource));

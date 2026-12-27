@@ -127,12 +127,21 @@ import {
   normalizePinchFullscreenMode
 } from './PlayerPinchFullscreenRules';
 import {
+  playerFormatPinchZoomToggleLabel,
+  playerFormatPinchZoomToggleToast,
+  playerFormatToolboxZoomSubtitle
+} from './PlayerGestureEngine';
+import {
   PLAYER_INFO_BOX_STYLE_OPTIONS,
   PlayerInfoBoxStyle,
   PlayerInfoBoxStyleOption,
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleToastText
 } from './PlayerInfoBoxStylePolicy';
+import {
+  OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
+  resolveOfflineMenuViewAction
+} from './PlayerOfflineListPolicy';
 import {
   VOLUME_SLIDE_SENSITIVITY_MODES,
   VOLUME_SLIDE_SENSITIVITY_STANDARD,
@@ -249,6 +258,9 @@ export struct PlayerMoreOptionsSheetView {
   @Prop currentZoneName: string = '';
   @Prop showBackHomeTile: boolean = false;
   @Prop playStackClearCount: number = 0;
+  @Prop isPlayingOffline: boolean = false;
+  @Prop offlineListPanelActive: boolean = false;
+  @Prop offlineCacheCount: number = 0;
 
   onOpenQualitySheet: () => void = () => {};
   onSetLiveAudioBoostMode: (mode: string) => void = () => {};
@@ -330,6 +342,8 @@ export struct PlayerMoreOptionsSheetView {
   onSubmitNotInterested: (reason: VideoNotInterestedReason) => void = () => {};
   onBackHome: () => void = () => {};
   onClearPlayStack: () => void = () => {};
+  onToggleOfflinePanelView: () => void = () => {};
+  onToggleOfflineExpandSetting: (enabled: boolean) => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -338,6 +352,7 @@ export struct PlayerMoreOptionsSheetView {
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
   @StorageLink(StorageKeys.SHOW_CONTROLS_ON_AUTO_PLAY) showControlsOnAutoPlay: boolean = PLAYER_SHOW_CONTROLS_ON_AUTO_PLAY_DEFAULT;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.OFFLINE_PLAY_EXPAND_LIST) offlinePlayExpandList: boolean = OFFLINE_PLAY_EXPAND_LIST_DEFAULT;
   @State private notInterestedOpen: boolean = false;
 
   private currentPlayerLayout(): PlayerControlLayoutConfig {
@@ -408,6 +423,21 @@ export struct PlayerMoreOptionsSheetView {
     PrefsStore.saveSettings(next);
     Haptics.tick();
     Toast.playerInfo(formatPinchFullscreenToast(next.pinchFullscreenMode));
+  }
+
+  private currentPinchZoomOn(): boolean {
+    const revGuard: number = this.playbackRev;
+    return revGuard >= 0 ? PrefsStore.settings().pinchZoomOn : PrefsStore.settings().pinchZoomOn;
+  }
+
+  private togglePinchZoomOn(): void {
+    const next: AppSettings = PrefsStore.settings();
+    const nextOn: boolean = !next.pinchZoomOn;
+    next.pinchZoomOn = nextOn;
+    next.gesturePreset = 'custom';
+    PrefsStore.saveSettings(next);
+    Haptics.toggle(nextOn);
+    Toast.playerInfo(playerFormatPinchZoomToggleToast(nextOn));
   }
 
   private currentVolumeSlideSensitivity(): VolumeSlideSensitivity {
@@ -553,6 +583,113 @@ export struct PlayerMoreOptionsSheetView {
           }
         })
       } else {
+      // 0.0 离线缓存播放视图快捷切换与默认开关（仅播放离线缓存时展示，零打扰在线视频与直播）
+      if (!this.isLive && this.isPlayingOffline) {
+        Column({ space: 0 }) {
+          if (resolveOfflineMenuViewAction(
+            this.isLive,
+            this.isPlayingOffline,
+            this.offlineListPanelActive,
+            this.offlineCacheCount
+          ) !== 'none') {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph(this.offlineListPanelActive
+                  ? $r('sys.symbol.doc_text')
+                  : $r('sys.symbol.list_bullet'))
+                  .fontSize(16)
+                  .fontColor([Tokens.accent])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.accentSoft)
+              .flexShrink(0)
+
+              Column({ space: 2 }) {
+                Text(this.offlineListPanelActive ? '进入视频详情页' : '展开全部离线视频')
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                Text(this.offlineListPanelActive
+                  ? '查看当前视频简介、评论区、相关推荐与互动'
+                  : ('在播放器下方直接展开全部 ' + String(this.offlineCacheCount) + ' 个离线缓存自由切换'))
+                  .fontSize(11)
+                  .fontColor(Tokens.dim)
+                  .maxLines(2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Row({ space: 2 }) {
+                Text(this.offlineListPanelActive ? '详情页' : '离线列表')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .maxLines(1)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(11)
+                  .fontColor([Tokens.accentInk])
+              }
+              .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+            }
+            .id('player_more_offline_view_switch_btn')
+            .accessibilityText(this.offlineListPanelActive ? '进入视频详情页' : '展开全部离线视频')
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+            .onClick(() => {
+              this.onToggleOfflinePanelView();
+            })
+
+            Row()
+              .width('100%')
+              .height(0.5)
+              .backgroundColor(Tokens.lineSoft)
+          }
+
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('离线播放默认展开全部离线视频')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Text('开启后播放离线缓存默认在下方展示全部离线列表，视频详情页从三点菜单进入')
+                .fontSize(11)
+                .fontColor(Tokens.dim)
+                .lineHeight(15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.offlinePlayExpandList })
+              .id('player_more_offline_expand_default_toggle')
+              .selectedColor(Tokens.accent)
+              .onChange((v: boolean) => {
+                if (v === this.offlinePlayExpandList) {
+                  return;
+                }
+                this.onToggleOfflineExpandSetting(v);
+              })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+        }
+        .id('player_more_offline_panel_card')
+        .width('100%')
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface)
+        .border({ width: 0.5, color: Tokens.accentTintBorder })
+        .clip(true)
+      }
+
       // 0. 画质清晰度、定时关闭与播放倍速快捷区（零滚动首屏直达分辨率、定时停止与倍速调节）
       Column({ space: 10 }) {
         Row({ space: 8 }) {
@@ -954,17 +1091,35 @@ export struct PlayerMoreOptionsSheetView {
           }.width('100%')
         }
 
-        // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移）
+        // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移，并提供一键还原与防误触手势开关）
         Column({ space: 8 }) {
-          Row() {
+          Row({ space: 8 }) {
             Text('画面缩放').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
             Blank()
-            Text(this.isVideoZoomed
-              ? (formatVideoScale(this.videoScale) + ' · 单指拖动可平移')
-              : '支持双指捏合 / 0.25x~4x')
+            Text(playerFormatToolboxZoomSubtitle(this.isVideoZoomed, this.videoScale, this.currentPinchZoomOn()))
+              .id(this.isLive ? 'live_more_zoom_status' : 'player_more_zoom_status')
               .fontSize(11)
               .fontColor(this.isVideoZoomed ? Tokens.accent : Tokens.dim)
-          }.width('100%')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: '52%' })
+            if (this.isVideoZoomed) {
+              Text('还原 1.0x')
+                .id(this.isLive ? 'live_more_zoom_reset_btn' : 'player_more_zoom_reset_btn')
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onApplyVideoScalePreset(1.0);
+                })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(VIDEO_SCALE_PRESETS, (sc: number) => {
               Text(this.scalePresetLabel(sc))
@@ -981,6 +1136,26 @@ export struct PlayerMoreOptionsSheetView {
                 })
             }, (sc: number) => 'vsc_' + sc + '_' + (this.isScalePresetActive(sc) ? '1' : '0'))
           }.width('100%')
+          Row({ space: 8 }) {
+            Text('双指捏合缩放画面')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+            Blank()
+            Text(playerFormatPinchZoomToggleLabel(this.currentPinchZoomOn()))
+              .id(this.isLive ? 'live_more_pinch_zoom_toggle' : 'player_more_pinch_zoom_toggle')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.currentPinchZoomOn() ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.currentPinchZoomOn() ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.togglePinchZoomOn();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }.width('100%')
       }
 

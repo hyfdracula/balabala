@@ -215,6 +215,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'notInterestedAutoNext',
   'autoPip',
   'appContinueOn',
+  'carAutoLargeScreen',
   'defaultQuality',
   'wifiQuality',
   'fullscreenQuality',
@@ -351,7 +352,8 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'aiPromptPresets',
   'wifiOnlyDownload',
   'defaultCacheQuality',
-  'autoSaveCacheToGallery'
+  'autoSaveCacheToGallery',
+  'offlinePlayExpandList'
 ]);
 
 const UP_REMARK_FIELDS: Set<string> = new Set<string>([

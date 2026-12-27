@@ -8,13 +8,15 @@ import { VideoShotCache, VideoShotPreviewCanvas } from '../../core/player/VideoS
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   playerFormatLongPressHudHint,
+  playerFormatZoomHudCopy,
   PlayerGestureHudModel,
   playerComputeZoomHudMetrics,
   playerIsSwipeUnlockActive,
+  ZoomHudCopy,
   ZoomHudMetrics
 } from './PlayerGestureEngine';
 import { LongPressHudMetrics, resolveLongPressHudMetrics } from './PlayerLongPressHudPolicy';
-import { formatVideoScale, LONG_SLIDE_SPEEDS, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
+import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
 
 const HUD_TEXT_SHADOW: Array<ShadowOptions> = [
   { radius: 2.5, color: '#CC000000', offsetX: 0, offsetY: 1 },
@@ -425,6 +427,7 @@ export struct PlayerCenterGestureHudOverlay {
   @Prop vrModeActive: boolean = false;
   @Prop vrFovDeg: number = 90;
   @Prop videoScale: number = 1.0;
+  @Prop pinchZoomMode: string = 'free';
   @Prop isDraggingSlider: boolean = false;
   @Prop dragPreviewMs: number = 0;
   @Prop durationMs: number = 0;
@@ -454,6 +457,10 @@ export struct PlayerCenterGestureHudOverlay {
 
   private zoomMetrics(): ZoomHudMetrics {
     return playerComputeZoomHudMetrics(this.videoScale);
+  }
+
+  private zoomCopy(): ZoomHudCopy {
+    return playerFormatZoomHudCopy(this.videoScale, this.pinchZoomMode);
   }
 
   private gestureHudTrackWidth(): number {
@@ -564,54 +571,71 @@ export struct PlayerCenterGestureHudOverlay {
 
   @Builder
   private zoomHudInner(inScope: boolean) {
-    Row({ space: 10 }) {
-      SymbolGlyph($r('sys.symbol.magnifyingglass'))
-        .fontSize(16)
-        .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+    Column({ space: 5 }) {
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(16)
+          .fontColor([Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
 
-      Stack({ alignContent: Alignment.Center }) {
-        Row()
-          .width(104)
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor('#6BFFFFFF')
-          .border({ width: 0.5, color: '#33000000' })
-        Row()
-          .width(1.5)
-          .height(8)
-          .borderRadius(1)
-          .backgroundColor('#C4FFFFFF')
-        if (this.zoomMetrics().barWidth > 0) {
+        Stack({ alignContent: Alignment.Center }) {
           Row()
-            .width(this.zoomMetrics().barWidth)
+            .width(104)
             .height(4)
             .borderRadius(2)
-            .backgroundColor(Tokens.accent)
-            .position({ x: this.zoomMetrics().barStartX, y: 2 })
+            .backgroundColor('#6BFFFFFF')
+            .border({ width: 0.5, color: '#33000000' })
+          Row()
+            .width(1.5)
+            .height(8)
+            .borderRadius(1)
+            .backgroundColor('#C4FFFFFF')
+          if (this.zoomMetrics().barWidth > 0) {
+            Row()
+              .width(this.zoomMetrics().barWidth)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(Tokens.accent)
+              .position({ x: this.zoomMetrics().barStartX, y: 2 })
+          }
         }
-      }
-      .width(104)
-      .height(8)
+        .width(104)
+        .height(8)
 
-      Text(formatVideoScale(this.videoScale))
-        .fontSize(this.isFullscreen ? 14 : 13)
+        Text(this.zoomCopy().scaleText)
+          .fontSize(this.isFullscreen ? 14 : 13)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(!this.isVideoZoomedNow()
+            ? Tokens.accent
+            : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+          .textShadow(HUD_TEXT_SHADOW)
+          .width(46)
+          .textAlign(TextAlign.End)
+      }
+      .alignItems(VerticalAlign.Center)
+
+      Text(this.zoomCopy().captionText)
+        .id('player_zoom_hud_caption')
+        .fontSize(10.5)
         .maxFontScale(1.15)
-        .fontWeight(FontWeight.Bold)
+        .maxLines(1)
+        .fontWeight(FontWeight.Medium)
         .fontColor(!this.isVideoZoomedNow()
           ? Tokens.accent
-          : Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+          : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#D9FFFFFF', this.glassStrength, this.playerGlassTier, true))
         .textShadow(HUD_TEXT_SHADOW)
-        .width(46)
-        .textAlign(TextAlign.End)
     }
-    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-    .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#CC000000'))
+    .id('player_zoom_hud')
+    .accessibilityText(this.zoomCopy().a11yText)
+    .padding({ left: 15, right: 15, top: 9, bottom: 8 })
+    .borderRadius(18)
+    .backgroundColor(Mat.videoCtrlBg(this.immersiveActive, inScope, this.materialQuality, '#DB000000'))
     .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
-    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#2EFFFFFF' }, this.glassStrength))
+    .border(Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }, this.glassStrength))
     .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
     .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
-    .alignItems(VerticalAlign.Center)
+    .alignItems(HorizontalAlign.Center)
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -928,8 +952,8 @@ export struct PlayerCenterGestureHudOverlay {
             .barWidth('100%')
             .barHeight('100%')
             .divider(null)
-            .width(this.isFullscreen ? 248 : 228)
-            .height(this.isFullscreen ? 52 : 48)
+            .width(this.isFullscreen ? 256 : 236)
+            .height(this.isFullscreen ? 72 : 68)
             .clip(false)
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.None)

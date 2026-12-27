@@ -13,6 +13,7 @@ import {
   normalizeWideSplitRatio,
   resolveListColumns
 } from '../../common/Adaptive';
+import { isCarWideSplitViewportEligible } from '../../common/CarDisplayPolicy';
 import {
   FS_TOP_PAD_MAX,
   FS_TOP_PAD_MIN,
@@ -109,8 +110,10 @@ export interface PlayerViewport {
   isLive: boolean;
   videoW: number;
   videoH: number;
-  /** 折叠屏展开态 / 平板等大屏形态（来自 `SafeArea.isLargeScreenFormFactor()`） */
+  /** 折叠屏展开态 / 平板 / 车机等大屏形态（来自 `SafeArea.isLargeScreenFormFactor()`） */
   largeScreen: boolean;
+  /** 是否处于手机流转到车机（或原生车机）大屏模式（来自 `SafeArea.isCarLargeScreenActive()`） */
+  carDisplayActive?: boolean;
   /** 大屏 / 折叠屏三态布局模式（'auto' 按窗口宽度自适应 | 'bottom_dual' 宽屏优先下方双栏 | 'single' 仅宽屏分栏） */
   panelLayoutMode?: PlayerPanelLayoutMode;
   /** 兼容旧版布尔参数「大屏 / 折叠屏下方双栏布局」（未传 `panelLayoutMode` 时作为回退，默认 false） */
@@ -208,8 +211,16 @@ export function geoIsWideSplitLayout(vp: PlayerViewport): boolean {
   if (geoIsPortraitSplitLayout(vp)) {
     return true;
   }
-  if (!vp.isFullscreen && vp.largeScreen && vp.winW >= WIDE_SPLIT_MIN_WIDTH_VP &&
-    vp.winH > 0 && vp.winW >= vp.winH * WIDE_SPLIT_MIN_ASPECT_RATIO) {
+  const standardWideSplit: boolean = !vp.isFullscreen && vp.largeScreen && vp.winW >= WIDE_SPLIT_MIN_WIDTH_VP &&
+    vp.winH > 0 && vp.winW >= vp.winH * WIDE_SPLIT_MIN_ASPECT_RATIO;
+  const carWideSplit: boolean = isCarWideSplitViewportEligible(
+    vp.winW,
+    vp.winH,
+    vp.isFullscreen,
+    vp.largeScreen,
+    vp.carDisplayActive === true
+  );
+  if (standardWideSplit || carWideSplit) {
     return !geoShouldYieldWideSplitToBottomDual(vp);
   }
   return false;
@@ -517,6 +528,7 @@ export function geoIsBottomDualColumnEligible(
     videoW: vp.videoW,
     videoH: vp.videoH,
     largeScreen: vp.largeScreen,
+    carDisplayActive: vp.carDisplayActive,
     panelLayoutMode: mode,
     dualSettingOn: mode === PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
     hasCommentsTab: hasCommentsTab,
@@ -1240,6 +1252,7 @@ export interface PlayerPanelMetricsInput {
   videoW: number;
   videoH: number;
   largeScreen: boolean;
+  carDisplayActive?: boolean;
   panelLayoutMode?: PlayerPanelLayoutMode;
   dualSettingOn: boolean;
   hasCommentsTab: boolean;
@@ -1272,6 +1285,7 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     videoW: input.videoW,
     videoH: input.videoH,
     largeScreen: input.largeScreen,
+    carDisplayActive: input.carDisplayActive,
     panelLayoutMode: resolvedMode,
     dualSettingOn: resolvedMode === PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
     hasCommentsTab: input.hasCommentsTab,

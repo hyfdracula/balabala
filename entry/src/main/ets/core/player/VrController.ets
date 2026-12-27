@@ -2,6 +2,7 @@ import { sensor } from '@kit.SensorServiceKit';
 import { display } from '@kit.ArkUI';
 import vrRender, { VrSessionHandle } from 'libvr_render.so';
 import { DiagLog } from '../../common/DiagLog';
+import { SafeArea } from '../../common/SafeArea';
 
 export const VR_PROJ_SPHERE: number = 0;
 export const VR_PROJ_PLANET: number = 1;
@@ -418,7 +419,7 @@ export class VrController {
     }
     this.lastDisplayRotCheckMs = now;
     try {
-      const d: display.Display = display.getDefaultDisplaySync();
+      const d: display.Display = SafeArea.currentWindowDisplay();
       const rot: number = d.rotation;
       if (rot === 0 || rot === 1 || rot === 2 || rot === 3) {
         this.cachedDisplayRot = rot;
