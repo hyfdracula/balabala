@@ -29,6 +29,13 @@ import {
   resolveSideRailContentBottomReserveVp
 } from '../../common/TabletNavPolicy';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  CommentComposerFieldSpec,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendGlassActive
+} from '../../common/CommentSendGlassPolicy';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -36,7 +43,15 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
 import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
-import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
+import {
+  GLASS_COMMENT_ON_DEFAULT,
+  GLASS_REGION_COMMENT,
+  GLASS_REGION_SHEET,
+  GLASS_SHEET_ON_DEFAULT,
+  GLASS_STRENGTH_DEFAULT,
+  Mat,
+  resolveRegionGlassActive
+} from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar } from '../../common/RichEmoteText';
@@ -209,6 +224,8 @@ export struct DynamicTabPage {
   @StorageLink('navStackDepth') @Watch('onDynVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -4223,7 +4240,8 @@ export struct DynamicTabPage {
           .width(36)
           .height(36)
           .borderRadius(18)
-          .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+          .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.dynCommentFieldSpec().bgColor)
+          .border(this.commentPics.length > 0 ? { width: 0, color: Color.Transparent } : this.dynCommentFieldBorder())
           .onClick(() => {
             Haptics.tap();
             void this.pickDynCommentPics();
@@ -4236,7 +4254,8 @@ export struct DynamicTabPage {
             .fontColor(this.pal.fg)
             .placeholderColor(this.pal.dim2)
             .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(this.pal.surface2)
+            .backgroundColor(this.dynCommentFieldSpec().bgColor)
+            .border(this.dynCommentFieldBorder())
             .borderRadius(19)
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
             .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
@@ -4249,16 +4268,15 @@ export struct DynamicTabPage {
               }
             })
 
-          Text('发送')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.accentInk)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.pal.accent)
-            .onClick(() => {
+          CommentSendGlassButton({
+            hasContent: this.commentDraft.trim() !== '' || this.commentPics.length > 0,
+            padH: 14,
+            padV: 9,
+            onSend: () => {
               this.submitDynComment();
-            })
+            }
+          })
+            .id('dyn_tab_cmt_send_btn')
         }
         .width('100%')
         .alignItems(VerticalAlign.Bottom)
@@ -5174,14 +5192,39 @@ export struct DynamicTabPage {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassSheetOn);
   }
 
+  private dynCommentFieldSpec(): CommentComposerFieldSpec {
+    const active: boolean = resolveCommentSendGlassActive(
+      this.hdsOn,
+      this.materialQuality,
+      this.glassCommentOn,
+      this.commentSendImmersive
+    );
+    return resolveCommentComposerFieldSpec(active, this.themeDark, this.glassStrength, this.pal.surface2);
+  }
+
+  private dynCommentFieldBorder(): BorderOptions {
+    const spec: CommentComposerFieldSpec = this.dynCommentFieldSpec();
+    return { width: spec.borderWidth, color: spec.borderColor };
+  }
+
   private buildSheetOpts(height: SheetSize | Length, onDisappear: () => void, isCommentSheet: boolean = false): SheetOptions {
     const _dark: boolean = this.themeDark;
     const _qual: string = this.materialQuality;
-    const _sheet: boolean = this.glassSheetOn;
+    const _sheet: boolean = isCommentSheet ? this.glassCommentOn : this.glassSheetOn;
     if (_dark && _qual === '__unused__' && !_sheet) {
       return {};
     }
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, height, onDisappear, false, true, false, this.glassStrength, this.pal);
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      height,
+      onDisappear,
+      false,
+      true,
+      false,
+      this.glassStrength,
+      this.pal,
+      isCommentSheet ? GLASS_REGION_COMMENT : GLASS_REGION_SHEET
+    );
     if (isCommentSheet) {
       const sheetChrome: SubReplySheetChromePolicy = resolveSubReplySheetChrome(this.playerInfoBoxStyle, false, false);
       if (sheetChrome.overrideRadius) {

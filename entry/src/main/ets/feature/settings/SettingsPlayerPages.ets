@@ -182,6 +182,10 @@ import {
   formatOfflinePlayExpandListSubtitle,
   formatOfflinePlayExpandListToast
 } from '../player/PlayerOfflineListPolicy';
+import {
+  formatPlayerHideStatusBarSubtitle,
+  formatPlayerHideStatusBarToast
+} from '../player/PlayerStatusBarPolicy';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsShortLabel } from './SettingsSearchRules';
@@ -3963,6 +3967,20 @@ export struct SettingsPlayerPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
                 })
                 .id('settings_player_right_lock_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.adapt_window_height'),
+                  title: '播放页隐藏顶部状态栏',
+                  subtitle: formatPlayerHideStatusBarSubtitle(true),
+                  isOn: this.cfg.playerHideStatusBar,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerHideStatusBar = v; });
+                    Toast.ok(formatPlayerHideStatusBarToast(v, false));
+                  }
+                })
+                .id('settings_player_hide_status_bar_toggle_simple')
               }
             }
             .width('100%')
@@ -3989,6 +4007,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'show_video_tags' ||
                   this.highlightAnchor === 'offline_play_list' ||
+                  this.highlightAnchor === 'hide_status_bar' ||
                   this.highlightAnchor === 'screen_panel')),
               this.winWidthVp
             ))
@@ -4024,6 +4043,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);
                 this.recordAnchor('offline_play_list', n);
+                this.recordAnchor('hide_status_bar', n);
                 this.recordAnchor('screen_panel', n);
               }
             })
@@ -4046,6 +4066,20 @@ export struct SettingsPlayerPage {
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoFullscreenOnEnter = v; }); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.adapt_window_height'),
+                  title: '播放页隐藏顶部状态栏',
+                  subtitle: formatPlayerHideStatusBarSubtitle(false),
+                  isOn: this.cfg.playerHideStatusBar,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerHideStatusBar = v; });
+                    Toast.ok(formatPlayerHideStatusBarToast(v, false));
+                  }
+                })
+                .id('settings_player_hide_status_bar_toggle')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_portrait_rotate'),
@@ -4407,7 +4441,12 @@ export struct SettingsPlayerPage {
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
               .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
-              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'screen_panel', this.winWidthVp))
+              .border(settingsGroupBorder(
+                this.playerInfoBoxStyle,
+                this.hdsOn,
+                this.highlightAnchor === 'screen_panel' || this.highlightAnchor === 'hide_status_bar',
+                this.winWidthVp
+              ))
               .clip(true)
               .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
               .animation(this.useBloom() && this.entered
@@ -4424,6 +4463,7 @@ export struct SettingsPlayerPage {
               .onAreaChange((_o: Area, n: Area) => {
                 this.wave.record('c_screen', n);
                 this.recordAnchor('screen_panel', n);
+                this.recordAnchor('hide_status_bar', n);
               })
 
               SettingsGroupTitle({
@@ -4588,16 +4628,18 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.sun_max'),
                   title: '播放页光感与高级视觉',
-                  subtitle: '播放画面控制按钮样式、信息区沉浸光感、通透反色档次与发弹幕界面玻璃材质已统一收纳至「高级视觉与光感」',
-                  valueText: ((this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive)
+                  subtitle: '播放画面控制按钮样式、信息区沉浸光感、通透反色档次、发弹幕与评论发送按钮光感已统一收纳至「高级视觉与光感」',
+                  valueText: ((this.cfg.playerControlsImmersive && this.cfg.playerPanelImmersive && this.cfg.danmakuComposeImmersive && this.cfg.commentSendImmersive)
                     ? '播放区光感全开'
-                    : ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0) > 1
-                      ? ('已开 ' + ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0)) + ' 项光感')
+                    : ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0) + (this.cfg.commentSendImmersive ? 1 : 0) > 1
+                      ? ('已开 ' + ((this.cfg.playerControlsImmersive ? 1 : 0) + (this.cfg.playerPanelImmersive ? 1 : 0) + (this.cfg.danmakuComposeImmersive ? 1 : 0) + (this.cfg.commentSendImmersive ? 1 : 0)) + ' 项光感')
                       : (this.cfg.playerControlsImmersive
                         ? '画面按钮光感'
                         : (this.cfg.playerPanelImmersive
                           ? '信息区光感'
-                          : (this.cfg.danmakuComposeImmersive ? '发弹幕玻璃' : '原始黑色模糊'))))) +
+                          : (this.cfg.danmakuComposeImmersive
+                            ? '发弹幕玻璃'
+                            : (this.cfg.commentSendImmersive ? '评论按钮光感' : '原始黑色模糊')))))) +
                     (this.cfg.playerGlassTier !== PLAYER_GLASS_TIER_DEFAULT
                       ? (' · ' + playerGlassTierShortLabel(this.cfg.playerGlassTier))
                       : ''),

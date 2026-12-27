@@ -1,5 +1,9 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  commentSendImmersiveSubtitle,
+  commentSendImmersiveToast
+} from '../../common/CommentSendGlassPolicy';
 import { shouldShowDockActiveBg } from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -146,6 +150,9 @@ export function countPowerVisualSwitches(cfg: AppSettings): number {
     n += 1;
   }
   if (cfg.danmakuComposeImmersive) {
+    n += 1;
+  }
+  if (cfg.commentSendImmersive) {
     n += 1;
   }
   return n;
@@ -461,6 +468,7 @@ export struct SettingsAdvancedVisualPage {
       c.playerControlsImmersive = false;
       c.playerPanelImmersive = false;
       c.danmakuComposeImmersive = false;
+      c.commentSendImmersive = false;
     });
     Toast.ok('已关闭全部可选高耗光感与顶部栏模糊遮罩（保留基础皮肤）');
   }
@@ -1692,7 +1700,7 @@ export struct SettingsAdvancedVisualPage {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.pal.fg)
                 Text('本页集中管理实时液态玻璃折射、顶部栏遮罩与高帧动效等影响功耗的视觉特性，当前已开 ' +
-                  countPowerVisualSwitches(this.cfg) + ' / 6 项高耗模糊与光感。')
+                  countPowerVisualSwitches(this.cfg) + ' / 7 项高耗模糊与光感。')
                   .fontSize(11.5)
                   .lineHeight(16.5)
                   .fontColor(this.pal.dim2)
@@ -2023,6 +2031,26 @@ export struct SettingsAdvancedVisualPage {
                   }
                 }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.paperplane_fill'),
+                title: '评论区发送按钮沉浸光感',
+                subtitle: commentSendImmersiveSubtitle(this.dockGlowActive(), this.cfg.glassCommentOn),
+                isOn: this.cfg.commentSendImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_player', 420),
+                onChanged: (v: boolean) => {
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => { c.commentSendImmersive = v; });
+                  const msg: string = commentSendImmersiveToast(v, this.dockGlowActive(), this.cfg.glassCommentOn);
+                  if (v) {
+                    Toast.info(msg);
+                  } else {
+                    Toast.ok(msg);
+                  }
+                }
+              })
+                .id('settings_av_comment_send_immersive_toggle')
             }
             .width('100%')
             .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

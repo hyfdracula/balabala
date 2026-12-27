@@ -31,6 +31,10 @@ import {
 import { isMultiWindowStatusCode, WindowStatusCache } from './WindowStatusCache';
 import { StorageKeys } from './StorageKeys';
 import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
+import {
+  SystemBarVisibilityState,
+  resolveSystemBarVisibility
+} from '../feature/player/PlayerStatusBarPolicy';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
 const GRAVITY_SAMPLE_INTERVAL_NS: number = 100000000; // 100ms (10Hz)
@@ -173,6 +177,7 @@ export class SafeArea {
   private static darkTokenSeq: number = 0;
   private static activeDarkTokens: Set<string> = new Set<string>();
   private static immersiveBarTokens: Set<string> = new Set<string>();
+  private static statusBarHiddenTokens: Set<string> = new Set<string>();
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
   private static readonly keepScreenOnCoord: KeepScreenOnCoordinator = new KeepScreenOnCoordinator();
@@ -814,6 +819,50 @@ export class SafeArea {
     return SafeArea.fullscreenActive || SafeArea.immersiveBarTokens.size > 0;
   }
 
+  /** 是否应隐藏顶部系统状态栏（含全屏、纯净沉浸及播放页仅隐藏顶部状态栏） */
+  static shouldHideStatusBar(): boolean {
+    return SafeArea.shouldHideSystemBars() || SafeArea.statusBarHiddenTokens.size > 0;
+  }
+
+  /** 是否处于「仅隐藏顶部状态栏、保留底部导航手势条」的播放页非全屏状态 */
+  static isStatusBarOnlyHidden(): boolean {
+    return !SafeArea.shouldHideSystemBars() && SafeArea.statusBarHiddenTokens.size > 0;
+  }
+
+  /** 进入播放页仅隐藏顶部状态栏作用域（保留底部手势指示条，跨旋转/退全屏保持生效，离开播放页后自动恢复） */
+  static enterStatusBarHidden(token: string): void {
+    if (token !== '') {
+      SafeArea.statusBarHiddenTokens.add(token);
+    }
+    if (AppStorage.get<boolean>('playerStatusBarHiddenActive') !== true) {
+      AppStorage.setOrCreate('playerStatusBarHiddenActive', true);
+    }
+    if (SafeArea.mainWin !== null) {
+      void SafeArea.syncActiveSystemBarVisibility(SafeArea.mainWin, false);
+    }
+  }
+
+  /** 退出播放页仅隐藏顶部状态栏作用域：若全屏与其他沉浸作用域均已退出，则恢复顶部状态栏与安全区 */
+  static leaveStatusBarHidden(token: string): void {
+    if (token !== '') {
+      SafeArea.statusBarHiddenTokens.delete(token);
+    }
+    const statusOnlyActive: boolean = SafeArea.statusBarHiddenTokens.size > 0;
+    if (AppStorage.get<boolean>('playerStatusBarHiddenActive') !== statusOnlyActive) {
+      AppStorage.setOrCreate('playerStatusBarHiddenActive', statusOnlyActive);
+    }
+    if (SafeArea.mainWin !== null) {
+      const win: window.Window = SafeArea.mainWin;
+      const stillHideStatus: boolean = SafeArea.shouldHideStatusBar();
+      void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
+        if (!stillHideStatus && !SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
+          SafeArea.refreshInsets(win, true);
+          void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+        }
+      });
+    }
+  }
+
   /** 进入纯净沉浸系统栏隐藏作用域（如 Story 纯净沉浸模式）：彻底隐藏状态栏与手势条，跨横竖屏旋转保持生效 */
   static enterImmersiveBars(token: string): void {
     if (token !== '') {
@@ -824,34 +873,36 @@ export class SafeArea {
     }
     if (SafeArea.mainWin !== null) {
       SafeArea.syncWindowBackground('#000000', false);
-      void SafeArea.setFullscreenSystemBars(SafeArea.mainWin, true, false);
+      void SafeArea.syncActiveSystemBarVisibility(SafeArea.mainWin, false);
     }
   }
 
-  /** 退出纯净沉浸系统栏隐藏作用域：仅当全屏播放与其他沉浸作用域均已退出时恢复状态栏 */
+  /** 退出纯净沉浸系统栏隐藏作用域：仅当全屏播放与其他沉浸作用域均已退出时恢复系统栏（若播放页开启隐藏状态栏则保持仅藏顶栏） */
   static leaveImmersiveBars(token: string): void {
     if (token !== '') {
       SafeArea.immersiveBarTokens.delete(token);
     }
-    const stillHidden: boolean = SafeArea.shouldHideSystemBars();
+    const stillHiddenAll: boolean = SafeArea.shouldHideSystemBars();
     if (AppStorage.get<boolean>('immersiveBarsActive') !== (SafeArea.immersiveBarTokens.size > 0)) {
       AppStorage.setOrCreate('immersiveBarsActive', SafeArea.immersiveBarTokens.size > 0);
     }
-    if (!stillHidden && SafeArea.mainWin !== null) {
+    if (!stillHiddenAll && SafeArea.mainWin !== null) {
       const win: window.Window = SafeArea.mainWin;
-      void SafeArea.setFullscreenSystemBars(win, false, false).then(() => {
-        if (!SafeArea.shouldHideSystemBars() && SafeArea.mainWin === win) {
+      void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
+        if (!SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
           SafeArea.refreshInsets(win, true);
           void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+        } else if (!SafeArea.shouldHideSystemBars() && SafeArea.mainWin === win) {
+          SafeArea.refreshCutout(win);
         }
       });
     }
   }
 
-  /** 旋转落定或回前台时补同步隐藏态，防止系统在横竖屏切换后重新拉出状态栏 */
+  /** 旋转落定或回前台时补同步系统栏隐藏态（覆盖全屏、纯净沉浸与播放页仅隐藏顶部状态栏），防止系统重新拉出状态栏 */
   static syncImmersiveBarsNow(): void {
-    if (SafeArea.mainWin !== null && SafeArea.shouldHideSystemBars()) {
-      void SafeArea.setFullscreenSystemBars(SafeArea.mainWin, true, false);
+    if (SafeArea.mainWin !== null && SafeArea.shouldHideStatusBar()) {
+      void SafeArea.syncActiveSystemBarVisibility(SafeArea.mainWin, false);
     }
   }
 
@@ -992,22 +1043,29 @@ export class SafeArea {
       if (!SafeArea.shouldHideSystemBars()) {
         SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
         SafeArea.refreshInsets(win, true);
-        void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+        if (SafeArea.shouldHideStatusBar()) {
+          void SafeArea.syncActiveSystemBarVisibility(win, false);
+        } else {
+          void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+        }
       } else {
         SafeArea.syncWindowBackground('#000000', false);
         SafeArea.refreshCutout(win);
         SafeArea.scheduleSettledInsetsRefresh();
-        void SafeArea.setFullscreenSystemBars(win, true, false);
+        void SafeArea.syncActiveSystemBarVisibility(win, false);
       }
     } else if (wasRotating && !SafeArea.shouldHideSystemBars()) {
       SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win, true);
+      if (SafeArea.shouldHideStatusBar()) {
+        void SafeArea.syncActiveSystemBarVisibility(win, false);
+      }
     } else if (wasRotating && SafeArea.shouldHideSystemBars()) {
       SafeArea.syncWindowBackground('#000000', false);
       SafeArea.refreshScreenCorners(win);
       SafeArea.refreshCutout(win);
       SafeArea.scheduleSettledInsetsRefresh();
-      void SafeArea.setFullscreenSystemBars(win, true, false);
+      void SafeArea.syncActiveSystemBarVisibility(win, false);
     }
     if (SafeArea.pendingPostRotateOrient !== null) {
       const target: window.Orientation = SafeArea.pendingPostRotateOrient;
@@ -1087,15 +1145,15 @@ export class SafeArea {
       if (SafeArea.rotationInProgress) {
         return;
       }
-      // 物理挖孔区在全屏隐藏状态栏期间仍可能因折叠屏开合、旋转或窗口形态变化而迁移，需独立刷新挖孔快照而不触发全站 topInset 重排
+      // 物理挖孔区在全屏或播放页隐藏状态栏期间仍可能因折叠屏开合、旋转或窗口形态变化而迁移，需独立刷新挖孔快照而不触发全站 topInset 重排
       if (opts.type === window.AvoidAreaType.TYPE_CUTOUT) {
         SafeArea.refreshCutout(SafeArea.mainWin, opts.area);
-        if (!SafeArea.shouldHideSystemBars()) {
+        if (!SafeArea.shouldHideStatusBar()) {
           SafeArea.refreshInsets(SafeArea.mainWin);
         }
         return;
       }
-      if (SafeArea.shouldHideSystemBars()) {
+      if (SafeArea.shouldHideStatusBar()) {
         return;
       }
       if (opts.type === window.AvoidAreaType.TYPE_SYSTEM ||
@@ -1267,7 +1325,7 @@ export class SafeArea {
     SafeArea.settledInsetsTimer1 = setTimeout(() => {
       SafeArea.settledInsetsTimer1 = -1;
       if (SafeArea.mainWin !== null && !SafeArea.rotationInProgress) {
-        if (SafeArea.shouldHideSystemBars()) {
+        if (SafeArea.shouldHideStatusBar()) {
           SafeArea.refreshCutout(SafeArea.mainWin);
         } else {
           SafeArea.refreshInsets(SafeArea.mainWin);
@@ -1277,7 +1335,7 @@ export class SafeArea {
     SafeArea.settledInsetsTimer2 = setTimeout(() => {
       SafeArea.settledInsetsTimer2 = -1;
       if (SafeArea.mainWin !== null && !SafeArea.rotationInProgress) {
-        if (SafeArea.shouldHideSystemBars()) {
+        if (SafeArea.shouldHideStatusBar()) {
           SafeArea.refreshCutout(SafeArea.mainWin);
         } else {
           SafeArea.refreshInsets(SafeArea.mainWin);
@@ -1287,9 +1345,9 @@ export class SafeArea {
   }
 
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
-    // 全屏态/纯净沉浸系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
-    if (!forceWrite && (SafeArea.shouldHideSystemBars() || SafeArea.rotationInProgress)) {
-      if (SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
+    // 全屏态/纯净沉浸/播放页隐藏状态栏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转与隐藏顶栏期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
+    if (!forceWrite && (SafeArea.shouldHideStatusBar() || SafeArea.rotationInProgress)) {
+      if (SafeArea.shouldHideStatusBar() && !SafeArea.rotationInProgress) {
         SafeArea.refreshCutout(win);
       }
       return;
@@ -1317,14 +1375,19 @@ export class SafeArea {
     const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 20 && prevTop <= 76
       ? Math.ceil(prevTop)
       : 40;
-    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(76, Math.max(20, Math.ceil(rawTop)));
+    const statusHiddenNow: boolean = SafeArea.shouldHideStatusBar();
+    const topVp: number = (statusHiddenNow || rawTop <= 0)
+      ? safePrevTop
+      : Math.min(76, Math.max(20, Math.ceil(rawTop)));
 
     const rawSysBar: number = SafeArea.toVp(win, sysTop);
     const prevSysBar: number | undefined = AppStorage.get<number>('sysStatusBarVp');
     const safePrevSysBar: number = prevSysBar !== undefined && Number.isFinite(prevSysBar) && prevSysBar >= 24 && prevSysBar <= 56
       ? Math.ceil(prevSysBar)
       : Math.min(54, Math.max(24, topVp));
-    const sysBarVp: number = rawSysBar <= 0 ? safePrevSysBar : Math.min(56, Math.max(24, Math.ceil(rawSysBar)));
+    const sysBarVp: number = (statusHiddenNow || rawSysBar <= 0)
+      ? safePrevSysBar
+      : Math.min(56, Math.max(24, Math.ceil(rawSysBar)));
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -1335,10 +1398,10 @@ export class SafeArea {
       : 20;
     const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(60, Math.max(8, Math.ceil(rawBot)));
 
-    if (prevTop !== topVp) {
+    if (!statusHiddenNow && prevTop !== topVp) {
       AppStorage.setOrCreate('topInset', topVp);
     }
-    if (prevSysBar !== sysBarVp) {
+    if (!statusHiddenNow && prevSysBar !== sysBarVp) {
       AppStorage.setOrCreate('sysStatusBarVp', sysBarVp);
     }
     if (prevBot !== botVp) {
@@ -1346,7 +1409,7 @@ export class SafeArea {
     }
     SafeArea.refreshScreenCorners(win, botVp);
     SafeArea.refreshCutout(win);
-    if ((rawTop > 0 || rawBot > 0) && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
+    if ((rawTop > 0 || rawBot > 0) && !statusHiddenNow && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp, sysBarVp);
     }
   }
@@ -1476,26 +1539,39 @@ export class SafeArea {
     }
   }
 
-  private static async setFullscreenSystemBars(
+  private static async applySystemBarVisibility(
     win: window.Window,
-    fullscreen: boolean,
+    hideStatusBar: boolean,
+    hideNavigationIndicator: boolean,
     enableAnimation: boolean = false
   ): Promise<void> {
     try {
       if (canIUse('SystemCapability.Window.SessionManager')) {
         await Promise.all([
-          win.setSpecificSystemBarEnabled('status', !fullscreen, enableAnimation).catch(() => {}),
+          win.setSpecificSystemBarEnabled('status', !hideStatusBar, enableAnimation).catch(() => {}),
           win.setSpecificSystemBarEnabled('navigation', false, false).catch(() => {}),
-          win.setSpecificSystemBarEnabled('navigationIndicator', !fullscreen, enableAnimation).catch(() => {})
+          win.setSpecificSystemBarEnabled('navigationIndicator', !hideNavigationIndicator, enableAnimation).catch(() => {})
         ]);
         return;
       }
     } catch (_e) {
     }
     try {
-      await win.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
+      await win.setWindowSystemBarEnable(hideStatusBar ? [] : ['status']);
     } catch (_e) {
     }
+  }
+
+  private static async syncActiveSystemBarVisibility(
+    win: window.Window,
+    enableAnimation: boolean = false
+  ): Promise<void> {
+    const vis: SystemBarVisibilityState = resolveSystemBarVisibility(
+      SafeArea.fullscreenActive,
+      SafeArea.immersiveBarTokens.size,
+      SafeArea.statusBarHiddenTokens.size
+    );
+    await SafeArea.applySystemBarVisibility(win, vis.hideStatusBar, vis.hideNavigationIndicator, enableAnimation);
   }
 
   static attach(win: window.Window): void {
@@ -1557,8 +1633,8 @@ export class SafeArea {
       SafeArea.syncSystemBar(SafeArea.lastDark, SafeArea.lastBg);
     }
     SafeArea.syncWindowBackground((SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) ? '#000000' : SafeArea.appThemeBg, false);
-    if (SafeArea.shouldHideSystemBars()) {
-      void SafeArea.setFullscreenSystemBars(win, true, false);
+    if (SafeArea.shouldHideStatusBar()) {
+      void SafeArea.syncActiveSystemBarVisibility(win, false);
     }
     if (SafeArea.wideGamutTokens.size > 0) {
       void SafeArea.syncWideGamutAsync();
@@ -1604,7 +1680,9 @@ export class SafeArea {
     SafeArea.barApplied = false;
     SafeArea.fullscreenActive = false;
     SafeArea.immersiveBarTokens.clear();
+    SafeArea.statusBarHiddenTokens.clear();
     AppStorage.setOrCreate('immersiveBarsActive', false);
+    AppStorage.setOrCreate('playerStatusBarHiddenActive', false);
     AppStorage.setOrCreate('playerFullscreenActive', false);
     SafeArea.wideGamutActive = false;
     SafeArea.keepScreenOnCoord.reset();
@@ -2158,11 +2236,10 @@ export class SafeArea {
     }
     const win: window.Window = SafeArea.mainWin;
     const reqSeq: number = ++SafeArea.fullscreenReqSeq;
-    const hideBarsNow: boolean = SafeArea.immersiveBarTokens.size > 0;
     const tasks: Array<Promise<void>> = [
       SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), false).catch(() => {}),
       SafeArea.syncLandscapeMultiWindow(false).catch(() => {}),
-      SafeArea.setFullscreenSystemBars(win, hideBarsNow, true).catch(() => {})
+      SafeArea.syncActiveSystemBarVisibility(win, true).catch(() => {})
     ];
     await Promise.all(tasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
@@ -2171,7 +2248,9 @@ export class SafeArea {
     await SafeArea.syncKeepScreenOnAsync(true);
     SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
     SafeArea.refreshInsets(win, true);
-    await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+    if (!SafeArea.shouldHideStatusBar()) {
+      await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+    }
   }
 
   /** 离开播放页时释放手机端竖屏锁与外屏临时方向策略，恢复系统默认受控自动旋转 */
@@ -2299,7 +2378,7 @@ export class SafeArea {
     const foldTasks: Array<Promise<void>> = [
       SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply).catch(() => {}),
       SafeArea.syncLandscapeMultiWindowForPlayer(isFullscreen, portraitVideo, true).catch(() => {}),
-      SafeArea.setFullscreenSystemBars(win, isFullscreen, false).catch(() => {})
+      SafeArea.syncActiveSystemBarVisibility(win, false).catch(() => {})
     ];
     await Promise.all(foldTasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
@@ -2310,7 +2389,9 @@ export class SafeArea {
     if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win, true);
-      await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      if (!SafeArea.shouldHideStatusBar()) {
+        await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      }
     }
   }
 
@@ -2433,7 +2514,6 @@ export class SafeArea {
     }
 
     // 优先派发窗口方向切换与横向小窗使能 IPC，再同步系统栏与 AppStorage 广播，避免首页宿主重排抢占旋转首帧
-    const hideBarsNow: boolean = fullscreen || SafeArea.immersiveBarTokens.size > 0;
     const fsTasks: Array<Promise<void>> = [];
     if (targetOrient !== null) {
       fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));
@@ -2442,7 +2522,7 @@ export class SafeArea {
       SafeArea.syncLandscapeMultiWindowForPlayer(fullscreen, portraitVideo).catch(() => {})
     );
     fsTasks.push(
-      SafeArea.setFullscreenSystemBars(win, hideBarsNow, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
+      SafeArea.syncActiveSystemBarVisibility(win, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
     );
     if (AppStorage.get<boolean>('playerFullscreenActive') !== fullscreen) {
       AppStorage.setOrCreate('playerFullscreenActive', fullscreen);
@@ -2470,7 +2550,9 @@ export class SafeArea {
     if (!fullscreen && !SafeArea.pendingPostRotateExitRestore && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win, true);
-      await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      if (!SafeArea.shouldHideStatusBar()) {
+        await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      }
     }
   }
 

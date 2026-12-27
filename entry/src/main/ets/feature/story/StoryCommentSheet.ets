@@ -19,6 +19,7 @@ import {
   CommentPicStrip,
   pickAndUploadCommentPics
 } from '../../common/CommentPicHelper';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
@@ -2320,10 +2321,21 @@ export struct StoryCommentSheetView {
     this.onJumpTimestamp(sec, label);
   }
 
+  private attachPlayingAidToUpSpace(up: UpSpaceRouteParam): void {
+    const curAid: number = Number(this.oid);
+    if (Number.isFinite(curAid) && curAid > 0 && (this.ownerMid <= 0 || up.mid === this.ownerMid)) {
+      up.playingAid = Math.floor(curAid);
+    }
+  }
+
   private openCommentAuthorSpace(c: CommentItem): void {
     const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
     if (up === null) {
       return;
+    }
+    const curAid: number = Number(this.oid);
+    if (Number.isFinite(curAid) && curAid > 0 && (this.ownerMid <= 0 || up.mid === this.ownerMid)) {
+      up.playingAid = Math.floor(curAid);
     }
     Haptics.tap();
     this.onRequestClose();
@@ -2530,6 +2542,9 @@ export struct StoryCommentSheetView {
                       picUrls: link.picUrls,
                       picRid: link.picRid,
                       isPlayerOrStoryTop: true,
+                      onDecorateUpSpace: (up: UpSpaceRouteParam) => {
+                        this.attachPlayingAidToUpSpace(up);
+                      },
                       onBeforeNavigate: () => {
                         this.onRequestClose();
                       }
@@ -2738,6 +2753,9 @@ export struct StoryCommentSheetView {
                             picUrls: link.picUrls,
                             picRid: link.picRid,
                             isPlayerOrStoryTop: true,
+                            onDecorateUpSpace: (up: UpSpaceRouteParam) => {
+                              this.attachPlayingAidToUpSpace(up);
+                            },
                             onBeforeNavigate: () => {
                               this.onRequestClose();
                             }
@@ -3002,6 +3020,9 @@ export struct StoryCommentSheetView {
                   picUrls: link.picUrls,
                   picRid: link.picRid,
                   isPlayerOrStoryTop: true,
+                  onDecorateUpSpace: (up: UpSpaceRouteParam) => {
+                    this.attachPlayingAidToUpSpace(up);
+                  },
                   onBeforeNavigate: () => {
                     this.onRequestClose();
                   }
@@ -3265,15 +3286,16 @@ export struct StoryCommentSheetView {
           }
         })
           .layoutWeight(1)
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
+        CommentSendGlassButton({
+          hasContent: this.subReplyDraft.trim() !== '' || this.subReplyPics.length > 0,
+          padH: 14,
+          padV: 9,
+          usePlayerGlassTier: true,
+          onSend: () => {
+            this.submitSubReply();
+          }
+        })
           .id('story_sub_send_btn')
-          .onClick(() => { this.submitSubReply(); })
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
@@ -3750,15 +3772,16 @@ export struct StoryCommentSheetView {
             }
           })
             .layoutWeight(1)
-          Text('发送')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.accentInk)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.pal.accent)
+          CommentSendGlassButton({
+            hasContent: this.commentDraft.trim() !== '' || this.commentPics.length > 0,
+            padH: 14,
+            padV: 9,
+            usePlayerGlassTier: true,
+            onSend: () => {
+              this.submitComment();
+            }
+          })
             .id('story_cmt_send_btn')
-            .onClick(() => { this.submitComment(); })
         }
         .width('100%')
         .alignItems(VerticalAlign.Bottom)
@@ -3921,6 +3944,12 @@ struct StoryCommentSortPane {
       picUrls: link.picUrls,
       picRid: link.picRid,
       isPlayerOrStoryTop: true,
+      onDecorateUpSpace: (up: UpSpaceRouteParam) => {
+        const curAid: number = Number(this.oid);
+        if (Number.isFinite(curAid) && curAid > 0 && (this.ownerMid <= 0 || up.mid === this.ownerMid)) {
+          up.playingAid = Math.floor(curAid);
+        }
+      },
       onBeforeNavigate: () => {
         this.onRequestClose();
       }
@@ -4128,6 +4157,10 @@ struct StoryCommentSortPane {
     const up: UpSpaceRouteParam | null = buildCommentUpSpaceRoute(c);
     if (up === null) {
       return;
+    }
+    const curAid: number = Number(this.oid);
+    if (Number.isFinite(curAid) && curAid > 0 && (this.ownerMid <= 0 || up.mid === this.ownerMid)) {
+      up.playingAid = Math.floor(curAid);
     }
     Haptics.tap();
     this.onRequestClose();

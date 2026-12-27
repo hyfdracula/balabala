@@ -51,6 +51,8 @@ export interface VideoCollapseBoundsInput {
   isLive: boolean;
   /** 是否允许评论区上下滑动跟手收起/展开视频（默认 true；false 时禁用滑动缩放，仍保留手动按钮切换） */
   enabled?: boolean;
+  /** 可选：收起态紧凑顶栏总高度（vp，默认 48；隐藏状态栏且存在顶边居中挖孔时可叠加挖孔避让顶距） */
+  collapsedH?: number;
 }
 
 export interface VideoCollapseBounds {
@@ -191,22 +193,27 @@ export function clampVideoCollapseProgress(progress: number): number {
 
 /** 解析当前布局形态下视频舞台收起/展开的安全高度区间。 */
 export function resolveVideoCollapseBounds(input: VideoCollapseBoundsInput): VideoCollapseBounds {
-  const safeNormalH: number = Number.isFinite(input.normalH) && input.normalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP
-    ? Math.round(input.normalH)
+  const safeCollapsedH: number = (input.collapsedH !== undefined &&
+    Number.isFinite(input.collapsedH) &&
+    input.collapsedH >= VIDEO_COLLAPSE_STAGE_HEIGHT_VP)
+    ? Math.round(input.collapsedH)
     : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
-  const spanVp: number = Math.max(0, safeNormalH - VIDEO_COLLAPSE_STAGE_HEIGHT_VP);
+  const safeNormalH: number = Number.isFinite(input.normalH) && input.normalH > safeCollapsedH
+    ? Math.round(input.normalH)
+    : safeCollapsedH;
+  const spanVp: number = Math.max(0, safeNormalH - safeCollapsedH);
   if (input.enabled === false || input.isFullscreen || input.isWideSplit || input.isLive || spanVp < VIDEO_COLLAPSE_MIN_SPAN_VP) {
     return {
       eligible: false,
       normalH: safeNormalH,
-      collapsedH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+      collapsedH: safeCollapsedH,
       spanVp: 0
     };
   }
   return {
     eligible: true,
     normalH: safeNormalH,
-    collapsedH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+    collapsedH: safeCollapsedH,
     spanVp: spanVp
   };
 }
@@ -778,17 +785,20 @@ export class VideoCollapseHostState {
         return IDLE_EXPANDED_COLLAPSE_POSE;
       }
       if (this.collapsedIdlePose === null) {
-        const safeNormal: number = this.collapsedNormalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP
+        const safeCollapsed: number = this.compBounds.collapsedH >= VIDEO_COLLAPSE_STAGE_HEIGHT_VP
+          ? this.compBounds.collapsedH
+          : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
+        const safeNormal: number = this.collapsedNormalH > safeCollapsed
           ? this.collapsedNormalH
-          : 220;
+          : Math.max(220, safeCollapsed + VIDEO_COLLAPSE_MIN_SPAN_VP);
         const scale: number = Math.max(
           VIDEO_COLLAPSE_MIN_VIDEO_SCALE,
-          Math.min(1, VIDEO_COLLAPSE_STAGE_HEIGHT_VP / safeNormal)
+          Math.min(1, safeCollapsed / safeNormal)
         );
         this.collapsedIdlePose = {
           active: false,
           progress: 1,
-          visualStageH: VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
+          visualStageH: safeCollapsed,
           stageLayoutH: 0,
           panelLayoutH: 0,
           panelMarginTop: 0,

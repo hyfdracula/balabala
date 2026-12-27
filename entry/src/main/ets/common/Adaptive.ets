@@ -381,7 +381,7 @@ export class Adaptive {
     }
     if (!SafeArea.isRotationInProgress() &&
       (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20)) {
-      if (SafeArea.shouldHideSystemBars()) {
+      if (SafeArea.shouldHideStatusBar()) {
         SafeArea.refreshCutout();
       } else if (SafeArea.isCurrentMultiWindow()) {
         Adaptive.scheduleMultiWinInsetsRefresh();
@@ -500,7 +500,7 @@ export class Adaptive {
     Adaptive.clearMultiWinInsetsTimer();
     Adaptive.multiWinInsetsTimer = setTimeout(() => {
       Adaptive.multiWinInsetsTimer = -1;
-      if (!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress()) {
+      if (!SafeArea.shouldHideStatusBar() && !SafeArea.isRotationInProgress()) {
         SafeArea.refreshCurrentInsets();
       }
     }, 120);

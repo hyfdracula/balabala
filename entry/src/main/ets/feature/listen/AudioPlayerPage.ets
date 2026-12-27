@@ -731,7 +731,9 @@ export struct AudioPlayerPage {
     const upParam: UpSpaceRouteParam = {
       mid: cur.artistMid,
       name: cur.artist,
-      face: cur.artistFace
+      face: cur.artistFace,
+      playingBvid: cur.bvid !== '' ? cur.bvid : undefined,
+      playingAid: cur.aid > 0 ? cur.aid : undefined
     };
     this.onOpenUpSpace(upParam);
   }

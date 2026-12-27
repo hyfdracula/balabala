@@ -252,7 +252,7 @@ const FILTER_RULE_KEYS: string[] = [
 
 const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'themeMode', 'pureBlackDark', 'accentId', 'fontScale', 'uiScale', 'hdsOn', 'materialQuality',
-  'dockGlassStrength', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'glassSheetOn', 'glassStoryRailOn', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
+  'dockGlassStrength', 'playerGlassTier', 'glassDockOn', 'glassTopBarOn', 'glassCommentOn', 'glassSheetOn', 'glassStoryRailOn', 'commentSendImmersive', 'topBarMaskStyle', 'bottomBarMaskStyle', 'motionMode', 'animationSpeed', 'homeLayout', 'homeColumns', 'topBarWidth',
   'dockWidth', 'dockLayout', 'dockActiveBg', 'dockBottomOffsetVp', 'dockFollowSystemScale', 'dockDynamicBadgeMode', 'tabletNavMode', 'dockCustomOn', 'wifiQuality', 'cellularQuality',
   'hdrPlayEnabled', 'dolbyVisionMode', 'preferVideoCodec', 'playerEngine', 'cdnNode', 'gesturePreset', 'doubleTapAction',
   'brightnessHaptics', 'seekHaptics', 'appIcon', 'launchSplashIconMode',
@@ -261,7 +261,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'danmakuOpacity', 'danmakuFontScale', 'danmakuAvoidTopControls', 'storyDanmakuOn', 'storyPureShowDanmaku', 'subtitleOn', 'storySubtitleOn', 'webDavUrl', 'webDavRemoteDir',
   'simpleSettingsMode', 'exitConfirmMode', 'upRemarks', 'playerLayout', 'playerActionBar', 'playerPanelLayoutMode',
   'mineModules', 'searchLandingOrder', 'homeTabs', 'audioOnlyMode', 'autoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
-  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt',
+  'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerHideStatusBar', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity'
 ];
 

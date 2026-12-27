@@ -99,6 +99,8 @@ export interface UpSpaceRouteParam {
   initialCollectionKind?: string;
   initialCollectionTitle?: string;
   preferLiveReplay?: boolean;
+  playingBvid?: string;
+  playingAid?: number;
 }
 
 export interface FavDetailRouteParam {

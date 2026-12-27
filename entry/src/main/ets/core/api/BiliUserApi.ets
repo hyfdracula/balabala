@@ -72,6 +72,8 @@ import {
   UpCollectionsPage,
   UpCollectionVideosPage,
   UpSpaceInfo,
+  UpVideosCursorDirection,
+  UpVideosCursorPage,
   UpVideosPage,
   UserRelationStatusResult
 } from './BiliUpSpaceApi';
@@ -124,6 +126,8 @@ export {
   UpCollectionsPage,
   UpCollectionVideosPage,
   UpSpaceInfo,
+  UpVideosCursorDirection,
+  UpVideosCursorPage,
   UpVideosPage,
   UserRelationStatusResult
 } from './BiliUpSpaceApi';
@@ -1074,6 +1078,15 @@ export class BiliUserApi {
     lastAid: number = 0
   ): Promise<UpVideosPage> {
     return await BiliUpSpaceApi.fetchUpVideosPage(mid, page, order, keyword, lastAid);
+  }
+
+  static async fetchUpVideosCursorPage(
+    mid: number,
+    anchorAid: number,
+    order: string = 'pubdate',
+    direction: UpVideosCursorDirection = 'locate'
+  ): Promise<UpVideosCursorPage> {
+    return await BiliUpSpaceApi.fetchUpVideosCursorPage(mid, anchorAid, order, direction);
   }
 
   static async fetchUpArticlesPage(

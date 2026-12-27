@@ -7,8 +7,16 @@ import {
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentPicStrip } from '../../common/CommentPicHelper';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  CommentComposerFieldSpec,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendGlassActive
+} from '../../common/CommentSendGlassPolicy';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { Haptics } from '../../common/Haptics';
+import { GLASS_COMMENT_ON_DEFAULT, GLASS_STRENGTH_DEFAULT } from '../../common/Mat';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
@@ -36,6 +44,11 @@ export struct PlayerCommentComposeSheetView {
 
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
+  @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
+  @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
@@ -90,6 +103,21 @@ export struct PlayerCommentComposeSheetView {
     );
   }
 
+  private fieldSpec(): CommentComposerFieldSpec {
+    const active: boolean = resolveCommentSendGlassActive(
+      this.hdsOn,
+      this.materialQuality,
+      this.glassCommentOn,
+      this.commentSendImmersive
+    );
+    return resolveCommentComposerFieldSpec(active, this.themeDark, this.glassStrength, this.pal.surface2);
+  }
+
+  private fieldBorder(): BorderOptions {
+    const spec: CommentComposerFieldSpec = this.fieldSpec();
+    return { width: spec.borderWidth, color: spec.borderColor };
+  }
+
   private handleSubmitNow(): void {
     const atMap: Record<string, number> = buildMentionAtNameToMidPayload(this.commentDraft, this.selectedMentions);
     this.onSubmit(Object.keys(atMap).length > 0 ? atMap : undefined);
@@ -111,7 +139,8 @@ export struct PlayerCommentComposeSheetView {
         .width(30)
         .height(30)
         .borderRadius(15)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.fieldSpec().bgColor)
+        .border(this.fieldBorder())
         .onClick(() => {
           this.onClose();
         })
@@ -160,7 +189,8 @@ export struct PlayerCommentComposeSheetView {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.fieldSpec().bgColor)
+        .border(this.fieldBorder())
         .onClick(() => {
           if (this.activeMentionQuery !== null) {
             this.mentionDismissedStart = this.activeMentionQuery.replaceStart;
@@ -183,7 +213,8 @@ export struct PlayerCommentComposeSheetView {
         .borderRadius(17)
         .backgroundColor(this.isMentionPickerVisible()
           ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
-          : this.pal.surface2)
+          : this.fieldSpec().bgColor)
+        .border(this.isMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.fieldBorder())
         .onClick(() => {
           this.handleMentionButtonTap();
         })
@@ -196,7 +227,8 @@ export struct PlayerCommentComposeSheetView {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.fieldSpec().bgColor)
+        .border(this.commentPics.length > 0 ? { width: 0, color: Color.Transparent } : this.fieldBorder())
         .onClick(() => {
           this.onPickPics();
         })
@@ -208,6 +240,8 @@ export struct PlayerCommentComposeSheetView {
           minHeightVal: 40,
           maxHeightVal: 116,
           fontSizeVal: Tokens.fsBody,
+          bgColorVal: this.fieldSpec().bgColor,
+          borderOpts: this.fieldBorder(),
           borderRadiusVal: 20,
           padLeft: 14,
           padRight: 14,
@@ -238,17 +272,16 @@ export struct PlayerCommentComposeSheetView {
         })
           .layoutWeight(1)
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
+        CommentSendGlassButton({
+          hasContent: this.commentDraft.trim() !== '' || this.commentPics.length > 0,
+          padH: 14,
+          padV: 10,
+          usePlayerGlassTier: true,
+          onSend: () => {
             this.handleSubmitNow();
-          })
+          }
+        })
+          .id('player_cmt_compose_send_btn')
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)

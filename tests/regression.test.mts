@@ -19,6 +19,18 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  commentSendImmersiveSubtitle,
+  commentSendImmersiveToast,
+  extractHexRgb6,
+  normalizeCommentSendImmersive,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendButtonVisualSpec,
+  resolveCommentSendGlassActive,
+  resolvePlayerCommentFabNativeImmersive,
+  resolveSubReplyFabGlassSpec
+} from '../entry/src/main/ets/common/CommentSendGlassPolicy.ets';
+import {
   CAR_AUTO_LARGE_SCREEN_DEFAULT,
   CAR_WIDE_SPLIT_MIN_ASPECT_RATIO,
   CAR_WIDE_SPLIT_MIN_WIDTH_VP,
@@ -140,6 +152,24 @@ import {
   UP_SPACE_DEFAULT_TAB_BAR_H_VP,
   UP_SPACE_NON_IMMERSIVE_TOP_PAD_VP
 } from '../entry/src/main/ets/feature/up/UpSpaceScrollRules.ets';
+import {
+  appendUpSpaceUniqueVideos,
+  findUpSpacePlayingVideoIndex,
+  hasUpSpacePlayingTarget,
+  isMatchingUpSpacePlayingVideo,
+  isUpSpacePlayingAuthorMatch,
+  isUpSpacePlayingTargetEqual,
+  mergeUpSpaceCursorLocatedWindow,
+  normalizeUpSpacePlayingTarget,
+  prependUpSpaceCursorPrevPage,
+  resolveUpSpaceEffectivePlayingTarget,
+  resolveUpSpaceLiveSyncTarget,
+  resolveUpSpacePlayingRowTarget,
+  resolveUpSpaceVideoLeadingCount,
+  shouldAttemptUpSpaceCursorLocate,
+  shouldDockOuterForUpSpaceLocate,
+  shouldShowUpSpaceLocatePill
+} from '../entry/src/main/ets/feature/up/UpSpacePlayingLocateRules.ets';
 import {
   buildChargedCommentStateSig,
   CHARGED_COMMENT_ATTR_BIT,
@@ -2235,6 +2265,8 @@ import {
   geoBottomDualBounds,
   geoBottomDualLeftWidth,
   geoBottomDualRightWidth,
+  geoCollapsedBarTopCutoutPad,
+  geoCollapsedStageHeight,
   geoDanmakuTopSafePad,
   geoEffectiveStageH,
   geoEffectiveStageW,
@@ -2255,6 +2287,7 @@ import {
   geoLiveFsClockFloatingEdges,
   geoPlayerBottomRow2Layout,
   geoPlayerControlVerticalMetrics,
+  geoPlayerStageTopSpacerHeight,
   geoPortraitStageHeight,
   geoResolveBottomDualDragStep,
   geoResolveSplitDragStep,
@@ -2269,6 +2302,7 @@ import {
   geoStageTopCutoutAvoidPad,
   geoTopControlsBarPadTop,
   geoTopOverlaySafePad,
+  geoWideSplitRightPanelTopInset,
   geoZoomResetPillTopY,
   normalizeDualSplitRatio,
   normalizeWideSplitRatio,
@@ -2278,6 +2312,15 @@ import {
   WIDE_SPLIT_DRAG_MIN_LEFT_VP,
   WIDE_SPLIT_DRAG_MIN_RIGHT_VP
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
+import {
+  PLAYER_HIDE_STATUS_BAR_DEFAULT,
+  PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP,
+  formatPlayerHideStatusBarStatusLabel,
+  formatPlayerHideStatusBarSubtitle,
+  formatPlayerHideStatusBarToast,
+  resolveSystemBarVisibility,
+  shouldHidePlayerStatusBarScope
+} from '../entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets';
 import {
   PLAYER_PANEL_LAYOUT_AUTO,
   PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
@@ -66932,6 +66975,669 @@ describe('Suite 357: Landscape Fullscreen Comment Drawer Open/Close Transition (
     }
   });
 });
+
+describe('Suite 358: UP Space Currently Playing Video Highlight & Auto-Locate (#753)', () => {
+  const mkCard = (bvid: string, aid: number, isLive: boolean = false): VideoCardItem => ({
+    id: 'upv_' + bvid,
+    bvid: bvid,
+    aid: aid,
+    cid: 0,
+    title: 'Video ' + bvid,
+    cover: '',
+    ownerName: 'UP',
+    ownerMid: 192012667,
+    ownerFace: '',
+    viewCount: 1000,
+    danmakuCount: 10,
+    likeCount: 0,
+    duration: 120,
+    pubdate: 1700000000,
+    tname: '',
+    badgeText: '',
+    isLive: isLive,
+    roomId: 0,
+    progressSec: 0
+  });
+
+  it('normalizes BV/AV targets, resolves route/PiP/Audio priority, and checks author/staff match (#753)', () => {
+    const fromBv = normalizeUpSpacePlayingTarget('BV12A7PzUEUN', 0);
+    assert.equal(fromBv.bvid, 'BV12A7PzUEUN');
+    assert.equal(fromBv.aid > 0, true);
+
+    const fromAid = normalizeUpSpacePlayingTarget('', fromBv.aid);
+    assert.equal(fromAid.bvid, 'BV12A7PzUEUN');
+    assert.equal(fromAid.aid, fromBv.aid);
+    assert.equal(isUpSpacePlayingTargetEqual(fromBv, fromAid), true);
+
+    const invalid = normalizeUpSpacePlayingTarget('not_a_bv', -5);
+    assert.equal(hasUpSpacePlayingTarget(invalid), false);
+
+    // Route target wins over PiP & Audio
+    const routeWin = resolveUpSpaceEffectivePlayingTarget(
+      'BV12A7PzUEUN', 0, 192012667,
+      'BV19WkpzVEMA', 0, 192012667, false,
+      true, 'BV1Q6SMzDEA6', 0, 192012667
+    );
+    assert.equal(routeWin.bvid, 'BV12A7PzUEUN');
+
+    // In-App PiP fallback only matches same UP & non-live
+    const pipHit = resolveUpSpaceEffectivePlayingTarget(
+      undefined, undefined, 192012667,
+      'BV19WkpzVEMA', 0, 192012667, false,
+      false, undefined, undefined, 0
+    );
+    assert.equal(pipHit.bvid, 'BV19WkpzVEMA');
+
+    const pipOtherUp = resolveUpSpaceEffectivePlayingTarget(
+      undefined, undefined, 192012667,
+      'BV19WkpzVEMA', 0, 999999, false,
+      true, 'BV1Q6SMzDEA6', 0, 192012667
+    );
+    assert.equal(pipOtherUp.bvid, 'BV1Q6SMzDEA6');
+
+    const pipLiveSkipped = resolveUpSpaceEffectivePlayingTarget(
+      undefined, undefined, 192012667,
+      'BV19WkpzVEMA', 0, 192012667, true,
+      false, undefined, undefined, 0
+    );
+    assert.equal(hasUpSpacePlayingTarget(pipLiveSkipped), false);
+
+    // Live sync updates target when PiP switches to another video of same UP
+    const synced = resolveUpSpaceLiveSyncTarget(
+      fromBv, 192012667,
+      'BV19WkpzVEMA', 0, 192012667, false,
+      false, undefined, undefined, 0
+    );
+    assert.equal(synced.bvid, 'BV19WkpzVEMA');
+
+    // Author/staff match
+    assert.equal(isUpSpacePlayingAuthorMatch(100, 100, []), true);
+    assert.equal(isUpSpacePlayingAuthorMatch(200, 100, [100, 200, 300]), true);
+    assert.equal(isUpSpacePlayingAuthorMatch(999, 100, [100, 200]), false);
+    assert.equal(isUpSpacePlayingAuthorMatch(999, 0, []), true);
+  });
+
+  it('computes multi-column ListItem indices, outer dock policy, and locate pill visibility (#753)', () => {
+    const items: VideoCardItem[] = [
+      mkCard('BV1aa1111111', 101),
+      mkCard('BV1bb2222222', 102),
+      mkCard('BV1cc3333333', 103),
+      mkCard('BV1dd4444444', 104),
+      mkCard('BV1ee5555555', 105)
+    ];
+    assert.equal(isMatchingUpSpacePlayingVideo(mkCard('BV1cc3333333', 103, true), 'BV1cc3333333', 103), false);
+    assert.equal(findUpSpacePlayingVideoIndex(items, 'BV1ee5555555', 0), 4);
+    assert.equal(findUpSpacePlayingVideoIndex(items, '', 102), 1);
+    assert.equal(findUpSpacePlayingVideoIndex(items, 'BV1zz9999999', 999), -1);
+
+    // Leading headers: chips + sort bar + optional loadPrev banner
+    assert.equal(resolveUpSpaceVideoLeadingCount(false, false), 1);
+    assert.equal(resolveUpSpaceVideoLeadingCount(true, false), 2);
+    assert.equal(resolveUpSpaceVideoLeadingCount(true, true), 3);
+
+    // Phone 1-col vs foldable 2-col vs tablet 3-col
+    assert.deepEqual(resolveUpSpacePlayingRowTarget(4, 1, 2), { flatIdx: 4, rowIdx: 4, listIdx: 6 });
+    assert.deepEqual(resolveUpSpacePlayingRowTarget(4, 2, 2), { flatIdx: 4, rowIdx: 2, listIdx: 4 });
+    assert.deepEqual(resolveUpSpacePlayingRowTarget(4, 3, 1), { flatIdx: 4, rowIdx: 1, listIdx: 2 });
+
+    // Outer dock policy: row 0 without prev banner keeps profile card visible; row >= 1 or prev banner docks
+    assert.equal(shouldDockOuterForUpSpaceLocate(0, false), false);
+    assert.equal(shouldDockOuterForUpSpaceLocate(0, true), true);
+    assert.equal(shouldDockOuterForUpSpaceLocate(1, false), true);
+    assert.equal(shouldDockOuterForUpSpaceLocate(12, false), true);
+
+    // Locate pill hides when target is visible and docked, shows when scrolled off or clipped below undocked viewport
+    assert.equal(shouldShowUpSpaceLocatePill({
+      activeTab: 'video', hasTarget: true, targetNotInArchive: false,
+      hasCollectionFilter: false, hasActiveCollection: false, searchKeyword: '',
+      loadedItems: items, targetBvid: 'BV1ee5555555', targetAid: 105,
+      cols: 1, leadingCount: 2, visibleStart: 4, visibleEnd: 8, outerDocked: true, loading: false
+    }), false);
+    assert.equal(shouldShowUpSpaceLocatePill({
+      activeTab: 'video', hasTarget: true, targetNotInArchive: false,
+      hasCollectionFilter: false, hasActiveCollection: false, searchKeyword: '',
+      loadedItems: items, targetBvid: 'BV1ee5555555', targetAid: 105,
+      cols: 1, leadingCount: 2, visibleStart: 0, visibleEnd: 3, outerDocked: true, loading: false
+    }), true);
+    assert.equal(shouldShowUpSpaceLocatePill({
+      activeTab: 'video', hasTarget: true, targetNotInArchive: false,
+      hasCollectionFilter: false, hasActiveCollection: false, searchKeyword: '',
+      loadedItems: items, targetBvid: 'BV1ee5555555', targetAid: 105,
+      cols: 1, leadingCount: 2, visibleStart: 0, visibleEnd: 6, outerDocked: false, loading: false
+    }), true);
+    assert.equal(shouldShowUpSpaceLocatePill({
+      activeTab: 'dynamic', hasTarget: true, targetNotInArchive: false,
+      hasCollectionFilter: false, hasActiveCollection: false, searchKeyword: '',
+      loadedItems: items, targetBvid: 'BV1ee5555555', targetAid: 105,
+      cols: 1, leadingCount: 2, visibleStart: 0, visibleEnd: 3, outerDocked: true, loading: false
+    }), false);
+    assert.equal(shouldShowUpSpaceLocatePill({
+      activeTab: 'video', hasTarget: true, targetNotInArchive: true,
+      hasCollectionFilter: false, hasActiveCollection: false, searchKeyword: '',
+      loadedItems: items, targetBvid: 'BV1zz9999999', targetAid: 999,
+      cols: 1, leadingCount: 2, visibleStart: 0, visibleEnd: 3, outerDocked: true, loading: false
+    }), false);
+  });
+
+  it('decides deep cursor locate, stitches Page-1 bridge seamlessly, and deduplicates prev/next cursor pages (#753)', () => {
+    const p1: VideoCardItem[] = [
+      mkCard('BV1a0', 10), mkCard('BV1a1', 11), mkCard('BV1a2', 12), mkCard('BV1a3', 13)
+    ];
+    const targetDeep = { bvid: 'BV1a6', aid: 16 };
+    assert.equal(shouldAttemptUpSpaceCursorLocate(targetDeep, p1, true, 'pubdate', '', false, false), true);
+    assert.equal(shouldAttemptUpSpaceCursorLocate(targetDeep, p1, true, 'click', '', false, false), true);
+    assert.equal(shouldAttemptUpSpaceCursorLocate(targetDeep, p1, true, 'stow', '', false, false), false);
+    assert.equal(shouldAttemptUpSpaceCursorLocate(targetDeep, p1, false, 'pubdate', '', false, false), false);
+    assert.equal(shouldAttemptUpSpaceCursorLocate({ bvid: 'BV1a2', aid: 12 }, p1, true, 'pubdate', '', false, false), false);
+    assert.equal(shouldAttemptUpSpaceCursorLocate(targetDeep, p1, true, 'pubdate', 'kw', false, false), false);
+
+    // Case A: prev page overlaps Page 1 -> seamlessly bridges to top (hasPrev=false)
+    const prevOverlap: VideoCardItem[] = [mkCard('BV1a2', 12), mkCard('BV1a3', 13), mkCard('BV1a4', 14), mkCard('BV1a5', 15)];
+    const locTail: VideoCardItem[] = [mkCard('BV1a6', 16), mkCard('BV1a7', 17)];
+    const bridged = mergeUpSpaceCursorLocatedWindow(p1, prevOverlap, true, locTail, false, true);
+    assert.equal(bridged.bridgedToTop, true);
+    assert.equal(bridged.hasPrev, false);
+    assert.equal(bridged.hasMore, false);
+    assert.deepEqual(bridged.items.map((x: VideoCardItem) => x.aid), [10, 11, 12, 13, 14, 15, 16, 17]);
+    assert.equal(bridged.firstAid, 10);
+    assert.equal(bridged.lastAid, 17);
+
+    // Case B: deep window far beyond Page 1 -> keeps hasPrev=true and allows incremental upward prepend + bridge
+    const deepPrev: VideoCardItem[] = [mkCard('BV1d8', 80), mkCard('BV1d9', 81)];
+    const deepLoc: VideoCardItem[] = [mkCard('BV1e0', 82), mkCard('BV1e1', 83)];
+    const deepMerged = mergeUpSpaceCursorLocatedWindow(p1, deepPrev, true, deepLoc, true, true);
+    assert.equal(deepMerged.bridgedToTop, false);
+    assert.equal(deepMerged.hasPrev, true);
+    assert.equal(deepMerged.hasMore, true);
+    assert.deepEqual(deepMerged.items.map((x: VideoCardItem) => x.aid), [80, 81, 82, 83]);
+
+    const prep1 = prependUpSpaceCursorPrevPage(deepMerged.items, [mkCard('BV1d6', 78), mkCard('BV1d7', 79)], true, p1, true);
+    assert.equal(prep1.addedCount, 2);
+    assert.equal(prep1.hasPrev, true);
+    assert.equal(prep1.firstAid, 78);
+
+    const prepBridge = prependUpSpaceCursorPrevPage(prep1.items, [mkCard('BV1a3', 13), mkCard('BV1d5', 77)], true, p1, true);
+    assert.equal(prepBridge.bridgedToTop, true);
+    assert.equal(prepBridge.hasPrev, false);
+    assert.equal(prepBridge.firstAid, 10);
+    assert.equal(prepBridge.items[0].aid, 10);
+
+    const appNext = appendUpSpaceUniqueVideos(deepMerged.items, [mkCard('BV1e1', 83), mkCard('BV1e2', 84)]);
+    assert.equal(appNext.addedCount, 1);
+    assert.equal(appNext.lastAid, 84);
+  });
+
+  it('guards end-to-end #753 wiring across UpSpace, VideoCardView, BiliUpSpaceApi, BiliLinkNavigator & playback callers with zero Emoji (#753)', () => {
+    const files: Array<[string, string]> = [
+      ['Types.ets', 'entry/src/main/ets/common/Types.ets'],
+      ['BiliLinkNavigator.ets', 'entry/src/main/ets/common/BiliLinkNavigator.ets'],
+      ['BiliUpSpaceApi.ets', 'entry/src/main/ets/core/api/BiliUpSpaceApi.ets'],
+      ['BiliUserApi.ets', 'entry/src/main/ets/core/api/BiliUserApi.ets'],
+      ['VideoCardView.ets', 'entry/src/main/ets/feature/home/VideoCardView.ets'],
+      ['UpSpacePlayingLocateRules.ets', 'entry/src/main/ets/feature/up/UpSpacePlayingLocateRules.ets'],
+      ['UpSpacePlayingLocateController.ets', 'entry/src/main/ets/feature/up/UpSpacePlayingLocateController.ets'],
+      ['UpSpacePlayingLocateViews.ets', 'entry/src/main/ets/feature/up/UpSpacePlayingLocateViews.ets'],
+      ['UpSpacePage.ets', 'entry/src/main/ets/feature/up/UpSpacePage.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['StoryCommentSheet.ets', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'],
+      ['AudioPlayerPage.ets', 'entry/src/main/ets/feature/listen/AudioPlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const map = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    assert.equal(map.get('Types.ets')!.includes('playingBvid?: string;'), true);
+    assert.equal(map.get('Types.ets')!.includes('playingAid?: number;'), true);
+    assert.equal(map.get('BiliLinkNavigator.ets')!.includes('onDecorateUpSpace?: (up: UpSpaceRouteParam) => void;'), true);
+    assert.equal(map.get('BiliLinkNavigator.ets')!.includes('opts.onDecorateUpSpace(upParam);'), true);
+
+    const apiSrc = map.get('BiliUpSpaceApi.ets')!;
+    assert.equal(apiSrc.includes('fetchUpVideosCursorPage('), true);
+    assert.equal(apiSrc.includes("appParams['include_cursor'] = 'true';"), true);
+    assert.equal(apiSrc.includes("appParams['sort'] = 'asc';"), true);
+    assert.equal(apiSrc.includes('appRes.code === -1200'), true);
+    assert.equal(map.get('BiliUserApi.ets')!.includes('fetchUpVideosCursorPage('), true);
+
+    const cardSrc = map.get('VideoCardView.ets')!;
+    assert.equal(cardSrc.includes('@Prop isPlayingHighlight: boolean = false;'), true);
+    assert.equal(cardSrc.includes("params['isPlayingHighlight']"), true);
+    assert.equal(cardSrc.includes("id('video_card_playing_badge')"), true);
+    assert.equal(cardSrc.includes('singleColCardBorder()'), true);
+
+    const upSrc = map.get('UpSpacePage.ets')!;
+    assert.equal(upSrc.includes('UpSpacePlayingLocateController'), true);
+    assert.equal(upSrc.includes('isPlayingHighlight: this.isCardPlayingHighlight('), true);
+    assert.equal(upSrc.includes('UpSpaceCursorLoadPrevBar({'), true);
+    assert.equal(upSrc.includes('UpSpaceLocatePlayingPill({'), true);
+    assert.equal(upSrc.includes('this.playingCtrl.dispose()'), true);
+
+    const viewsSrc = map.get('UpSpacePlayingLocateViews.ets')!;
+    assert.equal(viewsSrc.includes("id('up_space_load_prev_btn')"), true);
+    assert.equal(viewsSrc.includes("id('up_space_back_latest_btn')"), true);
+    assert.equal(viewsSrc.includes("id('up_space_locate_playing_btn')"), true);
+
+    assert.equal(map.get('PlayerPage.ets')!.includes('attachPlayingVideoToUpSpaceParam('), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('onDecorateUpSpace: (up: UpSpaceRouteParam) => {'), true);
+    assert.equal(map.get('StoryPage.ets')!.includes('playingBvid: item.bvid'), true);
+    assert.equal(map.get('StoryCommentSheet.ets')!.includes('up.playingAid = Math.floor(curAid);'), true);
+    assert.equal(map.get('StoryCommentSheet.ets')!.includes('this.attachPlayingAidToUpSpace(up);'), true);
+    assert.equal(map.get('AudioPlayerPage.ets')!.includes('playingBvid: cur.bvid'), true);
+  });
+});
+
+describe('Suite 359: CommentSendGlassPolicy & #755 comment send immersive glass opt-in switch', () => {
+  it('defaults to OFF and requires global glass + comment region + opt-in toggle to activate (#755)', () => {
+    assert.equal(COMMENT_SEND_IMMERSIVE_DEFAULT, false);
+    assert.equal(normalizeCommentSendImmersive(undefined), false);
+    assert.equal(normalizeCommentSendImmersive(null), false);
+    assert.equal(normalizeCommentSendImmersive(false), false);
+    assert.equal(normalizeCommentSendImmersive(true), true);
+
+    assert.equal(resolveCommentSendGlassActive(true, 'exquisite', true, false), false);
+    assert.equal(resolveCommentSendGlassActive(true, 'exquisite', true, true), true);
+    assert.equal(resolveCommentSendGlassActive(true, 'soft', true, true), true);
+    assert.equal(resolveCommentSendGlassActive(true, 'smooth', true, true), false);
+    assert.equal(resolveCommentSendGlassActive(false, 'exquisite', true, true), false);
+    assert.equal(resolveCommentSendGlassActive(true, 'exquisite', false, true), false);
+  });
+
+  it('independently gates PlayerPage compose FAB native ImmersiveMaterial without altering default or quick FAB (#755)', () => {
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'exquisite', true, false, false, 'compose'), false);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'exquisite', true, false, true, 'compose'), true);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'exquisite', true, false, true, 'quick'), false);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'exquisite', false, true, true, 'compose'), false);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'exquisite', false, true, false, 'quick'), true);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(false, 'exquisite', true, true, true, 'compose'), false);
+    assert.equal(resolvePlayerCommentFabNativeImmersive(true, 'smooth', true, true, true, 'compose'), false);
+  });
+
+  it('computes classic fallback and tiered liquid-glass button visual specs across glow/theme/content (#755)', () => {
+    assert.equal(extractHexRgb6('#fb7299'), 'FB7299');
+    assert.equal(extractHexRgb6('#80ff80a6'), 'FF80A6');
+    assert.equal(extractHexRgb6('invalid', '2F6BFF'), '2F6BFF');
+
+    const classic = resolveCommentSendButtonVisualSpec(false, true, 'exquisite', 100, 'crystal', false, '#FF80A6', '#FFFFFF');
+    assert.equal(classic.useGlass, false);
+    assert.equal(classic.bgColor, '#FF80A6');
+    assert.equal(classic.textColor, '#FFFFFF');
+    assert.equal(classic.blurRadius, 0);
+    assert.equal(classic.borderWidth, 0);
+    assert.equal(classic.shadowRadius, 0);
+
+    const idleDarkStable0 = resolveCommentSendButtonVisualSpec(true, true, 'exquisite', 0, 'stable', false, '#FF80A6', '#FFFFFF');
+    const idleDarkCrystal100 = resolveCommentSendButtonVisualSpec(true, true, 'exquisite', 100, 'crystal', false, '#FF80A6', '#FFFFFF');
+    assert.equal(idleDarkCrystal100.useGlass, true);
+    assert.equal(idleDarkCrystal100.bgColor, '#00000000');
+    assert.equal(idleDarkCrystal100.textColor, '#FF80A6');
+    assert.ok(idleDarkCrystal100.blurRadius < idleDarkStable0.blurRadius);
+    const stableAlpha = parseInt(idleDarkStable0.blurTintColor.slice(1, 3), 16);
+    const crystalAlpha = parseInt(idleDarkCrystal100.blurTintColor.slice(1, 3), 16);
+    assert.ok(crystalAlpha < stableAlpha, 'crystal @ 100% glow should be more translucent than stable @ 0%');
+
+    const idleLight = resolveCommentSendButtonVisualSpec(true, false, 'exquisite', 100, 'crystal', false, '#2F6BFF', '#FFFFFF');
+    assert.equal(idleLight.useGlass, true);
+    assert.equal(idleLight.textColor, '#2F6BFF');
+    assert.equal(idleLight.borderColor.endsWith('2F6BFF'), true, 'light idle glass rim should preserve visible accent tint');
+
+    const readyDark = resolveCommentSendButtonVisualSpec(true, true, 'exquisite', 100, 'crystal', true, '#FF80A6', '#FFFFFF');
+    assert.equal(readyDark.useGlass, true);
+    assert.equal(readyDark.textColor, '#FFFFFF');
+    assert.equal(readyDark.blurTintColor.endsWith('FF80A6'), true);
+    assert.equal(readyDark.shadowColor.endsWith('FF80A6'), true);
+    const readyAlpha = parseInt(readyDark.blurTintColor.slice(1, 3), 16);
+    assert.ok(readyAlpha >= 0x9E && readyAlpha <= 0xF0, 'ready accent glass alpha stays legible for white ink');
+  });
+
+  it('harmonizes composer input fields, SubReplyFloatingFab glass tiers, and settings feedback copy (#755)', () => {
+    const fieldOff = resolveCommentComposerFieldSpec(false, true, 100, '#1B202C');
+    assert.equal(fieldOff.useGlass, false);
+    assert.equal(fieldOff.bgColor, '#1B202C');
+    assert.equal(fieldOff.borderWidth, 0);
+
+    const fieldDarkOn = resolveCommentComposerFieldSpec(true, true, 100, '#1B202C');
+    const fieldLightOn = resolveCommentComposerFieldSpec(true, false, 100, '#F1F3F6');
+    assert.equal(fieldDarkOn.useGlass, true);
+    assert.ok(fieldDarkOn.borderWidth > 0);
+    assert.equal(fieldLightOn.useGlass, true);
+    assert.ok(fieldLightOn.borderWidth > 0);
+
+    const fabOff = resolveSubReplyFabGlassSpec(false, true, true, 'exquisite', 100, 'crystal');
+    assert.equal(fabOff.enhanced, false);
+    const fabCrystal = resolveSubReplyFabGlassSpec(true, true, true, 'exquisite', 100, 'crystal');
+    const fabStable = resolveSubReplyFabGlassSpec(true, true, true, 'exquisite', 0, 'stable');
+    assert.equal(fabCrystal.enhanced, true);
+    assert.ok(parseInt(fabCrystal.blurTintColor.slice(1, 3), 16) < parseInt(fabStable.blurTintColor.slice(1, 3), 16));
+
+    assert.equal(commentSendImmersiveSubtitle(false, true).includes('经典实色'), true);
+    assert.equal(commentSendImmersiveSubtitle(true, false).includes('分区域光感'), true);
+    assert.equal(commentSendImmersiveSubtitle(true, true).includes('默认关闭'), true);
+    assert.equal(commentSendImmersiveToast(false, true, true).includes('经典实色'), true);
+    assert.equal(commentSendImmersiveToast(true, false, true).includes('沉浸光感皮肤'), true);
+    assert.equal(commentSendImmersiveToast(true, true, false).includes('分区域控制'), true);
+    assert.equal(commentSendImmersiveToast(true, true, true).includes('已开启'), true);
+  });
+
+  it('routes commentSendImmersive into appearance domain and guards end-to-end #755 wiring with zero Emoji (#755)', () => {
+    const changes = computeChangedPrefsDomains(
+      { commentSendImmersive: false } as Record<string, Object>,
+      { commentSendImmersive: true } as Record<string, Object>
+    );
+    assert.equal(changes.appearance, true);
+    assert.equal(changes.playback, false);
+    assert.equal(changes.danmaku, false);
+    assert.equal(changes.filter, false);
+    assert.equal(changes.general, false);
+
+    const files: Array<[string, string]> = [
+      ['CommentSendGlassPolicy.ets', 'entry/src/main/ets/common/CommentSendGlassPolicy.ets'],
+      ['CommentSendGlassUi.ets', 'entry/src/main/ets/common/CommentSendGlassUi.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['SubReplyComposerUi.ets', 'entry/src/main/ets/common/SubReplyComposerUi.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['SettingsAdvancedVisualPage.ets', 'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets'],
+      ['SettingsDynCommentPage.ets', 'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['PlayerCommentSheets.ets', 'entry/src/main/ets/feature/player/PlayerCommentSheets.ets'],
+      ['PlayerSubReplySheet.ets', 'entry/src/main/ets/feature/player/PlayerSubReplySheet.ets'],
+      ['StoryCommentSheet.ets', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'],
+      ['MessagesPage.ets', 'entry/src/main/ets/feature/mine/MessagesPage.ets'],
+      ['DynamicTabPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const map = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    assert.equal(map.get('StorageKeys.ets')!.includes("COMMENT_SEND_IMMERSIVE: string = 'commentSendImmersive'"), true);
+    assert.equal(map.get('PrefsStore.ets')!.includes('commentSendImmersive: COMMENT_SEND_IMMERSIVE_DEFAULT'), true);
+    assert.equal(map.get('SettingsAdvancedVisualPage.ets')!.includes("id('settings_av_comment_send_immersive_toggle')"), true);
+    assert.equal(map.get('SettingsDynCommentPage.ets')!.includes("id('settings_comment_send_immersive_toggle')"), true);
+    assert.equal(map.get('SettingsRegistry.ets')!.includes("id: 'sr_comment_send_immersive'"), true);
+    assert.equal(map.get('PlayerPage.ets')!.includes('resolvePlayerCommentFabNativeImmersive('), true);
+    assert.equal(map.get('PlayerCommentSheets.ets')!.includes(".id('player_cmt_compose_send_btn')"), true);
+    assert.equal(map.get('PlayerSubReplySheet.ets')!.includes(".id('player_sub_send_btn')"), true);
+    assert.equal(map.get('StoryCommentSheet.ets')!.includes(".id('story_cmt_send_btn')"), true);
+    assert.equal(map.get('StoryCommentSheet.ets')!.includes(".id('story_sub_send_btn')"), true);
+    assert.equal(map.get('DynamicDetailPage.ets')!.includes(".id('dyn_detail_cmt_send_btn')"), true);
+    assert.equal(map.get('DynamicDetailPage.ets')!.includes(".id('dyn_detail_sub_send_btn')"), true);
+    assert.equal(map.get('ArticleDetailPage.ets')!.includes(".id('article_cmt_send_btn')"), true);
+    assert.equal(map.get('ArticleDetailPage.ets')!.includes(".id('article_sub_send_btn')"), true);
+    assert.equal(map.get('ArticleDetailPage.ets')!.includes('this.subComposeFieldBg()'), true);
+    assert.equal(map.get('MessagesPage.ets')!.includes(".id('msg_thread_send_btn')"), true);
+    assert.equal(map.get('DynamicTabPage.ets')!.includes(".id('dyn_tab_cmt_send_btn')"), true);
+    assert.equal(map.get('SubReplyComposerUi.ets')!.includes('resolveSubReplyFabGlassSpec('), true);
+  });
+});
+
+describe('Suite 360: Player Hide Top Status Bar Policy, Multi-Device Geometry & #749 Wide-Split Live Fusion (#756)', () => {
+  it('defaults to false and resolves two-tier system bar visibility without hiding bottom gesture bar', () => {
+    assert.equal(PLAYER_HIDE_STATUS_BAR_DEFAULT, false);
+    assert.equal(classifyPrefsFieldDomain('playerHideStatusBar'), 'playback');
+
+    assert.deepEqual(resolveSystemBarVisibility(false, 0, 0), {
+      hideStatusBar: false,
+      hideNavigationIndicator: false,
+      anyBarHidden: false
+    });
+
+    assert.deepEqual(resolveSystemBarVisibility(false, 0, 1), {
+      hideStatusBar: true,
+      hideNavigationIndicator: false,
+      anyBarHidden: true
+    });
+
+    assert.deepEqual(resolveSystemBarVisibility(true, 0, 1), {
+      hideStatusBar: true,
+      hideNavigationIndicator: true,
+      anyBarHidden: true
+    });
+
+    assert.deepEqual(resolveSystemBarVisibility(false, 1, 0), {
+      hideStatusBar: true,
+      hideNavigationIndicator: true,
+      anyBarHidden: true
+    });
+
+    assert.deepEqual(resolveSystemBarVisibility(false, -2, Number.NaN), {
+      hideStatusBar: false,
+      hideNavigationIndicator: false,
+      anyBarHidden: false
+    });
+  });
+
+  it('gates player status-bar hidden scope strictly on active foreground non-exiting lifecycle', () => {
+    const base = {
+      settingEnabled: true,
+      pageActive: true,
+      pageDisposed: false,
+      popCommitted: false,
+      appBackgrounded: false,
+      enteringPip: false,
+      openingInAppPip: false,
+      exitingToMiniWindow: false
+    };
+    assert.equal(shouldHidePlayerStatusBarScope(base), true);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, settingEnabled: false }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, pageActive: false }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, pageDisposed: true }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, popCommitted: true }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, appBackgrounded: true }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, enteringPip: true }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, openingInAppPip: true }), false);
+    assert.equal(shouldHidePlayerStatusBarScope({ ...base, exitingToMiniWindow: true }), false);
+
+    assert.equal(formatPlayerHideStatusBarStatusLabel(false), '关闭（默认）');
+    assert.equal(formatPlayerHideStatusBarStatusLabel(true), '已开启');
+    assert.ok(formatPlayerHideStatusBarSubtitle(false).includes('保留底部手势条'));
+    assert.ok(formatPlayerHideStatusBarSubtitle(true).includes('默认关闭'));
+    assert.ok(formatPlayerHideStatusBarToast(true, true).includes('评论区'));
+    assert.ok(formatPlayerHideStatusBarToast(false, false).includes('恢复'));
+  });
+
+  it('reclaims full topInset vertical space for comments on Pura X Max portrait & fuses with #749 wide-split live', () => {
+    const puraXCutout = {
+      winW: 460,
+      winH: 672,
+      top: { left: 217, top: 9, width: 25, height: 25 },
+      right: { left: 0, top: 0, width: 0, height: 0 },
+      left: { left: 0, top: 0, width: 0, height: 0 },
+      bottom: { left: 0, top: 0, width: 0, height: 0 }
+    };
+    const vpOff = {
+      winW: 460,
+      winH: 672,
+      stageW: 460,
+      stageH: 259,
+      panelWinW: 460,
+      panelWinH: 672,
+      topInset: 38,
+      isFullscreen: false,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: false,
+      hideStatusBar: false
+    };
+    const vpOn = {
+      ...vpOff,
+      hideStatusBar: true
+    };
+
+    assert.equal(geoPlayerStageTopSpacerHeight(vpOff), 38);
+    assert.equal(geoPlayerStageTopSpacerHeight(vpOn), 0);
+    const panelHOff = geoEstimatedPortraitPanelHeight(vpOff);
+    const panelHOn = geoEstimatedPortraitPanelHeight(vpOn);
+    assert.equal(panelHOn - panelHOff, 38);
+
+    assert.equal(geoTopControlsBarPadTop(vpOff, 38, false), 4);
+    assert.equal(geoTopControlsBarPadTop(vpOn, 38, false), PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP);
+    assert.equal(resolveLiveFsTopPad(false, false, 38, defaultPlayerControlLayout(), false, false), 6);
+    assert.equal(resolveLiveFsTopPad(false, false, 38, defaultPlayerControlLayout(), false, true), PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP);
+    // #749 x #756 wide-split live fusion: preserves #749 status-bar + 3-dot pad when OFF, drops to 12vp & 0vp media top inset when ON
+    assert.equal(resolveLiveFsTopPad(false, false, 38, defaultPlayerControlLayout(), true, false), 44);
+    assert.equal(resolveLiveFsTopPad(false, false, 38, defaultPlayerControlLayout(), true, true), PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP);
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, 38, 0, 760, false), 38);
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, 38, 0, 760, true), 0);
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, 38, 28, 760, true), 28);
+
+    assert.equal(geoDanmakuTopSafePad({ vp: vpOff, cutout: puraXCutout }), 0);
+    const dmPadOn = geoDanmakuTopSafePad({ vp: vpOn, cutout: puraXCutout });
+    assert.equal(dmPadOn, 38);
+    assert.equal(geoSpeedHudTopPad(true, false, false, false, PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP, dmPadOn, false), 42);
+    assert.equal(geoSpeedHudTopPad(true, false, false, false, 4, 0, false), 8);
+
+    const collapsedPad = geoCollapsedBarTopCutoutPad(vpOn, puraXCutout);
+    assert.equal(collapsedPad, 36);
+    assert.equal(geoCollapsedStageHeight({ ...vpOn, collapsedBarTopPadVp: collapsedPad }), 48 + 36);
+    assert.equal(geoActivePortraitStageHeight({ ...vpOn, collapsedBarTopPadVp: collapsedPad }, true), 84);
+    assert.equal(geoCollapsedBarTopCutoutPad(vpOff, puraXCutout), 0);
+    assert.equal(geoCollapsedStageHeight(vpOff), 48);
+
+    assert.equal(geoBottomDualAreaTop(vpOff, false), 38 + 259);
+    assert.equal(geoBottomDualAreaTop(vpOn, false), 259);
+  });
+
+  it('handles wide-split right-panel cutout avoidance (Pura X Max landscape) and zero-cutout tablet/2in1 reclaim', () => {
+    const puraXLandCutout = {
+      winW: 940,
+      winH: 665,
+      top: { left: 0, top: 0, width: 0, height: 0 },
+      right: { left: 898, top: 10, width: 27, height: 27 },
+      left: { left: 0, top: 0, width: 0, height: 0 },
+      bottom: { left: 0, top: 0, width: 0, height: 0 }
+    };
+    const puraXLandInvCutout = {
+      winW: 940,
+      winH: 665,
+      top: { left: 0, top: 0, width: 0, height: 0 },
+      right: { left: 0, top: 0, width: 0, height: 0 },
+      left: { left: 15, top: 628, width: 27, height: 27 },
+      bottom: { left: 0, top: 0, width: 0, height: 0 }
+    };
+    const wideOff = {
+      winW: 940,
+      winH: 665,
+      stageW: 635,
+      stageH: 665,
+      panelWinW: 940,
+      panelWinH: 665,
+      topInset: 38,
+      isFullscreen: false,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true,
+      hideStatusBar: false
+    };
+    const wideOn = { ...wideOff, hideStatusBar: true };
+
+    assert.equal(geoTopOverlaySafePad(wideOff), 38);
+    assert.equal(geoTopOverlaySafePad(wideOn), 0);
+    assert.equal(geoTopControlsBarPadTop(wideOn, 38, false), PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP);
+    assert.equal(geoWideSplitRightPanelTopInset(wideOff, puraXLandCutout), 38);
+    assert.equal(geoWideSplitRightPanelTopInset(wideOn, puraXLandCutout), 37);
+    assert.equal(geoWideSplitRightPanelTopInset(wideOn, puraXLandInvCutout), 0);
+    assert.equal(geoWideSplitRightPanelTopInset(wideOn, null), 0);
+
+    const metricsNoCutout = computePlayerPanelMetrics({
+      winW: 1060,
+      winH: 740,
+      topInset: 38,
+      bottomInset: 20,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      largeScreen: true,
+      dualSettingOn: false,
+      hasCommentsTab: true,
+      hideStatusBar: true,
+      cutout: null
+    });
+    assert.equal(metricsNoCutout.wideSplit, true);
+    assert.equal(metricsNoCutout.topInset, 0);
+
+    const portFs = {
+      winW: 390,
+      winH: 844,
+      stageW: 390,
+      stageH: 844,
+      panelWinW: 390,
+      panelWinH: 844,
+      topInset: 40,
+      isFullscreen: true,
+      isLive: false,
+      videoW: 1080,
+      videoH: 1920,
+      largeScreen: false,
+      hideStatusBar: true
+    };
+    assert.equal(geoTopOverlaySafePad(portFs), 40);
+    assert.equal(geoTopControlsBarPadTop(portFs, 40, false), 44);
+  });
+
+  it('verifies full end-to-end wiring and zero literal Emoji across all #756 touched files', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerStatusBarPolicy.ets', 'entry/src/main/ets/feature/player/PlayerStatusBarPolicy.ets'],
+      ['SafeArea.ets', 'entry/src/main/ets/common/SafeArea.ets'],
+      ['Adaptive.ets', 'entry/src/main/ets/common/Adaptive.ets'],
+      ['EntryAbility.ets', 'entry/src/main/ets/entryability/EntryAbility.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PlayerLayoutGeometry.ets', 'entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets'],
+      ['PlayerControlLayout.ets', 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'],
+      ['PlayerVideoCollapseRules.ets', 'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets'],
+      ['LivePlayerHelpers.ets', 'entry/src/main/ets/feature/live/LivePlayerHelpers.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['PlayerMoreOptionsSheet.ets', 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const map = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    assert.ok(map.get('StorageKeys.ets')!.includes("PLAYER_HIDE_STATUS_BAR: string = 'playerHideStatusBar'"));
+    assert.ok(map.get('PrefsStore.ets')!.includes('playerHideStatusBar: PLAYER_HIDE_STATUS_BAR_DEFAULT'));
+    assert.ok(map.get('PrefsStore.ets')!.includes("out.playerHideStatusBar = mergeBool('playerHideStatusBar'"));
+    assert.ok(map.get('PrefsStore.ets')!.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_HIDE_STATUS_BAR, cfg.playerHideStatusBar)'));
+    assert.ok(map.get('PrefsDomains.ets')!.includes("'playerHideStatusBar'"));
+    assert.ok(map.get('PrefsBackupHelper.ets')!.includes("'playerHideStatusBar'"));
+    assert.ok(map.get('SafeArea.ets')!.includes('static enterStatusBarHidden('));
+    assert.ok(map.get('SafeArea.ets')!.includes('static leaveStatusBarHidden('));
+    assert.ok(map.get('SafeArea.ets')!.includes('static shouldHideStatusBar('));
+    assert.ok(map.get('PlayerPage.ets')!.includes('syncPlayerStatusBarHiddenScope('));
+    assert.ok(map.get('PlayerPage.ets')!.includes('this.stageTopSpacerHeight()'));
+    assert.ok(map.get('LivePlayerPage.ets')!.includes('syncLiveStatusBarHiddenScope('));
+    assert.ok(map.get('LivePlayerPage.ets')!.includes('geoPlayerStageTopSpacerHeight(this.viewportSnapshot())'));
+    assert.ok(map.get('PlayerMoreOptionsSheet.ets')!.includes('player_more_hide_status_bar_toggle'));
+    assert.ok(map.get('PlayerMoreOptionsSheet.ets')!.includes('live_more_hide_status_bar_toggle'));
+    assert.ok(map.get('SettingsPlayerPages.ets')!.includes('settings_player_hide_status_bar_toggle'));
+    assert.ok(map.get('SettingsPlayerPages.ets')!.includes('settings_player_hide_status_bar_toggle_simple'));
+    assert.ok(map.get('SettingsRegistry.ets')!.includes("id: 'sr_player_hide_status_bar'"));
+  });
+});
+
 
 
 

@@ -20,6 +20,7 @@ export class StorageKeys {
   static readonly GLASS_DOCK_ON: string = 'glassDockOn';
   static readonly GLASS_TOP_BAR_ON: string = 'glassTopBarOn';
   static readonly GLASS_COMMENT_ON: string = 'glassCommentOn';
+  static readonly COMMENT_SEND_IMMERSIVE: string = 'commentSendImmersive';
   static readonly GLASS_SHEET_ON: string = 'glassSheetOn';
   static readonly GLASS_STORY_RAIL_ON: string = 'glassStoryRailOn';
   static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
@@ -175,6 +176,7 @@ export class StorageKeys {
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
   static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
   static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';
+  static readonly PLAYER_HIDE_STATUS_BAR: string = 'playerHideStatusBar';
   static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
   static readonly PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';

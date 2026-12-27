@@ -72,6 +72,7 @@ export struct VideoCardView {
   @Prop hideWatchLater: boolean = false;
   @Prop showWatchProgress: boolean = false;
   @Prop allowCoverPubTime: boolean = true;
+  @Prop isPlayingHighlight: boolean = false;
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onRemoveWatchLater: ((item: VideoCardItem) => void) | null = null;
@@ -203,6 +204,8 @@ export struct VideoCardView {
     this.showWatchProgress = nextShowWatchProgress === true;
     const nextAllowCoverPubTime: boolean | undefined = params['allowCoverPubTime'] as boolean | undefined;
     this.allowCoverPubTime = nextAllowCoverPubTime !== false;
+    const nextIsPlayingHighlight: boolean | undefined = params['isPlayingHighlight'] as boolean | undefined;
+    this.isPlayingHighlight = nextIsPlayingHighlight === true;
     const nextOnOpen: ((item: VideoCardItem, geoId: string) => void) | undefined =
       params['onOpen'] as ((item: VideoCardItem, geoId: string) => void) | undefined;
     if (nextOnOpen !== undefined) {
@@ -1121,17 +1124,41 @@ export struct VideoCardView {
         })
       }
 
-      if (this.isChargeCard() || (this.showBadgeChip() && this.columns < 3) || this.coverPubTimePlan().showOnCover) {
+      if (this.isPlayingHighlight || this.isChargeCard() || (this.showBadgeChip() && this.columns < 3) || this.coverPubTimePlan().showOnCover) {
         Row({ space: 4 }) {
           Row({ space: 4 }) {
+            if (this.isPlayingHighlight) {
+              Row({ space: 2.5 }) {
+                SymbolGlyph($r('sys.symbol.play_fill'))
+                  .fontSize(this.columns >= 3 || this.compactList ? 8.5 : 9)
+                  .maxFontScale(1.1)
+                  .fontColor([this.pal.accentInk])
+                  .flexShrink(0)
+                Text('正在播放')
+                  .fontSize(this.columns >= 3 || this.compactList ? 9 : 9.5)
+                  .maxFontScale(1.12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.pal.accentInk)
+                  .maxLines(1)
+              }
+              .id('video_card_playing_badge')
+              .padding(this.columns >= 3 || this.compactList
+                ? { left: 4.5, right: 5, top: 1.5, bottom: 1.5 }
+                : { left: 5.5, right: 6, top: 2, bottom: 2 })
+              .borderRadius(5)
+              .backgroundColor(this.pal.accent)
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+            }
             if (this.isChargeCard()) {
               ChargeCoverBadge({
                 compact: this.columns >= 3 || this.compactList || this.narrowList ||
-                  (this.columns === 1 && this.showBadgeChip())
+                  (this.columns === 1 && (this.showBadgeChip() || this.isPlayingHighlight))
               })
             }
             if (this.showBadgeChip() && this.columns < 3 &&
-              !(this.isChargeCard() && (this.compactList || this.narrowList))) {
+              !(this.isChargeCard() && (this.compactList || this.narrowList)) &&
+              !(this.isPlayingHighlight && (this.compactList || this.narrowList))) {
               Text(this.item.badgeText)
                 .fontSize(9.5)
                 .maxFontScale(1.15)
@@ -1185,6 +1212,38 @@ export struct VideoCardView {
     return this.enableBloom && Motion.isItemEnterAnimEnabled(this.itemEnterAnim);
   }
 
+  private singleColCardBorder(): BorderOptions {
+    if (this.flatContinuous) {
+      if (this.isPlayingHighlight) {
+        return {
+          width: { left: 3, bottom: this.flatHideDivider ? 0 : 0.5 },
+          color: { left: this.pal.accent, bottom: this.pal.lineSoft }
+        };
+      }
+      return this.flatHideDivider
+        ? { width: 0, color: Color.Transparent }
+        : { width: { bottom: 0.5 }, color: this.pal.lineSoft };
+    }
+    if (this.isPlayingHighlight) {
+      return { width: 1.2, color: this.pal.accentTintBorder };
+    }
+    return Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
+  private highlightableCardBg(): ResourceColor {
+    if (this.isPlayingHighlight) {
+      return this.pal.accentTintCard;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private highlightableCardBorder(): BorderOptions {
+    if (this.isPlayingHighlight) {
+      return { width: 1.2, color: this.pal.accentTintBorder };
+    }
+    return Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
   build() {
     // 外层独立容器专门承载条目入场 opacity/scale/translate 动画，与内层卡片的 clickEffect 触控回弹缩放彻底隔离：
     // 防止鸿蒙 ArkUI 同一 RenderNode 上延迟 springMotion scale 与 clickEffect 互抢缩放通道，
@@ -1211,8 +1270,8 @@ export struct VideoCardView {
           Column({ space: 4 }) {
             Text(this.item.title)
               .fontSize(Tokens.fsSub)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.pal.fg)
+              .fontWeight(this.isPlayingHighlight ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.isPlayingHighlight ? this.pal.accent : this.pal.fg)
               .maxLines(2)
               .lineHeight(20)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1265,8 +1324,8 @@ export struct VideoCardView {
       }
       .width('100%')
       .borderRadius(Tokens.rLg)
-      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .backgroundColor(this.highlightableCardBg())
+      .border(this.highlightableCardBorder())
       .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
@@ -1303,8 +1362,8 @@ export struct VideoCardView {
         Column({ space: this.compactList ? 4 : 5 }) {
           Text(this.item.title)
             .fontSize(this.compactList ? 13 : (this.narrowList ? 13.5 : Tokens.fsBody))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.fg)
+            .fontWeight(this.isPlayingHighlight ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.isPlayingHighlight ? this.pal.accent : this.pal.fg)
             .maxLines(2)
             .lineHeight(this.compactList ? 17.5 : (this.narrowList ? 18.5 : 19.5))
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1398,12 +1457,12 @@ export struct VideoCardView {
         ? { left: this.flatPadH, right: this.flatPadH, top: this.flatPadV, bottom: this.flatPadV }
         : (this.compactList ? 8 : (this.narrowList ? 9 : 10)))
       .borderRadius(this.flatContinuous ? 0 : Tokens.rCard)
-      .backgroundColor(this.flatContinuous
-        ? (!this.themeDark ? this.pal.surface : Color.Transparent)
-        : Mat.cardBg(this.hdsOn, this.pal))
-      .border(this.flatContinuous
-        ? (this.flatHideDivider ? { width: 0, color: Color.Transparent } : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
-        : Mat.cardBorder(this.hdsOn, this.pal))
+      .backgroundColor(this.isPlayingHighlight
+        ? this.pal.accentTintCard
+        : (this.flatContinuous
+          ? (!this.themeDark ? this.pal.surface : Color.Transparent)
+          : Mat.cardBg(this.hdsOn, this.pal)))
+      .border(this.singleColCardBorder())
       .shadow(this.flatContinuous ? undefined : Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.flatContinuous ? 0.985 : 0.96 })
@@ -1436,8 +1495,8 @@ export struct VideoCardView {
         Column({ space: this.columns >= 3 ? 4 : 5 }) {
           Text(this.item.title)
             .fontSize(this.columns >= 3 ? 12 : 13.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.fg)
+            .fontWeight(this.isPlayingHighlight ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.isPlayingHighlight ? this.pal.accent : this.pal.fg)
             .maxLines(2)
             .lineHeight(this.columns >= 3 ? 16.5 : 18.5)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1493,8 +1552,8 @@ export struct VideoCardView {
       }
       .width('100%')
       .borderRadius(this.columns >= 3 ? Tokens.rMd : Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn, this.pal))
-      .border(Mat.cardBorder(this.hdsOn, this.pal))
+      .backgroundColor(this.highlightableCardBg())
+      .border(this.highlightableCardBorder())
       .shadow(Mat.feedCardShadow(this.hdsOn, this.pal))
       .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })

@@ -13,6 +13,13 @@ import {
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  CommentComposerFieldSpec,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendGlassActive
+} from '../../common/CommentSendGlassPolicy';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -191,6 +198,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink(StorageKeys.MATERIAL_QUALITY) materialQuality: string = 'exquisite';
   @StorageLink(StorageKeys.DOCK_GLASS_STRENGTH) glassStrength: number = 80;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink(StorageKeys.BOTTOM_INSET) bottomInset: number = 20;
   @StorageLink(StorageKeys.SMART_GRIP_ON) smartGripOn: boolean = false;
   @StorageLink(StorageKeys.SMART_GRIP_SIDE) smartGripSide: string = 'right';
@@ -1834,6 +1842,21 @@ export struct PlayerSubReplySheetView {
     .onKeyEvent((ev: KeyEvent): boolean => this.handleSheetKeyEvent(ev))
   }
 
+  private subFieldSpec(): CommentComposerFieldSpec {
+    const active: boolean = resolveCommentSendGlassActive(
+      this.hdsOn,
+      this.materialQuality,
+      this.glassCommentOn,
+      this.commentSendImmersive
+    );
+    return resolveCommentComposerFieldSpec(active, this.themeDark, this.glassStrength, this.pal.surface2);
+  }
+
+  private subFieldBorder(): BorderOptions {
+    const spec: CommentComposerFieldSpec = this.subFieldSpec();
+    return { width: spec.borderWidth, color: spec.borderColor };
+  }
+
   @Builder
   private subReplyComposerBody(popup: boolean) {
     Column({ space: 6 }) {
@@ -1909,7 +1932,8 @@ export struct PlayerSubReplySheetView {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.subFieldSpec().bgColor)
+        .border(this.subFieldBorder())
         .onClick(() => {
           if (this.subMentionQuery !== null) {
             this.subMentionDismissedStart = this.subMentionQuery.replaceStart;
@@ -1932,7 +1956,8 @@ export struct PlayerSubReplySheetView {
         .borderRadius(17)
         .backgroundColor(this.isSubMentionPickerVisible()
           ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
-          : this.pal.surface2)
+          : this.subFieldSpec().bgColor)
+        .border(this.isSubMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.subFieldBorder())
         .onClick(() => {
           this.handleSubMentionButtonTap();
         })
@@ -1945,7 +1970,8 @@ export struct PlayerSubReplySheetView {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.subFieldSpec().bgColor)
+        .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.subFieldBorder())
         .onClick(() => {
           this.onPickPics();
         })
@@ -1959,6 +1985,8 @@ export struct PlayerSubReplySheetView {
           minHeightVal: 38,
           maxHeightVal: 108,
           fontSizeVal: Tokens.fsBody,
+          bgColorVal: this.subFieldSpec().bgColor,
+          borderOpts: this.subFieldBorder(),
           borderRadiusVal: 19,
           padLeft: 14,
           padRight: 14,
@@ -1989,16 +2017,16 @@ export struct PlayerSubReplySheetView {
         })
           .layoutWeight(1)
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
-          .onClick(() => {
+        CommentSendGlassButton({
+          hasContent: this.subReplyDraft.trim() !== '' || this.subReplyPics.length > 0,
+          padH: 14,
+          padV: 9,
+          usePlayerGlassTier: true,
+          onSend: () => {
             this.handleComposerSubmit();
-          })
+          }
+        })
+          .id('player_sub_send_btn')
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)

@@ -36,6 +36,7 @@ export interface InAppLinkOpenOptions {
   onBeforeNavigate?: () => void;
   onInPlaceVideo?: (link: ParsedBiliLink, titleHint: string) => boolean;
   onInPlaceBangumi?: (link: ParsedBiliLink, titleHint: string) => boolean;
+  onDecorateUpSpace?: (up: UpSpaceRouteParam) => void;
 }
 
 /**
@@ -316,6 +317,9 @@ export class BiliLinkNavigator {
         name: cleanName !== '' ? cleanName : ('UID ' + Math.floor(parsed.mid)),
         face: ''
       };
+      if (opts.onDecorateUpSpace !== undefined) {
+        opts.onDecorateUpSpace(upParam);
+      }
       opts.stack.pushPathByName('up_space', upParam);
       return;
     }

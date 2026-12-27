@@ -8992,7 +8992,9 @@ export struct StoryPage {
                           const up: UpSpaceRouteParam = {
                             mid: item.ownerMid,
                             name: this.slideOwnerName(item, this.itemMetaRev),
-                            face: this.slideOwnerFace(item, this.itemMetaRev)
+                            face: this.slideOwnerFace(item, this.itemMetaRev),
+                            playingBvid: item.bvid !== '' ? item.bvid : undefined,
+                            playingAid: item.aid > 0 ? item.aid : undefined
                           };
                           this.stack.pushPathByName('up_space', up);
                         }

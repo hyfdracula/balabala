@@ -1,6 +1,10 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
+  commentSendImmersiveSubtitle,
+  commentSendImmersiveToast
+} from '../../common/CommentSendGlassPolicy';
+import {
   dynDetailTopBarAutoHideSubtitle,
   dynDetailTopBarAutoHideToast
 } from '../../common/SubPageTopBarPolicy';
@@ -985,6 +989,27 @@ export struct SettingsDynCommentPage {
                   onTap: () => { this.openSheet('subReplyInputMode'); }
                 })
                   .id('settings_sub_reply_input_mode_row')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.paperplane_fill'),
+                  title: '评论区发送按钮沉浸光感',
+                  subtitle: commentSendImmersiveSubtitle(this.hdsOn && this.cfg.materialQuality !== 'smooth', this.cfg.glassCommentOn),
+                  isOn: this.cfg.commentSendImmersive,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_cmt_ui', 220),
+                  onChanged: (v: boolean) => {
+                    Mat.invalidate();
+                    this.save((c: AppSettings) => { c.commentSendImmersive = v; });
+                    const globalGlass: boolean = this.hdsOn && this.cfg.materialQuality !== 'smooth';
+                    const msg: string = commentSendImmersiveToast(v, globalGlass, this.cfg.glassCommentOn);
+                    if (v) {
+                      Toast.info(msg);
+                    } else {
+                      Toast.ok(msg);
+                    }
+                  }
+                })
+                  .id('settings_comment_send_immersive_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.hand_thumbsup'),

@@ -317,7 +317,7 @@ export default class EntryAbility extends UIAbility {
     if (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);
     }
-    if (SafeArea.shouldHideSystemBars()) {
+    if (SafeArea.shouldHideStatusBar()) {
       SafeArea.syncImmersiveBarsNow();
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
@@ -657,6 +657,9 @@ export default class EntryAbility extends UIAbility {
         ev === window.WindowStageEventType.ACTIVE ||
         ev === window.WindowStageEventType.RESUMED) {
         SafeArea.syncWindowBackground(SafeArea.shouldHideSystemBars() ? '#000000' : Tokens.bg, false);
+        if (SafeArea.shouldHideStatusBar()) {
+          SafeArea.syncImmersiveBarsNow();
+        }
         if (AvPlayerController.isAppInBackground()) {
           LocalMpdServer.shared().markNeedsHealthCheck();
           AvPlayerController.notifyAppBackground(false);
@@ -812,7 +815,7 @@ export default class EntryAbility extends UIAbility {
           (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) ? '#000000' : Tokens.bg,
           false
         );
-        if (SafeArea.shouldHideSystemBars()) {
+        if (SafeArea.shouldHideStatusBar()) {
           SafeArea.syncImmersiveBarsNow();
         }
         SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);

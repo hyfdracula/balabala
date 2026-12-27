@@ -20,6 +20,13 @@ import {
 } from '../../common/CommentMentionHelper';
 import { CommentMentionPickerBar, syncDraftMentionNames } from '../../common/CommentMentionPickerBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  CommentComposerFieldSpec,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendGlassActive
+} from '../../common/CommentSendGlassPolicy';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -655,6 +662,7 @@ export struct DynamicDetailPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
@@ -2943,7 +2951,8 @@ export struct DynamicDetailPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.commentComposerFieldSpec().bgColor)
+        .border(this.commentComposerFieldBorder())
         .onClick(() => {
           Haptics.tick();
           if (this.subMentionQuery !== null) {
@@ -2967,7 +2976,8 @@ export struct DynamicDetailPage {
         .borderRadius(17)
         .backgroundColor(this.isSubMentionPickerVisible()
           ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
-          : this.pal.surface2)
+          : this.commentComposerFieldSpec().bgColor)
+        .border(this.isSubMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.commentComposerFieldBorder())
         .onClick(() => {
           this.handleSubMentionButtonTap();
         })
@@ -2980,7 +2990,8 @@ export struct DynamicDetailPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.subReplyPics.length > 0 ? this.pal.accentSoft : this.commentComposerFieldSpec().bgColor)
+        .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.commentComposerFieldBorder())
         .onClick(() => {
           Haptics.tap();
           void this.pickSubCommentPics();
@@ -2995,6 +3006,8 @@ export struct DynamicDetailPage {
           minHeightVal: 36,
           maxHeightVal: 108,
           fontSizeVal: Tokens.fsBody,
+          bgColorVal: this.commentComposerFieldSpec().bgColor,
+          borderOpts: this.commentComposerFieldBorder(),
           borderRadiusVal: 18,
           padLeft: 12,
           padRight: 12,
@@ -3025,14 +3038,15 @@ export struct DynamicDetailPage {
         })
           .layoutWeight(1)
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
-          .onClick(() => { this.submitSubReplyNow(); })
+        CommentSendGlassButton({
+          hasContent: this.subReplyDraft.trim() !== '' || this.subReplyPics.length > 0,
+          padH: 14,
+          padV: 8,
+          onSend: () => {
+            this.submitSubReplyNow();
+          }
+        })
+          .id('dyn_detail_sub_send_btn')
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
@@ -3130,7 +3144,8 @@ export struct DynamicDetailPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.commentComposerFieldSpec().bgColor)
+        .border(this.commentComposerFieldBorder())
         .onClick(() => {
           Haptics.tick();
           if (this.commentMentionQuery !== null) {
@@ -3154,7 +3169,8 @@ export struct DynamicDetailPage {
         .borderRadius(17)
         .backgroundColor(this.isMainMentionPickerVisible()
           ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
-          : this.pal.surface2)
+          : this.commentComposerFieldSpec().bgColor)
+        .border(this.isMainMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.commentComposerFieldBorder())
         .onClick(() => {
           this.handleMainMentionButtonTap();
         })
@@ -3167,7 +3183,8 @@ export struct DynamicDetailPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.commentPics.length > 0 ? this.pal.accentSoft : this.commentComposerFieldSpec().bgColor)
+        .border(this.commentPics.length > 0 ? { width: 0, color: Color.Transparent } : this.commentComposerFieldBorder())
         .onClick(() => {
           Haptics.tap();
           void this.pickMainCommentPics();
@@ -3180,6 +3197,8 @@ export struct DynamicDetailPage {
           minHeightVal: 40,
           maxHeightVal: 116,
           fontSizeVal: Tokens.fsBody,
+          bgColorVal: this.commentComposerFieldSpec().bgColor,
+          borderOpts: this.commentComposerFieldBorder(),
           borderRadiusVal: 20,
           padLeft: 14,
           padRight: 14,
@@ -3210,17 +3229,15 @@ export struct DynamicDetailPage {
         })
           .layoutWeight(1)
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
+        CommentSendGlassButton({
+          hasContent: this.commentDraft.trim() !== '' || this.commentPics.length > 0,
+          padH: 16,
+          padV: 10,
+          onSend: () => {
             this.submitComment();
-          })
+          }
+        })
+          .id('dyn_detail_cmt_send_btn')
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
@@ -3307,6 +3324,21 @@ export struct DynamicDetailPage {
 
   private isCommentGlassOn(): boolean {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
+  private commentComposerFieldSpec(): CommentComposerFieldSpec {
+    const active: boolean = resolveCommentSendGlassActive(
+      this.hdsOn,
+      this.materialQuality,
+      this.glassCommentOn,
+      this.commentSendImmersive
+    );
+    return resolveCommentComposerFieldSpec(active, this.themeDark, this.glassStrength, this.pal.surface2);
+  }
+
+  private commentComposerFieldBorder(): BorderOptions {
+    const spec: CommentComposerFieldSpec = this.commentComposerFieldSpec();
+    return { width: spec.borderWidth, color: spec.borderColor };
   }
 
   @Builder

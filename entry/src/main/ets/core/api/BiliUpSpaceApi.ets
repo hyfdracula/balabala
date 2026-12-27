@@ -92,6 +92,19 @@ export interface UpVideosPage {
   ok: boolean;
 }
 
+export type UpVideosCursorDirection = 'locate' | 'prev' | 'next';
+
+export interface UpVideosCursorPage {
+  items: VideoCardItem[];
+  hasPrev: boolean;
+  hasNext: boolean;
+  totalCount: number;
+  firstAid: number;
+  lastAid: number;
+  ok: boolean;
+  notFound?: boolean;
+}
+
 export interface UpArticleItem {
   id: string;
   isOpus: boolean;
@@ -947,15 +960,42 @@ export class BiliUpSpaceApi {
       return { items: [], hasMore: false, totalCount: 0, lastAid: lastAid, ok: false };
     }
     const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+    const kwLow: string = kw.toLowerCase();
+    const parsed: UpVideosCursorPage = BiliUpSpaceApi.parseAppCursorArchiveData(ad, mid, lastAid, kwLow, page === 1);
+    return {
+      items: parsed.items,
+      hasMore: parsed.hasNext,
+      totalCount: parsed.totalCount,
+      lastAid: parsed.lastAid,
+      ok: true
+    };
+  }
+
+  private static parseAppCursorArchiveData(
+    ad: Record<string, Object> | null,
+    mid: number,
+    fallbackAid: number,
+    kwLow: string,
+    isFirstPage: boolean
+  ): UpVideosCursorPage {
     const totalCount: number = ad !== null ? Math.max(0, Math.floor(asNum(ad['count'], 0))) : 0;
     const hasNextRaw: Object | undefined = ad !== null ? ad['has_next'] : undefined;
+    const hasPrevRaw: Object | undefined = ad !== null ? ad['has_prev'] : undefined;
     const items = ad !== null ? ad['item'] : undefined;
     if (!Array.isArray(items) || items.length === 0) {
-      return { items: [], hasMore: false, totalCount: totalCount, lastAid: lastAid, ok: true };
+      return {
+        items: [],
+        hasPrev: hasPrevRaw === true,
+        hasNext: false,
+        totalCount: totalCount,
+        firstAid: 0,
+        lastAid: fallbackAid,
+        ok: true
+      };
     }
-    const kwLow: string = kw.toLowerCase();
     const out: VideoCardItem[] = [];
-    let rawLastAid: number = lastAid;
+    let firstAid: number = 0;
+    let rawLastAid: number = fallbackAid;
     for (let i = 0; i < items.length; i++) {
       const obj: Record<string, Object> | null = asObj(items[i] as Object);
       if (obj === null) {
@@ -963,6 +1003,9 @@ export class BiliUpSpaceApi {
       }
       const itemAid: number = asNum(obj['param']);
       if (itemAid > 0) {
+        if (firstAid <= 0) {
+          firstAid = itemAid;
+        }
         rawLastAid = itemAid;
       }
       const bvid: string = asStr(obj['bvid']);
@@ -998,16 +1041,67 @@ export class BiliUpSpaceApi {
         isChargeOnly: isChargeApp ? true : undefined
       });
     }
-    const hasMore: boolean = typeof hasNextRaw === 'boolean'
+    const hasNext: boolean = typeof hasNextRaw === 'boolean'
       ? (hasNextRaw as boolean)
-      : (totalCount > 0 && page === 1 ? (items.length < totalCount) : (items.length >= 20));
+      : (totalCount > 0 && isFirstPage ? (items.length < totalCount) : (items.length >= 20));
+    const hasPrev: boolean = hasPrevRaw === true;
     return {
       items: out,
-      hasMore: hasMore,
+      hasPrev: hasPrev,
+      hasNext: hasNext,
       totalCount: totalCount,
+      firstAid: firstAid,
       lastAid: rawLastAid,
       ok: true
     };
+  }
+
+  /**
+   * 通过 App 游标接口 `/x/v2/space/archive/cursor` 定向拉取指定 `aid` 附近窗口或前后相邻页：
+   * - `locate`：传 `aid + include_cursor=true`，直接锚定该视频及后续投稿（跨过首屏 20 条上限）；
+   * - `prev`：传 `aid=firstAid + sort=asc`，向上补齐更新一页投稿（接口仍按展示倒序返回，直接前插）；
+   * - `next`：传 `aid=lastAid`，继续向下分页；若服务端返回 `-1200` 则标记 `notFound=true` 安全降级。
+   */
+  static async fetchUpVideosCursorPage(
+    mid: number,
+    anchorAid: number,
+    order: string = 'pubdate',
+    direction: UpVideosCursorDirection = 'locate'
+  ): Promise<UpVideosCursorPage> {
+    if (mid <= 0 || !Number.isFinite(anchorAid) || anchorAid <= 0) {
+      return { items: [], hasPrev: false, hasNext: false, totalCount: 0, firstAid: 0, lastAid: 0, ok: false };
+    }
+    const cleanAid: number = Math.floor(anchorAid);
+    const appParams: Record<string, string> = {
+      'vmid': String(mid),
+      'ps': '20',
+      'order': order === 'click' ? 'click' : 'pubdate',
+      'aid': String(cleanAid)
+    };
+    if (direction === 'locate') {
+      appParams['include_cursor'] = 'true';
+    } else if (direction === 'prev') {
+      appParams['sort'] = 'asc';
+    }
+    const appRes: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/space/archive/cursor',
+      signBiliAppParams(appParams),
+      { 'user-agent': BILI_APP_UA }
+    );
+    if (!appRes.ok || appRes.raw === null) {
+      return {
+        items: [],
+        hasPrev: false,
+        hasNext: false,
+        totalCount: 0,
+        firstAid: 0,
+        lastAid: cleanAid,
+        ok: false,
+        notFound: appRes.code === -1200
+      };
+    }
+    const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+    return BiliUpSpaceApi.parseAppCursorArchiveData(ad, mid, cleanAid, '', false);
   }
 
   private static parseSpaceArticleObj(

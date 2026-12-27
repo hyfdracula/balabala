@@ -649,12 +649,15 @@ export function resolveLiveWideSplitMediaTopInset(
   isWideSplit: boolean,
   topInsetVp: number,
   cutoutSafePadVp: number,
-  stageH: number
+  stageH: number,
+  hideStatusBar: boolean = false
 ): number {
   if (isFullscreen || !isWideSplit) {
     return 0;
   }
-  const safeTop: number = Number.isFinite(topInsetVp) && topInsetVp > 0 ? Math.ceil(topInsetVp) : 0;
+  const safeTop: number = hideStatusBar
+    ? 0
+    : (Number.isFinite(topInsetVp) && topInsetVp > 0 ? Math.ceil(topInsetVp) : 0);
   const safeCutout: number = Number.isFinite(cutoutSafePadVp) && cutoutSafePadVp > 0 ? Math.ceil(cutoutSafePadVp) : 0;
   const desired: number = Math.max(safeTop, safeCutout);
   if (desired <= 0) {

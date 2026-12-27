@@ -64,6 +64,7 @@ import {
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
 } from '../../feature/player/PlayerFsOrientSwitchRules';
 import { PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT } from '../../feature/player/PlayerVideoCollapseRules';
+import { PLAYER_HIDE_STATUS_BAR_DEFAULT } from '../../feature/player/PlayerStatusBarPolicy';
 import { AUDIO_MINI_EXPAND_ANIM_DEFAULT } from '../../feature/listen/AudioMiniBarRules';
 import {
   LONG_PRESS_HUD_AUTO_HIDE_MS_DEFAULT,
@@ -243,6 +244,10 @@ import {
 } from '../../feature/story/StoryTapModePolicy';
 import { Haptics } from '../../common/Haptics';
 import { filterValidHomeSnapshotRecords } from '../../common/StartupResiliencePolicy';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  normalizeCommentSendImmersive
+} from '../../common/CommentSendGlassPolicy';
 import {
   DOCK_GLASS_STRENGTH_DEFAULT,
   GLASS_COMMENT_ON_DEFAULT,
@@ -698,6 +703,7 @@ export interface AppSettings extends DockCustomSnapshot {
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
   playerGlassTier: PlayerGlassTier; // 播放页光感通透与反色档次：'stable'（默认稳态高对比）| 'balanced'（均衡通透反色）| 'crystal'（极致纯透反色）
   danmakuComposeImmersive: boolean; // 发弹幕界面（视频与直播 / 竖屏连刷）玻璃材质效果，强度与全局光感统一（默认关闭，开启增加额外功耗）
+  commentSendImmersive: boolean; // 评论区底部发送按钮、输入栏与播放页右下发评论圆钮沉浸光感适配（默认关闭，保持既有实色样式）
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -729,6 +735,7 @@ export interface AppSettings extends DockCustomSnapshot {
   portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
   portraitVideoDefaultExpand: boolean; // 竖屏视频进入普通播放页时默认展开半屏舞台（默认开启，对齐官方体验；关闭后保持原 16:9 初始态）
   playerCommentSwipeCollapse: boolean; // 视频详情页暂停时评论区上下滑动跟手收起/展开视频区域（默认开启；关闭后仅保留手动「收起/展开视频」按钮）
+  playerHideStatusBar: boolean; // 播放页（含直播）非全屏时隐藏顶部状态栏并将画面顶格上移，在短屏/折叠屏显示更多评论（默认关闭，保留底部手势条）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -1142,6 +1149,7 @@ export function defaultAppSettings(): AppSettings {
     playerControlsImmersive: false,
     playerGlassTier: PLAYER_GLASS_TIER_DEFAULT,
     danmakuComposeImmersive: false,
+    commentSendImmersive: COMMENT_SEND_IMMERSIVE_DEFAULT,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1172,6 +1180,7 @@ export function defaultAppSettings(): AppSettings {
     portraitVideoPullExpand: true,
     portraitVideoDefaultExpand: true,
     playerCommentSwipeCollapse: PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
+    playerHideStatusBar: PLAYER_HIDE_STATUS_BAR_DEFAULT,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1992,6 +2001,7 @@ export class PrefsStore {
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
         out.playerGlassTier = normalizePlayerGlassTier(mergeStr('playerGlassTier', def.playerGlassTier));
         out.danmakuComposeImmersive = mergeBool('danmakuComposeImmersive', def.danmakuComposeImmersive);
+        out.commentSendImmersive = normalizeCommentSendImmersive(mergeBool('commentSendImmersive', def.commentSendImmersive));
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -2048,6 +2058,7 @@ export class PrefsStore {
         out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
         out.portraitVideoDefaultExpand = mergeBool('portraitVideoDefaultExpand', def.portraitVideoDefaultExpand);
         out.playerCommentSwipeCollapse = mergeBool('playerCommentSwipeCollapse', def.playerCommentSwipeCollapse);
+        out.playerHideStatusBar = mergeBool('playerHideStatusBar', def.playerHideStatusBar);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -2920,6 +2931,7 @@ export class PrefsStore {
     next.glassCommentOn = normalizeGlassRegionFlag(next.glassCommentOn, GLASS_COMMENT_ON_DEFAULT);
     next.glassSheetOn = normalizeGlassRegionFlag(next.glassSheetOn, GLASS_SHEET_ON_DEFAULT);
     next.glassStoryRailOn = normalizeGlassRegionFlag(next.glassStoryRailOn, GLASS_STORY_RAIL_ON_DEFAULT);
+    next.commentSendImmersive = normalizeCommentSendImmersive(next.commentSendImmersive);
     next.playerGlassTier = normalizePlayerGlassTier(next.playerGlassTier);
     next.dockWidth = normalizeDockWidth(next.dockWidth);
     next.dockBottomOffsetVp = normalizeDockBottomOffset(next.dockBottomOffsetVp);
@@ -3441,6 +3453,7 @@ export class PrefsStore {
     const resolvedPlayerGlassTier: PlayerGlassTier = normalizePlayerGlassTier(cfg.playerGlassTier);
     AppStorage.setOrCreate(StorageKeys.PLAYER_GLASS_TIER, resolvedPlayerGlassTier);
     AppStorage.setOrCreate('danmakuComposeImmersive', cfg.danmakuComposeImmersive);
+    AppStorage.setOrCreate(StorageKeys.COMMENT_SEND_IMMERSIVE, normalizeCommentSendImmersive(cfg.commentSendImmersive));
     AppStorage.setOrCreate(StorageKeys.PIP_HIDE_DANMAKU, cfg.pipHideDanmaku);
     const resolvedPanelLayoutMode: PlayerPanelLayoutMode = normalizePlayerPanelLayoutMode(
       cfg.playerPanelLayoutMode,
@@ -3455,6 +3468,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE, cfg.playerCommentSwipeCollapse);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_HIDE_STATUS_BAR, cfg.playerHideStatusBar);
     AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT, cfg.playerLandscapeFsFillKeepFit);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
@@ -5349,7 +5363,8 @@ export class PrefsStore {
       next.glassDockOn !== prev.glassDockOn ||
       next.glassStoryRailOn !== prev.glassStoryRailOn ||
       next.glassCommentOn !== prev.glassCommentOn ||
-      next.glassSheetOn !== prev.glassSheetOn;
+      next.glassSheetOn !== prev.glassSheetOn ||
+      next.commentSendImmersive !== prev.commentSendImmersive;
     if (materialChanged) {
       Mat.invalidate();
     }

@@ -48,6 +48,7 @@ import {
   WIDE_SPLIT_MIN_WIDTH_VP,
   resolveViewportPanelLayoutMode
 } from './PlayerPanelLayoutPolicy';
+import { PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP } from './PlayerStatusBarPolicy';
 
 export {
   DUAL_SPLIT_DEFAULT_RATIO,
@@ -144,6 +145,10 @@ export interface PlayerViewport {
   aspectMode?: string;
   /** 是否开启「非全屏填充自适应视窗（仅横屏生效）」（默认 true，仅 aspectMode === 'fill' 时介入） */
   nonFsFillAdaptiveEnabled?: boolean;
+  /** 是否开启「播放页隐藏顶部状态栏」（非全屏时清除顶部黑衬并将视频画面顶格上移，默认 false） */
+  hideStatusBar?: boolean;
+  /** 隐藏顶部状态栏时收起态紧凑顶栏为避让顶边居中挖孔叠加的顶部内边距（vp，无居中挖孔时为 0） */
+  collapsedBarTopPadVp?: number;
 }
 
 export const COLLAPSED_STAGE_HEIGHT_VP: number = VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
@@ -380,17 +385,47 @@ export function geoEffectiveStageW(vp: PlayerViewport): number {
 }
 
 /**
+ * 非全屏竖向堆叠布局下视频舞台上方黑色状态栏顶衬高度（vp）：
+ * - 全屏、宽屏左右分栏或用户开启「播放页隐藏顶部状态栏」时归零（视频顶格贴边，将状态栏高度还给评论区）；
+ * - 其余场景维持真实 `vp.topInset`。
+ */
+export function geoPlayerStageTopSpacerHeight(vp: PlayerViewport): number {
+  if (vp.isFullscreen || geoIsWideSplitLayout(vp) || vp.hideStatusBar === true) {
+    return 0;
+  }
+  return Number.isFinite(vp.topInset) && vp.topInset > 0 ? vp.topInset : 0;
+}
+
+/**
+ * 竖屏暂停态收起视频后的紧凑顶栏总高度（vp）：
+ * - 默认严格为 `COLLAPSED_STAGE_HEIGHT_VP`（48vp）；
+ * - 开启「播放页隐藏顶部状态栏」且设备存在顶边居中/宽刘海挖孔时，在紧凑顶栏内叠加挖孔避让顶距，防止按钮与标题被摄像头遮挡。
+ */
+export function geoCollapsedStageHeight(vp: PlayerViewport): number {
+  if (!vp.isFullscreen && !geoIsWideSplitLayout(vp) && !vp.isLive && vp.hideStatusBar === true) {
+    const rawPad: number = vp.collapsedBarTopPadVp !== undefined && Number.isFinite(vp.collapsedBarTopPadVp)
+      ? Math.round(vp.collapsedBarTopPadVp)
+      : 0;
+    if (rawPad > 0) {
+      return COLLAPSED_STAGE_HEIGHT_VP + Math.min(48, rawPad);
+    }
+  }
+  return COLLAPSED_STAGE_HEIGHT_VP;
+}
+
+/**
  * 非全屏竖向堆叠布局下的基础视频舞台高度（不含竖屏下拉放大与暂停收起）：
  * - 默认沿用 16:9 `geoPortraitStageHeight`；
  * - 当 `aspectMode === 'fill'` 且开启「非全屏填充自适应视窗」时，仅对严格横屏内容按真实片源比例自适应视窗高度；
  * - 竖屏/方形内容与非 fill 模式严格维持原 16:9 基础高度。
  */
 export function geoBasePortraitStageHeight(vp: PlayerViewport): number {
-  const defaultH: number = geoPortraitStageHeight(vp.winW, vp.winH, vp.topInset);
+  const topSpacer: number = geoPlayerStageTopSpacerHeight(vp);
+  const defaultH: number = geoPortraitStageHeight(vp.winW, vp.winH, topSpacer);
   const adapted: NonFsFillAdaptiveStageResult = resolveNonFullscreenFillAdaptiveStageHeight({
     winW: vp.winW,
     winH: vp.winH,
-    topInset: vp.topInset,
+    topInset: topSpacer,
     default16x9H: defaultH,
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
@@ -406,10 +441,11 @@ export function geoBasePortraitStageHeight(vp: PlayerViewport): number {
 /** 计算当前视口下竖屏视频下拉放大舞台的安全上下界（纯函数，复用于几何与手势解算）。 */
 export function geoPortraitStageExpandBounds(vp: PlayerViewport): PortraitStageExpandBounds {
   const normalH: number = geoBasePortraitStageHeight(vp);
+  const topSpacer: number = geoPlayerStageTopSpacerHeight(vp);
   return resolvePortraitStageExpandBounds({
     winW: vp.winW,
     winH: vp.winH,
-    topInset: vp.topInset,
+    topInset: topSpacer,
     normalH: normalH,
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
@@ -456,7 +492,8 @@ export function geoVideoCollapseBounds(vp: PlayerViewport): VideoCollapseBounds 
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
     isLive: vp.isLive,
-    enabled: vp.commentSwipeCollapseEnabled !== false
+    enabled: vp.commentSwipeCollapseEnabled !== false,
+    collapsedH: geoCollapsedStageHeight(vp)
   });
 }
 
@@ -469,7 +506,8 @@ export function geoManualVideoCollapseBounds(vp: PlayerViewport): VideoCollapseB
     isFullscreen: vp.isFullscreen,
     isWideSplit: geoIsWideSplitLayout(vp),
     isLive: vp.isLive,
-    enabled: true
+    enabled: true,
+    collapsedH: geoCollapsedStageHeight(vp)
   });
 }
 
@@ -478,15 +516,16 @@ export function geoActivePortraitStageHeight(vp: PlayerViewport, videoCollapsed:
   if (vp.isFullscreen || geoIsWideSplitLayout(vp) || vp.isLive) {
     return normalH;
   }
+  const collapsedH: number = geoCollapsedStageHeight(vp);
   if (vp.videoCollapseProgress !== undefined && Number.isFinite(vp.videoCollapseProgress)) {
     const p: number = clampVideoCollapseProgress(vp.videoCollapseProgress);
     if (p > 0) {
-      return resolveVideoCollapseStageHeight(normalH, p, COLLAPSED_STAGE_HEIGHT_VP);
+      return resolveVideoCollapseStageHeight(normalH, p, collapsedH);
     }
     return normalH;
   }
   return geoIsVideoCollapsedActive(vp, videoCollapsed)
-    ? COLLAPSED_STAGE_HEIGHT_VP
+    ? collapsedH
     : normalH;
 }
 
@@ -534,7 +573,9 @@ export function geoIsBottomDualColumnEligible(
     hasCommentsTab: hasCommentsTab,
     aspectMode: vp.aspectMode,
     nonFsFillAdaptiveEnabled: vp.nonFsFillAdaptiveEnabled,
-    commentSwipeCollapseEnabled: vp.commentSwipeCollapseEnabled
+    commentSwipeCollapseEnabled: vp.commentSwipeCollapseEnabled,
+    hideStatusBar: vp.hideStatusBar,
+    collapsedBarTopPadVp: vp.collapsedBarTopPadVp
   };
   return !geoIsWideSplitLayout(effectiveVp);
 }
@@ -623,10 +664,9 @@ export function geoResolveBottomDualDragStep(
   };
 }
 
-/** 下方双栏信息区顶部 Y 坐标（位于状态栏占位与视频舞台下方，随收起视频联动）。 */
+/** 下方双栏信息区顶部 Y 坐标（位于状态栏占位与视频舞台下方，随收起视频及隐藏状态栏联动）。 */
 export function geoBottomDualAreaTop(vp: PlayerViewport, videoCollapsed: boolean): number {
-  const safeTop: number = Number.isFinite(vp.topInset) && vp.topInset >= 0 ? vp.topInset : 0;
-  return safeTop + geoActivePortraitStageHeight(vp, videoCollapsed);
+  return geoPlayerStageTopSpacerHeight(vp) + geoActivePortraitStageHeight(vp, videoCollapsed);
 }
 
 /** 下方双栏信息区可用高度（严格裁剪在视频舞台以下，防分隔参考线侵入画面）。 */
@@ -656,11 +696,12 @@ export function geoEstimatedPortraitPanelHeight(vp: PlayerViewport): number {
   }
   const w: number = vp.panelWinW > 100 ? vp.panelWinW : safeWinW(vp, 390);
   const h: number = vp.panelWinH > 100 ? vp.panelWinH : 844;
-  const defaultH: number = geoPortraitStageHeight(w, h, vp.topInset);
+  const topSpacer: number = geoPlayerStageTopSpacerHeight(vp);
+  const defaultH: number = geoPortraitStageHeight(w, h, topSpacer);
   const adapted: NonFsFillAdaptiveStageResult = resolveNonFullscreenFillAdaptiveStageHeight({
     winW: w,
     winH: h,
-    topInset: vp.topInset,
+    topInset: topSpacer,
     default16x9H: defaultH,
     isFullscreen: false,
     isWideSplit: false,
@@ -670,7 +711,7 @@ export function geoEstimatedPortraitPanelHeight(vp: PlayerViewport): number {
     aspectMode: vp.aspectMode !== undefined ? vp.aspectMode : 'fit',
     adaptiveFillEnabled: vp.nonFsFillAdaptiveEnabled !== false
   });
-  return Math.max(0, h - vp.topInset - adapted.stageH);
+  return Math.max(0, h - topSpacer - adapted.stageH);
 }
 
 /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）。 */
@@ -717,7 +758,13 @@ export function geoShouldUseCompactDualRightTabs(tabCount: number, rightW: numbe
 }
 
 export function geoTopOverlaySafePad(vp: PlayerViewport): number {
-  return (geoIsPortraitFullscreen(vp) || geoIsWideSplitLayout(vp)) ? vp.topInset : 0;
+  if (geoIsPortraitFullscreen(vp)) {
+    return vp.topInset;
+  }
+  if (geoIsWideSplitLayout(vp)) {
+    return vp.hideStatusBar === true ? 0 : vp.topInset;
+  }
+  return 0;
 }
 
 /** 横屏全屏顶部控制栏避让系统下拉状态栏（SCBStatusBar 不触发 avoidAreaChange，需预留状态栏高度；高界面缩放下随真实逻辑状态栏等比收敛，避免顶栏整体下移）。 */
@@ -754,13 +801,16 @@ export function geoTopControlsBarPadTop(
     );
     return Math.max(4, geoTopOverlaySafePad(vp) + 4 + clampedOff);
   }
+  if (!vp.isFullscreen && vp.hideStatusBar === true) {
+    return PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP;
+  }
   return geoTopOverlaySafePad(vp) + 4;
 }
 
 /**
  * 顶部长按倍速 / 锁定倍速胶囊的垂直安全偏移（vp）：
  * - 当控制栏可见且顶栏展示视频标题（全屏 / 宽屏分栏）时，自动退让到顶栏行下方，防止与顶栏标题重叠；
- * - 手机竖屏半屏控制栏居中无标题，保持顶栏居中对齐；
+ * - 手机竖屏半屏控制栏居中无标题，保持顶栏居中对齐并避让隐藏状态栏下的居中摄像头挖孔；
  * - 控制栏隐藏时，横屏全屏锁定胶囊贴合 `topControlsBarPadTop` 避让系统下拉状态栏，其余走 `topOverlaySafePad + 8`。
  */
 export function geoSpeedHudTopPad(
@@ -776,7 +826,7 @@ export function geoSpeedHudTopPad(
     if (showTopBarTitle) {
       return topControlsBarPadTop + (isFullscreen ? 48 : 42);
     }
-    return topControlsBarPadTop + 4;
+    return Math.max(topControlsBarPadTop + 4, topOverlaySafePad + 4);
   }
   if (isLockedPill && isLandscapeFullscreen) {
     return topControlsBarPadTop;
@@ -1149,7 +1199,7 @@ export function geoStageTopCutoutAvoidPad(input: DanmakuTopSafePadInput): number
 
   const winW: number = snap.winW;
   const winH: number = snap.winH;
-  const stagePinnedToTop: boolean = input.vp.isFullscreen || geoIsWideSplitLayout(input.vp);
+  const stagePinnedToTop: boolean = input.vp.isFullscreen || geoIsWideSplitLayout(input.vp) || input.vp.hideStatusBar === true;
   const safeTopInset: number = Number.isFinite(input.vp.topInset) && input.vp.topInset > 0 ? input.vp.topInset : 0;
   const stageTopY: number = stagePinnedToTop ? 0 : safeTopInset;
   const stageRightX: number = Math.min(winW, Math.max(0, geoEffectiveStageW(input.vp)));
@@ -1210,10 +1260,72 @@ export function geoStageTopCutoutAvoidPad(input: DanmakuTopSafePadInput): number
 }
 
 /**
+ * 计算隐藏顶部状态栏时，收起态紧凑顶栏需要为顶边居中/宽刘海挖孔预留的顶部安全内边距（vp）：
+ * - 仅在开启「播放页隐藏顶部状态栏」且竖屏堆叠态（舞台顶格贴边）时检测；
+ * - 角落小圆孔与无刘海设备返回 0，保持最紧凑 48vp；居中摄像头（如直板机 / Pura X Max 竖屏）返回精确避让高度防按钮与标题被开孔遮挡。
+ */
+export function geoCollapsedBarTopCutoutPad(vp: PlayerViewport, cutout: WindowCutoutSnapshot | null): number {
+  if (vp.hideStatusBar !== true || vp.isFullscreen || geoIsWideSplitLayout(vp) || vp.isLive) {
+    return 0;
+  }
+  return geoStageTopCutoutAvoidPad({
+    vp: vp,
+    cutout: cutout,
+    cutoutGapVp: 2
+  });
+}
+
+/**
+ * 计算宽屏左右分栏右侧评论/信息栏的有效顶部避让（vp）：
+ * - 未隐藏状态栏时返回 `vp.topInset`（与既有行为一致）；
+ * - 开启「播放页隐藏顶部状态栏」后：若右侧信息栏顶部存在物理摄像头挖孔（如 Pura X Max 横屏右上角 `898,10,27,27`），
+ *   仅按该挖孔底边做最小避让防止「发弹幕」胶囊被遮挡；无挖孔（平板/2in1/180 度倒置横屏）则归零释放全部评论高度。
+ */
+export function geoWideSplitRightPanelTopInset(vp: PlayerViewport, cutout: WindowCutoutSnapshot | null): number {
+  const safeTop: number = Number.isFinite(vp.topInset) && vp.topInset > 0 ? vp.topInset : 0;
+  if (!geoIsWideSplitLayout(vp)) {
+    return geoPlayerStageTopSpacerHeight(vp);
+  }
+  if (vp.hideStatusBar !== true) {
+    return safeTop;
+  }
+  if (cutout === null || !isCutoutSnapshotFreshForVp(cutout, vp)) {
+    return 0;
+  }
+  const winW: number = cutout.winW;
+  const winH: number = cutout.winH;
+  const rightStartX: number = Math.max(0, Math.min(winW, geoSplitStageWidth(vp)));
+  const candidates: CutoutRectVp[] = [cutout.top, cutout.right];
+  let needTop: number = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const r: CutoutRectVp = candidates[i];
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) {
+      continue;
+    }
+    const rLeft: number = Math.max(0, Number.isFinite(r.left) ? r.left : 0);
+    const rTop: number = Math.max(0, Number.isFinite(r.top) ? r.top : 0);
+    const rRight: number = Math.min(winW, rLeft + r.width);
+    const rBottom: number = Math.min(winH, rTop + r.height);
+    if (rRight <= rightStartX || rLeft >= winW) {
+      continue;
+    }
+    if (rTop > 36 || rBottom > 96 || rBottom <= 0) {
+      continue;
+    }
+    const clamped: number = Math.min(56, Math.ceil(rBottom));
+    if (clamped > needTop) {
+      needTop = clamped;
+    }
+  }
+  return needTop;
+}
+
+/**
  * 播放页 / 直播页弹幕画布最终顶部安全内边距（vp）：
  * - 大屏/折叠屏展开态全屏（含横屏全屏与近方形/竖屏内屏全屏）已隐藏系统状态栏，不叠加冻结的 `vp.topInset`，
  *   仅在存在真正侵占顶边主视区的非角落物理刘海/居中挖孔时通过 `geoStageTopCutoutAvoidPad` 避让；
- * - 大屏非全屏左右分栏（状态栏可见）与直板机/折叠外屏竖屏全屏保持 `geoTopOverlaySafePad` 避让，与物理刘海取较大值。
+ * - 宽屏左右分栏开启「播放页隐藏顶部状态栏」时同理不叠加 `vp.topInset`，仅避让真实侵入左舞台的非角落挖孔；
+ * - 其余状态保持 `geoTopOverlaySafePad` 与物理刘海取较大值。
  */
 export function geoDanmakuTopSafePad(input: DanmakuTopSafePadInput): number {
   const hideStatusInLargeFs: boolean = input.vp.isFullscreen && input.vp.largeScreen;
@@ -1261,6 +1373,8 @@ export interface PlayerPanelMetricsInput {
   dragStageWidthVp?: number;
   aspectMode?: string;
   nonFsFillAdaptiveEnabled?: boolean;
+  hideStatusBar?: boolean;
+  cutout?: WindowCutoutSnapshot | null;
 }
 
 export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): PlayerPanelMetrics {
@@ -1293,9 +1407,13 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
     portraitSplitRatio: input.portraitSplitRatio,
     dragStageWidthVp: input.dragStageWidthVp,
     aspectMode: input.aspectMode,
-    nonFsFillAdaptiveEnabled: input.nonFsFillAdaptiveEnabled
+    nonFsFillAdaptiveEnabled: input.nonFsFillAdaptiveEnabled,
+    hideStatusBar: input.hideStatusBar === true
   };
   const wideSplit: boolean = geoIsWideSplitLayout(vp);
+  const effectivePanelTopInset: number = wideSplit
+    ? geoWideSplitRightPanelTopInset(vp, input.cutout !== undefined ? input.cutout : null)
+    : geoPlayerStageTopSpacerHeight(vp);
   const bottomDual: boolean = geoIsBottomDualColumnEligible(
     vp,
     resolvedMode === PLAYER_PANEL_LAYOUT_BOTTOM_DUAL,
@@ -1311,7 +1429,7 @@ export function computePlayerPanelMetrics(input: PlayerPanelMetricsInput): Playe
   return {
     winW: safeW,
     winH: safeH,
-    topInset: safeTop,
+    topInset: effectivePanelTopInset,
     bottomInset: safeBottom,
     wideSplit: wideSplit,
     bottomDual: bottomDual,

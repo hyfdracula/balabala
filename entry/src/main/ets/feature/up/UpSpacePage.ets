@@ -26,6 +26,20 @@ import {
   shouldResetUpSpaceTabOnSwitch,
   UpSpaceDockTransition
 } from './UpSpaceScrollRules';
+import {
+  findUpSpacePlayingVideoIndex,
+  isMatchingUpSpacePlayingVideo,
+  resolveUpSpaceVideoLeadingCount,
+  UpSpacePlayingTarget
+} from './UpSpacePlayingLocateRules';
+import {
+  UpSpaceColPrefetchOutcome,
+  UpSpaceCursorLocateOutcome,
+  UpSpaceCursorNextOutcome,
+  UpSpaceCursorPrevOutcome,
+  UpSpacePlayingLocateController
+} from './UpSpacePlayingLocateController';
+import { UpSpaceCursorLoadPrevBar, UpSpaceLocatePlayingPill } from './UpSpacePlayingLocateViews';
 import { ANIM_SPEED_BALANCED, Motion } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { OfficialVerifyBadge, OfficialVerifyInlineRow, VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -166,6 +180,7 @@ export struct UpSpacePage {
   @StorageLink('audioActive') audioActive: boolean = false;
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('audioMiniRightMode') audioMiniRightMode: boolean = false;
+  @StorageLink('inAppPipRev') @Watch('onLivePlayingSourceChange') inAppPipRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   private effectiveUpBoxStyle(): string {
@@ -214,7 +229,12 @@ export struct UpSpacePage {
   @State @Watch('syncUpVideoRows') private videos: VideoCardItem[] = [];
   @State private videosHasMore: boolean = false;
   @State private videosLoadingMore: boolean = false;
+  @State private videosHasPrev: boolean = false;
+  @State private videosLoadingPrev: boolean = false;
   @State private videosTotalCount: number = 0;
+  @State private playingTargetBvid: string = '';
+  @State private playingLocating: boolean = false;
+  @State private locatePillVisible: boolean = false;
   @State private sortBy: string = 'pubdate';
   @State private loading: boolean = true;
   @State @Watch('syncUpFilterVideoRows') private videoCollectionFilter: UpCollectionItem | null = null;
@@ -282,6 +302,7 @@ export struct UpSpacePage {
   private pageNum: number = 1;
   private lastRawVideoAid: number = 0;
   private videoReqSeq: number = 0;
+  private readonly playingCtrl: UpSpacePlayingLocateController = new UpSpacePlayingLocateController();
   private videosSearchStale: boolean = false;
   private videoFilterPageNum: number = 1;
   private videoFilterReqSeq: number = 0;
@@ -416,6 +437,7 @@ export struct UpSpacePage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.initPlayingTarget();
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.blocked = PrefsStore.isBlockedUp(this.param.mid);
     this.syncCachedAccountBlockState();
@@ -465,11 +487,184 @@ export struct UpSpacePage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.collectionDescSelecting = false;
+    this.playingCtrl.dispose();
     this.pageTrans.unbind();
     Motion.endTransitionPriority('up_swiper');
     if (this.focusTimer >= 0) {
       clearTimeout(this.focusTimer);
       this.focusTimer = -1;
+    }
+  }
+
+  private initPlayingTarget(): void {
+    this.playingTargetBvid = this.playingCtrl.initFromRouteAndLive(
+      this.param.playingBvid, this.param.playingAid, this.param.mid, this.audioActive
+    ).bvid;
+  }
+
+  private onLivePlayingSourceChange(): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    if (this.playingCtrl.syncFromLive(this.param.mid, this.audioActive)) {
+      this.playingTargetBvid = this.playingCtrl.target.bvid;
+    }
+    this.syncLocatePillVisibility();
+  }
+
+  private isCardPlayingHighlight(item: VideoCardItem): boolean {
+    if (this.playingTargetBvid === '' && this.playingCtrl.target.aid <= 0) {
+      return false;
+    }
+    return isMatchingUpSpacePlayingVideo(item, this.playingTargetBvid, this.playingCtrl.target.aid);
+  }
+
+  private syncLocatePillVisibility(): void {
+    const mode: string = this.mainTab === 'collection' ? 'colDetail' : (this.videoCollectionFilter !== null ? 'filter' : 'all');
+    const nextVis: boolean = this.playingCtrl.computePillVisible({
+      activeTab: this.mainTab,
+      hasCollectionFilter: this.videoCollectionFilter !== null,
+      hasActiveCollection: this.activeCollection !== null,
+      searchKeyword: this.searchKeyword,
+      loadedItems: this.resolveVideoList(mode),
+      cols: Math.max(1, this.videoCols()),
+      leadingCount: this.mainTab === 'collection' ? 1 : resolveUpSpaceVideoLeadingCount(this.collections.length > 0, mode === 'all' && this.videosHasPrev),
+      outerDocked: this.mainTabsDocked || this.lastOuterY >= Math.max(1, this.effectiveProfileH() - 6),
+      loading: this.mainTab === 'collection' ? this.colDetailLoading : (this.videoCollectionFilter !== null ? this.videoFilterLoading : this.loading)
+    });
+    if (nextVis !== this.locatePillVisible) {
+      this.locatePillVisible = nextVis;
+    }
+  }
+
+  private scheduleAutoLocatePlaying(tab: string, smooth: boolean, forceManual: boolean): void {
+    this.playingCtrl.scheduleLocate(() => { this.executeLocatePlayingInTab(tab, smooth, forceManual); });
+  }
+
+  private executeLocatePlayingInTab(tab: string, smooth: boolean, forceManual: boolean): void {
+    if (this.pageDisposed || (!forceManual && ((tab === 'video' && this.mainTab !== 'video') ||
+      (tab === 'collection' && (this.mainTab !== 'collection' || this.activeCollection === null))))) {
+      return;
+    }
+    const mode: string = tab === 'collection' ? 'colDetail' : (this.videoCollectionFilter !== null ? 'filter' : 'all');
+    const hasPrevBanner: boolean = tab === 'video' && mode === 'all' && this.videosHasPrev;
+    this.playingCtrl.executeLocate({
+      tab: tab,
+      smooth: smooth,
+      forceManual: forceManual,
+      items: this.resolveVideoList(mode),
+      cols: Math.max(1, this.videoCols()),
+      leadingCount: tab === 'collection' ? 1 : resolveUpSpaceVideoLeadingCount(this.collections.length > 0, hasPrevBanner),
+      hasPrevBanner: hasPrevBanner,
+      dockY: this.effectiveProfileH(),
+      outerScroller: this.outerScroller,
+      listScroller: tab === 'collection' ? this.collectionScroller : this.videoScroller,
+      onSyncDocked: (y: number) => { this.syncDockedState(y); },
+      onAfterLocate: () => { this.syncLocatePillVisibility(); }
+    });
+  }
+
+  private applyCursorLocateOutcome(outcome: UpSpaceCursorLocateOutcome): void {
+    this.videos = outcome.items;
+    this.videosTotalCount = outcome.totalCount;
+    this.videosHasPrev = outcome.hasPrev;
+    this.videosHasMore = outcome.hasMore;
+    this.lastRawVideoAid = outcome.lastAid;
+    this.videosLoadingMore = false;
+    this.videosLoadingPrev = false;
+    this.loading = false;
+  }
+
+  private async locatePlayingViaCursorManual(fromTap: boolean): Promise<void> {
+    if (!this.playingCtrl.hasTarget() || this.playingCtrl.target.aid <= 0 || this.playingLocating) {
+      return;
+    }
+    if (this.sortBy === 'stow') {
+      this.sortBy = 'pubdate';
+    }
+    const reqSeq: number = ++this.videoReqSeq;
+    this.playingLocating = true;
+    const outcome: UpSpaceCursorLocateOutcome = await this.playingCtrl.fetchCursorLocatedWindow(
+      this.param.mid, this.sortBy, this.sortBy === 'pubdate' ? this.playingCtrl.initialPage1Videos : [],
+      this.videosTotalCount, () => reqSeq === this.videoReqSeq
+    );
+    this.playingLocating = false;
+    if (this.pageDisposed || reqSeq !== this.videoReqSeq) {
+      return;
+    }
+    if (outcome.ok) {
+      this.applyCursorLocateOutcome(outcome);
+      this.playingCtrl.userTouchedVideoList = false;
+      this.scheduleAutoLocatePlaying('video', false, fromTap);
+    } else {
+      if (fromTap) {
+        Toast.info('当前视频未在该 UP 主公开投稿列表中');
+      }
+      this.syncLocatePillVisibility();
+    }
+  }
+
+  private async loadPrevCursorVideos(): Promise<void> {
+    if (!this.videosHasPrev || this.videosLoadingPrev || this.loading) {
+      return;
+    }
+    const reqSeq: number = this.videoReqSeq;
+    this.videosLoadingPrev = true;
+    const res: UpSpaceCursorPrevOutcome = await this.playingCtrl.fetchCursorPrevPage(
+      this.param.mid, this.sortBy, this.videos, () => reqSeq === this.videoReqSeq
+    );
+    this.videosLoadingPrev = false;
+    if (this.pageDisposed || reqSeq !== this.videoReqSeq) {
+      return;
+    }
+    if (!res.ok) {
+      Toast.err('加载更新投稿失败，请重试');
+      return;
+    }
+    this.videos = res.items;
+    this.videosHasPrev = res.hasPrev;
+    if (res.addedCount > 0) {
+      const leading: number = resolveUpSpaceVideoLeadingCount(this.collections.length > 0, this.videosHasPrev);
+      this.playingCtrl.schedulePostPrependScroll(res.addedCount, this.videoCols(), leading, this.videoScroller, () => {
+        this.syncLocatePillVisibility();
+      });
+    } else {
+      this.syncLocatePillVisibility();
+    }
+  }
+
+  private resetBackToLatestVideos(): void {
+    if (this.sortBy === 'pubdate' && this.searchKeyword.trim() === '' && this.playingCtrl.initialPage1Videos.length > 0) {
+      this.videoReqSeq += 1;
+      this.playingCtrl.resetCursorMode();
+      this.videosHasPrev = false;
+      this.videosLoadingPrev = false;
+      this.videos = this.playingCtrl.initialPage1Videos.slice();
+      this.lastRawVideoAid = this.videos.length > 0 ? this.videos[this.videos.length - 1].aid : 0;
+      this.pageNum = 2;
+      this.videosHasMore = this.videosTotalCount <= 0 || this.videos.length < this.videosTotalCount;
+      this.resetTabScroller('video');
+      this.syncLocatePillVisibility();
+      return;
+    }
+    void this.loadVideos(true);
+  }
+
+  private onLocatePlayingPillTap(): void {
+    if (this.playingLocating) {
+      return;
+    }
+    if (this.mainTab === 'collection' && this.activeCollection !== null) {
+      this.playingCtrl.userTouchedColList = false;
+      this.executeLocatePlayingInTab('collection', true, true);
+    } else if (this.mainTab === 'video') {
+      this.playingCtrl.userTouchedVideoList = false;
+      if (this.videoCollectionFilter !== null ||
+        findUpSpacePlayingVideoIndex(this.videos, this.playingTargetBvid, this.playingCtrl.target.aid) >= 0) {
+        this.executeLocatePlayingInTab('video', true, true);
+      } else {
+        void this.locatePlayingViaCursorManual(true);
+      }
     }
   }
 
@@ -506,8 +701,22 @@ export struct UpSpacePage {
       if (this.videosSearchStale && this.videoCollectionFilter === null) {
         this.videosSearchStale = false;
         void this.loadVideos(true);
+      } else if (!this.playingCtrl.initialVideoLocateDone && !this.loading && this.videoCollectionFilter === null &&
+        this.playingCtrl.hasTarget()) {
+        if (findUpSpacePlayingVideoIndex(this.videos, this.playingTargetBvid, this.playingCtrl.target.aid) >= 0) {
+          this.scheduleAutoLocatePlaying('video', false, false);
+        } else if (this.playingCtrl.shouldAttemptCursorLocate(
+          this.videos,
+          this.videosHasMore,
+          this.sortBy,
+          this.searchKeyword,
+          false
+        )) {
+          void this.locatePlayingViaCursorManual(false);
+        }
       }
     }
+    this.syncLocatePillVisibility();
   }
 
   private selectMainTab(id: string): void {
@@ -519,10 +728,14 @@ export struct UpSpacePage {
     if (this.mainTab === id) {
       if (id === 'collection' && this.activeCollection !== null) {
         this.activeCollection = null;
+        this.playingCtrl.colDetailVisibleStart = -1;
+        this.playingCtrl.colDetailVisibleEnd = -1;
+        this.syncLocatePillVisibility();
       }
       return;
     }
     this.mainTab = id;
+    this.syncLocatePillVisibility();
     if (shouldResetUpSpaceTabOnSwitch(this.isSpaceImmersiveActive(), this.mainTabsDocked)) {
       this.resetTabScroller(id);
     }
@@ -601,13 +814,49 @@ export struct UpSpacePage {
       return;
     }
     const vPage: UpVideosPage = res[1];
+    if (this.sortBy === 'pubdate' && this.searchKeyword.trim() === '' && vPage.ok) {
+      this.playingCtrl.cachePage1(vPage.items);
+    }
+    if (this.mainTab === 'video' && this.videoCollectionFilter === null &&
+      this.playingCtrl.shouldAttemptCursorLocate(
+        vPage.items,
+        vPage.ok && vPage.hasMore,
+        this.sortBy,
+        this.searchKeyword,
+        false
+      )) {
+      const outcome: UpSpaceCursorLocateOutcome = await this.playingCtrl.fetchCursorLocatedWindow(
+        this.param.mid,
+        this.sortBy,
+        vPage.items,
+        vPage.totalCount,
+        () => reqSeq === this.videoReqSeq
+      );
+      if (this.pageDisposed || reqSeq !== this.videoReqSeq) {
+        return;
+      }
+      if (outcome.ok) {
+        this.applyCursorLocateOutcome(outcome);
+        this.scheduleAutoLocatePlaying('video', false, false);
+        return;
+      }
+    }
     this.videos = vPage.items;
     this.videosTotalCount = vPage.totalCount;
     this.lastRawVideoAid = vPage.lastAid;
+    this.playingCtrl.resetCursorMode();
+    this.videosHasPrev = false;
+    this.videosLoadingPrev = false;
     this.videosHasMore = vPage.ok && vPage.hasMore && (vPage.totalCount <= 0 || vPage.items.length < vPage.totalCount);
     this.videosLoadingMore = false;
     this.pageNum = 2;
     this.loading = false;
+    if (this.mainTab === 'video' && this.videoCollectionFilter === null &&
+      findUpSpacePlayingVideoIndex(vPage.items, this.playingTargetBvid, this.playingCtrl.target.aid) >= 0) {
+      this.scheduleAutoLocatePlaying('video', false, false);
+    } else {
+      this.syncLocatePillVisibility();
+    }
   }
 
   private refreshInfoIfNeededOnShown(): void {
@@ -967,10 +1216,13 @@ export struct UpSpacePage {
       this.videoFilterSubscribed = false;
       this.videoFilterSubPending = false;
       this.videoFilterSubSyncSeq += 1;
+      this.playingCtrl.videoVisibleStart = -1;
+      this.playingCtrl.videoVisibleEnd = -1;
       if (this.videosSearchStale) {
         this.videosSearchStale = false;
         void this.loadVideos(true);
       }
+      this.syncLocatePillVisibility();
       return;
     }
     if (
@@ -982,7 +1234,10 @@ export struct UpSpacePage {
     }
     this.videoCollectionFilter = col;
     this.videoFilterOrder = 'default';
+    this.playingCtrl.videoVisibleStart = -1;
+    this.playingCtrl.videoVisibleEnd = -1;
     this.primeSeasonSubscribeState('filter', col);
+    this.syncLocatePillVisibility();
     void this.loadVideoFilterCollection(true);
   }
 
@@ -1066,6 +1321,7 @@ export struct UpSpacePage {
     if (!reset) {
       this.lastAutoLoadMs['video'] = Date.now();
     }
+    this.syncLocatePillVisibility();
   }
 
   private openCollectionDetail(col: UpCollectionItem): void {
@@ -1275,12 +1531,57 @@ export struct UpSpacePage {
       this.colDetailTotal = pageRes.totalCount;
     }
     if (reset) {
-      this.colDetailVideos = pageRes.items;
-      this.colDetailHasMore = pageRes.hasMore;
-      if (pageRes.items.length > 0 || pageRes.hasMore) {
-        this.colDetailPageNum = 2;
+      let nextItems: VideoCardItem[] = pageRes.items;
+      let nextHasMore: boolean = pageRes.hasMore;
+      let nextPageNum: number = (pageRes.items.length > 0 || pageRes.hasMore) ? 2 : 1;
+      let colFoundPlaying: boolean = false;
+      const shouldLocateInCol: boolean = !this.playingCtrl.initialColLocateDone &&
+        this.playingCtrl.hasTarget() &&
+        this.mainTab === 'collection';
+      if (shouldLocateInCol) {
+        const initColId: number = this.param.initialCollectionId !== undefined ? Math.floor(this.param.initialCollectionId) : 0;
+        if (initColId > 0 && initColId === target.id && nextHasMore) {
+          const prefetched: UpSpaceColPrefetchOutcome = await this.playingCtrl.prefetchCollectionPagesForLocate(
+            this.param.mid,
+            target.id,
+            target.kind,
+            this.colDetailOrder === 'reverse',
+            this.rawUpName(),
+            this.upFaceUrl(),
+            nextItems,
+            nextHasMore,
+            this.colDetailTotal,
+            () => reqSeq === this.colDetailReqSeq
+          );
+          if (this.pageDisposed || reqSeq !== this.colDetailReqSeq) {
+            return;
+          }
+          nextItems = prefetched.items;
+          nextHasMore = prefetched.hasMore;
+          nextPageNum = prefetched.nextPageNum;
+          if (prefetched.totalCount > 0) {
+            this.colDetailTotal = prefetched.totalCount;
+          }
+          colFoundPlaying = prefetched.found;
+        } else {
+          colFoundPlaying = findUpSpacePlayingVideoIndex(nextItems, this.playingTargetBvid, this.playingCtrl.target.aid) >= 0;
+        }
       }
-      this.syncSeasonSubscribeState('detail', target, pageRes.items.length > 0 ? pageRes.items[0] : null);
+      this.colDetailVideos = nextItems;
+      this.colDetailHasMore = nextHasMore;
+      this.colDetailPageNum = nextPageNum;
+      this.syncSeasonSubscribeState('detail', target, nextItems.length > 0 ? nextItems[0] : null);
+      this.colDetailLoading = false;
+      this.colDetailLoadingMore = false;
+      if (nextItems.length > 0) {
+        void WatchProgressSync.ensureCloudSyncedForCards(nextItems);
+      }
+      if (colFoundPlaying) {
+        this.scheduleAutoLocatePlaying('collection', false, false);
+      } else {
+        this.syncLocatePillVisibility();
+      }
+      return;
     } else {
       const seen: Set<string> = new Set<string>();
       const merged: VideoCardItem[] = [];
@@ -1310,6 +1611,7 @@ export struct UpSpacePage {
     if (!reset) {
       this.lastAutoLoadMs['collection'] = Date.now();
     }
+    this.syncLocatePillVisibility();
   }
 
   private videoCols(): number {
@@ -1758,11 +2060,38 @@ export struct UpSpacePage {
     if (reset) {
       this.pageNum = 1;
       this.lastRawVideoAid = 0;
+      this.playingCtrl.resetCursorMode();
+      this.videosHasPrev = false;
+      this.videosLoadingPrev = false;
       this.videosHasMore = false;
       this.videosLoadingMore = false;
       this.loading = true;
     } else {
       this.videosLoadingMore = true;
+      if (this.playingCtrl.videosCursorMode) {
+        const nextOut: UpSpaceCursorNextOutcome = await this.playingCtrl.fetchCursorNextPage(
+          this.param.mid,
+          this.sortBy,
+          this.videos,
+          this.lastRawVideoAid,
+          () => reqSeq === this.videoReqSeq
+        );
+        if (this.pageDisposed || reqSeq !== this.videoReqSeq) {
+          return;
+        }
+        if (!nextOut.ok) {
+          this.autoLoadCooldownUntil['video'] = Date.now() + 3000;
+          Toast.err('加载更多投稿失败，请重试');
+        } else {
+          this.videos = nextOut.items;
+          this.lastRawVideoAid = nextOut.lastAid;
+          this.videosHasMore = nextOut.hasMore;
+        }
+        this.videosLoadingMore = false;
+        this.lastAutoLoadMs['video'] = Date.now();
+        this.syncLocatePillVisibility();
+        return;
+      }
     }
     const prevLastAid: number = reset ? 0 : (this.lastRawVideoAid > 0
       ? this.lastRawVideoAid
@@ -1795,6 +2124,9 @@ export struct UpSpacePage {
     this.lastRawVideoAid = vPage.lastAid;
     if (reset) {
       this.videos = vPage.items;
+      if (this.sortBy === 'pubdate' && this.searchKeyword.trim() === '') {
+        this.playingCtrl.cachePage1(vPage.items);
+      }
       this.videosHasMore = vPage.hasMore && (this.videosTotalCount <= 0 || this.videos.length < this.videosTotalCount);
       if (vPage.items.length > 0 || vPage.hasMore) {
         this.pageNum = 2;
@@ -1828,6 +2160,7 @@ export struct UpSpacePage {
     if (!reset) {
       this.lastAutoLoadMs['video'] = Date.now();
     }
+    this.syncLocatePillVisibility();
   }
 
   private isSelfSpace(): boolean {
@@ -2284,6 +2617,7 @@ export struct UpSpacePage {
       this.resetInactiveTabScrollers();
     }
     this.lastOuterY = y;
+    this.syncLocatePillVisibility();
   }
 
   private spacePillBg(selected: boolean, legacyBg: ResourceColor): ResourceColor {
@@ -2718,6 +3052,7 @@ export struct UpSpacePage {
             flatPadV: this.upVideoListBox().flatPadV,
             entered: true,
             showWatchProgress: attachPlaylist,
+            isPlayingHighlight: this.isCardPlayingHighlight(row.items[0]),
             onOpen: (v: VideoCardItem) => {
               if (attachPlaylist) {
                 const list: VideoCardItem[] = this.resolveVideoList(mode);
@@ -2745,6 +3080,7 @@ export struct UpSpacePage {
                   flatPadV: this.upVideoListBox().flatPadV,
                   entered: true,
                   showWatchProgress: attachPlaylist,
+                  isPlayingHighlight: this.isCardPlayingHighlight(item),
                   onOpen: (v: VideoCardItem) => {
                     if (attachPlaylist) {
                       const list: VideoCardItem[] = this.resolveVideoList(mode);
@@ -2973,6 +3309,23 @@ export struct UpSpacePage {
             })
           }
         } else {
+          if (this.videosHasPrev) {
+            ListItem() {
+              UpSpaceCursorLoadPrevBar({
+                loading: this.videosLoadingPrev,
+                immersiveActive: this.isSpaceImmersiveActive(),
+                continuous: this.upVideoListBox().continuous,
+                headerPadH: this.upVideoListBox().headerPadH,
+                onLoadPrev: () => {
+                  void this.loadPrevCursorVideos();
+                },
+                onBackLatest: () => {
+                  this.resetBackToLatestVideos();
+                }
+              })
+            }
+          }
+
           this.videoListContent('all', false)
 
           ListItem() {
@@ -3213,6 +3566,17 @@ export struct UpSpacePage {
       const h: number = Number(newVal.height ?? 0);
       if (Number.isFinite(h) && h > 0) {
         this.videoViewH = h;
+      }
+    })
+    .onScrollIndex((start: number, end: number) => {
+      this.playingCtrl.videoVisibleStart = start;
+      this.playingCtrl.videoVisibleEnd = end;
+      this.syncLocatePillVisibility();
+    })
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.playingCtrl.userTouchedVideoList = true;
+        this.playingCtrl.clearTimers();
       }
     })
     .onReachEnd(() => {
@@ -4174,6 +4538,9 @@ export struct UpSpacePage {
                 Haptics.soft();
                 this.collectionDescSelecting = false;
                 this.activeCollection = null;
+                this.playingCtrl.colDetailVisibleStart = -1;
+                this.playingCtrl.colDetailVisibleEnd = -1;
+                this.syncLocatePillVisibility();
               })
 
               Text(this.activeCollection.title)
@@ -4584,6 +4951,19 @@ export struct UpSpacePage {
       const h: number = Number(newVal.height ?? 0);
       if (Number.isFinite(h) && h > 0) {
         this.collectionViewH = h;
+      }
+    })
+    .onScrollIndex((start: number, end: number) => {
+      if (this.activeCollection !== null) {
+        this.playingCtrl.colDetailVisibleStart = start;
+        this.playingCtrl.colDetailVisibleEnd = end;
+        this.syncLocatePillVisibility();
+      }
+    })
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down && this.activeCollection !== null) {
+        this.playingCtrl.userTouchedColList = true;
+        this.playingCtrl.clearTimers();
       }
     })
     .onReachEnd(() => {
@@ -5121,6 +5501,20 @@ export struct UpSpacePage {
           }
         })
 
+        if (this.locatePillVisible) {
+          UpSpaceLocatePlayingPill({
+            locating: this.playingLocating,
+            onLocate: () => {
+              this.onLocatePlayingPillTap();
+            }
+          })
+            .position({
+              right: resolvePagePad(this.winWidthVp),
+              bottom: this.tabBottomSafeHeight() + 6
+            })
+            .zIndex(12)
+        }
+
         Row()
           .width(0)
           .height(0)
@@ -5154,6 +5548,7 @@ export struct UpSpacePage {
       this.blocked = PrefsStore.isBlockedUp(this.param.mid);
       this.syncCachedAccountBlockState();
       this.refreshInfoIfNeededOnShown();
+      this.onLivePlayingSourceChange();
     })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
@@ -5167,6 +5562,9 @@ export struct UpSpacePage {
       }
       if (this.mainTab === 'collection' && this.activeCollection !== null) {
         this.activeCollection = null;
+        this.playingCtrl.colDetailVisibleStart = -1;
+        this.playingCtrl.colDetailVisibleEnd = -1;
+        this.syncLocatePillVisibility();
         return true;
       }
       return false;

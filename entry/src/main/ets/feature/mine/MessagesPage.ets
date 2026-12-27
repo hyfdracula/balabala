@@ -28,6 +28,13 @@ import {
   CommentPicStrip,
   pickAndUploadCommentPics
 } from '../../common/CommentPicHelper';
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  CommentComposerFieldSpec,
+  resolveCommentComposerFieldSpec,
+  resolveCommentSendGlassActive
+} from '../../common/CommentSendGlassPolicy';
+import { CommentSendGlassButton } from '../../common/CommentSendGlassUi';
 import { EmoteRichInput, EmoteRichInputController } from '../../common/EmoteRichInput';
 import { FoldableCommentText } from '../../common/FoldableCommentText';
 import { Format } from '../../common/Format';
@@ -400,6 +407,7 @@ export struct MessagesPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink(StorageKeys.GLASS_SHEET_ON) glassSheetOn: boolean = GLASS_SHEET_ON_DEFAULT;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -2217,7 +2225,8 @@ export struct MessagesPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.pal.surface2)
+        .backgroundColor(this.threadFieldSpec().bgColor)
+        .border(this.threadFieldBorder())
         .onClick(() => {
           Haptics.tick();
           if (this.threadMentionQuery !== null) {
@@ -2241,7 +2250,8 @@ export struct MessagesPage {
         .borderRadius(17)
         .backgroundColor(this.isThreadMentionPickerVisible()
           ? resolveCommentMentionSoftColor(this.themeDark, this.pal.accentSoft)
-          : this.pal.surface2)
+          : this.threadFieldSpec().bgColor)
+        .border(this.isThreadMentionPickerVisible() ? { width: 0, color: Color.Transparent } : this.threadFieldBorder())
         .onClick(() => {
           this.handleThreadMentionButtonTap();
         })
@@ -2254,7 +2264,8 @@ export struct MessagesPage {
         .width(34)
         .height(34)
         .borderRadius(17)
-        .backgroundColor(this.threadPics.length > 0 ? this.pal.accentSoft : this.pal.surface2)
+        .backgroundColor(this.threadPics.length > 0 ? this.pal.accentSoft : this.threadFieldSpec().bgColor)
+        .border(this.threadPics.length > 0 ? { width: 0, color: Color.Transparent } : this.threadFieldBorder())
         .onClick(() => {
           Haptics.tap();
           void this.pickThreadPics();
@@ -2269,6 +2280,8 @@ export struct MessagesPage {
           minHeightVal: 36,
           maxHeightVal: 108,
           fontSizeVal: Tokens.fsBody,
+          bgColorVal: this.threadFieldSpec().bgColor,
+          borderOpts: this.threadFieldBorder(),
           borderRadiusVal: 18,
           padLeft: 12,
           padRight: 12,
@@ -2299,14 +2312,16 @@ export struct MessagesPage {
         })
           .layoutWeight(1)
 
-        Text('发送')
-          .fontSize(Tokens.fsCaption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.pal.accent)
-          .onClick(() => { this.submitThreadReply(); })
+        CommentSendGlassButton({
+          hasContent: this.threadDraft.trim() !== '' || this.threadPics.length > 0,
+          padH: 14,
+          padV: 8,
+          fontSizeVal: Tokens.fsCaption,
+          onSend: () => {
+            this.submitThreadReply();
+          }
+        })
+          .id('msg_thread_send_btn')
       }
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
@@ -2331,6 +2346,21 @@ export struct MessagesPage {
     .clip(popup)
     .onClick(() => {
     })
+  }
+
+  private threadFieldSpec(): CommentComposerFieldSpec {
+    const active: boolean = resolveCommentSendGlassActive(
+      this.hdsOn,
+      this.materialQuality,
+      this.glassCommentOn,
+      this.commentSendImmersive
+    );
+    return resolveCommentComposerFieldSpec(active, this.themeDark, this.glassStrength, this.pal.surface2);
+  }
+
+  private threadFieldBorder(): BorderOptions {
+    const spec: CommentComposerFieldSpec = this.threadFieldSpec();
+    return { width: spec.borderWidth, color: spec.borderColor };
   }
 
   private threadCommentSpacing(): FlatCommentSpacingMetrics {

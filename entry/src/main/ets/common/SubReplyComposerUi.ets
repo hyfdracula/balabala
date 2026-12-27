@@ -1,3 +1,8 @@
+import {
+  COMMENT_SEND_IMMERSIVE_DEFAULT,
+  SubReplyFabGlassSpec,
+  resolveSubReplyFabGlassSpec
+} from './CommentSendGlassPolicy';
 import { Haptics } from './Haptics';
 import { GLASS_COMMENT_ON_DEFAULT, Mat, resolveRegionGlassActive } from './Mat';
 import { StorageKeys } from './StorageKeys';
@@ -91,6 +96,7 @@ export struct SubReplyFloatingFab {
 
   @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.GLASS_COMMENT_ON) glassCommentOn: boolean = GLASS_COMMENT_ON_DEFAULT;
+  @StorageLink(StorageKeys.COMMENT_SEND_IMMERSIVE) commentSendImmersive: boolean = COMMENT_SEND_IMMERSIVE_DEFAULT;
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
@@ -100,6 +106,17 @@ export struct SubReplyFloatingFab {
 
   private isFabGlassOn(): boolean {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
+  }
+
+  private enhancedFabSpec(): SubReplyFabGlassSpec {
+    return resolveSubReplyFabGlassSpec(
+      this.commentSendImmersive,
+      this.isFabGlassOn(),
+      this.themeDark,
+      this.materialQuality,
+      this.glassStrength,
+      this.usePlayerGlassTier ? this.playerGlassTier : 'stable'
+    );
   }
 
   private orbSize(): number {
@@ -119,6 +136,17 @@ export struct SubReplyFloatingFab {
   private orbEffect(): BackgroundEffectOptions | undefined {
     if (!this.isFabGlassOn()) {
       return undefined;
+    }
+    const spec: SubReplyFabGlassSpec = this.enhancedFabSpec();
+    if (spec.enhanced) {
+      return {
+        radius: spec.blurRadius,
+        saturation: spec.blurSaturation,
+        brightness: spec.blurBrightness,
+        color: spec.blurTintColor,
+        adaptiveColor: AdaptiveColor.DEFAULT,
+        policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+      };
     }
     const isSoft: boolean = this.materialQuality === 'soft';
     const base: BackgroundEffectOptions = Mat.glassEffect(
@@ -142,6 +170,13 @@ export struct SubReplyFloatingFab {
 
   private orbBorder(): BorderOptions {
     if (this.isFabGlassOn()) {
+      const spec: SubReplyFabGlassSpec = this.enhancedFabSpec();
+      if (spec.enhanced) {
+        return {
+          width: spec.borderWidth,
+          color: spec.borderColor
+        };
+      }
       return {
         width: 1,
         color: this.themeDark ? '#4DFFFFFF' : '#D9FFFFFF'
@@ -154,6 +189,15 @@ export struct SubReplyFloatingFab {
   }
 
   private orbShadow(): ShadowOptions {
+    const spec: SubReplyFabGlassSpec = this.enhancedFabSpec();
+    if (spec.enhanced) {
+      return {
+        radius: spec.shadowRadius,
+        color: spec.shadowColor,
+        offsetX: 0,
+        offsetY: spec.shadowOffsetY
+      };
+    }
     return {
       radius: 18,
       color: this.themeDark ? '#66000000' : '#261C2C4D',

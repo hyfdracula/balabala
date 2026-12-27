@@ -6,6 +6,8 @@
  * - 内置 4 套场景预设与全字段安全归一化，确保任意异常输入或旧版配置平滑迁移。
  */
 
+import { PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP } from './PlayerStatusBarPolicy';
+
 export type ControlSlotPlacement = 'auto' | 'top' | 'bottom' | 'hidden';
 export type ControlChromeStyle = 'pill' | 'minimal';
 export type DanmakuCountPlacement = 'auto' | 'top' | 'hidden';
@@ -588,10 +590,14 @@ export function resolveLiveFsTopPad(
   isLandscapeFs: boolean,
   topInset: number,
   layout: PlayerControlLayoutConfig,
-  isWideSplit: boolean = false
+  isWideSplit: boolean = false,
+  hideStatusBar: boolean = false
 ): number {
   const safeTopInset: number = Number.isFinite(topInset) && topInset > 0 ? Math.ceil(topInset) : 0;
   if (!isFullscreen) {
+    if (hideStatusBar) {
+      return PLAYER_HIDDEN_BAR_TOP_CTRL_PAD_VP;
+    }
     return isWideSplit ? Math.max(6, safeTopInset + 6) : 6;
   }
   if (isLandscapeFs) {

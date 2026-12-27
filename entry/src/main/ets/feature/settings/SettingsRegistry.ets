@@ -92,7 +92,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '顶部频道标签自定义、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含原生无阻滑屏与卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论折叠与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含原生无阻滑屏与卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论发送按钮光感、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
   },
@@ -336,9 +336,21 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_glass',
-    title: '播放画面控制按钮、信息区、通透反色档次与发弹幕界面光感',
+    title: '播放画面控制按钮、信息区、通透反色档次、发弹幕与评论发送按钮光感',
     subtitle: '外观与显示 → 高级视觉与光感 → 播放界面光感',
-    keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 反色 自动反色 浅色反色 通透 不通透 档次 档次选择 稳态高对比 均衡通透 极致纯透 零赋色 折射 竖屏 Story 信息区 实时反射 发布按钮 发弹幕 发射弹幕 直播弹幕 弹幕界面 玻璃材质 毛玻璃 功耗',
+    keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 反色 自动反色 浅色反色 通透 不通透 档次 档次选择 稳态高对比 均衡通透 极致纯透 零赋色 折射 竖屏 Story 信息区 实时反射 发布按钮 发弹幕 发射弹幕 直播弹幕 弹幕界面 评论发送 发送评论 评论按钮 玻璃材质 毛玻璃 功耗',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'player_glass',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_comment_send_immersive',
+    title: '评论区发送按钮沉浸光感（评论发送按钮 / 输入栏 / 播放页发评论圆钮）',
+    simpleTitle: '评论区发送按钮沉浸光感',
+    subtitle: '外观与显示 → 高级视觉与光感（同步位于 动态与评论 → 评论区显示与交互）',
+    keywords: '评论 评论区 发送按钮 发送评论 发评论 写评论 底部按钮 底部发送按钮 评论发送按钮 沉浸光感 光感 液态玻璃 玻璃按钮 毛玻璃 楼中楼 回复按钮 悬浮按钮 发评圆钮 播放页评论 竖屏评论 动态评论 专栏评论',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'player_glass',
@@ -631,6 +643,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_hide_status_bar',
+    title: '播放页隐藏顶部状态栏（短屏/折叠屏显示更多评论）',
+    simpleTitle: '播放页隐藏顶部状态栏',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '隐藏状态栏 隐藏顶部状态栏 顶部状态栏 状态栏 播放页状态栏 视频页状态栏 直播状态栏 评论区 更多评论 评论更多 顶格 贴顶 短屏 折叠屏 Pura X 沉浸状态栏 腾出空间',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'hide_status_bar',
     basic: true,
     simpleId: 'play_settings'
   },

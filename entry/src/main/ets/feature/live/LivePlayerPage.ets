@@ -174,6 +174,7 @@ import {
   geoIsPortraitVideo,
   geoIsWideSplitLayout,
   geoLiveFsClockFloatingEdges,
+  geoPlayerStageTopSpacerHeight,
   geoPortraitStageHeight,
   geoResolveSplitDragStep,
   geoSplitStageWidth,
@@ -193,6 +194,7 @@ import {
   resolveAutoRotateMode
 } from '../player/PlayerModels';
 import { playerResolveEffectivePortraitFs } from '../player/PlayerFsOrientSwitchRules';
+import { shouldHidePlayerStatusBarScope } from '../player/PlayerStatusBarPolicy';
 import {
   AUTO_ROTATE_FOLD_SUPPRESS_MS,
   AUTO_ROTATE_MANUAL_SUPPRESS_MS,
@@ -360,7 +362,7 @@ export struct LivePlayerPage {
 
   @StorageLink('topInset') @Watch('onSystemInsetsChange') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onSystemInsetsChange') bottomInset: number = 20;
-  @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
+  @StorageLink(StorageKeys.CUTOUT_BOUNDS_VP) @Watch('onCutoutBoundsChange') cutoutBoundsVp: string = SafeArea.getCutoutBoundsVp();
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
@@ -382,6 +384,7 @@ export struct LivePlayerPage {
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
+  @StorageLink(StorageKeys.PLAYER_HIDE_STATUS_BAR) @Watch('onHideStatusBarSettingChange') playerHideStatusBar: boolean = PrefsStore.settings().playerHideStatusBar;
   @StorageLink(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT) @Watch('onLandscapeFsFillKeepFitChange') playerLandscapeFsFillKeepFit: boolean = PrefsStore.settings().playerLandscapeFsFillKeepFit;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -414,7 +417,9 @@ export struct LivePlayerPage {
     carDisplayActive: SafeArea.isCarLargeScreenActive(),
     dualSettingOn: false,
     hasCommentsTab: false,
-    wideSplitRatio: PrefsStore.settings().playerWideSplitRatio
+    wideSplitRatio: PrefsStore.settings().playerWideSplitRatio,
+    hideStatusBar: PrefsStore.settings().playerHideStatusBar,
+    cutout: parseCutoutSnapshot(SafeArea.getCutoutBoundsVp())
   });
   @State private controlsVisible: boolean = true;
   @State private screenLocked: boolean = false;
@@ -511,6 +516,7 @@ export struct LivePlayerPage {
   private liveWs: LiveWsClient | null = null;
   private readonly sessionScope: PlayerSessionScope = new PlayerSessionScope();
   private readonly darkBarToken: string = SafeArea.newDarkToken('live_player_bar');
+  private readonly statusBarHiddenToken: string = SafeArea.newDarkToken('live_player_sbh');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('live_player_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('live_player_kso');
   private readonly playerOrientToken: string = SafeArea.newDarkToken('live_player_orient');
@@ -741,8 +747,46 @@ export struct LivePlayerPage {
       dragStageWidthVp: this.splitDragStageW,
       audioOnlyMode: this.audioOnlyMode,
       aspectMode: this.aspectMode,
-      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive,
+      hideStatusBar: this.playerHideStatusBar
     };
+  }
+
+  private syncLiveStatusBarHiddenScope(): void {
+    const active: boolean = shouldHidePlayerStatusBarScope({
+      settingEnabled: this.playerHideStatusBar,
+      pageActive: this.pageActive,
+      pageDisposed: this.pageDisposed,
+      popCommitted: this.popCommitted,
+      appBackgrounded: this.appInBackground,
+      enteringPip: this.pipCtrl.isEnteringPip(),
+      openingInAppPip: false,
+      exitingToMiniWindow: this.exitingToMiniWindow
+    });
+    if (active) {
+      SafeArea.enterStatusBarHidden(this.statusBarHiddenToken);
+    } else {
+      SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
+    }
+  }
+
+  private onHideStatusBarSettingChange(): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    this.syncLiveStatusBarHiddenScope();
+    if (!this.isFullscreen && !this.isFullscreenTransitionBusy()) {
+      this.syncStageDimensions();
+      this.refreshLivePanelMetrics(false);
+    }
+  }
+
+  private onCutoutBoundsChange(): void {
+    if (this.pageDisposed || !this.pageActive || !this.playerHideStatusBar || this.isFullscreen ||
+      this.isFullscreenTransitionBusy()) {
+      return;
+    }
+    this.refreshLivePanelMetrics(false);
   }
 
   private onWideSplitRatioChange(): void {
@@ -863,7 +907,8 @@ export struct LivePlayerPage {
       this.isLandscapeFullscreen(),
       this.liveTopSafeInsetVp(),
       this.liveLayout(),
-      this.isWideSplitLayout()
+      this.isWideSplitLayout(),
+      this.playerHideStatusBar
     );
   }
 
@@ -874,7 +919,8 @@ export struct LivePlayerPage {
       this.isWideSplitLayout(),
       this.topInset,
       this.danmakuTopSafePad(),
-      this.effectiveStageH()
+      this.effectiveStageH(),
+      this.playerHideStatusBar
     );
   }
 
@@ -1277,7 +1323,9 @@ export struct LivePlayerPage {
       wideSplitRatio: this.playerWideSplitRatio,
       dragStageWidthVp: this.splitDragStageW,
       aspectMode: this.aspectMode,
-      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive
+      nonFsFillAdaptiveEnabled: this.playerNonFsFillAdaptive,
+      hideStatusBar: this.playerHideStatusBar,
+      cutout: parseCutoutSnapshot(this.cutoutBoundsVp)
     });
     if (!playerPanelMetricsEqual(this.livePanelMetrics, next)) {
       this.livePanelMetrics = next;
@@ -1507,6 +1555,8 @@ export struct LivePlayerPage {
     }
     SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : this.livePanelSurfaceBg(), false);
     this.reconcileForegroundLayout(false);
+    this.syncLiveStatusBarHiddenScope();
+    SafeArea.syncImmersiveBarsNow();
     if (fgPipAction === 'none') {
       this.syncGravitySensorWatch();
       this.syncAutoSystemPiP();
@@ -4011,6 +4061,7 @@ export struct LivePlayerPage {
       void SafeArea.releasePlayerPortraitLock();
     }
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
   }
 
@@ -4092,6 +4143,7 @@ export struct LivePlayerPage {
     }
     this.aspectMode = playerResolveDefaultAspectMode(geoIsPortraitVideo(this.videoW, this.videoH));
     SafeArea.enterDarkSurface(this.darkBarToken);
+    this.syncLiveStatusBarHiddenScope();
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     Adaptive.refreshFromWindow(true);
     this.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
@@ -5170,10 +5222,10 @@ export struct LivePlayerPage {
     NavDestination() {
       Stack({ alignContent: Alignment.TopStart }) {
       Column() {
-        // 状态栏黑色顶衬（竖屏避让系统状态栏不遮挡直播画面；全屏/宽屏左右分栏时无缝收拢为 0）
+        // 状态栏黑色顶衬（竖屏避让系统状态栏不遮挡直播画面；全屏/宽屏左右分栏/隐藏顶部状态栏时无缝收拢为 0）
         Row()
           .width('100%')
-          .height((this.isFullscreen || this.isWideSplitLayout()) ? 0 : this.topInset)
+          .height(geoPlayerStageTopSpacerHeight(this.viewportSnapshot()))
           .backgroundColor('#000000')
 
         Flex({
@@ -6202,7 +6254,7 @@ export struct LivePlayerPage {
           stageWidth: this.splitStageWidth(),
           winWidth: this.winWidthVp,
           winHeight: this.winHeightVp,
-          topInset: this.topInset,
+          topInset: this.livePanelMetrics.topInset,
           themeDark: this.themeDark,
           isDefaultRatio: this.playerWideSplitRatio <= 0,
           resolveDragStep: (startW: number, dx: number, hasLeft: boolean): SplitDragStepResult => {
@@ -6305,6 +6357,7 @@ export struct LivePlayerPage {
       refreshSystemAiHdrOnForeground(shownCfg.sdrFullColorMode);
       this.syncColorDisplayState();
       SafeArea.enterDarkSurface(this.darkBarToken);
+      this.syncLiveStatusBarHiddenScope();
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
       if (AvPlayerController.isAppInBackground()) {
         Adaptive.refreshFromWindow(true);
@@ -6379,6 +6432,7 @@ export struct LivePlayerPage {
       }
       void SafeArea.releasePlayerPortraitLock();
       SafeArea.leaveWideGamut(this.wideGamutToken);
+      SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       this.syncKeepScreenOn(false);
       this.syncFsStatusTimer();
