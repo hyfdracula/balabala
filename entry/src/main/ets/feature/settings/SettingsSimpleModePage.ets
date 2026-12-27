@@ -144,6 +144,7 @@ export struct SettingsSimpleModePage {
     if (id === 'cache_quality') { return $r('sys.symbol.play_square'); }
     if (id === 'cache_save_gallery') { return $r('sys.symbol.picture_on_square'); }
     if (id === 'offline_play_list') { return $r('sys.symbol.list_bullet'); }
+    if (id === 'image_save_location') { return $r('sys.symbol.folder'); }
     if (id === 'quick_fav') { return $r('sys.symbol.star_fill'); }
     if (id === 'exit_confirm') { return $r('sys.symbol.exclamationmark_circle_fill'); }
     if (id === 'clear_cache') { return $r('sys.symbol.trash'); }

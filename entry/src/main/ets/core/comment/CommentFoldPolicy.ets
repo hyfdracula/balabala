@@ -104,6 +104,84 @@ export function resolveCommentFoldToggleLabel(expanded: boolean): string {
   return expanded ? '收起' : '展开全文';
 }
 
+export interface CommentOverflowFastFitInput {
+  foldLines: number;
+  widthVp: number;
+  fontSizeVal: number;
+  fontScale: number;
+  uiScale: number;
+  prefixText: string;
+  content: string;
+  jumpLinksCount: number;
+}
+
+/**
+ * 保守数学下界快筛：判断评论正文是否有任何可能达到或超出 `foldLines` 行。
+ * - 含内联表情 `[`、外链标题替换（`jumpLinksCount > 0`）、换行数达到阈值或极窄列宽时一律返回 `true`（交由精确 LayoutManager / ParagraphBuilder 裁定，零误放漏判）；
+ * - 仅对纯文本按最宽全角字形（`1.25 * fontSize * scale`）估算最坏折行仍**严格小于** `foldLines` 的短评直接返回 `false`，
+ *   覆盖约 80% 常规短评，在高速滚屏与 `@Reusable` 复用时零 `LayoutManager` 查询、零 `ParagraphBuilder.layoutSync` 阻塞与零缓存键拼接。
+ */
+export function canCommentContentPossiblyExceedLines(input: CommentOverflowFastFitInput): boolean {
+  const normFold: number = normalizeCommentFoldLines(input.foldLines);
+  if (normFold <= 0) {
+    return false;
+  }
+  const content: string = input.content;
+  const prefix: string = input.prefixText;
+  if (content === '' && prefix === '') {
+    return false;
+  }
+  if (!Number.isFinite(input.widthVp) || input.widthVp <= 1 ||
+    !Number.isFinite(input.fontSizeVal) || input.fontSizeVal <= 0) {
+    return true;
+  }
+  if (input.jumpLinksCount > 0 || content.indexOf('[') >= 0 || prefix.indexOf('[') >= 0) {
+    return true;
+  }
+  const fScale: number = Number.isFinite(input.fontScale) && input.fontScale > 1.0
+    ? Math.min(2.0, input.fontScale)
+    : 1.0;
+  const uScale: number = Number.isFinite(input.uiScale) && input.uiScale > 1.0
+    ? Math.min(1.5, input.uiScale)
+    : 1.0;
+  const maxGlyphVp: number = input.fontSizeVal * fScale * uScale * 1.25;
+  if (!Number.isFinite(maxGlyphVp) || maxGlyphVp <= 0) {
+    return true;
+  }
+  const minCharsPerLine: number = Math.floor(input.widthVp / maxGlyphVp);
+  if (minCharsPerLine < 4) {
+    return true;
+  }
+
+  let worstLines: number = 0;
+  let segLen: number = prefix.length;
+  for (let i = 0; i < content.length; i++) {
+    const ch: number = content.charCodeAt(i);
+    if (ch === 10) {
+      worstLines += segLen > 0 ? Math.ceil(segLen / minCharsPerLine) : 1;
+      if (worstLines >= normFold) {
+        return true;
+      }
+      segLen = 0;
+    } else if (ch !== 13) {
+      segLen += 1;
+    }
+  }
+  worstLines += segLen > 0 ? Math.ceil(segLen / minCharsPerLine) : 1;
+  return worstLines >= normFold;
+}
+
+/**
+ * 首帧 `onSizeChange` 0ms 时刻若 `TextController.getLayoutManager().getLineCount()` 仍返回 `0`（布局尚未提交），
+ * 应等待 1 帧（16ms）复读原生行数，而不是立刻在主线程同步调用重型 `ParagraphBuilder.layoutSync()`。
+ */
+export function shouldRetryOverflowBeforeParagraphMeasure(
+  renderedLines: number,
+  retryUsed: boolean
+): boolean {
+  return (!Number.isFinite(renderedLines) || renderedLines <= 0) && !retryUsed;
+}
+
 /**
  * 第一层快速路径：根据 ArkUI 原生 `TextController.getLayoutManager().getLineCount()` 直接仲裁：
  * - `foldLines <= 0` -> `'fit'`；

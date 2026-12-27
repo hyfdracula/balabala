@@ -12,6 +12,7 @@ import { bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind } from '../../core/net/NetUtil';
 import { AppSettings } from '../../core/storage/PrefsStore';
 import { PlayerAutoNextCandidate } from './PlayerAutoNextRules';
+import { PlayerCommentHistorySnapshot } from './PlayerCommentHistoryCache';
 import { findSubtitleCueTextAtSec } from './PlayerSubtitleRules';
 
 export { PlayerAutoNextCandidate };
@@ -95,6 +96,8 @@ export interface PlayerHistoryEntry {
   wasRootVideo: boolean;
   detailSnapshot: VideoDetailModel | null;
   relatedSnapshot: VideoCardItem[];
+  commentSnapshot?: PlayerCommentHistorySnapshot | null;
+  portraitStageShrunk?: boolean;
   localFilePath?: string;
   preferOffline?: boolean;
   offlineQualityLabel?: string;
@@ -279,9 +282,11 @@ export function pruneVideoHistorySnapshots(
   let pruned: number = 0;
   for (let i = 0; i < pruneUntil; i++) {
     const entry: PlayerHistoryEntry = stack[i];
-    if (entry.detailSnapshot !== null || entry.relatedSnapshot.length > 0) {
+    const hasCommentSnap: boolean = entry.commentSnapshot !== undefined && entry.commentSnapshot !== null;
+    if (entry.detailSnapshot !== null || entry.relatedSnapshot.length > 0 || hasCommentSnap) {
       entry.detailSnapshot = null;
       entry.relatedSnapshot = [];
+      entry.commentSnapshot = null;
       pruned += 1;
     }
   }

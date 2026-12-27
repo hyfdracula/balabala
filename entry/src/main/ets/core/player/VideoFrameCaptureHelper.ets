@@ -5,9 +5,17 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { AppCtx } from '../../common/AppCtx';
 import { DiagLog } from '../../common/DiagLog';
 import { Haptics } from '../../common/Haptics';
+import { ImageSaveHelper, ImageSaveResult } from '../../common/ImageSaveHelper';
+import {
+  IMAGE_SAVE_LOCATION_ASK_FOLDER,
+  IMAGE_SAVE_LOCATION_DOWNLOAD_DIR,
+  ImageSaveLocationMode,
+  normalizeImageSaveLocationMode
+} from '../../common/ImageSaveRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { isValidGalleryAssetUri } from '../../common/VideoGalleryRules';
+import { PrefsStore } from '../storage/PrefsStore';
 import {
   buildVideoScreenshotTitle,
   computeVideoFrameAspectPlan,
@@ -322,7 +330,10 @@ export class VideoFrameCaptureHelper {
         if (ctx === null || opts.isPageDisposed()) {
           return;
         }
-        const res: VideoFrameSaveResult = await VideoFrameCaptureHelper.saveEncodedFrameToGallery(ctx, encoded);
+        const saveMode: ImageSaveLocationMode = normalizeImageSaveLocationMode(
+          PrefsStore.settings().imageSaveLocation
+        );
+        const res: VideoFrameSaveResult = await VideoFrameCaptureHelper.saveEncodedFrame(ctx, encoded, saveMode);
         if (opts.isPageDisposed()) {
           return;
         }
@@ -349,6 +360,55 @@ export class VideoFrameCaptureHelper {
       return;
     }
     await finishSave();
+  }
+
+  /**
+   * 按用户设置的「图片保存位置」分派无弹幕截图落盘方式：
+   * - gallery（默认）：沿用系统媒体库弹窗写入相册；
+   * - ask_folder：调用系统 DocumentViewPicker 自选保存文件夹与文件名；
+   * - download_dir：写入鸿蒙零权限持久化下载目录 Download/<包名>/。
+   */
+  static async saveEncodedFrame(
+    context: common.UIAbilityContext,
+    frame: EncodedVideoFrame,
+    mode: ImageSaveLocationMode
+  ): Promise<VideoFrameSaveResult> {
+    if (mode === IMAGE_SAVE_LOCATION_ASK_FOLDER || mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+      const suggestedName: string = frame.title + '.' + frame.ext;
+      const saveRes: ImageSaveResult = mode === IMAGE_SAVE_LOCATION_ASK_FOLDER
+        ? await ImageSaveHelper.saveBufferToDocumentPicker(context, frame.data, frame.ext, suggestedName)
+        : await ImageSaveHelper.saveBufferToDownloadDir(context, frame.data, frame.ext, suggestedName);
+      const resLabel: string = formatVideoFrameResolution(frame.width, frame.height);
+      if (saveRes.ok) {
+        const destPrefix: string = mode === IMAGE_SAVE_LOCATION_ASK_FOLDER
+          ? '已保存无弹幕截图至所选文件夹'
+          : '已保存无弹幕截图至下载目录';
+        return {
+          ok: true,
+          canceled: false,
+          width: frame.width,
+          height: frame.height,
+          message: resLabel !== '' ? (destPrefix + '（' + resLabel + '）') : destPrefix
+        };
+      }
+      if (saveRes.canceled === true) {
+        return {
+          ok: false,
+          canceled: true,
+          width: frame.width,
+          height: frame.height,
+          message: '已取消保存截图'
+        };
+      }
+      return {
+        ok: false,
+        canceled: false,
+        width: frame.width,
+        height: frame.height,
+        message: saveRes.message !== '' ? saveRes.message : '保存截图失败，请稍后重试'
+      };
+    }
+    return await VideoFrameCaptureHelper.saveEncodedFrameToGallery(context, frame);
   }
 
   /**

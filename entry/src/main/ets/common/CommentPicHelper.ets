@@ -97,6 +97,7 @@ export struct CommentPicStrip {
                 .height(60)
                 .borderRadius(this.thumbRadius())
                 .objectFit(ImageFit.Cover)
+                .autoResize(true)
                 .orientation(Format.imageOrientation(pic.imgSrc))
                 .backgroundColor(this.pal.surface2)
                 .draggable(false)
@@ -262,6 +263,7 @@ export struct CommentImageStrip {
               .height(this.thumbSize)
               .borderRadius(this.thumbRadius())
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .orientation(Format.imageOrientation(imgUrl))
               .backgroundColor(this.pal.surface2)
               .draggable(false)
@@ -298,7 +300,7 @@ export struct CommentImageStrip {
         scrollForward: NestedScrollMode.SELF_FIRST,
         scrollBackward: NestedScrollMode.SELF_FIRST
       })
-      .onAreaChange((_oldVal: Area, newVal: Area) => {
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
         const w: number = Number(newVal.width);
         if (Number.isFinite(w) && w > 20 && Math.abs(w - this.stripWidthVp) > 0.5) {
           this.stripWidthVp = w;

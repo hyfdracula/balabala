@@ -266,22 +266,41 @@ import {
 } from '../entry/src/main/ets/widget/WidgetProtocol.ets';
 
 import {
+  bigImagePrimarySaveBtnLabel,
   buildBatchImageSaveSummary,
+  buildBatchImageSaveSummaryForTarget,
+  buildImageSaveFileName,
+  buildImageSuffixChoices,
+  buildSingleImageSaveSuccessMessage,
   canBatchSaveImages,
   canonicalImageOrigKey,
   canTriggerBigImageCanvasLongPress,
   chunkImageBatch,
+  extractParentDirUri,
+  extractReadableFolderName,
   formatBatchImageProgressText,
   IMAGE_BATCH_DOWNLOAD_CONCURRENCY,
   IMAGE_BATCH_MAX_PER_DIALOG,
   IMAGE_CANVAS_LONG_PRESS_DURATION_MS,
+  IMAGE_PICKER_BATCH_MAX,
   IMAGE_SAVE_AUTH_WINDOW_MS,
+  IMAGE_SAVE_LOCATION_ASK_FOLDER,
+  IMAGE_SAVE_LOCATION_DOWNLOAD_DIR,
+  IMAGE_SAVE_LOCATION_GALLERY,
   IMAGE_SAVE_LONG_PRESS_DURATION_MS,
   IMAGE_SAVE_LONG_PRESS_SUPPRESS_CLICK_MS,
+  imageSaveLocationShortLabel,
+  imageSaveLocationSubtitle,
+  imageSaveLocationToastFeedback,
+  isImagePickerCancelError,
   isImageSaveAuthWindowValid,
   isImageSavePermissionDeniedCode,
   isValidPhotoAssetUri,
+  joinDirUri,
   normalizeBatchImageUrls,
+  normalizeImageFileExt,
+  normalizeImageSaveLocationMode,
+  sanitizeImageFileNameBase,
   shouldSuppressSaveButtonClick
 } from '../entry/src/main/ets/common/ImageSaveRules.ets';
 import {
@@ -3438,6 +3457,7 @@ import {
   buildCommentOverflowCacheKey,
   buildCommentOverflowSceneHintKey,
   buildJumpLinksOverflowSig,
+  canCommentContentPossiblyExceedLines,
   classifyLayoutLineCountOverflow,
   COMMENT_FOLD_LINES_DEFAULT as FOLD_POLICY_LINES_DEFAULT,
   CommentOverflowLruCache,
@@ -3446,8 +3466,31 @@ import {
   resolveCommentOverflowCheckLines,
   resolveCommentRichTextMaxLines,
   resolveInitialCommentOverflowHint,
+  shouldRetryOverflowBeforeParagraphMeasure,
   shouldShowCommentFoldToggle
 } from '../entry/src/main/ets/core/comment/CommentFoldPolicy.ets';
+import {
+  resolveCommentThumbSourceSize,
+  resolveDynamicMediaSourceSize,
+  resolveFeedCoverSourceSize,
+  resolveRichTextRenderMode,
+  shouldAttachRichTextEditMenu,
+  shouldDeferHomeSnapshotDuringScroll,
+  shouldNotifyPlayerIntroScroll,
+  stepDynamicWindowGradually
+} from '../entry/src/main/ets/common/ScrollPerfRules.ets';
+import {
+  PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT,
+  formatIntroChaptersSummaryLabel,
+  formatIntroChaptersToggleA11y,
+  formatIntroCollapseChaptersSubtitle,
+  formatIntroCollapseChaptersToast,
+  resolveInitialIntroChaptersExpanded,
+  resolveRestoredIntroChaptersExpanded,
+  shouldBuildIntroChapterItems,
+  shouldShowIntroChaptersContent,
+  shouldShowIntroChaptersToggleBar
+} from '../entry/src/main/ets/feature/player/PlayerIntroChapterHelpers.ets';
 import {
   DEFAULT_APP_BUNDLE_NAME,
   extractSafeHomeSnapshotCard,
@@ -29717,10 +29760,11 @@ describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arb
       }
     }
     assert.ok(pushCount >= 20, 'expected >= 20 push_route entries, got ' + pushCount);
-    assert.equal(sheetCount, 5, 'expected 5 open_sheet entries (__exit_confirm__, __about__, __privacy__, __link_guide__, __reset_defaults__)');
+    assert.equal(sheetCount, 6, 'expected 6 open_sheet entries (__exit_confirm__, __image_save_location__, __about__, __privacy__, __link_guide__, __reset_defaults__)');
     assert.ok(jumpCount >= 4, 'expected >= 4 jump_main_section entries, got ' + jumpCount);
 
     assert.equal(resolveSettingsSearchHitPlan('__exit_confirm__').sheetTarget, 'exit_confirm');
+    assert.equal(resolveSettingsSearchHitPlan('__image_save_location__').sheetTarget, 'image_save_location');
     assert.equal(resolveSettingsSearchHitPlan('__about__').sheetTarget, 'about');
     assert.equal(resolveSettingsSearchHitPlan('__privacy__').sheetTarget, 'privacy');
     assert.equal(resolveSettingsSearchHitPlan('__link_guide__').sheetTarget, 'link_guide');
@@ -48929,7 +48973,7 @@ describe('Suite 254: Dynamic & BigImageViewer Original Image System Share Pipeli
     assert.equal(indexSrc.includes('this.savingBigImg || this.sharingBigImg || this.bigImgLoadingHd'), true);
     assert.equal(indexSrc.includes('hasShareBtn: true'), true);
     const bigImgRulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BigImageViewerRules.ets'), 'utf8');
-    assert.equal(bigImgRulesSrc.includes('hasShareBtn && batchCount > 1 ? 150 : 104'), true);
+    assert.equal(bigImgRulesSrc.includes('hasShareBtn && batchCount > 1 ? 196 : 148'), true);
 
     // Whole-repo sibling parity: UpSpacePage own dynamic images directly open BigImageViewer/Gallery
     assert.equal(upSpaceSrc.includes("id('hl_up_img_' + d.id + '_' + idx)"), true);
@@ -64064,6 +64108,835 @@ describe('Suite 342: ArticleDetailPage Native List + Dual LazyForEach + @Reusabl
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(artSrc), false, 'ArticleDetailPage.ets must contain zero literal Emoji');
     assert.equal(emojiRe.test(rulesSrc), false, 'ArticleRenderRules.ets must contain zero literal Emoji');
+  });
+});
+
+// ============================================================================
+// Suite 343: Custom Image Save Location & Zero-Perm Folder / Download Dir (#735)
+// ============================================================================
+describe('Suite 343: Custom Image Save Location & Zero-Perm Folder / Download Dir (#735)', () => {
+  it('normalizes imageSaveLocation modes, labels, filenames, suffix choices & URI helpers (#735)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.imageSaveLocation, IMAGE_SAVE_LOCATION_GALLERY);
+    assert.equal(IMAGE_PICKER_BATCH_MAX, 50);
+
+    assert.equal(normalizeImageSaveLocationMode(undefined), IMAGE_SAVE_LOCATION_GALLERY);
+    assert.equal(normalizeImageSaveLocationMode(''), IMAGE_SAVE_LOCATION_GALLERY);
+    assert.equal(normalizeImageSaveLocationMode('unknown_dir'), IMAGE_SAVE_LOCATION_GALLERY);
+    assert.equal(normalizeImageSaveLocationMode('gallery'), IMAGE_SAVE_LOCATION_GALLERY);
+    assert.equal(normalizeImageSaveLocationMode('ask_folder'), IMAGE_SAVE_LOCATION_ASK_FOLDER);
+    assert.equal(normalizeImageSaveLocationMode('download_dir'), IMAGE_SAVE_LOCATION_DOWNLOAD_DIR);
+
+    assert.equal(imageSaveLocationShortLabel(IMAGE_SAVE_LOCATION_GALLERY), '系统相册');
+    assert.equal(imageSaveLocationShortLabel(IMAGE_SAVE_LOCATION_ASK_FOLDER), '每次选择位置');
+    assert.equal(imageSaveLocationShortLabel(IMAGE_SAVE_LOCATION_DOWNLOAD_DIR), '下载目录');
+    assert.ok(imageSaveLocationSubtitle(IMAGE_SAVE_LOCATION_GALLERY).includes('另存位置'));
+    assert.ok(imageSaveLocationSubtitle(IMAGE_SAVE_LOCATION_ASK_FOLDER).includes('不显示在系统图库'));
+    assert.ok(imageSaveLocationSubtitle(IMAGE_SAVE_LOCATION_DOWNLOAD_DIR).includes('不显示在系统图库'));
+    assert.ok(imageSaveLocationToastFeedback(IMAGE_SAVE_LOCATION_ASK_FOLDER).includes('自选文件夹'));
+    assert.ok(imageSaveLocationToastFeedback(IMAGE_SAVE_LOCATION_DOWNLOAD_DIR).includes('下载目录'));
+
+    assert.equal(bigImagePrimarySaveBtnLabel(IMAGE_SAVE_LOCATION_GALLERY), '保存图片');
+    assert.equal(bigImagePrimarySaveBtnLabel(IMAGE_SAVE_LOCATION_ASK_FOLDER), '选择位置');
+    assert.equal(bigImagePrimarySaveBtnLabel(IMAGE_SAVE_LOCATION_DOWNLOAD_DIR), '存至下载');
+
+    assert.equal(normalizeImageFileExt('.JPEG'), 'jpg');
+    assert.equal(normalizeImageFileExt('PNG'), 'png');
+    assert.equal(normalizeImageFileExt('gif'), 'gif');
+    assert.equal(normalizeImageFileExt('webp'), 'webp');
+    assert.equal(normalizeImageFileExt('exe'), 'jpg');
+    assert.equal(sanitizeImageFileNameBase('a/b:c*d?e'), 'a_b_c_d_e');
+    assert.equal(sanitizeImageFileNameBase('   ...  ', 'BalaBala'), 'BalaBala');
+
+    const ts = new Date(2026, 11, 27, 20, 15, 9).getTime();
+    assert.equal(buildImageSaveFileName('jpeg', ts), 'BalaBala_20261227_201509.jpg');
+    assert.equal(buildImageSaveFileName('png', ts, 0, 9), 'BalaBala_20261227_201509_01.png');
+    assert.equal(buildImageSaveFileName('gif', ts, 8, 9), 'BalaBala_20261227_201509_09.gif');
+
+    assert.deepEqual(buildImageSuffixChoices('jpg'), ['JPG 图片|.jpg']);
+    assert.deepEqual(buildImageSuffixChoices('png'), ['PNG 图片|.png']);
+    assert.deepEqual(buildImageSuffixChoices('gif'), ['GIF 动图|.gif']);
+    assert.deepEqual(buildImageSuffixChoices('webp'), ['WebP 图片|.webp']);
+
+    assert.equal(
+      extractParentDirUri('file://docs/storage/Users/currentUser/Download/Wallpapers/BalaBala_1.jpg'),
+      'file://docs/storage/Users/currentUser/Download/Wallpapers'
+    );
+    assert.equal(
+      extractParentDirUri('file://docs/storage/Users/currentUser/Download/a.png?foo=1#bar'),
+      'file://docs/storage/Users/currentUser/Download'
+    );
+    assert.equal(extractParentDirUri('file://media/Photo/1/img.jpg'), '');
+    assert.equal(extractParentDirUri('file://docs/storage/Users/a.jpg'), '');
+    assert.equal(extractParentDirUri(''), '');
+
+    assert.equal(
+      joinDirUri('file://docs/storage/Users/currentUser/Download/com.balabala.app/', '/test.jpg'),
+      'file://docs/storage/Users/currentUser/Download/com.balabala.app/test.jpg'
+    );
+    assert.equal(joinDirUri('', 'test.jpg'), '');
+
+    assert.equal(
+      extractReadableFolderName('file://docs/storage/Users/currentUser/Download/img.jpg', true),
+      '下载'
+    );
+    assert.equal(
+      extractReadableFolderName('file://docs/storage/Users/currentUser/Documents/img.jpg', true),
+      '文档'
+    );
+    assert.equal(
+      extractReadableFolderName('file://docs/storage/Users/currentUser/Download/%E5%A3%81%E7%BA%B8/img.jpg', true),
+      '壁纸'
+    );
+    assert.equal(isImagePickerCancelError('user cancelled picker'), true);
+    assert.equal(isImagePickerCancelError('permission denied'), false);
+
+    assert.equal(buildSingleImageSaveSuccessMessage('所选文件夹', '壁纸'), '已保存至「壁纸」文件夹');
+    assert.equal(buildSingleImageSaveSuccessMessage('所选文件夹', ''), '已保存至所选文件夹');
+    assert.equal(buildSingleImageSaveSuccessMessage('下载目录（文件管理 → 下载）'), '已保存至下载目录（文件管理 → 下载）');
+
+    assert.equal(buildBatchImageSaveSummaryForTarget(3, 0, 3, false, '「壁纸」文件夹'), '已保存全部 3 张原图至「壁纸」文件夹');
+    assert.equal(buildBatchImageSaveSummaryForTarget(2, 1, 3, false, '下载目录'), '已保存 2 张原图，1 张保存失败');
+    assert.equal(buildBatchImageSaveSummaryForTarget(0, 0, 3, true, '所选文件夹'), '已取消保存');
+  });
+
+  it('closes full persistence, PrefsDomains, backup, reset, SettingsRegistry, BigImageViewer & VideoFrameCapture loop with zero Emoji (#735)', () => {
+    const def = defaultAppSettings();
+    const changedDomains = computeChangedPrefsDomains(
+      { ...def, imageSaveLocation: IMAGE_SAVE_LOCATION_GALLERY },
+      { ...def, imageSaveLocation: IMAGE_SAVE_LOCATION_ASK_FOLDER }
+    );
+    assert.equal(changedDomains.general, true);
+    assert.equal(changedDomains.playback, false);
+    assert.equal(changedDomains.appearance, false);
+
+    const customized = { ...def, imageSaveLocation: IMAGE_SAVE_LOCATION_DOWNLOAD_DIR };
+    const resetRes = buildResetAppSettings(customized, def);
+    assert.equal(resetRes.imageSaveLocation, IMAGE_SAVE_LOCATION_GALLERY);
+
+    assert.equal(ALL_SIMPLE_SETTINGS_ITEMS.includes('image_save_location'), true);
+    const syncGroup = SIMPLE_SETTINGS_GROUPS.find((g) => g.title === '同步与通用');
+    assert.ok(syncGroup !== undefined);
+    assert.equal(syncGroup!.items.some((it) => it.id === 'image_save_location'), true);
+
+    const searchItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_image_save_location');
+    assert.ok(searchItem !== undefined, 'sr_image_save_location must exist in SettingsRegistry');
+    assert.equal(searchItem!.route, '__image_save_location__');
+    assert.ok(matchSettingsSearchRank(searchItem!, '图片保存位置', false, true) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '选择保存位置', false, true) > 0);
+    assert.ok(matchSettingsSearchRank(searchItem!, '下载目录', false, true) > 0);
+
+    const files: Array<[string, string]> = [
+      ['ImageSaveRules.ets', 'entry/src/main/ets/common/ImageSaveRules.ets'],
+      ['ImageSaveHelper.ets', 'entry/src/main/ets/common/ImageSaveHelper.ets'],
+      ['BigImageViewerRules.ets', 'entry/src/main/ets/common/BigImageViewerRules.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['VideoFrameCaptureHelper.ets', 'entry/src/main/ets/core/player/VideoFrameCaptureHelper.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsSearchRules.ets', 'entry/src/main/ets/feature/settings/SettingsSearchRules.ets'],
+      ['SettingsSimpleModePage.ets', 'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const settingsSrc = srcMap.get('SettingsPage.ets')!;
+    assert.equal(settingsSrc.includes(".id('settings_image_save_location_row')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_image_save_location_sheet')"), true);
+    assert.equal(settingsSrc.includes(".id('settings_search_image_save_location_row')"), true);
+
+    const indexSrc = srcMap.get('Index.ets')!;
+    assert.equal(indexSrc.includes('StorageKeys.IMAGE_SAVE_LOCATION'), true);
+    assert.equal(indexSrc.includes(".id('big_img_save_custom_btn')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_menu_save_folder_one_btn')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_menu_save_folder_all_btn')"), true);
+    assert.equal(indexSrc.includes(".id('big_img_menu_save_download_one_btn')"), true);
+
+    const helperSrc = srcMap.get('ImageSaveHelper.ets')!;
+    assert.equal(helperSrc.includes('picker.DocumentViewPicker'), true);
+    assert.equal(helperSrc.includes('picker.DocumentPickerMode.DOWNLOAD'), true);
+    assert.equal(helperSrc.includes('saveBufferToDocumentPicker'), true);
+    assert.equal(helperSrc.includes('saveBufferToDownloadDir'), true);
+    assert.equal(helperSrc.includes('saveBatchToDocumentPicker'), true);
+    assert.equal(helperSrc.includes('saveBatchToDownloadDir'), true);
+
+    const captureSrc = srcMap.get('VideoFrameCaptureHelper.ets')!;
+    assert.equal(captureSrc.includes('PrefsStore.settings().imageSaveLocation'), true);
+    assert.equal(captureSrc.includes('ImageSaveHelper.saveBufferToDocumentPicker'), true);
+    assert.equal(captureSrc.includes('ImageSaveHelper.saveBufferToDownloadDir'), true);
+  });
+});
+
+// ============================================================================
+// Suite 344: Global Scroll Smoothness across Home / Related / Comments / Dynamic / Article (#736)
+// ============================================================================
+describe('Suite 344: Global Scroll Smoothness across Home / Related / Comments / Dynamic / Article (#736)', () => {
+  it('classifies RichEmoteText fast paths, image decode caps, snapshot deferral, intro scroll throttle & gradual dynamic window stepping (#736)', () => {
+    assert.deepEqual(resolveCommentThumbSourceSize(76), { width: 228, height: 228 });
+    assert.deepEqual(resolveCommentThumbSourceSize(24), { width: 192, height: 192 });
+    assert.deepEqual(resolveCommentThumbSourceSize(200), { width: 320, height: 320 });
+
+    assert.deepEqual(resolveFeedCoverSourceSize('large', 1, true, false), { width: 720, height: 420 });
+    assert.deepEqual(resolveFeedCoverSourceSize('list', 1, false, true), { width: 324, height: 204 });
+    assert.deepEqual(resolveFeedCoverSourceSize('grid3', 3, false, false), { width: 360, height: 240 });
+    assert.deepEqual(resolveFeedCoverSourceSize('grid2', 2, false, false), { width: 520, height: 320 });
+
+    assert.deepEqual(resolveDynamicMediaSourceSize('avatar_strip'), { width: 128, height: 128 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('list_thumb'), { width: 320, height: 220 });
+    assert.deepEqual(resolveDynamicMediaSourceSize('grid_cell'), { width: 360, height: 360 });
+
+    assert.equal(resolveRichTextRenderMode('', []), 'empty');
+    assert.equal(resolveRichTextRenderMode('UP主：', []), 'prefix_plain');
+    assert.equal(resolveRichTextRenderMode('', [{ segKind: 'text', text: '普通评论文本', url: '', large: false, linkKey: '', linkTitle: '', linkKind: '', timeSec: -1 }]), 'plain');
+    assert.equal(resolveRichTextRenderMode('热评：', [{ segKind: 'text', text: '纯文本楼中楼', url: '', large: false, linkKey: '', linkTitle: '', linkKind: '', timeSec: -1 }]), 'prefix_plain');
+    assert.equal(resolveRichTextRenderMode('', [{ segKind: 'emote', text: '[doge]', url: 'https://i0.hdslb.com/doge.png', large: false, linkKey: '', linkTitle: '', linkKind: '', timeSec: -1 }]), 'rich');
+    assert.equal(resolveRichTextRenderMode('', [
+      { segKind: 'text', text: '看 ', url: '', large: false, linkKey: '', linkTitle: '', linkKind: '', timeSec: -1 },
+      { segKind: 'time_text', text: '01:23', url: '', large: false, linkKey: '', linkTitle: '', linkKind: '', timeSec: 83 }
+    ]), 'rich');
+
+    assert.equal(shouldAttachRichTextEditMenu(false, '复制全文', true), false);
+    assert.equal(shouldAttachRichTextEditMenu(true, '', true), false);
+    assert.equal(shouldAttachRichTextEditMenu(true, '复制全文', false), false);
+    assert.equal(shouldAttachRichTextEditMenu(true, '复制全文', true), true);
+
+    assert.equal(shouldDeferHomeSnapshotDuringScroll(false, false, false), false);
+    assert.equal(shouldDeferHomeSnapshotDuringScroll(true, false, false), true);
+    assert.equal(shouldDeferHomeSnapshotDuringScroll(false, true, false), true);
+    assert.equal(shouldDeferHomeSnapshotDuringScroll(false, false, true), true);
+
+    // Intro scroll throttle notifies on threshold crossings, top boundary, bloom convergence, and >= 96vp deltas
+    assert.equal(shouldNotifyPlayerIntroScroll(20, 40, false, 140), false);
+    assert.equal(shouldNotifyPlayerIntroScroll(130, 150, false, 140), true);
+    assert.equal(shouldNotifyPlayerIntroScroll(150, 120, false, 140), true);
+    assert.equal(shouldNotifyPlayerIntroScroll(30, 0, false, 140), true);
+    assert.equal(shouldNotifyPlayerIntroScroll(20, 30, true, 140), true);
+    assert.equal(shouldNotifyPlayerIntroScroll(200, 300, false, 140), true);
+
+    // Gradual dynamic window stepping spreads burst mounts when prev still covers viewport, and snaps on extreme fling
+    const heights = [200, 200, 200, 200, 200, 200, 200, 200, 200, 200];
+    const prev = { startIdx: 0, endIdx: 6, topSpacerVp: 0, bottomSpacerVp: 830 };
+    const target = { startIdx: 2, endIdx: 9, topSpacerVp: 410, bottomSpacerVp: 200 };
+    const stepped = stepDynamicWindowGradually(prev, target, heights, 10, 300, 600, 1);
+    assert.equal(stepped.startIdx, 1);
+    assert.equal(stepped.endIdx, 7);
+    assert.equal(stepped.topSpacerVp, 200);
+    assert.equal(stepped.bottomSpacerVp, 620);
+
+    // Fast fling beyond prev coverage snaps immediately to target (zero blank gap)
+    const snapped = stepDynamicWindowGradually(prev, target, heights, 10, 1100, 600, 1);
+    assert.deepEqual(snapped, target);
+  });
+
+  it('conservatively skips comment overflow measurement only for provably short plain text with zero false negatives (#736 x #673)', () => {
+    assert.equal(canCommentContentPossiblyExceedLines({
+      foldLines: 5,
+      widthVp: 300,
+      fontSizeVal: 14,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      prefixText: '',
+      content: '这期视频做得真不错！',
+      jumpLinksCount: 0
+    }), false);
+
+    assert.equal(canCommentContentPossiblyExceedLines({
+      foldLines: 5,
+      widthVp: 300,
+      fontSizeVal: 14,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      prefixText: '',
+      content: '哈哈哈[doge]',
+      jumpLinksCount: 0
+    }), true);
+    assert.equal(canCommentContentPossiblyExceedLines({
+      foldLines: 5,
+      widthVp: 300,
+      fontSizeVal: 14,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      prefixText: '',
+      content: '点这里',
+      jumpLinksCount: 1
+    }), true);
+    assert.equal(canCommentContentPossiblyExceedLines({
+      foldLines: 4,
+      widthVp: 300,
+      fontSizeVal: 14,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      prefixText: '',
+      content: 'a\nb\nc\nd\ne',
+      jumpLinksCount: 0
+    }), true);
+    assert.equal(canCommentContentPossiblyExceedLines({
+      foldLines: 4,
+      widthVp: 260,
+      fontSizeVal: 14,
+      fontScale: 1.0,
+      uiScale: 1.0,
+      prefixText: '',
+      content: '这是一条足够接近四行上限需要交给精确排版测量的长评论文本内容确保不会误判折叠按钮边界条件。',
+      jumpLinksCount: 0
+    }), true);
+
+    assert.equal(shouldRetryOverflowBeforeParagraphMeasure(0, false), true);
+    assert.equal(shouldRetryOverflowBeforeParagraphMeasure(0, true), false);
+    assert.equal(shouldRetryOverflowBeforeParagraphMeasure(3, false), false);
+  });
+
+  it('wires scroll optimizations across Home, Related, Comments, Dynamic & Article feeds with zero Emoji and preserves Suite 48 / #723 / #729 invariants (#736)', () => {
+    const files: Array<[string, string]> = [
+      ['ScrollPerfRules.ets', 'entry/src/main/ets/common/ScrollPerfRules.ets'],
+      ['CommentFoldPolicy.ets', 'entry/src/main/ets/core/comment/CommentFoldPolicy.ets'],
+      ['RichEmoteText.ets', 'entry/src/main/ets/common/RichEmoteText.ets'],
+      ['SubReplyPreviewCard.ets', 'entry/src/main/ets/common/SubReplyPreviewCard.ets'],
+      ['CommentPicHelper.ets', 'entry/src/main/ets/common/CommentPicHelper.ets'],
+      ['CachedAvatarImage.ets', 'entry/src/main/ets/common/CachedAvatarImage.ets'],
+      ['PlayerCommentTab.ets', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'],
+      ['VideoCardView.ets', 'entry/src/main/ets/feature/home/VideoCardView.ets'],
+      ['PlayerIntroTab.ets', 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'],
+      ['MorphVideoCard.ets', 'entry/src/main/ets/feature/home/MorphVideoCard.ets'],
+      ['HomeFeedCanvas.ets', 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'],
+      ['DynamicCardView.ets', 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'],
+      ['DynamicTabPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'],
+      ['DynamicUpFeedPane.ets', 'entry/src/main/ets/feature/dynamic/DynamicUpFeedPane.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const richSrc = srcMap.get('RichEmoteText.ets')!;
+    assert.equal(richSrc.includes('resolveRichTextRenderMode('), true);
+    assert.equal(richSrc.includes('canCommentContentPossiblyExceedLines('), true);
+    assert.equal(richSrc.includes('shouldRetryOverflowBeforeParagraphMeasure('), true);
+    assert.equal(richSrc.includes('NOOP_EDIT_MENU_OPTIONS'), true);
+
+    const subSrc = srcMap.get('SubReplyPreviewCard.ets')!;
+    assert.equal(subSrc.includes('StorageKeys.HDS_ON'), false);
+    assert.equal(subSrc.includes('cachedPlanVal'), true);
+
+    const picSrc = srcMap.get('CommentPicHelper.ets')!;
+    assert.equal(picSrc.includes('.onAreaChange('), false);
+    assert.equal(picSrc.includes('.autoResize(true)'), true);
+
+    const avatarSrc = srcMap.get('CachedAvatarImage.ets')!;
+    assert.equal(avatarSrc.includes('AvatarCache.resolveLocal(nextUrl)'), true);
+
+    const pcmtSrc = srcMap.get('PlayerCommentTab.ets')!;
+    assert.equal(pcmtSrc.includes('hasTimestamps: boolean;'), true);
+    assert.equal(pcmtSrc.includes('likeAnimArmed'), true);
+    assert.equal(pcmtSrc.includes('.onAreaChange('), false, 'PlayerCommentTab must use onSizeChange instead of onAreaChange');
+
+    const dynDetailSrc = srcMap.get('DynamicDetailPage.ets')!;
+    assert.equal(dynDetailSrc.includes('CachedAvatarImage({'), true);
+    assert.equal(dynDetailSrc.includes('cachedMainBoxVal'), true);
+
+    const artDetailSrc = srcMap.get('ArticleDetailPage.ets')!;
+    assert.equal(artDetailSrc.includes('CachedAvatarImage({'), true,
+      'ArticleDetailCommentRowCard sibling must consume AvatarCache synchronously via CachedAvatarImage');
+
+    const vcardSrc = srcMap.get('VideoCardView.ets')!;
+    assert.equal(vcardSrc.includes('popupArmed'), true);
+    assert.equal(vcardSrc.includes('inReuseTransition'), true);
+    const morphSrc = srcMap.get('MorphVideoCard.ets')!;
+    assert.equal(morphSrc.includes('inReuseTransition'), true);
+    const homeSrc = srcMap.get('HomeFeedCanvas.ets')!;
+    assert.equal(homeSrc.includes('shouldDeferHomeSnapshotDuringScroll('), true);
+    assert.equal(homeSrc.includes('cachedProbeLayout'), true);
+    const introSrc = srcMap.get('PlayerIntroTab.ets')!;
+    assert.equal(introSrc.includes('.onAreaChange('), false);
+    assert.equal(introSrc.includes('shouldNotifyPlayerIntroScroll('), true);
+    assert.equal(introSrc.includes('cbOpenVideo'), true);
+
+    const dynCardSrc = srcMap.get('DynamicCardView.ets')!;
+    assert.equal(dynCardSrc.includes('@Reusable'), false);
+    assert.equal(dynCardSrc.includes('cachedCurItem'), true);
+    assert.equal(dynCardSrc.includes('cachedBoxVal'), true);
+    assert.equal(dynCardSrc.includes('.autoResize(true)'), true);
+    const dynTabSrc = srcMap.get('DynamicTabPage.ets')!;
+    assert.equal(dynTabSrc.includes('stepDynamicWindowGradually('), true);
+    assert.equal(dynTabSrc.includes('slot0CardCbs'), true);
+    assert.equal(dynTabSrc.includes('picUrls: link.picUrls'), true);
+    assert.equal(dynTabSrc.includes('picRid: link.picRid'), true);
+    assert.equal((dynTabSrc.match(/\.onAreaChange\(/g) ?? []).length, 1, 'DynamicTabPage should only keep position.y onAreaChange on dyn_feed_swipe_stage');
+    const dynPaneSrc = srcMap.get('DynamicUpFeedPane.ets')!;
+    assert.equal(dynPaneSrc.includes('stepDynamicWindowGradually('), true);
+    assert.equal(dynPaneSrc.includes('cbLookupItem'), true);
+    assert.equal(dynPaneSrc.includes('.onAreaChange('), false);
+  });
+});
+
+// ============================================================================
+// Suite 345: PlayerPage Comment Video-Link Back Scroll & Sub-Reply Restore (#737)
+// ============================================================================
+describe('Suite 345: PlayerPage Comment Video-Link Back Scroll & Sub-Reply Restore (#737)', () => {
+  it('captures & resolves 3-layer comment scroll anchors across leading sort bar, immersive contentStartOffset & list mutations (#737)', async () => {
+    const cacheMod = await import('../entry/src/main/ets/feature/player/PlayerCommentHistoryCache.ets');
+    const makeComment = (rpid: string, mid: number = 100): any => ({
+      rpid,
+      oid: '9001',
+      type: 1,
+      mid,
+      uname: 'u_' + rpid,
+      avatar: '',
+      level: 5,
+      content: 'comment ' + rpid,
+      likeCount: 10,
+      replyCount: 0,
+      isLiked: false,
+      ctime: 1700000000,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: []
+    });
+    const list = Array.from({ length: 15 }, (_, i) => makeComment('c_' + i, 1000 + i));
+
+    assert.equal(cacheMod.capturePlayerCommentScrollSnapshot('9001', 3, list, 1, 0, true, 0, 0, 0), null);
+    assert.equal(cacheMod.capturePlayerCommentScrollSnapshot('9001', 3, list, 1, 0, true, 92, -92, 92), null);
+
+    const topImmersiveSnap = cacheMod.capturePlayerCommentScrollSnapshot('9001', 3, list, 1, 0, true, 52, -52, 92);
+    assert.ok(topImmersiveSnap !== null);
+    assert.equal(topImmersiveSnap.anchorKind, 'leading');
+    assert.equal(topImmersiveSnap.itemTopY, -40);
+    assert.equal(topImmersiveSnap.yOffset, 40);
+    const topTarget = cacheMod.resolvePlayerCommentScrollRestoreTarget(topImmersiveSnap, '9001', 3, list, 1, true);
+    assert.equal(topTarget.shouldRestore, true);
+    assert.equal(topTarget.targetIndex, 0);
+    assert.equal(topTarget.exactAnchorMatch, true);
+    assert.equal(cacheMod.computePlayerCommentScrollRefineDeltaVp(92, topTarget.itemTopY, 44, 600, 92), 40);
+    assert.equal(cacheMod.computePlayerCommentScrollRefineDeltaVp(0, topTarget.itemTopY, 44, 600, 0), 40);
+
+    const portraitSnap = cacheMod.capturePlayerCommentScrollSnapshot('9001', 3, list, 1, 11, true, 68, 820, 92);
+    assert.ok(portraitSnap !== null);
+    assert.equal(portraitSnap.anchorKind, 'comment');
+    assert.equal(portraitSnap.anchorRpid, 'c_10');
+    assert.equal(portraitSnap.itemTopY, -24);
+
+    const portraitTarget = cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9001', 3, list, 1, true);
+    assert.equal(portraitTarget.shouldRestore, true);
+    assert.equal(portraitTarget.targetIndex, 11);
+    assert.equal(portraitTarget.exactAnchorMatch, true);
+    assert.equal(cacheMod.computePlayerCommentScrollRefineDeltaVp(92, portraitTarget.itemTopY, 100, 600, 92), 24);
+
+    const dualTarget = cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9001', 3, list, 0, true);
+    assert.equal(dualTarget.shouldRestore, true);
+    assert.equal(dualTarget.targetIndex, 10);
+    assert.equal(dualTarget.exactAnchorMatch, true);
+    assert.equal(cacheMod.computePlayerCommentScrollRefineDeltaVp(0, dualTarget.itemTopY, 100, 600, 0), 24);
+
+    const filteredEarlier = list.filter((c) => c.rpid !== 'c_2' && c.rpid !== 'c_3');
+    const shiftedTarget = cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9001', 3, filteredEarlier, 1, true);
+    assert.equal(shiftedTarget.shouldRestore, true);
+    assert.equal(shiftedTarget.targetIndex, 9);
+    assert.equal(shiftedTarget.exactAnchorMatch, true);
+
+    const withoutAnchor = list.filter((c) => c.rpid !== 'c_10');
+    const fallbackTarget = cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9001', 3, withoutAnchor, 1, true);
+    assert.equal(fallbackTarget.shouldRestore, true);
+    assert.equal(fallbackTarget.exactAnchorMatch, false);
+    assert.equal(fallbackTarget.hasItemTopY, false);
+
+    assert.equal(cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9002', 3, list, 1, true).shouldRestore, false);
+    assert.equal(cacheMod.resolvePlayerCommentScrollRestoreTarget(portraitSnap, '9001', 2, list, 1, true).shouldRestore, false);
+
+    const state = cacheMod.createPlayerCommentScrollState();
+    state.pendingRestore = portraitSnap;
+    assert.equal(cacheMod.selectPlayerCommentScrollSnapshotForSave(state, true, null)?.anchorRpid, 'c_10');
+    state.pendingRestore = null;
+    state.lastCaptured = portraitSnap;
+    state.listViewportH = 0;
+    assert.equal(cacheMod.selectPlayerCommentScrollSnapshotForSave(state, true, null)?.anchorRpid, 'c_10');
+    state.listViewportH = 520;
+    assert.equal(cacheMod.selectPlayerCommentScrollSnapshotForSave(state, false, null)?.anchorRpid, 'c_10');
+    assert.equal(cacheMod.selectPlayerCommentScrollSnapshotForSave(state, true, null), null);
+  });
+
+  it('assembles history snapshots cleanly, validates filter/auth context, restores sub-reply/dialog snapshots & prunes deep history (#737)', async () => {
+    const cacheMod = await import('../entry/src/main/ets/feature/player/PlayerCommentHistoryCache.ets');
+    const helpersMod = await import('../entry/src/main/ets/core/comment/CommentThreadHelpers.ets');
+    const modelsMod = await import('../entry/src/main/ets/feature/player/PlayerModels.ets');
+    const subRestoreMod = await import('../entry/src/main/ets/core/comment/SubReplyScrollRestore.ets');
+    const makeComment = (rpid: string, mid: number): any => ({
+      rpid,
+      oid: '7001',
+      type: 1,
+      mid,
+      uname: 'u_' + mid,
+      avatar: '',
+      level: 4,
+      content: 'msg ' + rpid,
+      likeCount: 5,
+      replyCount: 2,
+      isLiked: false,
+      ctime: 1700000000,
+      location: '',
+      isTop: false,
+      isUpOwner: false,
+      subReplies: []
+    });
+    const baseCtx: any = {
+      loginCookieMid: 888,
+      aiFilterMode: 'fold',
+      aiConfigSig: 'fold|65',
+      dropFilterSig: 'drop_v1',
+      blocklistSnap: helpersMod.buildLocalBlocklistSnapshot([], [10])
+    };
+    const subScroll = {
+      rootRpid: 'c_1',
+      dialogId: '',
+      anchorKind: 'reply',
+      anchorRpid: 'sr_2',
+      listIndex: 2,
+      hasItemTopY: true,
+      itemTopY: -16,
+      yOffset: 160
+    };
+    const dialogScroll = {
+      rootRpid: 'c_1',
+      dialogId: 'dlg_9',
+      anchorKind: 'reply',
+      anchorRpid: 'dr_1',
+      listIndex: 1,
+      hasItemTopY: true,
+      itemTopY: -12,
+      yOffset: 90
+    };
+    const subScrollState = subRestoreMod.createSubReplyScrollState();
+    subScrollState.savedMain = subScroll as any;
+    subScrollState.savedDialog = dialogScroll as any;
+
+    const snap: any = cacheMod.assemblePlayerCommentHistorySnapshot({
+      oid: '7001',
+      commentsLoading: false,
+      sortMode: 3,
+      comments: [makeComment('c_1', 101), makeComment('c_2', 102)],
+      page: 2,
+      hasMore: true,
+      closed: false,
+      serverTotal: 120,
+      filteredOutCount: 0,
+      expandedCommentIds: ['c_1'],
+      unfoldedAiCommentIds: ['c_2'],
+      scroll: {
+        oid: '7001',
+        sortMode: 3,
+        anchorKind: 'comment',
+        anchorRpid: 'c_2',
+        listIndex: 2,
+        hasItemTopY: true,
+        itemTopY: -14,
+        yOffset: 240
+      },
+      filterCtx: baseCtx,
+      reopenSubSheetOnReturn: true,
+      subRoot: makeComment('c_1', 101),
+      subReplies: [makeComment('sr_1', 201), makeComment('sr_2', 202)],
+      subSortMode: 1,
+      subPage: 2,
+      subHasMore: true,
+      subHasPrev: false,
+      subForceShowRoot: false,
+      subScrollState,
+      subDialogOpen: true,
+      subDialogId: 'dlg_9',
+      subDialogAnchorRpid: 'sr_2',
+      subDialogReplies: [makeComment('dr_1', 201), makeComment('dr_2', 202)],
+      subDialogHasMore: false,
+      subDialogNextMinFloor: 0,
+      subDialogNextOffset: ''
+    });
+    assert.ok(snap !== null);
+
+    assert.equal(cacheMod.resolvePlayerCommentHistoryValidation(snap, baseCtx), 'reuse');
+    const reusePlan = cacheMod.resolvePlayerCommentHistoryRestorePlan(
+      snap, baseCtx, (l: any[]) => l, (l: any[]) => l
+    );
+    assert.equal(reusePlan.valid, true);
+    assert.equal(reusePlan.comments.length, 2);
+    assert.equal(reusePlan.unfoldedAiCommentIds.length, 1);
+    assert.ok(reusePlan.subReply !== null);
+    assert.equal(reusePlan.subReply.page, 2);
+    assert.equal(reusePlan.subReply.dialogOpen, true);
+
+    assert.equal(
+      cacheMod.resolvePlayerCommentHistoryValidation(snap, { ...baseCtx, loginCookieMid: 999 }),
+      'invalidate_reload'
+    );
+
+    const addedBlockCtx: any = { ...baseCtx, blocklistSnap: helpersMod.buildLocalBlocklistSnapshot([], [10, 101]) };
+    assert.equal(cacheMod.resolvePlayerCommentHistoryValidation(snap, addedBlockCtx), 'filter_local_blocks');
+    const blockedRootPlan = cacheMod.resolvePlayerCommentHistoryRestorePlan(
+      snap,
+      addedBlockCtx,
+      (l: any[]) => l.filter((c) => c.mid !== 101),
+      (l: any[]) => l
+    );
+    assert.equal(blockedRootPlan.valid, true);
+    assert.equal(blockedRootPlan.comments.length, 1);
+    assert.equal(blockedRootPlan.comments[0].rpid, 'c_2');
+    assert.equal(blockedRootPlan.subReply, null);
+
+    assert.equal(
+      cacheMod.resolvePlayerCommentHistoryValidation(snap, { ...baseCtx, blocklistSnap: helpersMod.buildLocalBlocklistSnapshot([], []) }),
+      'invalidate_reload'
+    );
+
+    const tagModeCtx: any = { ...baseCtx, aiFilterMode: 'tag', aiConfigSig: 'tag|65' };
+    assert.equal(cacheMod.resolvePlayerCommentHistoryValidation(snap, tagModeCtx), 'reapply_ai_filter');
+    const reapplyPlan = cacheMod.resolvePlayerCommentHistoryRestorePlan(
+      snap, tagModeCtx, (l: any[]) => l, (l: any[]) => l.slice()
+    );
+    assert.equal(reapplyPlan.valid, true);
+    assert.equal(reapplyPlan.unfoldedAiCommentIds.length, 0);
+
+    const mainState = cacheMod.createPlayerCommentScrollState();
+    const fsState = cacheMod.createPlayerCommentScrollState();
+    cacheMod.armPlayerCommentScrollStatesForRestore(mainState, fsState, snap.scroll, true);
+    assert.equal(mainState.pendingRestore?.anchorRpid, 'c_2');
+    assert.equal(fsState.pendingRestore?.anchorRpid, 'c_2');
+    assert.equal(cacheMod.shouldSkipCommentReloadForRestoredHistory('7001', '7001', 2, false), true);
+    assert.equal(cacheMod.shouldSkipCommentReloadForRestoredHistory('7001', '7002', 2, false), false);
+    assert.equal(cacheMod.shouldSkipCommentReloadForRestoredHistory('', '7001', 2, false), false);
+
+    const historyStack = Array.from({ length: 8 }, (_, idx) => ({
+      bvid: 'BV1xx411c7m' + idx,
+      aid: 100 + idx,
+      cid: 200 + idx,
+      title: 'v' + idx,
+      cover: '',
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 60,
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      pubdate: 0,
+      tname: '',
+      resumeMs: 0,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      is360: false,
+      isBangumi: false,
+      seasonId: 0,
+      epId: 0,
+      playlistIdx: -1,
+      activeTab: 'comments',
+      wasRootVideo: idx === 0,
+      detailSnapshot: null,
+      relatedSnapshot: [],
+      commentSnapshot: snap
+    }));
+    const prunedCount = modelsMod.pruneVideoHistorySnapshots(historyStack, 6);
+    assert.equal(prunedCount, 2);
+    assert.equal(historyStack[0].commentSnapshot, null);
+    assert.equal(historyStack[1].commentSnapshot, null);
+    assert.ok(historyStack[2].commentSnapshot !== null);
+  });
+
+  it('guards PlayerPage, PlayerCommentTab & PlayerModels comment scroll restore wiring and zero Emoji (#737)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerCommentHistoryCache.ets', 'entry/src/main/ets/feature/player/PlayerCommentHistoryCache.ets'],
+      ['PlayerModels.ets', 'entry/src/main/ets/feature/player/PlayerModels.ets'],
+      ['PlayerCommentTab.ets', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('if (sameCommentsTab && !suppressRelatedAnimAndReset) {'), true);
+    assert.equal(playerSrc.includes('commentSnapshot: this.captureCurrentCommentHistorySnapshot(),'), true);
+    assert.equal(playerSrc.includes('portraitStageShrunk: (this.portraitExpandHost.userTouched && !this.portraitStageExpanded) ? true : undefined,'), true);
+    assert.equal(playerSrc.includes('if (entry.portraitStageShrunk === true) {'), true);
+    assert.equal((playerSrc.match(/entry\.portraitStageShrunk === true/g) || []).length, 1,
+      'entry.portraitStageShrunk must only appear inside popVideoHistory');
+    assert.equal(playerSrc.includes('const reopenHistorySubSheet: boolean = this.restoreCommentHistorySnapshot(entry);'), true);
+    assert.equal(playerSrc.includes('const preservedHistoryComments: boolean = this.skipNextCommentResetForHistoryPop;'), true);
+    assert.equal(playerSrc.includes('shouldSkipCommentReloadForRestoredHistory(this.loadedCommentOid, bgmOid, this.comments.length, this.commentClosed)'), true);
+    assert.equal(playerSrc.includes('shouldSkipCommentReloadForRestoredHistory(this.loadedCommentOid, resolvedOid, this.comments.length, this.commentClosed)'), true);
+    assert.equal(playerSrc.includes("this.sessionScope.scheduleSession('session.reopenHistorySubSheet', 180,"), true);
+    assert.equal(playerSrc.includes('scrollState: fsDrawer ? this.fsCommentScrollState : this.mainCommentScrollState,'), true);
+    const inPlaceIdx = playerSrc.indexOf("this.switchToVideo(card, false, 'manual_comment_link'");
+    const clearSubIdx = playerSrc.indexOf('clearPendingSubReplyScrollRestore(this.subScrollState);', inPlaceIdx);
+    assert.equal(inPlaceIdx > 0 && clearSubIdx > inPlaceIdx && (clearSubIdx - inPlaceIdx) < 300, true,
+      'onInPlaceVideo must clear sub-reply reopen flags AFTER switchToVideo captures history entry');
+
+    const tabSrc = srcMap.get('PlayerCommentTab.ets')!;
+    assert.equal(tabSrc.includes('initialIndex: this.resolveInitialListIndex(), scroller: this.scroller'), true);
+    assert.equal(tabSrc.includes('this.scrollState.listViewportH = h;'), true);
+    assert.equal(tabSrc.includes('this.scrollState.listViewportH = 0;'), true);
+    assert.equal(tabSrc.includes('this.cancelPendingScrollRestore();'), true);
+    assert.equal(tabSrc.includes('this.refreshLiveCapturedScroll();'), true);
+  });
+});
+
+// ============================================================================
+// Suite 346: Player Intro Chapters Default Collapse Disclosure & Settings Closed-Loop (#738)
+// ============================================================================
+describe('Suite 346: Player Intro Chapters Default Collapse Disclosure & Settings Closed-Loop (#738)', () => {
+  it('defaults to collapsed single-row disclosure, resolves visibility/build/PiP restore states, and formats summaries cleanly (#738)', () => {
+    assert.equal(PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT, true);
+
+    assert.equal(resolveInitialIntroChaptersExpanded(true), false);
+    assert.equal(resolveInitialIntroChaptersExpanded(false), true);
+    assert.equal(resolveRestoredIntroChaptersExpanded(undefined, true), false);
+    assert.equal(resolveRestoredIntroChaptersExpanded(false, true), false);
+    assert.equal(resolveRestoredIntroChaptersExpanded(true, true), true);
+    assert.equal(resolveRestoredIntroChaptersExpanded(false, false), true);
+    assert.equal(resolveRestoredIntroChaptersExpanded(undefined, false), true);
+
+    assert.equal(shouldShowIntroChaptersToggleBar(true, 8), true);
+    assert.equal(shouldShowIntroChaptersToggleBar(true, 1), true);
+    assert.equal(shouldShowIntroChaptersToggleBar(true, 0), false);
+    assert.equal(shouldShowIntroChaptersToggleBar(true, -2), false);
+    assert.equal(shouldShowIntroChaptersToggleBar(true, Number.NaN), false);
+    assert.equal(shouldShowIntroChaptersToggleBar(false, 8), false);
+
+    assert.equal(shouldShowIntroChaptersContent(true, false), false);
+    assert.equal(shouldShowIntroChaptersContent(true, true), true);
+    assert.equal(shouldShowIntroChaptersContent(false, false), true);
+    assert.equal(shouldShowIntroChaptersContent(false, true), true);
+
+    assert.equal(shouldBuildIntroChapterItems(true, false, 8), false);
+    assert.equal(shouldBuildIntroChapterItems(true, true, 8), true);
+    assert.equal(shouldBuildIntroChapterItems(true, true, 0), false);
+    assert.equal(shouldBuildIntroChapterItems(false, false, 8), true);
+    assert.equal(shouldBuildIntroChapterItems(false, true, -1), false);
+
+    assert.equal(formatIntroChaptersSummaryLabel(8, 1, '核心实测', false), '视频章节 2/8 · 核心实测');
+    assert.equal(formatIntroChaptersSummaryLabel(8, 1, '  多段\n空白  ', false), '视频章节 2/8 · 多段 空白');
+    assert.equal(formatIntroChaptersSummaryLabel(120, 14, '终局', true), '章节 15/120 · 终局');
+    assert.equal(formatIntroChaptersSummaryLabel(8, 0, '', false), '视频章节 1/8');
+    assert.equal(formatIntroChaptersSummaryLabel(120, 0, '   ', true), '章节 1/120');
+    assert.equal(formatIntroChaptersSummaryLabel(8, -1, '无效', false), '视频章节（8 节）');
+    assert.equal(formatIntroChaptersSummaryLabel(8, 8, '越界', false), '视频章节（8 节）');
+    assert.equal(formatIntroChaptersSummaryLabel(0, 0, '空', false), '');
+    assert.equal(formatIntroChaptersSummaryLabel(Number.NaN, 0, '', false), '');
+
+    assert.equal(formatIntroChaptersToggleA11y(8, 1, '核心实测', false), '视频章节 2/8 · 核心实测，点击展开');
+    assert.equal(formatIntroChaptersToggleA11y(8, 1, '核心实测', true), '视频章节 2/8 · 核心实测，点击收起');
+    assert.equal(formatIntroChaptersToggleA11y(8, -1, '', false), '视频章节（8 节），点击展开');
+    assert.equal(formatIntroChaptersToggleA11y(0, -1, '', false), '展开视频章节');
+    assert.equal(formatIntroChaptersToggleA11y(0, -1, '', true), '收起视频章节');
+
+    assert.ok(formatIntroCollapseChaptersSubtitle(true, false).includes('单行'));
+    assert.ok(formatIntroCollapseChaptersSubtitle(true, true).includes('轻点展开'));
+    assert.ok(formatIntroCollapseChaptersSubtitle(false, false).includes('直接展开'));
+    assert.ok(formatIntroCollapseChaptersSubtitle(false, true).includes('已关闭'));
+    assert.equal(formatIntroCollapseChaptersToast(true), '已开启详情页默认收起视频章节');
+    assert.equal(formatIntroCollapseChaptersToast(false), '已关闭默认收起，详情页直接展开视频章节');
+  });
+
+  it('persists playerIntroCollapseChapters in narrow playback domain, closes #716 reset/backup/AppStorage/Settings/Search/Player/PiP & zero Emoji (#738)', () => {
+    assert.equal(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS, 'playerIntroCollapseChapters');
+    const def = defaultAppSettings();
+    assert.equal(def.playerIntroCollapseChapters, true);
+    assert.equal(classifyPrefsFieldDomain('playerIntroCollapseChapters'), 'playback');
+
+    const alwaysExpanded = Object.assign({}, def, { playerIntroCollapseChapters: false });
+    const diff = computeChangedPrefsDomains(def, alwaysExpanded);
+    assert.equal(diff.playback, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.appearance, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+    assert.equal(diff.upRemarks, false);
+
+    const resetCfg = buildResetAppSettings(alwaysExpanded, def);
+    assert.equal(resetCfg.playerIntroCollapseChapters, true);
+    const resetSummary = summarizeResetImpact(alwaysExpanded, def);
+    assert.equal(resetSummary.totalModified, 1);
+    assert.equal(resetSummary.playbackModified, 1);
+
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS), true);
+    PrefsStore.syncRuntimeAppStorage(alwaysExpanded);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS), false);
+    PrefsStore.syncRuntimeAppStorage(def);
+    assert.equal(AppStorage.get(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS), true);
+
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroChapterHelpers.ets'), 'utf8');
+    const introSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const registrySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+
+    assert.equal(prefsSrc.includes('playerIntroCollapseChapters: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerIntroCollapseChapters: PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT,'), true);
+    assert.equal(prefsSrc.includes("out.playerIntroCollapseChapters = mergeBool('playerIntroCollapseChapters', def.playerIntroCollapseChapters);"), true);
+    assert.equal(prefsSrc.includes('static setPlayerIntroCollapseChapters(collapseChapters: boolean): void'), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS, cfg.playerIntroCollapseChapters);'), true);
+    assert.equal(backupSrc.includes("'playerIntroCollapseChapters'"), true);
+    assert.equal(pipSrc.includes('introChaptersExpanded?: boolean;'), true);
+
+    assert.equal(playerSrc.includes("@StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS) @Watch('onPlayerIntroCollapseChaptersChange') playerIntroCollapseChapters: boolean"), true);
+    assert.equal(playerSrc.includes('resolveInitialIntroChaptersExpanded('), true);
+    assert.equal(playerSrc.includes('resolveRestoredIntroChaptersExpanded(snap.introChaptersExpanded, cfg.playerIntroCollapseChapters)'), true);
+    assert.equal(playerSrc.includes('onToggleIntroChaptersExpanded: () => {'), true);
+
+    assert.equal(introSrc.includes("@StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS) @Watch('onIntroChaptersVisibilityChange') playerIntroCollapseChapters: boolean ="), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_section')"), true);
+    assert.equal(introSrc.includes("id('player_intro_chapters_toggle_bar')"), true);
+    assert.equal(introSrc.includes('struct PlayerIntroChaptersToggleBar'), true);
+    assert.equal(introSrc.includes('struct PlayerIntroChaptersAllBtn'), true);
+    assert.equal((introSrc.match(/id\('player_intro_chapters_toggle_bar'\)/g) || []).length, 1);
+    assert.equal((introSrc.match(/id\('player_intro_chapters_all_btn'\)/g) || []).length, 1);
+    const palBindings = introSrc.match(/@StorageLink\(StorageKeys\.THEME_PALETTE\) pal: ThemePalette = currentThemePalette\(\);/g) || [];
+    assert.ok(palBindings.length >= 8, 'PlayerIntroTabView, PlayerRelatedTabView and all 6 intro structs must bind reactive ThemePalette');
+
+    assert.equal(settingsSrc.includes("id('settings_player_intro_collapse_chapters_toggle')"), true);
+    assert.equal(settingsSrc.includes("id('settings_player_intro_collapse_chapters_toggle_simple')"), true);
+    assert.equal(settingsSrc.includes('formatIntroCollapseChaptersSubtitle(this.cfg.playerIntroCollapseChapters, true)'), true);
+    assert.equal(settingsSrc.includes('formatIntroCollapseChaptersSubtitle(this.cfg.playerIntroCollapseChapters, false)'), true);
+    assert.equal((settingsSrc.match(/this\.recordAnchor\('intro_collapse_chapters', n\);/g) || []).length, 2);
+    assert.equal((settingsSrc.match(/this\.highlightAnchor === 'intro_collapse_chapters'/g) || []).length, 2);
+
+    const regItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_intro_collapse_chapters');
+    assert.ok(regItem !== undefined, 'sr_player_intro_collapse_chapters must exist in SettingsRegistry');
+    assert.equal(regItem!.route, 'settings_player');
+    assert.equal(regItem!.anchorId, 'intro_collapse_chapters');
+    assert.ok(matchSettingsSearchRank(regItem!, '默认收起 视频章节', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regItem!, '折叠章节', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerIntroChapterHelpers.ets', helperSrc],
+      ['PlayerIntroTab.ets', introSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerPipSessionStore.ets', pipSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', registrySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });
 

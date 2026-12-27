@@ -145,6 +145,10 @@ import {
   storyCardHeroToggleToast
 } from '../story/StoryCardHeroPolicy';
 import {
+  formatIntroCollapseChaptersSubtitle,
+  formatIntroCollapseChaptersToast
+} from '../player/PlayerIntroChapterHelpers';
+import {
   formatIntroCollapseChipsSubtitle,
   formatIntroCollapseChipsToast,
   formatIntroShowVideoTagsSubtitle,
@@ -3724,6 +3728,20 @@ export struct SettingsPlayerPage {
                 .id('settings_show_video_bgm_entry_toggle_simple')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '详情页默认收起视频章节',
+                  subtitle: formatIntroCollapseChaptersSubtitle(this.cfg.playerIntroCollapseChapters, true),
+                  isOn: this.cfg.playerIntroCollapseChapters,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroCollapseChapters = v; });
+                    Toast.ok(formatIntroCollapseChaptersToast(v));
+                  }
+                })
+                .id('settings_player_intro_collapse_chapters_toggle_simple')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.list_bullet_square'),
                   title: '详情页默认收起合集·系列与标签',
                   subtitle: formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, true),
@@ -3929,6 +3947,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_collapse_chapters' ||
                   this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'show_video_tags' ||
@@ -3963,6 +3982,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_collapse_chapters', n);
                 this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);
@@ -4588,6 +4608,20 @@ export struct SettingsPlayerPage {
                   .id('settings_show_video_bgm_entry_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
+                  icon: $r('sys.symbol.list_bullet'),
+                  title: '详情页默认收起视频章节',
+                  subtitle: formatIntroCollapseChaptersSubtitle(this.cfg.playerIntroCollapseChapters, false),
+                  isOn: this.cfg.playerIntroCollapseChapters,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_panel', 400),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerIntroCollapseChapters = v; });
+                    Toast.ok(formatIntroCollapseChaptersToast(v));
+                  }
+                })
+                  .id('settings_player_intro_collapse_chapters_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
                   icon: $r('sys.symbol.list_bullet_square'),
                   title: '详情页默认收起合集·系列与标签',
                   subtitle: formatIntroCollapseChipsSubtitle(this.cfg.playerIntroCollapseChips, false),
@@ -4673,6 +4707,7 @@ export struct SettingsPlayerPage {
                   this.highlightAnchor === 'info_box_style' ||
                   this.highlightAnchor === 'season_preview' ||
                   this.highlightAnchor === 'video_bgm' ||
+                  this.highlightAnchor === 'intro_collapse_chapters' ||
                   this.highlightAnchor === 'intro_collapse_chips' ||
                   this.highlightAnchor === 'intro_wrap_chips' ||
                   this.highlightAnchor === 'show_video_tags' ||
@@ -4699,6 +4734,7 @@ export struct SettingsPlayerPage {
                 this.recordAnchor('info_box_style', n);
                 this.recordAnchor('season_preview', n);
                 this.recordAnchor('video_bgm', n);
+                this.recordAnchor('intro_collapse_chapters', n);
                 this.recordAnchor('intro_collapse_chips', n);
                 this.recordAnchor('intro_wrap_chips', n);
                 this.recordAnchor('show_video_tags', n);

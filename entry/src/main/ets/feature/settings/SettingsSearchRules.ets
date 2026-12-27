@@ -15,6 +15,7 @@ export type SettingsSearchHitKind =
 export type SettingsSearchSheetTarget =
   | 'none'
   | 'exit_confirm'
+  | 'image_save_location'
   | 'about'
   | 'privacy'
   | 'link_guide'
@@ -177,6 +178,18 @@ export function resolveSettingsSearchHitPlan(route: string): SettingsSearchHitPl
       shouldDismissKeyboard: true,
       nextAutoFocus: false,
       sheetTarget: 'exit_confirm',
+      mainSectionTarget: 'none',
+      pushRoute: ''
+    };
+  }
+  if (clean === '__image_save_location__') {
+    return {
+      kind: 'open_sheet',
+      keepSearchOpen: true,
+      clearSearchQuery: false,
+      shouldDismissKeyboard: true,
+      nextAutoFocus: false,
+      sheetTarget: 'image_save_location',
       mainSectionTarget: 'none',
       pushRoute: ''
     };

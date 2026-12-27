@@ -14,6 +14,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { PULL_REFRESH_TRIGGER_OFFSET_VP } from '../../common/PullRefreshIndicatorPolicy';
+import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import {
   TABLET_NAV_MODE_BOTTOM,
@@ -207,6 +208,98 @@ export struct DynamicUpFeedPane {
   private watchdogTimer: number = -1;
   private postCommitExpandTimer: number = -1;
   private layoutScrollTimer: number = -1;
+  private cachedBoxStyle: string = '';
+  private cachedBoxLayoutMode: string = '';
+  private cachedBoxWinW: number = -1;
+  private cachedBoxCols: number = -1;
+  private cachedBoxCardW: number = -1;
+  private cachedBoxVal: DynamicFeedBoxLayout | undefined = undefined;
+
+  private readonly cbLookupItem: (id: string) => DynamicFeedItem | null =
+    (id: string): DynamicFeedItem | null => this.lookupItemById(id);
+  private readonly cbLookupIndex: (id: string) => number =
+    (id: string): number => this.lookupIndexById(id);
+  private readonly cbOnOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => void =
+    (d: DynamicFeedItem, focusComment: boolean): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onOpenDetail(d, focusComment);
+    };
+  private readonly cbOnOpenAuthor: (d: DynamicFeedItem) => void =
+    (d: DynamicFeedItem): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onOpenAuthor(d);
+    };
+  private readonly cbOnOpenVideo: (
+    bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ) => void = (
+    bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ): void => {
+    if (!this.isPaneActive()) {
+      return;
+    }
+    this.callbacks.onOpenVideo(bvid, aid, title, cover, upName, upMid, upFace);
+  };
+  private readonly cbOnOpenBangumi: (
+    seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string
+  ) => void = (
+    seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string
+  ): void => {
+    if (!this.isPaneActive()) {
+      return;
+    }
+    this.callbacks.onOpenBangumi(seasonId, epId, title, cover, badge, showName, showFace);
+  };
+  private readonly cbOnOpenLive: (
+    roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ) => void = (
+    roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ): void => {
+    if (!this.isPaneActive()) {
+      return;
+    }
+    this.callbacks.onOpenLive(roomId, title, cover, upName, upMid, upFace);
+  };
+  private readonly cbOnOpenImage: (url: string, geoId: string) => void =
+    (url: string, geoId: string): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onOpenImage(url, geoId);
+    };
+  private readonly cbOnOpenLink: (link: CommentJumpLink) => void =
+    (link: CommentJumpLink): void => {
+      if (!this.isPaneActive() || this.callbacks.isSwipeClickBlocked()) {
+        return;
+      }
+      this.callbacks.onOpenLink(link);
+    };
+  private readonly cbOnToggleLike: (d: DynamicFeedItem, idx: number) => void =
+    (d: DynamicFeedItem, idx: number): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onToggleLike(d, idx);
+    };
+  private readonly cbOnOpenRepost: (d: DynamicFeedItem) => void =
+    (d: DynamicFeedItem): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onOpenRepost(d);
+    };
+  private readonly cbOnDelete: (d: DynamicFeedItem) => void =
+    (d: DynamicFeedItem): void => {
+      if (!this.isPaneActive()) {
+        return;
+      }
+      this.callbacks.onDelete(d);
+    };
+  private readonly cbIsSwipeClickBlocked: () => boolean =
+    (): boolean => !this.isPaneActive() || this.callbacks.isSwipeClickBlocked();
 
   private isPaneActive(): boolean {
     return this.activeSwiperMid === this.upMid;
@@ -225,14 +318,36 @@ export struct DynamicUpFeedPane {
   }
 
   private dynBoxLayout(): DynamicFeedBoxLayout {
-    return resolveDynamicFeedBoxLayout(
-      this.playerInfoBoxStyle,
-      this.layoutMode,
-      this.winWidthVp,
-      resolvePagePad(this.winWidthVp),
-      this.resolvedCols,
-      this.cardWidthVp
+    const style: string = this.playerInfoBoxStyle;
+    const mode: string = this.layoutMode;
+    const winW: number = this.winWidthVp;
+    const cols: number = this.resolvedCols;
+    const cardW: number = this.cardWidthVp;
+    if (
+      this.cachedBoxVal !== undefined &&
+      this.cachedBoxStyle === style &&
+      this.cachedBoxLayoutMode === mode &&
+      this.cachedBoxWinW === winW &&
+      this.cachedBoxCols === cols &&
+      this.cachedBoxCardW === cardW
+    ) {
+      return this.cachedBoxVal;
+    }
+    const next: DynamicFeedBoxLayout = resolveDynamicFeedBoxLayout(
+      style,
+      mode,
+      winW,
+      resolvePagePad(winW),
+      cols,
+      cardW
     );
+    this.cachedBoxStyle = style;
+    this.cachedBoxLayoutMode = mode;
+    this.cachedBoxWinW = winW;
+    this.cachedBoxCols = cols;
+    this.cachedBoxCardW = cardW;
+    this.cachedBoxVal = next;
+    return next;
   }
 
   private cardMeasureKey(itemId: string): string {
@@ -312,7 +427,8 @@ export struct DynamicUpFeedPane {
     buckets: DynBucketEntry[][],
     scrollY: number,
     tightPreview: boolean,
-    zeroBottomSpacer: boolean = tightPreview
+    zeroBottomSpacer: boolean = tightPreview,
+    gradual: boolean = false
   ): ViewportWindowSlice[] {
     const cols: number = buckets.length;
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
@@ -338,7 +454,7 @@ export struct DynamicUpFeedPane {
         const measured: number | undefined = this.sharedMeasuredCardH.get(this.cardMeasureKey(it.id));
         hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
       }
-      const slice: ViewportWindowSlice = computeVariableViewportWindow(
+      const rawSlice: ViewportWindowSlice = computeVariableViewportWindow(
         hs,
         rowGap,
         localY,
@@ -346,6 +462,12 @@ export struct DynamicUpFeedPane {
         policy.overscanVp,
         minVirtualize
       );
+      const prevSlice: ViewportWindowSlice | undefined = (!zeroBottomSpacer && !tightPreview && c < this.colWindows.length)
+        ? this.colWindows[c]
+        : undefined;
+      const slice: ViewportWindowSlice = (gradual && prevSlice !== undefined)
+        ? stepDynamicWindowGradually(prevSlice, rawSlice, hs, rowGap, localY, effectiveVh, 1)
+        : rawSlice;
       if (zeroBottomSpacer && slice.bottomSpacerVp > 0) {
         nextWins.push({
           startIdx: slice.startIdx,
@@ -370,7 +492,8 @@ export struct DynamicUpFeedPane {
       this.columnBuckets,
       scrollY,
       tightPreview,
-      false
+      false,
+      !force && !tightPreview
     );
     let changed: boolean = nextWins.length !== this.colWindows.length;
     for (let c = 0; !changed && c < nextWins.length; c++) {
@@ -984,73 +1107,23 @@ export struct DynamicUpFeedPane {
             DynamicFeedCard({
               itemId: entry.item.id,
               seedItem: entry.item,
-              lookupItem: (id: string) => this.lookupItemById(id),
-              lookupIndex: (id: string) => this.lookupIndexById(id),
-              onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenDetail(d, focusComment);
-              },
-              onOpenAuthor: (d: DynamicFeedItem) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenAuthor(d);
-              },
-              onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenVideo(bvid, aid, title, cover, upName, upMid, upFace);
-              },
-              onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenBangumi(seasonId, epId, title, cover, badge, showName, showFace);
-              },
-              onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenLive(roomId, title, cover, upName, upMid, upFace);
-              },
-              onOpenImage: (url: string, geoId: string) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenImage(url, geoId);
-              },
-              onOpenLink: (link: CommentJumpLink) => {
-                if (!this.isPaneActive() || this.callbacks.isSwipeClickBlocked()) {
-                  return;
-                }
-                this.callbacks.onOpenLink(link);
-              },
-              onToggleLike: (d: DynamicFeedItem, idx: number) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onToggleLike(d, idx);
-              },
-              onOpenRepost: (d: DynamicFeedItem) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onOpenRepost(d);
-              },
-              onDelete: (d: DynamicFeedItem) => {
-                if (!this.isPaneActive()) {
-                  return;
-                }
-                this.callbacks.onDelete(d);
-              },
-              isSwipeClickBlocked: () => !this.isPaneActive() || this.callbacks.isSwipeClickBlocked()
+              lookupItem: this.cbLookupItem,
+              lookupIndex: this.cbLookupIndex,
+              onOpenDetail: this.cbOnOpenDetail,
+              onOpenAuthor: this.cbOnOpenAuthor,
+              onOpenVideo: this.cbOnOpenVideo,
+              onOpenBangumi: this.cbOnOpenBangumi,
+              onOpenLive: this.cbOnOpenLive,
+              onOpenImage: this.cbOnOpenImage,
+              onOpenLink: this.cbOnOpenLink,
+              onToggleLike: this.cbOnToggleLike,
+              onOpenRepost: this.cbOnOpenRepost,
+              onDelete: this.cbOnDelete,
+              isSwipeClickBlocked: this.cbIsSwipeClickBlocked
             })
           }
           .width('100%')
-          .onAreaChange((_o: Area, n: Area) => {
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
             const h: number = Number(n.height);
             if (Number.isFinite(h) && h > 20) {
               this.sharedMeasuredCardH.set(this.cardMeasureKey(entry.item.id), h);
@@ -1144,6 +1217,8 @@ export struct DynamicUpFeedPane {
             .height(34)
             .borderRadius(17)
             .objectFit(ImageFit.Cover)
+            .autoResize(true)
+            .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
             .backgroundColor(this.pal.surface2)
         }
 
@@ -1314,6 +1389,8 @@ export struct DynamicUpFeedPane {
                     .height(42)
                     .borderRadius(21)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
+                    .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
                     .backgroundColor(this.pal.surface2)
                     .border({ width: 2, color: this.pal.accent })
                   Text('直播')
@@ -1476,7 +1553,7 @@ export struct DynamicUpFeedPane {
           })
         }
         .width('100%')
-        .onAreaChange((_o: Area, n: Area) => {
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
           const h: number = Number(n.height);
           if (Number.isFinite(h) && h > 0) {
             this.scrollContentH = h;
@@ -1488,7 +1565,7 @@ export struct DynamicUpFeedPane {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
-      .onAreaChange((_o: Area, n: Area) => {
+      .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
         const h: number = Number(n.height);
         if (Number.isFinite(h) && h > 160) {
           this.scrollViewportH = h;
@@ -1506,8 +1583,8 @@ export struct DynamicUpFeedPane {
         if (isSc !== this.lastReportedScrolled) {
           this.lastReportedScrolled = isSc;
           this.callbacks.onScrolledChange(this.upMid, isSc);
+          setShellTabScrolled('1', isSc);
         }
-        setShellTabScrolled('1', isSc);
         const autoHideActive: boolean = this.shellTab === 1 && (this.topBarAutoHide || this.dockAutoHide);
         if (autoHideActive) {
           if (this.items.length === 0) {
@@ -1554,7 +1631,10 @@ export struct DynamicUpFeedPane {
         }
         const y: number = this.scroller.currentOffset().yOffset;
         this.lastScrollY = y;
-        setShellTabScrolled('1', y > 10);
+        this.syncMasonryWindows(y, true, false);
+        const isSc: boolean = y > 10;
+        this.lastReportedScrolled = isSc;
+        setShellTabScrolled('1', isSc);
         this.topBarTracker.resetAccum();
         if (this.shellTab === 1 && y <= 20) {
           setTopBarHidden(false);

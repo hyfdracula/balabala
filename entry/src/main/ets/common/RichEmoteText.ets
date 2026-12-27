@@ -9,6 +9,11 @@ import { resolveCommentMentionColor } from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
 import { measureRichTextExceedsMaxLines } from './RichTextOverflowMeasure';
+import {
+  resolveRichTextRenderMode,
+  RichTextRenderMode,
+  shouldAttachRichTextEditMenu
+} from './ScrollPerfRules';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
@@ -18,11 +23,18 @@ import {
   buildCommentOverflowCacheKey,
   buildCommentOverflowSceneHintKey,
   buildJumpLinksOverflowSig,
+  canCommentContentPossiblyExceedLines,
   classifyLayoutLineCountOverflow,
   CommentLayoutOverflowVerdict,
-  commentOverflowCache
+  commentOverflowCache,
+  shouldRetryOverflowBeforeParagraphMeasure
 } from '../core/comment/CommentFoldPolicy';
 import { EmoteImageCache } from '../core/storage/EmoteImageCache';
+
+const NOOP_EDIT_MENU_OPTIONS: EditMenuOptions = {
+  onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => menuItems,
+  onMenuItemClick: (_menuItem: TextMenuItem, _range: TextRange): boolean => false
+};
 
 /**
  * B 站表情与站内链接富文本组件（支持全量官方、装扮、UP 专属内联表情及 B 站站内链接高亮直达）：
@@ -75,50 +87,69 @@ export struct RichEmoteText {
   private lastMeasuredHeightVp: number = 0;
   private lastEmittedOverflow: number = -1;
   private overflowCheckTimer: number = -1;
-  private readonly copyEditMenuOptions: EditMenuOptions = {
-    onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
-      if (!this.copyable || this.copyAllMenuLabel === '' || this.onCopyAllText === undefined) {
-        return menuItems;
-      }
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(
-        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
-      );
-      const out: Array<TextMenuItem> = [];
-      let inserted: boolean = false;
-      for (let i = 0; i < menuItems.length; i++) {
-        const item: TextMenuItem = menuItems[i];
-        out.push(item);
-        if (!inserted && item.id.equals(TextMenuItemId.COPY)) {
-          out.push({
-            content: this.copyAllMenuLabel,
-            id: copyAllId
-          });
-          inserted = true;
-        }
-      }
-      if (!inserted) {
-        out.push({
-          content: this.copyAllMenuLabel,
-          id: copyAllId
-        });
-      }
-      return out;
-    },
-    onMenuItemClick: (menuItem: TextMenuItem, _range: TextRange): boolean => {
-      if (!this.copyable || this.onCopyAllText === undefined) {
-        return false;
-      }
-      const copyAllId: TextMenuItemId = TextMenuItemId.of(
-        this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
-      );
-      if (menuItem.id.equals(copyAllId)) {
-        this.clearSelectionAndMenu();
-        this.onCopyAllText();
-        return true;
-      }
-      return false;
+  private overflowZeroLineRetried: boolean = false;
+  private customEditMenuOptions: EditMenuOptions | null = null;
+  private cachedSegContent: string = '';
+  private cachedSegRev: number = -2;
+  private cachedSegLinksRef: CommentJumpLink[] | null = null;
+  private cachedSegLinksLen: number = -1;
+  private cachedSegEnableLinks: boolean = false;
+  private cachedSegEnableTs: boolean = false;
+  private cachedSegMaxTs: number = -1;
+  private cachedSegResult: RichTextSegment[] = [];
+
+  private get copyEditMenuOptions(): EditMenuOptions {
+    if (!shouldAttachRichTextEditMenu(this.copyable, this.copyAllMenuLabel, this.onCopyAllText !== undefined)) {
+      return NOOP_EDIT_MENU_OPTIONS;
     }
-  };
+    if (this.customEditMenuOptions === null) {
+      this.customEditMenuOptions = {
+        onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
+          if (!this.copyable || this.copyAllMenuLabel === '' || this.onCopyAllText === undefined) {
+            return menuItems;
+          }
+          const copyAllId: TextMenuItemId = TextMenuItemId.of(
+            this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
+          );
+          const out: Array<TextMenuItem> = [];
+          let inserted: boolean = false;
+          for (let i = 0; i < menuItems.length; i++) {
+            const item: TextMenuItem = menuItems[i];
+            out.push(item);
+            if (!inserted && item.id.equals(TextMenuItemId.COPY)) {
+              out.push({
+                content: this.copyAllMenuLabel,
+                id: copyAllId
+              });
+              inserted = true;
+            }
+          }
+          if (!inserted) {
+            out.push({
+              content: this.copyAllMenuLabel,
+              id: copyAllId
+            });
+          }
+          return out;
+        },
+        onMenuItemClick: (menuItem: TextMenuItem, _range: TextRange): boolean => {
+          if (!this.copyable || this.onCopyAllText === undefined) {
+            return false;
+          }
+          const copyAllId: TextMenuItemId = TextMenuItemId.of(
+            this.copyAllMenuId !== '' ? this.copyAllMenuId : 'balabala_rich_copy_all'
+          );
+          if (menuItem.id.equals(copyAllId)) {
+            this.clearSelectionAndMenu();
+            this.onCopyAllText();
+            return true;
+          }
+          return false;
+        }
+      };
+    }
+    return this.customEditMenuOptions;
+  }
 
   aboutToAppear(): void {
     if (!BiliEmoteApi.isRemoteLoaded()) {
@@ -137,7 +168,21 @@ export struct RichEmoteText {
     }
   }
 
+  private canPossiblyOverflow(widthVp: number): boolean {
+    return canCommentContentPossiblyExceedLines({
+      foldLines: this.overflowCheckLines,
+      widthVp: widthVp,
+      fontSizeVal: this.fontSizeVal,
+      fontScale: this.effectiveFontScale,
+      uiScale: this.effectiveUiScale,
+      prefixText: this.prefixText,
+      content: this.content,
+      jumpLinksCount: this.jumpLinks.length
+    });
+  }
+
   private onOverflowDepsChange(): void {
+    this.overflowZeroLineRetried = false;
     if (this.overflowCheckLines <= 0) {
       this.clearOverflowCheckTimer();
       this.emitOverflowState(false);
@@ -145,6 +190,11 @@ export struct RichEmoteText {
     }
     this.lastEmittedOverflow = -1;
     if (this.onOverflowChange === undefined || this.lastMeasuredWidthVp <= 1) {
+      return;
+    }
+    if (!this.canPossiblyOverflow(this.lastMeasuredWidthVp)) {
+      this.clearOverflowCheckTimer();
+      this.emitOverflowState(false);
       return;
     }
     this.scheduleOverflowCheck(24);
@@ -195,6 +245,10 @@ export struct RichEmoteText {
     if (foldLines <= 0 || !Number.isFinite(widthVp) || widthVp <= 1) {
       return;
     }
+    if (!this.canPossiblyOverflow(widthVp)) {
+      this.emitOverflowState(false);
+      return;
+    }
 
     let renderedLines: number = 0;
     try {
@@ -202,6 +256,11 @@ export struct RichEmoteText {
       renderedLines = lm.getLineCount();
     } catch (_e) {
       renderedLines = 0;
+    }
+    if (shouldRetryOverflowBeforeParagraphMeasure(renderedLines, this.overflowZeroLineRetried)) {
+      this.overflowZeroLineRetried = true;
+      this.scheduleOverflowCheck(16);
+      return;
     }
 
     const linksSig: string = this.jumpLinksOverflowSig();
@@ -293,7 +352,90 @@ export struct RichEmoteText {
     if (rev < 0) {
       return [];
     }
-    return tokenizeRichTextCached(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec, rev);
+    const jl: CommentJumpLink[] = this.jumpLinks;
+    if (this.cachedSegRev === rev &&
+      this.cachedSegContent === this.content &&
+      this.cachedSegLinksRef === jl &&
+      this.cachedSegLinksLen === jl.length &&
+      this.cachedSegEnableLinks === this.enableLinks &&
+      this.cachedSegEnableTs === this.enableTimestamps &&
+      this.cachedSegMaxTs === this.maxTimestampSec) {
+      return this.cachedSegResult;
+    }
+    const segs: RichTextSegment[] = tokenizeRichTextCached(
+      this.content,
+      jl,
+      this.enableLinks,
+      this.enableTimestamps,
+      this.maxTimestampSec,
+      rev
+    );
+    this.cachedSegContent = this.content;
+    this.cachedSegRev = rev;
+    this.cachedSegLinksRef = jl;
+    this.cachedSegLinksLen = jl.length;
+    this.cachedSegEnableLinks = this.enableLinks;
+    this.cachedSegEnableTs = this.enableTimestamps;
+    this.cachedSegMaxTs = this.maxTimestampSec;
+    this.cachedSegResult = segs;
+    return segs;
+  }
+
+  private renderMode(): RichTextRenderMode {
+    return resolveRichTextRenderMode(this.prefixText, this.segments());
+  }
+
+  private plainBodyText(): string {
+    const segs: RichTextSegment[] = this.segments();
+    return segs.length > 0 ? segs[0].text : '';
+  }
+
+  private handleTextSizeChange(newVal: SizeOptions): void {
+    if (this.overflowCheckLines <= 0 || this.onOverflowChange === undefined) {
+      return;
+    }
+    const w: number = Number(newVal.width);
+    const h: number = Number(newVal.height);
+    if (!Number.isFinite(w) || w <= 1) {
+      return;
+    }
+    const nextH: number = Number.isFinite(h) && h >= 0 ? h : 0;
+    const sizeChanged: boolean =
+      Math.abs(w - this.lastMeasuredWidthVp) > 0.4 ||
+      Math.abs(nextH - this.lastMeasuredHeightVp) > 0.4;
+    this.lastMeasuredWidthVp = w;
+    this.lastMeasuredHeightVp = nextH;
+    if (sizeChanged || this.lastEmittedOverflow < 0) {
+      if (!this.canPossiblyOverflow(w)) {
+        this.clearOverflowCheckTimer();
+        this.emitOverflowState(false);
+        return;
+      }
+      this.overflowZeroLineRetried = false;
+      this.scheduleOverflowCheck(0);
+    }
+  }
+
+  private handleTextSelectionChange(selectionStart: number, selectionEnd: number): void {
+    if (!this.copyable) {
+      return;
+    }
+    const active: boolean = selectionStart >= 0 && selectionEnd > selectionStart;
+    if (this.onSelectionActiveChange !== undefined) {
+      this.onSelectionActiveChange(active);
+    }
+  }
+
+  private handleTextCopy(copied: string): void {
+    if (!this.copyable) {
+      return;
+    }
+    ClipboardLinkDetector.markSelfCopied();
+    Haptics.soft();
+    this.clearSelectionAndMenu();
+    if (this.onCopyText !== undefined) {
+      this.onCopyText(copied);
+    }
   }
 
   private resolvedTextColor(): string {
@@ -359,7 +501,37 @@ export struct RichEmoteText {
     this.onLinkClick(item);
   }
 
-  build() {
+  @Builder
+  private buildPlainText() {
+    Text(this.plainBodyText(), { controller: this.textController })
+    .fontSize(this.fontSizeVal)
+    .lineHeight(this.lineHeightVal)
+    .fontColor(this.resolvedTextColor())
+    .halfLeading(this.halfLeadingVal)
+    .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)
+    .textOverflow({ overflow: TextOverflow.Ellipsis })
+    .wordBreak(WordBreak.BREAK_WORD)
+    .width(this.fillWidth ? '100%' : undefined)
+    .constraintSize(this.maxWidthVal > 0 ? { maxWidth: this.maxWidthVal } : {})
+    .copyOption(this.copyable ? CopyOptions.LocalDevice : CopyOptions.None)
+    .textSelectable(this.copyable ? TextSelectableMode.SELECTABLE_UNFOCUSABLE : TextSelectableMode.UNSELECTABLE)
+    .caretColor(this.pal.accent)
+    .selectedBackgroundColor(this.pal.accentGlow)
+    .editMenuOptions(this.copyEditMenuOptions)
+    .draggable(false)
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      this.handleTextSizeChange(newVal);
+    })
+    .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+      this.handleTextSelectionChange(selectionStart, selectionEnd);
+    })
+    .onCopy((copied: string) => {
+      this.handleTextCopy(copied);
+    })
+  }
+
+  @Builder
+  private buildRichText() {
     Text('', { controller: this.textController }) {
       if (this.prefixText !== '') {
         Span(this.prefixText)
@@ -367,72 +539,80 @@ export struct RichEmoteText {
           .fontWeight(this.prefixStrongBold ? FontWeight.Bold : (this.prefixBold ? FontWeight.Medium : FontWeight.Normal))
           .fontColor(this.prefixColorVal !== '' ? this.prefixColorVal : this.resolvedTextColor())
       }
-      ForEach(this.segments(), (seg: RichTextSegment) => {
-        if (seg.segKind === 'emote' && seg.url !== '') {
-          ImageSpan(seg.url)
-            .width(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
-            .height(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
-            .objectFit(ImageFit.Contain)
-            .verticalAlign(ImageSpanAlignment.CENTER)
-            .margin({ left: 1.5, right: 1.5 })
-        } else if (seg.segKind === 'link_icon') {
-          SymbolSpan(this.linkSymbolOf(seg.linkKind))
-            .fontSize(Math.max(12, this.fontSizeVal - 0.5))
-            .fontColor([this.linkAccentColor()])
-        } else if (seg.segKind === 'link_text' && shouldBindRichTextLinkClick(this.clickableLinks, this.onLinkClick !== undefined)) {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.linkAccentColor())
-            .decoration(this.underlineLinks
-              ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
-              : { type: TextDecorationType.None })
-            .onClick(() => {
-              this.triggerLinkClick(seg);
-            })
-        } else if (seg.segKind === 'link_text') {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.linkAccentColor())
-            .decoration(this.underlineLinks
-              ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
-              : { type: TextDecorationType.None })
-        } else if (seg.segKind === 'mention_text' && shouldBindRichTextMentionClick(this.clickableMentions, this.onLinkClick !== undefined)) {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.resolvedMentionColor())
-            .onClick(() => {
-              this.triggerLinkClick(seg);
-            })
-        } else if (seg.segKind === 'mention_text') {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.resolvedMentionColor())
-        } else if (seg.segKind === 'time_text' && this.onTimestampClick !== undefined && seg.timeSec >= 0) {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.linkAccentColor())
-            .decoration({ type: TextDecorationType.Underline, color: this.linkAccentColor() })
-            .onClick(() => {
-              if (this.onTimestampClick !== undefined) {
-                this.onTimestampClick(seg.timeSec, seg.linkTitle);
-              }
-            })
-        } else if (seg.segKind === 'time_text') {
-          Span(seg.text)
-            .fontSize(this.fontSizeVal)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.linkAccentColor())
-        } else {
-          Span(seg.text)
+      if (this.renderMode() === 'prefix_plain') {
+        if (this.plainBodyText() !== '') {
+          Span(this.plainBodyText())
             .fontSize(this.fontSizeVal)
             .fontColor(this.resolvedTextColor())
         }
-      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.resolvedMentionColor() + '_' + (this.clickableLinks ? '1' : '0') + (this.clickableMentions ? '1' : '0'))
+      } else {
+        ForEach(this.segments(), (seg: RichTextSegment) => {
+          if (seg.segKind === 'emote' && seg.url !== '') {
+            ImageSpan(seg.url)
+              .width(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
+              .height(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
+              .objectFit(ImageFit.Contain)
+              .verticalAlign(ImageSpanAlignment.CENTER)
+              .margin({ left: 1.5, right: 1.5 })
+          } else if (seg.segKind === 'link_icon') {
+            SymbolSpan(this.linkSymbolOf(seg.linkKind))
+              .fontSize(Math.max(12, this.fontSizeVal - 0.5))
+              .fontColor([this.linkAccentColor()])
+          } else if (seg.segKind === 'link_text' && shouldBindRichTextLinkClick(this.clickableLinks, this.onLinkClick !== undefined)) {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.linkAccentColor())
+              .decoration(this.underlineLinks
+                ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
+                : { type: TextDecorationType.None })
+              .onClick(() => {
+                this.triggerLinkClick(seg);
+              })
+          } else if (seg.segKind === 'link_text') {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.linkAccentColor())
+              .decoration(this.underlineLinks
+                ? { type: TextDecorationType.Underline, color: this.linkAccentColor() }
+                : { type: TextDecorationType.None })
+          } else if (seg.segKind === 'mention_text' && shouldBindRichTextMentionClick(this.clickableMentions, this.onLinkClick !== undefined)) {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.resolvedMentionColor())
+              .onClick(() => {
+                this.triggerLinkClick(seg);
+              })
+          } else if (seg.segKind === 'mention_text') {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.resolvedMentionColor())
+          } else if (seg.segKind === 'time_text' && this.onTimestampClick !== undefined && seg.timeSec >= 0) {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.linkAccentColor())
+              .decoration({ type: TextDecorationType.Underline, color: this.linkAccentColor() })
+              .onClick(() => {
+                if (this.onTimestampClick !== undefined) {
+                  this.onTimestampClick(seg.timeSec, seg.linkTitle);
+                }
+              })
+          } else if (seg.segKind === 'time_text') {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.linkAccentColor())
+          } else {
+            Span(seg.text)
+              .fontSize(this.fontSizeVal)
+              .fontColor(this.resolvedTextColor())
+          }
+        }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev + '_' + this.resolvedMentionColor() + '_' + (this.clickableLinks ? '1' : '0') + (this.clickableMentions ? '1' : '0'))
+      }
     }
     .fontSize(this.fontSizeVal)
     .lineHeight(this.lineHeightVal)
@@ -449,44 +629,22 @@ export struct RichEmoteText {
     .editMenuOptions(this.copyEditMenuOptions)
     .draggable(false)
     .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
-      if (this.overflowCheckLines <= 0 || this.onOverflowChange === undefined) {
-        return;
-      }
-      const w: number = Number(newVal.width);
-      const h: number = Number(newVal.height);
-      if (!Number.isFinite(w) || w <= 1) {
-        return;
-      }
-      const nextH: number = Number.isFinite(h) && h >= 0 ? h : 0;
-      const sizeChanged: boolean =
-        Math.abs(w - this.lastMeasuredWidthVp) > 0.4 ||
-        Math.abs(nextH - this.lastMeasuredHeightVp) > 0.4;
-      this.lastMeasuredWidthVp = w;
-      this.lastMeasuredHeightVp = nextH;
-      if (sizeChanged || this.lastEmittedOverflow < 0) {
-        this.scheduleOverflowCheck(0);
-      }
+      this.handleTextSizeChange(newVal);
     })
     .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-      if (!this.copyable) {
-        return;
-      }
-      const active: boolean = selectionStart >= 0 && selectionEnd > selectionStart;
-      if (this.onSelectionActiveChange !== undefined) {
-        this.onSelectionActiveChange(active);
-      }
+      this.handleTextSelectionChange(selectionStart, selectionEnd);
     })
     .onCopy((copied: string) => {
-      if (!this.copyable) {
-        return;
-      }
-      ClipboardLinkDetector.markSelfCopied();
-      Haptics.soft();
-      this.clearSelectionAndMenu();
-      if (this.onCopyText !== undefined) {
-        this.onCopyText(copied);
-      }
+      this.handleTextCopy(copied);
     })
+  }
+
+  build() {
+    if (this.renderMode() === 'plain') {
+      this.buildPlainText()
+    } else {
+      this.buildRichText()
+    }
   }
 }
 

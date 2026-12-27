@@ -252,6 +252,7 @@ import {
 import {
   appendUniqueId,
   buildCommentUpSpaceRoute,
+  buildLocalBlocklistSnapshot,
   CommentJumpMatch,
   CommentMergeResult,
   computeSubReplyScrollDelayMs,
@@ -652,6 +653,13 @@ import {
   VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT
 } from './PlayerHistorySwitchPolicy';
 import {
+  applyRestoredSubReplyScrollState, armPlayerCommentScrollStatesForRestore, assemblePlayerCommentHistorySnapshot,
+  capturePlayerCommentScrollSnapshot, clearPlayerCommentScrollAnchor, createPlayerCommentScrollState,
+  PlayerCommentFilterContext, PlayerCommentHistoryRestorePlan, PlayerCommentHistorySnapshot, PlayerCommentScrollSnapshot,
+  PlayerCommentScrollState, PlayerSubReplyHistorySnapshot, resetPlayerCommentScrollState,
+  resolvePlayerCommentHistoryRestorePlan, selectPlayerCommentScrollSnapshotForSave, shouldSkipCommentReloadForRestoredHistory
+} from './PlayerCommentHistoryCache';
+import {
   FsStatusItemFlags,
   fsStatusItemCount,
   fsStatusResolveFlags,
@@ -767,6 +775,7 @@ import { PlayerMoreOptionsSheetView } from './PlayerMoreOptionsSheet';
 import { PlayerScreenshotCtrlBtn } from './PlayerScreenshotBtn';
 import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
+import { resolveInitialIntroChaptersExpanded, resolveRestoredIntroChaptersExpanded } from './PlayerIntroChapterHelpers';
 import {
   resolveInitialIntroChipsExpanded,
   resolveRestoredIntroChipsExpanded,
@@ -982,6 +991,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
   @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) @Watch('onPlayerIntroCollapseChipsChange') playerIntroCollapseChips: boolean = PrefsStore.settings().playerIntroCollapseChips;
+  @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS) @Watch('onPlayerIntroCollapseChaptersChange') playerIntroCollapseChapters: boolean = PrefsStore.settings().playerIntroCollapseChapters;
   @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) @Watch('onShowVideoTagsChange') showVideoTags: boolean = PrefsStore.settings().showVideoTags;
   @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
@@ -1379,6 +1389,7 @@ export struct PlayerPage {
   @State private fabOrbKind: string = 'compose'; // 'compose' | 'quick'
   @State private descExpanded: boolean = false;
   @State private introChipsExpanded: boolean = resolveInitialIntroChipsExpanded(PrefsStore.settings().playerIntroCollapseChips);
+  @State private introChaptersExpanded: boolean = resolveInitialIntroChaptersExpanded(PrefsStore.settings().playerIntroCollapseChapters);
   @State private liked: boolean = false;
   @State private coined: boolean = false;
   @State private coinedCount: number = 0;
@@ -1582,6 +1593,10 @@ export struct PlayerPage {
   private readonly kbdRightCtrl: KeyboardRightHoldController = new KeyboardRightHoldController();
   private commentListScroller: Scroller = new Scroller();
   private fsCommentScroller: Scroller = new Scroller();
+  private readonly mainCommentScrollState: PlayerCommentScrollState = createPlayerCommentScrollState();
+  private readonly fsCommentScrollState: PlayerCommentScrollState = createPlayerCommentScrollState();
+  @State private commentScrollRestoreSeq: number = 0;
+  private skipNextCommentResetForHistoryPop: boolean = false;
   private readonly videoCollapseTracker: VideoCollapseDragTracker = new VideoCollapseDragTracker();
   private readonly videoCollapseHost: VideoCollapseHostState = new VideoCollapseHostState();
   private videoCollapseChangedAt: number = 0;
@@ -2031,6 +2046,9 @@ export struct PlayerPage {
     if (nextId === 'comments') {
       this.markCommentReadingInteraction(true);
       this.flushDeferredCommentLoadIfNeeded();
+      if (this.mainCommentScrollState.pendingRestore !== null) {
+        this.commentScrollRestoreSeq += 1;
+      }
     } else if (shouldCancelAutoNextCountdownOnTabSwitch(nextId) &&
       this.autoNextBanner !== null && this.autoNextBanner.mode === 'countdown') {
       this.clearAutoNextBanner();
@@ -2137,6 +2155,9 @@ export struct PlayerPage {
     } else {
       this.markCommentReadingInteraction(true);
       this.flushDeferredCommentLoadIfNeeded();
+      if (this.mainCommentScrollState.pendingRestore !== null) {
+        this.commentScrollRestoreSeq += 1;
+      }
     }
     this.resetCommentPanelHeaderState();
     const willExpandCollapsed: boolean = nextId !== 'comments' &&
@@ -2165,8 +2186,9 @@ export struct PlayerPage {
       const sameCommentsTab: boolean = this.activeTab === 'comments' && this.panelTabs[idx].id === 'comments';
       this.panelSwiperInitIdx = idx;
       this.applyActivePanelTab(this.panelTabs[idx].id, animate);
-      if (sameCommentsTab) {
+      if (sameCommentsTab && !suppressRelatedAnimAndReset) {
         this.resetCommentPanelHeaderState();
+        clearPlayerCommentScrollAnchor(this.mainCommentScrollState);
         try {
           this.commentListScroller.scrollEdge(Edge.Top);
         } catch (_e) {
@@ -2736,6 +2758,7 @@ export struct PlayerPage {
     this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
     this.descExpanded = cfg.defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(cfg.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(cfg.playerIntroCollapseChapters);
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.subtitleOn = cfg.subtitleOn;
     this.lastGlobalSubtitleOn = cfg.subtitleOn;
@@ -3380,6 +3403,9 @@ export struct PlayerPage {
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
     resetSubReplyScrollState(this.subScrollState);
+    resetPlayerCommentScrollState(this.mainCommentScrollState);
+    resetPlayerCommentScrollState(this.fsCommentScrollState);
+    this.skipNextCommentResetForHistoryPop = false;
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
@@ -5146,6 +5172,9 @@ export struct PlayerPage {
     this.resumeOnNavReturn = false;
     this.reopenSubSheetOnReturn = false;
     resetSubReplyScrollState(this.subScrollState);
+    resetPlayerCommentScrollState(this.mainCommentScrollState);
+    resetPlayerCommentScrollState(this.fsCommentScrollState);
+    this.skipNextCommentResetForHistoryPop = false;
     this.resetVideoCollapseImmediate();
     this.resetPortraitExpandState(false);
     const cfgRoute: AppSettings = PrefsStore.settings();
@@ -5254,6 +5283,7 @@ export struct PlayerPage {
     this.resetSubtitleAndAiContext();
     this.descExpanded = cfg.defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(cfg.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(cfg.playerIntroCollapseChapters);
     this.prefetchedBvid = '';
     this.prefetchedCid = 0;
     this.prefetchedDetailTask = null;
@@ -11746,6 +11776,8 @@ export struct PlayerPage {
     this.lastCommentInteractAtMs = 0;
     this.commentReqSeq += 1;
     this.commentCtrl.invalidateAllScopes();
+    clearPlayerCommentScrollAnchor(this.mainCommentScrollState);
+    clearPlayerCommentScrollAnchor(this.fsCommentScrollState);
     this.loadedCommentOid = '';
     this.loadingCommentOid = '';
     this.comments = [];
@@ -11926,6 +11958,8 @@ export struct PlayerPage {
     const cleanOid: string = cmtOid.trim();
     const reqSeq: number = ++this.commentReqSeq;
     this.resetCommentPanelHeaderState();
+    clearPlayerCommentScrollAnchor(this.mainCommentScrollState);
+    clearPlayerCommentScrollAnchor(this.fsCommentScrollState);
     this.lastCommentLoadMoreErrAt = 0;
     this.commentPage = 1;
     this.commentHasMore = true;
@@ -13258,6 +13292,8 @@ export struct PlayerPage {
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
+    const preservedHistoryComments: boolean = this.skipNextCommentResetForHistoryPop;
+    this.skipNextCommentResetForHistoryPop = false;
     const bgmInitPred: PlayerSessionAutoPlayPrediction = this.buildSessionAutoPlayPrediction(
       PrefsStore.settings(), adoptingLive, this.isPlaying, forceAutoPlay, false, true, false
     );
@@ -13321,7 +13357,9 @@ export struct PlayerPage {
         this.syncBangumiFollowStatus(seasonId, sessionSeq);
       }
       this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
-      this.resetCommentStateForSwitch(true);
+      if (!preservedHistoryComments) {
+        this.resetCommentStateForSwitch(true);
+      }
     }
 
     let detail: VideoDetailModel | null = (hasRestoredSnap && restoredSnap !== null) ? restoredSnap.detail : null;
@@ -13557,7 +13595,7 @@ export struct PlayerPage {
       }
       if (detail !== null && detail.aid > 0) {
         const bgmOid: string = String(detail.aid);
-        if (!hasRestoredSnap || (this.comments.length === 0 && !this.commentClosed && this.loadedCommentOid !== bgmOid)) {
+        if (!shouldSkipCommentReloadForRestoredHistory(this.loadedCommentOid, bgmOid, this.comments.length, this.commentClosed)) {
           void this.loadVideoComments(bgmOid, this.commentSortMode, sessionSeq);
         } else {
           this.commentsLoading = false;
@@ -13756,6 +13794,10 @@ export struct PlayerPage {
 
   private onPlayerIntroCollapseChipsChange(): void {
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
+  }
+
+  private onPlayerIntroCollapseChaptersChange(): void {
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
   }
 
   private onShowVideoTagsChange(): void {
@@ -14239,6 +14281,7 @@ export struct PlayerPage {
       aiContextCues: this.aiContextCues.slice(), aiContextSource: this.aiContextSource, aiSummary: this.aiSummary,
       activeTab: this.activeTab, dualRightTab: this.dualRightTab, descExpanded: this.descExpanded,
       introChipsExpanded: this.introChipsExpanded,
+      introChaptersExpanded: this.introChaptersExpanded,
       playlistItems: this.playlistItems.slice(), playlistIdx: this.playlistIdx,
       playlistTitle: this.playlistTitle !== '' ? this.playlistTitle : undefined,
       playlistKind: this.playlistItems.length > 0 ? this.playlistKind : undefined,
@@ -14318,6 +14361,7 @@ export struct PlayerPage {
     }
     this.descExpanded = snap.descExpanded;
     this.introChipsExpanded = resolveRestoredIntroChipsExpanded(snap.introChipsExpanded, cfg.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveRestoredIntroChaptersExpanded(snap.introChaptersExpanded, cfg.playerIntroCollapseChapters);
     if (snap.playlistItems.length > 0) {
       this.playlistItems = snap.playlistItems.slice(); this.playlistIdx = snap.playlistIdx;
       this.playlistTitle = snap.playlistTitle ?? ''; this.playlistKind = normalizePlayerPlaylistKind(snap.playlistKind);
@@ -14623,11 +14667,15 @@ export struct PlayerPage {
         ? this.detail.aid
         : (bvid === this.param.bvid && this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(bvid)));
     this.currentAid = resolvedAidInit;
+    const preservedHistoryComments: boolean = this.skipNextCommentResetForHistoryPop;
+    this.skipNextCommentResetForHistoryPop = false;
     if (isVideoChanged) {
       this.currentCid = effPreferredCid > 0 ? effPreferredCid : 0;
       this.resetVrForVideoSwitch();
-      this.resetCommentStateForSwitch(true);
-    } else if (this.comments.length === 0 && !this.commentClosed && (!hasRestoredSnap || this.loadedCommentOid === '')) {
+      if (!preservedHistoryComments) {
+        this.resetCommentStateForSwitch(true);
+      }
+    } else if (!preservedHistoryComments && this.comments.length === 0 && !this.commentClosed && (!hasRestoredSnap || this.loadedCommentOid === '')) {
       this.commentsLoading = true;
     }
     if (!adoptingLive) {
@@ -15735,7 +15783,7 @@ export struct PlayerPage {
       });
     }
     const resolvedOid: string = this.resolveCommentOid(bvid, /^\d+$/.test(cmtOid) ? Number(cmtOid) : 0);
-    if (resolvedOid === '' || resolvedOid !== this.loadedCommentOid || this.comments.length === 0) {
+    if (!shouldSkipCommentReloadForRestoredHistory(this.loadedCommentOid, resolvedOid, this.comments.length, this.commentClosed)) {
       if (resolvedOid === '' || resolvedOid !== this.loadingCommentOid) {
         if (shouldDeferOffscreenCommentLoad(this.isCommentTabVisibleNow(), this.pendingCommentJump !== null)) {
           const runDeferredComments = (): void => {
@@ -16335,6 +16383,121 @@ export struct PlayerPage {
     this.relatedTabScrollOffsetY = 0;
   }
 
+  private buildCurrentCommentFilterContext(): PlayerCommentFilterContext {
+    const cfg: AppSettings = PrefsStore.settings();
+    return {
+      loginCookieMid: BiliHttp.cookieMid(),
+      aiFilterMode: cfg.aiCommentFilterMode,
+      aiConfigSig: AiCommentGuard.configSignature(cfg),
+      dropFilterSig: AiCommentGuard.dropFilterSignature(cfg),
+      blocklistSnap: buildLocalBlocklistSnapshot(cfg.homeFilter.blockedUps, PrefsStore.loadBlockedMids())
+    };
+  }
+
+  private readLiveCommentScrollSnapshot(fsDrawer: boolean): PlayerCommentScrollSnapshot | null {
+    const cleanOid: string = this.loadedCommentOid.trim();
+    if (cleanOid === '' || this.comments.length === 0) {
+      return null;
+    }
+    const state: PlayerCommentScrollState = fsDrawer ? this.fsCommentScrollState : this.mainCommentScrollState;
+    const scroller: Scroller = fsDrawer ? this.fsCommentScroller : this.commentListScroller;
+    const leading: number = (!fsDrawer && this.panelMetrics.scrollableSortBar) ? 1 : 0;
+    const startOff: number = (!fsDrawer && this.isPlayerPanelImmersiveActive())
+      ? this.playerPanelContentTopPadFor('comments')
+      : 0;
+    const startIdx: number = state.liveStartIndex;
+    let hasItemTopY: boolean = false;
+    let rawItemTopY: number = 0;
+    let rawYOffset: number = 0;
+    try {
+      const off = scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
+        rawYOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    try {
+      const rect: RectResult = scroller.getItemRect(startIdx);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasItemTopY = true;
+        rawItemTopY = rect.y;
+      }
+    } catch (_e) {
+    }
+    return capturePlayerCommentScrollSnapshot(
+      cleanOid, this.commentSortMode, this.comments, leading, startIdx, hasItemTopY, rawItemTopY, rawYOffset, startOff
+    );
+  }
+
+  private captureCurrentCommentHistorySnapshot(): PlayerCommentHistorySnapshot | null {
+    const useFsDrawer: boolean = this.isFullscreen && this.fsCommentDrawerOpen;
+    const activeState: PlayerCommentScrollState = useFsDrawer ? this.fsCommentScrollState : this.mainCommentScrollState;
+    const canReadLive: boolean = useFsDrawer || !this.isFullscreen;
+    const liveSnap: PlayerCommentScrollSnapshot | null = (canReadLive && activeState.pendingRestore === null && activeState.listViewportH > 0)
+      ? this.readLiveCommentScrollSnapshot(useFsDrawer)
+      : null;
+    const scrollSnap: PlayerCommentScrollSnapshot | null = selectPlayerCommentScrollSnapshotForSave(
+      activeState, canReadLive, liveSnap
+    );
+    return assemblePlayerCommentHistorySnapshot({
+      oid: this.loadedCommentOid, commentsLoading: this.commentsLoading, sortMode: this.commentSortMode,
+      comments: this.comments, page: this.commentPage, hasMore: this.commentHasMore, closed: this.commentClosed,
+      serverTotal: this.commentServerTotal, filteredOutCount: this.commentFilteredOutCount,
+      expandedCommentIds: this.expandedCommentIds, unfoldedAiCommentIds: this.unfoldedAiCommentIds,
+      scroll: scrollSnap, filterCtx: this.buildCurrentCommentFilterContext(),
+      reopenSubSheetOnReturn: this.reopenSubSheetOnReturn, subRoot: this.subRoot, subReplies: this.subReplies,
+      subSortMode: this.subSortMode, subPage: this.commentCtrl.getSubPage(),
+      subHasMore: this.subHasMore, subHasPrev: this.subHasPrev, subForceShowRoot: this.subForceShowRoot,
+      subScrollState: this.subScrollState, subDialogOpen: this.subDialogOpen, subDialogId: this.subDialogId,
+      subDialogAnchorRpid: this.subDialogAnchorRpid, subDialogReplies: this.subDialogReplies,
+      subDialogHasMore: this.subDialogHasMore, subDialogNextMinFloor: this.subDialogNextMinFloor,
+      subDialogNextOffset: this.subDialogNextOffset
+    });
+  }
+
+  private restoreCommentHistorySnapshot(entry: PlayerHistoryEntry): boolean {
+    const snap: PlayerCommentHistorySnapshot | null | undefined = entry.commentSnapshot;
+    const plan: PlayerCommentHistoryRestorePlan = resolvePlayerCommentHistoryRestorePlan(
+      snap,
+      this.buildCurrentCommentFilterContext(),
+      (list: CommentItem[]): CommentItem[] => HomeFilterEngine.filterLocalBlockedComments(list),
+      (list: CommentItem[]): CommentItem[] => HomeFilterEngine.reapplyCommentFilter(list, entry.ownerMid, true)
+    );
+    if (!plan.valid || snap === null || snap === undefined) {
+      this.skipNextCommentResetForHistoryPop = false;
+      clearPlayerCommentScrollAnchor(this.mainCommentScrollState);
+      clearPlayerCommentScrollAnchor(this.fsCommentScrollState);
+      return false;
+    }
+    this.resetCommentStateForSwitch(false);
+    this.loadedCommentOid = snap.oid; this.loadingCommentOid = ''; this.commentSortMode = snap.sortMode;
+    this.comments = plan.comments; this.commentPage = snap.page; this.commentHasMore = snap.hasMore;
+    this.commentClosed = snap.closed; this.commentServerTotal = snap.serverTotal;
+    this.commentFilteredOutCount = snap.filteredOutCount; this.commentLoadError = ''; this.commentsLoading = false;
+    this.expandedCommentIds = snap.expandedCommentIds.slice();
+    this.unfoldedAiCommentIds = plan.unfoldedAiCommentIds;
+    armPlayerCommentScrollStatesForRestore(
+      this.mainCommentScrollState, this.fsCommentScrollState, snap.scroll, this.isFullscreen && this.fsCommentDrawerOpen
+    );
+    this.commentScrollRestoreSeq += 1;
+    this.syncCommentTabLabel();
+    this.skipNextCommentResetForHistoryPop = true;
+    const subSnap: PlayerSubReplyHistorySnapshot | null = plan.subReply;
+    if (subSnap !== null) {
+      this.subRoot = subSnap.root; this.subReplies = subSnap.replies;
+      this.subSortMode = this.commentCtrl.bindExternalSubThread(subSnap.sortMode, subSnap.page);
+      this.subHasMore = subSnap.hasMore; this.subHasPrev = subSnap.hasPrev; this.subForceShowRoot = subSnap.forceShowRoot;
+      if (subSnap.dialogOpen && subSnap.dialogId !== '') {
+        this.subDialogOpen = true; this.subDialogId = subSnap.dialogId; this.subDialogAnchorRpid = subSnap.dialogAnchorRpid;
+        this.subDialogReplies = subSnap.dialogReplies; this.subDialogHasMore = subSnap.dialogHasMore;
+        this.subDialogNextMinFloor = subSnap.dialogNextMinFloor; this.subDialogNextOffset = subSnap.dialogNextOffset;
+      }
+      applyRestoredSubReplyScrollState(this.subScrollState, subSnap);
+      return true;
+    }
+    return false;
+  }
+
   private captureCurrentVideoHistoryEntry(overridePlaylistIdx?: number): PlayerHistoryEntry | null {
     if (this.param.isLive === true) {
       return null;
@@ -16404,6 +16567,8 @@ export struct PlayerPage {
       wasRootVideo: !this.switchedInPlace,
       detailSnapshot: detailSnap,
       relatedSnapshot: relatedSnap,
+      commentSnapshot: this.captureCurrentCommentHistorySnapshot(),
+      portraitStageShrunk: (this.portraitExpandHost.userTouched && !this.portraitStageExpanded) ? true : undefined,
       localFilePath: this.activeLocalFilePath !== '' ? this.activeLocalFilePath : undefined,
       preferOffline: (this.sessionPreferOffline || this.activeLocalFilePath !== '') ? true : undefined,
       offlineQualityLabel: this.activeOfflineQualityLabel !== '' ? this.activeOfflineQualityLabel : undefined
@@ -16443,6 +16608,9 @@ export struct PlayerPage {
     this.switchingVideoSession = true;
     this.resetVideoCollapseImmediate();
     this.resetPortraitExpandState(false);
+    if (entry.portraitStageShrunk === true) {
+      this.portraitExpandHost.userTouched = true;
+    }
     this.isPlaying = false;
     this.playStartPending = false;
     this.isBuffering = true;
@@ -16489,6 +16657,7 @@ export struct PlayerPage {
     this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
     this.shareCount = entry.detailSnapshot !== null ? entry.detailSnapshot.shareCount : 0;
@@ -16542,6 +16711,8 @@ export struct PlayerPage {
       this.restoredRelatedBvid = '';
     }
 
+    const reopenHistorySubSheet: boolean = this.restoreCommentHistorySnapshot(entry);
+
     if (!keepTab) {
       if (this.isBottomDualColumnPanel()) {
         const targetRightTab: string = (entry.dualRightTab !== undefined && entry.dualRightTab !== '')
@@ -16578,10 +16749,10 @@ export struct PlayerPage {
     }
 
     // 在新 videoSessionSeq 建立后的下一帧恢复浏览滚动位置（避免被 loadVideoSession 内的 nextSession 取消）
+    const expectedSeqAfterPop: number = this.videoSessionSeq;
     if (restoreIntroY > 0 || restoreRelatedY > 0) {
-      const expectedSeq: number = this.videoSessionSeq;
       this.sessionScope.scheduleSession('session.restoreScroll', 16, () => {
-        if (this.pageDisposed || expectedSeq !== this.videoSessionSeq) {
+        if (this.pageDisposed || expectedSeqAfterPop !== this.videoSessionSeq) {
           return;
         }
         if (restoreIntroY > 0) {
@@ -16595,6 +16766,20 @@ export struct PlayerPage {
             this.relatedTabScroller.scrollTo({ xOffset: 0, yOffset: restoreRelatedY, animation: false });
           } catch (_e) {
           }
+        }
+      });
+    }
+    if (reopenHistorySubSheet && this.subRoot !== null) {
+      this.sessionScope.scheduleSession('session.reopenHistorySubSheet', 180, () => {
+        if (!this.pageDisposed && this.pageActive && !this.popCommitted &&
+          expectedSeqAfterPop === this.videoSessionSeq && this.subRoot !== null) {
+          this.clearSubSheetDismissFallbackTimer();
+          this.subSheetDismissing = false;
+          resetPlayerCommentSubReplyTapGuard(this.commentSubTapGuard);
+          if (!this.subSheetOpen) {
+            this.subSheetSessionGen++;
+          }
+          this.subSheetOpen = true;
         }
       });
     }
@@ -16664,6 +16849,7 @@ export struct PlayerPage {
     this.bangumiFollowServerSyncedSid = 0;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
     this.currentBvid = '';
     this.currentAid = 0;
     this.currentCid = 0;
@@ -16795,13 +16981,13 @@ export struct PlayerPage {
         if (this.param.isLive === true || parsed.bvid === '') {
           return false;
         }
-        this.reopenSubSheetOnReturn = false;
-        clearPendingSubReplyScrollRestore(this.subScrollState);
         const safeCid: number = Number.isFinite(parsed.cid) && parsed.cid > 0 ? Math.floor(parsed.cid) : 0;
         const safePage: number = Number.isFinite(parsed.pageIndex) && parsed.pageIndex > 1 ? Math.floor(parsed.pageIndex) : 0;
         const safeStart: number = Number.isFinite(parsed.startMs) && parsed.startMs > 0 ? Math.floor(parsed.startMs) : 0;
         const isSame: boolean = parsed.bvid === this.currentBvid && (safeCid <= 0 || safeCid === this.currentCid) && safePage <= 1;
         if (isSame && safeStart > 0) {
+          this.reopenSubSheetOnReturn = false;
+          clearPendingSubReplyScrollRestore(this.subScrollState);
           this.seekAndSync(safeStart);
           Toast.playerInfo('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
           return true;
@@ -16829,6 +17015,8 @@ export struct PlayerPage {
         };
         this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), false);
         this.switchToVideo(card, false, 'manual_comment_link', true, undefined, safeStart > 0 ? safeStart : -1, safePage);
+        this.reopenSubSheetOnReturn = false;
+        clearPendingSubReplyScrollRestore(this.subScrollState);
         return true;
       },
       onInPlaceBangumi: (parsed: ParsedBiliLink, titleHint: string): boolean => {
@@ -16932,6 +17120,7 @@ export struct PlayerPage {
     this.staffFollowPendingRev += 1;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.introChipsExpanded = resolveInitialIntroChipsExpanded(this.playerIntroCollapseChips);
+    this.introChaptersExpanded = resolveInitialIntroChaptersExpanded(this.playerIntroCollapseChapters);
     this.currentEpId = item.epId ?? 0;
     this.activeLocalFilePath = '';
     this.activeOfflineQualityLabel = '';
@@ -24796,6 +24985,7 @@ export struct PlayerPage {
       isChargeQa: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargeQa === true,
       descExpanded: this.descExpanded,
       introChipsExpanded: this.introChipsExpanded,
+      introChaptersExpanded: this.introChaptersExpanded,
       viewCount: resolvePlayerIntroViewCount(
         (this.detail !== null && (this.currentBvid === '' || this.detail.bvid === this.currentBvid)) ? this.detail.viewCount : 0,
         this.param.viewCount
@@ -24899,6 +25089,12 @@ export struct PlayerPage {
         Haptics.tick();
         this.getUIContext().animateTo(Motion.readingOpts(), () => {
           this.introChipsExpanded = !this.introChipsExpanded;
+        });
+      },
+      onToggleIntroChaptersExpanded: () => {
+        Haptics.tick();
+        this.getUIContext().animateTo(Motion.readingOpts(), () => {
+          this.introChaptersExpanded = !this.introChaptersExpanded;
         });
       },
       onTextSelectionActiveChange: (active: boolean) => {
@@ -25022,9 +25218,11 @@ export struct PlayerPage {
       bottomInset: fsDrawer ? 12 : this.panelMetrics.bottomInset,
       preloadReady: fsDrawer ? true : this.heroPanelPreloadReady,
       isTabActive: fsDrawer ? true : (isDual ? this.effectiveDualRightTab() === 'comments' : this.activeTab === 'comments'),
+      commentOid: this.loadedCommentOid !== '' ? this.loadedCommentOid : this.resolveCommentOid(this.currentBvid),
       commentSortMode: this.commentSortMode,
       commentsLoading: this.commentsLoading,
       commentsDataRev: this.panelData.syncComments(this.comments, this.expandedCommentIds, this.unfoldedAiCommentIds),
+      scrollRestoreSeq: this.commentScrollRestoreSeq,
       commentClosed: this.commentClosed,
       commentLoadError: this.commentLoadError,
       commentFilteredOutCount: this.commentFilteredOutCount,
@@ -25039,6 +25237,7 @@ export struct PlayerPage {
       videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
       panelData: this.panelData,
       scroller: fsDrawer ? this.fsCommentScroller : this.commentListScroller,
+      scrollState: fsDrawer ? this.fsCommentScrollState : this.mainCommentScrollState,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
       onSelectSort: (mode: number) => {
         void this.reloadComments(mode);

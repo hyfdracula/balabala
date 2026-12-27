@@ -60,10 +60,16 @@ import {
   ImageSaveResult
 } from '../common/ImageSaveHelper';
 import {
+  bigImagePrimarySaveBtnLabel,
   formatBatchImageProgressText,
+  IMAGE_SAVE_LOCATION_ASK_FOLDER,
+  IMAGE_SAVE_LOCATION_DOWNLOAD_DIR,
+  IMAGE_SAVE_LOCATION_GALLERY,
   IMAGE_SAVE_LONG_PRESS_DURATION_MS,
+  ImageSaveLocationMode,
   isImageSaveAuthWindowValid,
   normalizeBatchImageUrls,
+  normalizeImageSaveLocationMode,
   shouldSuppressSaveButtonClick
 } from '../common/ImageSaveRules';
 import {
@@ -259,6 +265,7 @@ struct Index {
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
   @StorageLink(StorageKeys.LAUNCH_SPLASH_PREVIEW_TICK) @Watch('onLaunchSplashPreviewTick') launchSplashPreviewTick: number = 0;
   @StorageProp(StorageKeys.CLIPBOARD_LINK_PROMPT) @Watch('onClipboardLinkPromptChanged') clipboardLinkPromptOn: boolean = CLIPBOARD_LINK_PROMPT_DEFAULT;
+  @StorageProp(StorageKeys.IMAGE_SAVE_LOCATION) imageSaveLocation: ImageSaveLocationMode = IMAGE_SAVE_LOCATION_GALLERY;
 
   @State private themeMode: string = THEME_AUTO;
   @State private privacyAccepted: boolean = PrefsStore.isPrivacyAccepted();
@@ -2286,6 +2293,121 @@ struct Index {
     }
   }
 
+  private activeImageSaveLocation(): ImageSaveLocationMode {
+    return normalizeImageSaveLocationMode(this.imageSaveLocation);
+  }
+
+  private async onSaveBigImgToCustomLocation(
+    mode: ImageSaveLocationMode,
+    fromPrimaryBtn: boolean = false
+  ): Promise<void> {
+    if (fromPrimaryBtn) {
+      if (shouldSuppressSaveButtonClick(this.bigImgSaveLongPressAt, Date.now(), this.savingBigImg || this.sharingBigImg)) {
+        return;
+      }
+    } else if (this.savingBigImg || this.sharingBigImg) {
+      return;
+    }
+    const targetUrl: string = this.viewerImgUrl !== '' ? this.viewerImgUrl : this.bigImg;
+    if (targetUrl === '') {
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      this.showViewerToast('保存环境未就绪，请重试', true);
+      return;
+    }
+    Haptics.tap();
+    this.bigImgSaveSeq += 1;
+    const seq: number = this.bigImgSaveSeq;
+    this.savingBigImgText = mode === IMAGE_SAVE_LOCATION_ASK_FOLDER ? '正在下载原图...' : '正在保存至下载目录...';
+    this.savingBigImg = true;
+    let res: ImageSaveResult;
+    try {
+      if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+        res = await ImageSaveHelper.saveToDownloadDir(ctx, targetUrl);
+      } else {
+        res = await ImageSaveHelper.saveToDocumentPicker(ctx, targetUrl);
+      }
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE custom location unexpected err=' + String(e));
+      res = { ok: false, message: '保存图片失败，请重试' };
+    }
+    if (seq === this.bigImgSaveSeq) {
+      this.savingBigImg = false;
+      this.savingBigImgText = '正在保存原图...';
+    }
+    if (res.ok) {
+      Haptics.success();
+      this.showViewerToast(res.message, false);
+    } else if (res.canceled === true) {
+      this.showViewerToast(res.message, false);
+    } else {
+      this.showViewerToast(res.message, true);
+    }
+  }
+
+  private async runBatchSaveBigImgsToLocation(
+    rawUrls: string[],
+    mode: ImageSaveLocationMode
+  ): Promise<void> {
+    if (this.savingBigImg || this.sharingBigImg) {
+      return;
+    }
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      this.showViewerToast('图片地址无效', true);
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      this.showViewerToast('保存环境未就绪，请重试', true);
+      return;
+    }
+    this.bigImgSaveSeq += 1;
+    const seq: number = this.bigImgSaveSeq;
+    this.savingBigImgText = formatBatchImageProgressText('download', 0, urls.length);
+    this.savingBigImg = true;
+
+    const onProgress = (p: ImageBatchSaveProgress): void => {
+      if (seq === this.bigImgSaveSeq) {
+        this.savingBigImgText = formatBatchImageProgressText(p.phase, p.completed, p.total);
+      }
+    };
+
+    let res: ImageBatchSaveResult;
+    try {
+      if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+        res = await ImageSaveHelper.saveBatchToDownloadDir(ctx, urls, onProgress);
+      } else {
+        res = await ImageSaveHelper.saveBatchToDocumentPicker(ctx, urls, onProgress);
+      }
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE batch custom location unexpected err=' + String(e));
+      res = {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        message: '保存原图失败，请重试'
+      };
+    }
+
+    if (seq === this.bigImgSaveSeq) {
+      this.savingBigImg = false;
+      this.savingBigImgText = '正在保存原图...';
+    }
+    if (res.ok) {
+      Haptics.success();
+      this.showViewerToast(res.message, false);
+    } else if (res.canceled) {
+      this.showViewerToast(res.message, false);
+    } else {
+      this.showViewerToast(res.message, true);
+    }
+  }
+
   private onLongPressSaveAllBigImgs(): void {
     if (this.savingBigImg || this.sharingBigImg || this.bigImgClosing || this.bigImgBatchCount() <= 1) {
       return;
@@ -2295,6 +2417,11 @@ struct Index {
     this.bigImgQualityMenuOpen = false;
     this.bigImgSaveMenuOpen = false;
     Haptics.long();
+    const saveLoc: ImageSaveLocationMode = this.activeImageSaveLocation();
+    if (saveLoc === IMAGE_SAVE_LOCATION_ASK_FOLDER || saveLoc === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+      void this.runBatchSaveBigImgsToLocation(this.bigImgUrls.slice(), saveLoc);
+      return;
+    }
     const useSecAuth: boolean = isImageSaveAuthWindowValid(this.bigImgLastSaveGrantAt, now);
     void this.runBatchSaveBigImgs(this.bigImgUrls.slice(), useSecAuth);
   }
@@ -2752,6 +2879,39 @@ struct Index {
   }
 
   @Builder
+  bigImgMenuSaveFolderOneBtn(bright: boolean) {
+    Row({ space: 5 }) {
+      SymbolGlyph($r('sys.symbol.folder'))
+        .fontSize(15)
+        .fontColor([bright ? '#FF111318' : '#FFFFFFFF'])
+      Text('另存位置')
+        .fontSize(13.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(bright ? '#FF111318' : '#FFFFFFFF')
+        .maxLines(1)
+        .maxFontScale(1.15)
+    }
+    .id('big_img_menu_save_folder_one_btn')
+    .accessibilityText('选择保存位置保存当前图片')
+    .height(38)
+    .padding({ left: 16, right: 18 })
+    .backgroundColor(bright ? '#FFF2F4F8' : '#FF2A3040')
+    .border({
+      width: bright ? 0 : 1,
+      color: bright ? Color.Transparent : '#4DFFFFFF',
+      radius: Tokens.rPill
+    })
+    .borderRadius(Tokens.rPill)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.bigImgSaveMenuOpen = false;
+      this.bigImgQualityMenuOpen = false;
+      void this.onSaveBigImgToCustomLocation(IMAGE_SAVE_LOCATION_ASK_FOLDER, false);
+    })
+  }
+
+  @Builder
   bigImgMenuShareOneBtn(bright: boolean) {
     Row({ space: 5 }) {
       SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
@@ -2983,12 +3143,43 @@ struct Index {
                     void this.onSaveAllBigImgsFromSaveButton(result, error);
                   })
               } else {
-                this.bigImgMenuShareOneBtn(true)
+                this.bigImgMenuSaveFolderOneBtn(true)
               }
             }
             .alignItems(VerticalAlign.Center)
 
             if (this.bigImgBatchCount() > 1) {
+              Row({ space: 8 }) {
+                this.bigImgMenuSaveFolderOneBtn(false)
+
+                Row({ space: 5 }) {
+                  SymbolGlyph($r('sys.symbol.folder'))
+                    .fontSize(15)
+                    .fontColor(['#FF111318'])
+                  Text('全部另存')
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FF111318')
+                    .maxLines(1)
+                    .maxFontScale(1.15)
+                }
+                .id('big_img_menu_save_folder_all_btn')
+                .accessibilityText('自选文件夹保存全部图片')
+                .height(38)
+                .padding({ left: 16, right: 18 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#FFF2F4F8')
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.bigImgSaveMenuOpen = false;
+                  this.bigImgQualityMenuOpen = false;
+                  Haptics.tap();
+                  void this.runBatchSaveBigImgsToLocation(this.bigImgUrls.slice(), IMAGE_SAVE_LOCATION_ASK_FOLDER);
+                })
+              }
+              .alignItems(VerticalAlign.Center)
+
               Row({ space: 8 }) {
                 this.bigImgMenuShareOneBtn(false)
 
@@ -3017,6 +3208,37 @@ struct Index {
                   Haptics.tap();
                   void this.runShareBatchBigImgs(this.bigImgUrls.slice());
                 })
+              }
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Row({ space: 8 }) {
+                Row({ space: 5 }) {
+                  SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                    .fontSize(15)
+                    .fontColor(['#FFFFFFFF'])
+                  Text('存至下载')
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFFFF')
+                    .maxLines(1)
+                    .maxFontScale(1.15)
+                }
+                .id('big_img_menu_save_download_one_btn')
+                .accessibilityText('保存当前图片至下载目录')
+                .height(38)
+                .padding({ left: 16, right: 18 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#FF2A3040')
+                .border({ width: 1, color: '#4DFFFFFF', radius: Tokens.rPill })
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.bigImgSaveMenuOpen = false;
+                  this.bigImgQualityMenuOpen = false;
+                  void this.onSaveBigImgToCustomLocation(IMAGE_SAVE_LOCATION_DOWNLOAD_DIR, false);
+                })
+
+                this.bigImgMenuShareOneBtn(true)
               }
               .alignItems(VerticalAlign.Center)
             }
@@ -3255,43 +3477,91 @@ struct Index {
 
           Row({ space: 6 }) {
             Stack({ alignContent: Alignment.Center }) {
-              SaveButton({
-                icon: SaveIconStyle.FULL_FILLED,
-                text: SaveDescription.SAVE_IMAGE,
-                buttonType: ButtonType.Capsule
-              })
-                .id('big_img_save_btn')
+              if (this.activeImageSaveLocation() === IMAGE_SAVE_LOCATION_GALLERY) {
+                SaveButton({
+                  icon: SaveIconStyle.FULL_FILLED,
+                  text: SaveDescription.SAVE_IMAGE,
+                  buttonType: ButtonType.Capsule
+                })
+                  .id('big_img_save_btn')
+                  .height(this.bigImgChromeLayout().actionBtnHeight)
+                  .iconSize(15)
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Mat.videoCtrlFg(
+                    this.isBigImgGlassActive(),
+                    inScope,
+                    this.materialQuality,
+                    '#FFFFFF',
+                    this.glassStrength
+                  ))
+                  .iconColor(Mat.videoCtrlIcon(
+                    this.isBigImgGlassActive(),
+                    inScope,
+                    this.materialQuality,
+                    '#FFFFFF',
+                    this.glassStrength
+                  ))
+                  .backgroundColor(this.bigImgSaveBtnBg(inScope))
+                  .borderWidth(this.isBigImgGlassActive() ? 0 : 1)
+                  .borderStyle(BorderStyle.Solid)
+                  .borderColor('#4DFFFFFF')
+                  .textIconSpace(5)
+                  .padding({ left: 15, right: 17, top: 8, bottom: 8 })
+                  .userCancelEvent(true)
+                  .enabled(!this.savingBigImg && !this.sharingBigImg)
+                  .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+                    this.bigImgQualityMenuOpen = false;
+                    this.bigImgSaveMenuOpen = false;
+                    void this.onSaveBigImgClick(result, error);
+                  })
+              } else {
+                Row({ space: 5 }) {
+                  SymbolGlyph(this.activeImageSaveLocation() === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR
+                    ? $r('sys.symbol.arrow_down_circle')
+                    : $r('sys.symbol.folder'))
+                    .fontSize(14.5)
+                    .fontColor([Mat.videoCtrlIcon(
+                      this.isBigImgGlassActive(),
+                      inScope,
+                      this.materialQuality,
+                      '#FFFFFF',
+                      this.glassStrength
+                    )])
+                  Text(bigImagePrimarySaveBtnLabel(this.activeImageSaveLocation()))
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .maxLines(1)
+                    .maxFontScale(1.15)
+                    .fontColor(Mat.videoCtrlFg(
+                      this.isBigImgGlassActive(),
+                      inScope,
+                      this.materialQuality,
+                      '#FFFFFF',
+                      this.glassStrength
+                    ))
+                }
+                .id('big_img_save_custom_btn')
+                .accessibilityText(this.activeImageSaveLocation() === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR
+                  ? '保存图片至下载目录'
+                  : '选择保存位置保存图片')
                 .height(this.bigImgChromeLayout().actionBtnHeight)
-                .iconSize(15)
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Mat.videoCtrlFg(
-                  this.isBigImgGlassActive(),
-                  inScope,
-                  this.materialQuality,
-                  '#FFFFFF',
-                  this.glassStrength
-                ))
-                .iconColor(Mat.videoCtrlIcon(
-                  this.isBigImgGlassActive(),
-                  inScope,
-                  this.materialQuality,
-                  '#FFFFFF',
-                  this.glassStrength
-                ))
-                .backgroundColor(this.bigImgSaveBtnBg(inScope))
-                .borderWidth(this.isBigImgGlassActive() ? 0 : 1)
-                .borderStyle(BorderStyle.Solid)
-                .borderColor('#4DFFFFFF')
-                .textIconSpace(5)
-                .padding({ left: 15, right: 17, top: 8, bottom: 8 })
-                .userCancelEvent(true)
+                .padding({ left: 15, right: 17 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isBigImgGlassActive() ? Color.Transparent : '#E6242936')
+                .border(this.isBigImgGlassActive()
+                  ? undefined
+                  : { width: 1, color: '#4DFFFFFF' })
+                .alignItems(VerticalAlign.Center)
+                .opacity((this.savingBigImg || this.sharingBigImg) ? 0.55 : 1)
                 .enabled(!this.savingBigImg && !this.sharingBigImg)
-                .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
                   this.bigImgQualityMenuOpen = false;
                   this.bigImgSaveMenuOpen = false;
-                  void this.onSaveBigImgClick(result, error);
+                  void this.onSaveBigImgToCustomLocation(this.activeImageSaveLocation(), true);
                 })
+              }
             }
             .id('big_img_save_wrap')
             .height(this.bigImgChromeLayout().actionBtnHeight)

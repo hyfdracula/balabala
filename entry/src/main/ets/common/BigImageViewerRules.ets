@@ -364,7 +364,8 @@ export function resolveBigImageChromeLayout(input: BigImageChromeLayoutInput): B
     stackedExtra += 8 + 36;
   }
   if (input.saveMenuOpen && !busy) {
-    stackedExtra += 8 + (hasShareBtn && batchCount > 1 ? 150 : 104);
+    // 单图操作浮层含 2 行（相册/另存位置 + 存至下载/分享），多图含 3 行（相册 + 另存位置 + 分享），确保原生光感 Tabs 宿主不裁切顶边
+    stackedExtra += 8 + (hasShareBtn && batchCount > 1 ? 196 : 148);
   } else if (input.qualityMenuOpen && input.canSwitchQuality) {
     stackedExtra += 8 + 48;
   }

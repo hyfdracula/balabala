@@ -181,6 +181,7 @@ export class StorageKeys {
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';
   static readonly PLAYER_INTRO_WRAP_CHIPS: string = 'playerIntroWrapChips';
   static readonly PLAYER_INTRO_COLLAPSE_CHIPS: string = 'playerIntroCollapseChips';
+  static readonly PLAYER_INTRO_COLLAPSE_CHAPTERS: string = 'playerIntroCollapseChapters';
   static readonly SHOW_VIDEO_TAGS: string = 'showVideoTags';
   static readonly SEASON_FAV_TICK: string = 'seasonFavTick';
   static readonly SEASON_FAV_LAST_CHANGE: string = 'seasonFavLastChange';
@@ -205,6 +206,7 @@ export class StorageKeys {
   static readonly SHOW_CONTROLS_ON_AUTO_PLAY: string = 'showControlsOnAutoPlay';
   static readonly SPONSOR_SHOW_BAR_SEGMENTS: string = 'sponsorShowBarSegments';
   static readonly AUTO_SAVE_CACHE_TO_GALLERY: string = 'autoSaveCacheToGallery';
+  static readonly IMAGE_SAVE_LOCATION: string = 'imageSaveLocation';
   static readonly OFFLINE_PLAY_EXPAND_LIST: string = 'offlinePlayExpandList';
   static readonly OFFLINE_PENDING_GALLERY_COUNT: string = 'offlinePendingGalleryCount';
   static readonly CLIPBOARD_LINK_PROMPT: string = 'clipboardLinkPrompt';

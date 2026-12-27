@@ -41,6 +41,7 @@ import {
   resolveRegionGlassActive
 } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { extractOfficialVerifyFromUserRaw } from '../../common/OfficialVerifyRules';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -462,11 +463,11 @@ struct ArticleDetailCommentRowCard {
       this.aiCommentThreshold = nextAiTh;
     }
     const nextBox: SiblingCommentBoxLayout | undefined = params['boxLayoutVal'] as SiblingCommentBoxLayout | undefined;
-    if (nextBox !== undefined) {
+    if (nextBox !== undefined && this.boxLayoutVal !== nextBox) {
       this.boxLayoutVal = nextBox;
     }
     const nextSp: CardCommentSpacingMetrics | undefined = params['spacingVal'] as CardCommentSpacingMetrics | undefined;
-    if (nextSp !== undefined) {
+    if (nextSp !== undefined && this.spacingVal !== nextSp) {
       this.spacingVal = nextSp;
     }
   }
@@ -492,7 +493,7 @@ struct ArticleDetailCommentRowCard {
 
   build() {
     Row({ space: this.spacingVal.rowGap }) {
-      VerifiedAvatarView({
+      CachedAvatarImage({
         srcUrl: this.row.item.avatar,
         avatarSize: this.spacingVal.avatarSize,
         officialVerify: this.row.item.officialVerify ?? -1,
@@ -504,7 +505,7 @@ struct ArticleDetailCommentRowCard {
         .accessibilityText('查看 ' + PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname) + ' 的主页')
       Column({ space: this.spacingVal.contentGap }) {
         Row({ space: 6 }) {
-          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+          Row() {
             Text(PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname))
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
@@ -576,6 +577,7 @@ struct ArticleDetailCommentRowCard {
               })
             }
           }
+          .alignItems(VerticalAlign.Center)
           .layoutWeight(1)
           Text(Format.relativeTime(this.row.item.ctime))
             .fontSize(10.5)

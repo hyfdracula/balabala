@@ -35,6 +35,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { pushFreshPlayerRoute } from '../../common/NavRouteHelper';
+import { resolveDynamicMediaSourceSize, stepDynamicWindowGradually } from '../../common/ScrollPerfRules';
 import { GLASS_SHEET_ON_DEFAULT, GLASS_STRENGTH_DEFAULT, Mat, resolveRegionGlassActive } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
@@ -175,6 +176,28 @@ interface DynUpEntry {
   index: number;
 }
 
+interface DynSlotCardCallbacks {
+  lookupItem: (id: string) => DynamicFeedItem | null;
+  lookupIndex: (id: string) => number;
+  onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => void;
+  onOpenAuthor: (d: DynamicFeedItem) => void;
+  onOpenVideo: (
+    bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ) => void;
+  onOpenBangumi: (
+    seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string
+  ) => void;
+  onOpenLive: (
+    roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+  ) => void;
+  onOpenImage: (url: string, geoId: string) => void;
+  onOpenLink: (link: CommentJumpLink) => void;
+  onToggleLike: (d: DynamicFeedItem, idx: number) => void;
+  onOpenRepost: (d: DynamicFeedItem) => void;
+  onDelete: (d: DynamicFeedItem) => void;
+  isSwipeClickBlocked: () => boolean;
+}
+
 @Component
 export struct DynamicTabPage {
   @Consume('stack') stack: NavPathStack;
@@ -220,15 +243,44 @@ export struct DynamicTabPage {
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
     PrefsStore.settings().playerInfoBoxStyle;
 
+  private cachedBoxStyle: string = '';
+  private cachedBoxLayoutMode: string = '';
+  private cachedBoxWinW: number = -1;
+  private cachedBoxCols: number = -1;
+  private cachedBoxCardW: number = -1;
+  private cachedBoxVal: DynamicFeedBoxLayout | undefined = undefined;
+
   private dynBoxLayout(): DynamicFeedBoxLayout {
-    return resolveDynamicFeedBoxLayout(
-      this.playerInfoBoxStyle,
-      this.layoutMode,
-      this.winWidthVp,
-      resolvePagePad(this.winWidthVp),
-      this.resolvedCols,
-      this.cardWidthVp
+    const style: string = this.playerInfoBoxStyle;
+    const mode: string = this.layoutMode;
+    const winW: number = this.winWidthVp;
+    const cols: number = this.resolvedCols;
+    const cardW: number = this.cardWidthVp;
+    if (
+      this.cachedBoxVal !== undefined &&
+      this.cachedBoxStyle === style &&
+      this.cachedBoxLayoutMode === mode &&
+      this.cachedBoxWinW === winW &&
+      this.cachedBoxCols === cols &&
+      this.cachedBoxCardW === cardW
+    ) {
+      return this.cachedBoxVal;
+    }
+    const next: DynamicFeedBoxLayout = resolveDynamicFeedBoxLayout(
+      style,
+      mode,
+      winW,
+      resolvePagePad(winW),
+      cols,
+      cardW
     );
+    this.cachedBoxStyle = style;
+    this.cachedBoxLayoutMode = mode;
+    this.cachedBoxWinW = winW;
+    this.cachedBoxCols = cols;
+    this.cachedBoxCardW = cardW;
+    this.cachedBoxVal = next;
+    return next;
   }
 
   private dynPageBg(): string {
@@ -398,6 +450,93 @@ export struct DynamicTabPage {
   private swiperProgrammaticTimer: number = -1;
   private swiperDragGuardTimer: number = -1;
   private prevNativeSwiperMode: boolean = false;
+  private readonly slot0CardCbs: DynSlotCardCallbacks = this.createSlotCardCallbacks(0);
+  private readonly slot1CardCbs: DynSlotCardCallbacks = this.createSlotCardCallbacks(1);
+
+  private createSlotCardCallbacks(slotId: number): DynSlotCardCallbacks {
+    return {
+      lookupItem: (id: string): DynamicFeedItem | null => this.lookupSlotItemById(slotId, id),
+      lookupIndex: (id: string): number => this.lookupSlotIndexById(slotId, id),
+      onOpenDetail: (d: DynamicFeedItem, focusComment: boolean): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openDynamicDetail(d, focusComment);
+      },
+      onOpenAuthor: (d: DynamicFeedItem): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openAuthorSpace(d);
+      },
+      onOpenVideo: (
+        bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+      ): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
+      },
+      onOpenBangumi: (
+        seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string
+      ): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
+      },
+      onOpenLive: (
+        roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string
+      ): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+      },
+      onOpenImage: (url: string, geoId: string): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openBigImage(url, geoId);
+      },
+      onOpenLink: (link: CommentJumpLink): void => {
+        if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
+          return;
+        }
+        void BiliLinkNavigator.open({
+          stack: this.stack,
+          rawUrl: link.url !== '' ? link.url : link.key,
+          titleHint: link.title,
+          linkKind: link.kind,
+          picUrls: link.picUrls,
+          picRid: link.picRid
+        });
+      },
+      onToggleLike: (d: DynamicFeedItem, idx: number): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.toggleLike(d, idx);
+      },
+      onOpenRepost: (d: DynamicFeedItem): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.openComposeSheet(d);
+      },
+      onDelete: (d: DynamicFeedItem): void => {
+        if (!this.isSlotActive(slotId)) {
+          return;
+        }
+        this.handleDeleteDynamic(d);
+      },
+      isSwipeClickBlocked: (): boolean => !this.isSlotActive(slotId) || this.isSwipeClickBlocked()
+    };
+  }
+
+  private slotCardCbs(slotId: number): DynSlotCardCallbacks {
+    return slotId === 0 ? this.slot0CardCbs : this.slot1CardCbs;
+  }
 
   private readonly swiperHostCallbacks: DynamicUpFeedHostCallbacks = {
     getLiveUps: (): DynamicLiveUpItem[] => this.liveUps,
@@ -537,7 +676,8 @@ export struct DynamicTabPage {
     buckets: DynBucketEntry[][],
     scrollY: number,
     previewTightOverscan: boolean,
-    zeroBottomSpacer: boolean = previewTightOverscan
+    zeroBottomSpacer: boolean = previewTightOverscan,
+    gradual: boolean = false
   ): ViewportWindowSlice[] {
     const cols: number = buckets.length;
     const vh: number = this.scrollViewportH > 120 ? this.scrollViewportH : 844;
@@ -564,7 +704,13 @@ export struct DynamicTabPage {
         const measured: number | undefined = this.measuredCardH.get(this.cardMeasureKey(it.id));
         hs[i] = measured !== undefined ? measured : DynamicLayoutCalc.estimateCardHeight(it, this.layoutMode, this.cardWidthVp);
       }
-      const slice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, effectiveVh, overscan, minVirtualize);
+      const rawSlice: ViewportWindowSlice = computeVariableViewportWindow(hs, rowGap, localY, effectiveVh, overscan, minVirtualize);
+      const prevSlice: ViewportWindowSlice | undefined = (!zeroBottomSpacer && !previewTightOverscan && c < this.colWindows.length)
+        ? this.colWindows[c]
+        : undefined;
+      const slice: ViewportWindowSlice = (gradual && prevSlice !== undefined)
+        ? stepDynamicWindowGradually(prevSlice, rawSlice, hs, rowGap, localY, effectiveVh, 1)
+        : rawSlice;
       if (zeroBottomSpacer && slice.bottomSpacerVp > 0) {
         nextWins.push({
           startIdx: slice.startIdx,
@@ -585,7 +731,13 @@ export struct DynamicTabPage {
       return;
     }
     this.lastWindowScrollY = scrollY;
-    const nextWins: ViewportWindowSlice[] = this.buildMasonryWindowsForBuckets(this.columnBuckets, scrollY, false);
+    const nextWins: ViewportWindowSlice[] = this.buildMasonryWindowsForBuckets(
+      this.columnBuckets,
+      scrollY,
+      false,
+      false,
+      !force
+    );
     let changed: boolean = nextWins.length !== this.colWindows.length;
     for (let c = 0; !changed && c < nextWins.length; c++) {
       const prev: ViewportWindowSlice = this.colWindows[c];
@@ -4169,80 +4321,23 @@ export struct DynamicTabPage {
             DynamicFeedCard({
               itemId: entry.item.id,
               seedItem: entry.item,
-              lookupItem: (id: string) => this.lookupSlotItemById(slotId, id),
-              lookupIndex: (id: string) => this.lookupSlotIndexById(slotId, id),
-              onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openDynamicDetail(d, focusComment);
-              },
-              onOpenAuthor: (d: DynamicFeedItem) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openAuthorSpace(d);
-              },
-              onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
-              },
-              onOpenBangumi: (seasonId: number, epId: number, title: string, cover: string, badge: string, showName: string, showFace: string) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openBangumiCard(seasonId, epId, title, cover, badge, showName, showFace);
-              },
-              onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
-              },
-              onOpenImage: (url: string, geoId: string) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openBigImage(url, geoId);
-              },
-              onOpenLink: (link: CommentJumpLink) => {
-                if (!this.isSlotActive(slotId) || this.isSwipeClickBlocked()) {
-                  return;
-                }
-                void BiliLinkNavigator.open({
-                  stack: this.stack,
-                  rawUrl: link.url !== '' ? link.url : link.key,
-                  titleHint: link.title,
-                  linkKind: link.kind,
-                  picUrls: link.picUrls,
-                  picRid: link.picRid
-                });
-              },
-              onToggleLike: (d: DynamicFeedItem, idx: number) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.toggleLike(d, idx);
-              },
-              onOpenRepost: (d: DynamicFeedItem) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.openComposeSheet(d);
-              },
-              onDelete: (d: DynamicFeedItem) => {
-                if (!this.isSlotActive(slotId)) {
-                  return;
-                }
-                this.handleDeleteDynamic(d);
-              },
-              isSwipeClickBlocked: () => !this.isSlotActive(slotId) || this.isSwipeClickBlocked()
+              lookupItem: this.slotCardCbs(slotId).lookupItem,
+              lookupIndex: this.slotCardCbs(slotId).lookupIndex,
+              onOpenDetail: this.slotCardCbs(slotId).onOpenDetail,
+              onOpenAuthor: this.slotCardCbs(slotId).onOpenAuthor,
+              onOpenVideo: this.slotCardCbs(slotId).onOpenVideo,
+              onOpenBangumi: this.slotCardCbs(slotId).onOpenBangumi,
+              onOpenLive: this.slotCardCbs(slotId).onOpenLive,
+              onOpenImage: this.slotCardCbs(slotId).onOpenImage,
+              onOpenLink: this.slotCardCbs(slotId).onOpenLink,
+              onToggleLike: this.slotCardCbs(slotId).onToggleLike,
+              onOpenRepost: this.slotCardCbs(slotId).onOpenRepost,
+              onDelete: this.slotCardCbs(slotId).onDelete,
+              isSwipeClickBlocked: this.slotCardCbs(slotId).isSwipeClickBlocked
             })
           }
           .width('100%')
-          .onAreaChange((_o: Area, n: Area) => {
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
             const h: number = Number(n.height);
             if (Number.isFinite(h) && h > 20) {
               this.measuredCardH.set(this.cardMeasureKey(entry.item.id), h);
@@ -4390,6 +4485,8 @@ export struct DynamicTabPage {
                   .height(42)
                   .borderRadius(21)
                   .objectFit(ImageFit.Cover)
+                  .autoResize(true)
+                  .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
                   .backgroundColor(this.pal.surface2)
                   .border({ width: 2, color: this.pal.accent })
                 Text('直播')
@@ -4529,6 +4626,8 @@ export struct DynamicTabPage {
             .height(34)
             .borderRadius(17)
             .objectFit(ImageFit.Cover)
+            .autoResize(true)
+            .sourceSize(resolveDynamicMediaSourceSize('avatar_strip'))
             .backgroundColor(this.pal.surface2)
         }
 
@@ -5306,7 +5405,7 @@ export struct DynamicTabPage {
               })
             }
             .width('100%')
-            .onAreaChange((_o: Area, n: Area) => {
+            .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
               const h: number = Number(n.height);
               if (Number.isFinite(h) && h > 0) {
                 this.scrollContentH = h;
@@ -5318,7 +5417,7 @@ export struct DynamicTabPage {
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
-          .onAreaChange((_o: Area, n: Area) => {
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
             const h: number = Number(n.height);
             if (Number.isFinite(h) && h > 160) {
               this.scrollViewportH = h;
@@ -5331,8 +5430,8 @@ export struct DynamicTabPage {
             const isSc: boolean = y > 10;
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;
+              setShellTabScrolled('1', isSc);
             }
-            setShellTabScrolled('1', isSc);
             const autoHideActive: boolean = this.shellTab === 1 && (this.topBarAutoHide || this.dockAutoHide);
             if (autoHideActive) {
               if (this.items.length === 0) {
@@ -5375,7 +5474,12 @@ export struct DynamicTabPage {
           })
           .onScrollStop(() => {
             const y: number = this.scroller.currentOffset().yOffset;
-            setShellTabScrolled('1', y > 10);
+            this.syncMasonryWindows(y, true);
+            const isSc: boolean = y > 10;
+            if (isSc !== this.scrolled) {
+              this.scrolled = isSc;
+            }
+            setShellTabScrolled('1', isSc);
             this.topBarTracker.resetAccum();
             if (this.shellTab === 1 && y <= 20) {
               setTopBarHidden(false);

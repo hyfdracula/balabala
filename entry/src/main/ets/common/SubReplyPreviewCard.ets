@@ -53,6 +53,20 @@ export struct SubReplyPreviewCard {
   onLinkClick?: (link: CommentJumpLink) => void;
 
   private lastLinkTapAt: number = 0;
+  private cachedPlanSubsRef: CommentItem[] | null = null;
+  private cachedPlanSubsLen: number = -1;
+  private cachedPlanReplyCount: number = -1;
+  private cachedPlanLimit: number = -1;
+  private cachedPlanUpReplied: boolean = false;
+  private cachedPlanOwnerMid: number = -1;
+  private cachedPlanRootRpid: string = '';
+  private cachedPlanVal: SubReplyPreviewPlan | null = null;
+  private cachedSpacingMode: string = '';
+  private cachedSpacingCompact: boolean = false;
+  private cachedSpacingVal: SubReplyPreviewSpacingMetrics | null = null;
+  private cachedStyleBox: string = '';
+  private cachedStyleGlass: boolean = false;
+  private cachedStyleVal: SubReplyPreviewBoxStyle | null = null;
 
   @StorageLink(StorageKeys.COMMENT_SUB_PREVIEW_COUNT) previewLimit: number = PrefsStore.settings().commentSubPreviewCount;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
@@ -62,7 +76,6 @@ export struct SubReplyPreviewCard {
   @StorageLink(StorageKeys.UP_REMARK_REV) upRemarkRev: number = 0;
   @StorageLink(StorageKeys.THEME_DARK) themeDark: boolean = false;
   @StorageLink(StorageKeys.PURE_BLACK_DARK) pureBlackDark: boolean = false;
-  @StorageLink(StorageKeys.HDS_ON) hdsOn: boolean = true;
   @StorageLink(StorageKeys.ACCENT_REV) accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
@@ -74,6 +87,16 @@ export struct SubReplyPreviewCard {
   }
 
   private resolvePlan(): SubReplyPreviewPlan {
+    if (this.cachedPlanVal !== null &&
+      this.cachedPlanSubsRef === this.subReplies &&
+      this.cachedPlanSubsLen === this.subReplies.length &&
+      this.cachedPlanReplyCount === this.replyCount &&
+      this.cachedPlanLimit === this.previewLimit &&
+      this.cachedPlanUpReplied === this.upReplied &&
+      this.cachedPlanOwnerMid === this.ownerMid &&
+      this.cachedPlanRootRpid === this.rootRpid) {
+      return this.cachedPlanVal;
+    }
     let anyUp: boolean = this.upReplied;
     if (!anyUp) {
       for (let i = 0; i < this.subReplies.length; i++) {
@@ -83,13 +106,22 @@ export struct SubReplyPreviewCard {
         }
       }
     }
-    return resolveSubReplyPreviewPlan(
+    const plan: SubReplyPreviewPlan = resolveSubReplyPreviewPlan(
       this.subReplies,
       this.replyCount,
       this.previewLimit,
       anyUp,
       this.ownerMid
     );
+    this.cachedPlanSubsRef = this.subReplies;
+    this.cachedPlanSubsLen = this.subReplies.length;
+    this.cachedPlanReplyCount = this.replyCount;
+    this.cachedPlanLimit = this.previewLimit;
+    this.cachedPlanUpReplied = this.upReplied;
+    this.cachedPlanOwnerMid = this.ownerMid;
+    this.cachedPlanRootRpid = this.rootRpid;
+    this.cachedPlanVal = plan;
+    return plan;
   }
 
   private formatAuthorPrefix(sr: CommentItem): string {
@@ -180,11 +212,29 @@ export struct SubReplyPreviewCard {
   }
 
   private spacingMetrics(): SubReplyPreviewSpacingMetrics {
-    return resolveSubReplyPreviewSpacing(this.commentCardSpacing, this.compact);
+    if (this.cachedSpacingVal !== null &&
+      this.cachedSpacingMode === this.commentCardSpacing &&
+      this.cachedSpacingCompact === this.compact) {
+      return this.cachedSpacingVal;
+    }
+    const next: SubReplyPreviewSpacingMetrics = resolveSubReplyPreviewSpacing(this.commentCardSpacing, this.compact);
+    this.cachedSpacingMode = this.commentCardSpacing;
+    this.cachedSpacingCompact = this.compact;
+    this.cachedSpacingVal = next;
+    return next;
   }
 
   private previewStyle(): SubReplyPreviewBoxStyle {
-    return resolveSubReplyPreviewStyle(this.playerInfoBoxStyle, this.forceGlass);
+    if (this.cachedStyleVal !== null &&
+      this.cachedStyleBox === this.playerInfoBoxStyle &&
+      this.cachedStyleGlass === this.forceGlass) {
+      return this.cachedStyleVal;
+    }
+    const next: SubReplyPreviewBoxStyle = resolveSubReplyPreviewStyle(this.playerInfoBoxStyle, this.forceGlass);
+    this.cachedStyleBox = this.playerInfoBoxStyle;
+    this.cachedStyleGlass = this.forceGlass;
+    this.cachedStyleVal = next;
+    return next;
   }
 
   build() {

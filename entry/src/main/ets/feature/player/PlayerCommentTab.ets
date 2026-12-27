@@ -57,12 +57,30 @@ import {
   resolvePlayerCommentBoxLayout
 } from './PlayerInfoBoxStylePolicy';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
+import {
+  capturePlayerCommentScrollSnapshot,
+  clonePlayerCommentScrollSnapshot,
+  computePlayerCommentScrollRefineDeltaVp,
+  createPlayerCommentScrollState,
+  PlayerCommentScrollRestoreTarget,
+  PlayerCommentScrollSnapshot,
+  PlayerCommentScrollState,
+  resolvePlayerCommentScrollRestoreTarget
+} from './PlayerCommentHistoryCache';
 import { resolveCommentListCachedCount } from './PlayerHistorySwitchPolicy';
 
 interface PlayerCommentRow {
   item: CommentItem;
   index: number;
   key: string;
+  aiFolded: boolean;
+  isExpanded: boolean;
+  isUp: boolean;
+  hasUpReplied: boolean;
+  canDelete: boolean;
+  canBlock: boolean;
+  hasTimestamps: boolean;
+  timeLocText: string;
 }
 
 const EMPTY_PLAYER_COMMENT_ITEM: CommentItem = {
@@ -74,7 +92,15 @@ const EMPTY_PLAYER_COMMENT_ITEM: CommentItem = {
 const EMPTY_PLAYER_COMMENT_ROW: PlayerCommentRow = {
   item: EMPTY_PLAYER_COMMENT_ITEM,
   index: 0,
-  key: ''
+  key: '',
+  aiFolded: false,
+  isExpanded: false,
+  isUp: false,
+  hasUpReplied: false,
+  canDelete: false,
+  canBlock: false,
+  hasTimestamps: false,
+  timeLocText: ''
 };
 
 /** 播放页主评论区 AI 折叠行复用组件（@Reusable 消除快滑销毁重建开销） */
@@ -155,14 +181,8 @@ struct PlayerCommentRowCard {
   @Prop highlightMainRpid: string = '';
   @Prop aiCommentFilterMode: string = 'off';
   @Prop aiCommentThreshold: number = 0;
-  @Prop isExpandedFlag: boolean = false;
-  @Prop isUpFlag: boolean = false;
-  @Prop hasUpRepliedFlag: boolean = false;
   @Prop lastJumpedSecForRow: number = -1;
   @Prop swapLikeDislike: boolean = false;
-  @Prop canDeleteFlag: boolean = false;
-  @Prop canBlockFlag: boolean = false;
-  @Prop hasTimestampsFlag: boolean = false;
   @Prop boxLayoutVal: PlayerCommentBoxLayout = resolvePlayerCommentBoxLayout('card', 'standard', false, false, Tokens.pagePad);
   @Prop spacingVal: PlayerCommentSpacingMetrics = resolvePlayerCommentSpacing('standard', false, false, Tokens.pagePad);
 
@@ -170,6 +190,7 @@ struct PlayerCommentRowCard {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+  @State private likeAnimArmed: boolean = false;
 
   copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
@@ -195,41 +216,24 @@ struct PlayerCommentRowCard {
     if (nextVerify !== undefined) {
       this.officialVerify = nextVerify;
     }
-    const nextExp: boolean | undefined = params['isExpandedFlag'] as boolean | undefined;
-    if (nextExp !== undefined) {
-      this.isExpandedFlag = nextExp;
-    }
-    const nextUp: boolean | undefined = params['isUpFlag'] as boolean | undefined;
-    if (nextUp !== undefined) {
-      this.isUpFlag = nextUp;
-    }
-    const nextUpRep: boolean | undefined = params['hasUpRepliedFlag'] as boolean | undefined;
-    if (nextUpRep !== undefined) {
-      this.hasUpRepliedFlag = nextUpRep;
-    }
     const nextJump: number | undefined = params['lastJumpedSecForRow'] as number | undefined;
     if (nextJump !== undefined) {
       this.lastJumpedSecForRow = nextJump;
     }
-    const nextDel: boolean | undefined = params['canDeleteFlag'] as boolean | undefined;
-    if (nextDel !== undefined) {
-      this.canDeleteFlag = nextDel;
-    }
-    const nextBlk: boolean | undefined = params['canBlockFlag'] as boolean | undefined;
-    if (nextBlk !== undefined) {
-      this.canBlockFlag = nextBlk;
-    }
-    const nextTs: boolean | undefined = params['hasTimestampsFlag'] as boolean | undefined;
-    if (nextTs !== undefined) {
-      this.hasTimestampsFlag = nextTs;
+    const nextSwap: boolean | undefined = params['swapLikeDislike'] as boolean | undefined;
+    if (nextSwap !== undefined && this.swapLikeDislike !== nextSwap) {
+      this.swapLikeDislike = nextSwap;
     }
     const nextBox: PlayerCommentBoxLayout | undefined = params['boxLayoutVal'] as PlayerCommentBoxLayout | undefined;
-    if (nextBox !== undefined) {
+    if (nextBox !== undefined && this.boxLayoutVal !== nextBox) {
       this.boxLayoutVal = nextBox;
     }
     const nextSp: PlayerCommentSpacingMetrics | undefined = params['spacingVal'] as PlayerCommentSpacingMetrics | undefined;
-    if (nextSp !== undefined) {
+    if (nextSp !== undefined && this.spacingVal !== nextSp) {
       this.spacingVal = nextSp;
+    }
+    if (this.likeAnimArmed) {
+      this.likeAnimArmed = false;
     }
   }
 
@@ -269,7 +273,7 @@ struct PlayerCommentRowCard {
       })
       Column({ space: this.spacingVal.contentGap }) {
         Row({ space: 6 }) {
-          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+          Row() {
             Text(PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname))
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
@@ -283,7 +287,7 @@ struct PlayerCommentRowCard {
                   this.onOpenUpSpace(this.row.item);
                 }
               })
-            if (this.isUpFlag) {
+            if (this.row.isUp) {
               Text('UP')
                 .fontSize(9.5)
                 .fontWeight(FontWeight.Bold)
@@ -344,8 +348,9 @@ struct PlayerCommentRowCard {
               })
             }
           }
+          .alignItems(VerticalAlign.Center)
           .layoutWeight(1)
-          Text(Format.relativeTime(this.row.item.ctime) + (this.row.item.location !== '' ? (' · ' + this.row.item.location.replace('IP属地：', '')) : ''))
+          Text(this.row.timeLocText)
             .fontSize(10.5)
             .fontColor(this.pal.dim2)
             .maxLines(1)
@@ -372,7 +377,7 @@ struct PlayerCommentRowCard {
           enableTimestamps: !this.isLive,
           maxTimestampSec: this.videoDurationSec,
           copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
-          expanded: this.isExpandedFlag,
+          expanded: this.row.isExpanded,
           sceneKey: 'player_main',
           toggleId: buildCommentExpandToggleId('player_main', this.row.item.rpid),
           compactToggle: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
@@ -398,7 +403,7 @@ struct PlayerCommentRowCard {
           }
         })
 
-        if (this.hasTimestampsFlag) {
+        if (this.row.hasTimestamps) {
           CommentTimestampBar({
             content: this.row.item.content,
             maxDurationSec: this.videoDurationSec,
@@ -446,7 +451,7 @@ struct PlayerCommentRowCard {
               .fontSize(12)
               .fontWeight(this.row.item.isLiked ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.row.item.isLiked ? this.pal.accent : this.pal.dim2)
-              .contentTransition(Motion.numTransitionIfPos(this.row.item.likeCount))
+              .contentTransition(this.likeAnimArmed ? Motion.numTransitionIfPos(this.row.item.likeCount) : undefined)
           }
           .id('comment_like_btn_' + this.row.item.rpid)
           .accessibilityText(this.row.item.isLiked ? '取消点赞' : '点赞评论')
@@ -457,6 +462,7 @@ struct PlayerCommentRowCard {
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .onClick(() => {
+            this.likeAnimArmed = true;
             this.onLikeComment(this.row.item, this.row.index);
           })
 
@@ -499,11 +505,11 @@ struct PlayerCommentRowCard {
             this.onOpenSubRepliesRow(this.row);
           })
 
-          if (this.canBlockFlag || this.canDeleteFlag) {
+          if (this.row.canBlock || this.row.canDelete) {
             Blank()
           }
 
-          if (this.canBlockFlag) {
+          if (this.row.canBlock) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.nosign'))
                 .fontSize(13.5)
@@ -522,7 +528,7 @@ struct PlayerCommentRowCard {
             })
           }
 
-          if (this.canDeleteFlag) {
+          if (this.row.canDelete) {
             Row({ space: 3 }) {
               SymbolGlyph($r('sys.symbol.trash'))
                 .fontSize(13)
@@ -551,7 +557,7 @@ struct PlayerCommentRowCard {
             rootRpid: this.row.item.rpid,
             subReplies: this.row.item.subReplies,
             replyCount: this.row.item.replyCount,
-            upReplied: this.hasUpRepliedFlag,
+            upReplied: this.row.hasUpReplied,
             ownerMid: this.ownerMid,
             idPrefix: 'comment',
             compact: this.isCompactSplit || this.isCompactHeight || this.isShortPanel,
@@ -814,7 +820,7 @@ export struct PlayerCommentSortBarView {
 /** 播放页主评论区 Tab（排序条、空态/错态/筛选态、AI 折叠、图片评论、时间轴空降、赞踩与楼中楼入口） */
 @Component
 export struct PlayerCommentTabView {
-  @Prop isLive: boolean = false;
+  @Prop @Watch('syncCommentsSource') isLive: boolean = false;
   @Prop isCompactSplit: boolean = false;
   @Prop isCompactHeight: boolean = false;
   @Prop isShortPanel: boolean = false;
@@ -827,9 +833,11 @@ export struct PlayerCommentTabView {
   @Prop preloadReady: boolean = true;
   @Prop isTabActive: boolean = true;
 
+  @Prop commentOid: string = '';
   @Prop commentSortMode: number = 3;
   @Prop commentsLoading: boolean = false;
   @Prop @Watch('syncCommentsSource') commentsDataRev: number = 0;
+  @Prop @Watch('onScrollRestoreSeqChange') scrollRestoreSeq: number = 0;
   @Prop commentClosed: boolean = false;
   @Prop commentLoadError: string = '';
   @Prop commentFilteredOutCount: number = 0;
@@ -841,10 +849,11 @@ export struct PlayerCommentTabView {
   @Prop @Watch('syncCommentsSource') aiCommentFilterMode: string = 'off';
   @Prop @Watch('syncCommentsSource') aiCommentThreshold: number = 0;
   @Prop @Watch('syncCommentsSource') ownerMid: number = 0;
-  @Prop videoDurationSec: number = 0;
+  @Prop @Watch('syncCommentsSource') videoDurationSec: number = 0;
 
   panelData: PlayerPanelDataStore = new PlayerPanelDataStore();
   scroller: Scroller = new Scroller();
+  scrollState: PlayerCommentScrollState = createPlayerCommentScrollState();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
 
   onSelectSort: (mode: number) => void = () => {};
@@ -885,6 +894,18 @@ export struct PlayerCommentTabView {
   @State private lastJumpedSec: number = -1;
   private commentSource: ArrayDataSource<PlayerCommentRow> = new ArrayDataSource<PlayerCommentRow>();
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private disposed: boolean = false;
+  private scrollRestoreTimer: number = -1;
+  private programmaticRestoreUntilMs: number = 0;
+  private cachedBoxStyle: string = '';
+  private cachedBoxSpacing: string = '';
+  private cachedBoxCompactSplit: boolean = false;
+  private cachedBoxCompactOrShort: boolean = false;
+  private cachedBoxVal: PlayerCommentBoxLayout | null = null;
+  private cachedSpMode: string = '';
+  private cachedSpCompactSplit: boolean = false;
+  private cachedSpCompactOrShort: boolean = false;
+  private cachedSpVal: PlayerCommentSpacingMetrics | null = null;
   private readonly cbTriggerTimestampJump: (rpid: string, sec: number, label: string) => void =
     (rpid: string, sec: number, label: string): void => {
       this.triggerTimestampJump(rpid, sec, label);
@@ -895,22 +916,48 @@ export struct PlayerCommentTabView {
     };
 
   private boxLayout(): PlayerCommentBoxLayout {
-    return resolvePlayerCommentBoxLayout(
+    const compactOrShort: boolean = this.isCompactHeight || this.isShortPanel;
+    if (this.cachedBoxVal !== null &&
+      this.cachedBoxStyle === this.playerInfoBoxStyle &&
+      this.cachedBoxSpacing === this.commentCardSpacing &&
+      this.cachedBoxCompactSplit === this.isCompactSplit &&
+      this.cachedBoxCompactOrShort === compactOrShort) {
+      return this.cachedBoxVal;
+    }
+    const next: PlayerCommentBoxLayout = resolvePlayerCommentBoxLayout(
       this.playerInfoBoxStyle,
       this.commentCardSpacing,
       this.isCompactSplit,
-      this.isCompactHeight || this.isShortPanel,
+      compactOrShort,
       Tokens.pagePad
     );
+    this.cachedBoxStyle = this.playerInfoBoxStyle;
+    this.cachedBoxSpacing = this.commentCardSpacing;
+    this.cachedBoxCompactSplit = this.isCompactSplit;
+    this.cachedBoxCompactOrShort = compactOrShort;
+    this.cachedBoxVal = next;
+    return next;
   }
 
   private spacingMetrics(): PlayerCommentSpacingMetrics {
-    return resolvePlayerCommentSpacing(
+    const compactOrShort: boolean = this.isCompactHeight || this.isShortPanel;
+    if (this.cachedSpVal !== null &&
+      this.cachedSpMode === this.commentCardSpacing &&
+      this.cachedSpCompactSplit === this.isCompactSplit &&
+      this.cachedSpCompactOrShort === compactOrShort) {
+      return this.cachedSpVal;
+    }
+    const next: PlayerCommentSpacingMetrics = resolvePlayerCommentSpacing(
       this.commentCardSpacing,
       this.isCompactSplit,
-      this.isCompactHeight || this.isShortPanel,
+      compactOrShort,
       Tokens.pagePad
     );
+    this.cachedSpMode = this.commentCardSpacing;
+    this.cachedSpCompactSplit = this.isCompactSplit;
+    this.cachedSpCompactOrShort = compactOrShort;
+    this.cachedSpVal = next;
+    return next;
   }
 
   private commentItemBg(rpid: string): ResourceColor {
@@ -935,58 +982,282 @@ export struct PlayerCommentTabView {
   }
 
   aboutToAppear(): void {
+    this.disposed = false;
     resetCommentTapGuard(this.copyTapGuard);
     this.syncCommentsSource();
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.clearScrollRestoreTimer();
+    this.scrollState.listViewportH = 0;
     resetCommentTapGuard(this.copyTapGuard);
     this.onTextSelectionActiveChange(false);
+  }
+
+  private clearScrollRestoreTimer(): void {
+    if (this.scrollRestoreTimer >= 0) {
+      clearTimeout(this.scrollRestoreTimer);
+      this.scrollRestoreTimer = -1;
+    }
+  }
+
+  private cancelPendingScrollRestore(): void {
+    this.clearScrollRestoreTimer();
+    this.scrollState.pendingRestore = null;
+  }
+
+  private currentContentStartOffset(): number {
+    return this.isPanelImmersive ? this.contentTopPad : 0;
+  }
+
+  private currentLeadingItemCount(): number {
+    return this.usesScrollableSortBar() ? 1 : 0;
+  }
+
+  private resolveScrollRestoreTarget(): PlayerCommentScrollRestoreTarget {
+    return resolvePlayerCommentScrollRestoreTarget(
+      this.scrollState.pendingRestore,
+      this.commentOid,
+      this.commentSortMode,
+      this.panelData.comments,
+      this.currentLeadingItemCount(),
+      true
+    );
+  }
+
+  private resolveInitialListIndex(): number {
+    const target: PlayerCommentScrollRestoreTarget = this.resolveScrollRestoreTarget();
+    return target.shouldRestore ? target.targetIndex : 0;
+  }
+
+  private armProgrammaticRestoreGuard(): void {
+    this.programmaticRestoreUntilMs = Date.now() + 220;
+  }
+
+  private scheduleScrollRestoreRetry(viewportH: number, attempt: number, delayMs: number = 32): void {
+    this.clearScrollRestoreTimer();
+    this.scrollRestoreTimer = setTimeout(() => {
+      this.scrollRestoreTimer = -1;
+      this.tryRestoreScroll(viewportH, attempt);
+    }, delayMs);
+  }
+
+  private triggerPendingScrollRestoreIfReady(): void {
+    if (this.disposed || this.commentsLoading || !this.isTabActive ||
+      this.scrollState.pendingRestore === null || this.scrollState.listViewportH <= 0 ||
+      this.panelData.comments.length === 0) {
+      return;
+    }
+    this.scheduleScrollRestoreRetry(this.scrollState.listViewportH, 0, 16);
+  }
+
+  private onScrollRestoreSeqChange(): void {
+    this.triggerPendingScrollRestoreIfReady();
+  }
+
+  private tryRestoreScroll(viewportH: number, attempt: number): void {
+    if (this.disposed || this.commentsLoading || !this.isTabActive || viewportH <= 0) {
+      return;
+    }
+    const pending: PlayerCommentScrollSnapshot | null = this.scrollState.pendingRestore;
+    if (pending === null) {
+      return;
+    }
+    const target: PlayerCommentScrollRestoreTarget = this.resolveScrollRestoreTarget();
+    if (!target.shouldRestore) {
+      this.scrollState.pendingRestore = null;
+      return;
+    }
+    const startOff: number = this.currentContentStartOffset();
+    let hasCurRect: boolean = false;
+    let curTopY: number = 0;
+    let curHeight: number = 0;
+    try {
+      const rect: RectResult = this.scroller.getItemRect(target.targetIndex);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasCurRect = true;
+        curTopY = rect.y;
+        curHeight = rect.height;
+      }
+    } catch (_e) {
+    }
+    const curNormTopY: number = curTopY - startOff;
+    const farOffTop: boolean = hasCurRect && target.targetIndex > 0 &&
+      (curNormTopY > Math.max(32, curHeight * 0.5) ||
+        (target.hasItemTopY && Math.abs(curNormTopY - target.itemTopY) > Math.max(curHeight, viewportH)));
+    if (!hasCurRect || farOffTop) {
+      if (attempt < 6) {
+        this.armProgrammaticRestoreGuard();
+        try {
+          this.scroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+        } catch (_se) {
+        }
+        this.scheduleScrollRestoreRetry(viewportH, attempt + 1, 32);
+      } else {
+        this.armProgrammaticRestoreGuard();
+        if (target.targetIndex > 0) {
+          try {
+            this.scroller.scrollToIndex(target.targetIndex, false, ScrollAlign.START);
+          } catch (_se) {
+          }
+        } else if (target.fallbackYOffset > 1) {
+          try {
+            this.scroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset - startOff, animation: false });
+          } catch (_se) {
+          }
+        }
+        this.scrollState.liveStartIndex = target.targetIndex;
+        this.scrollState.lastCaptured = clonePlayerCommentScrollSnapshot(pending);
+        this.scrollState.pendingRestore = null;
+      }
+      return;
+    }
+    if (target.hasItemTopY) {
+      const deltaVp: number = computePlayerCommentScrollRefineDeltaVp(curTopY, target.itemTopY, curHeight, viewportH, startOff);
+      if (deltaVp !== 0) {
+        this.armProgrammaticRestoreGuard();
+        try {
+          this.scroller.scrollBy(0, deltaVp);
+        } catch (_se) {
+        }
+      }
+    } else if (target.targetIndex === 0 && target.fallbackYOffset > 1) {
+      this.armProgrammaticRestoreGuard();
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: target.fallbackYOffset - startOff, animation: false });
+      } catch (_se) {
+      }
+    }
+    this.scrollState.liveStartIndex = target.targetIndex;
+    this.scrollState.lastCaptured = clonePlayerCommentScrollSnapshot(pending);
+    this.scrollState.pendingRestore = null;
+  }
+
+  private refreshLiveCapturedScroll(): void {
+    if (this.disposed || this.scrollState.pendingRestore !== null || this.scrollState.listViewportH <= 0) {
+      return;
+    }
+    if (this.commentOid === '' || this.panelData.comments.length === 0) {
+      this.scrollState.lastCaptured = null;
+      return;
+    }
+    const startIdx: number = this.scrollState.liveStartIndex;
+    const startOff: number = this.currentContentStartOffset();
+    let hasItemTopY: boolean = false;
+    let rawItemTopY: number = 0;
+    let rawYOffset: number = 0;
+    try {
+      const off = this.scroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
+        rawYOffset = off.yOffset;
+      }
+    } catch (_e) {
+    }
+    try {
+      const rect: RectResult = this.scroller.getItemRect(startIdx);
+      if (rect !== undefined && rect !== null && Number.isFinite(rect.height) && rect.height > 0 && Number.isFinite(rect.y)) {
+        hasItemTopY = true;
+        rawItemTopY = rect.y;
+      }
+    } catch (_e) {
+    }
+    this.scrollState.lastCaptured = capturePlayerCommentScrollSnapshot(
+      this.commentOid,
+      this.commentSortMode,
+      this.panelData.comments,
+      this.currentLeadingItemCount(),
+      startIdx,
+      hasItemTopY,
+      rawItemTopY,
+      rawYOffset,
+      startOff
+    );
   }
 
   private commentsList(): CommentItem[] {
     return this.commentsDataRev >= 0 ? this.panelData.comments : this.panelData.comments;
   }
 
-  private buildCommentRowKey(c: CommentItem): string {
-    return c.oid + '_' + c.rpid + '_' +
-      (c.isLiked ? '1' : '0') + '_' +
-      (c.isDisliked === true ? '1' : '0') + '_' +
-      c.likeCount + '_' + c.replyCount + '_' +
-      (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' +
-      (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + buildChargedCommentStateSig(c) + '_' +
-      (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' +
-      this.aiCommentFilterMode + '_' +
-      (this.isAiFolded(c, c.rpid)
-        ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? ''))
-        : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)
-          ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
-          : 'an')) + '_' +
-      this.ownerMid + '_' +
-      (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : '') + '_' +
-      buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold);
-  }
-
   private syncCommentsSource(): void {
     const src: CommentItem[] = this.panelData.comments;
+    const expandedSet: Set<string> = new Set<string>(this.panelData.expandedCommentIds);
+    const unfoldedSet: Set<string> = new Set<string>(this.panelData.unfoldedAiCommentIds);
+    const cookieMid: number = BiliHttp.cookieMid();
     const rawKeys: string[] = new Array<string>(src.length);
+    const aiFoldedArr: boolean[] = new Array<boolean>(src.length);
+    const expandedArr: boolean[] = new Array<boolean>(src.length);
+    const isUpArr: boolean[] = new Array<boolean>(src.length);
+    const upRepliedArr: boolean[] = new Array<boolean>(src.length);
+    const canDeleteArr: boolean[] = new Array<boolean>(src.length);
+    const canBlockArr: boolean[] = new Array<boolean>(src.length);
+    const hasTsArr: boolean[] = new Array<boolean>(src.length);
+    const timeLocArr: string[] = new Array<string>(src.length);
     for (let i = 0; i < src.length; i++) {
-      rawKeys[i] = this.buildCommentRowKey(src[i]);
+      const c: CommentItem = src[i];
+      const expanded: boolean = expandedSet.has(c.rpid);
+      const isUp: boolean = this.isUpCommentFn(c);
+      const upReplied: boolean = this.hasUpReplied(c);
+      const aiFolded: boolean = AiCommentGuard.shouldFold(
+        c,
+        this.aiCommentFilterMode,
+        this.aiCommentThreshold,
+        unfoldedSet.has(c.rpid)
+      );
+      const canDelete: boolean = BiliVideoApi.canDeleteComment(c, this.ownerMid);
+      const canBlock: boolean = c.mid > 0 && c.mid !== cookieMid;
+      const hasTs: boolean = !this.isLive && Format.extractTimestampSec(c.content, this.videoDurationSec) >= 0;
+      const locText: string = c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : '';
+      aiFoldedArr[i] = aiFolded;
+      expandedArr[i] = expanded;
+      isUpArr[i] = isUp;
+      upRepliedArr[i] = upReplied;
+      canDeleteArr[i] = canDelete;
+      canBlockArr[i] = canBlock;
+      hasTsArr[i] = hasTs;
+      timeLocArr[i] = Format.relativeTime(c.ctime) + locText;
+      rawKeys[i] = c.oid + '_' + c.rpid + '_' +
+        (c.isLiked ? '1' : '0') + '_' +
+        (c.isDisliked === true ? '1' : '0') + '_' +
+        c.likeCount + '_' + c.replyCount + '_' +
+        (expanded ? 'e' : 'c') + '_' +
+        (isUp ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (upReplied ? 'r' : '') + buildChargedCommentStateSig(c) + '_' +
+        (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' +
+        this.aiCommentFilterMode + '_' +
+        (aiFolded
+          ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? ''))
+          : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)
+            ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
+            : 'an')) + '_' +
+        this.ownerMid + '_' +
+        (canDelete ? 'del' : '') + '_' +
+        (hasTs ? 'ts' : '') + '_' +
+        buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold);
     }
     const uniqueKeys: string[] = deduplicateRowKeys(rawKeys);
-    const rows: PlayerCommentRow[] = [];
+    const rows: PlayerCommentRow[] = new Array<PlayerCommentRow>(src.length);
     for (let i = 0; i < src.length; i++) {
-      rows.push({
+      rows[i] = {
         item: src[i],
         index: i,
-        key: uniqueKeys[i]
-      });
+        key: uniqueKeys[i],
+        aiFolded: aiFoldedArr[i],
+        isExpanded: expandedArr[i],
+        isUp: isUpArr[i],
+        hasUpReplied: upRepliedArr[i],
+        canDelete: canDeleteArr[i],
+        canBlock: canBlockArr[i],
+        hasTimestamps: hasTsArr[i],
+        timeLocText: timeLocArr[i]
+      };
     }
     this.commentSource.sync(
       rows,
       (row: PlayerCommentRow) => row.key,
-      (a: PlayerCommentRow, b: PlayerCommentRow) => a.key === b.key && a.index === b.index && a.item === b.item
+      (a: PlayerCommentRow, b: PlayerCommentRow) =>
+        a.key === b.key && a.index === b.index && a.item === b.item && a.hasTimestamps === b.hasTimestamps
     );
+    this.triggerPendingScrollRestoreIfReady();
   }
 
   private triggerTimestampJump(rpid: string, sec: number, label: string): void {
@@ -1144,7 +1415,7 @@ export struct PlayerCommentTabView {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: this.boxLayout().listSpace, scroller: this.scroller }) {
+        List({ space: this.boxLayout().listSpace, initialIndex: this.resolveInitialListIndex(), scroller: this.scroller }) {
           if (this.usesScrollableSortBar()) {
             ListItem() {
               Column({ space: 4 }) {
@@ -1176,7 +1447,7 @@ export struct PlayerCommentTabView {
           }
           LazyForEach(this.commentSource, (row: PlayerCommentRow) => {
             ListItem() {
-              if (this.isAiFolded(row.item, row.item.rpid) && row.item.rpid !== this.highlightMainRpid) {
+              if (row.aiFolded && row.item.rpid !== this.highlightMainRpid) {
                 PlayerCommentFoldRowCard({
                   row: row,
                   foldBarOuterPadH: this.boxLayout().foldBarOuterPadH,
@@ -1199,14 +1470,8 @@ export struct PlayerCommentTabView {
                   highlightMainRpid: this.highlightMainRpid,
                   aiCommentFilterMode: this.aiCommentFilterMode,
                   aiCommentThreshold: this.aiCommentThreshold,
-                  isExpandedFlag: this.isExpanded(row.item.rpid),
-                  isUpFlag: this.isUpCommentFn(row.item),
-                  hasUpRepliedFlag: this.hasUpReplied(row.item),
                   lastJumpedSecForRow: this.lastJumpedRpid === row.item.rpid ? this.lastJumpedSec : -1,
                   swapLikeDislike: PrefsStore.settings().swapCommentLikeDislike,
-                  canDeleteFlag: BiliVideoApi.canDeleteComment(row.item, this.ownerMid),
-                  canBlockFlag: row.item.mid > 0 && row.item.mid !== BiliHttp.cookieMid(),
-                  hasTimestampsFlag: !this.isLive && Format.extractTimestampSec(row.item.content, this.videoDurationSec) >= 0,
                   boxLayoutVal: this.boxLayout(),
                   spacingVal: this.spacingMetrics(),
                   copyTapGuard: this.copyTapGuard,
@@ -1270,10 +1535,35 @@ export struct PlayerCommentTabView {
         })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+          const h: number = Number(newSize.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.scrollState.listViewportH = h;
+            if (this.scrollState.pendingRestore !== null && this.isTabActive) {
+              this.scheduleScrollRestoreRetry(h, 0, 16);
+            }
+          }
+        })
+        .onDisAppear(() => {
+          this.clearScrollRestoreTimer();
+          this.scrollState.listViewportH = 0;
+        })
         .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Down && this.scrollState.pendingRestore !== null) {
+            this.cancelPendingScrollRestore();
+          }
           this.onListTouch(ev);
         })
         .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
+          const isProgrammatic: boolean = Date.now() < this.programmaticRestoreUntilMs &&
+            scrollSource !== ScrollSource.DRAG &&
+            scrollSource !== ScrollSource.FLING &&
+            scrollSource !== ScrollSource.OTHER_USER_INPUT &&
+            scrollSource !== ScrollSource.SCROLL_BAR &&
+            scrollSource !== ScrollSource.SCROLL_BAR_FLING;
+          if (isProgrammatic) {
+            return undefined;
+          }
           if (this.shouldBlockScrollForStageDrag(scrollOffset, scrollSource)) {
             return { offsetRemain: 0 };
           }
@@ -1284,9 +1574,11 @@ export struct PlayerCommentTabView {
           this.onListReachStart();
         })
         .onScrollStop(() => {
+          this.refreshLiveCapturedScroll();
           this.onListScrollStop();
         })
-        .onScrollIndex((_start: number, end: number) => {
+        .onScrollIndex((start: number, end: number) => {
+          this.scrollState.liveStartIndex = start;
           const total: number = this.commentsList().length;
           if (this.commentHasMore && !this.commentLoadingMore && total > 0 && end >= total - 3) {
             this.onLoadMoreComments();

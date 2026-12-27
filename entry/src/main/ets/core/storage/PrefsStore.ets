@@ -211,6 +211,9 @@ import {
 import { SHOW_COVER_PUB_TIME_DEFAULT } from '../../common/CoverPubTimePolicy';
 import { SHOW_COVER_VIEW_COUNT_DEFAULT } from '../../common/CoverViewCountPolicy';
 import {
+  PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT
+} from '../../feature/player/PlayerIntroChapterHelpers';
+import {
   PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
   PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
   PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
@@ -275,6 +278,11 @@ import {
   AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
   normalizeAutoSaveCacheToGallery
 } from '../../common/VideoGalleryRules';
+import {
+  IMAGE_SAVE_LOCATION_GALLERY,
+  ImageSaveLocationMode,
+  normalizeImageSaveLocationMode
+} from '../../common/ImageSaveRules';
 import {
   OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
   normalizeOfflinePlayExpandList
@@ -421,7 +429,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download',
-  'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
+  'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults',
   'about', 'privacy', 'feedback', 'qq_group'
 ];
 
@@ -730,6 +738,7 @@ export interface AppSettings extends DockCustomSnapshot {
   showVideoBgmEntry: boolean; // 视频详情页显示「发现视频音乐」入口（默认关闭，保持原有简洁简介页）
   playerIntroWrapChips: boolean; // 视频详情页「合集·系列」与「视频标签」多行换行完整显示（默认开启；关闭后可切回单行横向滑动）
   playerIntroCollapseChips: boolean; // 视频详情页默认收起「合集·系列」与「视频标签」为单行入口（默认开启；关闭后恢复直接展开显示）
+  playerIntroCollapseChapters: boolean; // 视频详情页默认收起「视频章节」为单行入口（默认开启；关闭后恢复直接展开显示）
   showVideoTags: boolean; // 视频详情页显示视频标签（默认开启；关闭后隐藏简介页 # 标签区并跳过标签接口请求）
   showRelatedVideos: boolean; // 视频页显示相关推荐
   keepScreenOn: boolean; // 视频/竖屏/直播/小窗播放期间保持屏幕常亮不息屏（默认开启）
@@ -989,6 +998,7 @@ export interface AppSettings extends DockCustomSnapshot {
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 跟随播放清晰度 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 74 | 64 | 32 | 16
   autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
+  imageSaveLocation: ImageSaveLocationMode; // 图片与无弹幕截图默认保存位置：'gallery' 系统相册（默认）| 'ask_folder' 每次自选文件夹 | 'download_dir' 下载目录直存
   offlinePlayExpandList: boolean; // 离线缓存播放时下方直接展开全部离线视频列表，视频详情页从三点菜单进入（默认关闭，保持原有详情页）
   showVipBadge: boolean;
   simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
@@ -1169,6 +1179,7 @@ export function defaultAppSettings(): AppSettings {
     showVideoBgmEntry: false,
     playerIntroWrapChips: PLAYER_INTRO_WRAP_CHIPS_DEFAULT,
     playerIntroCollapseChips: PLAYER_INTRO_COLLAPSE_CHIPS_DEFAULT,
+    playerIntroCollapseChapters: PLAYER_INTRO_COLLAPSE_CHAPTERS_DEFAULT,
     showVideoTags: PLAYER_INTRO_SHOW_VIDEO_TAGS_DEFAULT,
     showRelatedVideos: true,
     keepScreenOn: true,
@@ -1417,6 +1428,7 @@ export function defaultAppSettings(): AppSettings {
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
     autoSaveCacheToGallery: AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
+    imageSaveLocation: IMAGE_SAVE_LOCATION_GALLERY,
     offlinePlayExpandList: OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
     showVipBadge: true,
     simpleSettingsMode: false,
@@ -2048,6 +2060,7 @@ export class PrefsStore {
         out.playerIntroWrapChips = introWrapMig.nextValue;
         const needPersistIntroWrapChips: boolean = introWrapMig.needPersist;
         out.playerIntroCollapseChips = mergeBool('playerIntroCollapseChips', def.playerIntroCollapseChips);
+        out.playerIntroCollapseChapters = mergeBool('playerIntroCollapseChapters', def.playerIntroCollapseChapters);
         out.showVideoTags = mergeBool('showVideoTags', def.showVideoTags);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.keepScreenOn = mergeBool('keepScreenOn', def.keepScreenOn);
@@ -2654,6 +2667,9 @@ export class PrefsStore {
         out.autoSaveCacheToGallery = normalizeAutoSaveCacheToGallery(
           mergeBool('autoSaveCacheToGallery', def.autoSaveCacheToGallery)
         );
+        out.imageSaveLocation = normalizeImageSaveLocationMode(
+          mergeStr('imageSaveLocation', def.imageSaveLocation)
+        );
         out.offlinePlayExpandList = normalizeOfflinePlayExpandList(
           mergeBool('offlinePlayExpandList', def.offlinePlayExpandList)
         );
@@ -3117,6 +3133,16 @@ export class PrefsStore {
     PrefsStore.saveSettings(s);
   }
 
+  static setPlayerIntroCollapseChapters(collapseChapters: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.playerIntroCollapseChapters === collapseChapters) {
+      AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS, collapseChapters);
+      return;
+    }
+    s.playerIntroCollapseChapters = collapseChapters;
+    PrefsStore.saveSettings(s);
+  }
+
   static setShowVideoTags(showTags: boolean): void {
     const s: AppSettings = PrefsStore.settings();
     if (s.showVideoTags === showTags) {
@@ -3419,6 +3445,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_WRAP_CHIPS, cfg.playerIntroWrapChips);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS, cfg.playerIntroCollapseChips);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS, cfg.playerIntroCollapseChapters);
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_TAGS, cfg.showVideoTags);
     AppStorage.setOrCreate(StorageKeys.KEEP_SCREEN_ON, cfg.keepScreenOn);
     AppStorage.setOrCreate(StorageKeys.PLAYER_TOAST_HINTS_ON, normalizePlayerToastHintsOn(cfg.playerToastHintsOn));
@@ -3529,6 +3556,7 @@ export class PrefsStore {
     const resolvedExitConfirmMode: ExitConfirmMode = normalizeExitConfirmMode(cfg.exitConfirmMode, cfg.exitConfirmDialog);
     AppStorage.setOrCreate(StorageKeys.EXIT_CONFIRM_MODE, resolvedExitConfirmMode);
     AppStorage.setOrCreate('exitConfirmDialog', resolvedExitConfirmMode === EXIT_CONFIRM_DIALOG);
+    AppStorage.setOrCreate(StorageKeys.IMAGE_SAVE_LOCATION, normalizeImageSaveLocationMode(cfg.imageSaveLocation));
     AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_SEEK_BTNS, cfg.inAppPipShowSeekBtns);
     AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_EPISODE_BTNS, cfg.inAppPipShowEpisodeBtns);
     AppStorage.setOrCreate(StorageKeys.IN_APP_PIP_SHOW_TIME_INFO, cfg.inAppPipShowTimeInfo);
@@ -5353,6 +5381,8 @@ export class PrefsStore {
     PrefsStore.saveBangumiEpisodeSortDesc(false);
     PrefsStore.saveHistoryLocalOnly(false);
     PrefsStore.saveBigImgQuality('orig');
+    PrefsStore.saveLastImageSaveDirUri('');
+    PrefsStore.saveImageDownloadDirUri('');
     PrefsStore.saveAudioLoopMode(AUDIO_LOOP_MODE_LIST);
     AppStorage.setOrCreate(StorageKeys.AUDIO_LOOP_MODE, AUDIO_LOOP_MODE_LIST);
 
@@ -6179,6 +6209,24 @@ export class PrefsStore {
   static saveBigImgQuality(quality: string): void {
     const safe: string = (quality === 'orig' || quality === 'hd' || quality === 'std') ? quality : 'orig';
     PrefsStore.putStr('big_img_quality_v1', safe);
+  }
+
+  /** 本机最近一次通过 DocumentViewPicker 保存图片的父目录 URI（设备本地，不随跨设备配置同步） */
+  static loadLastImageSaveDirUri(): string {
+    return PrefsStore.getStr('last_image_save_dir_uri_v1', '').trim();
+  }
+
+  static saveLastImageSaveDirUri(uri: string): void {
+    PrefsStore.putStr('last_image_save_dir_uri_v1', uri.trim());
+  }
+
+  /** 本机已通过 DocumentPickerMode.DOWNLOAD 授权的 Download/<包名> 目录 URI（设备本地持久化） */
+  static loadImageDownloadDirUri(): string {
+    return PrefsStore.getStr('image_download_dir_uri_v1', '').trim();
+  }
+
+  static saveImageDownloadDirUri(uri: string): void {
+    PrefsStore.putStr('image_download_dir_uri_v1', uri.trim());
   }
 
   // ===================== 独立「听」模块：本地自建歌单、最近收听与播放队列快照 =====================

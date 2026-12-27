@@ -405,6 +405,22 @@ export struct DynamicFeedCard {
   @State private likeAnimArmed: boolean = false;
   @State private localStatRev: number = 0;
   private lastStatSig: string = '';
+  private cachedBoxStyle: string = '';
+  private cachedBoxLayoutMode: string = '';
+  private cachedBoxWinW: number = -1;
+  private cachedBoxCardW: number = -1;
+  private cachedBoxVal: DynamicFeedBoxLayout | undefined = undefined;
+  private cachedCurItemId: string = '';
+  private cachedCurSeed: DynamicFeedItem | undefined = undefined;
+  private cachedCurDynRev: number = -1;
+  private cachedCurStatRev: number = -1;
+  private cachedCurItem: DynamicFeedItem | undefined = undefined;
+  private cachedCoverPlanEnabled: boolean = false;
+  private cachedCoverPlanRaw: string = '';
+  private cachedCoverPlanDense: boolean = false;
+  private cachedCoverPlanCompact: boolean = false;
+  private cachedCoverPlanW: number = -1;
+  private cachedCoverPlanVal: CoverViewCountPlan | undefined = undefined;
 
   aboutToAppear(): void {
     this.lastStatSig = DynamicStatStore.statSignature(this.itemId);
@@ -419,14 +435,33 @@ export struct DynamicFeedCard {
   }
 
   private cardBoxLayout(): DynamicFeedBoxLayout {
-    return resolveDynamicFeedBoxLayout(
-      this.playerInfoBoxStyle,
-      this.layoutMode,
-      this.winWidthVp,
-      resolvePagePad(this.winWidthVp),
-      resolveDynamicColumns(this.winWidthVp, this.layoutMode),
-      this.cardWidthVp
+    const style: string = this.playerInfoBoxStyle;
+    const mode: string = this.layoutMode;
+    const winW: number = this.winWidthVp;
+    const cardW: number = this.cardWidthVp;
+    if (
+      this.cachedBoxVal !== undefined &&
+      this.cachedBoxStyle === style &&
+      this.cachedBoxLayoutMode === mode &&
+      this.cachedBoxWinW === winW &&
+      this.cachedBoxCardW === cardW
+    ) {
+      return this.cachedBoxVal;
+    }
+    const next: DynamicFeedBoxLayout = resolveDynamicFeedBoxLayout(
+      style,
+      mode,
+      winW,
+      resolvePagePad(winW),
+      resolveDynamicColumns(winW, mode),
+      cardW
     );
+    this.cachedBoxStyle = style;
+    this.cachedBoxLayoutMode = mode;
+    this.cachedBoxWinW = winW;
+    this.cachedBoxCardW = cardW;
+    this.cachedBoxVal = next;
+    return next;
   }
 
   private mediaCornerRadius(dense: boolean): number {
@@ -584,20 +619,33 @@ export struct DynamicFeedCard {
   }
 
   private curItem(): DynamicFeedItem {
-    const _rev: number = this.dynItemRev;
-    const _statRev: number = this.localStatRev;
+    const rev: number = this.dynItemRev;
+    const statRev: number = this.localStatRev;
+    const id: string = this.itemId;
     const seed: DynamicFeedItem = this.seedItem;
+    if (
+      this.cachedCurItem !== undefined &&
+      this.cachedCurItemId === id &&
+      this.cachedCurSeed === seed &&
+      this.cachedCurDynRev === rev &&
+      this.cachedCurStatRev === statRev
+    ) {
+      return this.cachedCurItem;
+    }
     let base: DynamicFeedItem = seed;
-    if (_rev >= 0 && this.itemId !== '') {
-      const latest: DynamicFeedItem | null = this.lookupItem(this.itemId);
+    if (rev >= 0 && id !== '') {
+      const latest: DynamicFeedItem | null = this.lookupItem(id);
       if (latest !== null) {
         base = latest;
       }
     }
-    if (_statRev >= 0) {
-      return DynamicStatStore.applyToItem(base);
-    }
-    return base;
+    const resolved: DynamicFeedItem = statRev >= 0 ? DynamicStatStore.applyToItem(base) : base;
+    this.cachedCurItemId = id;
+    this.cachedCurSeed = seed;
+    this.cachedCurDynRev = rev;
+    this.cachedCurStatRev = statRev;
+    this.cachedCurItem = resolved;
+    return resolved;
   }
 
   private curIndex(): number {
@@ -958,14 +1006,33 @@ export struct DynamicFeedCard {
     compact: boolean,
     coverW: number
   ): CoverViewCountPlan {
-    return resolveCoverViewCountPlan({
-      enabled: this.showCoverViewCount,
+    const enabled: boolean = this.showCoverViewCount;
+    const rawKey: string = rawPlayText ?? '';
+    if (
+      this.cachedCoverPlanVal !== undefined &&
+      this.cachedCoverPlanEnabled === enabled &&
+      this.cachedCoverPlanRaw === rawKey &&
+      this.cachedCoverPlanDense === dense &&
+      this.cachedCoverPlanCompact === compact &&
+      this.cachedCoverPlanW === coverW
+    ) {
+      return this.cachedCoverPlanVal;
+    }
+    const next: CoverViewCountPlan = resolveCoverViewCountPlan({
+      enabled: enabled,
       rawText: rawPlayText,
       isLive: false,
       coverWidthVp: coverW,
       compactGrid: dense,
       isCompactCover: compact || dense
     });
+    this.cachedCoverPlanEnabled = enabled;
+    this.cachedCoverPlanRaw = rawKey;
+    this.cachedCoverPlanDense = dense;
+    this.cachedCoverPlanCompact = compact;
+    this.cachedCoverPlanW = coverW;
+    this.cachedCoverPlanVal = next;
+    return next;
   }
 
   private listSecondaryLine(item: DynamicFeedItem, kind: string): string {
@@ -1188,6 +1255,7 @@ export struct DynamicFeedCard {
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim &&
@@ -1788,6 +1856,7 @@ export struct DynamicFeedCard {
               .aspectRatio(1.77)
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -1960,6 +2029,7 @@ export struct DynamicFeedCard {
               .aspectRatio(1.77)
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2093,6 +2163,7 @@ export struct DynamicFeedCard {
               .aspectRatio(1.77)
               .borderRadius(this.mediaCornerRadius(dense))
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
 
             if (this.themeDark && this.darkCoverDim) {
@@ -2166,6 +2237,7 @@ export struct DynamicFeedCard {
             .aspectRatio(1.25)
             .borderRadius(Tokens.rSm)
             .objectFit(ImageFit.Cover)
+            .autoResize(true)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2182,6 +2254,7 @@ export struct DynamicFeedCard {
               .constraintSize({ maxHeight: 240 })
               .borderRadius(this.mediaCornerRadius(false))
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
               .gesture(
                 LongPressGesture({ repeat: false, duration: 400 })
@@ -2222,6 +2295,7 @@ export struct DynamicFeedCard {
             .constraintSize({ maxHeight: compact ? 156 : 204 })
             .borderRadius(this.mediaCornerRadius(false))
             .objectFit(ImageFit.Cover)
+            .autoResize(true)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
               if (this.isSwipeClickBlocked()) {
@@ -2240,6 +2314,7 @@ export struct DynamicFeedCard {
               .aspectRatio(1.25)
               .borderRadius(Tokens.rSm)
               .objectFit(ImageFit.Cover)
+              .autoResize(true)
               .backgroundColor(Tokens.surface2)
             Text(item.images.length + '图')
               .fontSize(9.5)
@@ -2276,6 +2351,7 @@ export struct DynamicFeedCard {
                       .aspectRatio(1)
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
+                      .autoResize(true)
                       .backgroundColor(Tokens.surface2)
                     if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
                       Stack({ alignContent: Alignment.Center }) {
@@ -2329,6 +2405,7 @@ export struct DynamicFeedCard {
                       .aspectRatio(1)
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
+                      .autoResize(true)
                       .backgroundColor(Tokens.surface2)
                       .gesture(
                         LongPressGesture({ repeat: false, duration: 400 })
@@ -2396,6 +2473,7 @@ export struct DynamicFeedCard {
                     .aspectRatio(1)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
                       if (this.isSwipeClickBlocked()) {
@@ -2511,6 +2589,7 @@ export struct DynamicFeedCard {
                     .aspectRatio(1.77)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(Tokens.surface3)
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
@@ -2556,6 +2635,7 @@ export struct DynamicFeedCard {
                     .height(isLarge ? 62 : 52)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                   if (this.isOrigChargeDyn(item)) {
                     ChargeCoverBadge({ compact: true })
                       .position({ x: 3, y: 3 })
@@ -2602,6 +2682,7 @@ export struct DynamicFeedCard {
                     .aspectRatio(1.77)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(9)
@@ -2635,6 +2716,7 @@ export struct DynamicFeedCard {
                     .height(isLarge ? 62 : 52)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(Tokens.surface3)
                   Text(this.pgcBadgeLabel(item.origItem))
                     .fontSize(8.5)
@@ -2672,6 +2754,7 @@ export struct DynamicFeedCard {
                     .aspectRatio(1.77)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(Tokens.surface3)
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
                     .fontSize(9)
@@ -2723,6 +2806,7 @@ export struct DynamicFeedCard {
                   .height(isLarge ? 62 : 52)
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
+                  .autoResize(true)
                   .backgroundColor(Tokens.surface3)
                 Column({ space: 4 }) {
                   Text(this.curOrigLiveOnline() ? '直播中' : '未开播')
@@ -2773,6 +2857,7 @@ export struct DynamicFeedCard {
                 .aspectRatio(1.25)
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
+                .autoResize(true)
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
@@ -2792,6 +2877,7 @@ export struct DynamicFeedCard {
                   .constraintSize({ maxHeight: 210 })
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
+                  .autoResize(true)
                   .backgroundColor(Tokens.surface3)
                   .gesture(
                     LongPressGesture({ repeat: false, duration: 400 })
@@ -2838,6 +2924,7 @@ export struct DynamicFeedCard {
                 .constraintSize({ maxHeight: compact ? 132 : 176 })
                 .borderRadius(Tokens.rSm)
                 .objectFit(ImageFit.Cover)
+                .autoResize(true)
                 .backgroundColor(Tokens.surface3)
                 .onClick(() => {
                   if (this.isSwipeClickBlocked()) {
@@ -2859,6 +2946,7 @@ export struct DynamicFeedCard {
                   .aspectRatio(1.25)
                   .borderRadius(Tokens.rSm)
                   .objectFit(ImageFit.Cover)
+                  .autoResize(true)
                   .backgroundColor(Tokens.surface3)
                 Text(this.origImagesOf(item).length + '图')
                   .fontSize(9.5)
@@ -2898,6 +2986,7 @@ export struct DynamicFeedCard {
                           .aspectRatio(1)
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
+                          .autoResize(true)
                           .backgroundColor(Tokens.surface3)
                         if (this.origImagesOf(item).length > 4 && rIdx === 1 && cIdx === 1) {
                           Stack({ alignContent: Alignment.Center }) {
@@ -2952,6 +3041,7 @@ export struct DynamicFeedCard {
                           .aspectRatio(1)
                           .borderRadius(Tokens.rSm)
                           .objectFit(ImageFit.Cover)
+                          .autoResize(true)
                           .backgroundColor(Tokens.surface3)
                           .gesture(
                             LongPressGesture({ repeat: false, duration: 400 })
@@ -3025,6 +3115,7 @@ export struct DynamicFeedCard {
                         .aspectRatio(1)
                         .borderRadius(Tokens.rSm)
                         .objectFit(ImageFit.Cover)
+                        .autoResize(true)
                         .backgroundColor(Tokens.surface3)
                         .onClick(() => {
                           if (this.isSwipeClickBlocked()) {

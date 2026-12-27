@@ -8,6 +8,280 @@
 /** showAssetsCreationDialog 单次系统弹窗最多支持 100 张媒体资源 */
 export const IMAGE_BATCH_MAX_PER_DIALOG: number = 100;
 
+/** DocumentViewPicker.save 单次多文件保存分块上限（避开单次 IPC 数组过大） */
+export const IMAGE_PICKER_BATCH_MAX: number = 50;
+
+/**
+ * 图片默认保存位置模式（新旧体验并存，默认保持 system gallery 不变）：
+ * - gallery：系统相册（默认，沿用 SaveButton 安全控件免弹窗写入系统图库）；
+ * - ask_folder：每次选择位置（调用系统 DocumentViewPicker 自选任意目录与文件名，记住上次目录）；
+ * - download_dir：下载目录直存（使用鸿蒙零权限 DocumentPickerMode.DOWNLOAD 持久化目录 Download/<包名>/）。
+ */
+export type ImageSaveLocationMode = 'gallery' | 'ask_folder' | 'download_dir';
+
+export const IMAGE_SAVE_LOCATION_GALLERY: ImageSaveLocationMode = 'gallery';
+export const IMAGE_SAVE_LOCATION_ASK_FOLDER: ImageSaveLocationMode = 'ask_folder';
+export const IMAGE_SAVE_LOCATION_DOWNLOAD_DIR: ImageSaveLocationMode = 'download_dir';
+
+/** 归一化图片保存位置枚举，非法/空值一律回退默认系统相册 */
+export function normalizeImageSaveLocationMode(raw: string | undefined | null): ImageSaveLocationMode {
+  if (raw === IMAGE_SAVE_LOCATION_ASK_FOLDER || raw === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+    return raw;
+  }
+  return IMAGE_SAVE_LOCATION_GALLERY;
+}
+
+/** 设置页与搜索列表展示的简短状态标签 */
+export function imageSaveLocationShortLabel(mode: ImageSaveLocationMode): string {
+  if (mode === IMAGE_SAVE_LOCATION_ASK_FOLDER) {
+    return '每次选择位置';
+  }
+  if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+    return '下载目录';
+  }
+  return '系统相册';
+}
+
+/** 设置页与搜索列表副标题说明（显式告知用户文件管理器目录与图库隔离特性） */
+export function imageSaveLocationSubtitle(mode: ImageSaveLocationMode): string {
+  if (mode === IMAGE_SAVE_LOCATION_ASK_FOLDER) {
+    return '每次保存图片与无弹幕截图调用系统文件选择器自选文件夹（文件目录不显示在系统图库）';
+  }
+  if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+    return '免重复选目录直存文件管理「下载」应用专属文件夹（文件目录不显示在系统图库）';
+  }
+  return '默认保存至系统相册（长按大图也可随时点「另存位置」自选文件夹）';
+}
+
+/** 切换图片保存位置后的明确轻提示 */
+export function imageSaveLocationToastFeedback(mode: ImageSaveLocationMode): string {
+  if (mode === IMAGE_SAVE_LOCATION_ASK_FOLDER) {
+    return '已设为保存图片时每次自选文件夹';
+  }
+  if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+    return '已设为默认保存图片至下载目录（文件管理 → 下载）';
+  }
+  return '已设为默认保存图片至系统相册';
+}
+
+/** 全屏大图右下角主保存按钮文案（严格控制在 4 个汉字内，兼容窄屏与横屏避让预算） */
+export function bigImagePrimarySaveBtnLabel(mode: ImageSaveLocationMode): string {
+  if (mode === IMAGE_SAVE_LOCATION_ASK_FOLDER) {
+    return '选择位置';
+  }
+  if (mode === IMAGE_SAVE_LOCATION_DOWNLOAD_DIR) {
+    return '存至下载';
+  }
+  return '保存图片';
+}
+
+/** 规范化图片扩展名，确保后缀合法且无点号 */
+export function normalizeImageFileExt(rawExt: string | undefined | null): string {
+  if (rawExt === undefined || rawExt === null) {
+    return 'jpg';
+  }
+  let clean: string = rawExt.trim().toLowerCase();
+  while (clean.startsWith('.')) {
+    clean = clean.substring(1);
+  }
+  if (clean === 'jpeg') {
+    return 'jpg';
+  }
+  if (clean === 'jpg' || clean === 'png' || clean === 'gif' ||
+    clean === 'webp' || clean === 'bmp' || clean === 'heic') {
+    return clean;
+  }
+  return 'jpg';
+}
+
+/** 清理文件名主体中的非法路径字符并限制最大长度 */
+export function sanitizeImageFileNameBase(
+  raw: string | undefined | null,
+  fallback: string = 'BalaBala'
+): string {
+  const safeFallback: string = fallback.trim() !== '' ? fallback.trim() : 'BalaBala';
+  if (raw === undefined || raw === null) {
+    return safeFallback;
+  }
+  const cleaned: string = raw
+    .replace(/[\\/:*?"<>|\r\n\t]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  if (cleaned === '') {
+    return safeFallback;
+  }
+  return cleaned.length > 64 ? cleaned.substring(0, 64).trim() : cleaned;
+}
+
+function pad2Num(n: number): string {
+  const v: number = Math.max(0, Math.floor(n));
+  return v < 10 ? ('0' + String(v)) : String(v);
+}
+
+/**
+ * 生成安全、人类可读且批量不冲突的图片保存文件名：
+ * - 单张：`BalaBala_20261227_201500.jpg`
+ * - 多张：`BalaBala_20261227_201500_01.jpg`、`..._02.png`
+ */
+export function buildImageSaveFileName(
+  rawExt: string,
+  nowMs: number,
+  batchIndex?: number,
+  batchTotal?: number,
+  basePrefix: string = 'BalaBala'
+): string {
+  const ext: string = normalizeImageFileExt(rawExt);
+  const safeTs: number = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : 1700000000000;
+  const d: Date = new Date(safeTs);
+  const stamp: string = String(d.getFullYear()) +
+    pad2Num(d.getMonth() + 1) +
+    pad2Num(d.getDate()) + '_' +
+    pad2Num(d.getHours()) +
+    pad2Num(d.getMinutes()) +
+    pad2Num(d.getSeconds());
+  const prefix: string = sanitizeImageFileNameBase(basePrefix, 'BalaBala');
+  const total: number = batchTotal !== undefined && Number.isFinite(batchTotal) ? Math.floor(batchTotal) : 1;
+  if (total > 1 && batchIndex !== undefined && Number.isFinite(batchIndex) && batchIndex >= 0) {
+    const seq: string = pad2Num(Math.floor(batchIndex) + 1);
+    return prefix + '_' + stamp + '_' + seq + '.' + ext;
+  }
+  return prefix + '_' + stamp + '.' + ext;
+}
+
+/** 为单张图片构造 DocumentSaveOptions.fileSuffixChoices 描述项 */
+export function buildImageSuffixChoices(rawExt: string): string[] {
+  const ext: string = normalizeImageFileExt(rawExt);
+  if (ext === 'png') {
+    return ['PNG 图片|.png'];
+  }
+  if (ext === 'gif') {
+    return ['GIF 动图|.gif'];
+  }
+  if (ext === 'webp') {
+    return ['WebP 图片|.webp'];
+  }
+  if (ext === 'bmp') {
+    return ['BMP 图片|.bmp'];
+  }
+  if (ext === 'heic') {
+    return ['HEIC 图片|.heic'];
+  }
+  return ['JPG 图片|.jpg'];
+}
+
+/**
+ * 从 DocumentViewPicker 返回的文件 URI 中提取父目录 URI，用于下次打开选择器时记住目录（defaultFilePathUri）：
+ * - 仅接受 `file://docs/` 文档域 URI 且至少位于 `currentUser` 下级目录，防止误存根路径或非法串。
+ */
+export function extractParentDirUri(rawUri: string | undefined | null): string {
+  if (rawUri === undefined || rawUri === null) {
+    return '';
+  }
+  let clean: string = rawUri.trim();
+  if (clean === '') {
+    return '';
+  }
+  const qIdx: number = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.substring(0, qIdx);
+  }
+  const hIdx: number = clean.indexOf('#');
+  if (hIdx >= 0) {
+    clean = clean.substring(0, hIdx);
+  }
+  if (!clean.startsWith('file://docs/')) {
+    return '';
+  }
+  while (clean.endsWith('/')) {
+    clean = clean.substring(0, clean.length - 1);
+  }
+  const lastSlash: number = clean.lastIndexOf('/');
+  if (lastSlash <= 'file://docs/'.length) {
+    return '';
+  }
+  const parent: string = clean.substring(0, lastSlash);
+  const relPath: string = parent.substring('file://docs/'.length);
+  const segs: string[] = relPath.split('/').filter((s: string) => s.length > 0);
+  if (segs.length < 3) {
+    return '';
+  }
+  return parent;
+}
+
+/** 安全拼接目录 URI 与子文件名（避免双斜杠） */
+export function joinDirUri(dirUri: string | undefined | null, childName: string): string {
+  if (dirUri === undefined || dirUri === null) {
+    return '';
+  }
+  let base: string = dirUri.trim();
+  while (base.endsWith('/')) {
+    base = base.substring(0, base.length - 1);
+  }
+  let child: string = childName.trim();
+  while (child.startsWith('/')) {
+    child = child.substring(1);
+  }
+  if (base === '' || child === '') {
+    return '';
+  }
+  return base + '/' + child;
+}
+
+/** 从文件或目录 URI 中提取人类可读文件夹名用于保存成功轻提示 */
+export function extractReadableFolderName(rawUri: string | undefined | null, isFileUri: boolean = true): string {
+  const dirUri: string = isFileUri
+    ? extractParentDirUri(rawUri)
+    : (rawUri !== undefined && rawUri !== null ? rawUri.trim().replace(/\/+$/, '') : '');
+  if (dirUri === '') {
+    return '';
+  }
+  const lastSlash: number = dirUri.lastIndexOf('/');
+  const rawTail: string = lastSlash >= 0 ? dirUri.substring(lastSlash + 1) : dirUri;
+  if (rawTail === '' || rawTail === 'currentUser') {
+    return '';
+  }
+  let decoded: string = rawTail;
+  try {
+    decoded = decodeURIComponent(rawTail);
+  } catch (_e) {
+    decoded = rawTail;
+  }
+  const trimmed: string = decoded.trim();
+  if (trimmed === '' || trimmed === 'currentUser') {
+    return '';
+  }
+  if (trimmed === 'Download') {
+    return '下载';
+  }
+  if (trimmed === 'Documents') {
+    return '文档';
+  }
+  if (trimmed === 'Pictures') {
+    return '图片';
+  }
+  return trimmed.length > 24 ? (trimmed.substring(0, 23) + '...') : trimmed;
+}
+
+/** 识别 DocumentViewPicker 用户主动取消异常文案 */
+export function isImagePickerCancelError(errMsg: string | undefined | null): boolean {
+  if (errMsg === undefined || errMsg === null) {
+    return false;
+  }
+  return errMsg.toLowerCase().indexOf('cancel') >= 0;
+}
+
+/** 生成单张图片保存至非相册目标目录的成功轻提示 */
+export function buildSingleImageSaveSuccessMessage(targetLabel: string, folderName: string = ''): string {
+  const cleanTarget: string = targetLabel.trim() !== '' ? targetLabel.trim() : '所选文件夹';
+  const cleanFolder: string = folderName.trim();
+  if (cleanFolder !== '' && cleanTarget === '所选文件夹') {
+    return '已保存至「' + cleanFolder + '」文件夹';
+  }
+  return '已保存至' + cleanTarget;
+}
+
 /** 批量拉取原图并发度（兼顾 9 图速度与内存峰值控制） */
 export const IMAGE_BATCH_DOWNLOAD_CONCURRENCY: number = 3;
 
@@ -150,24 +424,36 @@ export function formatBatchImageProgressText(
   return '正在保存原图 ' + String(safeDone) + '/' + String(safeTotal) + '...';
 }
 
-/** 生成批量保存结束后的结果提示文案 */
+/** 生成批量保存结束后的结果提示文案（默认面向系统相册，兼容原有单测契约） */
 export function buildBatchImageSaveSummary(
   savedCount: number,
   failedCount: number,
   totalCount: number,
   canceled: boolean
 ): string {
+  return buildBatchImageSaveSummaryForTarget(savedCount, failedCount, totalCount, canceled, '系统相册');
+}
+
+/** 生成面向指定目标位置（系统相册 / 所选文件夹 / 下载目录）的批量保存结果提示文案 */
+export function buildBatchImageSaveSummaryForTarget(
+  savedCount: number,
+  failedCount: number,
+  totalCount: number,
+  canceled: boolean,
+  targetLabel: string
+): string {
+  const safeTarget: string = targetLabel.trim() !== '' ? targetLabel.trim() : '系统相册';
   const safeSaved: number = Math.max(0, Math.floor(savedCount));
   const safeFailed: number = Math.max(0, Math.floor(failedCount));
   const safeTotal: number = Math.max(safeSaved + safeFailed, Math.floor(totalCount));
   if (safeSaved > 0 && safeFailed <= 0) {
     if (safeSaved === 1 && safeTotal <= 1) {
-      return '已保存至系统相册';
+      return '已保存至' + safeTarget;
     }
     if (safeSaved >= safeTotal && safeTotal > 1) {
-      return '已保存全部 ' + String(safeSaved) + ' 张原图至系统相册';
+      return '已保存全部 ' + String(safeSaved) + ' 张原图至' + safeTarget;
     }
-    return '已保存 ' + String(safeSaved) + ' 张原图至系统相册';
+    return '已保存 ' + String(safeSaved) + ' 张原图至' + safeTarget;
   }
   if (safeSaved > 0 && safeFailed > 0) {
     return '已保存 ' + String(safeSaved) + ' 张原图，' + String(safeFailed) + ' 张保存失败';

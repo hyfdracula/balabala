@@ -15,6 +15,7 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { RichEmoteText } from '../../common/RichEmoteText';
+import { shouldNotifyPlayerIntroScroll } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -59,6 +60,13 @@ import {
   shouldScrollToEpisodeLocate,
   shouldUseSmoothEpisodeScroll
 } from './PlayerEpisodeLocateHelpers';
+import {
+  formatIntroChaptersSummaryLabel,
+  formatIntroChaptersToggleA11y,
+  shouldBuildIntroChapterItems,
+  shouldShowIntroChaptersContent,
+  shouldShowIntroChaptersToggleBar
+} from './PlayerIntroChapterHelpers';
 import {
   formatIntroChipsSummaryLabel,
   formatIntroChipsToggleA11y,
@@ -291,6 +299,7 @@ export struct PlayerIntroTabView {
   @Prop isChargeQa: boolean = false;
   @Prop @Watch('onDescExpandedChange') descExpanded: boolean = false;
   @Prop introChipsExpanded: boolean = false;
+  @Prop @Watch('onIntroChaptersVisibilityChange') introChaptersExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
   @Prop pubdate: number = 0;
@@ -355,6 +364,7 @@ export struct PlayerIntroTabView {
   onOpenChargeQa: () => void = () => {};
   onToggleDescExpanded: () => void = () => {};
   onToggleIntroChipsExpanded: () => void = () => {};
+  onToggleIntroChaptersExpanded: () => void = () => {};
   onTextSelectionActiveChange: (active: boolean) => void = () => {};
   onStartTripleCharge: (holdMs: number) => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -399,6 +409,8 @@ export struct PlayerIntroTabView {
     PrefsStore.settings().playerIntroWrapChips;
   @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) playerIntroCollapseChips: boolean =
     PrefsStore.settings().playerIntroCollapseChips;
+  @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHAPTERS) @Watch('onIntroChaptersVisibilityChange') playerIntroCollapseChapters: boolean =
+    PrefsStore.settings().playerIntroCollapseChapters;
   @StorageLink(StorageKeys.SHOW_VIDEO_TAGS) showVideoTags: boolean =
     PrefsStore.settings().showVideoTags;
 
@@ -439,6 +451,23 @@ export struct PlayerIntroTabView {
   private readonly touchPrewarm: TouchPrewarmGuard = new TouchPrewarmGuard();
   private chaptersVerifyTimer: number = -1;
   private seasonSortResetTimer: number = -1;
+  private lastReportedIntroScrollY: number = 0;
+  private cachedIntroLayoutStyle: string = '';
+  private cachedIntroLayoutCompact: boolean = false;
+  private cachedIntroLayoutPad: number = -1;
+  private cachedIntroLayoutVal: PlayerIntroRelatedLayout | null = null;
+  private cachedIntroSecStyleKey: string = '';
+  private cachedIntroSecStyleVal: PlayerIntroSectionStyle | null = null;
+  private readonly cbOpenRelatedVideo: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.onOpenRelatedVideo(v);
+  };
+  private readonly cbBlockRelatedUp: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.onBlockRelatedUp(v);
+  };
+  private readonly cbNotInterestedRelated: (v: VideoCardItem, reason: VideoNotInterestedReason) => void =
+    (v: VideoCardItem, reason: VideoNotInterestedReason): void => {
+      this.onNotInterestedRelated(v, reason);
+    };
   @State private descCloseSelectionRev: number = 0;
   private readonly descCopyGuard: IntroDescCopyGuardState = createIntroDescCopyGuardState();
 
@@ -673,7 +702,9 @@ export struct PlayerIntroTabView {
       this.chaptersVisibleEnd
     );
     this.chaptersHiddenResized = false;
-    this.scheduleChaptersLocate(false, 48, forceChapters);
+    if (shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)) {
+      this.scheduleChaptersLocate(false, 48, forceChapters);
+    }
 
     if (this.pendingSeasonSortReset) {
       this.seasonHiddenResized = false;
@@ -748,6 +779,9 @@ export struct PlayerIntroTabView {
 
   private scheduleChaptersLocate(smooth: boolean, delayMs: number = 16, forceRelocate: boolean = false): void {
     this.clearChaptersLocateTimer();
+    if (!shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)) {
+      return;
+    }
     this.chaptersLocateTimer = setTimeout(() => {
       this.chaptersLocateTimer = -1;
       this.locateChaptersCarousel(smooth, forceRelocate);
@@ -756,9 +790,14 @@ export struct PlayerIntroTabView {
 
   private scheduleChaptersLocateVerify(targetSig: string, displayIdx: number, total: number, delayMs: number): void {
     this.clearChaptersVerifyTimer();
+    if (!shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)) {
+      return;
+    }
     this.chaptersVerifyTimer = setTimeout(() => {
       this.chaptersVerifyTimer = -1;
-      if (this.disposed || !this.chaptersListReady || !this.isPanelVisible || this.lastLocatedChapterSig !== targetSig) {
+      if (this.disposed || !this.chaptersListReady || !this.isPanelVisible ||
+        !shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded) ||
+        this.lastLocatedChapterSig !== targetSig) {
         return;
       }
       if (!shouldRetryEpisodeLocateAfterSettle(displayIdx, total, this.chaptersVisibleStart, this.chaptersVisibleEnd)) {
@@ -824,6 +863,30 @@ export struct PlayerIntroTabView {
     this.syncSeasonSource();
   }
 
+  private onIntroChaptersVisibilityChange(): void {
+    const showContent: boolean = shouldShowIntroChaptersContent(
+      this.playerIntroCollapseChapters,
+      this.introChaptersExpanded
+    );
+    if (!showContent) {
+      this.clearChaptersLocateTimer();
+      this.clearChaptersVerifyTimer();
+      this.chaptersListReady = false;
+      this.chaptersVisibleStart = -1;
+      this.chaptersVisibleEnd = -1;
+      this.lastChaptersListWidthVp = 0;
+      this.chaptersHiddenResized = false;
+      this.lastLocatedChapterSig = '';
+      this.syncChaptersSource();
+      return;
+    }
+    this.chaptersVisibleStart = -1;
+    this.chaptersVisibleEnd = -1;
+    this.lastLocatedChapterSig = '';
+    this.syncChaptersSource();
+    this.scheduleChaptersLocate(false, 32, true);
+  }
+
   private syncRelatedSource(): void {
     this.relatedSource.replace(this.panelData.related, this.relatedCols);
   }
@@ -845,6 +908,21 @@ export struct PlayerIntroTabView {
   }
 
   private syncChaptersSource(): void {
+    if (!shouldBuildIntroChapterItems(
+      this.playerIntroCollapseChapters,
+      this.introChaptersExpanded,
+      this.panelData.viewPoints.length
+    )) {
+      if (this.lastChapterItems.length > 0) {
+        this.lastChapterItems = [];
+        this.chaptersSource.sync(
+          [],
+          (it: ChapterListEntry) => it.stableId,
+          (a: ChapterListEntry, b: ChapterListEntry) => a === b || (a.key === b.key && a.vp === b.vp)
+        );
+      }
+      return;
+    }
     const out: ChapterListEntry[] = buildStableChapterListItems(
       this.lastChapterItems,
       this.panelData.viewPoints,
@@ -860,7 +938,8 @@ export struct PlayerIntroTabView {
   }
 
   private locateChaptersCarousel(smooth: boolean, forceRelocate: boolean = false): void {
-    if (this.disposed || !this.chaptersListReady || !this.isPanelVisible) {
+    if (this.disposed || !this.chaptersListReady || !this.isPanelVisible ||
+      !shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)) {
       return;
     }
     const total: number = this.panelData.viewPoints.length;
@@ -1062,6 +1141,14 @@ export struct PlayerIntroTabView {
     return this.metaDataRev >= 0 ? this.panelData.viewPoints : this.panelData.viewPoints;
   }
 
+  private activeChapterTitle(): string {
+    const list: VideoViewPoint[] = this.introViewPoints();
+    if (this.activeChapterIdx >= 0 && this.activeChapterIdx < list.length) {
+      return list[this.activeChapterIdx].content;
+    }
+    return '';
+  }
+
   private introOwnerCollections(): UpCollectionItem[] {
     return this.metaDataRev >= 0 ? this.panelData.ownerCollections : this.panelData.ownerCollections;
   }
@@ -1136,11 +1223,29 @@ export struct PlayerIntroTabView {
   }
 
   private introLayout(): PlayerIntroRelatedLayout {
-    return resolvePlayerIntroRelatedLayout(this.playerInfoBoxStyle, this.isCompactSplit, this.horizontalPad());
+    const pad: number = this.horizontalPad();
+    if (this.cachedIntroLayoutVal !== null &&
+      this.cachedIntroLayoutStyle === this.playerInfoBoxStyle &&
+      this.cachedIntroLayoutCompact === this.isCompactSplit &&
+      this.cachedIntroLayoutPad === pad) {
+      return this.cachedIntroLayoutVal;
+    }
+    const next: PlayerIntroRelatedLayout = resolvePlayerIntroRelatedLayout(this.playerInfoBoxStyle, this.isCompactSplit, pad);
+    this.cachedIntroLayoutStyle = this.playerInfoBoxStyle;
+    this.cachedIntroLayoutCompact = this.isCompactSplit;
+    this.cachedIntroLayoutPad = pad;
+    this.cachedIntroLayoutVal = next;
+    return next;
   }
 
   private introSecStyle(): PlayerIntroSectionStyle {
-    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+    if (this.cachedIntroSecStyleVal !== null && this.cachedIntroSecStyleKey === this.playerInfoBoxStyle) {
+      return this.cachedIntroSecStyleVal;
+    }
+    const next: PlayerIntroSectionStyle = resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+    this.cachedIntroSecStyleKey = this.playerInfoBoxStyle;
+    this.cachedIntroSecStyleVal = next;
+    return next;
   }
 
   private isCinemaSubtitle(): boolean {
@@ -1668,8 +1773,8 @@ export struct PlayerIntroTabView {
                 this.clearPartsVerifyTimer();
               }
             })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              const w: number = Number(newArea.width);
+            .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+              const w: number = Number(newSize.width);
               if (Number.isFinite(w) && w > 0) {
                 const prevW: number = this.lastPartsListWidthVp;
                 this.lastPartsListWidthVp = w;
@@ -1708,37 +1813,51 @@ export struct PlayerIntroTabView {
           .alignItems(HorizontalAlign.Start)
         }
 
-        // UP 主分段章节（唯一章节入口：view_points 节点标记 + 缩略图/胶囊卡片自适应 + 完整章节面板入口，List + LazyForEach 自动定位当前章节）
+        // UP 主分段章节（唯一章节入口：默认折叠为单行摘要入口，点击就地展开并自动定位当前章节；关闭「默认收起视频章节」恢复直接展开）
         if (this.introViewPoints().length > 0) {
           Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.list_bullet'))
-                .fontSize(14)
-                .fontColor([this.pal.accent])
-              Text('视频章节（' + this.introViewPoints().length + ' 节）')
-                .fontSize(Tokens.fsFoot)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.pal.fg)
-              Blank()
-              Row({ space: 2 }) {
-                Text(this.activeChapterIdx >= 0 && this.activeChapterIdx < this.introViewPoints().length
-                  ? ('第 ' + (this.activeChapterIdx + 1) + '/' + this.introViewPoints().length + ' 节 · 全部')
-                  : '全部章节')
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.pal.accent)
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(12)
-                  .fontColor([this.pal.accent])
-              }
-              .id('player_intro_chapters_all_btn')
-              .onClick(() => {
-                this.onOpenEpisodePicker('chapters');
+            if (shouldShowIntroChaptersToggleBar(
+              this.playerIntroCollapseChapters,
+              this.introViewPoints().length
+            )) {
+              PlayerIntroChaptersToggleBar({
+                chaptersCount: this.introViewPoints().length,
+                activeChapterIdx: this.activeChapterIdx,
+                activeChapterTitle: this.activeChapterTitle(),
+                expanded: this.introChaptersExpanded,
+                isCompactSplit: this.isCompactSplit,
+                onToggle: () => {
+                  this.onToggleIntroChaptersExpanded();
+                },
+                onOpenAll: () => {
+                  this.onOpenEpisodePicker('chapters');
+                }
               })
+            } else {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.list_bullet'))
+                  .fontSize(14)
+                  .fontColor([this.pal.accent])
+                Text('视频章节（' + this.introViewPoints().length + ' 节）')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.pal.fg)
+                Blank()
+                PlayerIntroChaptersAllBtn({
+                  label: this.activeChapterIdx >= 0 && this.activeChapterIdx < this.introViewPoints().length
+                    ? ('第 ' + (this.activeChapterIdx + 1) + '/' + this.introViewPoints().length + ' 节 · 全部')
+                    : '全部章节',
+                  compact: false,
+                  onTap: () => {
+                    this.onOpenEpisodePicker('chapters');
+                  }
+                })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
 
+            if (shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)) {
             List({ space: 8, initialIndex: this.chaptersCarouselInitialIndex(), scroller: this.chaptersListScroller }) {
               LazyForEach(this.chaptersSource, (entry: ChapterListEntry) => {
                 ListItem() {
@@ -1854,8 +1973,8 @@ export struct PlayerIntroTabView {
                 this.clearChaptersVerifyTimer();
               }
             })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              const w: number = Number(newArea.width);
+            .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+              const w: number = Number(newSize.width);
               if (Number.isFinite(w) && w > 0) {
                 const prevW: number = this.lastChaptersListWidthVp;
                 this.lastChaptersListWidthVp = w;
@@ -1884,11 +2003,16 @@ export struct PlayerIntroTabView {
               this.lastChaptersListWidthVp = 0;
               this.lastLocatedChapterSig = '';
             })
+            }
           }
           .id('player_intro_chapters_section')
           .width('100%')
-          .padding(this.introSecStyle().sectionBottomDivider ? { bottom: 10 } : 0)
-          .border(this.introSecStyle().sectionBottomDivider
+          .padding(this.introSecStyle().sectionBottomDivider &&
+            shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)
+            ? { bottom: 10 }
+            : 0)
+          .border(this.introSecStyle().sectionBottomDivider &&
+            shouldShowIntroChaptersContent(this.playerIntroCollapseChapters, this.introChaptersExpanded)
             ? { width: { bottom: 0.5 }, color: this.pal.lineSoft }
             : { width: 0, color: Color.Transparent })
           .alignItems(HorizontalAlign.Start)
@@ -2300,8 +2424,8 @@ export struct PlayerIntroTabView {
                 this.clearSeasonVerifyTimer();
               }
             })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              const w: number = Number(newArea.width);
+            .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+              const w: number = Number(newSize.width);
               if (Number.isFinite(w) && w > 0) {
                 const prevW: number = this.lastSeasonListWidthVp;
                 this.lastSeasonListWidthVp = w;
@@ -2833,15 +2957,9 @@ export struct PlayerIntroTabView {
                 enableBloom: this.relatedBloomActive && row.rowIndex < 6,
                 entered: this.relatedEntered,
                 distanceVp: row.rowIndex * 76,
-                onOpen: (v: VideoCardItem) => {
-                  this.onOpenRelatedVideo(v);
-                },
-                onBlockUp: (v: VideoCardItem) => {
-                  this.onBlockRelatedUp(v);
-                },
-                onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                  this.onNotInterestedRelated(v, reason);
-                }
+                onOpen: this.cbOpenRelatedVideo,
+                onBlockUp: this.cbBlockRelatedUp,
+                onNotInterested: this.cbNotInterestedRelated
               })
                 .reuseId(this.introLayout().relatedRowFlat ? 'player_rel_flat_1col' : 'player_rel_card_1col')
             } else {
@@ -2858,15 +2976,9 @@ export struct PlayerIntroTabView {
                       enableBloom: this.relatedBloomActive && (row.rowIndex * row.cols + cIdx) < 8,
                       entered: this.relatedEntered,
                       distanceVp: (row.rowIndex * row.cols + cIdx) * 68,
-                      onOpen: (v: VideoCardItem) => {
-                        this.onOpenRelatedVideo(v);
-                      },
-                      onBlockUp: (v: VideoCardItem) => {
-                        this.onBlockRelatedUp(v);
-                      },
-                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                        this.onNotInterestedRelated(v, reason);
-                      }
+                      onOpen: this.cbOpenRelatedVideo,
+                      onBlockUp: this.cbBlockRelatedUp,
+                      onNotInterested: this.cbNotInterestedRelated
                     })
                       .reuseId(this.introLayout().relatedRowFlat ? 'player_rel_flat_grid' : 'player_rel_card_grid')
                   }
@@ -2914,7 +3026,19 @@ export struct PlayerIntroTabView {
     })
     .onDidScroll(() => {
       try {
-        this.onIntroScroll(this.scroller.currentOffset().yOffset);
+        const y: number = this.scroller.currentOffset().yOffset;
+        if (shouldNotifyPlayerIntroScroll(this.lastReportedIntroScrollY, y, this.relatedBloomActive)) {
+          this.lastReportedIntroScrollY = y;
+          this.onIntroScroll(y);
+        }
+      } catch (_e) {
+      }
+    })
+    .onScrollStop(() => {
+      try {
+        const y: number = this.scroller.currentOffset().yOffset;
+        this.lastReportedIntroScrollY = y;
+        this.onIntroScroll(y);
       } catch (_e) {
       }
     })
@@ -2947,6 +3071,20 @@ export struct PlayerRelatedTabView {
     PrefsStore.settings().playerInfoBoxStyle;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('rtab_rel_');
+  private lastReportedRelatedScrollY: number = 0;
+  private cachedRelLayoutStyle: string = '';
+  private cachedRelLayoutCompact: boolean = false;
+  private cachedRelLayoutVal: PlayerIntroRelatedLayout | null = null;
+  private readonly cbOpenVideo: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.onOpenVideo(v);
+  };
+  private readonly cbBlockUp: (v: VideoCardItem) => void = (v: VideoCardItem): void => {
+    this.onBlockUp(v);
+  };
+  private readonly cbNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => void =
+    (v: VideoCardItem, reason: VideoNotInterestedReason): void => {
+      this.onNotInterested(v, reason);
+    };
 
   aboutToAppear(): void {
     this.syncRelatedSource();
@@ -2957,11 +3095,20 @@ export struct PlayerRelatedTabView {
   }
 
   private relatedLayout(): PlayerIntroRelatedLayout {
-    return resolvePlayerIntroRelatedLayout(
+    if (this.cachedRelLayoutVal !== null &&
+      this.cachedRelLayoutStyle === this.playerInfoBoxStyle &&
+      this.cachedRelLayoutCompact === this.isCompactSplit) {
+      return this.cachedRelLayoutVal;
+    }
+    const next: PlayerIntroRelatedLayout = resolvePlayerIntroRelatedLayout(
       this.playerInfoBoxStyle,
       this.isCompactSplit,
       this.isCompactSplit ? 10 : Tokens.pagePad
     );
+    this.cachedRelLayoutStyle = this.playerInfoBoxStyle;
+    this.cachedRelLayoutCompact = this.isCompactSplit;
+    this.cachedRelLayoutVal = next;
+    return next;
   }
 
   build() {
@@ -2978,15 +3125,9 @@ export struct PlayerRelatedTabView {
             enableBloom: this.relatedBloomActive && row.rowIndex < 6,
             entered: this.relatedEntered,
             distanceVp: row.rowIndex * 76,
-            onOpen: (v: VideoCardItem) => {
-              this.onOpenVideo(v);
-            },
-            onBlockUp: (v: VideoCardItem) => {
-              this.onBlockUp(v);
-            },
-            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-              this.onNotInterested(v, reason);
-            }
+            onOpen: this.cbOpenVideo,
+            onBlockUp: this.cbBlockUp,
+            onNotInterested: this.cbNotInterested
           })
             .reuseId(this.relatedLayout().relatedRowFlat ? 'player_rel_flat_single' : 'player_rel_card_single')
         }
@@ -3001,7 +3142,7 @@ export struct PlayerRelatedTabView {
     .height('100%')
     .contentStartOffset(this.contentTopPad)
     .padding({ left: this.relatedLayout().listOuterPadH, right: this.relatedLayout().listOuterPadH })
-    .cachedCount(resolvePlayerListCachedCount(3, this.preloadReady))
+    .cachedCount(resolvePlayerListCachedCount(6, this.preloadReady))
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource): ScrollResult | void => {
@@ -3012,9 +3153,149 @@ export struct PlayerRelatedTabView {
     })
     .onDidScroll(() => {
       try {
-        this.onRelatedScroll(this.scroller.currentOffset().yOffset);
+        const y: number = this.scroller.currentOffset().yOffset;
+        if (shouldNotifyPlayerIntroScroll(this.lastReportedRelatedScrollY, y, this.relatedBloomActive)) {
+          this.lastReportedRelatedScrollY = y;
+          this.onRelatedScroll(y);
+        }
       } catch (_e) {
       }
+    })
+    .onScrollStop(() => {
+      try {
+        const y: number = this.scroller.currentOffset().yOffset;
+        this.lastReportedRelatedScrollY = y;
+        this.onRelatedScroll(y);
+      } catch (_e) {
+      }
+    })
+  }
+}
+
+/** 播放页简介区「全部章节」快捷入口按钮（单行折叠展开态与直接展开态共用，绑定响应式 ThemePalette，避免静态重复 ID） */
+@Component
+struct PlayerIntroChaptersAllBtn {
+  @Prop label: string = '全部章节';
+  @Prop compact: boolean = false;
+  onTap: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  build() {
+    Row({ space: 2 }) {
+      Text(this.label)
+        .fontSize(this.compact ? 11 : 11.5)
+        .maxFontScale(1.15)
+        .maxLines(1)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.pal.accent)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(this.compact ? 11 : 12)
+        .fontColor([this.pal.accent])
+    }
+    .id('player_intro_chapters_all_btn')
+    .accessibilityText('查看全部视频章节')
+    .padding(this.compact ? { left: 7, right: 5, top: 2.5, bottom: 2.5 } : 0)
+    .borderRadius(this.compact ? Tokens.rPill : 0)
+    .backgroundColor(this.compact ? this.pal.accentSoft : Color.Transparent)
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      Haptics.tap();
+      this.onTap();
+    })
+  }
+}
+
+/** 播放页简介区「视频章节」单行折叠/展开切换条（绑定响应式 ThemePalette 与全局圆角/接续样式，展开态附带「全部」弹窗入口） */
+@Component
+struct PlayerIntroChaptersToggleBar {
+  @Prop chaptersCount: number = 0;
+  @Prop activeChapterIdx: number = -1;
+  @Prop activeChapterTitle: string = '';
+  @Prop expanded: boolean = false;
+  @Prop isCompactSplit: boolean = false;
+  onToggle: () => void = () => {};
+  onOpenAll: () => void = () => {};
+
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+
+  private secStyle(): PlayerIntroSectionStyle {
+    return resolvePlayerIntroSectionStyle(this.playerInfoBoxStyle);
+  }
+
+  build() {
+    Row({ space: this.isCompactSplit ? 6 : 8 }) {
+      SymbolGlyph($r('sys.symbol.list_bullet'))
+        .fontSize(13)
+        .fontColor([this.expanded ? this.pal.accent : this.pal.dim])
+        .flexShrink(0)
+      Text(formatIntroChaptersSummaryLabel(
+        this.chaptersCount,
+        this.activeChapterIdx,
+        this.activeChapterTitle,
+        this.isCompactSplit
+      ))
+        .fontSize(this.isCompactSplit ? 11.5 : 12)
+        .maxFontScale(1.15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.expanded ? this.pal.fg : this.pal.dim)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
+      if (this.expanded) {
+        PlayerIntroChaptersAllBtn({
+          label: '全部',
+          compact: true,
+          onTap: () => {
+            this.onOpenAll();
+          }
+        })
+      }
+      Row({ space: 2 }) {
+        Text(this.expanded ? '收起' : '展开')
+          .fontSize(11)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.expanded ? this.pal.accent : this.pal.dim2)
+        SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+          .fontSize(11)
+          .fontColor([this.expanded ? this.pal.accent : this.pal.dim2])
+      }
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+    }
+    .id('player_intro_chapters_toggle_bar')
+    .accessibilityText(formatIntroChaptersToggleA11y(
+      this.chaptersCount,
+      this.activeChapterIdx,
+      this.activeChapterTitle,
+      this.expanded
+    ))
+    .width('100%')
+    .padding(this.secStyle().continuous
+      ? { left: 0, right: 0, top: 6, bottom: this.expanded ? 2 : 8 }
+      : {
+          left: this.isCompactSplit ? 10 : 11,
+          right: this.isCompactSplit ? 8 : 10,
+          top: 7,
+          bottom: 7
+        })
+    .borderRadius(this.secStyle().continuous ? 0 : 10)
+    .backgroundColor(this.secStyle().continuous ? Color.Transparent : this.pal.surface2)
+    .border(this.secStyle().continuous
+      ? (this.expanded
+        ? { width: 0, color: Color.Transparent }
+        : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
+      : { width: 0.5, color: this.pal.lineSoft })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+    .onClick(() => {
+      this.onToggle();
     })
   }
 }

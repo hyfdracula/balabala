@@ -14,6 +14,16 @@ import {
   exitConfirmModeToastFeedback,
   normalizeExitConfirmMode
 } from '../../common/ExitConfirmPolicy';
+import {
+  IMAGE_SAVE_LOCATION_ASK_FOLDER,
+  IMAGE_SAVE_LOCATION_DOWNLOAD_DIR,
+  IMAGE_SAVE_LOCATION_GALLERY,
+  ImageSaveLocationMode,
+  imageSaveLocationShortLabel,
+  imageSaveLocationSubtitle,
+  imageSaveLocationToastFeedback,
+  normalizeImageSaveLocationMode
+} from '../../common/ImageSaveRules';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
@@ -129,6 +139,24 @@ const EXIT_CONFIRM_OPTIONS: PickOption[] = [
   }
 ];
 
+const IMAGE_SAVE_LOCATION_OPTIONS: PickOption[] = [
+  {
+    id: IMAGE_SAVE_LOCATION_GALLERY,
+    label: '系统相册（默认）',
+    desc: '一键保存至系统图库，长按大图也可随时点「另存位置」自选文件夹'
+  },
+  {
+    id: IMAGE_SAVE_LOCATION_ASK_FOLDER,
+    label: '每次选择保存位置',
+    desc: '保存图片与无弹幕截图时调用系统文件选择器自选文件夹与文件名（不显示在系统图库）'
+  },
+  {
+    id: IMAGE_SAVE_LOCATION_DOWNLOAD_DIR,
+    label: '下载目录直存',
+    desc: '免重复选目录直接存入文件管理 Download 应用专属目录（不显示在系统图库）'
+  }
+];
+
 /**
  * 设置主页面（7 大清晰信息分组 + 底部显示模式）：
  * - 外观与显示 / 播放与手势 / 首页与动态 / AI 与效率 / 过滤与屏蔽 / 同步与通用 / 关于；
@@ -162,6 +190,7 @@ export struct SettingsPage {
   @State private inlineSearchScrolledOut: boolean = false;
   @State private headerScrolled: boolean = false;
   @State private cacheSheetOpen: boolean = false;
+  @State private imageSaveLocSheetOpen: boolean = false;
   @State private exitConfirmSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
   @State private linkGuideSheetOpen: boolean = false;
@@ -259,6 +288,7 @@ export struct SettingsPage {
 
   private hasAnyOpenSheet(): boolean {
     return this.cacheSheetOpen ||
+      this.imageSaveLocSheetOpen ||
       this.exitConfirmSheetOpen ||
       this.aboutSheetOpen ||
       this.linkGuideSheetOpen ||
@@ -268,6 +298,7 @@ export struct SettingsPage {
 
   private closeAllSheets(): void {
     this.cacheSheetOpen = false;
+    this.imageSaveLocSheetOpen = false;
     this.exitConfirmSheetOpen = false;
     this.aboutSheetOpen = false;
     this.linkGuideSheetOpen = false;
@@ -540,6 +571,7 @@ export struct SettingsPage {
       return;
     }
     this.cacheSheetOpen = false;
+    this.imageSaveLocSheetOpen = false;
     this.aboutSheetOpen = false;
     this.linkGuideSheetOpen = false;
     this.resetSheetOpen = false;
@@ -629,6 +661,8 @@ export struct SettingsPage {
     if (plan.kind === 'open_sheet') {
       if (plan.sheetTarget === 'exit_confirm') {
         this.exitConfirmSheetOpen = true;
+      } else if (plan.sheetTarget === 'image_save_location') {
+        this.imageSaveLocSheetOpen = true;
       } else if (plan.sheetTarget === 'about') {
         this.aboutSheetOpen = true;
       } else if (plan.sheetTarget === 'privacy') {
@@ -671,6 +705,28 @@ export struct SettingsPage {
       }
     })
       .id('settings_cache_quality_sheet')
+  }
+
+  private activeImageSaveLocation(): ImageSaveLocationMode {
+    return normalizeImageSaveLocationMode(this.cfg.imageSaveLocation);
+  }
+
+  @Builder
+  imageSaveLocationSheet() {
+    OptionSheetContent({
+      title: '图片保存位置',
+      options: IMAGE_SAVE_LOCATION_OPTIONS,
+      selectedId: this.activeImageSaveLocation(),
+      onPick: (id: string) => {
+        const nextMode: ImageSaveLocationMode = normalizeImageSaveLocationMode(id);
+        this.save((c: AppSettings) => {
+          c.imageSaveLocation = nextMode;
+        });
+        this.imageSaveLocSheetOpen = false;
+        Toast.info(imageSaveLocationToastFeedback(nextMode));
+      }
+    })
+      .id('settings_image_save_location_sheet')
   }
 
   private activeExitConfirmMode(): ExitConfirmMode {
@@ -1162,6 +1218,18 @@ export struct SettingsPage {
                         }
                       })
                         .id('settings_search_hit_' + it.id)
+                    } else if (it.route === '__image_save_location__') {
+                      SettingsLinkRow({
+                        icon: $r('sys.symbol.folder'),
+                        title: '图片保存位置',
+                        subtitle: imageSaveLocationSubtitle(this.activeImageSaveLocation()),
+                        valueText: imageSaveLocationShortLabel(this.activeImageSaveLocation()),
+                        showArrow: true,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        }
+                      })
+                        .id('settings_search_image_save_location_row')
                     } else if (it.route === '__exit_confirm__') {
                       SettingsLinkRow({
                         icon: $r('sys.symbol.exclamationmark_circle_fill'),
@@ -1954,7 +2022,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card',
-                'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
+                'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache', 'reset_defaults'
               ])) {
                 SettingsGroupTitle({
                   label: '同步与通用',
@@ -2128,8 +2196,26 @@ export struct SettingsPage {
                     })
                       .id('settings_offline_play_expand_list_row')
                   }
-                  if (this.isRowVis('quick_fav')) {
+                  if (this.isRowVis('image_save_location')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.folder'),
+                      title: '图片保存位置',
+                      subtitle: imageSaveLocationSubtitle(this.activeImageSaveLocation()),
+                      valueText: imageSaveLocationShortLabel(this.activeImageSaveLocation()),
+                      showArrow: true,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_general', 1040),
+                      onTap: () => {
+                        this.imageSaveLocSheetOpen = true;
+                      }
+                    })
+                      .id('settings_image_save_location_row')
+                  }
+                  if (this.isRowVis('quick_fav')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -2145,7 +2231,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('exit_confirm')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2163,7 +2249,7 @@ export struct SettingsPage {
                       .id('settings_exit_confirm_row')
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2182,7 +2268,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('reset_defaults')) {
-                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wechat_share_card', 'wifi_download', 'cache_quality', 'cache_save_gallery', 'offline_play_list', 'image_save_location', 'quick_fav', 'exit_confirm', 'clear_cache'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -2431,6 +2517,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.cacheSheetOpen, this.cacheQualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.cacheSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.imageSaveLocSheetOpen, this.imageSaveLocationSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.imageSaveLocSheetOpen = false;
           }))
 
         Row()

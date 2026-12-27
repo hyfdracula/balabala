@@ -4,6 +4,7 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { ArrayDataSource } from '../../common/ArrayDataSource';
+import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
@@ -326,11 +327,11 @@ struct DynDetailCommentRowCard {
       this.aiCommentThreshold = nextAiTh;
     }
     const nextBox: SiblingCommentBoxLayout | undefined = params['boxLayoutVal'] as SiblingCommentBoxLayout | undefined;
-    if (nextBox !== undefined) {
+    if (nextBox !== undefined && this.boxLayoutVal !== nextBox) {
       this.boxLayoutVal = nextBox;
     }
     const nextSp: CardCommentSpacingMetrics | undefined = params['spacingVal'] as CardCommentSpacingMetrics | undefined;
-    if (nextSp !== undefined) {
+    if (nextSp !== undefined && this.spacingVal !== nextSp) {
       this.spacingVal = nextSp;
     }
   }
@@ -357,7 +358,7 @@ struct DynDetailCommentRowCard {
   build() {
     Column({ space: 8 }) {
       Row({ space: this.spacingVal.rowGap }) {
-        VerifiedAvatarView({
+        CachedAvatarImage({
           srcUrl: this.row.item.avatar,
           avatarSize: this.spacingVal.avatarSize,
           officialVerify: this.row.item.officialVerify ?? -1,
@@ -369,7 +370,7 @@ struct DynDetailCommentRowCard {
           .accessibilityText('查看 ' + PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname) + ' 的主页')
         Column({ space: this.spacingVal.contentGap }) {
           Row({ space: 6 }) {
-            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+            Row() {
               Text(PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname))
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
@@ -440,6 +441,7 @@ struct DynDetailCommentRowCard {
                 })
               }
             }
+            .alignItems(VerticalAlign.Center)
             .layoutWeight(1)
             Text(Format.relativeTime(this.row.item.ctime))
               .fontSize(10.5)
@@ -674,13 +676,33 @@ export struct DynamicDetailPage {
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private cachedMainSpacingKey: string = '';
+  private cachedMainSpacingVal: CardCommentSpacingMetrics | null = null;
+  private cachedMainBoxStyle: string = '';
+  private cachedMainBoxSpacing: string = '';
+  private cachedMainBoxVal: SiblingCommentBoxLayout | null = null;
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
-    return resolveCardCommentSpacing(this.commentCardSpacing, 12, 10, 34, 4);
+    if (this.cachedMainSpacingVal !== null && this.cachedMainSpacingKey === this.commentCardSpacing) {
+      return this.cachedMainSpacingVal;
+    }
+    const next: CardCommentSpacingMetrics = resolveCardCommentSpacing(this.commentCardSpacing, 12, 10, 34, 4);
+    this.cachedMainSpacingKey = this.commentCardSpacing;
+    this.cachedMainSpacingVal = next;
+    return next;
   }
 
   private mainCommentBox(): SiblingCommentBoxLayout {
-    return resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 12, 10, 34, 4);
+    if (this.cachedMainBoxVal !== null &&
+      this.cachedMainBoxStyle === this.playerInfoBoxStyle &&
+      this.cachedMainBoxSpacing === this.commentCardSpacing) {
+      return this.cachedMainBoxVal;
+    }
+    const next: SiblingCommentBoxLayout = resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 12, 10, 34, 4);
+    this.cachedMainBoxStyle = this.playerInfoBoxStyle;
+    this.cachedMainBoxSpacing = this.commentCardSpacing;
+    this.cachedMainBoxVal = next;
+    return next;
   }
 
   private detailBodyBox(): DetailBodyBoxLayout {
@@ -3779,6 +3801,7 @@ export struct DynamicDetailPage {
                     .constraintSize({ maxHeight: 360 })
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Cover)
+                    .autoResize(true)
                     .backgroundColor(this.pal.surface2)
                     .onClick(() => {
                       this.openBigImage(this.dyn.images[0], 'hl_dynd_img_' + this.dyn.id + '_0', Tokens.rMd);
@@ -3794,6 +3817,7 @@ export struct DynamicDetailPage {
                             .aspectRatio(1)
                             .borderRadius(Tokens.rSm)
                             .objectFit(ImageFit.Cover)
+                            .autoResize(true)
                             .backgroundColor(this.pal.surface2)
                             .onClick(() => {
                               this.openBigImageGallery(
@@ -4024,6 +4048,7 @@ export struct DynamicDetailPage {
                         .constraintSize({ maxHeight: 240 })
                         .borderRadius(Tokens.rSm)
                         .objectFit(ImageFit.Cover)
+                        .autoResize(true)
                         .backgroundColor(this.pal.surface3)
                         .onClick(() => {
                           if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
@@ -4041,6 +4066,7 @@ export struct DynamicDetailPage {
                                 .aspectRatio(1)
                                 .borderRadius(Tokens.rSm)
                                 .objectFit(ImageFit.Cover)
+                                .autoResize(true)
                                 .backgroundColor(this.pal.surface3)
                                 .onClick(() => {
                                   if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {

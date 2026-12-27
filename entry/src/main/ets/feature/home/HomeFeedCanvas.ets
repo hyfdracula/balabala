@@ -48,6 +48,7 @@ import {
 import { Mat } from '../../common/Mat';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { pushFreshPlayerRoute, pushFreshStoryRoute } from '../../common/NavRouteHelper';
+import { shouldDeferHomeSnapshotDuringScroll } from '../../common/ScrollPerfRules';
 import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
@@ -298,7 +299,11 @@ export struct HomeFeedCanvas {
   private pendingDislikedPrune: boolean = false;
   private lastReportedScrolled: boolean = false;
   private lastScrollActiveFlag: boolean = false;
-  private cachedProbeKey: string = '';
+  private cachedProbeLayout: string = '';
+  private cachedProbeFeedW: number = -1;
+  private cachedProbeWinW: number = -1;
+  private cachedProbeFs: number = -1;
+  private cachedProbeBoxStyle: string = '';
   private cachedProbeRowStep: number = 195;
   private cachedProbeCardH: number = 184;
   private cachedProbeGapY: number = 11;
@@ -688,7 +693,7 @@ export struct HomeFeedCanvas {
   }
 
   private onInfoBoxStyleChange(): void {
-    this.cachedProbeKey = '';
+    this.cachedProbeLayout = '';
     const nextFeedW: number = Math.max(240, this.feedWinWidthVp - this.gridOuterPadVp() * 2);
     if (Math.abs(nextFeedW - this.feedWidthVp) > 1) {
       this.feedWidthVp = nextFeedW;
@@ -835,10 +840,16 @@ export struct HomeFeedCanvas {
   }
 
   private ensureProbeMetrics(layout: string): void {
-    const key: string = layout + '|' + String(Math.round(this.feedWidthVp)) + '|' +
-      String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100)) +
-      '|' + this.playerInfoBoxStyle;
-    if (key === this.cachedProbeKey) {
+    const feedWKey: number = Math.round(this.feedWidthVp);
+    const winWKey: number = Math.round(this.feedWinWidthVp);
+    const fsKey: number = Math.round(this.effectiveFontScale * 100);
+    if (
+      this.cachedProbeLayout === layout &&
+      this.cachedProbeFeedW === feedWKey &&
+      this.cachedProbeWinW === winWKey &&
+      this.cachedProbeFs === fsKey &&
+      this.cachedProbeBoxStyle === this.playerInfoBoxStyle
+    ) {
       return;
     }
     const probe: CardRect = HomeLayoutCalc.rectOf(
@@ -850,7 +861,11 @@ export struct HomeFeedCanvas {
       0,
       this.playerInfoBoxStyle
     );
-    this.cachedProbeKey = key;
+    this.cachedProbeLayout = layout;
+    this.cachedProbeFeedW = feedWKey;
+    this.cachedProbeWinW = winWKey;
+    this.cachedProbeFs = fsKey;
+    this.cachedProbeBoxStyle = this.playerInfoBoxStyle;
     this.cachedProbeRowStep = Math.max(60, probe.h + probe.gapY);
     this.cachedProbeCardH = Math.max(40, probe.h);
     this.cachedProbeGapY = Math.max(0, probe.gapY);
@@ -1764,7 +1779,16 @@ export struct HomeFeedCanvas {
           const prevLen: number = this.items.length;
           this.appendFeedItems(pooledMore, !silentPrefetch);
           if (prevLen < 24) {
-            PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
+            const snapCtx: string = HomeRcmdCache.snapshotContextKey();
+            if (shouldDeferHomeSnapshotDuringScroll(
+              this.lastScrollActiveFlag,
+              HomeRcmdCache.isUserScrolling(),
+              Motion.isTransitionPriorityActive()
+            )) {
+              this.pendingScrollSnapshotCtx = snapCtx;
+            } else {
+              PrefsStore.saveHomeSnapshot(this.items, snapCtx);
+            }
           }
           HomeRcmdCache.setSessionItems(this.items, this.refreshDividerCount);
           this.markRcmdDisplayed(pooledMore);

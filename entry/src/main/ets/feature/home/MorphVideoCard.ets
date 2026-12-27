@@ -127,9 +127,18 @@ export struct MorphVideoCard {
   private appendClearTimer: number = -1;
   private reuseMorphClearTimer: number = -1;
   private popupArmTimer: number = -1;
-  private cachedRectKey: string = '';
+  private inReuseTransition: boolean = false;
+  private cachedRectIdx: number = -1;
+  private cachedRectLayout: string = '';
+  private cachedRectFeedW: number = -1;
+  private cachedRectWinW: number = -1;
+  private cachedRectFs: number = -1;
+  private cachedRectDivider: number = -1;
+  private cachedRectBoxStyle: string = '';
   private cachedRect: CardRect | null = null;
-  private cachedBoxKey: string = '';
+  private cachedBoxStyle: string = '';
+  private cachedBoxLayout: string = '';
+  private cachedBoxWinW: number = -1;
   private cachedBox: HomeFeedCardBoxLayout | null = null;
   private cachedTopLeftKey: string = '';
   private cachedTopLeft: TopLeftBadgePlan | null = null;
@@ -149,9 +158,7 @@ export struct MorphVideoCard {
   };
 
   private clearPlanCaches(): void {
-    this.cachedRectKey = '';
     this.cachedRect = null;
-    this.cachedBoxKey = '';
     this.cachedBox = null;
     this.cachedTopLeftKey = '';
     this.cachedTopLeft = null;
@@ -185,6 +192,7 @@ export struct MorphVideoCard {
   }
 
   aboutToReuse(params: Record<string, Object>): void {
+    this.inReuseTransition = true;
     const nextItem: VideoCardItem | undefined = params['item'] as VideoCardItem | undefined;
     if (nextItem !== undefined) {
       this.item = nextItem;
@@ -198,20 +206,34 @@ export struct MorphVideoCard {
       this.enableFollowBadge = nextEnableFollow;
     }
     this.clearAllTimers();
-    this.menuOpen = false;
-    this.dislikeMenuOpen = false;
-    this.popupArmed = false;
+    if (this.menuOpen) {
+      this.menuOpen = false;
+    }
+    if (this.dislikeMenuOpen) {
+      this.dislikeMenuOpen = false;
+    }
+    if (this.popupArmed) {
+      this.popupArmed = false;
+    }
     this.touchWarmed = false;
     this.lastLongPressAt = 0;
-    this.failedLocalCoverUrl = '';
-    this.failedLocalFaceUrl = '';
+    if (this.failedLocalCoverUrl !== '') {
+      this.failedLocalCoverUrl = '';
+    }
+    if (this.failedLocalFaceUrl !== '') {
+      this.failedLocalFaceUrl = '';
+    }
     this.boundCoverRemote = '';
     this.boundFaceRemote = '';
-    this.latchedCoverSrc = '';
-    this.latchedFaceSrc = '';
-    this.appendOrder = -1;
-    this.appendRevealed = true;
-    this.heroCoverHidden = false;
+    if (this.appendOrder !== -1) {
+      this.appendOrder = -1;
+    }
+    if (!this.appendRevealed) {
+      this.appendRevealed = true;
+    }
+    if (this.heroCoverHidden) {
+      this.heroCoverHidden = false;
+    }
     this.clearPlanCaches();
     // 仅在切列变形/重排动画期抑制复用节点的首帧位移动画；常规滚动期 morphArmed 本身为 false，
     // 绝不无谓置位 @State reuseMorphSuppressed 并挂 48ms 定时器触发全卡二次重绘。
@@ -224,6 +246,7 @@ export struct MorphVideoCard {
     } else if (this.reuseMorphSuppressed) {
       this.reuseMorphSuppressed = false;
     }
+    this.inReuseTransition = false;
     this.syncLatchedMedia(true, true);
     this.armAppendEnterIfNeeded();
   }
@@ -277,6 +300,9 @@ export struct MorphVideoCard {
   }
 
   private onItemChange(): void {
+    if (this.inReuseTransition) {
+      return;
+    }
     this.clearPlanCaches();
     this.syncLatchedMedia(false, false);
   }
@@ -294,21 +320,28 @@ export struct MorphVideoCard {
       const resolved: string = (remoteCover === '' || this.failedLocalCoverUrl === remoteCover)
         ? remoteCover
         : HomeRcmdCache.resolveCover(remoteCover);
-      this.latchedCoverSrc = resolved;
+      if (this.latchedCoverSrc !== resolved) {
+        this.latchedCoverSrc = resolved;
+      }
       const readyNow: boolean = fromReuse || HomeRcmdCache.isUserScrolling() ||
         resolved === '' || resolved.startsWith('file://') || COVER_MEMORY_READY.has(resolved);
       this.coverNeedsFade = !readyNow;
-      this.coverVisible = readyNow;
+      if (this.coverVisible !== readyNow) {
+        this.coverVisible = readyNow;
+      }
     }
     if (this.layoutMode === 'large' || this.morphActive) {
       const remoteFace: string = this.item.ownerFace;
       if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
         this.boundFaceRemote = remoteFace;
-        this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
+        const resolvedFace: string = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
           ? remoteFace
           : HomeRcmdCache.resolveCover(remoteFace);
+        if (this.latchedFaceSrc !== resolvedFace) {
+          this.latchedFaceSrc = resolvedFace;
+        }
       }
-    } else {
+    } else if (this.boundFaceRemote !== '' || this.latchedFaceSrc !== '') {
       this.boundFaceRemote = '';
       this.latchedFaceSrc = '';
     }
@@ -590,8 +623,10 @@ export struct MorphVideoCard {
 
   private homeCardBox(): HomeFeedCardBoxLayout {
     const winW: number = Math.round(this.feedWinWidthVp);
-    const key: string = this.playerInfoBoxStyle + '|' + this.layoutMode + '|' + String(winW);
-    if (this.cachedBox !== null && this.cachedBoxKey === key) {
+    if (this.cachedBox !== null &&
+      this.cachedBoxStyle === this.playerInfoBoxStyle &&
+      this.cachedBoxLayout === this.layoutMode &&
+      this.cachedBoxWinW === winW) {
       return this.cachedBox;
     }
     const basePad: number = resolvePagePad(this.feedWinWidthVp);
@@ -599,7 +634,9 @@ export struct MorphVideoCard {
     const box: HomeFeedCardBoxLayout = resolveHomeFeedCardBoxLayout(
       this.playerInfoBoxStyle, this.layoutMode, this.feedWinWidthVp, basePad, listCols
     );
-    this.cachedBoxKey = key;
+    this.cachedBoxStyle = this.playerInfoBoxStyle;
+    this.cachedBoxLayout = this.layoutMode;
+    this.cachedBoxWinW = winW;
     this.cachedBox = box;
     return box;
   }
@@ -633,10 +670,17 @@ export struct MorphVideoCard {
 
   private currentRect(): CardRect {
     const idx: number = this.currentIndex();
-    const key: string = String(idx) + '|' + this.layoutMode + '|' + String(Math.round(this.feedWidthVp)) +
-      '|' + String(Math.round(this.feedWinWidthVp)) + '|' + String(Math.round(this.effectiveFontScale * 100)) +
-      '|' + String(this.dividerAfterIdx) + '|' + this.playerInfoBoxStyle;
-    if (this.cachedRect !== null && this.cachedRectKey === key) {
+    const fw: number = Math.round(this.feedWidthVp);
+    const ww: number = Math.round(this.feedWinWidthVp);
+    const fs: number = Math.round(this.effectiveFontScale * 100);
+    if (this.cachedRect !== null &&
+      this.cachedRectIdx === idx &&
+      this.cachedRectLayout === this.layoutMode &&
+      this.cachedRectFeedW === fw &&
+      this.cachedRectWinW === ww &&
+      this.cachedRectFs === fs &&
+      this.cachedRectDivider === this.dividerAfterIdx &&
+      this.cachedRectBoxStyle === this.playerInfoBoxStyle) {
       return this.cachedRect;
     }
     const rect: CardRect = HomeLayoutCalc.rectOf(
@@ -648,7 +692,13 @@ export struct MorphVideoCard {
       this.dividerAfterIdx,
       this.playerInfoBoxStyle
     );
-    this.cachedRectKey = key;
+    this.cachedRectIdx = idx;
+    this.cachedRectLayout = this.layoutMode;
+    this.cachedRectFeedW = fw;
+    this.cachedRectWinW = ww;
+    this.cachedRectFs = fs;
+    this.cachedRectDivider = this.dividerAfterIdx;
+    this.cachedRectBoxStyle = this.playerInfoBoxStyle;
     this.cachedRect = rect;
     return rect;
   }

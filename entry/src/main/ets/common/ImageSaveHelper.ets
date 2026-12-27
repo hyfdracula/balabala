@@ -1,18 +1,29 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { BiliHttp, HttpBytesResult } from '../core/net/BiliHttp';
+import { PrefsStore } from '../core/storage/PrefsStore';
 import { DiagLog } from './DiagLog';
 import { Format } from './Format';
 import {
   buildBatchImageSaveSummary,
+  buildBatchImageSaveSummaryForTarget,
+  buildImageSaveFileName,
+  buildImageSuffixChoices,
+  buildSingleImageSaveSuccessMessage,
   chunkImageBatch,
+  extractParentDirUri,
+  extractReadableFolderName,
   IMAGE_BATCH_DOWNLOAD_CONCURRENCY,
   IMAGE_BATCH_MAX_PER_DIALOG,
+  IMAGE_PICKER_BATCH_MAX,
+  isImagePickerCancelError,
   isImageSavePermissionDeniedCode,
   isValidPhotoAssetUri,
-  normalizeBatchImageUrls
+  joinDirUri,
+  normalizeBatchImageUrls,
+  normalizeImageFileExt
 } from './ImageSaveRules';
 import { StorageKeys } from './StorageKeys';
 
@@ -55,6 +66,18 @@ interface BatchStageOutcome {
   failedCount: number;
 }
 
+interface PickerSaveAttemptResult {
+  uris: string[];
+  canceled: boolean;
+  errorMsg: string;
+}
+
+interface DownloadDirResolveResult {
+  dirUri: string;
+  canceled: boolean;
+  errorMsg: string;
+}
+
 function extractImageSaveErrCode(err: Object): number {
   const rec: Record<string, Object> = err as Record<string, Object>;
   const raw: Object | undefined = rec['code'];
@@ -62,6 +85,15 @@ function extractImageSaveErrCode(err: Object): number {
     return raw;
   }
   return 0;
+}
+
+function extractImageSaveErrMsg(err: Object): string {
+  const rec: Record<string, Object> = err as Record<string, Object>;
+  const raw: Object | undefined = rec['message'];
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    return raw.trim();
+  }
+  return String(err);
 }
 
 /**
@@ -857,6 +889,647 @@ export class ImageSaveHelper {
       };
     } catch (e) {
       DiagLog.record('APP', 'IMG_SAVE batch sec unexpected err=' + String(e));
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        message: '保存原图失败，请稍后重试'
+      };
+    } finally {
+      ImageSaveHelper.cleanupTempPaths(tempPaths);
+    }
+  }
+
+  private static async writeBufferToDocUri(targetUri: string, data: ArrayBuffer): Promise<boolean> {
+    let file: fileIo.File | null = null;
+    try {
+      try {
+        file = await fileIo.open(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      } catch (_openFirstErr) {
+        file = await fileIo.open(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      }
+      await fileIo.write(file.fd, data);
+      return true;
+    } catch (writeErr) {
+      DiagLog.record('APP', 'IMG_SAVE doc write err=' + String(writeErr));
+      return false;
+    } finally {
+      if (file !== null) {
+        try {
+          await fileIo.close(file.fd);
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
+  private static async copyLocalFileToDocUri(localPath: string, targetUri: string): Promise<boolean> {
+    let srcFile: fileIo.File | null = null;
+    let destFile: fileIo.File | null = null;
+    try {
+      srcFile = await fileIo.open(localPath, fileIo.OpenMode.READ_ONLY);
+      try {
+        destFile = await fileIo.open(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      } catch (_openFirstErr) {
+        destFile = await fileIo.open(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      }
+      await fileIo.copyFile(srcFile.fd, destFile.fd);
+      return true;
+    } catch (copyErr) {
+      DiagLog.record('APP', 'IMG_SAVE doc copy err=' + String(copyErr));
+      return false;
+    } finally {
+      if (srcFile !== null) {
+        try {
+          await fileIo.close(srcFile.fd);
+        } catch (_ce1) {
+        }
+      }
+      if (destFile !== null) {
+        try {
+          await fileIo.close(destFile.fd);
+        } catch (_ce2) {
+        }
+      }
+    }
+  }
+
+  /**
+   * 拉起系统 DocumentViewPicker 让用户自选保存目录与文件名（零受限权限）：
+   * - 若已记住上次目录（defaultFilePathUri）但该目录已被删除导致异常，自动清空记忆目录并重试一次；
+   * - 成功返回后记住本次父目录 URI 供下次自动定位。
+   */
+  private static async pickSaveUris(
+    context: common.UIAbilityContext,
+    fileNames: string[],
+    singleExt: string
+  ): Promise<PickerSaveAttemptResult> {
+    if (AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true) {
+      return { uris: [], canceled: true, errorMsg: '应用已切至后台，请返回前台重试' };
+    }
+    const lastDirUri: string = PrefsStore.loadLastImageSaveDirUri();
+    const invokeOnce = async (useDefaultDir: boolean): Promise<Array<string>> => {
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = fileNames;
+      if (fileNames.length === 1 && singleExt !== '') {
+        saveOpts.fileSuffixChoices = buildImageSuffixChoices(singleExt);
+      }
+      if (useDefaultDir && lastDirUri !== '') {
+        saveOpts.defaultFilePathUri = lastDirUri;
+      }
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+      return await docPicker.save(saveOpts);
+    };
+
+    let uris: Array<string> = [];
+    try {
+      uris = await invokeOnce(lastDirUri !== '');
+    } catch (firstErr) {
+      const firstMsg: string = extractImageSaveErrMsg(firstErr as Object);
+      if (isImagePickerCancelError(firstMsg)) {
+        return { uris: [], canceled: true, errorMsg: '' };
+      }
+      if (lastDirUri !== '') {
+        DiagLog.record('APP', 'IMG_SAVE picker retry without defaultDir err=' + firstMsg);
+        PrefsStore.saveLastImageSaveDirUri('');
+        try {
+          uris = await invokeOnce(false);
+        } catch (secondErr) {
+          const secondMsg: string = extractImageSaveErrMsg(secondErr as Object);
+          if (isImagePickerCancelError(secondMsg)) {
+            return { uris: [], canceled: true, errorMsg: '' };
+          }
+          DiagLog.record('APP', 'IMG_SAVE picker fail err=' + secondMsg);
+          return { uris: [], canceled: false, errorMsg: '打开系统文件选择器失败，请重试' };
+        }
+      } else {
+        DiagLog.record('APP', 'IMG_SAVE picker fail err=' + firstMsg);
+        return { uris: [], canceled: false, errorMsg: '打开系统文件选择器失败，请重试' };
+      }
+    }
+
+    const cleanUris: string[] = [];
+    if (Array.isArray(uris)) {
+      for (let i = 0; i < uris.length; i++) {
+        const u: string = typeof uris[i] === 'string' ? uris[i].trim() : '';
+        if (u !== '') {
+          cleanUris.push(u);
+        }
+      }
+    }
+    if (cleanUris.length === 0) {
+      return { uris: [], canceled: true, errorMsg: '' };
+    }
+    const nextParent: string = extractParentDirUri(cleanUris[0]);
+    if (nextParent !== '') {
+      PrefsStore.saveLastImageSaveDirUri(nextParent);
+    }
+    return { uris: cleanUris, canceled: false, errorMsg: '' };
+  }
+
+  /**
+   * 获取或授权鸿蒙零权限持久化下载目录（Download/<实际包名>/）：
+   * - 首次调用经 DocumentPickerMode.DOWNLOAD 授权并持久化记录目录 URI；
+   * - 后续调用直接复用该持久化目录免弹窗写入，仅在权限丢失或目录被删除时自动重新授权一次。
+   */
+  private static async resolveDownloadDirUri(
+    context: common.UIAbilityContext,
+    forceReauth: boolean
+  ): Promise<DownloadDirResolveResult> {
+    if (!forceReauth) {
+      const cached: string = PrefsStore.loadImageDownloadDirUri();
+      if (cached !== '') {
+        return { dirUri: cached, canceled: false, errorMsg: '' };
+      }
+    }
+    if (AppStorage.get<boolean>(StorageKeys.APP_IN_BACKGROUND) === true) {
+      return { dirUri: '', canceled: true, errorMsg: '应用已切至后台，请返回前台重试' };
+    }
+    try {
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+      const uris: Array<string> = await docPicker.save(saveOpts);
+      if (!Array.isArray(uris) || uris.length === 0 || uris[0].trim() === '') {
+        return { dirUri: '', canceled: true, errorMsg: '' };
+      }
+      const dirUri: string = uris[0].trim();
+      PrefsStore.saveImageDownloadDirUri(dirUri);
+      return { dirUri: dirUri, canceled: false, errorMsg: '' };
+    } catch (err) {
+      const msg: string = extractImageSaveErrMsg(err as Object);
+      if (isImagePickerCancelError(msg)) {
+        return { dirUri: '', canceled: true, errorMsg: '' };
+      }
+      DiagLog.record('APP', 'IMG_SAVE download dir auth fail err=' + msg);
+      return { dirUri: '', canceled: false, errorMsg: '授权下载目录失败，请重试' };
+    }
+  }
+
+  private static resolveUniqueDownloadFilePath(dirUri: string, fileName: string): string {
+    const dotIdx: number = fileName.lastIndexOf('.');
+    const base: string = dotIdx > 0 ? fileName.substring(0, dotIdx) : fileName;
+    const suffix: string = dotIdx > 0 ? fileName.substring(dotIdx) : '';
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const candidateName: string = attempt === 0 ? fileName : (base + '_' + String(attempt) + suffix);
+      const fullUri: string = joinDirUri(dirUri, candidateName);
+      if (fullUri === '') {
+        return '';
+      }
+      let targetPath: string = '';
+      try {
+        targetPath = new fileUri.FileUri(fullUri).path;
+      } catch (_ue) {
+        return '';
+      }
+      let exists: boolean = false;
+      try {
+        exists = fileIo.accessSync(targetPath);
+      } catch (_ae) {
+        exists = false;
+      }
+      if (!exists) {
+        return targetPath;
+      }
+    }
+    const fallbackUri: string = joinDirUri(dirUri, base + '_' + String(Date.now()) + suffix);
+    if (fallbackUri === '') {
+      return '';
+    }
+    try {
+      return new fileUri.FileUri(fallbackUri).path;
+    } catch (_fe) {
+      return '';
+    }
+  }
+
+  private static async writeBufferToLocalPath(targetPath: string, data: ArrayBuffer): Promise<boolean> {
+    if (targetPath === '') {
+      return false;
+    }
+    let file: fileIo.File | null = null;
+    try {
+      file = await fileIo.open(
+        targetPath,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      await fileIo.write(file.fd, data);
+      return true;
+    } catch (err) {
+      DiagLog.record('APP', 'IMG_SAVE download dir write err=' + String(err));
+      return false;
+    } finally {
+      if (file !== null) {
+        try {
+          await fileIo.close(file.fd);
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
+  private static async copyLocalFileToLocalPath(srcPath: string, dstPath: string): Promise<boolean> {
+    if (srcPath === '' || dstPath === '') {
+      return false;
+    }
+    let srcFile: fileIo.File | null = null;
+    let dstFile: fileIo.File | null = null;
+    try {
+      srcFile = await fileIo.open(srcPath, fileIo.OpenMode.READ_ONLY);
+      dstFile = await fileIo.open(
+        dstPath,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      await fileIo.copyFile(srcFile.fd, dstFile.fd);
+      return true;
+    } catch (err) {
+      DiagLog.record('APP', 'IMG_SAVE download dir copy err=' + String(err));
+      return false;
+    } finally {
+      if (srcFile !== null) {
+        try {
+          await fileIo.close(srcFile.fd);
+        } catch (_ce1) {
+        }
+      }
+      if (dstFile !== null) {
+        try {
+          await fileIo.close(dstFile.fd);
+        } catch (_ce2) {
+        }
+      }
+    }
+  }
+
+  /**
+   * 将内存图片字节通过系统 DocumentViewPicker 保存至用户自选目录（供大图与无弹幕视频截图共用）。
+   */
+  static async saveBufferToDocumentPicker(
+    context: common.UIAbilityContext,
+    data: ArrayBuffer,
+    rawExt: string,
+    suggestedFileName?: string
+  ): Promise<ImageSaveResult> {
+    if (data.byteLength <= 0) {
+      return { ok: false, message: '图片数据为空，请重试' };
+    }
+    const ext: string = normalizeImageFileExt(rawExt);
+    const fileName: string = (suggestedFileName !== undefined && suggestedFileName.trim() !== '')
+      ? suggestedFileName.trim()
+      : buildImageSaveFileName(ext, Date.now());
+    const pickRes: PickerSaveAttemptResult = await ImageSaveHelper.pickSaveUris(context, [fileName], ext);
+    if (pickRes.canceled) {
+      return {
+        ok: false,
+        canceled: true,
+        message: pickRes.errorMsg !== '' ? pickRes.errorMsg : '已取消保存'
+      };
+    }
+    if (pickRes.uris.length === 0) {
+      return {
+        ok: false,
+        message: pickRes.errorMsg !== '' ? pickRes.errorMsg : '打开系统文件选择器失败，请重试'
+      };
+    }
+    const targetUri: string = pickRes.uris[0];
+    const wrote: boolean = await ImageSaveHelper.writeBufferToDocUri(targetUri, data);
+    if (wrote) {
+      const folderName: string = extractReadableFolderName(targetUri, true);
+      return {
+        ok: true,
+        message: buildSingleImageSaveSuccessMessage('所选文件夹', folderName)
+      };
+    }
+    return { ok: false, message: '写入所选文件夹失败，请重试' };
+  }
+
+  /**
+   * 将内存图片字节直接写入鸿蒙零权限持久化下载目录 Download/<包名>/（首次授权后免重复弹窗）。
+   */
+  static async saveBufferToDownloadDir(
+    context: common.UIAbilityContext,
+    data: ArrayBuffer,
+    rawExt: string,
+    suggestedFileName?: string
+  ): Promise<ImageSaveResult> {
+    if (data.byteLength <= 0) {
+      return { ok: false, message: '图片数据为空，请重试' };
+    }
+    const ext: string = normalizeImageFileExt(rawExt);
+    const fileName: string = (suggestedFileName !== undefined && suggestedFileName.trim() !== '')
+      ? suggestedFileName.trim()
+      : buildImageSaveFileName(ext, Date.now());
+
+    const hadCachedDir: boolean = PrefsStore.loadImageDownloadDirUri() !== '';
+    let resolved: DownloadDirResolveResult = await ImageSaveHelper.resolveDownloadDirUri(context, false);
+    if (resolved.canceled) {
+      return {
+        ok: false,
+        canceled: true,
+        message: resolved.errorMsg !== '' ? resolved.errorMsg : '已取消保存'
+      };
+    }
+    if (resolved.dirUri === '') {
+      return { ok: false, message: resolved.errorMsg !== '' ? resolved.errorMsg : '授权下载目录失败，请重试' };
+    }
+
+    let dstPath: string = ImageSaveHelper.resolveUniqueDownloadFilePath(resolved.dirUri, fileName);
+    let wrote: boolean = await ImageSaveHelper.writeBufferToLocalPath(dstPath, data);
+    if (!wrote && hadCachedDir) {
+      PrefsStore.saveImageDownloadDirUri('');
+      resolved = await ImageSaveHelper.resolveDownloadDirUri(context, true);
+      if (resolved.canceled) {
+        return {
+          ok: false,
+          canceled: true,
+          message: resolved.errorMsg !== '' ? resolved.errorMsg : '已取消保存'
+        };
+      }
+      if (resolved.dirUri !== '') {
+        dstPath = ImageSaveHelper.resolveUniqueDownloadFilePath(resolved.dirUri, fileName);
+        wrote = await ImageSaveHelper.writeBufferToLocalPath(dstPath, data);
+      }
+    }
+    if (wrote) {
+      return {
+        ok: true,
+        message: buildSingleImageSaveSuccessMessage('下载目录（文件管理 → 下载）')
+      };
+    }
+    return { ok: false, message: '保存至下载目录失败，请重试' };
+  }
+
+  /**
+   * 下载远程原图并调用系统 DocumentViewPicker 让用户自选保存目录与文件名。
+   */
+  static async saveToDocumentPicker(
+    context: common.UIAbilityContext,
+    rawUrl: string
+  ): Promise<ImageSaveResult> {
+    if (rawUrl.trim() === '') {
+      return { ok: false, message: '图片地址无效' };
+    }
+    const dl: DownloadedImage | null = await ImageSaveHelper.downloadImage(rawUrl);
+    if (dl === null) {
+      return { ok: false, message: '图片下载失败，请检查网络后重试' };
+    }
+    const payload: DownloadedImage = await ImageSaveHelper.preparePayload(dl);
+    return await ImageSaveHelper.saveBufferToDocumentPicker(context, payload.data, payload.ext);
+  }
+
+  /**
+   * 下载远程原图并直接保存至鸿蒙零权限下载目录 Download/<包名>/。
+   */
+  static async saveToDownloadDir(
+    context: common.UIAbilityContext,
+    rawUrl: string
+  ): Promise<ImageSaveResult> {
+    if (rawUrl.trim() === '') {
+      return { ok: false, message: '图片地址无效' };
+    }
+    const dl: DownloadedImage | null = await ImageSaveHelper.downloadImage(rawUrl);
+    if (dl === null) {
+      return { ok: false, message: '图片下载失败，请检查网络后重试' };
+    }
+    const payload: DownloadedImage = await ImageSaveHelper.preparePayload(dl);
+    return await ImageSaveHelper.saveBufferToDownloadDir(context, payload.data, payload.ext);
+  }
+
+  /**
+   * 批量下载全部原图并通过系统 DocumentViewPicker 一次性自选目标文件夹落盘。
+   */
+  static async saveBatchToDocumentPicker(
+    context: common.UIAbilityContext,
+    rawUrls: string[],
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<ImageBatchSaveResult> {
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: 0,
+        totalCount: 0,
+        message: '图片地址无效'
+      };
+    }
+    const batchTs: number = Date.now();
+    const batchId: string = String(batchTs);
+    let tempPaths: string[] = [];
+    try {
+      const outcome: BatchStageOutcome = await ImageSaveHelper.stageBatchImagesToTemp(
+        context,
+        urls,
+        batchId,
+        onProgress
+      );
+      tempPaths = outcome.tempPaths;
+      if (outcome.staged.length === 0) {
+        return {
+          ok: false,
+          canceled: false,
+          savedCount: 0,
+          failedCount: urls.length,
+          totalCount: urls.length,
+          message: '图片下载失败，请检查网络后重试'
+        };
+      }
+
+      if (onProgress !== undefined) {
+        onProgress({ phase: 'save', completed: 0, total: urls.length });
+      }
+
+      let savedCount: number = 0;
+      let failedCount: number = outcome.failedCount;
+      let canceled: boolean = false;
+      let targetLabel: string = '所选文件夹';
+      const chunks: StagedTempImage[][] = chunkImageBatch(outcome.staged, IMAGE_PICKER_BATCH_MAX);
+      let globalIdx: number = 0;
+
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        const chunk: StagedTempImage[] = chunks[cIdx];
+        const fileNames: string[] = [];
+        for (let i = 0; i < chunk.length; i++) {
+          fileNames.push(buildImageSaveFileName(chunk[i].ext, batchTs, globalIdx, outcome.staged.length));
+          globalIdx += 1;
+        }
+        const singleExt: string = chunk.length === 1 ? chunk[0].ext : '';
+        const pickRes: PickerSaveAttemptResult = await ImageSaveHelper.pickSaveUris(context, fileNames, singleExt);
+        if (pickRes.canceled) {
+          canceled = true;
+          break;
+        }
+        if (pickRes.uris.length === 0) {
+          failedCount += chunk.length;
+          continue;
+        }
+        const folderName: string = extractReadableFolderName(pickRes.uris[0], true);
+        if (folderName !== '') {
+          targetLabel = '「' + folderName + '」文件夹';
+        }
+        for (let i = 0; i < chunk.length; i++) {
+          const dstUri: string = i < pickRes.uris.length ? pickRes.uris[i] : '';
+          if (dstUri === '') {
+            failedCount += 1;
+            continue;
+          }
+          const copied: boolean = await ImageSaveHelper.copyLocalFileToDocUri(chunk[i].tempPath, dstUri);
+          if (copied) {
+            savedCount += 1;
+          } else {
+            failedCount += 1;
+          }
+          if (onProgress !== undefined) {
+            onProgress({ phase: 'save', completed: savedCount, total: urls.length });
+          }
+        }
+      }
+
+      const ok: boolean = savedCount > 0;
+      return {
+        ok: ok,
+        canceled: !ok && canceled,
+        savedCount: savedCount,
+        failedCount: failedCount,
+        totalCount: urls.length,
+        message: buildBatchImageSaveSummaryForTarget(savedCount, failedCount, urls.length, !ok && canceled, targetLabel)
+      };
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE batch picker unexpected err=' + String(e));
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: urls.length,
+        totalCount: urls.length,
+        message: '保存原图失败，请稍后重试'
+      };
+    } finally {
+      ImageSaveHelper.cleanupTempPaths(tempPaths);
+    }
+  }
+
+  /**
+   * 批量下载全部原图并直接写入鸿蒙零权限持久化下载目录 Download/<包名>/。
+   */
+  static async saveBatchToDownloadDir(
+    context: common.UIAbilityContext,
+    rawUrls: string[],
+    onProgress?: (p: ImageBatchSaveProgress) => void
+  ): Promise<ImageBatchSaveResult> {
+    const urls: string[] = normalizeBatchImageUrls(rawUrls);
+    if (urls.length === 0) {
+      return {
+        ok: false,
+        canceled: false,
+        savedCount: 0,
+        failedCount: 0,
+        totalCount: 0,
+        message: '图片地址无效'
+      };
+    }
+    const batchTs: number = Date.now();
+    const batchId: string = String(batchTs);
+    let tempPaths: string[] = [];
+    try {
+      const outcome: BatchStageOutcome = await ImageSaveHelper.stageBatchImagesToTemp(
+        context,
+        urls,
+        batchId,
+        onProgress
+      );
+      tempPaths = outcome.tempPaths;
+      if (outcome.staged.length === 0) {
+        return {
+          ok: false,
+          canceled: false,
+          savedCount: 0,
+          failedCount: urls.length,
+          totalCount: urls.length,
+          message: '图片下载失败，请检查网络后重试'
+        };
+      }
+
+      const hadCachedDir: boolean = PrefsStore.loadImageDownloadDirUri() !== '';
+      let resolved: DownloadDirResolveResult = await ImageSaveHelper.resolveDownloadDirUri(context, false);
+      if (resolved.canceled) {
+        return {
+          ok: false,
+          canceled: true,
+          savedCount: 0,
+          failedCount: outcome.failedCount,
+          totalCount: urls.length,
+          message: resolved.errorMsg !== '' ? resolved.errorMsg : '已取消保存'
+        };
+      }
+      if (resolved.dirUri === '') {
+        return {
+          ok: false,
+          canceled: false,
+          savedCount: 0,
+          failedCount: urls.length,
+          totalCount: urls.length,
+          message: resolved.errorMsg !== '' ? resolved.errorMsg : '授权下载目录失败，请重试'
+        };
+      }
+
+      let dirUri: string = resolved.dirUri;
+      let savedCount: number = 0;
+      let failedCount: number = outcome.failedCount;
+      let reauthed: boolean = false;
+      if (onProgress !== undefined) {
+        onProgress({ phase: 'save', completed: 0, total: urls.length });
+      }
+
+      for (let i = 0; i < outcome.staged.length; i++) {
+        const item: StagedTempImage = outcome.staged[i];
+        const fileName: string = buildImageSaveFileName(item.ext, batchTs, i, outcome.staged.length);
+        let dstPath: string = ImageSaveHelper.resolveUniqueDownloadFilePath(dirUri, fileName);
+        let copied: boolean = await ImageSaveHelper.copyLocalFileToLocalPath(item.tempPath, dstPath);
+        if (!copied && hadCachedDir && !reauthed) {
+          reauthed = true;
+          PrefsStore.saveImageDownloadDirUri('');
+          const retryDir: DownloadDirResolveResult = await ImageSaveHelper.resolveDownloadDirUri(context, true);
+          if (retryDir.canceled) {
+            return {
+              ok: savedCount > 0,
+              canceled: savedCount === 0,
+              savedCount: savedCount,
+              failedCount: failedCount,
+              totalCount: urls.length,
+              message: buildBatchImageSaveSummaryForTarget(savedCount, failedCount, urls.length, savedCount === 0, '下载目录')
+            };
+          }
+          if (retryDir.dirUri !== '') {
+            dirUri = retryDir.dirUri;
+            dstPath = ImageSaveHelper.resolveUniqueDownloadFilePath(dirUri, fileName);
+            copied = await ImageSaveHelper.copyLocalFileToLocalPath(item.tempPath, dstPath);
+          }
+        }
+        if (copied) {
+          savedCount += 1;
+        } else {
+          failedCount += 1;
+        }
+        if (onProgress !== undefined) {
+          onProgress({ phase: 'save', completed: savedCount, total: urls.length });
+        }
+      }
+
+      const ok: boolean = savedCount > 0;
+      return {
+        ok: ok,
+        canceled: false,
+        savedCount: savedCount,
+        failedCount: failedCount,
+        totalCount: urls.length,
+        message: buildBatchImageSaveSummaryForTarget(savedCount, failedCount, urls.length, false, '下载目录')
+      };
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE batch download dir unexpected err=' + String(e));
       return {
         ok: false,
         canceled: false,

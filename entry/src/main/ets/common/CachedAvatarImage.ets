@@ -17,19 +17,18 @@ export struct CachedAvatarImage {
   @Prop officialVerify: number = -1;
   onTap?: () => void = undefined;
 
-  @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
-  @State private displaySrc: string = '';
-  private isLocalUri: boolean = false;
+  @State private asyncDisplaySrc: string = '';
+  @State private failedLocalUrl: string = '';
+  private asyncDisplayForUrl: string = '';
   private lastResolvedUrl: string = '';
   private reqSeq: number = 0;
   private disposed: boolean = false;
   private fallbackTimer: number = -1;
-  private localFailed: boolean = false;
 
   aboutToAppear(): void {
     this.disposed = false;
-    this.resolveAvatar();
+    this.resolveAvatarIfNeeded(false);
   }
 
   aboutToDisappear(): void {
@@ -49,64 +48,95 @@ export struct CachedAvatarImage {
     if (nextUrl === this.lastResolvedUrl) {
       return;
     }
+    this.clearFallbackTimer();
     const seq: number = ++this.reqSeq;
-    // 宿主 @Reusable 组件在 aboutToReuse 重建阶段同步更新 @Prop srcUrl 时，通过微任务提交 @State 更新，
-    // 规避 ArkUI `call markNeedUpdate in rebuild` 重入告警且在首帧合成前零延迟生效
+    // 本地内存/磁盘索引已命中时零微任务、零 @State 二次刷新，直接由 currentDisplaySrc() 在当前帧同步出图
+    if (nextUrl === '' || (this.failedLocalUrl !== nextUrl && AvatarCache.resolveLocal(nextUrl) !== '')) {
+      this.lastResolvedUrl = nextUrl;
+      return;
+    }
+    // 宿主 @Reusable 组件在 aboutToReuse 重建阶段同步更新 @Prop srcUrl 且未命中缓存时，通过微任务触发异步拉取，
+    // 规避 ArkUI `call markNeedUpdate in rebuild` 重入告警
     Promise.resolve().then(() => {
       if (!this.disposed && seq === this.reqSeq) {
-        this.resolveAvatar();
+        this.resolveAvatarIfNeeded(true);
       }
     });
   }
 
-  private resolveAvatar(): void {
+  private resolveAvatarIfNeeded(fromWatch: boolean): void {
     this.clearFallbackTimer();
     const seq: number = ++this.reqSeq;
-    this.localFailed = false;
     const url: string = this.srcUrl.trim();
     this.lastResolvedUrl = url;
     if (url === '') {
-      if (this.displaySrc !== '') {
-        this.displaySrc = '';
+      this.asyncDisplayForUrl = '';
+      if (this.asyncDisplaySrc !== '') {
+        this.asyncDisplaySrc = '';
       }
-      this.isLocalUri = false;
       return;
     }
-    const localUri: string = AvatarCache.resolveLocal(url);
-    if (localUri !== '') {
-      if (this.displaySrc !== localUri) {
-        this.displaySrc = localUri;
+    if (this.failedLocalUrl !== url) {
+      const localUri: string = AvatarCache.resolveLocal(url);
+      if (localUri !== '') {
+        if (fromWatch && this.asyncDisplayForUrl !== '') {
+          this.asyncDisplayForUrl = '';
+        }
+        return;
       }
-      this.isLocalUri = true;
+    } else {
       return;
     }
-    // 未命中磁盘缓存：先挂接 RCP 预取池（复用在途下载，不重复请求），弱网 900ms 未回落则兜底直连
-    if (this.displaySrc !== '') {
-      this.displaySrc = '';
+    // 未命中磁盘缓存：挂接 RCP 预取池（复用在途下载，不重复请求），弱网 900ms 未回落则兜底直连
+    this.asyncDisplayForUrl = url;
+    if (this.asyncDisplaySrc !== '') {
+      this.asyncDisplaySrc = '';
     }
-    this.isLocalUri = false;
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = -1;
-      if (!this.disposed && seq === this.reqSeq && this.displaySrc === '') {
-        this.displaySrc = url;
-        this.isLocalUri = false;
+      if (!this.disposed && seq === this.reqSeq && this.srcUrl.trim() === url && this.currentDisplaySrc() === '') {
+        this.asyncDisplayForUrl = url;
+        this.asyncDisplaySrc = url;
       }
     }, 900);
     void AvatarCache.ensure(url).then((uri: string) => {
       this.clearFallbackTimer();
-      if (this.disposed || seq !== this.reqSeq) {
+      if (this.disposed || seq !== this.reqSeq || this.srcUrl.trim() !== url) {
         return;
       }
-      if (uri !== '') {
-        if (this.displaySrc === '') {
-          this.displaySrc = uri;
-          this.isLocalUri = true;
-        }
-      } else if (this.displaySrc === '') {
-        this.displaySrc = url;
-        this.isLocalUri = false;
+      const nextSrc: string = uri !== '' ? uri : url;
+      if (this.asyncDisplayForUrl !== url || this.asyncDisplaySrc !== nextSrc) {
+        this.asyncDisplayForUrl = url;
+        this.asyncDisplaySrc = nextSrc;
       }
     });
+  }
+
+  private currentDisplaySrc(): string {
+    const url: string = this.srcUrl.trim();
+    if (url === '') {
+      return '';
+    }
+    if (this.failedLocalUrl === url) {
+      return url;
+    }
+    const localUri: string = AvatarCache.resolveLocal(url);
+    if (localUri !== '') {
+      return localUri;
+    }
+    return this.asyncDisplayForUrl === url ? this.asyncDisplaySrc : '';
+  }
+
+  private handleLocalAvatarError(): void {
+    const url: string = this.srcUrl.trim();
+    if (url === '' || this.failedLocalUrl === url) {
+      return;
+    }
+    const cur: string = this.currentDisplaySrc();
+    if (cur.startsWith('file://')) {
+      AvatarCache.invalidate(url);
+      this.failedLocalUrl = url;
+    }
   }
 
   private normalizedVerify(): number {
@@ -116,8 +146,8 @@ export struct CachedAvatarImage {
   build() {
     if (this.normalizedVerify() >= 0) {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        if (this.displaySrc !== '') {
-          Image(this.displaySrc)
+        if (this.currentDisplaySrc() !== '') {
+          Image(this.currentDisplaySrc())
             .width(this.avatarSize)
             .height(this.avatarSize)
             .borderRadius(this.avatarSize / 2)
@@ -126,12 +156,7 @@ export struct CachedAvatarImage {
             .syncLoad(false)
             .sourceSize({ width: 96, height: 96 })
             .onError(() => {
-              if (this.isLocalUri && !this.localFailed && this.srcUrl !== '') {
-                this.localFailed = true;
-                AvatarCache.invalidate(this.srcUrl);
-                this.isLocalUri = false;
-                this.displaySrc = this.srcUrl;
-              }
+              this.handleLocalAvatarError();
             })
         } else {
           Row()
@@ -154,8 +179,8 @@ export struct CachedAvatarImage {
           this.onTap();
         }
       })
-    } else if (this.displaySrc !== '') {
-      Image(this.displaySrc)
+    } else if (this.currentDisplaySrc() !== '') {
+      Image(this.currentDisplaySrc())
         .width(this.avatarSize)
         .height(this.avatarSize)
         .borderRadius(this.avatarSize / 2)
@@ -165,12 +190,7 @@ export struct CachedAvatarImage {
         .sourceSize({ width: 96, height: 96 })
         .flexShrink(0)
         .onError(() => {
-          if (this.isLocalUri && !this.localFailed && this.srcUrl !== '') {
-            this.localFailed = true;
-            AvatarCache.invalidate(this.srcUrl);
-            this.isLocalUri = false;
-            this.displaySrc = this.srcUrl;
-          }
+          this.handleLocalAvatarError();
         })
         .onClick(() => {
           if (this.onTap !== undefined) {

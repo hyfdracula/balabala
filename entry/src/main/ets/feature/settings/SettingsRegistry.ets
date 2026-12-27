@@ -123,6 +123,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'cache_save_gallery', title: '缓存后自动保存到图库', subtitle: '离线缓存视频完成后同步保存至系统图库，方便发送和分享' },
       { id: 'offline_play_list', title: '离线播放下方展开全部离线视频', subtitle: '播放离线缓存时下方直接展开全部离线列表自由切换，视频详情页从三点菜单进入' },
+      { id: 'image_save_location', title: '图片保存位置', subtitle: '支持默认存系统相册、每次自选文件夹或直存下载目录' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
       { id: 'exit_confirm', title: '退出应用二次确认', subtitle: '自由切换确认弹框、连续两次侧滑退出或直接退出' },
       { id: 'clear_cache', title: '清除缓存' },
@@ -781,6 +782,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'video_bgm',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_intro_collapse_chapters',
+    title: '详情页默认收起视频章节（点击单行就地展开）',
+    simpleTitle: '详情页默认收起视频章节',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '视频章节 章节 默认收起 收起章节 折叠章节 关闭章节 分段 章节分段 进度节点 挡眼 占屏 占空间 简介页 详情页 精简 折叠 展开',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'intro_collapse_chapters',
     basic: true,
     simpleId: 'play_settings'
   },
@@ -1640,6 +1653,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     anchorId: 'offline_play_list',
     basic: true,
     simpleId: 'offline_play_list'
+  },
+  {
+    id: 'sr_image_save_location',
+    title: '图片保存位置（系统相册 / 每次选择位置 / 下载目录）',
+    simpleTitle: '图片保存位置（自选保存目录）',
+    subtitle: '同步与通用 → 图片保存位置（大图保存与无弹幕视频截图通用）',
+    keywords: '图片 保存位置 保存路径 图片保存 另存为 另存位置 文件夹 自选目录 选择位置 选择保存位置 目录 路径 下载目录 Download 相册 图库 截图 无弹幕截图 文件选择器',
+    group: '同步与通用',
+    route: '__image_save_location__',
+    basic: true,
+    simpleId: 'image_save_location'
   },
   {
     id: 'sr_links_fav',

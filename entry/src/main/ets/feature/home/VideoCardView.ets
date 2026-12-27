@@ -104,6 +104,7 @@ export struct VideoCardView {
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
+  @State private popupArmed: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
   @State private latchedCoverSrc: string = '';
@@ -111,6 +112,25 @@ export struct VideoCardView {
   @State private heroCoverHidden: boolean = false;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
+  private popupArmTimer: number = -1;
+  private inReuseTransition: boolean = false;
+  private cachedPubTimeId: string = '';
+  private cachedPubTimeOn: boolean = false;
+  private cachedPubTimePub: number = -1;
+  private cachedPubTimeCols: number = -1;
+  private cachedPubTimeLarge: boolean = false;
+  private cachedPubTimeCompact: boolean = false;
+  private cachedPubTimeAllow: boolean = true;
+  private cachedPubTimeWinW: number = -1;
+  private cachedPubTimePlan: CoverPubTimePlan | null = null;
+  private cachedViewId: string = '';
+  private cachedViewOn: boolean = false;
+  private cachedViewCnt: number = -1;
+  private cachedViewCols: number = -1;
+  private cachedViewLarge: boolean = false;
+  private cachedViewCompact: boolean = false;
+  private cachedViewWinW: number = -1;
+  private cachedViewPlan: CoverViewCountPlan | null = null;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
@@ -122,12 +142,25 @@ export struct VideoCardView {
     }
   };
 
+  private clearPopupArmTimer(): void {
+    if (this.popupArmTimer >= 0) {
+      clearTimeout(this.popupArmTimer);
+      this.popupArmTimer = -1;
+    }
+  }
+
+  private clearPlanCaches(): void {
+    this.cachedPubTimePlan = null;
+    this.cachedViewPlan = null;
+  }
+
   aboutToAppear(): void {
     HeroTransition.registerSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.syncLatchedMedia(true);
   }
 
   aboutToReuse(params: Record<string, Object>): void {
+    this.inReuseTransition = true;
     const nextItem: VideoCardItem | undefined = params['item'] as VideoCardItem | undefined;
     if (nextItem !== undefined) {
       this.item = nextItem;
@@ -198,33 +231,59 @@ export struct VideoCardView {
     if (nextOnNotInterested !== undefined) {
       this.onNotInterested = nextOnNotInterested;
     }
-    this.menuOpen = false;
-    this.dislikeMenuOpen = false;
+    this.clearPopupArmTimer();
+    if (this.menuOpen) {
+      this.menuOpen = false;
+    }
+    if (this.dislikeMenuOpen) {
+      this.dislikeMenuOpen = false;
+    }
+    if (this.popupArmed) {
+      this.popupArmed = false;
+    }
     this.touchWarmed = false;
     this.lastLongPressAt = 0;
-    this.failedLocalCoverUrl = '';
-    this.failedLocalFaceUrl = '';
+    if (this.failedLocalCoverUrl !== '') {
+      this.failedLocalCoverUrl = '';
+    }
+    if (this.failedLocalFaceUrl !== '') {
+      this.failedLocalFaceUrl = '';
+    }
     this.boundCoverRemote = '';
     this.boundFaceRemote = '';
-    this.latchedCoverSrc = '';
-    this.latchedFaceSrc = '';
-    this.heroCoverHidden = false;
+    if (this.heroCoverHidden) {
+      this.heroCoverHidden = false;
+    }
+    this.clearPlanCaches();
+    this.inReuseTransition = false;
     this.syncLatchedMedia(true);
   }
 
   aboutToRecycle(): void {
-    this.menuOpen = false;
-    this.dislikeMenuOpen = false;
+    this.clearPopupArmTimer();
+    if (this.menuOpen) {
+      this.menuOpen = false;
+    }
+    if (this.dislikeMenuOpen) {
+      this.dislikeMenuOpen = false;
+    }
     this.touchWarmed = false;
-    this.heroCoverHidden = false;
+    if (this.heroCoverHidden) {
+      this.heroCoverHidden = false;
+    }
   }
 
   aboutToDisappear(): void {
+    this.clearPopupArmTimer();
     HeroTransition.unregisterSourceVisibility(this.heroCoverId, this.onHeroSourceVisChange);
     this.heroCoverHidden = false;
   }
 
   private onItemChange(): void {
+    if (this.inReuseTransition) {
+      return;
+    }
+    this.clearPlanCaches();
     this.syncLatchedMedia(false);
   }
 
@@ -232,16 +291,27 @@ export struct VideoCardView {
     const remoteCover: string = this.item.cover;
     if (remoteCover !== this.boundCoverRemote || (initial && this.latchedCoverSrc === '')) {
       this.boundCoverRemote = remoteCover;
-      this.latchedCoverSrc = (remoteCover === '' || this.failedLocalCoverUrl === remoteCover)
+      const nextCover: string = (remoteCover === '' || this.failedLocalCoverUrl === remoteCover)
         ? remoteCover
         : HomeRcmdCache.resolveCover(remoteCover);
+      if (this.latchedCoverSrc !== nextCover) {
+        this.latchedCoverSrc = nextCover;
+      }
     }
-    const remoteFace: string = this.item.ownerFace;
-    if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
-      this.boundFaceRemote = remoteFace;
-      this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
-        ? remoteFace
-        : HomeRcmdCache.resolveCover(remoteFace);
+    if (this.largeCover) {
+      const remoteFace: string = this.item.ownerFace;
+      if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
+        this.boundFaceRemote = remoteFace;
+        const nextFace: string = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
+          ? remoteFace
+          : HomeRcmdCache.resolveCover(remoteFace);
+        if (this.latchedFaceSrc !== nextFace) {
+          this.latchedFaceSrc = nextFace;
+        }
+      }
+    } else if (this.boundFaceRemote !== '' || this.latchedFaceSrc !== '') {
+      this.boundFaceRemote = '';
+      this.latchedFaceSrc = '';
     }
   }
 
@@ -353,32 +423,77 @@ export struct VideoCardView {
   }
 
   private coverPubTimePlan(): CoverPubTimePlan {
+    const effPub: number = this.effectivePubdate();
+    const isCompact: boolean = this.isCompactListCoverOverlay();
+    const roundedWinW: number = Math.round(this.winWidthVp);
+    if (this.cachedPubTimePlan !== null &&
+      this.cachedPubTimeId === this.item.id &&
+      this.cachedPubTimeOn === this.showCoverPubTime &&
+      this.cachedPubTimePub === effPub &&
+      this.cachedPubTimeCols === this.columns &&
+      this.cachedPubTimeLarge === this.largeCover &&
+      this.cachedPubTimeCompact === isCompact &&
+      this.cachedPubTimeAllow === this.allowCoverPubTime &&
+      this.cachedPubTimeWinW === roundedWinW) {
+      return this.cachedPubTimePlan;
+    }
     const coverW: number = this.columns === 1
       ? this.listCoverW()
       : (this.largeCover ? this.winWidthVp : Math.floor(this.winWidthVp / Math.max(1, this.columns)));
-    return resolveCoverPubTimePlan({
+    const plan: CoverPubTimePlan = resolveCoverPubTimePlan({
       enabled: this.showCoverPubTime,
-      pubdate: this.effectivePubdate(),
+      pubdate: effPub,
       isLive: this.item.isLive,
       allowCoverPubTime: this.allowCoverPubTime,
       coverWidthVp: coverW,
       compactGrid: this.columns >= 3,
-      isCompactCover: this.isCompactListCoverOverlay()
+      isCompactCover: isCompact
     });
+    this.cachedPubTimeId = this.item.id;
+    this.cachedPubTimeOn = this.showCoverPubTime;
+    this.cachedPubTimePub = effPub;
+    this.cachedPubTimeCols = this.columns;
+    this.cachedPubTimeLarge = this.largeCover;
+    this.cachedPubTimeCompact = isCompact;
+    this.cachedPubTimeAllow = this.allowCoverPubTime;
+    this.cachedPubTimeWinW = roundedWinW;
+    this.cachedPubTimePlan = plan;
+    return plan;
   }
 
   private coverViewCountPlan(): CoverViewCountPlan {
+    const isCompact: boolean = this.isCompactListCoverOverlay();
+    const roundedWinW: number = Math.round(this.winWidthVp);
+    if (this.cachedViewPlan !== null &&
+      this.cachedViewId === this.item.id &&
+      this.cachedViewOn === this.showCoverViewCount &&
+      this.cachedViewCnt === this.item.viewCount &&
+      this.cachedViewCols === this.columns &&
+      this.cachedViewLarge === this.largeCover &&
+      this.cachedViewCompact === isCompact &&
+      this.cachedViewWinW === roundedWinW) {
+      return this.cachedViewPlan;
+    }
     const coverW: number = this.columns === 1
       ? this.listCoverW()
       : (this.largeCover ? this.winWidthVp : Math.floor(this.winWidthVp / Math.max(1, this.columns)));
-    return resolveCoverViewCountPlan({
+    const plan: CoverViewCountPlan = resolveCoverViewCountPlan({
       enabled: this.showCoverViewCount,
       viewCount: this.item.viewCount,
       isLive: this.item.isLive,
       coverWidthVp: coverW,
       compactGrid: this.columns >= 3,
-      isCompactCover: this.isCompactListCoverOverlay()
+      isCompactCover: isCompact
     });
+    this.cachedViewId = this.item.id;
+    this.cachedViewOn = this.showCoverViewCount;
+    this.cachedViewCnt = this.item.viewCount;
+    this.cachedViewCols = this.columns;
+    this.cachedViewLarge = this.largeCover;
+    this.cachedViewCompact = isCompact;
+    this.cachedViewWinW = roundedWinW;
+    this.cachedViewPlan = plan;
+    return plan;
   }
 
   private showCoverDanmaku(): boolean {
@@ -592,42 +707,67 @@ export struct VideoCardView {
 
   @Builder
   cardBottomMoreBtn(compact: boolean) {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-        .fontSize(compact ? 11.5 : 13.5)
-        .maxFontScale(1.15)
-        .fontColor([this.pal.dim2])
-    }
-    .width(compact ? 20 : 24)
-    .height(compact ? 20 : 22)
-    .borderRadius(Tokens.rSm)
-    .flexShrink(0)
-    .accessibilityText('更多操作')
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
-    .onClick(() => {
-      Haptics.tap();
-      this.dislikeMenuOpen = false;
-      this.menuOpen = true;
-    })
-    .bindPopup(
-      this.menuOpen,
-      Mat.popupOpts(
-        this.hdsOn,
-        () => {
-          this.moreMenuBuilder();
-        },
-        Placement.BottomRight,
-        { x: 0, y: 4 },
-        (visible: boolean) => {
-          this.menuOpen = visible;
-          if (!visible) {
-            this.dislikeMenuOpen = false;
-          }
-        },
-        16,
-        Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
+    if (this.popupArmed) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+          .fontSize(compact ? 11.5 : 13.5)
+          .maxFontScale(1.15)
+          .fontColor([this.pal.dim2])
+      }
+      .width(compact ? 20 : 24)
+      .height(compact ? 20 : 22)
+      .borderRadius(Tokens.rSm)
+      .flexShrink(0)
+      .accessibilityText('更多操作')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        Haptics.tap();
+        this.dislikeMenuOpen = false;
+        this.menuOpen = true;
+      })
+      .bindPopup(
+        this.menuOpen,
+        Mat.popupOpts(
+          this.hdsOn,
+          () => {
+            this.moreMenuBuilder();
+          },
+          Placement.BottomRight,
+          { x: 0, y: 4 },
+          (visible: boolean) => {
+            this.menuOpen = visible;
+            if (!visible) {
+              this.dislikeMenuOpen = false;
+            }
+          },
+          16,
+          Motion.popupMenuTransition(this.motionMode, true, this.animationSpeed)
+        )
       )
-    )
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+          .fontSize(compact ? 11.5 : 13.5)
+          .maxFontScale(1.15)
+          .fontColor([this.pal.dim2])
+      }
+      .width(compact ? 20 : 24)
+      .height(compact ? 20 : 22)
+      .borderRadius(Tokens.rSm)
+      .flexShrink(0)
+      .accessibilityText('更多操作')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+      .onClick(() => {
+        Haptics.tap();
+        this.dislikeMenuOpen = false;
+        this.popupArmed = true;
+        this.clearPopupArmTimer();
+        this.popupArmTimer = setTimeout(() => {
+          this.popupArmTimer = -1;
+          this.menuOpen = true;
+        }, 16);
+      })
+    }
   }
 
   @Builder
