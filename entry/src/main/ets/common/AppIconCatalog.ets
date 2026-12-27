@@ -1,7 +1,7 @@
 /**
  * 应用桌面图标目录与组合解析器（单一真源）：
  * - 基于 HarmonyOS API 26 原生分层图标（app.json5 alternateIcons + bundleManager.setAlternateIcon）；
- * - 完整保留历史图标 ID（'' / 'dark_bala' / 'tv_pink'），并扩展 6 款前景样式 × 10 款背景配色共 60 种原生分层桌面图标（含纯线条单色风格）；
+ * - 完整保留历史图标 ID（'' / 'dark_bala' / 'tv_pink'），并扩展 7 款前景样式 × 10 款背景配色共 70 种原生分层桌面图标（含纯线条单色与白框手绘字标风格）；
  * - 预览直接复用真实分层背景图 + 透明前景图叠加渲染，确保应用内预览与系统桌面呈现严格一致。
  */
 
@@ -46,7 +46,8 @@ export const ICON_STYLES: IconStyleSpec[] = [
   { id: 'bala_tv', name: '萌趣 Bala', desc: '双框柔光电视字标' },
   { id: 'bala_word', name: '潮酷字标', desc: '双行几何潮牌排版' },
   { id: 'minimal_play', name: '极简播片', desc: '无天线极简方框标' },
-  { id: 'line_mono', name: '纯线单色', desc: '极简空心细线电视' }
+  { id: 'line_mono', name: '纯线单色', desc: '极简空心细线电视' },
+  { id: 'bili_box', name: '白框字标', desc: '白框双行手绘字标' }
 ];
 
 export const ICON_BGS: IconBgSpec[] = [
@@ -66,6 +67,7 @@ export const CURATED_ICON_PRESETS: IconPresetSpec[] = [
   { iconName: '', styleId: 'play_tv', bgId: 'pink', title: '经典默认', subtitle: '珊瑚粉播放电视', tag: '默认' },
   { iconName: 'dark_bala', styleId: 'bala_word', bgId: 'dark', title: '暗黑 Bala', subtitle: '曜石黑双色字标', tag: '暗夜' },
   { iconName: 'tv_pink', styleId: 'bala_tv', bgId: 'pink', title: '萌粉电视', subtitle: '柔光 Bala 粉框', tag: '人气' },
+  { iconName: 'ico_bili_box_pink', styleId: 'bili_box', bgId: 'pink', title: '粉框 Bala', subtitle: '白框双行手绘字标', tag: '新款' },
   { iconName: 'ico_play_tv_white', styleId: 'play_tv', bgId: 'white', title: '极简纯白', subtitle: '珠光白珊瑚粉标', tag: '极简' },
   { iconName: 'ico_play_tv_dark', styleId: 'play_tv', bgId: 'dark', title: '暗夜霓虹', subtitle: '曜石黑霓虹粉标', tag: '深色' },
   { iconName: 'ico_cute_tv_pink', styleId: 'cute_tv', bgId: 'pink', title: '呆萌颜文字', subtitle: '经典开心小电视', tag: '趣味' },
@@ -285,6 +287,12 @@ export class AppIconCatalog {
         return $r('app.media.ico_fg_line_mono_onlight');
       }
       return $r('app.media.ico_fg_line_mono_white');
+    }
+    if (styleId === 'bili_box') {
+      if (bgId === 'white') {
+        return $r('app.media.ico_fg_bili_box_onlight');
+      }
+      return $r('app.media.ico_fg_bili_box_white');
     }
     // minimal_play
     if (bgId === 'white') {

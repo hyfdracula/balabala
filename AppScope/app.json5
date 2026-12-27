@@ -244,6 +244,46 @@
       {
         "name": "ico_line_mono_slate",
         "icon": "$media:layered_ico_line_mono_slate"
+      },
+      {
+        "name": "ico_bili_box_pink",
+        "icon": "$media:layered_ico_bili_box_pink"
+      },
+      {
+        "name": "ico_bili_box_dark",
+        "icon": "$media:layered_ico_bili_box_dark"
+      },
+      {
+        "name": "ico_bili_box_white",
+        "icon": "$media:layered_ico_bili_box_white"
+      },
+      {
+        "name": "ico_bili_box_blue",
+        "icon": "$media:layered_ico_bili_box_blue"
+      },
+      {
+        "name": "ico_bili_box_emerald",
+        "icon": "$media:layered_ico_bili_box_emerald"
+      },
+      {
+        "name": "ico_bili_box_amber",
+        "icon": "$media:layered_ico_bili_box_amber"
+      },
+      {
+        "name": "ico_bili_box_violet",
+        "icon": "$media:layered_ico_bili_box_violet"
+      },
+      {
+        "name": "ico_bili_box_crimson",
+        "icon": "$media:layered_ico_bili_box_crimson"
+      },
+      {
+        "name": "ico_bili_box_cyan",
+        "icon": "$media:layered_ico_bili_box_cyan"
+      },
+      {
+        "name": "ico_bili_box_slate",
+        "icon": "$media:layered_ico_bili_box_slate"
       }
     ]
   }

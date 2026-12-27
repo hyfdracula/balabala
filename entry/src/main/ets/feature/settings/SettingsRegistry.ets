@@ -75,7 +75,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、卡片与信息区样式、顶栏底栏与触感' },
       { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、分区域光感开关、顶部栏遮罩样式、搜索与播放页光感、动效（功耗相关）' },
-      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 60 款样式配色自由定制（含纯线单色）' },
+      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 70 款样式配色自由定制（含白框字标与纯线单色）' },
       { id: 'desktop_widget', title: '桌面小卡片', subtitle: '鸿蒙原生桌面服务卡片（哔哩推荐 2×2/2×4/4×4 与快捷直达 2×2/2×4）' }
     ]
   },
@@ -358,9 +358,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_app_icon',
-    title: '应用图标与启动画面图标（精选预设 / 60 款定制 / 纯线单色 / 启动图标跟随桌面）',
+    title: '应用图标与启动画面图标（精选预设 / 70 款定制 / 白框字标 / 纯线单色 / 启动图标跟随桌面）',
     subtitle: '外观与显示 → 应用图标',
-    keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 纯线条 纯线 线条 单色 线稿 素白线稿 暗夜线稿 石墨线稿 黑白 极简线稿 60款 图标 启动图标 启动页图标 启动画面 开屏图标 跟随桌面 跟随桌面图标 主题图标 关闭启动页 跳过启动页 直接进主页',
+    keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 纯线条 纯线 线条 单色 线稿 素白线稿 暗夜线稿 石墨线稿 黑白 极简线稿 白框 白框字标 粉框Bala 手绘 70款 60款 图标 启动图标 启动页图标 启动画面 开屏图标 跟随桌面 跟随桌面图标 主题图标 关闭启动页 跳过启动页 直接进主页',
     group: '外观与显示',
     route: 'settings_icon',
     basic: true,

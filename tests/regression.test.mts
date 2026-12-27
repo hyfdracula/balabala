@@ -47745,7 +47745,7 @@ describe('Suite 246: Launch Icon Follow Desktop Custom Icon & System Theme Sync 
       }
     }
     assert.equal(checkedCount, AppIconCatalog.TOTAL_COMBINATIONS);
-    assert.equal(checkedCount, 60);
+    assert.equal(checkedCount, 70);
   });
 
   it('arbitrates cold-launch splash visibility, icon source plans, multi-device geometry & timing (#629)', () => {
@@ -48656,17 +48656,21 @@ describe('Suite 251: Vertical Mode & Swipe-Down Fullscreen Discoverability, Natu
 // Suite 252: Pure Line-Art Monochrome App Icon Style (line_mono), 60 Combos, 12 Presets & #629 Coexistence (#637)
 // ============================================================================
 describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets & #629 Launch-Splash Coexistence (#637)', () => {
-  it('registers line_mono style across 10 backgrounds (60 total combos) and 12 curated presets with symmetric round-trip parsing', () => {
-    assert.equal(ICON_STYLES.length, 6);
+  it('registers line_mono and bili_box styles across 10 backgrounds (70 total combos) and 13 curated presets with symmetric round-trip parsing', () => {
+    assert.equal(ICON_STYLES.length, 7);
     assert.equal(ICON_BGS.length, 10);
-    assert.equal(AppIconCatalog.TOTAL_COMBINATIONS, 60);
-    assert.equal(CURATED_ICON_PRESETS.length, 12);
+    assert.equal(AppIconCatalog.TOTAL_COMBINATIONS, 70);
+    assert.equal(CURATED_ICON_PRESETS.length, 13);
 
     assert.equal(AppIconCatalog.isValidStyle('line_mono'), true);
     assert.equal(AppIconCatalog.styleNameOf('line_mono'), '纯线单色');
     assert.equal(AppIconCatalog.iconNameOf('line_mono', 'white'), 'ico_line_mono_white');
     assert.equal(AppIconCatalog.iconNameOf('line_mono', 'dark'), 'ico_line_mono_dark');
     assert.equal(AppIconCatalog.iconNameOf('line_mono', 'pink'), 'ico_line_mono_pink');
+    assert.equal(AppIconCatalog.isValidStyle('bili_box'), true);
+    assert.equal(AppIconCatalog.styleNameOf('bili_box'), '白框字标');
+    assert.equal(AppIconCatalog.iconNameOf('bili_box', 'pink'), 'ico_bili_box_pink');
+    assert.equal(AppIconCatalog.iconNameOf('bili_box', 'white'), 'ico_bili_box_white');
 
     const seenNames = new Set<string>();
     for (const st of ICON_STYLES) {
@@ -48679,7 +48683,7 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
         assert.equal(parsed.bgId, bg.id, 'round-trip bg mismatch for ' + iconName);
       }
     }
-    assert.equal(seenNames.size, 60);
+    assert.equal(seenNames.size, 70);
 
     const monoPresets = CURATED_ICON_PRESETS.filter((p) => p.styleId === 'line_mono');
     assert.equal(monoPresets.length, 3);
@@ -48687,6 +48691,11 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
       monoPresets.map((p) => p.iconName),
       ['ico_line_mono_white', 'ico_line_mono_dark', 'ico_line_mono_slate']
     );
+    const boxPresets = CURATED_ICON_PRESETS.filter((p) => p.styleId === 'bili_box');
+    assert.equal(boxPresets.length, 1);
+    assert.equal(boxPresets[0].iconName, 'ico_bili_box_pink');
+    assert.equal(AppIconCatalog.displayNameOf('ico_bili_box_pink'), '粉框 Bala');
+    assert.equal(AppIconCatalog.displayNameOf('ico_bili_box_blue'), '白框字标 · 晴空蓝');
     assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_white'), '素白线稿');
     assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_dark'), '暗夜线稿');
     assert.equal(AppIconCatalog.displayNameOf('ico_line_mono_slate'), '石墨线稿');
@@ -48738,7 +48747,7 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
     }
 
     const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    for (const fgFile of ['ico_fg_line_mono_onlight.png', 'ico_fg_line_mono_white.png']) {
+    for (const fgFile of ['ico_fg_line_mono_onlight.png', 'ico_fg_line_mono_white.png', 'ico_fg_bili_box_onlight.png', 'ico_fg_bili_box_white.png']) {
       const p = path.join(mediaDir, fgFile);
       assert.equal(fs.existsSync(p), true, 'missing foreground PNG: ' + fgFile);
       const buf = fs.readFileSync(p);
@@ -48746,6 +48755,23 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
       assert.equal(buf.readUInt32BE(16), 512, 'PNG width must be 512: ' + fgFile);
       assert.equal(buf.readUInt32BE(20), 512, 'PNG height must be 512: ' + fgFile);
       assert.equal(buf[25], 6, 'PNG must be RGBA (colorType 6): ' + fgFile);
+    }
+
+    for (const bg of ICON_BGS) {
+      const iconName = AppIconCatalog.iconNameOf('bili_box', bg.id);
+      const layeredName = 'layered_' + iconName;
+      assert.equal(altMap.get(iconName), '$media:' + layeredName, 'missing app.json5 entry for ' + iconName);
+      const jsonPath = path.join(mediaDir, layeredName + '.json');
+      assert.equal(fs.existsSync(jsonPath), true, 'missing layered JSON: ' + layeredName + '.json');
+      const layered = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      const body = layered['layered-image'];
+      assert.ok(body, 'invalid layered-image object in ' + layeredName);
+      assert.equal(body.background, expectedBgMedia[bg.id], 'wrong background in ' + layeredName);
+      assert.equal(
+        body.foreground,
+        bg.id === 'white' ? '$media:ico_fg_bili_box_onlight' : '$media:ico_fg_bili_box_white',
+        'wrong foreground in ' + layeredName
+      );
     }
   });
 
@@ -48773,7 +48799,10 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
 
     assert.equal(appearSrc.includes("AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制'"), true);
     assert.equal(settingsSrc.includes("AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制'"), true);
-    assert.equal(regSrc.includes('60 款'), true);
+    assert.equal(iconCatalogSrc.includes("id: 'bili_box'"), true);
+    assert.equal(iconCatalogSrc.includes('ico_fg_bili_box_onlight'), true);
+    assert.equal(iconCatalogSrc.includes('ico_fg_bili_box_white'), true);
+    assert.equal(regSrc.includes('70 款'), true);
     assert.equal(regSrc.includes('启动画面图标'), true);
 
     const iconEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_app_icon');
@@ -48781,6 +48810,8 @@ describe('Suite 252: Pure Line-Art Monochrome App Icon Style, 60 Layered Assets 
     assert.ok(matchSettingsSearchRank(iconEntry!, '纯线条', false, false) > 0);
     assert.ok(matchSettingsSearchRank(iconEntry!, '单色', false, false) > 0);
     assert.ok(matchSettingsSearchRank(iconEntry!, '线稿', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(iconEntry!, '白框', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(iconEntry!, '手绘', false, false) > 0);
     assert.ok(matchSettingsSearchRank(iconEntry!, '启动画面图标', false, false) > 0);
 
     const emojiRe = /[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/;
