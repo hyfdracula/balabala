@@ -275,6 +275,7 @@ import {
   LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP,
   resolveLongPressHudAutoHideDelayMs
 } from '../player/PlayerLongPressHudPolicy';
+import { shouldDeferBackgroundSyncDuringLongPress } from '../player/PlayerLandscapeDeskRules';
 import { PlayerPortraitToLandscapeOverlay } from '../player/PlayerFsOrientPill';
 import { playerResolveInitialAudioOnlyMode } from '../player/PlayerAudioModeRules';
 import {
@@ -2186,8 +2187,10 @@ export struct StoryPage {
             this.ensureStoryDanmakuForMs(ms, this.sessionSeq);
           }
           if (this.pageActive && !this.isSeeking && !this.isPanSeeking) {
-            this.maybeTickStoryHistory(itemId, ms);
-            this.syncActiveContinuePlay(ms, false);
+            if (!shouldDeferBackgroundSyncDuringLongPress(this.gestureHud.longPressBoosting, false)) {
+              this.maybeTickStoryHistory(itemId, ms);
+              this.syncActiveContinuePlay(ms, false);
+            }
             if (!this.heroActive) {
               this.checkStorySponsorAtMs(ms, false);
             }
@@ -2198,7 +2201,7 @@ export struct StoryPage {
           }
           if (!this.isSeeking && !this.isPanSeeking) {
             const nowTs: number = Date.now();
-            const minGapMs: number = this.pureImmersiveMode ? 500 : (this.gestureHud.longPressBoosting ? 250 : 0);
+            const minGapMs: number = this.pureImmersiveMode ? 500 : (this.gestureHud.longPressBoosting ? 500 : 0);
             if (minGapMs <= 0 || (nowTs - this.lastUiTimeSyncTs) >= minGapMs) {
               this.lastUiTimeSyncTs = nowTs;
               this.currentMs = ms;
@@ -8326,7 +8329,7 @@ export struct StoryPage {
                             this.storySpeedUnlockModeNow(),
                             cfg.longPressSlideUpLock
                           );
-                          this.gestureHud.longPressDragOffsetY = vertRes.dragOffsetY;
+                          this.gestureHud.setLongPressDragOffsetY(vertRes.dragOffsetY);
                           if (swipeUnlock) {
                             if (vertRes.armed !== this.gestureHud.longPressUnlockArmed) {
                               this.gestureHud.longPressUnlockArmed = vertRes.armed;
@@ -8465,6 +8468,10 @@ export struct StoryPage {
                             const liveMs: number = this.dmHitBridge.getTimeMs();
                             if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
                               this.currentMs = liveMs;
+                              if (this.pageActive && this.activeSlotId !== '') {
+                                this.maybeTickStoryHistory(this.activeSlotId, liveMs);
+                                this.syncActiveContinuePlay(liveMs, false);
+                              }
                             }
                           }
                         })
@@ -8493,6 +8500,10 @@ export struct StoryPage {
                             const liveMs: number = this.dmHitBridge.getTimeMs();
                             if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
                               this.currentMs = liveMs;
+                              if (this.pageActive && this.activeSlotId !== '') {
+                                this.maybeTickStoryHistory(this.activeSlotId, liveMs);
+                                this.syncActiveContinuePlay(liveMs, false);
+                              }
                             }
                           }
                         }),

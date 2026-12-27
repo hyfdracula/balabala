@@ -106,8 +106,7 @@ import {
   shouldAllowIntroDescBodyTapExpand,
   shouldAllowIntroHeaderTapToggle,
   shouldEnableIntroDescCopy,
-  shouldEnableIntroTitleCopy,
-  shouldShowIntroDescCopyBar
+  shouldEnableIntroTitleCopy
 } from './PlayerIntroDescCopyRules';
 import { PlayerPanelDataStore } from './PlayerPanelDataStore';
 import { resolvePlayerListCachedCount } from './PlayerPipSessionStore';
@@ -1526,119 +1525,50 @@ export struct PlayerIntroTabView {
           })
 
           if (this.hasDetail && this.desc !== '') {
-            Column({ space: 6 }) {
-              Column() {
-                RichEmoteText({
-                  content: this.desc,
-                  fontSizeVal: Tokens.fsCaption,
-                  fontColorVal: this.pal.dim,
-                  lineHeightVal: 19,
-                  maxLinesVal: resolveIntroDescMaxLines(this.descExpanded),
-                  enableLinks: true,
-                  copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc),
-                  copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL,
-                  copyAllMenuId: INTRO_DESC_COPY_ALL_MENU_ID,
-                  closeSelectionRev: this.descCloseSelectionRev,
-                  onSelectionActiveChange: (active: boolean) => {
-                    this.handleIntroDescSelectionChange(active);
-                  },
-                  onCopyText: (copied: string) => {
-                    this.handleIntroDescPartialCopied(copied);
-                  },
-                  onCopyAllText: () => {
-                    this.copyFullIntroDesc();
-                  },
-                  onLinkClick: (link: CommentJumpLink) => {
-                    markIntroDescLinkTap(this.descCopyGuard, Date.now());
-                    this.onOpenDescLink(link);
-                  }
-                })
-                  .id('player_intro_desc_text')
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) {
-                  markIntroDescTouchDown(this.descCopyGuard);
+            Column() {
+              RichEmoteText({
+                content: this.desc,
+                fontSizeVal: Tokens.fsCaption,
+                fontColorVal: this.pal.dim,
+                lineHeightVal: 19,
+                maxLinesVal: resolveIntroDescMaxLines(this.descExpanded),
+                enableLinks: true,
+                copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc),
+                copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL,
+                copyAllMenuId: INTRO_DESC_COPY_ALL_MENU_ID,
+                closeSelectionRev: this.descCloseSelectionRev,
+                onSelectionActiveChange: (active: boolean) => {
+                  this.handleIntroDescSelectionChange(active);
+                },
+                onCopyText: (copied: string) => {
+                  this.handleIntroDescPartialCopied(copied);
+                },
+                onCopyAllText: () => {
+                  this.copyFullIntroDesc();
+                },
+                onLinkClick: (link: CommentJumpLink) => {
+                  markIntroDescLinkTap(this.descCopyGuard, Date.now());
+                  this.onOpenDescLink(link);
                 }
               })
-              .parallelGesture(
-                TapGesture({ count: 1, distanceThreshold: 12 })
-                  .onAction(() => {
-                    if (!shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
-                      return;
-                    }
-                    this.onToggleDescExpanded();
-                  })
-              )
-
-              if (shouldShowIntroDescCopyBar(this.hasDetail, this.desc, this.descExpanded)) {
-                Row({ space: 8 }) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.doc_text'))
-                      .fontSize(12)
-                      .fontColor([this.pal.accent])
-                    Text('复制简介')
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .maxLines(1)
-                  }
-                  .id('player_intro_copy_desc_btn')
-                  .accessibilityText('复制完整视频简介')
-                  .padding({ left: 9, right: 10, top: 4, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accentSoft)
-                  .alignItems(VerticalAlign.Center)
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.copyFullIntroDesc();
-                  })
-
-                  if (!this.isCompactSplit) {
-                    Text('长按正文可自由选字')
-                      .fontSize(11)
-                      .fontColor(this.pal.dim2)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .layoutWeight(1)
-                      .constraintSize({ minWidth: 0 })
-                  } else {
-                    Blank()
-                  }
-
-                  Row({ space: 2 }) {
-                    Text('收起')
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.dim)
-                      .maxLines(1)
-                    SymbolGlyph($r('sys.symbol.chevron_up'))
-                      .fontSize(11)
-                      .fontColor([this.pal.dim2])
-                  }
-                  .id('player_intro_collapse_desc_btn')
-                  .accessibilityText('收起视频简介')
-                  .padding({ left: 8, right: 7, top: 4, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.surface2)
-                  .alignItems(VerticalAlign.Center)
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.closeIntroDescSelection();
-                    this.onToggleDescExpanded();
-                  })
-                }
-                .id('player_intro_desc_action_bar')
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-                .padding({ top: 2 })
-              }
+                .id('player_intro_desc_text')
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                markIntroDescTouchDown(this.descCopyGuard);
+              }
+            })
+            .parallelGesture(
+              TapGesture({ count: 1, distanceThreshold: 12 })
+                .onAction(() => {
+                  if (!shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
+                    return;
+                  }
+                  this.onToggleDescExpanded();
+                })
+            )
           }
         }
         .width('100%')

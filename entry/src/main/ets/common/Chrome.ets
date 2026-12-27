@@ -483,6 +483,7 @@ export struct TopGradientBlurBackdrop {
   @Prop forceFeathered: boolean = false;
   @Prop stickyScrolled: boolean = true;
   @Prop edgeOnly: boolean = false;
+  @Prop suppressHeavyBlur: boolean = false;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
@@ -564,7 +565,7 @@ export struct TopGradientBlurBackdrop {
           .hitTestBehavior(HitTestMode.None)
       } else if (this.effectiveStyle() === 'dense_fog') {
         // 样式 3：浓雾玻璃遮罩（状态栏单层强柔焦 + 4 段浓渐变，覆盖胶囊下方 +6vp）
-        if (!this.windowRotating && this.denseFogBlur() !== undefined) {
+        if (!this.windowRotating && !this.suppressHeavyBlur && this.denseFogBlur() !== undefined) {
           Row()
             .width('100%')
             .height(FloatingBarSpec.denseFogBlurHeightVp(this.topInset, this.doubleRow, this.resolvedBackdropHeight()))
@@ -581,7 +582,7 @@ export struct TopGradientBlurBackdrop {
           .hitTestBehavior(HitTestMode.None)
       } else if (this.effectiveStyle() === 'compact_glass') {
         // 样式 4：紧凑单层柔焦玻璃（严格止步于胶囊底边，状态栏窄带轻柔焦 + 中度渐变）
-        if (!this.windowRotating && this.compactBlur() !== undefined) {
+        if (!this.windowRotating && !this.suppressHeavyBlur && this.compactBlur() !== undefined) {
           Row()
             .width('100%')
             .height(FloatingBarSpec.compactBlurHeightVp(this.topInset, this.resolvedBackdropHeight()))
@@ -599,7 +600,7 @@ export struct TopGradientBlurBackdrop {
       } else if (this.effectiveStyle() === 'sticky_frosted') {
         // 样式 6：滚动吸顶磨砂实栏（顶部透明，上滑平滑浮出全宽磨砂玻璃/主题实色 + 0.5vp 底边线）
         if (this.stickyScrolled) {
-          if (!this.windowRotating && this.stickyBlur() !== undefined) {
+          if (!this.windowRotating && !this.suppressHeavyBlur && this.stickyBlur() !== undefined) {
             Row()
               .width('100%')
               .height('100%')
@@ -645,8 +646,8 @@ export struct TopGradientBlurBackdrop {
           .hitTestBehavior(HitTestMode.None)
         }
 
-        // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次；旋转动画期暂缓双层离屏模糊重分配）
-        if (!this.windowRotating && this.coreBlurEffect() !== undefined) {
+        // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次；旋转与纯 GPU 缩放合成期暂缓双层离屏模糊重分配）
+        if (!this.windowRotating && !this.suppressHeavyBlur && this.coreBlurEffect() !== undefined) {
           Stack() {
             Column()
               .width('100%')

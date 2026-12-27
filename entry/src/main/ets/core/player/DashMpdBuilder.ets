@@ -19,6 +19,7 @@ import {
 } from './DolbyVisionPolicy';
 import {
   ByteSpan,
+  canEvictGlobalRollingTier,
   ChunkSpeedVerdict,
   computeMissingReadAheadSpans,
   evaluateChunkThroughput,
@@ -29,6 +30,7 @@ import {
   MPD_MIN_BUFFER_TIME_TAG,
   pickRoundRobinCandidates,
   planReadAheadSpans,
+  resolveGlobalRollingEvictionTier,
   resolveRollingCachePlan,
   RollingBlockMeta,
   RollingCachePlan,
@@ -36,6 +38,8 @@ import {
   shouldAbortDistantBlock,
   shouldAllowRollingReadAhead,
   shouldBreakSlowPrewarmWait,
+  shouldBypassRollingCacheForSidecarAudio,
+  shouldProactivelyPumpVideoReadAheadOnSpeedChange,
   shouldPromoteRollingForegroundSession
 } from './DashStreamCachePolicy';
 import { shouldResumeSerialAfterBtrYield } from './PlaybackTransport';
@@ -700,8 +704,27 @@ export class LocalMpdServer {
       return;
     }
     const sess: DashProxySession | undefined = this.sessions.get(sid);
-    if (sess !== undefined) {
-      sess.playbackSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    if (sess === undefined) {
+      return;
+    }
+    const prevSpeed: number = sess.playbackSpeed;
+    const nextSpeed: number = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    sess.playbackSpeed = nextSpeed;
+    // 进入 1.5x+ 高倍速瞬间立即为当前活跃视频轨扩容预读（6MB/2 worker -> 8MB/3 worker），消除进入长按后的首段缓冲缺口
+    if (shouldProactivelyPumpVideoReadAheadOnSpeedChange(prevSpeed, nextSpeed, sess.isStandaloneAudio) &&
+      sess.videoTargets.length > 0) {
+      let activeVideo: ProxyTrackTarget | null = null;
+      for (let i = 0; i < sess.videoTargets.length; i++) {
+        const vt: ProxyTrackTarget = sess.videoTargets[i];
+        if (vt.totalSize > 0 && vt.readAheadAnchor > 0 && vt.readAheadAnchor < vt.totalSize) {
+          if (activeVideo === null || vt.lastReadOffset >= activeVideo.lastReadOffset) {
+            activeVideo = vt;
+          }
+        }
+      }
+      if (activeVideo !== null) {
+        this.pumpRollingReadAhead(sid, sess, activeVideo, activeVideo.readAheadAnchor);
+      }
     }
   }
 
@@ -2914,37 +2937,39 @@ export class LocalMpdServer {
     }
 
     const globalCap: number = NetUtil.isCellular() ? GLOBAL_ROLLING_CACHE_CELL_BYTES : GLOBAL_ROLLING_CACHE_WIFI_BYTES;
+    const fgSid: number = this.resolveActiveRollingSessionId();
     let guard: number = 0;
     while (this.totalRollingBytes > globalCap && guard < 32) {
       guard += 1;
       let victimTarget: ProxyTrackTarget | null = null;
       let victimIdx: number = -1;
+      let bestTier: number = Number.MAX_SAFE_INTEGER;
       let oldestTs: number = Number.MAX_SAFE_INTEGER;
-      let foundNonCurrent: boolean = false;
-      const scanTarget = (t: ProxyTrackTarget, isOtherTrack: boolean): void => {
+      const scanTarget = (t: ProxyTrackTarget, isFgSession: boolean): void => {
+        const tier: number = resolveGlobalRollingEvictionTier(isFgSession, t.isAudio, t === target);
+        if (!canEvictGlobalRollingTier(target.isAudio, tier)) {
+          return;
+        }
         for (let i = 0; i < t.rollingBlocks.length; i++) {
           const b: RollingCacheBlock = t.rollingBlocks[i];
           if (b.activeReaders > 0 || (!b.done && !b.failed && !b.aborted)) {
             continue;
           }
-          if (isOtherTrack && !foundNonCurrent) {
-            foundNonCurrent = true;
-            oldestTs = b.lastAccessTs;
-            victimTarget = t;
-            victimIdx = i;
-          } else if (isOtherTrack === foundNonCurrent && b.lastAccessTs < oldestTs) {
+          if (tier < bestTier || (tier === bestTier && b.lastAccessTs < oldestTs)) {
+            bestTier = tier;
             oldestTs = b.lastAccessTs;
             victimTarget = t;
             victimIdx = i;
           }
         }
       };
-      this.sessions.forEach((s: DashProxySession) => {
+      this.sessions.forEach((s: DashProxySession, sId: number) => {
+        const isFgSession: boolean = fgSid > 0 && sId === fgSid;
         for (let i = 0; i < s.videoTargets.length; i++) {
-          scanTarget(s.videoTargets[i], s.videoTargets[i] !== target);
+          scanTarget(s.videoTargets[i], isFgSession);
         }
         if (s.audioTarget !== null) {
-          scanTarget(s.audioTarget, s.audioTarget !== target);
+          scanTarget(s.audioTarget, isFgSession);
         }
       });
       if (victimTarget === null || victimIdx < 0) {
@@ -5518,17 +5543,20 @@ export class LocalMpdServer {
           }
 
           if (sess !== undefined) {
-            const rollingHit: boolean = await this.tryServeViaRollingCache(
-              conn,
-              sid,
-              sess,
-              target,
-              rangeHdr,
-              isConnDead,
-              setActiveCancel
-            );
-            if (rollingHit) {
-              return;
+            const bypassRollingForSidecarAudio: boolean = shouldBypassRollingCacheForSidecarAudio(kind === 'a_proxy.m4s');
+            if (!bypassRollingForSidecarAudio) {
+              const rollingHit: boolean = await this.tryServeViaRollingCache(
+                conn,
+                sid,
+                sess,
+                target,
+                rangeHdr,
+                isConnDead,
+                setActiveCancel
+              );
+              if (rollingHit) {
+                return;
+              }
             }
             if (!sess.isStandaloneAudio && !target.isAudio && this.activeForegroundSid !== sid) {
               this.promoteRollingForegroundSession(sid);

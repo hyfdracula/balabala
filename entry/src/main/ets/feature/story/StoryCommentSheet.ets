@@ -112,6 +112,7 @@ import {
   buildLocalBlocklistSnapshot,
   buildSubDialogLocalSeed,
   buildSubReplyPreviewStateSig,
+  cloneCommentWithOwnerFlag,
   cloneCommentWithReplyDelta,
   CommentLikeMutation,
   CommentMergeResult,
@@ -122,6 +123,7 @@ import {
   formatSubDialogSubtitle,
   formatSubReplyContent,
   hasOwnerReplied,
+  insertPostedSubDialogReplyInPlace,
   isCommentByOwner,
   mergeSubDialogRepliesPage,
   mergeUniqueComments,
@@ -132,6 +134,7 @@ import {
   SUB_REPLY_SORT_DEFAULT,
   SubDialogFirstPageOutcome,
   SubDialogMergeOutcome,
+  SubReplyPostedInsertResult,
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -2136,6 +2139,7 @@ export struct StoryCommentSheetView {
     const root: CommentItem = this.subRoot;
     const target: CommentItem | null = this.subReplyTarget;
     const finalMsg: string = formatSubReplyContent(raw, target);
+    const targetRpid: string = target !== null ? target.rpid : '';
     const parentRpid: string = target !== null ? target.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
     const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.subSelectedMentions);
@@ -2144,7 +2148,11 @@ export struct StoryCommentSheetView {
       if (!ok) {
         return;
       }
-      const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
+      const rawPosted: CommentItem | null = BiliVideoApi.lastPostedComment;
+      const postedIsUp: boolean = rawPosted !== null && this.isUpComment(rawPosted);
+      const posted: CommentItem | null = (rawPosted !== null && postedIsUp && !rawPosted.isUpOwner)
+        ? cloneCommentWithOwnerFlag(rawPosted, true)
+        : rawPosted;
       this.subReplyDraft = '';
       this.subReplyPics = [];
       this.subReplyTarget = null;
@@ -2156,38 +2164,60 @@ export struct StoryCommentSheetView {
       this.subSelectedMentions = {};
       this.clearSubComposerFocusTimer();
       this.subInputCtrl.stopEditing();
+      if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
+        this.subRoot = cloneCommentWithReplyDelta(this.subRoot, 1, '', postedIsUp, posted);
+      }
+      this.hotFeed.comments = adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, 1, '', postedIsUp, posted);
+      this.timeFeed.comments = adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, 1, '', postedIsUp, posted);
       const nextSubTotal: number = Math.max(this.commentServerTotal, this.activeLoadedCount) + 1;
       this.commentServerTotal = nextSubTotal;
       this.notifyServerTotal(this.commentOid, nextSubTotal, false);
       this.threadCtrl.refreshSubRepliesAfterPost({
         root: root,
         posted: posted,
+        replyTargetRpid: targetRpid,
         fallbackUpMid: this.ownerMid,
+        currentHasPrev: this.subHasPrev,
+        currentHasMore: this.subHasMore,
         getActiveRootRpid: (): string => this.subRoot !== null ? this.subRoot.rpid : '',
         getCurrentList: (): CommentItem[] => this.subReplies,
-        onResult: (nextList: CommentItem[], hasMore: boolean) => {
+        onResult: (nextList: CommentItem[], hasMore: boolean, preservePosition?: boolean) => {
           this.subReplies = nextList;
           this.subHasMore = hasMore;
-          this.subHasPrev = false;
-          this.subLoadingPrev = false;
-          this.scheduleSubAvatarScan(nextList, true);
+          if (preservePosition !== true) {
+            this.subHasPrev = false;
+            this.subLoadingPrev = false;
+            this.scheduleSubAvatarScan(nextList, true);
+          } else if (posted !== null && posted.rpid !== '') {
+            this.scheduleSubAvatarScan([posted], false);
+          }
         }
       });
       if (this.subDialogOpen && this.subDialogId !== '') {
-        const activeDlgId: string = this.subDialogId;
-        const activeSeq: number = this.subDialogReqSeq;
-        void BiliVideoApi.fetchSubCommentDialog(
-          root.oid, root.type, root.rpid, activeDlgId, 0, 20, this.ownerMid
-        ).then((page: CommentDialogPage) => {
-          if (!this.disposed && this.subDialogOpen && activeSeq === this.subDialogReqSeq &&
-            this.subRoot !== null && this.subRoot.rpid === root.rpid && page.items.length > 0) {
-            this.subDialogReplies = page.items;
-            this.subDialogNextMinFloor = page.nextMinFloor;
-            this.subDialogNextOffset = page.nextOffset;
-            this.subDialogHasMore = page.hasMore;
-            this.scheduleSubDialogAvatarScan(page.items, activeSeq);
+        if (posted !== null && posted.rpid !== '') {
+          const dlgRes: SubReplyPostedInsertResult = insertPostedSubDialogReplyInPlace(
+            this.subDialogReplies, posted, targetRpid
+          );
+          if (dlgRes.inserted) {
+            this.subDialogReplies = dlgRes.list;
+            this.scheduleSubDialogAvatarScan([posted], this.subDialogReqSeq);
           }
-        });
+        } else if (this.subDialogReplies.length <= 20) {
+          const activeDlgId: string = this.subDialogId;
+          const activeSeq: number = this.subDialogReqSeq;
+          void BiliVideoApi.fetchSubCommentDialog(
+            root.oid, root.type, root.rpid, activeDlgId, 0, 20, this.ownerMid
+          ).then((page: CommentDialogPage) => {
+            if (!this.disposed && this.subDialogOpen && activeSeq === this.subDialogReqSeq &&
+              this.subRoot !== null && this.subRoot.rpid === root.rpid && page.items.length > 0) {
+              this.subDialogReplies = page.items;
+              this.subDialogNextMinFloor = page.nextMinFloor;
+              this.subDialogNextOffset = page.nextOffset;
+              this.subDialogHasMore = page.hasMore;
+              this.scheduleSubDialogAvatarScan(page.items, activeSeq);
+            }
+          });
+        }
       }
     }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }

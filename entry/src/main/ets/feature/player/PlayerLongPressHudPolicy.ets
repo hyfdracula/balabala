@@ -62,6 +62,22 @@ export const LONG_PRESS_HUD_AUTO_HIDE_MS_OPTIONS: number[] = [1000, 1500, 2000, 
 /** 自动隐藏态下手指纵向拉动位移（经过 0.2 阻尼后的 vp）达到此值即提前唤醒浮层提示锁速方向。 */
 export const LONG_PRESS_HUD_WAKE_DRAG_OFFSET_VP: number = 4;
 
+/**
+ * 长按高倍速快进（>1.05x）期间绕开视频区域上方的实时 GPU 模糊/液态玻璃采样，保持 RenderService HWC 硬件直通：
+ * - 高倍速下视频送显帧率翻倍或三倍（60~180fps），若顶部长按浮层与 XComponent 交叠且挂有 backgroundEffect 或 ImmersiveMaterial，
+ *   RenderService 会禁用 HWC 硬件叠加并回退全帧 GPU 纹理回读与模糊合成，显著加重掉帧与功耗；
+ * - 降级为高对比半透明暗色胶囊（零模糊、零阴影、保留细边框）可维持清晰辨识度并保持 HWC 硬件直通。
+ */
+export function shouldBypassLongPressHudBlurForPerf(
+  longPressBoosting: boolean,
+  playbackSpeed: number
+): boolean {
+  if (!longPressBoosting) {
+    return false;
+  }
+  return Number.isFinite(playbackSpeed) && playbackSpeed > 1.05;
+}
+
 const HUD_RADIUS_CARD: number = 16;
 const HUD_RADIUS_PILL: number = 999;
 

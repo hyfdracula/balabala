@@ -3,10 +3,11 @@
  * - 标题区：支持 420ms 长按一键复制完整视频/直播/专栏标题（`INTRO_TITLE_LONG_PRESS_DURATION_MS`），即使折叠截断仍复制全文，
  *   并通过 `titleLongPressActive` + 真实抬手/取消落锚冷却（`INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS`）彻底杜绝鸿蒙 API 26
  *   长按松手穿透触发头部 `.onClick()` 误展开/误折叠简介；
- * - 简介区：统一管理简介区系统原生自由选字（部分文字单独复制）与原生扩展菜单「复制全文」文案及 ID；
+ * - 简介区：统一管理简介区系统原生自由选字（部分文字单独复制）与原生扩展菜单「复制全文」文案及 ID，
+ *   不额外展示冗余的「复制简介」按钮与「长按正文可自由选字」提示文案；
  * - 管理 `IntroDescCopyGuardState` 防穿透守卫状态机：
  *   1. 折叠态轻点简介正文仍可平滑展开（遵守新旧体验并存原则）；
- *   2. 展开态轻点简介正文不误折叠，支持双击选词、拖选手柄及点击外链，折叠由标题/箭头或底部「收起」按钮明确触发；
+ *   2. 展开态轻点简介正文不误折叠，支持双击选词、拖选手柄及点击外链，折叠由标题/箭头头部区（预览卡为超长简介切换文案）明确触发；
  *   3. 激活选区或刚取消选区/刚完成复制/刚点外链/长按标题复制的冷却窗口内，阻断任何展开/收起误触；
  *   4. 仅在选区真正从激活变化（`active === true` 或 `true -> false`）时落冷却锚点，避免 ArkUI 偶发 `false -> false` 空回调误伤折叠态单击展开。
  */
@@ -19,6 +20,7 @@ export const INTRO_DESC_COLLAPSED_MAX_LINES: number = 2;
 export const INTRO_DESC_EXPANDED_MAX_LINES: number = 0;
 export const INTRO_DESC_LINK_TAP_COOLDOWN_MS: number = 280;
 export const INTRO_DESC_SELECTION_TAP_COOLDOWN_MS: number = 420;
+export const PREVIEW_DESC_TOGGLE_MIN_LENGTH: number = 72;
 
 export interface IntroDescCopyGuardState {
   textSelecting: boolean;
@@ -111,12 +113,16 @@ export function shouldEnableIntroDescCopy(hasDetail: boolean, desc: string): boo
   return hasDetail && desc.trim() !== '';
 }
 
-/** 是否展示展开态底部的「复制简介 / 收起」轻操作条（折叠态零视觉侵入，展开态一键可达） */
-export function shouldShowIntroDescCopyBar(hasDetail: boolean, desc: string, descExpanded: boolean): boolean {
-  return descExpanded && shouldEnableIntroDescCopy(hasDetail, desc);
+/** 预览卡简介是否需要展示「展开简介 / 收起简介」切换入口（短单行简介零额外操作行） */
+export function shouldShowPreviewDescToggle(desc: string): boolean {
+  const clean: string = desc.trim();
+  if (clean === '') {
+    return false;
+  }
+  return clean.length > PREVIEW_DESC_TOGGLE_MIN_LENGTH || clean.indexOf('\n') >= 0;
 }
 
-/** 解析「复制全文 / 复制简介」应写入剪贴板的完整原始简介文本（保留内部换行与格式，拒绝纯空白） */
+/** 解析原生扩展菜单「复制全文」应写入剪贴板的完整原始简介文本（保留内部换行与格式，拒绝纯空白） */
 export function resolveIntroDescCopyAllText(rawDesc: string): string {
   if (rawDesc.trim() === '') {
     return '';

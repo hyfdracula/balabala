@@ -640,3 +640,66 @@ export function pickRoundRobinCandidates(
   }
   return healthy.concat(slow).concat(degraded);
 }
+
+/**
+ * 全局滑动缓存超限时（Wi-Fi 16MB / 蜂窝 8MB）计算候选块的淘汰优先级层级（值越小越先淘汰）：
+ * - 0：后台非前台会话块（最先释放）；
+ * - 1：音轨块（即便当前写入的是音轨，也严禁为了音频块淘汰活跃前台视频轨的预读缓存）；
+ * - 2：前台会话非当前视频轨块；
+ * - 3：前台会话当前视频轨块（最高保护优先级，防止长按倍速冷启音频突发洗空视频滑动预读）。
+ */
+export function resolveGlobalRollingEvictionTier(
+  isForegroundSession: boolean,
+  isAudioTrack: boolean,
+  isCurrentTarget: boolean
+): number {
+  if (!isForegroundSession) {
+    return 0;
+  }
+  if (isAudioTrack) {
+    return 1;
+  }
+  return isCurrentTarget ? 3 : 2;
+}
+
+/**
+ * 判定当前触发全局淘汰的写入方是否允许淘汰指定候选层级：
+ * - 音轨写入（`requesterIsAudio === true`）严禁淘汰前台活跃视频轨（tier >= 2），
+ *   彻底杜绝保调侧路或音频分片突发把高倍速视频预读窗口挤空导致画面卡顿。
+ */
+export function canEvictGlobalRollingTier(
+  requesterIsAudio: boolean,
+  candidateTier: number
+): boolean {
+  if (requesterIsAudio && candidateTier >= 2) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 判定 `/seg/:sid/a_proxy.m4s` 保调侧路音频请求是否应跳过滑动预读直接走有界流式代理：
+ * - 原生 `OH_AVSource` 自带 4MB `HttpSource` 内部读缓存，且冷启探头后会立刻 seek 取消首段 2MB 请求；
+ * - 跳过 `tryServeViaRollingCache` 可避免在主线程生成僵尸 1MB 音轨块、干扰 AVPlayer 自身的 `a.m4s` 滑动块，
+ *   并让 seek 断连时通过有界代理立即取消上游 RCP 请求，消除长按起手瞬间的音频流量风暴。
+ */
+export function shouldBypassRollingCacheForSidecarAudio(isSidecarAudioProxy: boolean): boolean {
+  return isSidecarAudioProxy;
+}
+
+/**
+ * 判定倍速变化时是否应立即主动唤醒活跃视频轨的滑动预读扩容（6MB/2 worker -> 8MB/3 worker）：
+ * - 仅在进入高倍速（>= 1.5x）且相对之前提速时触发，避免慢速或重复下发同倍速引发无谓扫描。
+ */
+export function shouldProactivelyPumpVideoReadAheadOnSpeedChange(
+  prevSpeed: number,
+  nextSpeed: number,
+  isStandaloneAudio: boolean
+): boolean {
+  if (isStandaloneAudio) {
+    return false;
+  }
+  const safePrev: number = Number.isFinite(prevSpeed) && prevSpeed > 0 ? prevSpeed : 1.0;
+  const safeNext: number = Number.isFinite(nextSpeed) && nextSpeed > 0 ? nextSpeed : 1.0;
+  return safeNext >= 1.5 && safeNext > safePrev + 0.05;
+}

@@ -399,7 +399,8 @@ import {
   playerResolveLandscapeFsBackAction,
   playerShouldEnterLandscapeFsOnAppear,
   playerShouldPreserveLandscapeOnPageExit,
-  resolvePlayerUiProgressSyncGapMs
+  resolvePlayerUiProgressSyncGapMs,
+  shouldDeferBackgroundSyncDuringLongPress
 } from '../entry/src/main/ets/feature/player/PlayerLandscapeDeskRules.ets';
 import {
   canBuildDanmakuSpriteInFrame,
@@ -432,7 +433,8 @@ import {
   normalizeLongPressHudAutoHideMs,
   normalizeLongPressHudScalePct,
   resolveLongPressHudAutoHideDelayMs,
-  resolveLongPressHudMetrics
+  resolveLongPressHudMetrics,
+  shouldBypassLongPressHudBlurForPerf
 } from '../entry/src/main/ets/feature/player/PlayerLongPressHudPolicy.ets';
 
 import {
@@ -824,11 +826,15 @@ import {
   resolveDashPlaybackBufferStrategy,
   resolveRollingCachePlan,
   selectEvictionBlockIndexes,
+  canEvictGlobalRollingTier,
+  resolveGlobalRollingEvictionTier,
   shouldAbortDistantBlock,
   shouldAllowRollingReadAhead,
   shouldBreakSlowPrewarmWait,
+  shouldBypassRollingCacheForSidecarAudio,
   shouldExtendMidStallGraceForProxy,
   shouldPenalizeCdnOnProxyError,
+  shouldProactivelyPumpVideoReadAheadOnSpeedChange,
   shouldPromoteRollingForegroundSession
 } from '../entry/src/main/ets/core/player/DashStreamCachePolicy.ets';
 import {
@@ -1251,9 +1257,15 @@ import {
   toggleIdInList,
   toggleSubReplyTimeSort,
   buildCommentUpSpaceRoute,
+  buildStableCommentRowIds,
+  cloneCommentWithOwnerFlag,
   cloneCommentWithUpdates,
   cloneCommentWithReplyDelta,
   adjustCommentReplyCountInList,
+  insertPostedSubDialogReplyInPlace,
+  insertPostedSubReplyInPlace,
+  isPostedCommentByOwner,
+  resolveSubReplyPostRefreshDecision,
   buildSubDialogLocalSeed,
   resolveSubDialogFirstPageOutcome,
   mergeSubDialogRepliesPage,
@@ -2045,6 +2057,7 @@ import {
   resolvePlayPauseControlsOutcome,
   SEEK_HAPTIC_MIN_INTERVAL_MS,
   SeekHapticTracker,
+  LONG_PRESS_VERTICAL_DRAG_DEADZONE_VP,
   SPEED_LOCK_PILL_AUTO_HIDE_MS,
   SpeedLockHintMode,
   VIDEO_ZOOM_HUD_IDLE_WATCHDOG_MS,
@@ -2729,9 +2742,12 @@ import {
   clampVideoCollapseProgress,
   PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
   resolveVideoCollapseBounds,
+  resolveVideoCollapseCollapsedBarOpacity,
   resolveVideoCollapseCompositorPose,
+  resolveVideoCollapseControlsOpacity,
   resolveVideoCollapseDragFinish,
   resolveVideoCollapseSettleBaseMs,
+  resolveVideoCollapseSettleCurveSpec,
   resolveVideoCollapseSettleFallbackMs,
   resolveVideoCollapseStageHeight,
   resolveVideoCollapseVisuals,
@@ -2740,6 +2756,7 @@ import {
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
   VIDEO_COLLAPSE_VELOCITY_STALE_MS,
   VideoCollapseDragTracker,
+  VideoCollapseFrameCoalescer,
   VideoCollapseHostState
 } from '../entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets';
 import {
@@ -3409,6 +3426,7 @@ import {
   INTRO_DESC_SELECTION_TAP_COOLDOWN_MS,
   INTRO_TITLE_LONG_PRESS_DURATION_MS,
   INTRO_TITLE_LONG_PRESS_TAP_COOLDOWN_MS,
+  PREVIEW_DESC_TOGGLE_MIN_LENGTH,
   markIntroDescCopied,
   markIntroDescLinkTap,
   markIntroDescSelectionChange,
@@ -3429,7 +3447,7 @@ import {
   shouldAllowIntroHeaderTapToggle,
   shouldEnableIntroDescCopy,
   shouldEnableIntroTitleCopy,
-  shouldShowIntroDescCopyBar
+  shouldShowPreviewDescToggle
 } from '../entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets';
 import {
   immersiveMaterialLightEffectAllowed,
@@ -44146,10 +44164,11 @@ describe('Suite 226: Video Intro Description Long-Press Copy & Partial Text Sele
     assert.equal(shouldEnableIntroDescCopy(true, '   \n\t  '), false);
     assert.equal(shouldEnableIntroDescCopy(true, '含时间戳与链接的简介'), true);
 
-    assert.equal(shouldShowIntroDescCopyBar(true, '含时间戳与链接的简介', false), false);
-    assert.equal(shouldShowIntroDescCopyBar(true, '   ', true), false);
-    assert.equal(shouldShowIntroDescCopyBar(false, '含时间戳与链接的简介', true), false);
-    assert.equal(shouldShowIntroDescCopyBar(true, '含时间戳与链接的简介', true), true);
+    assert.equal(shouldShowPreviewDescToggle(''), false);
+    assert.equal(shouldShowPreviewDescToggle('   '), false);
+    assert.equal(shouldShowPreviewDescToggle('含时间戳与链接的简介'), false);
+    assert.equal(shouldShowPreviewDescToggle('第一行\n第二行'), true);
+    assert.equal(shouldShowPreviewDescToggle('a'.repeat(PREVIEW_DESC_TOGGLE_MIN_LENGTH + 1)), true);
 
     const rawDesc = '第一行介绍\n  第二行保留缩进\nhttps://www.bilibili.com/video/BV1xx411c7mD';
     assert.equal(resolveIntroDescCopyAllText('  \n '), '');
@@ -44230,9 +44249,11 @@ describe('Suite 226: Video Intro Description Long-Press Copy & Partial Text Sele
 
     assert.equal(introSrc.includes("id('player_intro_title_toggle')"), true);
     assert.equal(introSrc.includes("id('player_intro_desc_text')"), true);
-    assert.equal(introSrc.includes("id('player_intro_desc_action_bar')"), true);
-    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), true);
-    assert.equal(introSrc.includes("id('player_intro_collapse_desc_btn')"), true);
+    assert.equal(introSrc.includes("id('player_intro_desc_action_bar')"), false);
+    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), false);
+    assert.equal(introSrc.includes("id('player_intro_collapse_desc_btn')"), false);
+    assert.equal(introSrc.includes("Text('复制简介')"), false);
+    assert.equal(introSrc.includes("Text('长按正文可自由选字')"), false);
     assert.equal(introSrc.includes('copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc)'), true);
     assert.equal(introSrc.includes('copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL'), true);
     assert.equal(introSrc.includes('maxLinesVal: resolveIntroDescMaxLines(this.descExpanded)'), true);
@@ -44245,7 +44266,9 @@ describe('Suite 226: Video Intro Description Long-Press Copy & Partial Text Sele
     assert.equal(playerSrc.includes('this.introTextSelecting = active;'), true);
 
     assert.equal(previewSrc.includes("id('video_detail_preview_desc_text')"), true);
-    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), true);
+    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), false);
+    assert.equal(previewSrc.includes("Text('复制简介')"), false);
+    assert.equal(previewSrc.includes("id('video_detail_preview_toggle_desc_btn')"), true);
     assert.equal(previewSrc.includes('.editMenuOptions(this.descMenuOptions)'), true);
     assert.equal(previewSrc.includes('this.descTextCtrl.setTextSelection(-1, -1)'), true);
     assert.equal(upSrc.includes("id('up_space_sign_text')"), true);
@@ -48180,10 +48203,14 @@ describe('Suite 249: Hide Video Tags Setting Closed-Loop & Intro Description Cop
     assert.equal(settingsSrc.includes('formatIntroShowVideoTagsSubtitle(this.cfg.showVideoTags, false)'), true);
     assert.equal(settingsSrc.includes("this.recordAnchor('show_video_tags', n);"), true);
 
-    // Parity guard: restored #613 intro desc copy remains intact across all surfaces
+    // Parity guard: restored #613 native intro desc copy remains intact across all surfaces without redundant copy buttons (#739)
     assert.equal(richSrc.includes('.editMenuOptions(this.copyEditMenuOptions)'), true);
-    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), true);
-    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), true);
+    assert.equal(introSrc.includes("id('player_intro_desc_text')"), true);
+    assert.equal(introSrc.includes('copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL'), true);
+    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), false);
+    assert.equal(previewSrc.includes("id('video_detail_preview_desc_text')"), true);
+    assert.equal(previewSrc.includes('.editMenuOptions(this.descMenuOptions)'), true);
+    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), false);
     assert.equal(upSrc.includes("id('up_space_sign_text')"), true);
     assert.equal(upSrc.includes("id('up_space_collection_desc_text')"), true);
 
@@ -64937,6 +64964,593 @@ describe('Suite 346: Player Intro Chapters Default Collapse Disclosure & Setting
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 347: Remove Redundant Intro Copy Button & Selection Hint while Preserving Native Copy (#739)
+// ============================================================================
+describe('Suite 347: Remove Redundant Intro Copy Button & Selection Hint while Preserving Native Copy (#739)', () => {
+  it('shows preview description expand/collapse toggle only for multi-line or long descriptions (#739)', () => {
+    assert.equal(PREVIEW_DESC_TOGGLE_MIN_LENGTH, 72);
+    assert.equal(shouldShowPreviewDescToggle(''), false);
+    assert.equal(shouldShowPreviewDescToggle('   \t  '), false);
+    assert.equal(shouldShowPreviewDescToggle('狠狠的撕咬！看的好爽'), false);
+    assert.equal(shouldShowPreviewDescToggle('x'.repeat(72)), false);
+    assert.equal(shouldShowPreviewDescToggle('  ' + 'x'.repeat(72) + '  '), false);
+    assert.equal(shouldShowPreviewDescToggle('x'.repeat(73)), true);
+    assert.equal(shouldShowPreviewDescToggle('第一行\n第二行'), true);
+  });
+
+  it('removes redundant copy buttons & inline selection hints across PlayerIntroTab and VideoDetailPreviewHost while retaining native long-press copy & EditMenu copy-all (#739)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerIntroDescCopyRules.ets', 'entry/src/main/ets/feature/player/PlayerIntroDescCopyRules.ets'],
+      ['PlayerIntroTab.ets', 'entry/src/main/ets/feature/player/PlayerIntroTab.ets'],
+      ['VideoDetailPreviewHost.ets', 'entry/src/main/ets/feature/home/VideoDetailPreviewHost.ets'],
+      ['RichEmoteText.ets', 'entry/src/main/ets/common/RichEmoteText.ets'],
+      ['UpSpacePage.ets', 'entry/src/main/ets/feature/up/UpSpacePage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const rulesSrc = srcMap.get('PlayerIntroDescCopyRules.ets')!;
+    const introSrc = srcMap.get('PlayerIntroTab.ets')!;
+    const previewSrc = srcMap.get('VideoDetailPreviewHost.ets')!;
+
+    assert.equal(rulesSrc.includes('shouldShowIntroDescCopyBar'), false);
+    assert.equal(introSrc.includes('shouldShowIntroDescCopyBar'), false);
+    assert.equal(introSrc.includes("Text('复制简介')"), false);
+    assert.equal(introSrc.includes('长按正文可自由选字'), false);
+    assert.equal(introSrc.includes("id('player_intro_copy_desc_btn')"), false);
+    assert.equal(introSrc.includes("id('player_intro_desc_action_bar')"), false);
+    assert.equal(introSrc.includes("id('player_intro_collapse_desc_btn')"), false);
+    assert.equal(previewSrc.includes("Text('复制简介')"), false);
+    assert.equal(previewSrc.includes("id('video_detail_preview_copy_desc_btn')"), false);
+
+    assert.equal(introSrc.includes("id('player_intro_title_toggle')"), true);
+    assert.equal(introSrc.includes("id('player_intro_desc_text')"), true);
+    assert.equal(introSrc.includes('copyable: shouldEnableIntroDescCopy(this.hasDetail, this.desc)'), true);
+    assert.equal(introSrc.includes('copyAllMenuLabel: INTRO_DESC_COPY_ALL_MENU_LABEL'), true);
+    assert.equal(introSrc.includes('copyAllMenuId: INTRO_DESC_COPY_ALL_MENU_ID'), true);
+    assert.equal(introSrc.includes('onCopyAllText: () => {'), true);
+    assert.equal(introSrc.includes('this.copyFullIntroDesc();'), true);
+
+    assert.equal(previewSrc.includes("id('video_detail_preview_desc_text')"), true);
+    assert.equal(previewSrc.includes("id('video_detail_preview_toggle_desc_btn')"), true);
+    assert.equal(previewSrc.includes('shouldShowPreviewDescToggle(this.detailDesc)'), true);
+    assert.equal(previewSrc.includes('.copyOption(CopyOptions.LocalDevice)'), true);
+    assert.equal(previewSrc.includes('.editMenuOptions(this.descMenuOptions)'), true);
+    assert.equal(previewSrc.includes('this.copyPreviewDescAll();'), true);
+  });
+});
+
+// ============================================================================
+// Suite 348: Comment Reply In-Place Position Preservation & Stable Row Sync (#741)
+// ============================================================================
+describe('Suite 348: Comment Reply In-Place Position Preservation & Stable Row Sync (#741)', () => {
+  const mkComment = (rpid: string, mid: number = 100, replyCount: number = 0, subReplies: any[] = []): any => ({
+    rpid,
+    oid: '987654321',
+    type: 1,
+    mid,
+    uname: 'user_' + rpid,
+    avatar: '',
+    level: 4,
+    content: 'content_' + rpid,
+    ctime: 1700000000 + Number(rpid.replace(/\D/g, '') || 0),
+    likeCount: 10,
+    replyCount,
+    isLiked: false,
+    isUpOwner: false,
+    isTop: false,
+    location: '',
+    subReplies
+  });
+
+  it('inserts posted sub-reply directly below the replied comment without discarding deep pages or anchored windows (#741)', () => {
+    const existing = Array.from({ length: 30 }, (_v, i) => mkComment(String(1000 + i), 200 + i));
+    const posted = mkComment('9001', 888);
+
+    const dec = resolveSubReplyPostRefreshDecision(
+      existing, posted, '1022', SUB_REPLY_SORT_DEFAULT, 2, false, true, true
+    );
+    assert.equal(dec.mode, 'in_place');
+    assert.equal(dec.preservePosition, true);
+    assert.equal(dec.anchoredToTarget, true);
+    assert.equal(dec.targetIndex, 22);
+    assert.equal(dec.insertedIndex, 23);
+    assert.equal(dec.nextList.length, 31);
+    assert.equal(dec.nextList[22], existing[22]);
+    assert.equal(dec.nextList[23], posted);
+    assert.equal(dec.nextList[24], existing[23]);
+    for (let i = 0; i <= 22; i++) {
+      assert.equal(dec.nextList[i], existing[i], `prefix item ${i} must keep identical object ref`);
+    }
+
+    const anchoredDec = resolveSubReplyPostRefreshDecision(
+      existing, mkComment('9002', 888), '1015', SUB_REPLY_SORT_TIME_ASC, 1, true, true, true
+    );
+    assert.equal(anchoredDec.mode, 'in_place');
+    assert.equal(anchoredDec.preservePosition, true);
+    assert.equal(anchoredDec.insertedIndex, 16);
+    assert.equal(anchoredDec.nextList.length, 31);
+
+    const dupRes = insertPostedSubReplyInPlace(dec.nextList, posted, '1022', SUB_REPLY_SORT_DEFAULT, true);
+    assert.equal(dupRes.inserted, false);
+    assert.equal(dupRes.list, dec.nextList);
+    assert.equal(dupRes.insertedIndex, 23);
+
+    const sofaDec = resolveSubReplyPostRefreshDecision([], posted, '', SUB_REPLY_SORT_DEFAULT, 1, false, false);
+    assert.equal(sofaDec.mode, 'in_place');
+    assert.deepEqual(sofaDec.nextList.map((x) => x.rpid), ['9001']);
+    assert.equal(sofaDec.insertedIndex, 0);
+
+    const tailDec = resolveSubReplyPostRefreshDecision(
+      existing, posted, '', SUB_REPLY_SORT_TIME_ASC, 2, false, false, true
+    );
+    assert.equal(tailDec.mode, 'in_place');
+    assert.equal(tailDec.insertedIndex, 30);
+    assert.equal(tailDec.nextList[30], posted);
+    assert.equal(tailDec.nextList[0], existing[0]);
+
+    const topDec = resolveSubReplyPostRefreshDecision(
+      existing, posted, '', SUB_REPLY_SORT_HOT, 2, false, true, true
+    );
+    assert.equal(topDec.mode, 'in_place');
+    assert.equal(topDec.insertedIndex, 0);
+    assert.equal(topDec.nextList.length, 31);
+    assert.equal(topDec.nextList[0], posted);
+    assert.equal(topDec.nextList[30], existing[29]);
+
+    const keepDeep = resolveSubReplyPostRefreshDecision(existing, null, '1022', SUB_REPLY_SORT_DEFAULT, 2, false, true);
+    assert.equal(keepDeep.mode, 'keep_existing');
+    assert.equal(keepDeep.preservePosition, true);
+    const keepAnchored = resolveSubReplyPostRefreshDecision(existing, null, '1015', SUB_REPLY_SORT_DEFAULT, 1, true, true);
+    assert.equal(keepAnchored.mode, 'keep_existing');
+    assert.equal(keepAnchored.preservePosition, true);
+    const refetchFirst = resolveSubReplyPostRefreshDecision(existing, null, '1002', SUB_REPLY_SORT_DEFAULT, 1, false, true);
+    assert.equal(refetchFirst.mode, 'refetch_first_page');
+    assert.equal(refetchFirst.preservePosition, false);
+  });
+
+  it('runs CommentThreadController.refreshSubRepliesAfterPost in-place synchronously without resetting page or cursor (#741)', () => {
+    const ctrl = new CommentThreadController('unit_741');
+    ctrl.bindExternalSubThread(SUB_REPLY_SORT_DEFAULT, 3);
+    assert.equal(ctrl.getSubPage(), 3);
+
+    const root = mkComment('500', 777, 45);
+    const existing = [mkComment('501', 11), mkComment('502', 12), mkComment('503', 13)];
+    const postedByUp = mkComment('9500', 777);
+
+    let resultList: any[] = [];
+    let resultHasMore = false;
+    let resultPreserve: boolean | undefined = undefined;
+    let resultInsertedIdx: number | undefined = undefined;
+
+    ctrl.refreshSubRepliesAfterPost({
+      root,
+      posted: postedByUp,
+      replyTargetRpid: '502',
+      fallbackUpMid: 777,
+      currentHasPrev: true,
+      currentHasMore: true,
+      getActiveRootRpid: () => '500',
+      getCurrentList: () => existing,
+      onResult: (nextList, hasMore, preservePosition, insertedIndex) => {
+        resultList = nextList;
+        resultHasMore = hasMore;
+        resultPreserve = preservePosition;
+        resultInsertedIdx = insertedIndex;
+      }
+    });
+
+    assert.equal(ctrl.getSubPage(), 3, 'in-place refresh must never reset subPage back to 1');
+    assert.equal(resultPreserve, true);
+    assert.equal(resultHasMore, true);
+    assert.equal(resultInsertedIdx, 2);
+    assert.deepEqual(resultList.map((x) => x.rpid), ['501', '502', '9500', '503']);
+    assert.equal(resultList[2].isUpOwner, true, 'owner flag must be hydrated locally when UP replies');
+
+    let firedOnKeep = false;
+    ctrl.refreshSubRepliesAfterPost({
+      root,
+      posted: null,
+      replyTargetRpid: '502',
+      fallbackUpMid: 777,
+      currentHasPrev: true,
+      currentHasMore: true,
+      getActiveRootRpid: () => '500',
+      getCurrentList: () => resultList,
+      onResult: () => {
+        firedOnKeep = true;
+      }
+    });
+    assert.equal(firedOnKeep, false);
+    assert.equal(ctrl.getSubPage(), 3);
+
+    const dlgExisting = [mkComment('701'), mkComment('702'), mkComment('703')];
+    const dlgReply = mkComment('799');
+    const dlgTargeted = insertPostedSubDialogReplyInPlace(dlgExisting, dlgReply, '702');
+    assert.equal(dlgTargeted.inserted, true);
+    assert.deepEqual(dlgTargeted.list.map((x) => x.rpid), ['701', '702', '799', '703']);
+    const dlgTail = insertPostedSubDialogReplyInPlace(dlgExisting, dlgReply, '');
+    assert.equal(dlgTail.inserted, true);
+    assert.deepEqual(dlgTail.list.map((x) => x.rpid), ['701', '702', '703', '799']);
+
+    assert.equal(isPostedCommentByOwner(mkComment('1', 55), 99, [55]), true);
+    assert.equal(isPostedCommentByOwner(mkComment('1', 55), 99, [66]), false);
+    const upCloned = cloneCommentWithOwnerFlag(mkComment('1', 55), true);
+    assert.equal(upCloned.isUpOwner, true);
+
+    ctrl.dispose();
+  });
+
+  it('keeps main comment ArrayDataSource.sync surgical (zero onDataReloaded) on reply count & preview updates (#741)', () => {
+    interface MainRow { item: any; index: number; stableId: string; key: string }
+    const buildRows = (list: any[]): MainRow[] => {
+      const stableIds = buildStableCommentRowIds(list);
+      return list.map((c, idx) => ({
+        item: c,
+        index: idx,
+        stableId: stableIds[idx],
+        key: `${c.oid}_${c.rpid}_${c.isLiked ? 1 : 0}_${c.likeCount}_${c.replyCount}_${c.subReplies.length}`
+      }));
+    };
+
+    const events: string[] = [];
+    const ds = new ArrayDataSource<MainRow>();
+    ds.registerDataChangeListener({
+      onDataReloaded: () => events.push('reload'),
+      onDataAdd: (idx: number) => events.push('add:' + idx),
+      onDataChange: (idx: number) => events.push('change:' + idx),
+      onDataDelete: (idx: number) => events.push('del:' + idx),
+      onDataMove: (f: number, t: number) => events.push('move:' + f + '->' + t),
+      onDatasetChange: () => events.push('dataset')
+    } as any);
+
+    const initial = Array.from({ length: 40 }, (_v, i) => mkComment(String(2000 + i), 300 + i, i % 4));
+    const syncList = (list: any[]): void => {
+      const rows = buildRows(list);
+      ds.sync(rows, (r) => r.stableId, (a, b) => a.key === b.key && a.index === b.index && a.item === b.item);
+    };
+    syncList(initial);
+    assert.deepEqual(events, ['reload']);
+
+    events.length = 0;
+    const posted = mkComment('9999', 900);
+    const afterReply = adjustCommentReplyCountInList(initial, '2025', 1, '', false, posted);
+    assert.equal(afterReply[25].replyCount, initial[25].replyCount + 1);
+    assert.equal(afterReply[25].subReplies.length, 1);
+    assert.equal(afterReply[25].subReplies[0].rpid, '9999');
+    syncList(afterReply);
+    assert.deepEqual(events, ['change:25'], 'replying to comment #25 must emit surgical onDataChange(25), never onDataReloaded');
+
+    events.length = 0;
+    const page2 = [mkComment('2040'), mkComment('2041')];
+    syncList(afterReply.concat(page2));
+    assert.deepEqual(events, ['add:40', 'add:41']);
+  });
+
+  it('wires all 5 sibling comment pages, DynamicDetailPage direct main reply, stable keys (including ArticleDetailPage #729x#741) & zero Emoji (#741)', () => {
+    const files: Array<[string, string]> = [
+      ['CommentThreadHelpers.ets', 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'],
+      ['CommentThreadController.ets', 'entry/src/main/ets/core/comment/CommentThreadController.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['PlayerCommentTab.ets', 'entry/src/main/ets/feature/player/PlayerCommentTab.ets'],
+      ['PlayerPureHelpers.ets', 'entry/src/main/ets/feature/player/PlayerPureHelpers.ets'],
+      ['StoryCommentSheet.ets', 'entry/src/main/ets/feature/story/StoryCommentSheet.ets'],
+      ['DynamicDetailPage.ets', 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'],
+      ['ArticleDetailPage.ets', 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'],
+      ['MessagesPage.ets', 'entry/src/main/ets/feature/mine/MessagesPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    for (const name of ['PlayerPage.ets', 'StoryCommentSheet.ets', 'DynamicDetailPage.ets', 'ArticleDetailPage.ets', 'MessagesPage.ets']) {
+      const src = srcMap.get(name)!;
+      assert.equal(src.includes('replyTargetRpid: targetRpid'), true, name + ' must forward replyTargetRpid for in-place insertion');
+      assert.equal(src.includes('preservePosition?: boolean'), true, name + ' must honor preservePosition to keep subHasPrev/scroll');
+    }
+
+    assert.equal(srcMap.get('PlayerCommentTab.ets')!.includes('buildStableCommentRowIds('), true);
+    assert.equal(srcMap.get('PlayerCommentTab.ets')!.includes('(row: PlayerCommentRow) => row.stableId'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('buildStableCommentRowIds('), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes('(r: DynDetailCommentRow): string => r.stableId'), true);
+    assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes('buildStableCommentRowIds('), true);
+    assert.equal(srcMap.get('ArticleDetailPage.ets')!.includes('(r: ArticleCommentRow): string => r.stableId'), true);
+    assert.equal(srcMap.get('DynamicDetailPage.ets')!.includes("if (rootId !== '') {"), true, 'DynamicDetailPage direct main reply must update in-place without loadComments()');
+    assert.equal(srcMap.get('PlayerPage.ets')!.includes('insertPostedSubDialogReplyInPlace('), true);
+    assert.equal(srcMap.get('StoryCommentSheet.ets')!.includes('insertPostedSubDialogReplyInPlace('), true);
+  });
+});
+
+// ============================================================================
+// Suite 349: Comment-Swipe Video Collapse 120Hz VSync Coalescing, Zero-Jump Handle Seam & GPU Culling (#743)
+// ============================================================================
+describe('Suite 349: Comment-Swipe Video Collapse 120Hz VSync Coalescing, Zero-Jump Handle Seam & GPU Culling (#743)', () => {
+  it('coalesces 240Hz touch bursts into one vsync commit while preserving endpoints and sub-pixel smoothness (#743)', () => {
+    const coalescer = new VideoCollapseFrameCoalescer();
+    coalescer.reset(0);
+    assert.equal(coalescer.hasPending(), false);
+    assert.equal(coalescer.drain(), null);
+
+    assert.equal(coalescer.queue(0.11), true);
+    assert.equal(coalescer.queue(0.14), true);
+    assert.equal(coalescer.queue(0.175), true);
+    assert.equal(coalescer.drain(), 0.175);
+    assert.equal(coalescer.drain(), null);
+
+    assert.equal(coalescer.queue(0.17505), false);
+    assert.equal(coalescer.drain(), null);
+    coalescer.markCommitted(0.9999);
+    assert.equal(coalescer.queue(1), true);
+    assert.equal(coalescer.drain(), 1);
+    coalescer.markCommitted(0.0001);
+    assert.equal(coalescer.queue(0), true);
+    assert.equal(coalescer.drain(), 0);
+
+    const bounds = resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: false, isLive: false });
+    const tracker = new VideoCollapseDragTracker();
+    tracker.onTouchDown(200, 600, 0, 1000);
+    const mFrac = tracker.onTouchMove({
+      windowX: 200, windowY: 589.37, nowMs: 1012, bounds, currentProgress: 0,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mFrac.kind, 'drag');
+    assert.ok(Math.abs(mFrac.stageH - 227.37) < 0.015, 'fractional touch coordinate must preserve sub-0.5vp smoothness');
+  });
+
+  it('computes velocity-preserving settle springs, 16vp handle seam compensation, in-flight catch & safe GPU culling (#743)', () => {
+    const flingSpec = resolveVideoCollapseSettleCurveSpec(0.25, 1.0, -900, 192, 180, 'balanced');
+    assert.equal(flingSpec.useSpring, true);
+    assert.ok(flingSpec.normalizedVelocity > 5 && flingSpec.normalizedVelocity <= 18);
+    assert.equal(flingSpec.stiffness, 420);
+    assert.ok(flingSpec.damping > 39 && flingSpec.damping < 41);
+    assert.equal(flingSpec.fallbackMs, 540);
+
+    const expandFling = resolveVideoCollapseSettleCurveSpec(0.8, 0.0, 960, 192, 190, 'fast');
+    assert.equal(expandFling.useSpring, true);
+    assert.ok(expandFling.normalizedVelocity > 5 && expandFling.normalizedVelocity <= 18);
+    assert.equal(expandFling.stiffness, 680);
+    assert.equal(expandFling.fallbackMs, 380);
+
+    const btnSpec = resolveVideoCollapseSettleCurveSpec(0, 1, 0, 192, 250, 'balanced');
+    assert.equal(btnSpec.useSpring, false);
+    assert.equal(btnSpec.durationMs, 250);
+    assert.equal(btnSpec.fallbackMs, resolveVideoCollapseSettleFallbackMs(250));
+
+    const bounds = { eligible: true, normalH: 240, collapsedH: 48, spanVp: 192 };
+    const colStart = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0, bounds, availH: 800, topHandleH: 16 });
+    const colMid = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0.5, bounds, availH: 800, topHandleH: 16 });
+    const colEnd = resolveVideoCollapseCompositorPose({ compositing: true, progress: 1, bounds, availH: 800, topHandleH: 16 });
+    assert.equal(colStart.panelContentTranslateY, 0);
+    assert.equal(colMid.panelContentTranslateY, -8);
+    assert.equal(colEnd.panelContentTranslateY, -16);
+
+    const expStart = resolveVideoCollapseCompositorPose({ compositing: true, progress: 1, bounds, availH: 800, expandTargetTopHandleH: 16 });
+    const expMid = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0.5, bounds, availH: 800, expandTargetTopHandleH: 16 });
+    const expEnd = resolveVideoCollapseCompositorPose({ compositing: true, progress: 0, bounds, availH: 800, expandTargetTopHandleH: 16 });
+    assert.equal(expStart.panelContentTranslateY, 0);
+    assert.equal(expMid.panelContentTranslateY, 8);
+    assert.equal(expEnd.panelContentTranslateY, 16);
+
+    const host = new VideoCollapseHostState();
+    host.captureCompositor(false, bounds, 844, 44, 16, 0, 28);
+    assert.equal(host.panelLayoutHeight(), 752);
+    assert.equal(host.panelColumnLayoutHeight(), 768);
+    assert.equal(host.compDanmakuTopSafePad, 28);
+
+    assert.equal(resolveVideoCollapseControlsOpacity(0.24), 0);
+    assert.equal(resolveVideoCollapseCollapsedBarOpacity(0.52), 0);
+    assert.equal(host.shouldHideControls(true, true, false, 0.1), false);
+    assert.equal(host.shouldHideControls(true, true, false, 0.3), true);
+    assert.equal(host.shouldHideCollapsedBar(true, true, false, 0.4), true);
+    assert.equal(host.shouldHideCollapsedBar(true, true, false, 0.7), false);
+
+    host.markSettleStart(1000, 200, 0.0, 1.0);
+    assert.equal(host.shouldHideControls(true, false, true, 1.0), false, 'must not hide controls during 1->0 fade animateTo');
+    assert.equal(host.shouldHideCollapsedBar(true, false, true, 1.0), false, 'must not hide collapsedBar during 0->1 fade animateTo');
+
+    host.markSettleStart(1000, 180, 0.35, 1.0);
+    assert.equal(host.shouldHideControls(true, false, true, 1.0), true);
+    assert.equal(host.shouldHideCollapsedBar(true, false, true, 1.0), false);
+
+    const midCaught = host.estimateInFlightProgress(1090);
+    assert.ok(midCaught > 0.35 && midCaught < 1.0);
+    assert.equal(host.estimateInFlightProgress(1000), 0.35);
+    assert.equal(host.estimateInFlightProgress(1300), 1.0);
+
+    host.recordTouchListFromTop(42, 2000);
+    assert.equal(host.hasFreshListFromTop(2005), true);
+    assert.equal(host.hasFreshListFromTop(2020), false);
+    host.resetTouchSession();
+    assert.equal(host.hasFreshListFromTop(2005), false);
+  });
+
+  it('wires 120Hz DisplaySync driver, layoutVp short-circuits, renderGroup, blur suppression & zero Emoji (#743)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerVideoCollapseRules.ets', 'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets'],
+      ['PlayerVideoCollapseDriver.ets', 'entry/src/main/ets/feature/player/PlayerVideoCollapseDriver.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['Chrome.ets', 'entry/src/main/ets/common/Chrome.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const driverSrc = srcMap.get('PlayerVideoCollapseDriver.ets')!;
+    assert.equal(driverSrc.includes("import displaySync from '@ohos.graphics.displaySync';"), true);
+    assert.equal(driverSrc.includes('Motion.highPriorityFrameRate()'), true);
+    assert.equal(driverSrc.includes('new VideoCollapseFrameCoalescer()'), true);
+    assert.equal(driverSrc.includes('scheduleNextFrame('), true);
+    assert.equal(driverSrc.includes('dispose(): void'), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('private readonly videoCollapseDriver: PlayerVideoCollapseDriver = new PlayerVideoCollapseDriver();'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseDriver.dispose();'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseDriver.startDrag('), true);
+    assert.equal(playerSrc.includes('this.videoCollapseDriver.pushDragProgress('), true);
+    assert.equal(playerSrc.includes('this.videoCollapseDriver.flushAndStopDrag('), true);
+    assert.equal(playerSrc.includes('this.videoCollapseDriver.scheduleNextFrame(launchSettleAnim);'), true);
+    assert.equal(playerSrc.includes('curves.interpolatingSpring(curveSpec.normalizedVelocity, 1, curveSpec.stiffness, curveSpec.damping)'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseHost.estimateInFlightProgress(now)'), true);
+    assert.equal(playerSrc.includes(".height((!this.videoCollapseCompositing && this.isVideoCollapsedActive()) ? this.effectiveStageH() : '100%')"), true);
+    assert.equal(playerSrc.includes(".backgroundColor((!this.isStageGpuCompositing() && this.shouldShowPanelTopHandle()) ? '#000000' : Color.Transparent)"), true);
+    assert.equal(playerSrc.includes('.renderGroup(this.shouldRenderGroupPanelSwiper())'), true);
+    assert.equal(playerSrc.includes('.visibility(this.videoCollapseControlsVisibility())'), true);
+    assert.equal(playerSrc.includes('.visibility(this.videoCollapseCollapsedBarVisibility())'), true);
+    assert.equal(playerSrc.includes('.translate({ y: this.videoCollapsePanelContentTy() })'), true);
+    assert.equal(playerSrc.includes('suppressHeavyBlur: this.isStageGpuCompositing()'), true);
+    assert.equal(playerSrc.includes('stageH: this.videoCollapseCompositing ? this.videoCollapseCompStageHeight() : this.effectiveStageH(),'), true, 'PlayerSubtitleOverlay must short-circuit layoutVp during videoCollapseCompositing');
+    assert.equal(playerSrc.includes('previewShotBoxW: this.isDraggingSlider ? this.previewShotBoxW() : 128,'), true, 'PlayerCenterGestureHudOverlay must skip previewShotBox calculation when not dragging slider');
+
+    const chromeSrc = srcMap.get('Chrome.ets')!;
+    assert.equal(chromeSrc.includes('@Prop suppressHeavyBlur: boolean = false;'), true);
+  });
+});
+
+// ============================================================================
+// Suite 350: Long-Press Fast-Forward Anti-Stutter Pipeline (#744)
+// ============================================================================
+describe('Suite 350: Long-Press Fast-Forward Anti-Stutter Pipeline (#744)', () => {
+  it('protects foreground video rolling cache from audio eviction, bypasses sidecar audio rolling burst, and triggers proactive high-speed read-ahead (#744)', () => {
+    assert.equal(resolveGlobalRollingEvictionTier(false, false, false), 0);
+    assert.equal(resolveGlobalRollingEvictionTier(false, true, true), 0);
+    assert.equal(resolveGlobalRollingEvictionTier(true, true, true), 1);
+    assert.equal(resolveGlobalRollingEvictionTier(true, true, false), 1);
+    assert.equal(resolveGlobalRollingEvictionTier(true, false, false), 2);
+    assert.equal(resolveGlobalRollingEvictionTier(true, false, true), 3);
+
+    assert.equal(canEvictGlobalRollingTier(true, 0), true);
+    assert.equal(canEvictGlobalRollingTier(true, 1), true);
+    assert.equal(canEvictGlobalRollingTier(true, 2), false);
+    assert.equal(canEvictGlobalRollingTier(true, 3), false);
+    assert.equal(canEvictGlobalRollingTier(false, 2), true);
+    assert.equal(canEvictGlobalRollingTier(false, 3), true);
+
+    assert.equal(shouldBypassRollingCacheForSidecarAudio(true), true);
+    assert.equal(shouldBypassRollingCacheForSidecarAudio(false), false);
+
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(1.0, 2.0, false), true);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(1.0, 1.5, false), true);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(2.0, 3.0, false), true);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(2.0, 2.0, false), false);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(2.0, 1.0, false), false);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(1.0, 1.25, false), false);
+    assert.equal(shouldProactivelyPumpVideoReadAheadOnSpeedChange(1.0, 2.0, true), false);
+  });
+
+  it('absorbs 120Hz vertical thumb micro-jitter, quantizes drag offset, bypasses fast-forward HUD blur, and defers progress side-effects (#744)', () => {
+    assert.equal(LONG_PRESS_VERTICAL_DRAG_DEADZONE_VP, 8);
+    for (const dy of [0, -0.3, -2.5, -7.9, 3.0]) {
+      const res = playerComputeLongPressVerticalArm(dy, false, 'long_press', true);
+      assert.equal(res.armed, false);
+      assert.equal(res.dragOffsetY, 0);
+    }
+    const midUp = playerComputeLongPressVerticalArm(-24, false, 'long_press', true);
+    assert.equal(midUp.armed, false);
+    assert.equal(midUp.dragOffsetY, -4);
+    assert.equal(Number.isInteger(midUp.dragOffsetY), true);
+
+    const armUp = playerComputeLongPressVerticalArm(-44, false, 'long_press', true);
+    assert.equal(armUp.armed, true);
+    assert.equal(armUp.dragOffsetY, -9);
+
+    const clampDown = playerComputeLongPressVerticalArm(60, true, 'slide_down', true);
+    assert.equal(clampDown.armed, true);
+    assert.equal(clampDown.dragOffsetY, 12);
+
+    const hud = new PlayerGestureHudModel();
+    assert.equal(hud.setLongPressDragOffsetY(0), false);
+    assert.equal(hud.setLongPressDragOffsetY(-4), true);
+    assert.equal(hud.setLongPressDragOffsetY(-4), false);
+    assert.equal(hud.setLongPressDragOffsetY(0), true);
+    assert.equal(hud.setLongPressDragOffsetY(Number.NaN), false);
+    hud.disposeTimers();
+
+    assert.equal(shouldBypassLongPressHudBlurForPerf(true, 2.0), true);
+    assert.equal(shouldBypassLongPressHudBlurForPerf(true, 1.5), true);
+    assert.equal(shouldBypassLongPressHudBlurForPerf(true, 3.0), true);
+    assert.equal(shouldBypassLongPressHudBlurForPerf(true, 1.0), false);
+    assert.equal(shouldBypassLongPressHudBlurForPerf(true, 0.75), false);
+    assert.equal(shouldBypassLongPressHudBlurForPerf(false, 2.0), false);
+
+    assert.equal(shouldDeferBackgroundSyncDuringLongPress(true, false), true);
+    assert.equal(shouldDeferBackgroundSyncDuringLongPress(true, true), false);
+    assert.equal(shouldDeferBackgroundSyncDuringLongPress(false, false), false);
+
+    assert.equal(resolvePlayerUiProgressSyncGapMs({
+      isDraggingSlider: false, controlsVisible: false, hiddenBottomProgressVisible: true,
+      audioOnlyMode: false, longPressBoosting: true, hasProgressDependentSheetOpen: false
+    }), 1000);
+    assert.equal(resolvePlayerUiProgressSyncGapMs({
+      isDraggingSlider: false, controlsVisible: true, hiddenBottomProgressVisible: false,
+      audioOnlyMode: false, longPressBoosting: true, hasProgressDependentSheetOpen: false
+    }), 500);
+  });
+
+  it('guards end-to-end #744 wiring across C++ WSOLA engine, DashMpdBuilder, Player/Story HUD overlays & pages with zero Emoji (#744)', () => {
+    const files: Array<[string, string]> = [
+      ['pitch_audio_engine.cpp', 'entry/src/main/cpp/pitch_audio_engine.cpp'],
+      ['DashStreamCachePolicy.ets', 'entry/src/main/ets/core/player/DashStreamCachePolicy.ets'],
+      ['DashMpdBuilder.ets', 'entry/src/main/ets/core/player/DashMpdBuilder.ets'],
+      ['PlayerGestureEngine.ets', 'entry/src/main/ets/feature/player/PlayerGestureEngine.ets'],
+      ['PlayerLongPressHudPolicy.ets', 'entry/src/main/ets/feature/player/PlayerLongPressHudPolicy.ets'],
+      ['PlayerGestureOverlay.ets', 'entry/src/main/ets/feature/player/PlayerGestureOverlay.ets'],
+      ['StoryGestureOverlay.ets', 'entry/src/main/ets/feature/story/StoryGestureOverlay.ets'],
+      ['PlayerLandscapeDeskRules.ets', 'entry/src/main/ets/feature/player/PlayerLandscapeDeskRules.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const map = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      map.set(name, src);
+    }
+
+    const cppSrc = map.get('pitch_audio_engine.cpp')!;
+    assert.equal(cppSrc.includes('OH_AudioCodec_QueryOutputBuffer(decoder_, &outIdx, 0)'), false);
+    assert.equal(cppSrc.includes('kCodecOutputQueryTimeoutUs'), true);
+    assert.equal(cppSrc.includes('std::vector<int16_t> pcmTmp_;'), true);
+    assert.equal(cppSrc.includes('didWork = pushedAny || drainedAny;'), true);
+
+    const dashSrc = map.get('DashMpdBuilder.ets')!;
+    assert.equal(dashSrc.includes('resolveGlobalRollingEvictionTier('), true);
+    assert.equal(dashSrc.includes('canEvictGlobalRollingTier('), true);
+    assert.equal(dashSrc.includes('shouldBypassRollingCacheForSidecarAudio('), true);
+    assert.equal(dashSrc.includes('shouldProactivelyPumpVideoReadAheadOnSpeedChange('), true);
+
+    for (const overlayName of ['PlayerGestureOverlay.ets', 'StoryGestureOverlay.ets']) {
+      const src = map.get(overlayName)!;
+      assert.equal(src.includes('shouldBypassLongPressHudBlurForPerf('), true, overlayName + ' must gate fast-forward blur');
+      assert.equal(src.includes('cachedLpMetricsKey'), true, overlayName + ' must memoize HUD metrics');
+      const animIdx = src.indexOf('.animation({ duration: Motion.scaleDuration(150, this.animationSpeed, 55), curve: Curve.EaseOut })');
+      const transIdx = src.indexOf('.translate({ y: this.hud.longPressDragOffsetY })');
+      assert.ok(animIdx > 0 && transIdx > animIdx, overlayName + ' must place .translate(longPressDragOffsetY) AFTER .animation(...)');
+    }
+
+    const playerSrc = map.get('PlayerPage.ets')!;
+    const storySrc = map.get('StoryPage.ets')!;
+    assert.equal(playerSrc.includes('this.gestureHud.setLongPressDragOffsetY(vertRes.dragOffsetY);'), true);
+    assert.equal(playerSrc.includes('shouldDeferBackgroundSyncDuringLongPress('), true);
+    assert.equal(storySrc.includes('this.gestureHud.setLongPressDragOffsetY(vertRes.dragOffsetY);'), true);
+    assert.equal(storySrc.includes('shouldDeferBackgroundSyncDuringLongPress('), true);
   });
 });
 

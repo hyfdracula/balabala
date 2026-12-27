@@ -12,10 +12,12 @@ import {
   applyOptimisticCommentDislike,
   applyOptimisticCommentLike,
   buildLocalBlocklistSnapshot,
+  cloneCommentWithOwnerFlag,
   CommentDislikeMutation,
   CommentFetchMeta,
   CommentLikeMutation,
   diffLocalBlocklistSnapshots,
+  isPostedCommentByOwner,
   LocalBlocklistDiff,
   LocalBlocklistSnapshot,
   MAIN_COMMENT_LOAD_MORE_ERR_COOLDOWN_MS,
@@ -28,13 +30,15 @@ import {
   resolveMainCommentLoadMoreStep,
   resolveSubReplyLoadMoreOutcome,
   resolveSubReplyLoadPrevOutcome,
+  resolveSubReplyPostRefreshDecision,
   resolveSubReplyPostedRefreshList,
   revertOptimisticCommentDislike,
   revertOptimisticCommentLike,
   shouldReloadCommentsOnFilterChange,
   SUB_REPLY_SORT_DEFAULT,
   SubReplyLoadMoreOutcome,
-  SubReplyLoadPrevOutcome
+  SubReplyLoadPrevOutcome,
+  SubReplyPostRefreshDecision
 } from './CommentThreadHelpers';
 
 export interface CommentAiSyncResult {
@@ -109,11 +113,19 @@ export interface MainCommentLoadMoreOpts {
 export interface SubReplyPostRefreshOpts {
   root: CommentItem;
   posted: CommentItem | null;
+  /** 本次回复的具体子评论 rpid（直接回复楼主时留空或省略） */
+  replyTargetRpid?: string;
   fallbackUpMid: number;
   extraUpMids?: number[];
+  /** 当前列表是否处于锚定窗口（上方仍有未加载的更早回复） */
+  currentHasPrev?: boolean;
+  /** 当前列表底部是否还有更多未加载回复 */
+  currentHasMore?: boolean;
+  /** 直接回复楼主时，若处于列表深处且时间正序已无更多，是否追加至末尾避免顶偏视口 */
+  appendToTailWhenNoTarget?: boolean;
   getActiveRootRpid: () => string;
   getCurrentList: () => CommentItem[];
-  onResult: (nextList: CommentItem[], hasMore: boolean) => void;
+  onResult: (nextList: CommentItem[], hasMore: boolean, preservePosition?: boolean, insertedIndex?: number) => void;
 }
 
 /**
@@ -382,10 +394,44 @@ export class CommentThreadController {
     }
   }
 
-  /** 发完楼中楼回复后按当前排序模式重拉首屏并即时置顶回显刚发出的评论。 */
+  /**
+   * 发完楼中楼回复后原地保位回显（仅在无服务端回包且处于首屏/空态时兜底重拉首屏）：
+   * - 拿到服务端回包 `posted` 时原地插入（回复具体子评论时紧跟其正下方，零重置分页游标与 `subHasPrev`，
+   *   绝不重拉第 1 页导致已翻页/锚定窗口跳回第一条）；
+   * - 极少数回包缺失且已翻至第 2+ 页或处于锚定态时保留当前列表，绝不倒退回首屏。
+   */
   refreshSubRepliesAfterPost(opts: SubReplyPostRefreshOpts): void {
     const root: CommentItem = opts.root;
+    if (this.disposed || opts.getActiveRootRpid() !== root.rpid) {
+      return;
+    }
     const reqSort: number = this.subSortMode;
+    const existing: CommentItem[] = opts.getCurrentList();
+    let normalizedPosted: CommentItem | null = opts.posted;
+    if (normalizedPosted !== null && normalizedPosted.rpid !== '' &&
+      !normalizedPosted.isUpOwner &&
+      isPostedCommentByOwner(normalizedPosted, opts.fallbackUpMid, opts.extraUpMids)) {
+      normalizedPosted = cloneCommentWithOwnerFlag(normalizedPosted, true);
+    }
+    const currentHasMore: boolean = opts.currentHasMore !== undefined ? opts.currentHasMore : (existing.length > 0);
+    const decision: SubReplyPostRefreshDecision = resolveSubReplyPostRefreshDecision(
+      existing,
+      normalizedPosted,
+      opts.replyTargetRpid ?? '',
+      reqSort,
+      this.subPage,
+      opts.currentHasPrev === true,
+      currentHasMore,
+      opts.appendToTailWhenNoTarget === true
+    );
+    if (decision.mode === 'in_place') {
+      const nextHasMore: boolean = existing.length === 0 ? false : currentHasMore;
+      opts.onResult(decision.nextList, nextHasMore, true, decision.insertedIndex);
+      return;
+    }
+    if (decision.mode === 'keep_existing') {
+      return;
+    }
     const seq: number = ++this.subReqSeq;
     void BiliVideoApi.fetchSubComments(
       root.oid, root.type, root.rpid, 1, opts.fallbackUpMid, opts.extraUpMids, reqSort
@@ -393,11 +439,11 @@ export class CommentThreadController {
       if (this.disposed || seq !== this.subReqSeq || opts.getActiveRootRpid() !== root.rpid) {
         return;
       }
-      const nextList: CommentItem[] = resolveSubReplyPostedRefreshList(list, opts.getCurrentList(), opts.posted);
+      const nextList: CommentItem[] = resolveSubReplyPostedRefreshList(list, opts.getCurrentList(), normalizedPosted);
       this.subPage = 1;
       this.subEmptyStreak = 0;
       const hasMore: boolean = BiliVideoApi.getLastSubCommentsHasMore(root.oid, root.type, root.rpid, reqSort);
-      opts.onResult(nextList, hasMore);
+      opts.onResult(nextList, hasMore, false, -1);
     });
   }
 

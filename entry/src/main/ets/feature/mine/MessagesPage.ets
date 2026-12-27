@@ -132,6 +132,7 @@ import {
 } from '../../core/comment/SubReplyInputPolicy';
 import {
   buildCommentUpSpaceRoute,
+  cloneCommentWithReplyDelta,
   CommentJumpMatch,
   computeSubReplyTargetListIndex,
   resolveCommentJumpMatch,
@@ -1605,6 +1606,7 @@ export struct MessagesPage {
     const childTarget: CommentItem | null = this.threadReplyTarget;
     const textPart: string = raw !== '' ? raw : '[图片]';
     const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
+    const targetRpid: string = childTarget !== null ? childTarget.rpid : '';
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.threadPics.slice();
     const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.threadSelectedMentions);
@@ -1630,18 +1632,26 @@ export struct MessagesPage {
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
+        if (this.threadRoot !== null && this.threadRoot.rpid === root.rpid) {
+          this.threadRoot = cloneCommentWithReplyDelta(this.threadRoot, 1, '', false, posted);
+        }
         this.threadCtrl.refreshSubRepliesAfterPost({
           root: root,
           posted: posted,
+          replyTargetRpid: targetRpid,
           fallbackUpMid: 0,
+          currentHasPrev: this.threadHasPrev,
+          currentHasMore: this.threadHasMore,
           getActiveRootRpid: (): string => this.threadRoot !== null ? this.threadRoot.rpid : '',
           getCurrentList: (): CommentItem[] => this.threadReplies,
-          onResult: (nextList: CommentItem[], hasMore: boolean) => {
+          onResult: (nextList: CommentItem[], hasMore: boolean, preservePosition?: boolean) => {
             if (nextList.length > 0) {
               this.threadReplies = nextList;
               this.threadHasMore = hasMore;
-              this.threadHasPrev = false;
-              this.threadLoadingPrev = false;
+              if (preservePosition !== true) {
+                this.threadHasPrev = false;
+                this.threadLoadingPrev = false;
+              }
             }
           }
         });

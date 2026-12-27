@@ -35,7 +35,8 @@ namespace {
 constexpr unsigned int kLogDomain = 0x0000;
 constexpr const char* kLogTag = "BalaPitchAudio";
 
-constexpr int64_t kCodecQueryTimeoutUs = 15000;     // 15 ms per poll
+constexpr int64_t kCodecQueryTimeoutUs = 15000;     // 15 ms per input poll
+constexpr int64_t kCodecOutputQueryTimeoutUs = 4000; // 4 ms bounded output wait (eliminates wait:0 us busy-spin/log flood)
 constexpr int32_t kMaxCodecTimeouts = 120;          // ~1.8 s watchdog during active decode
 constexpr int32_t kRingCapacityMs = 1500;           // 1.5 s ring buffer capacity
 constexpr int32_t kMinStartMarginMs = 24;           // extra margin above 2 initial OHAudio startup callbacks
@@ -1475,11 +1476,13 @@ private:
         }
     }
 
-    bool DrainDecoderOutputs(std::string& outErr) {
-        std::vector<int16_t> pcmTmp;
-        while (!stopRequested_.load(std::memory_order_acquire)) {
+    bool DrainDecoderOutputs(std::string& outErr, bool forceDrain, bool& outDrained) {
+        outDrained = false;
+        const int32_t maxDrain = (demuxEos_ || forceDrain) ? 4 : 1;
+        int32_t drainedCount = 0;
+        while (!stopRequested_.load(std::memory_order_acquire) && drainedCount < maxDrain) {
             uint32_t outIdx = 0;
-            OH_AVErrCode qRet = OH_AudioCodec_QueryOutputBuffer(decoder_, &outIdx, 0);
+            OH_AVErrCode qRet = OH_AudioCodec_QueryOutputBuffer(decoder_, &outIdx, kCodecOutputQueryTimeoutUs);
             if (qRet == AV_ERR_TRY_AGAIN_LATER) {
                 return true;
             }
@@ -1492,6 +1495,8 @@ private:
                 return false;
             }
 
+            drainedCount++;
+            outDrained = true;
             OH_AVBuffer* outBuf = OH_AudioCodec_GetOutputBuffer(decoder_, outIdx);
             OH_AVCodecBufferAttr attr {};
             if (outBuf != nullptr && OH_AVBuffer_GetBufferAttr(outBuf, &attr) == AV_ERR_OK) {
@@ -1507,7 +1512,7 @@ private:
                     }
                     uint8_t* ptr = OH_AVBuffer_GetAddr(outBuf);
                     if (ptr != nullptr) {
-                        pcmTmp.clear();
+                        pcmTmp_.clear();
                         AppendDecodedPcmAsS16(
                             ptr + attr.offset,
                             attr.size,
@@ -1515,9 +1520,9 @@ private:
                             decChannels_,
                             outChannels_,
                             decimateFactor_,
-                            pcmTmp
+                            pcmTmp_
                         );
-                        const int32_t frames = static_cast<int32_t>(pcmTmp.size() / static_cast<size_t>(outChannels_));
+                        const int32_t frames = static_cast<int32_t>(pcmTmp_.size() / static_cast<size_t>(outChannels_));
                         if (frames > 0) {
                             const int64_t frameDurUs = (static_cast<int64_t>(frames) * 1000000LL) / std::max(1, outSampleRate_);
                             int64_t framePtsUs = attr.pts;
@@ -1537,9 +1542,9 @@ private:
                                 skipBeforeUs_ = -1;
                             }
 
-                            rawHistory_.Append(pcmTmp.data(), frames, framePtsUs);
+                            rawHistory_.Append(pcmTmp_.data(), frames, framePtsUs);
                             stretcher_.SetTempo(effectiveTempo_);
-                            stretcher_.PushInput(pcmTmp.data(), frames, framePtsUs);
+                            stretcher_.PushInput(pcmTmp_.data(), frames, framePtsUs);
                             int64_t endMediaUs = lastDecodedPtsUs_;
                             const int32_t outFrames = stretcher_.Process(pendingStretched_, &endMediaUs);
                             if (outFrames > 0) {
@@ -1555,7 +1560,9 @@ private:
         return true;
     }
 
-    bool PumpOneDemuxFrame(std::string& outErr) {
+    bool PumpOneDemuxFrame(std::string& outErr, bool& outPushed, bool& outInputFull) {
+        outPushed = false;
+        outInputFull = false;
         if (demuxEos_) {
             return true;
         }
@@ -1567,6 +1574,7 @@ private:
                 outErr = "dec_input_timeout";
                 return false;
             }
+            outInputFull = true;
             return true;
         }
         if (qRet != AV_ERR_OK) {
@@ -1593,6 +1601,7 @@ private:
             OH_AVBuffer_SetBufferAttr(inBuf, &eosAttr);
             OH_AudioCodec_PushInputBuffer(decoder_, inIdx);
             demuxEos_ = true;
+            outPushed = true;
             return true;
         }
 
@@ -1607,6 +1616,7 @@ private:
             outErr = "dec_push_in_failed:" + std::to_string(pushRet);
             return false;
         }
+        outPushed = true;
         return true;
     }
 
@@ -2065,22 +2075,26 @@ private:
 
             bool didWork = false;
             if (!decoderEos_ && pendingStretched_.empty() && bufferedFrames < highWaterFrames) {
+                bool pushedAny = false;
+                bool inputFull = false;
                 if (!demuxEos_) {
-                    if (!PumpOneDemuxFrame(errMsg)) {
+                    if (!PumpOneDemuxFrame(errMsg, pushedAny, inputFull)) {
                         OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                             "Demux/decode push error sid=%{public}d err=%{public}s", sessionId_, errMsg.c_str());
                         UpdateStatus(PITCH_STATE_ERROR, false, false, -1, 0, errMsg);
                         break;
                     }
-                    didWork = true;
                 }
-                if (!DrainDecoderOutputs(errMsg)) {
-                    OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
-                        "Decode drain error sid=%{public}d err=%{public}s", sessionId_, errMsg.c_str());
-                    UpdateStatus(PITCH_STATE_ERROR, false, false, -1, 0, errMsg);
-                    break;
+                bool drainedAny = false;
+                if (pushedAny || inputFull || demuxEos_) {
+                    if (!DrainDecoderOutputs(errMsg, inputFull, drainedAny)) {
+                        OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
+                            "Decode drain error sid=%{public}d err=%{public}s", sessionId_, errMsg.c_str());
+                        UpdateStatus(PITCH_STATE_ERROR, false, false, -1, 0, errMsg);
+                        break;
+                    }
                 }
-                didWork = true;
+                didWork = pushedAny || drainedAny;
             } else if (decoderEos_ && !flushedStretcher_ && outputPipelineReady_) {
                 int64_t endMediaUs = lastDecodedPtsUs_;
                 const int32_t tailFrames = stretcher_.Flush(pendingStretched_, &endMediaUs);
@@ -2157,6 +2171,7 @@ private:
     WsolaStretcher stretcher_;
     RawPcmHistory rawHistory_;
     double effectiveTempo_ = 1.0;
+    std::vector<int16_t> pcmTmp_;
     std::vector<int16_t> pendingStretched_;
     int32_t pendingStretchedOffsetFrames_ = 0;
     int64_t pendingStretchedEndMediaUs_ = 0;

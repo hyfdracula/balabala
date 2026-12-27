@@ -191,10 +191,26 @@ export function resolvePlayerUiProgressSyncGapMs(input: PlayerUiProgressSyncGapI
     if (input.hasProgressDependentSheetOpen) {
       return 500;
     }
-    return input.hiddenBottomProgressVisible ? 500 : -1;
+    if (!input.hiddenBottomProgressVisible) {
+      return -1;
+    }
+    return input.longPressBoosting ? 1000 : 500;
   }
   if (input.longPressBoosting) {
-    return 250;
+    return 500;
   }
   return 150;
+}
+
+/**
+ * 长按临时倍速快进期间延迟磁盘进度落盘、云端心跳与跨页 AppStorage 接续广播：
+ * - 2x/3x 下每 12 媒体秒仅隔 4~6 真实秒即触发一次同步 XML 落盘与 `mineHistoryTick` / `activeContinuePlay` 广播，
+ *   易在主线程制造瞬时掉帧尖峰；
+ * - 长按松手/取消后立即统一补齐一次，零丢失播放断点且不打断快进渲染。
+ */
+export function shouldDeferBackgroundSyncDuringLongPress(
+  longPressBoosting: boolean,
+  backgroundOnly: boolean
+): boolean {
+  return longPressBoosting && !backgroundOnly;
 }

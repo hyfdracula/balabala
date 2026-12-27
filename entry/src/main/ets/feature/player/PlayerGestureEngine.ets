@@ -698,9 +698,21 @@ export function playerIsSwipeUnlockActive(
     (unlockMode === 'slide_up' || unlockMode === 'slide_down');
 }
 
+/** 长按期间纵向微小手颤死区（vp）：指尖稳按不触发上下锁速拖曳位移，消除 120Hz 浮层空刷与隐式动画打断。 */
+export const LONG_PRESS_VERTICAL_DRAG_DEADZONE_VP: number = 8;
+
+function quantizeLongPressVerticalDragOffset(directionalDy: number): number {
+  if (!Number.isFinite(directionalDy) || directionalDy < LONG_PRESS_VERTICAL_DRAG_DEADZONE_VP) {
+    return 0;
+  }
+  const raw: number = (directionalDy - LONG_PRESS_VERTICAL_DRAG_DEADZONE_VP) * 0.25;
+  return Math.min(12, Math.max(0, Math.round(raw)));
+}
+
 /**
  * 长按期间上下滑触发倍速锁定 / 取消锁定的纯计算：
- * - 关闭「长按上滑锁定倍速」开关时直接返回未触发且零纵向位移，彻底阻止锁定预览、触感与误锁。
+ * - 关闭「长按上滑锁定倍速」开关时直接返回未触发且零纵向位移，彻底阻止锁定预览、触感与误锁；
+ * - 引入 8vp 纵向防手颤死区与 1vp 整像素量化，消除 120Hz 真机触控微抖引起的顶部长按浮层高频重绘。
  */
 export function playerComputeLongPressVerticalArm(
   dy: number,
@@ -716,13 +728,14 @@ export function playerComputeLongPressVerticalArm(
     const isDown: boolean = unlockMode === 'slide_down';
     const armed: boolean = isDown ? safeDy >= 44 : -safeDy >= 44;
     const offset: number = isDown
-      ? Math.max(0, Math.min(12, safeDy * 0.2))
-      : Math.min(0, Math.max(-12, safeDy * 0.2));
-    return { armed, dragOffsetY: offset };
+      ? quantizeLongPressVerticalDragOffset(safeDy)
+      : -quantizeLongPressVerticalDragOffset(-safeDy);
+    return { armed, dragOffsetY: offset === 0 ? 0 : offset };
   }
+  const upOffset: number = quantizeLongPressVerticalDragOffset(-safeDy);
   return {
     armed: -safeDy >= 44,
-    dragOffsetY: Math.min(0, Math.max(-12, safeDy * 0.2))
+    dragOffsetY: upOffset > 0 ? -upOffset : 0
   };
 }
 
@@ -1421,6 +1434,16 @@ export class PlayerGestureHudModel {
     } else {
       this.clearLongPressHudHideTimer();
     }
+  }
+
+  /** 仅当纵向量化位移真实变化时才写入 `@Observed` 字段，避免 120Hz TouchMove 对未变化的 `dragOffsetY` 反复触发子组件刷新。 */
+  setLongPressDragOffsetY(nextOffsetY: number): boolean {
+    const clean: number = Number.isFinite(nextOffsetY) ? (nextOffsetY === 0 ? 0 : nextOffsetY) : 0;
+    if (this.longPressDragOffsetY === clean) {
+      return false;
+    }
+    this.longPressDragOffsetY = clean;
+    return true;
   }
 
   /** 进入上滑锁定/下滑解锁确认区期间保持浮层常显，防止松手前提示消失。 */

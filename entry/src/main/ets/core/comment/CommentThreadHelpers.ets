@@ -901,6 +901,295 @@ export function resolveSubReplyPostedRefreshList(
   return nextList;
 }
 
+export interface SubReplyPostedInsertResult {
+  list: CommentItem[];
+  insertedIndex: number;
+  targetIndex: number;
+  inserted: boolean;
+  anchoredToTarget: boolean;
+}
+
+export type SubReplyPostRefreshMode = 'in_place' | 'refetch_first_page' | 'keep_existing';
+
+export interface SubReplyPostRefreshDecision {
+  mode: SubReplyPostRefreshMode;
+  nextList: CommentItem[];
+  insertedIndex: number;
+  targetIndex: number;
+  anchoredToTarget: boolean;
+  preservePosition: boolean;
+}
+
+/** 克隆评论并覆写 UP 主归属标记（用于 `/x/v2/reply/add` 回包省略 UP 身份时的本地补齐）。 */
+export function cloneCommentWithOwnerFlag(c: CommentItem, isUpOwner: boolean): CommentItem {
+  if (c.isUpOwner === isUpOwner) {
+    return c;
+  }
+  return {
+    rpid: c.rpid,
+    oid: c.oid,
+    type: c.type,
+    mid: c.mid,
+    uname: c.uname,
+    avatar: c.avatar,
+    level: c.level,
+    content: c.content,
+    likeCount: c.likeCount,
+    replyCount: c.replyCount,
+    isLiked: c.isLiked,
+    isDisliked: c.isDisliked,
+    ctime: c.ctime,
+    location: c.location,
+    isTop: c.isTop,
+    isUpOwner: isUpOwner,
+    subReplies: c.subReplies,
+    isGoods: c.isGoods,
+    images: c.images,
+    jumpLinks: c.jumpLinks,
+    upLiked: c.upLiked,
+    upReplied: c.upReplied,
+    isCharged: c.isCharged,
+    chargedDesc: c.chargedDesc,
+    sign: c.sign,
+    vipStatus: c.vipStatus,
+    officialVerify: c.officialVerify,
+    aiBotScore: c.aiBotScore,
+    aiBotReason: c.aiBotReason,
+    aiBotRuleHit: c.aiBotRuleHit,
+    rootRpid: c.rootRpid,
+    parentRpid: c.parentRpid,
+    dialogRpid: c.dialogRpid
+  };
+}
+
+/** 判断刚发出的评论作者是否属于当前稿件/动态 UP 主或联合投稿成员。 */
+export function isPostedCommentByOwner(
+  posted: CommentItem | null,
+  fallbackUpMid: number,
+  extraUpMids?: number[]
+): boolean {
+  if (posted === null) {
+    return false;
+  }
+  if (posted.isUpOwner) {
+    return true;
+  }
+  if (posted.mid <= 0) {
+    return false;
+  }
+  if (fallbackUpMid > 0 && posted.mid === fallbackUpMid) {
+    return true;
+  }
+  if (extraUpMids !== undefined) {
+    for (let i = 0; i < extraUpMids.length; i++) {
+      if (extraUpMids[i] > 0 && extraUpMids[i] === posted.mid) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 发完楼中楼回复后原地插入刚发出的评论（零重拉第 1 页、零截断已翻分页、零破坏锚定窗口）：
+ * - 回复具体某条子评论且目标在当前列表中时，紧跟所回复评论正下方（`targetIdx + 1`）原地插入，
+ *   `0..targetIdx` 引用与 `ForEach` 键 100% 不变，列表稳停在所回复评论位置且新回复立即可见；
+ * - 沙发回复（空列表）直接产出单元素列表；
+ * - 直接回复楼主（无具体子回复目标）时，默认正序且已无更多且位于列表深处时追加至末尾，其余置于当前列表首部，
+ *   全程保留已加载的全部后续分页与锚定前导状态，绝不回跳第 1 页第一条。
+ */
+export function insertPostedSubReplyInPlace(
+  existing: CommentItem[],
+  posted: CommentItem,
+  replyTargetRpid: string,
+  sortMode: number,
+  hasMore: boolean,
+  appendToTailWhenNoTarget: boolean = false
+): SubReplyPostedInsertResult {
+  if (posted.rpid === '') {
+    return {
+      list: existing,
+      insertedIndex: -1,
+      targetIndex: -1,
+      inserted: false,
+      anchoredToTarget: false
+    };
+  }
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].rpid === posted.rpid) {
+      return {
+        list: existing,
+        insertedIndex: i,
+        targetIndex: -1,
+        inserted: false,
+        anchoredToTarget: false
+      };
+    }
+  }
+  const cleanTarget: string = replyTargetRpid.trim();
+  if (cleanTarget !== '') {
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i].rpid === cleanTarget) {
+        const next: CommentItem[] = existing.slice();
+        const insertPos: number = i + 1;
+        next.splice(insertPos, 0, posted);
+        return {
+          list: next,
+          insertedIndex: insertPos,
+          targetIndex: i,
+          inserted: true,
+          anchoredToTarget: true
+        };
+      }
+    }
+  }
+  if (existing.length === 0) {
+    return {
+      list: [posted],
+      insertedIndex: 0,
+      targetIndex: -1,
+      inserted: true,
+      anchoredToTarget: false
+    };
+  }
+  const isChronologicalAsc: boolean = sortMode === SUB_REPLY_SORT_DEFAULT || sortMode === SUB_REPLY_SORT_TIME_ASC;
+  if (appendToTailWhenNoTarget && !hasMore && isChronologicalAsc) {
+    return {
+      list: existing.concat([posted]),
+      insertedIndex: existing.length,
+      targetIndex: -1,
+      inserted: true,
+      anchoredToTarget: false
+    };
+  }
+  return {
+    list: [posted].concat(existing),
+    insertedIndex: 0,
+    targetIndex: -1,
+    inserted: true,
+    anchoredToTarget: false
+  };
+}
+
+/**
+ * 决策发完楼中楼回复后的更新策略（供 `CommentThreadController.refreshSubRepliesAfterPost` 跨 5 端统一消费）：
+ * - 只要拿到服务端回包的 `posted`（绝大多数正常发送），走 `in_place` 原地插入，完全免除重拉第 1 页及游标污染；
+ * - 极少数回包缺少 `posted` 时：若已翻至第 2+ 页或处于锚定态（`hasPrev === true`），走 `keep_existing` 保护用户当前浏览位置，
+ *   绝不倒退回第 1 页第一条；仅当处于首屏或空列表时走 `refetch_first_page` 兜底刷新。
+ */
+export function resolveSubReplyPostRefreshDecision(
+  existing: CommentItem[],
+  posted: CommentItem | null,
+  replyTargetRpid: string,
+  sortMode: number,
+  currentPage: number,
+  hasPrev: boolean,
+  hasMore: boolean,
+  appendToTailWhenNoTarget: boolean = false
+): SubReplyPostRefreshDecision {
+  if (posted !== null && posted.rpid !== '') {
+    const res: SubReplyPostedInsertResult = insertPostedSubReplyInPlace(
+      existing, posted, replyTargetRpid, sortMode, hasMore, appendToTailWhenNoTarget
+    );
+    return {
+      mode: 'in_place',
+      nextList: res.list,
+      insertedIndex: res.insertedIndex,
+      targetIndex: res.targetIndex,
+      anchoredToTarget: res.anchoredToTarget,
+      preservePosition: true
+    };
+  }
+  if (existing.length > 0 && (currentPage > 1 || hasPrev)) {
+    return {
+      mode: 'keep_existing',
+      nextList: existing,
+      insertedIndex: -1,
+      targetIndex: -1,
+      anchoredToTarget: false,
+      preservePosition: true
+    };
+  }
+  return {
+    mode: 'refetch_first_page',
+    nextList: existing,
+    insertedIndex: -1,
+    targetIndex: -1,
+    anchoredToTarget: false,
+    preservePosition: false
+  };
+}
+
+/**
+ * 「查看对话」视图内发完回复后的原地插入策略（避免重拉 minFloor=0 截断长对话并跳回第 1 条）：
+ * - 命中具体回复目标时插在目标正下方（`targetIdx + 1`），`0..targetIdx` 纹丝不动；
+ * - 未指定目标时按对话时间正序追加在当前列表末尾，零影响上方滚动位置。
+ */
+export function insertPostedSubDialogReplyInPlace(
+  existing: CommentItem[],
+  posted: CommentItem,
+  replyTargetRpid: string
+): SubReplyPostedInsertResult {
+  if (posted.rpid === '') {
+    return {
+      list: existing,
+      insertedIndex: -1,
+      targetIndex: -1,
+      inserted: false,
+      anchoredToTarget: false
+    };
+  }
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].rpid === posted.rpid) {
+      return {
+        list: existing,
+        insertedIndex: i,
+        targetIndex: -1,
+        inserted: false,
+        anchoredToTarget: false
+      };
+    }
+  }
+  const cleanTarget: string = replyTargetRpid.trim();
+  if (cleanTarget !== '') {
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i].rpid === cleanTarget) {
+        const next: CommentItem[] = existing.slice();
+        const insertPos: number = i + 1;
+        next.splice(insertPos, 0, posted);
+        return {
+          list: next,
+          insertedIndex: insertPos,
+          targetIndex: i,
+          inserted: true,
+          anchoredToTarget: true
+        };
+      }
+    }
+  }
+  return {
+    list: existing.concat([posted]),
+    insertedIndex: existing.length,
+    targetIndex: -1,
+    inserted: true,
+    anchoredToTarget: false
+  };
+}
+
+/**
+ * 为主评论列表生成严格稳定的业务身份键（仅含 `oid + rpid` 且保证批内唯一，不含赞/踩/回复数/展开态等易变属性），
+ * 供 `ArrayDataSource.sync(..., keyOf)` 使用，确保单条评论回复数变更、点赞或展开全文仅触发外科手术式
+ * `onDataChange(idx)`，彻底杜绝退化为 `onDataReloaded()` 引发整表重载或滚动位跳顶。
+ */
+export function buildStableCommentRowIds(items: CommentItem[]): string[] {
+  const raw: string[] = new Array<string>(items.length);
+  for (let i = 0; i < items.length; i++) {
+    const c: CommentItem = items[i];
+    raw[i] = (c.oid !== '' ? (c.oid + '_') : '') + (c.rpid !== '' ? c.rpid : ('cmt_' + String(i)));
+  }
+  return deduplicateRowKeys(raw);
+}
+
 /** 楼中楼排序模式在面板内展示的简短状态提示文案。 */
 export function subReplySortStatusLabel(effectiveSort: number): string {
   if (effectiveSort === SUB_REPLY_SORT_HOT) {
@@ -1356,17 +1645,32 @@ export function buildCommentUpSpaceRoute(
 /**
  * 克隆主评论并同步变更其楼中楼回复计数与外层预览子项（供播放页、Story、动态、专栏四端共享）：
  * - 删除子回复时同步扣减 `replyCount` 并从 `subReplies` 摘除已删 `rpid`，确保外层 `SubReplyPreviewCard`
- *   的 `showEntryLink`（`totalCount > previewItems.length`）与预览内容实时准确。
+ *   的 `showEntryLink`（`totalCount > previewItems.length`）与预览内容实时准确；
+ * - 新增回复（`delta > 0`）且传入刚发出的 `appendSubPreview` 时，若现有外层预览不足 3 条且未重复，
+ *   原地追加进 `subReplies` 预览，使主评论区不重载整表即可即刻展示新回复摘要。
  */
 export function cloneCommentWithReplyDelta(
   cur: CommentItem,
   delta: number,
   removeSubRpid: string = '',
-  markUpReplied: boolean = false
+  markUpReplied: boolean = false,
+  appendSubPreview?: CommentItem | null
 ): CommentItem {
-  const nextSubs: CommentItem[] = removeSubRpid !== ''
+  let nextSubs: CommentItem[] = removeSubRpid !== ''
     ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
     : cur.subReplies;
+  if (delta > 0 && appendSubPreview !== undefined && appendSubPreview !== null && appendSubPreview.rpid !== '') {
+    let exists: boolean = false;
+    for (let i = 0; i < nextSubs.length; i++) {
+      if (nextSubs[i].rpid === appendSubPreview.rpid) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists && nextSubs.length < COMMENT_SUB_PREVIEW_MAX) {
+      nextSubs = nextSubs.concat([appendSubPreview]);
+    }
+  }
   const nextCount: number = Math.max(0, cur.replyCount + delta);
   return {
     rpid: cur.rpid,
@@ -1411,7 +1715,8 @@ export function adjustCommentReplyCountInList(
   rootRpid: string,
   delta: number,
   removeSubRpid: string = '',
-  markUpReplied: boolean = false
+  markUpReplied: boolean = false,
+  appendSubPreview?: CommentItem | null
 ): CommentItem[] {
   if (rootRpid === '' || list.length === 0) {
     return list;
@@ -1419,7 +1724,7 @@ export function adjustCommentReplyCountInList(
   for (let i = 0; i < list.length; i++) {
     if (list[i].rpid === rootRpid) {
       const next: CommentItem[] = list.slice();
-      next[i] = cloneCommentWithReplyDelta(list[i], delta, removeSubRpid, markUpReplied);
+      next[i] = cloneCommentWithReplyDelta(list[i], delta, removeSubRpid, markUpReplied, appendSubPreview);
       return next;
     }
   }

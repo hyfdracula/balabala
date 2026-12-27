@@ -159,7 +159,9 @@ import {
   adjustCommentReplyCountInList,
   appendUniqueId,
   buildCommentUpSpaceRoute,
+  buildStableCommentRowIds,
   buildSubReplyPreviewStateSig,
+  cloneCommentWithOwnerFlag,
   cloneCommentWithReplyDelta,
   cloneCommentWithUpdates,
   CommentJumpMatch,
@@ -199,6 +201,7 @@ const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
 interface DynDetailCommentRow {
   item: CommentItem;
   index: number;
+  stableId: string;
   key: string;
   aiFolded: boolean;
   expanded: boolean;
@@ -218,6 +221,7 @@ const EMPTY_DYN_COMMENT_ITEM: CommentItem = {
 const EMPTY_DYN_COMMENT_ROW: DynDetailCommentRow = {
   item: EMPTY_DYN_COMMENT_ITEM,
   index: 0,
+  stableId: '',
   key: '',
   aiFolded: false,
   expanded: false,
@@ -876,6 +880,7 @@ export struct DynamicDetailPage {
         aiSig + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold)
       );
     }
+    const stableIds: string[] = buildStableCommentRowIds(list);
     const keys: string[] = deduplicateRowKeys(rawKeys);
     const rows: DynDetailCommentRow[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -883,6 +888,7 @@ export struct DynamicDetailPage {
       rows.push({
         item: c,
         index: i,
+        stableId: stableIds[i],
         key: keys[i],
         aiFolded: aiFoldedFlags[i],
         expanded: expandedFlags[i],
@@ -895,7 +901,7 @@ export struct DynamicDetailPage {
     }
     this.commentSource.sync(
       rows,
-      (r: DynDetailCommentRow): string => r.key,
+      (r: DynDetailCommentRow): string => r.stableId,
       (a: DynDetailCommentRow, b: DynDetailCommentRow): boolean =>
         a.key === b.key && a.item === b.item && a.index === b.index
     );
@@ -1842,6 +1848,11 @@ export struct DynamicDetailPage {
     Haptics.confirm();
     this.threadCtrl.postComment(oid, ctype, msg, rootId, '', pics, (ok: boolean) => {
       if (ok) {
+        const rawPosted: CommentItem | null = BiliVideoApi.lastPostedComment;
+        const postedIsUp: boolean = rawPosted !== null && this.isDynUpComment(rawPosted);
+        const posted: CommentItem | null = (rawPosted !== null && postedIsUp && !rawPosted.isUpOwner)
+          ? cloneCommentWithOwnerFlag(rawPosted, true)
+          : rawPosted;
         if (this.dyn.id !== '') {
           DynamicStatStore.recordCommentDelta(this.dyn.id, 1, this.dyn);
           this.dyn = DynamicStatStore.applyToItem(this.dyn);
@@ -1854,7 +1865,18 @@ export struct DynamicDetailPage {
         this.commentMentionDismissedStart = -1;
         this.commentMentionNames = [];
         this.commentSelectedMentions = {};
-        void this.loadComments();
+        if (rootId !== '') {
+          // 直接回复某条主评论时原地更新回复计数与外层预览，绝不重载整表跳回第一条
+          this.comments = adjustCommentReplyCountInList(this.comments, rootId, 1, '', postedIsUp, posted);
+          if (this.subTarget !== null && this.subTarget.rpid === rootId) {
+            this.subTarget = cloneCommentWithReplyDelta(this.subTarget, 1, '', postedIsUp, posted);
+          }
+          if (this.commentServerTotal > 0) {
+            this.commentServerTotal = this.commentServerTotal + 1;
+          }
+        } else {
+          void this.loadComments();
+        }
       }
     }, Object.keys(atMap).length > 0 ? atMap : undefined);
   }
@@ -2021,6 +2043,7 @@ export struct DynamicDetailPage {
     const childTarget: CommentItem | null = this.subReplyTarget;
     const textPart: string = raw !== '' ? raw : '[图片]';
     const finalMsg: string = formatSubReplyContent(textPart, childTarget);
+    const targetRpid: string = childTarget !== null ? childTarget.rpid : '';
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     const pics: UploadedDynPic[] = this.subReplyPics.slice();
     const atMap: Record<string, number> = buildMentionAtNameToMidPayload(raw, this.subSelectedMentions);
@@ -2033,7 +2056,11 @@ export struct DynamicDetailPage {
         DynamicStatStore.recordCommentDelta(this.dyn.id, 1, this.dyn);
         this.dyn = DynamicStatStore.applyToItem(this.dyn);
       }
-      const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
+      const rawPosted: CommentItem | null = BiliVideoApi.lastPostedComment;
+      const postedIsUp: boolean = rawPosted !== null && this.isDynUpComment(rawPosted);
+      const posted: CommentItem | null = (rawPosted !== null && postedIsUp && !rawPosted.isUpOwner)
+        ? cloneCommentWithOwnerFlag(rawPosted, true)
+        : rawPosted;
       this.subReplyDraft = '';
       this.subReplyPics = [];
       this.subReplyTarget = null;
@@ -2045,19 +2072,33 @@ export struct DynamicDetailPage {
       this.subSelectedMentions = {};
       this.clearSubComposerFocusTimer();
       this.subInputCtrl.stopEditing();
+      if (this.subTarget !== null && this.subTarget.rpid === root.rpid) {
+        this.subTarget = cloneCommentWithReplyDelta(this.subTarget, 1, '', postedIsUp, posted);
+      }
+      this.comments = adjustCommentReplyCountInList(this.comments, root.rpid, 1, '', postedIsUp, posted);
+      if (this.commentServerTotal > 0) {
+        this.commentServerTotal = this.commentServerTotal + 1;
+      }
       this.threadCtrl.refreshSubRepliesAfterPost({
         root: root,
         posted: posted,
+        replyTargetRpid: targetRpid,
         fallbackUpMid: this.dyn.authorMid,
+        currentHasPrev: this.subHasPrev,
+        currentHasMore: this.subHasMore,
         getActiveRootRpid: (): string => this.subTarget !== null ? this.subTarget.rpid : '',
         getCurrentList: (): CommentItem[] => this.subReplies,
-        onResult: (nextList: CommentItem[], hasMore: boolean) => {
+        onResult: (nextList: CommentItem[], hasMore: boolean, preservePosition?: boolean) => {
           if (nextList.length > 0) {
             this.subReplies = nextList;
             this.subHasMore = hasMore;
-            this.subHasPrev = false;
-            this.subLoadingPrev = false;
-            this.scheduleSubAvatarScan(nextList, true);
+            if (preservePosition !== true) {
+              this.subHasPrev = false;
+              this.subLoadingPrev = false;
+              this.scheduleSubAvatarScan(nextList, true);
+            } else if (posted !== null && posted.rpid !== '') {
+              this.scheduleSubAvatarScan([posted], false);
+            }
           }
         }
       });

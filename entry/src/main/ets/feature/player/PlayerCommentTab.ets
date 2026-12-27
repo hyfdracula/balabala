@@ -45,6 +45,7 @@ import {
   buildCommentExpandToggleId
 } from '../../core/comment/CommentExpandTogglePolicy';
 import {
+  buildStableCommentRowIds,
   buildSubReplyPreviewStateSig,
   deduplicateRowKeys
 } from '../../core/comment/CommentThreadHelpers';
@@ -72,6 +73,7 @@ import { resolveCommentListCachedCount } from './PlayerHistorySwitchPolicy';
 interface PlayerCommentRow {
   item: CommentItem;
   index: number;
+  stableId: string;
   key: string;
   aiFolded: boolean;
   isExpanded: boolean;
@@ -92,6 +94,7 @@ const EMPTY_PLAYER_COMMENT_ITEM: CommentItem = {
 const EMPTY_PLAYER_COMMENT_ROW: PlayerCommentRow = {
   item: EMPTY_PLAYER_COMMENT_ITEM,
   index: 0,
+  stableId: '',
   key: '',
   aiFolded: false,
   isExpanded: false,
@@ -215,6 +218,22 @@ struct PlayerCommentRowCard {
     const nextVerify: number | undefined = params['officialVerify'] as number | undefined;
     if (nextVerify !== undefined) {
       this.officialVerify = nextVerify;
+    }
+    const nextOwner: number | undefined = params['ownerMid'] as number | undefined;
+    if (nextOwner !== undefined && this.ownerMid !== nextOwner) {
+      this.ownerMid = nextOwner;
+    }
+    const nextHighlight: string | undefined = params['highlightMainRpid'] as string | undefined;
+    if (nextHighlight !== undefined && this.highlightMainRpid !== nextHighlight) {
+      this.highlightMainRpid = nextHighlight;
+    }
+    const nextAiMode: string | undefined = params['aiCommentFilterMode'] as string | undefined;
+    if (nextAiMode !== undefined && this.aiCommentFilterMode !== nextAiMode) {
+      this.aiCommentFilterMode = nextAiMode;
+    }
+    const nextAiTh: number | undefined = params['aiCommentThreshold'] as number | undefined;
+    if (nextAiTh !== undefined && this.aiCommentThreshold !== nextAiTh) {
+      this.aiCommentThreshold = nextAiTh;
     }
     const nextJump: number | undefined = params['lastJumpedSecForRow'] as number | undefined;
     if (nextJump !== undefined) {
@@ -1234,12 +1253,14 @@ export struct PlayerCommentTabView {
         (hasTs ? 'ts' : '') + '_' +
         buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold);
     }
+    const stableIds: string[] = buildStableCommentRowIds(src);
     const uniqueKeys: string[] = deduplicateRowKeys(rawKeys);
     const rows: PlayerCommentRow[] = new Array<PlayerCommentRow>(src.length);
     for (let i = 0; i < src.length; i++) {
       rows[i] = {
         item: src[i],
         index: i,
+        stableId: stableIds[i],
         key: uniqueKeys[i],
         aiFolded: aiFoldedArr[i],
         isExpanded: expandedArr[i],
@@ -1253,7 +1274,7 @@ export struct PlayerCommentTabView {
     }
     this.commentSource.sync(
       rows,
-      (row: PlayerCommentRow) => row.key,
+      (row: PlayerCommentRow) => row.stableId,
       (a: PlayerCommentRow, b: PlayerCommentRow) =>
         a.key === b.key && a.index === b.index && a.item === b.item && a.hasTimestamps === b.hasTimestamps
     );

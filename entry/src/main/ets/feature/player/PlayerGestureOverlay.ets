@@ -15,7 +15,11 @@ import {
   ZoomHudCopy,
   ZoomHudMetrics
 } from './PlayerGestureEngine';
-import { LongPressHudMetrics, resolveLongPressHudMetrics } from './PlayerLongPressHudPolicy';
+import {
+  LongPressHudMetrics,
+  resolveLongPressHudMetrics,
+  shouldBypassLongPressHudBlurForPerf
+} from './PlayerLongPressHudPolicy';
 import { LONG_SLIDE_SPEEDS, VIDEO_SCALE_SNAP_EPS } from './PlayerModels';
 
 const HUD_TEXT_SHADOW: Array<ShadowOptions> = [
@@ -47,6 +51,20 @@ export struct PlayerSpeedHudOverlay {
   @StorageLink(StorageKeys.PLAYER_GLASS_TIER) playerGlassTier: PlayerGlassTier = PLAYER_GLASS_TIER_DEFAULT;
   onRestoreLockedSpeed: () => void = () => {};
   onLockKeyboardSpeed: () => void = () => {};
+  private cachedLpMetricsKey: string = '';
+  private cachedLpMetrics: LongPressHudMetrics | null = null;
+
+  private isLongPressBlurBypassed(): boolean {
+    return shouldBypassLongPressHudBlurForPerf(this.hud.longPressBoosting, this.playbackSpeed);
+  }
+
+  private longPressImmersiveNow(): boolean {
+    return this.immersiveActive && !this.isLongPressBlurBypassed();
+  }
+
+  private useNativeLongPressGlassNow(): boolean {
+    return this.useNativeGlass && !this.isLongPressBlurBypassed();
+  }
 
   private speedLockUnlockModeNow(): string {
     const mode: string = this.settingsRev >= 0 ? PrefsStore.settings().speedLockUnlockMode : 'long_press';
@@ -79,7 +97,21 @@ export struct PlayerSpeedHudOverlay {
     const cfg: AppSettings = this.settingsRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
     const showSpeeds: boolean = this.isSlideSpeedEnabled() && cfg.longPressHudShowSpeeds;
     const showHint: boolean = this.isSlideUpLockEnabled() && cfg.longPressHudShowHint;
-    return resolveLongPressHudMetrics(cfg.longPressHudScalePct, showSpeeds, showHint, this.stageW, false);
+    const key: string = String(cfg.longPressHudScalePct) + '|' + (showSpeeds ? '1' : '0') + '|' +
+      (showHint ? '1' : '0') + '|' + String(Math.round(this.stageW));
+    if (this.cachedLpMetrics !== null && this.cachedLpMetricsKey === key) {
+      return this.cachedLpMetrics;
+    }
+    const computed: LongPressHudMetrics = resolveLongPressHudMetrics(
+      cfg.longPressHudScalePct,
+      showSpeeds,
+      showHint,
+      this.stageW,
+      false
+    );
+    this.cachedLpMetricsKey = key;
+    this.cachedLpMetrics = computed;
+    return computed;
   }
 
   @Builder
@@ -93,7 +125,7 @@ export struct PlayerSpeedHudOverlay {
           .maxFontScale(1.15)
           .fontColor([this.hud.longPressUnlockArmed || this.hud.longPressLockArmed
             ? Tokens.accent
-            : Mat.videoCtrlIcon(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
+            : Mat.videoCtrlIcon(this.longPressImmersiveNow(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true)])
         Text(this.isSwipeUnlockActiveInLongPress()
           ? (this.hud.longPressUnlockArmed
             ? ('松手恢复 ' + this.speedBeforeBoost + 'x')
@@ -105,7 +137,7 @@ export struct PlayerSpeedHudOverlay {
           .maxFontScale(1.15)
           .maxLines(1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Mat.videoCtrlFg(this.immersiveActive, inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
+          .fontColor(Mat.videoCtrlFg(this.longPressImmersiveNow(), inScope, this.materialQuality, '#FFFFFF', this.glassStrength, this.playerGlassTier, true))
           .textShadow(HUD_TEXT_SHADOW)
       }
       if (this.longPressHudMetricsNow().showSpeeds) {
@@ -118,7 +150,7 @@ export struct PlayerSpeedHudOverlay {
               .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.playbackSpeed === sp
                 ? Tokens.accent
-                : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
+                : Mat.videoCtrlSubFg(this.longPressImmersiveNow(), inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
           }, (sp: number) => 'lps_' + sp)
         }
       }
@@ -130,7 +162,7 @@ export struct PlayerSpeedHudOverlay {
             .fontSize(this.longPressHudMetricsNow().hintIconSize)
             .fontColor([(this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
-              : Mat.videoCtrlSubIcon(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true)])
+              : Mat.videoCtrlSubIcon(this.longPressImmersiveNow(), inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true)])
           Text(playerFormatLongPressHudHint(
             this.isSwipeUnlockActiveInLongPress(),
             this.speedLockUnlockModeNow(),
@@ -141,7 +173,7 @@ export struct PlayerSpeedHudOverlay {
             .maxLines(1)
             .fontColor((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
               ? Tokens.accent
-              : Mat.videoCtrlSubFg(this.immersiveActive, inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
+              : Mat.videoCtrlSubFg(this.longPressImmersiveNow(), inScope, this.materialQuality, '#CCFFFFFF', this.glassStrength, this.playerGlassTier, true))
         }
       }
     }
@@ -153,23 +185,23 @@ export struct PlayerSpeedHudOverlay {
     })
     .borderRadius(this.longPressHudMetricsNow().borderRadius)
     .backgroundColor(Mat.videoCtrlBg(
-      this.immersiveActive,
+      this.longPressImmersiveNow(),
       inScope,
       this.materialQuality,
       (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? '#CC111827' : '#B8000000'
     ))
-    .backgroundEffect(Mat.videoCtrlEffect(this.immersiveActive, inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
+    .backgroundEffect(Mat.videoCtrlEffect(this.longPressImmersiveNow(), inScope, this.materialQuality, this.glassStrength, true, this.playerGlassTier))
     .border((this.hud.longPressLockArmed || this.hud.longPressUnlockArmed)
       ? { width: 1, color: Tokens.accent }
-      : Mat.videoCtrlBorder(this.immersiveActive, inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
-    .shadow(Mat.videoCtrlShadow(this.immersiveActive, inScope, this.materialQuality))
-    .systemMaterial(Mat.videoCtrl(this.immersiveActive, false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
-    .translate({ y: this.hud.longPressDragOffsetY })
+      : Mat.videoCtrlBorder(this.longPressImmersiveNow(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }, this.glassStrength))
+    .shadow(Mat.videoCtrlShadow(this.longPressImmersiveNow(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.longPressImmersiveNow(), false, inScope, this.themeDark, this.materialQuality, this.glassStrength, this.playerGlassTier))
     .scale({
       x: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0,
       y: (this.hud.longPressLockArmed || this.hud.longPressUnlockArmed) ? 1.03 : 1.0
     })
     .animation({ duration: Motion.scaleDuration(150, this.animationSpeed, 55), curve: Curve.EaseOut })
+    .translate({ y: this.hud.longPressDragOffsetY })
     .alignItems(HorizontalAlign.Center)
     .id('player_long_press_speed_hud')
   }
@@ -334,7 +366,7 @@ export struct PlayerSpeedHudOverlay {
       .hitTestBehavior(HitTestMode.Transparent)
     } else if (this.hud.longPressBoosting && this.hud.longPressHudVisible) {
       Column() {
-        if (this.useNativeGlass) {
+        if (this.useNativeLongPressGlassNow()) {
           WithTheme({ colorMode: ThemeColorMode.DARK }) {
             Tabs({ barPosition: BarPosition.End }) {
               TabContent() {

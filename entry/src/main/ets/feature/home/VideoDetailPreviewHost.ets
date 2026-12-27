@@ -59,7 +59,8 @@ import {
   resolveIntroTitleCopyText,
   resolveIntroTitleCopyToast,
   shouldAllowIntroDescBodyTapExpand,
-  shouldEnableIntroTitleCopy
+  shouldEnableIntroTitleCopy,
+  shouldShowPreviewDescToggle
 } from '../player/PlayerIntroDescCopyRules';
 
 export interface VideoPreviewRequest {
@@ -1131,7 +1132,7 @@ export struct VideoDetailPreviewModal {
               .width('100%')
             }
 
-            // 视频简介（异步无感补全，支持长按自由选字与一键复制全文）
+            // 视频简介（异步无感补全，支持长按自由选字与原生菜单一键复制全文，不展示冗余复制按钮）
             if (this.detailDesc !== '') {
               Column({ space: 5 }) {
                 Column() {
@@ -1174,7 +1175,7 @@ export struct VideoDetailPreviewModal {
                 .parallelGesture(
                   TapGesture({ count: 1, distanceThreshold: 12 })
                     .onAction(() => {
-                      if ((this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) &&
+                      if (shouldShowPreviewDescToggle(this.detailDesc) &&
                         shouldAllowIntroDescBodyTapExpand(this.descCopyGuard, this.descExpanded, Date.now())) {
                         Haptics.tick();
                         this.descExpanded = true;
@@ -1182,44 +1183,21 @@ export struct VideoDetailPreviewModal {
                     })
                 )
 
-                Row({ space: 8 }) {
-                  if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
-                    Text(this.descExpanded ? '收起简介' : '展开简介')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                      .padding({ top: 2, bottom: 2 })
-                      .onClick(() => {
-                        Haptics.tick();
-                        if (this.descExpanded) {
-                          this.closePreviewDescSelection();
-                        }
-                        this.descExpanded = !this.descExpanded;
-                      })
-                  }
-                  Blank()
-                  Row({ space: 3 }) {
-                    SymbolGlyph($r('sys.symbol.doc_text'))
-                      .fontSize(11)
-                      .fontColor([this.pal.accent])
-                    Text('复制简介')
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.pal.accent)
-                  }
-                  .id('video_detail_preview_copy_desc_btn')
-                  .accessibilityText('复制完整视频简介')
-                  .padding({ left: 7, right: 8, top: 2.5, bottom: 2.5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.pal.accentSoft)
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.copyPreviewDescAll();
-                  })
+                if (shouldShowPreviewDescToggle(this.detailDesc)) {
+                  Text(this.descExpanded ? '收起简介' : '展开简介')
+                    .id('video_detail_preview_toggle_desc_btn')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.pal.accent)
+                    .padding({ top: 2, bottom: 2 })
+                    .onClick(() => {
+                      Haptics.tick();
+                      if (this.descExpanded) {
+                        this.closePreviewDescSelection();
+                      }
+                      this.descExpanded = !this.descExpanded;
+                    })
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
               }
               .width('100%')
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })

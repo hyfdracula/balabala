@@ -393,8 +393,12 @@ export function playerCloneCommentWithReplyDelta(
   cur: CommentItem,
   delta: number,
   removeSubRpid: string = '',
-  markUpReplied: boolean = false
+  markUpReplied: boolean = false,
+  appendSubPreview?: CommentItem | null
 ): CommentItem {
+  if (appendSubPreview !== undefined && appendSubPreview !== null) {
+    return cloneCommentWithReplyDelta(cur, delta, removeSubRpid, markUpReplied, appendSubPreview);
+  }
   return cloneCommentWithReplyDelta(cur, delta, removeSubRpid, markUpReplied);
 }
 
