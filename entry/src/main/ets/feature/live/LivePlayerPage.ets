@@ -159,6 +159,7 @@ import {
 } from '../player/PlayerFsStatus';
 import {
   formatAspectModeAppliedToast,
+  resolveFullscreenFillEffectiveAspectMode,
   resolveNonFullscreenEffectiveAspectMode
 } from '../player/PlayerAspectFillRules';
 import {
@@ -221,9 +222,14 @@ import {
   playerScalePresetLabel
 } from '../player/PlayerPureHelpers';
 import {
+  ManualPlayDispatchAction,
   PlayerSessionAutoPlayPrediction,
   predictPlayerSessionAutoPlay,
-  resolveControlsVisibleOnSessionStart
+  resolveControlsVisibleOnSessionStart,
+  resolveManualPlayDispatchAction,
+  shouldAwaitManualStartOnResolvedLoad,
+  shouldAwaitManualStartOnSessionStart,
+  shouldSingleTapStageStartPlayback
 } from '../player/PlayerControlsVisibilityPolicy';
 import {
   applyFsStatusQuickSide,
@@ -368,6 +374,7 @@ export struct LivePlayerPage {
   @StorageLink('danmakuRev') @Watch('onDanmakuSettingsRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') @Watch('onPlaybackSettingsRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
+  @StorageLink(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT) @Watch('onLandscapeFsFillKeepFitChange') playerLandscapeFsFillKeepFit: boolean = PrefsStore.settings().playerLandscapeFsFillKeepFit;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('dislikedVideosTick') dislikedVideosTick: number = 0;
@@ -505,6 +512,9 @@ export struct LivePlayerPage {
   @State private navPushTransitionActive: boolean = false;
   private pageDisposed: boolean = false;
   private pageActive: boolean = true;
+  private awaitingManualStart: boolean = false;
+  private manualStartRequestedSeq: number = -1;
+  private liveLoadInFlightSeq: number = -1;
   private readonly navPushGuard: NavPushTransitionGuard = new NavPushTransitionGuard();
   private initialOnShownCompleted: boolean = false;
   private deferredPostPushShownSync: boolean = false;
@@ -514,6 +524,7 @@ export struct LivePlayerPage {
   private willHideNavPending: boolean = false;
   private willDisappearPending: boolean = false;
   private userOverrodeAspectInVideo: boolean = false;
+  @State private userOverrodeAspectInFullscreen: boolean = false;
   private lastWinLandscape: boolean = false;
   private enteredFromLandscape: boolean = false;
   private lastLargeScreen: boolean = false;
@@ -849,8 +860,19 @@ export struct LivePlayerPage {
       videoH: this.videoH,
       adaptiveFillEnabled: this.playerNonFsFillAdaptive
     });
+    const fsFillMode: string = resolveFullscreenFillEffectiveAspectMode({
+      aspectMode: nonFsMode,
+      stageW: this.effectiveStageW(),
+      stageH: this.effectiveStageH(),
+      videoW: this.videoW,
+      videoH: this.videoH,
+      isFullscreen: this.isFullscreen,
+      fullStage: this.isFullscreen,
+      landscapeFsFillKeepFit: this.playerLandscapeFsFillKeepFit,
+      manualFullscreenFill: this.userOverrodeAspectInFullscreen
+    });
     return resolveEffectiveVideoAspectMode(
-      nonFsMode,
+      fsFillMode,
       this.effectiveStageW(),
       this.effectiveStageH(),
       this.videoW,
@@ -865,6 +887,13 @@ export struct LivePlayerPage {
     }
     this.syncStageDimensions();
     this.refreshLivePanelMetrics(false);
+  }
+
+  private onLandscapeFsFillKeepFitChange(): void {
+    if (this.playerLandscapeFsFillKeepFit) {
+      this.userOverrodeAspectInFullscreen = false;
+    }
+    this.clampVideoPan();
   }
 
   private renderVideoBox(): VideoRenderBox {
@@ -1419,21 +1448,43 @@ export struct LivePlayerPage {
     this.volCtrl.scheduleWarmup(220);
   }
 
+  private shouldSingleTapLiveStageStartPlaybackNow(): boolean {
+    return shouldSingleTapStageStartPlayback({
+      awaitingManualStart: this.awaitingManualStart,
+      screenLocked: this.screenLocked,
+      isUiPlaying: this.isPlaying,
+      playError: this.playError
+    });
+  }
+
   private handleLiveUserPlayPause(): void {
     if (this.avCtrl === null) {
       return;
     }
     const wantPlay: boolean = !this.isPlaying;
     if (wantPlay) {
+      this.awaitingManualStart = false;
+      this.manualStartRequestedSeq = this.sessionSeq;
       this.playError = '';
-      const ok: boolean = this.avCtrl.play();
-      if (!ok) {
+      const loadInFlight: boolean = this.liveLoadInFlightSeq === this.sessionSeq;
+      const nativeAccepted: boolean = loadInFlight ? this.avCtrl.promoteToAutoPlay() : this.avCtrl.play();
+      const action: ManualPlayDispatchAction = resolveManualPlayDispatchAction(loadInFlight, nativeAccepted);
+      if (action === 'promote_inflight_load') {
+        this.isBuffering = true;
+        this.scheduleHideControls();
+      } else if (action === 'adopt_playing') {
+        if (!this.isPlaying && !this.firstFrameReady && !this.audioOnlyMode) {
+          this.isBuffering = true;
+        }
+        this.scheduleHideControls();
+      } else if (action === 'reload_with_force_autoplay') {
         const rid: number = this.currentRoomId();
         if (rid > 0) {
-          void this.startLivePlayback(rid, true, true);
+          void this.startLivePlayback(rid, true, true, true);
         }
       }
     } else {
+      this.awaitingManualStart = false;
       this.isPlaying = false;
       this.isBuffering = false;
       this.avCtrl.pause();
@@ -2303,6 +2354,7 @@ export struct LivePlayerPage {
         this.isPlaying = playing;
         this.pipCtrl.setPlayingForDanmaku(playing);
         if (playing) {
+          this.awaitingManualStart = false;
           this.isBuffering = false;
           this.playError = '';
           this.liveEosReconnectCount = 0;
@@ -2321,6 +2373,7 @@ export struct LivePlayerPage {
       },
       onFirstFrame: () => {
         if (!this.pageDisposed) {
+          this.awaitingManualStart = false;
           this.firstFrameReady = true;
           this.isBuffering = false;
         }
@@ -2338,8 +2391,9 @@ export struct LivePlayerPage {
         if (rid > 0 && this.liveEosReconnectCount < 3) {
           this.liveEosReconnectCount += 1;
           Toast.playerInfo('直播流波动，正在自动重连...');
-          void this.startLivePlayback(rid, true, true);
+          void this.startLivePlayback(rid, true, true, true);
         } else {
+          this.awaitingManualStart = false;
           this.isPlaying = false;
           this.isBuffering = false;
           this.playError = '直播已结束或连接中断';
@@ -2350,6 +2404,7 @@ export struct LivePlayerPage {
       },
       onError: (msg: string) => {
         if (!this.pageDisposed) {
+          this.awaitingManualStart = false;
           this.isBuffering = false;
           this.isPlaying = false;
           this.playError = msg !== '' ? msg : '直播加载失败，点击重试';
@@ -2612,6 +2667,7 @@ export struct LivePlayerPage {
       liveScDismissedIds: dismissed,
       danmakuOn: this.danmakuOn,
       aspectMode: this.aspectMode,
+      userOverrodeAspectInFullscreen: this.userOverrodeAspectInFullscreen,
       videoMirrored: this.videoMirrored,
       audioOnlyMode: this.audioOnlyMode
     };
@@ -2653,14 +2709,21 @@ export struct LivePlayerPage {
     if (snap.aspectMode !== '') {
       this.aspectMode = snap.aspectMode;
       this.userOverrodeAspectInVideo = true;
+      this.userOverrodeAspectInFullscreen = snap.userOverrodeAspectInFullscreen === true;
     }
     this.videoMirrored = snap.videoMirrored;
     this.audioOnlyMode = snap.audioOnlyMode;
     this.syncColorDisplayState();
   }
 
-  private async startLivePlayback(roomId: number, forceRebuild: boolean = false, keepWs: boolean = false): Promise<void> {
+  private async startLivePlayback(
+    roomId: number,
+    forceRebuild: boolean = false,
+    keepWs: boolean = false,
+    forceAutoPlay: boolean = false
+  ): Promise<void> {
     if (roomId <= 0) {
+      this.awaitingManualStart = false;
       this.isBuffering = false;
       this.playError = '无效的直播间号';
       this.controlsVisible = true;
@@ -2668,6 +2731,24 @@ export struct LivePlayerPage {
     }
     const seq: number = this.sessionScope.nextSession();
     this.sessionSeq = seq;
+    this.manualStartRequestedSeq = -1;
+    this.liveLoadInFlightSeq = seq;
+    try {
+      await this.startLivePlaybackImpl(seq, roomId, forceRebuild, keepWs, forceAutoPlay);
+    } finally {
+      if (this.liveLoadInFlightSeq === seq) {
+        this.liveLoadInFlightSeq = -1;
+      }
+    }
+  }
+
+  private async startLivePlaybackImpl(
+    seq: number,
+    roomId: number,
+    forceRebuild: boolean = false,
+    keepWs: boolean = false,
+    forceAutoPlay: boolean = false
+  ): Promise<void> {
     let adoptedHandoff: InAppPipHandoff | null = null;
     let restoredLiveSnap: LivePipSessionSnapshot | null = null;
     if (!forceRebuild && this.avCtrl === null) {
@@ -2680,6 +2761,7 @@ export struct LivePlayerPage {
         }
       }
       if (adoptedHandoff !== null) {
+        this.awaitingManualStart = false;
         this.avCtrl = adoptedHandoff.ctrl;
         this.avCtrl.rebindCallbacks(this.buildPlayerCallbacks());
         this.pipCtrl.bindAvCtrl(this.avCtrl);
@@ -2715,6 +2797,22 @@ export struct LivePlayerPage {
       }
     }
     if (adoptedHandoff === null) {
+      const liveStartCfg: AppSettings = PrefsStore.settings();
+      const liveStartPred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
+        adoptedLive: false,
+        adoptedIsPlaying: false,
+        forceAutoPlay: forceAutoPlay,
+        autoPlayOnEnter: liveStartCfg.autoPlayOnEnter,
+        autoPlayWifiOnly: liveStartCfg.autoPlayWifiOnly,
+        isCellular: false,
+        isOffline: false,
+        isBangumi: false,
+        isLive: true,
+        bypassNetworkHold: false,
+        dataSaverReadMode: false,
+        cellularWarn: false
+      });
+      this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(liveStartPred, false);
       this.ensureAvCtrl();
       this.isBuffering = true;
       this.firstFrameReady = false;
@@ -2812,6 +2910,7 @@ export struct LivePlayerPage {
       urls.push(liveInfo.candidates[i].url);
     }
     if (urls.length === 0) {
+      this.awaitingManualStart = false;
       this.isBuffering = false;
       this.playError = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : '当前直播间未开播或流地址不可用';
       this.controlsVisible = true;
@@ -2819,7 +2918,10 @@ export struct LivePlayerPage {
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(this.resolvedRoomTitle(), this.resolvedAnchorName(), this.resolvedRoomCover(), 0);
-      const allowLiveAutoPlay: boolean = PrefsStore.settings().autoPlayOnEnter;
+      const allowLiveAutoPlay: boolean = forceAutoPlay ||
+        this.manualStartRequestedSeq === seq ||
+        PrefsStore.settings().autoPlayOnEnter;
+      this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowLiveAutoPlay, false, false, this.playError);
       if (!allowLiveAutoPlay && !this.controlsVisible) {
         this.controlsVisible = true;
       }
@@ -2838,7 +2940,7 @@ export struct LivePlayerPage {
     this.syncColorDisplayState();
     Haptics.tick();
     Toast.playerInfo('切换直播画质：' + resolveLiveQualityBadge(this.liveQualities, this.currentLiveQn));
-    await this.startLivePlayback(rid, true, true);
+    await this.startLivePlayback(rid, true, true, true);
   }
 
   private async loadLiveHistory(roomId: number): Promise<void> {
@@ -3893,6 +3995,7 @@ export struct LivePlayerPage {
     this.pipCtrl.resetForAppear();
     this.dmHitBridge.setMirror(this.pipCtrl.getPipDanmakuBridge());
     this.userOverrodeAspectInVideo = false;
+    this.userOverrodeAspectInFullscreen = false;
     AudioPlayerManager.shared().pauseForVideoPlayerEntry();
     HeroTransition.clearPendingPlayerSource();
     const cfg: AppSettings = PrefsStore.settings();
@@ -4047,6 +4150,7 @@ export struct LivePlayerPage {
       showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
       willAutoPlay: livePred.willAutoPlay
     });
+    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(livePred, false);
     this.controlsVisible = initLiveCtrlVisible;
     if (!initLiveCtrlVisible) {
       this.sessionScope.cancelPage('live_hide_ctrl');
@@ -4112,6 +4216,9 @@ export struct LivePlayerPage {
   aboutToDisappear(): void {
     this.pageDisposed = true;
     this.pageActive = false;
+    this.awaitingManualStart = false;
+    this.manualStartRequestedSeq = -1;
+    this.liveLoadInFlightSeq = -1;
     if (this.sleepStopUnsub !== null) {
       this.sleepStopUnsub();
       this.sleepStopUnsub = null;
@@ -4317,6 +4424,7 @@ export struct LivePlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       aspectMode: this.aspectMode,
+      effectiveAspectMode: this.effectiveRenderAspectMode(),
       nonFsFillAdaptive: this.playerNonFsFillAdaptive,
       audioOnlyMode: this.audioOnlyMode,
       screenLocked: this.screenLocked,
@@ -4375,6 +4483,7 @@ export struct LivePlayerPage {
       onApplyAspectMode: (m: string) => {
         Haptics.tick();
         this.userOverrodeAspectInVideo = true;
+        this.userOverrodeAspectInFullscreen = this.isFullscreen && m === 'fill';
         this.aspectMode = m;
         this.resetVideoZoom(false);
         if (!this.isFullscreen && !this.windowRotating && !this.isOrientationTransitioning) {
@@ -4399,7 +4508,8 @@ export struct LivePlayerPage {
           this.videoW,
           this.videoH,
           this.playerNonFsFillAdaptive,
-          this.effectiveRenderAspectMode()
+          this.effectiveRenderAspectMode(),
+          this.playerLandscapeFsFillKeepFit
         ));
       },
       onSetSdrFullColorMode: (mode: string) => {
@@ -4644,7 +4754,7 @@ export struct LivePlayerPage {
     Haptics.tap();
     const rid: number = this.currentRoomId();
     if (rid > 0) {
-      void this.startLivePlayback(rid, true, true);
+      void this.startLivePlayback(rid, true, true, true);
     }
   }
 
@@ -5188,6 +5298,9 @@ export struct LivePlayerPage {
               }
             })
             .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+              if (this.awaitingManualStart && current.getTag() === 'live_stage_double_tap' && this.shouldSingleTapLiveStageStartPlaybackNow()) {
+                return GestureJudgeResult.REJECT;
+              }
               const gType: GestureControl.GestureType = current.getType();
               if (gType === GestureControl.GestureType.PINCH_GESTURE) {
                 const pinchCfg: AppSettings = PrefsStore.settings();
@@ -5201,14 +5314,21 @@ export struct LivePlayerPage {
             .gesture(
               GestureGroup(GestureMode.Parallel,
                 GestureGroup(GestureMode.Exclusive,
-                  TapGesture({ count: 2 }).onAction(() => {
-                    if (!this.isPinching && !this.screenLocked && this.avCtrl !== null) {
-                      Haptics.tick();
-                      this.handleLiveUserPlayPause();
-                    }
-                  }),
+                  TapGesture({ count: 2 })
+                    .tag('live_stage_double_tap')
+                    .onAction(() => {
+                      if (!this.isPinching && !this.screenLocked && this.avCtrl !== null) {
+                        Haptics.tick();
+                        this.handleLiveUserPlayPause();
+                      }
+                    }),
                   TapGesture({ count: 1 }).onAction(() => {
                     if (this.isPinching || (Date.now() - this.lastPinchEndMs) < VIDEO_ZOOM_POST_PINCH_GUARD_MS) {
+                      return;
+                    }
+                    if (this.shouldSingleTapLiveStageStartPlaybackNow()) {
+                      Haptics.tap();
+                      this.handleLiveUserPlayPause();
                       return;
                     }
                     this.toggleControls();
@@ -5457,7 +5577,7 @@ export struct LivePlayerPage {
                 .onClick(() => {
                   const rid: number = this.currentRoomId();
                   if (rid > 0) {
-                    void this.startLivePlayback(rid, true, false);
+                    void this.startLivePlayback(rid, true, false, true);
                   }
                 })
             }

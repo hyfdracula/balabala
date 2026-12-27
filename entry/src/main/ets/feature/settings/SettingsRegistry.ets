@@ -656,6 +656,18 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_landscape_fs_fill_keep_fit',
+    title: '横屏填充全屏保持原比例（全屏不裁切画面）',
+    simpleTitle: '横屏填充全屏保持原比例',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '横屏 填充 填充模式 全屏 全屏裁切 全屏裁剪 裁切 裁剪 保持原比例 默认比例 原比例 防裁切 画面比例 默认画面比例 不裁切 切全屏',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_landscape_story_btn',
     title: '横屏视频顶栏「竖屏刷」按钮（普通播放一键进竖屏观看）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
@@ -1597,7 +1609,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_links_fav',
     title: '用 BalaBala 打开哔哩哔哩链接（QQ / 微信唤起引导、默认应用说明与首页剪贴板粘贴直达）',
     subtitle: '同步与通用 → 用 BalaBala 打开哔哩哔哩链接',
-    keywords: '微信 wechat QQ qq 分享卡片 卡片 链接 跳转 唤起 打开链接 哔哩哔哩 默认应用 默认打开 b23.tv bili2233.cn d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴 粘贴直达 自动提示 复制链接 外部链接',
+    keywords: '微信 wechat QQ qq 分享卡片 卡片 链接 跳转 唤起 打开链接 哔哩哔哩 默认应用 默认打开 b23.tv bili2233.cn d.bilibili.com bilibili.com Deep Linking App Linking 系统分享 剪贴板 粘贴 粘贴直达 自动提示 复制链接 外部链接 本地格式检测 BV av 普通网页',
     group: '同步与通用',
     route: '__link_guide__',
     basic: true,

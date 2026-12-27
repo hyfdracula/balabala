@@ -740,6 +740,7 @@ export interface AppSettings extends DockCustomSnapshot {
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   portraitAspectRatio: string; // 竖屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   playerNonFsFillAdaptive: boolean; // 非全屏填充模式自适应视窗且仅对横屏内容生效（竖屏/方形非全屏防裁切不拉伸，默认开启）
+  playerLandscapeFsFillKeepFit: boolean; // 横屏/方形视频设为填充时，进入全屏默认保持原比例不裁切（仍可在全屏工具箱手动切填充，默认开启）
   autoPlayNext: boolean;
   pauseAutoNextOnComments: boolean; // 在播放页 / Story 阅读或操作评论区时暂缓播完自动连播（默认开启）
   notInterestedAutoNext: boolean; // 在播放页 / Story / 直播间标记「不感兴趣」后立即切换下一条（直播间立即退出），默认开启
@@ -1176,6 +1177,7 @@ export function defaultAppSettings(): AppSettings {
     landscapeAspectRatio: 'fit',
     portraitAspectRatio: 'fit',
     playerNonFsFillAdaptive: true,
+    playerLandscapeFsFillKeepFit: true,
     autoPlayNext: true,
     pauseAutoNextOnComments: true,
     notInterestedAutoNext: true,
@@ -2057,6 +2059,7 @@ export class PrefsStore {
         out.landscapeAspectRatio = validAspect(mergeStr('landscapeAspectRatio', legacyAspect), legacyAspect);
         out.portraitAspectRatio = validAspect(mergeStr('portraitAspectRatio', legacyAspect), legacyAspect);
         out.playerNonFsFillAdaptive = mergeBool('playerNonFsFillAdaptive', def.playerNonFsFillAdaptive);
+        out.playerLandscapeFsFillKeepFit = mergeBool('playerLandscapeFsFillKeepFit', def.playerLandscapeFsFillKeepFit);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
         out.pauseAutoNextOnComments = mergeBool('pauseAutoNextOnComments', def.pauseAutoNextOnComments);
         out.notInterestedAutoNext = mergeBool('notInterestedAutoNext', def.notInterestedAutoNext);
@@ -3359,6 +3362,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE, cfg.playerCommentSwipeCollapse);
     AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);
+    AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT, cfg.playerLandscapeFsFillKeepFit);
     AppStorage.setOrCreate(StorageKeys.PLAYER_SEASON_SHOW_PREVIEW, cfg.playerSeasonShowPreview);
     AppStorage.setOrCreate(StorageKeys.PLAYER_INFO_BOX_STYLE, normalizePlayerInfoBoxStyle(cfg.playerInfoBoxStyle));
     AppStorage.setOrCreate(StorageKeys.SHOW_VIDEO_BGM_ENTRY, cfg.showVideoBgmEntry);
@@ -4852,6 +4856,26 @@ export class PrefsStore {
 
   static saveBangumiEpisodeSortDesc(desc: boolean): void {
     PrefsStore.putBool('episode_sort_desc', desc);
+  }
+
+  private static clipboardHandledChangeCountFallback: number = -1;
+
+  static getClipboardHandledChangeCount(): number {
+    if (PrefsStore.pref === null) {
+      return PrefsStore.clipboardHandledChangeCountFallback;
+    }
+    const saved: number = Math.floor(PrefsStore.getNum('clipboard_handled_change_count_v1', -1));
+    return Number.isFinite(saved) && saved > 0 ? saved : -1;
+  }
+
+  static setClipboardHandledChangeCount(count: number): void {
+    if (!Number.isFinite(count) || count <= 0) {
+      return;
+    }
+    const clean: number = Math.floor(count);
+    PrefsStore.clipboardHandledChangeCountFallback = clean;
+    PrefsStore.putNum('clipboard_handled_change_count_v1', clean);
+    PrefsStore.flushPrefSync();
   }
 
   private static rememberedAudioOnlyFallback: boolean = false;

@@ -172,6 +172,7 @@ export class StorageKeys {
   static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
   static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';
   static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
+  static readonly PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit';
   static readonly PLAYER_SEASON_SHOW_PREVIEW: string = 'playerSeasonShowPreview';
   static readonly PLAYER_INFO_BOX_STYLE: string = 'playerInfoBoxStyle';
   static readonly SHOW_VIDEO_BGM_ENTRY: string = 'showVideoBgmEntry';

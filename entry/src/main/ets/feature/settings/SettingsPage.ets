@@ -2,8 +2,7 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { parseBiliLink } from '../../common/BiliLinkParser';
-import { ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
+import { ClipboardAuthorizedReadResult, ClipboardLinkDetector } from '../../common/ClipboardLinkDetector';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   EXIT_CONFIRM_DIALOG,
@@ -699,12 +698,12 @@ export struct SettingsPage {
       return;
     }
     try {
-      const candidate: string = await ClipboardLinkDetector.readAuthorizedCandidate();
-      if (candidate === '') {
-        Toast.info('剪贴板为空，请先复制 B 站链接或分享文案');
+      const readRes: ClipboardAuthorizedReadResult = await ClipboardLinkDetector.readAuthorizedMatch();
+      if (!readRes.hasContent) {
+        Toast.info('剪贴板为空，请先复制 B 站链接或 BV/av 号');
         return;
       }
-      if (parseBiliLink(candidate) === null) {
+      if (readRes.match === null) {
         Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bili2233.cn/bilibili.com）');
         return;
       }
@@ -712,7 +711,7 @@ export struct SettingsPage {
       Haptics.success();
       void BiliLinkNavigator.open({
         stack: this.stack,
-        rawUrl: candidate
+        rawUrl: readRes.match.candidate
       });
     } catch (_e) {
       Toast.err('读取剪贴板失败，请重试');
@@ -794,9 +793,10 @@ export struct SettingsPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal.fg)
             .width('100%')
-          Text('仅零权限检测链接格式，点安全粘贴后才读取')
+          Text('鸿蒙零权限下仅能探测网页链接格式（不含具体域名），点安全粘贴后再本地校验 B 站链接与 BV/av 号，同条仅提示一次')
             .fontSize(11)
             .fontColor(this.pal.dim)
+            .lineHeight(15)
             .width('100%')
         }
         .alignItems(HorizontalAlign.Start)

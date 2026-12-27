@@ -29,7 +29,7 @@ import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { ClipboardLinkBanner } from '../common/ClipboardLinkBanner';
-import { ClipboardLinkDetector } from '../common/ClipboardLinkDetector';
+import { ClipboardLinkDetector, ClipboardProbeResult } from '../common/ClipboardLinkDetector';
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
   CLIPBOARD_LINK_PROMPT_DEFAULT,
@@ -270,6 +270,9 @@ struct Index {
   @State private audioCoverMounted: boolean = false;
   @State private audioExpandVisualProgress: number = 0;
   @State private clipboardBannerChangeCount: number = 0;
+  @State private clipboardBannerCandidate: string = '';
+  @State private clipboardBannerKindLabel: string = '';
+  @State private clipboardBannerPreview: string = '';
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
   @State private themeVeilSnap: image.PixelMap | null = null;
@@ -1611,8 +1614,20 @@ struct Index {
       clearTimeout(this.clipboardHideTimer);
       this.clipboardHideTimer = -1;
     }
+    if (this.clipboardBannerChangeCount > 0) {
+      ClipboardLinkDetector.markChangeCountHandled(this.clipboardBannerChangeCount);
+    }
     if (this.clipboardBannerChangeCount !== 0) {
       this.clipboardBannerChangeCount = 0;
+    }
+    if (this.clipboardBannerCandidate !== '') {
+      this.clipboardBannerCandidate = '';
+    }
+    if (this.clipboardBannerKindLabel !== '') {
+      this.clipboardBannerKindLabel = '';
+    }
+    if (this.clipboardBannerPreview !== '') {
+      this.clipboardBannerPreview = '';
     }
   }
 
@@ -1656,7 +1671,8 @@ struct Index {
       this.bigImgOpen || this.audioPlayerSheetOpen || this.videoPreviewOpen) {
       return;
     }
-    const foundCount: number = await ClipboardLinkDetector.probeExternalUrlChangeCount();
+    const probe: ClipboardProbeResult = await ClipboardLinkDetector.probeClipboardPrompt();
+    const foundCount: number = probe.changeCount;
     if (this.pageDisposed || seq !== this.clipboardProbeSeq || foundCount <= 0) {
       return;
     }
@@ -1679,6 +1695,11 @@ struct Index {
     if (!shouldShow) {
       return;
     }
+    // 展示即消费并持久化 changeCount，避免超时自动收起、进出子页或冷重启后对同一条非 B 站链接反复弹窗
+    ClipboardLinkDetector.markChangeCountHandled(foundCount);
+    this.clipboardBannerCandidate = probe.verifiedMatch !== null ? probe.verifiedMatch.candidate : '';
+    this.clipboardBannerKindLabel = probe.verifiedMatch !== null ? probe.verifiedMatch.kindLabel : '';
+    this.clipboardBannerPreview = probe.verifiedMatch !== null ? probe.verifiedMatch.preview : '';
     this.clipboardBannerChangeCount = foundCount;
     if (this.clipboardHideTimer >= 0) {
       clearTimeout(this.clipboardHideTimer);
@@ -1686,7 +1707,7 @@ struct Index {
     }
     this.clipboardHideTimer = setTimeout(() => {
       this.clipboardHideTimer = -1;
-      this.clipboardBannerChangeCount = 0;
+      this.dismissClipboardBanner();
     }, CLIPBOARD_BANNER_AUTO_HIDE_MS);
   }
 
@@ -4518,6 +4539,9 @@ struct Index {
         !this.audioPlayerSheetOpen && !this.videoPreviewOpen) {
         ClipboardLinkBanner({
           changeCount: this.clipboardBannerChangeCount,
+          verifiedCandidate: this.clipboardBannerCandidate,
+          verifiedKindLabel: this.clipboardBannerKindLabel,
+          verifiedPreview: this.clipboardBannerPreview,
           onDismiss: () => {
             this.dismissClipboardBanner();
           }

@@ -108,6 +108,7 @@ export interface PlayerPipSessionSnapshot {
   vrModeActive: boolean;
   aspectMode: string;
   userOverrodeAspectInVideo: boolean;
+  userOverrodeAspectInFullscreen?: boolean;
   audioOnlyMode: boolean;
   localFilePath?: string;
   offlineQualityLabel?: string;
@@ -140,6 +141,7 @@ export interface LivePipSessionSnapshot {
   liveScDismissedIds: string[];
   danmakuOn: boolean;
   aspectMode: string;
+  userOverrodeAspectInFullscreen?: boolean;
   videoMirrored: boolean;
   audioOnlyMode: boolean;
 }

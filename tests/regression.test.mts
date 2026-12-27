@@ -920,7 +920,14 @@ import {
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
   CLIPBOARD_LINK_PROMPT_DEFAULT,
+  evaluateZeroPermClipboardMeta,
   extractClipboardBiliCandidate,
+  formatClipboardBiliKindLabel,
+  formatClipboardBiliPreview,
+  isBiliOfficialDataSource,
+  isSelfClipboardDataSource,
+  matchClipboardBiliTarget,
+  matchLocalBiliFormat,
   resolveClipboardBannerBottomVp,
   shouldShowClipboardLinkPrompt
 } from '../entry/src/main/ets/common/ClipboardLinkRules.ets';
@@ -2027,12 +2034,17 @@ import {
 import {
   formatAspectModeAppliedToast,
   formatAspectToolboxStatusHint,
+  formatLandscapeFsFillKeepFitSubtitle,
   formatNonFsFillAdaptiveSubtitle,
+  isFullscreenFillKeepFitGuarded,
   isNonFullscreenPortraitFillGuarded,
   isStrictLandscapeContent,
   NON_FS_FILL_ADAPTIVE_COMPACT_MIN_HEIGHT_VP,
   NON_FS_FILL_ADAPTIVE_MIN_HEIGHT_VP,
+  PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT_DEFAULT,
   PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT,
+  resolveAspectToolboxSelectedMode,
+  resolveFullscreenFillEffectiveAspectMode,
   resolveNonFullscreenEffectiveAspectMode,
   resolveNonFullscreenFillAdaptiveStageHeight,
   resolvePlayerStageRenderAspectMode
@@ -2250,7 +2262,12 @@ import {
   predictPlayerSessionAutoPlay,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
-  shouldRevealControlsOnSessionBlocked
+  resolveManualPlayDispatchAction,
+  shouldAwaitManualStartOnResolvedLoad,
+  shouldAwaitManualStartOnSessionStart,
+  shouldProbeCellularForSessionAutoPlay,
+  shouldRevealControlsOnSessionBlocked,
+  shouldSingleTapStageStartPlayback
 } from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
 import {
   AV_BG_PLAY_POLICY_BG_LISTEN,
@@ -61462,4 +61479,648 @@ describe('Suite 332: ArticleDetailPage Comment Section Coordinate Space & Non-Bl
     assert.equal(emojiRe.test(cmtHelpSrc), false, 'CommentThreadHelpers.ets must contain zero literal Emoji');
   });
 });
+
+// ============================================================================
+// Suite 333: Clipboard Smart Local Format Detection, Zero-Perm Meta Filter & Persistence (#726)
+// ============================================================================
+describe('Suite 333: Clipboard Smart Local Format Detection, Zero-Perm Meta Filter & Single-Shot Persistence (#726)', () => {
+  it('strictly accepts Bilibili share links and standalone/inline BV/av IDs while rejecting ordinary web URLs and third-party false positives', () => {
+    const sampleBv = avToBv(170001);
+
+    // 1. Valid Bilibili links & share texts
+    const videoUrl = matchLocalBiliFormat('https://www.bilibili.com/video/' + sampleBv + '?p=2&t=35');
+    assert.ok(videoUrl !== null);
+    assert.equal(videoUrl!.parsed.kind, 'video');
+    assert.equal(videoUrl!.parsed.bvid, sampleBv);
+    assert.equal(videoUrl!.parsed.pageIndex, 2);
+    assert.equal(videoUrl!.kindLabel, '视频');
+    assert.equal(videoUrl!.preview, sampleBv);
+
+    const shortShare = matchLocalBiliFormat('【神作推荐】 https://b23.tv/Smart726 快来看');
+    assert.ok(shortShare !== null);
+    assert.equal(shortShare!.parsed.kind, 'shortlink');
+    assert.equal(shortShare!.candidate, 'https://b23.tv/Smart726');
+    assert.equal(shortShare!.kindLabel, '分享短链');
+    assert.equal(shortShare!.preview, 'b23.tv/Smart726');
+
+    const bareShort = matchLocalBiliFormat('推荐视频 b23.tv/Bare726 很好看');
+    assert.ok(bareShort !== null);
+    assert.equal(bareShort!.parsed.kind, 'shortlink');
+    assert.equal(bareShort!.candidate, 'https://b23.tv/Bare726');
+
+    const qqBridgeBili = matchLocalBiliFormat(
+      'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://bili2233.cn/Qq726')
+    );
+    assert.ok(qqBridgeBili !== null);
+    assert.equal(qqBridgeBili!.parsed.kind, 'shortlink');
+    assert.equal(qqBridgeBili!.candidate, 'https://bili2233.cn/Qq726');
+
+    const qqArkJson = matchLocalBiliFormat(
+      '{"app":"com.tencent.structmsg","meta":{"news":{"jumpUrl":"https:\\/\\/www.bilibili.com\\/video\\/' + sampleBv + '"}}}'
+    );
+    assert.ok(qqArkJson !== null);
+    assert.equal(qqArkJson!.parsed.bvid, sampleBv);
+
+    // 2. Standalone and inline BV / av IDs (no URL needed; BV base58 body is case-sensitive, prefix bv1 tolerated)
+    const bareBv = matchLocalBiliFormat('bv1' + sampleBv.substring(3));
+    assert.ok(bareBv !== null);
+    assert.equal(bareBv!.parsed.kind, 'video');
+    assert.equal(bareBv!.parsed.bvid, sampleBv);
+
+    const inlineBv = matchLocalBiliFormat('快看这个视频 ' + sampleBv + ' 太绝了');
+    assert.ok(inlineBv !== null);
+    assert.equal(inlineBv!.parsed.bvid, sampleBv);
+
+    const bareAv = matchLocalBiliFormat('AV170001');
+    assert.ok(bareAv !== null);
+    assert.equal(bareAv!.parsed.kind, 'video');
+    assert.equal(bareAv!.parsed.aid, 170001);
+    assert.equal(bareAv!.parsed.bvid, sampleBv);
+
+    const inlineAv = matchLocalBiliFormat('分享老视频：av170001 爷青回！');
+    assert.ok(inlineAv !== null);
+    assert.equal(inlineAv!.parsed.kind, 'video');
+    assert.equal(inlineAv!.parsed.aid, 170001);
+    assert.equal(inlineAv!.candidate, 'av170001');
+
+    const standaloneEp = matchLocalBiliFormat('ep123456');
+    assert.ok(standaloneEp !== null);
+    assert.equal(standaloneEp!.parsed.kind, 'bangumi');
+    assert.equal(standaloneEp!.parsed.epId, 123456);
+
+    // Mixed non-Bili URL + valid Bili token in text still matches Bili target
+    const mixedWithBv = matchLocalBiliFormat('原图 https://example.com/cover.jpg 对应视频 ' + sampleBv);
+    assert.ok(mixedWithBv !== null);
+    assert.equal(mixedWithBv!.parsed.bvid, sampleBv);
+
+    // 3. Strictly reject ordinary web URLs & third-party site links even with misleading path/query tokens
+    const rejectedInputs: string[] = [
+      '',
+      '   ',
+      'https://www.baidu.com/s?wd=hello',
+      'https://github.com/org/repo/issues/726',
+      'https://mp.weixin.qq.com/s/abcdef123456',
+      'https://example.com/blog/av12345',
+      'https://news.site.com/article?aid=99999&ep_id=12',
+      'https://other.site/ep12345',
+      'https://other.site/ss54321',
+      'https://other.site/cv98765',
+      'https://other.site/opus/123456789',
+      'https://example.com/video/' + sampleBv,
+      'https://c.pc.qq.com/middlem.html?pfurl=' + encodeURIComponent('https://www.baidu.com'),
+      'https://b23.tv/',
+      'https://b23.tv/cm-ad12345',
+      'https://b23.tv/mall-shop99',
+      'https://mall.bilibili.com/detail/12345',
+      'https://search.bilibili.com/all?keyword=' + sampleBv,
+      'https://www.bilibili.com/',
+      'bilibili://search?keyword=test',
+      'bilibili://mall/home',
+      'save123 nav456 java17 wav100 favorite99',
+      'av0',
+      'my' + sampleBv,
+      sampleBv + 'extra',
+      'See ep123 in notes'
+    ];
+    for (const raw of rejectedInputs) {
+      assert.equal(matchLocalBiliFormat(raw), null, 'must reject non-Bili clipboard text: ' + raw);
+    }
+
+    // matchClipboardBiliTarget prefers verified Bili URI over misleading non-Bili text
+    const fromUriOverFalseText = matchClipboardBiliTarget(
+      'https://example.com/blog/av12345',
+      'https://b23.tv/Real726'
+    );
+    assert.ok(fromUriOverFalseText !== null);
+    assert.equal(fromUriOverFalseText!.candidate, 'https://b23.tv/Real726');
+    assert.equal(
+      extractClipboardBiliCandidate('https://example.com/blog/av12345', 'https://b23.tv/Real726'),
+      'https://b23.tv/Real726'
+    );
+
+    assert.equal(formatClipboardBiliKindLabel('live'), '直播间');
+    assert.equal(formatClipboardBiliKindLabel('space'), 'UP 主空间');
+    assert.equal(formatClipboardBiliPreview(shortShare!.parsed), 'b23.tv/Smart726');
+  });
+
+  it('filters self-copies (including #721 custom sideload bundleName), remote data, non-text, emails, and non-HTTP schemes in zero-permission metadata gate (#726)', () => {
+    assert.equal(isSelfClipboardDataSource('com.balabala.app'), true);
+    assert.equal(isSelfClipboardDataSource('BalaBala'), true);
+    assert.equal(isSelfClipboardDataSource('com.custom.sideload.bili', 'com.custom.sideload.bili'), true);
+    assert.equal(isSelfClipboardDataSource('com.huawei.hmos.browser', 'com.custom.sideload.bili'), false);
+
+    assert.equal(isBiliOfficialDataSource('yylx.danmaku.bili'), true);
+    assert.equal(isBiliOfficialDataSource('哔哩哔哩'), true);
+    assert.equal(isBiliOfficialDataSource('com.tencent.wechat'), false);
+
+    const baseMeta = {
+      hasData: true,
+      isRemoteData: false,
+      changeCount: 15,
+      lastHandledChangeCount: 14,
+      dataSource: 'com.tencent.wechat',
+      runtimeBundleName: 'com.balabala.app',
+      hasPlainText: true,
+      hasUriType: false,
+      hasHttpUrlPattern: true,
+      hasUrlPattern: true,
+      hasEmailPattern: false,
+      httpUrlPatternSupported: true
+    };
+    assert.equal(evaluateZeroPermClipboardMeta(baseMeta).allowPrompt, true);
+    assert.equal(evaluateZeroPermClipboardMeta(baseMeta).reason, 'http_url');
+
+    // HTTP_URL still allowed even if share description also contains an email
+    assert.equal(
+      evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, { hasEmailPattern: true })).allowPrompt,
+      true
+    );
+
+    // Self dataSource (default & #721 custom sideload bundleName) suppressed & marked handled
+    const selfRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, { dataSource: 'com.balabala.app' }));
+    assert.equal(selfRes.allowPrompt, false);
+    assert.equal(selfRes.markHandled, true);
+    assert.equal(selfRes.reason, 'self_source');
+
+    const sideloadSelfRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      dataSource: 'com.dev.mybalabala',
+      runtimeBundleName: 'com.dev.mybalabala'
+    }));
+    assert.equal(sideloadSelfRes.allowPrompt, false);
+    assert.equal(sideloadSelfRes.markHandled, true);
+    assert.equal(sideloadSelfRes.reason, 'self_source');
+
+    // Remote cross-device pasteboard skipped
+    const remoteRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, { isRemoteData: true }));
+    assert.equal(remoteRes.allowPrompt, false);
+    assert.equal(remoteRes.reason, 'remote');
+
+    // Non-text (pixelMap / image) skipped & marked handled
+    const imgRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, { hasPlainText: false, hasUriType: false }));
+    assert.equal(imgRes.allowPrompt, false);
+    assert.equal(imgRes.markHandled, true);
+    assert.equal(imgRes.reason, 'non_text');
+
+    // Non-HTTP URL (mailto:/tel:/file://, weixin://, dotted filenames) rejected on API 24+
+    const nonHttpRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      hasHttpUrlPattern: false,
+      hasUrlPattern: true
+    }));
+    assert.equal(nonHttpRes.allowPrompt, false);
+    assert.equal(nonHttpRes.markHandled, true);
+    assert.equal(nonHttpRes.reason, 'no_http_url');
+
+    // Pure email rejected on API 24+ and legacy fallback
+    const emailRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      hasHttpUrlPattern: false,
+      hasUrlPattern: true,
+      hasEmailPattern: true
+    }));
+    assert.equal(emailRes.allowPrompt, false);
+    assert.equal(emailRes.markHandled, true);
+    assert.equal(emailRes.reason, 'email_only');
+
+    // Official Bilibili source with URL pattern (e.g. bilibili:// or bare b23.tv) still allowed
+    const biliSrcRes = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      dataSource: 'yylx.danmaku.bili',
+      hasHttpUrlPattern: false,
+      hasUrlPattern: true,
+      hasEmailPattern: false
+    }));
+    assert.equal(biliSrcRes.allowPrompt, true);
+    assert.equal(biliSrcRes.reason, 'bili_source_url');
+
+    // Legacy < API 24 fallback accepts URL without email and rejects pure file URI
+    const legacyOk = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      httpUrlPatternSupported: false,
+      hasHttpUrlPattern: false,
+      hasUrlPattern: true,
+      hasEmailPattern: false
+    }));
+    assert.equal(legacyOk.allowPrompt, true);
+    assert.equal(legacyOk.reason, 'legacy_url');
+
+    const legacyFileUri = evaluateZeroPermClipboardMeta(Object.assign({}, baseMeta, {
+      httpUrlPatternSupported: false,
+      hasPlainText: false,
+      hasUriType: true,
+      hasHttpUrlPattern: false,
+      hasUrlPattern: true
+    }));
+    assert.equal(legacyFileUri.allowPrompt, false);
+    assert.equal(legacyFileUri.markHandled, true);
+    assert.equal(legacyFileUri.reason, 'non_http_uri');
+  });
+
+  it('guards single-shot persisted changeCount, two-tier detector wiring, Banner/Settings local verification, and zero Emoji (#726)', () => {
+    PrefsStore.setClipboardHandledChangeCount(42);
+    assert.equal(PrefsStore.getClipboardHandledChangeCount(), 42);
+    PrefsStore.setClipboardHandledChangeCount(0);
+    assert.equal(PrefsStore.getClipboardHandledChangeCount(), 42);
+
+    const files: Array<[string, string]> = [
+      ['ClipboardLinkRules.ets', 'entry/src/main/ets/common/ClipboardLinkRules.ets'],
+      ['ClipboardLinkDetector.ets', 'entry/src/main/ets/common/ClipboardLinkDetector.ets'],
+      ['ClipboardLinkBanner.ets', 'entry/src/main/ets/common/ClipboardLinkBanner.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets'],
+      ['SettingsPage.ets', 'entry/src/main/ets/feature/settings/SettingsPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const detectorSrc = srcMap.get('ClipboardLinkDetector.ets')!;
+    assert.equal(detectorSrc.includes('hasReadPasteboardPermission()'), true);
+    assert.equal(detectorSrc.includes('pasteboard.Pattern.HTTP_URL'), true);
+    assert.equal(detectorSrc.includes('detectPatterns([pasteboard.Pattern.URL])'), true);
+    assert.equal(detectorSrc.includes('board.getDataSource()'), true);
+    assert.equal(detectorSrc.includes('board.isRemoteData()'), true);
+    assert.equal(detectorSrc.includes('AppCtx.bundleName()'), true);
+    assert.equal(detectorSrc.includes('matchClipboardBiliTarget('), true);
+    assert.equal(detectorSrc.includes('PrefsStore.getClipboardHandledChangeCount()'), true);
+    assert.equal(detectorSrc.includes('PrefsStore.setClipboardHandledChangeCount('), true);
+
+    const indexSrc = srcMap.get('Index.ets')!;
+    assert.equal(indexSrc.includes('ClipboardLinkDetector.probeClipboardPrompt()'), true);
+    assert.equal(indexSrc.includes('ClipboardLinkDetector.markChangeCountHandled(foundCount);'), true);
+    assert.equal(indexSrc.includes('ClipboardLinkDetector.markChangeCountHandled(this.clipboardBannerChangeCount);'), true);
+    assert.equal(indexSrc.includes('verifiedCandidate: this.clipboardBannerCandidate'), true);
+
+    const bannerSrc = srcMap.get('ClipboardLinkBanner.ets')!;
+    assert.equal(bannerSrc.includes('ClipboardLinkDetector.readAuthorizedMatch()'), true);
+    assert.equal(bannerSrc.includes("id('clipboard_link_banner_open')"), true);
+    assert.equal(bannerSrc.includes("id('clipboard_link_banner_paste')"), true);
+    assert.equal(bannerSrc.includes('backdropBlur'), false);
+
+    const settingsSrc = srcMap.get('SettingsPage.ets')!;
+    assert.equal(settingsSrc.includes('ClipboardLinkDetector.readAuthorizedMatch()'), true);
+    assert.equal(settingsSrc.includes('同条仅提示一次'), true);
+
+    const regGuide = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_links_fav');
+    assert.ok(regGuide !== undefined);
+    assert.ok(matchSettingsSearchRank(regGuide!, '剪贴板 本地格式检测 BV av', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 334: Fullscreen Landscape Fill Keep-Fit No-Crop Guard (#727)
+// ============================================================================
+describe('Suite 334: Fullscreen Landscape Fill Keep-Fit No-Crop Guard across Player / Live / Story (#727)', () => {
+  it('keeps landscape & square fill videos uncropped in fullscreen by default across phone, foldable, tablet & split comments (#727)', () => {
+    assert.equal(PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT_DEFAULT, true);
+
+    // 1. Bar phone landscape fullscreen (844x390, 19.5:9): 16:9 / 4:3 / 16:10 / 21:9 / 1:1 / unknown dim all stay fit (zero crop)
+    for (const [vw, vh] of [
+      [1920, 1080],
+      [1440, 1080],
+      [1920, 1200],
+      [2560, 1080],
+      [1080, 1080],
+      [0, 0]
+    ] as Array<[number, number]>) {
+      const mode = resolvePlayerStageRenderAspectMode({
+        aspectMode: 'fill',
+        stageW: 844,
+        stageH: 390,
+        videoW: vw,
+        videoH: vh,
+        isFullscreen: true,
+        fullStage: true,
+        adaptiveFillEnabled: true,
+        landscapeFsFillKeepFit: true,
+        manualFullscreenFill: false
+      });
+      assert.equal(mode, 'fit', `fullscreen fill for ${vw}x${vh} must default to fit`);
+    }
+    const bar169Box = computeVideoRenderBox(844, 390, 1920, 1080, resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 844, stageH: 390, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }));
+    assert.equal(bar169Box.h, 390);
+    assert.ok(bar169Box.w <= 844 && bar169Box.h <= 390, '16:9 landscape fullscreen must fit inside 844x390 with zero vertical crop');
+
+    // 2. Tablet 16:10 (1280x800), Mate X unfolded (780x710), Pura X landscape (697x412) & square outer (326x326)
+    for (const [sw, sh] of [[1280, 800], [780, 710], [697, 412], [326, 326]] as Array<[number, number]>) {
+      const m = resolvePlayerStageRenderAspectMode({
+        aspectMode: 'fill', stageW: sw, stageH: sh, videoW: 1920, videoH: 1080,
+        isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+      });
+      assert.equal(m, 'fit');
+      const box = computeVideoRenderBox(sw, sh, 1920, 1080, m);
+      assert.ok(box.w <= sw && box.h <= sh, `landscape fullscreen on ${sw}x${sh} must not exceed stage`);
+    }
+
+    // 3. Portrait fullscreen & vertical Story (390x844) with landscape video: never crop 74% even when switch is off
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 844, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }), 'fit');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 844, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: false, manualFullscreenFill: false
+    }), 'fit');
+
+    // 4. Opt-out switch (landscapeFsFillKeepFit: false) restores classic same-orientation landscape fullscreen fill
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 844, stageH: 390, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: false, manualFullscreenFill: false
+    }), 'fill');
+    assert.deepEqual(computeVideoRenderBox(844, 390, 1920, 1080, 'fill'), { w: 844, h: 475 });
+
+    // 5. Explicit manual click on fill inside fullscreen takes effect immediately; fullscreen comment split still protects
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 844, stageH: 390, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: true
+    }), 'fill');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 506, stageH: 390, videoW: 1920, videoH: 1080,
+      isFullscreen: true, fullStage: false, landscapeFsFillKeepFit: true, manualFullscreenFill: true
+    }), 'fit');
+
+    // 6. Portrait video: same-orientation portrait fullscreen/Story preserves fill; cross-orientation landscape fullscreen protects
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 844, videoW: 1080, videoH: 1920,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }), 'fill');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 844, stageH: 390, videoW: 1080, videoH: 1920,
+      isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }), 'fit');
+
+    // 7. Non-fullscreen #663 adaptive landscape fill remains intact
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 293, videoW: 1440, videoH: 1080,
+      isFullscreen: false, fullStage: false, adaptiveFillEnabled: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }), 'fill');
+    assert.equal(resolvePlayerStageRenderAspectMode({
+      aspectMode: 'fill', stageW: 390, stageH: 219, videoW: 1080, videoH: 1920,
+      isFullscreen: false, fullStage: false, adaptiveFillEnabled: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+    }), 'fit');
+
+    // 8. Other aspect modes pass through unchanged (stretch still gated by #687)
+    for (const m of ['fit', '16:9', '4:3', '1:1']) {
+      assert.equal(resolveFullscreenFillEffectiveAspectMode({
+        aspectMode: m, stageW: 844, stageH: 390, videoW: 1920, videoH: 1080,
+        isFullscreen: true, fullStage: true, landscapeFsFillKeepFit: true, manualFullscreenFill: false
+      }), m);
+    }
+  });
+
+  it('syncs toolbox selection, status hint, switch toast, #716 reset closed-loop & sibling wiring with zero Emoji (#727)', () => {
+    assert.equal(isFullscreenFillKeepFitGuarded('fill', 'fit', true), true);
+    assert.equal(isFullscreenFillKeepFitGuarded('fill', 'fill', true), false);
+    assert.equal(isFullscreenFillKeepFitGuarded('fill', 'fit', false), false);
+
+    assert.equal(resolveAspectToolboxSelectedMode('fill', 'fit', true), 'fit');
+    assert.equal(resolveAspectToolboxSelectedMode('fill', 'fill', true), 'fill');
+    assert.equal(resolveAspectToolboxSelectedMode('fill', 'fit', false), 'fill');
+    assert.equal(resolveAspectToolboxSelectedMode('stretch', 'fit', true), 'stretch');
+
+    assert.equal(
+      formatAspectToolboxStatusHint(1920, 1080, 'fill', true, false, true, false, 'fit'),
+      '1920 \u00D7 1080 \u00B7 全屏保持原比例'
+    );
+    assert.equal(
+      formatAspectToolboxStatusHint(1920, 1080, 'fill', true, false, true, false, 'fill'),
+      '1920 \u00D7 1080'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', true, false, 1920, 1080, true, 'fill', true),
+      '画面比例：裁剪填充（本次全屏生效）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', true, false, 1920, 1080, true, 'fit', true),
+      '画面比例：裁剪填充（分栏下保持原比例防裁切）'
+    );
+    assert.equal(
+      formatAspectModeAppliedToast('fill', '裁剪填充', true, false, 1920, 1080, true, 'fill', false),
+      '画面比例：裁剪填充'
+    );
+    assert.ok(formatLandscapeFsFillKeepFitSubtitle(true, false).includes('默认适应比例不做裁切'));
+    assert.ok(formatLandscapeFsFillKeepFitSubtitle(false, true).includes('裁切铺满'));
+
+    // Cross-ticket #727 x #716: PrefsDomains playback routing & resetToDefaults
+    assert.equal(classifyPrefsFieldDomain('playerLandscapeFsFillKeepFit'), 'playback');
+    const prevCfg = JSON.parse(JSON.stringify(PrefsStore.settings()));
+    try {
+      const customCfg = JSON.parse(JSON.stringify(defaultAppSettings()));
+      customCfg.playerLandscapeFsFillKeepFit = false;
+      PrefsStore.saveSettings(customCfg);
+      assert.equal(PrefsStore.settings().playerLandscapeFsFillKeepFit, false);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT), false);
+      PrefsStore.resetToDefaults();
+      assert.equal(PrefsStore.settings().playerLandscapeFsFillKeepFit, true);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT), true);
+    } finally {
+      PrefsStore.saveSettings(prevCfg);
+    }
+
+    const storageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/StorageKeys.ets'), 'utf8');
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    const domainsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsDomains.ets'), 'utf8');
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerAspectFillRules.ets'), 'utf8');
+    const setSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+    const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const moreSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'), 'utf8');
+    const pipSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPipSessionStore.ets'), 'utf8');
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+
+    assert.equal(storageSrc.includes("PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit'"), true);
+    assert.equal(prefsSrc.includes('playerLandscapeFsFillKeepFit: boolean;'), true);
+    assert.equal(prefsSrc.includes('playerLandscapeFsFillKeepFit: true,'), true);
+    assert.equal(prefsSrc.includes("out.playerLandscapeFsFillKeepFit = mergeBool('playerLandscapeFsFillKeepFit', def.playerLandscapeFsFillKeepFit);"), true);
+    assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT, cfg.playerLandscapeFsFillKeepFit);'), true);
+    assert.equal(domainsSrc.includes("'playerLandscapeFsFillKeepFit'"), true);
+    assert.equal(backupSrc.includes("'playerLandscapeFsFillKeepFit'"), true);
+
+    assert.equal(setSrc.includes(".id('settings_landscape_fs_fill_keep_fit_toggle')"), true);
+    assert.equal(setSrc.includes(".id('settings_landscape_fs_fill_keep_fit_toggle_simple')"), true);
+    assert.equal(regSrc.includes("id: 'sr_player_landscape_fs_fill_keep_fit'"), true);
+    const regEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_landscape_fs_fill_keep_fit');
+    assert.ok(regEntry, 'sr_player_landscape_fs_fill_keep_fit must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(regEntry!, '全屏裁切', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(regEntry!, '保持原比例', false, false) > 0);
+
+    assert.equal(playerSrc.includes('StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT'), true);
+    assert.equal(playerSrc.includes('resolvePlayerStageRenderAspectMode({'), true);
+    assert.equal(playerSrc.includes('effectiveAspectMode: this.effectiveRenderAspectMode()'), true);
+    assert.equal(playerSrc.includes('userOverrodeAspectInFullscreen'), true);
+    assert.equal(moreSrc.includes("@Prop effectiveAspectMode: string = '';"), true);
+    assert.equal(moreSrc.includes('resolveAspectToolboxSelectedMode('), true);
+    assert.equal(pipSrc.includes('userOverrodeAspectInFullscreen?: boolean;'), true);
+    assert.equal(liveSrc.includes('StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT'), true);
+    assert.equal(liveSrc.includes('resolveFullscreenFillEffectiveAspectMode({'), true);
+    assert.equal(liveSrc.includes('effectiveAspectMode: this.effectiveRenderAspectMode()'), true);
+    assert.equal(storySrc.includes('resolveFullscreenFillEffectiveAspectMode({'), true);
+    assert.equal(storySrc.includes('landscapeFsFillKeepFit: cfg.playerLandscapeFsFillKeepFit'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StorageKeys.ets', storageSrc],
+      ['PrefsStore.ets', prefsSrc],
+      ['PrefsDomains.ets', domainsSrc],
+      ['PrefsBackupHelper.ets', backupSrc],
+      ['PlayerAspectFillRules.ets', rulesSrc],
+      ['SettingsPlayerPages.ets', setSrc],
+      ['SettingsRegistry.ets', regSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['PlayerMoreOptionsSheet.ets', moreSrc],
+      ['PlayerPipSessionStore.ets', pipSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['StoryPage.ets', storySrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 335: Tap Anywhere on Stage to Start Playback When Auto-Play Disabled (#728)
+// ============================================================================
+describe('Suite 335: Tap Anywhere on Stage to Start Playback When Auto-Play Disabled (#728)', () => {
+  it('determines awaitingManualStart & avoids redundant main-thread cellular Binder IPC cleanly across VOD/Bangumi/Offline/Live/PiP (#728)', () => {
+    const baseVod = {
+      adoptedLive: false,
+      adoptedIsPlaying: false,
+      forceAutoPlay: false,
+      suppressAutoPlay: false,
+      autoPlayOnEnter: true,
+      autoPlayWifiOnly: false,
+      isCellular: false,
+      isOffline: false,
+      isBangumi: false,
+      isLive: false,
+      bypassNetworkHold: false,
+      dataSaverReadMode: false,
+      cellularWarn: false
+    };
+
+    // Main-thread Binder IPC gate: default settings skip synchronous NetUtil.isCellular()
+    assert.equal(shouldProbeCellularForSessionAutoPlay(baseVod), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true }), true);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, forceAutoPlay: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, suppressAutoPlay: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, dataSaverReadMode: true }), true);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, cellularWarn: true }), true);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, cellularWarn: true, bypassNetworkHold: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, cellularWarn: true, isBangumi: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, isLive: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, isOffline: true }), false);
+    assert.equal(shouldProbeCellularForSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, adoptedLive: true }), false);
+
+    // Normal auto-play enabled -> does NOT await manual start
+    const predAuto = predictPlayerSessionAutoPlay(baseVod);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predAuto, false), false);
+
+    // autoPlayOnEnter disabled (VOD / Bangumi / Offline / Live) -> awaits manual start
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayOnEnter: false }), false), true);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, isBangumi: true, autoPlayOnEnter: false }), false), true);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, isOffline: true, autoPlayOnEnter: false }), false), true);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, isLive: true, autoPlayOnEnter: false }), false), true);
+
+    // autoPlayWifiOnly on cellular -> awaits manual start
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayWifiOnly: true, isCellular: true }), false), true);
+
+    // Explicit suppressAutoPlay (e.g. paused return from Story) -> awaits manual start
+    const predSuppressed = predictPlayerSessionAutoPlay({ ...baseVod, suppressAutoPlay: true });
+    assert.deepEqual(predSuppressed, { willAutoPlay: false, willHitNetworkHold: false });
+    assert.equal(shouldAwaitManualStartOnSessionStart(predSuppressed, false), true);
+
+    // forceAutoPlay overrides autoPlayOnEnter=false -> starts automatically
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, autoPlayOnEnter: false, forceAutoPlay: true }), false), false);
+
+    // Data saver / cellular confirmation card must NOT be bypassed by stage tap
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, dataSaverReadMode: true }), false), false);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, isCellular: true, cellularWarn: true }), false), false);
+
+    // Live PiP/Story handoff (even if paused in PiP) already started -> keeps normal toggle-controls tap
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, adoptedLive: true, adoptedIsPlaying: true }), true), false);
+    assert.equal(shouldAwaitManualStartOnSessionStart(predictPlayerSessionAutoPlay({ ...baseVod, adoptedLive: true, adoptedIsPlaying: false }), true), false);
+
+    // Resolved async load convergence
+    assert.equal(shouldAwaitManualStartOnResolvedLoad(false, false, false, ''), true);
+    assert.equal(shouldAwaitManualStartOnResolvedLoad(true, false, false, ''), false);
+    assert.equal(shouldAwaitManualStartOnResolvedLoad(false, true, false, ''), false);
+    assert.equal(shouldAwaitManualStartOnResolvedLoad(false, false, true, ''), false);
+    assert.equal(shouldAwaitManualStartOnResolvedLoad(false, false, false, 'network error'), false);
+  });
+
+  it('gates single-tap stage playback start and resolves fast-tap in-flight promotion vs reload fallback (#728)', () => {
+    const waitingBase = {
+      awaitingManualStart: true,
+      screenLocked: false,
+      isUiPlaying: false,
+      playError: '',
+      dataSaverHold: false,
+      cellularConfirmHold: false,
+      videoCollapsed: false,
+      autoNextOverlayVisible: false
+    };
+
+    assert.equal(shouldSingleTapStageStartPlayback(waitingBase), true);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, awaitingManualStart: false }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, screenLocked: true }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, isUiPlaying: true }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, playError: 'failed' }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, dataSaverHold: true }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, cellularConfirmHold: true }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, videoCollapsed: true }), false);
+    assert.equal(shouldSingleTapStageStartPlayback({ ...waitingBase, autoNextOverlayVisible: true }), false);
+
+    assert.equal(resolveManualPlayDispatchAction(true, false), 'promote_inflight_load');
+    assert.equal(resolveManualPlayDispatchAction(true, true), 'promote_inflight_load');
+    assert.equal(resolveManualPlayDispatchAction(false, true), 'adopt_playing');
+    assert.equal(resolveManualPlayDispatchAction(false, false), 'reload_with_force_autoplay');
+  });
+
+  it('wires PlayerPage, LivePlayerPage & settings copy with zero-delay tap arbitration, stable anchors & zero Emoji (#728)', () => {
+    const files: Array<[string, string]> = [
+      ['PlayerControlsVisibilityPolicy.ets', 'entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsGesturePage.ets', 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes(".id('player_stage_gesture_layer')"), true);
+    assert.equal(playerSrc.includes(".tag('player_stage_double_tap')"), true);
+    assert.equal(playerSrc.includes("this.awaitingManualStart && current.getTag() === 'player_stage_double_tap' && this.shouldSingleTapStageStartPlaybackNow()"), true);
+    assert.equal(playerSrc.includes('this.startManualPlaybackFromStageTap();'), true);
+    assert.equal(playerSrc.includes('shouldProbeCellularForSessionAutoPlay({'), true);
+    assert.equal(playerSrc.includes('resolveManualPlayDispatchAction(loadInFlight, nativeAccepted)'), true);
+    assert.equal(playerSrc.includes('this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);'), true);
+    assert.equal(playerSrc.includes('this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid, true);'), true);
+
+    const liveSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal(liveSrc.includes('private handleLiveUserPlayPause(): void'), true, 'LivePlayerPage must preserve handleLiveUserPlayPause signature');
+    assert.equal(liveSrc.includes(".tag('live_stage_double_tap')"), true);
+    assert.equal(liveSrc.includes("this.awaitingManualStart && current.getTag() === 'live_stage_double_tap' && this.shouldSingleTapLiveStageStartPlaybackNow()"), true);
+    assert.equal(liveSrc.includes('this.shouldSingleTapLiveStageStartPlaybackNow()'), true);
+    assert.equal(liveSrc.includes('resolveManualPlayDispatchAction(loadInFlight, nativeAccepted)'), true);
+    assert.equal(liveSrc.includes('void this.startLivePlayback(rid, true, true, true);'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must not introduce raw timers');
+
+    const setPlayerSrc = srcMap.get('SettingsPlayerPages.ets')!;
+    assert.equal(setPlayerSrc.includes(".id('settings_player_auto_play_on_enter')"), true);
+    assert.equal(setPlayerSrc.includes('单击播放画面任意处即可开始播放'), true);
+  });
+});
+
 

@@ -1282,7 +1282,7 @@ export struct SettingsGesturePage {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
-              Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
+              Text('单击画面：显隐控制栏（3.6 秒后自动收起；未自动起播停留封面时，单击画面任意处立即开始播放）').fontSize(12).fontColor(Tokens.dim)
               Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
                 + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
                 + (this.cfg.doubleTapSilentPause ? (this.cfg.doubleTapAction !== 'none' ? ' · 静默暂停' : ' · 空格静默暂停') : '')

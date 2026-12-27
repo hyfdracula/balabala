@@ -61,7 +61,8 @@ import {
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   formatAspectToolboxStatusHint,
-  PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT
+  PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT,
+  resolveAspectToolboxSelectedMode
 } from './PlayerAspectFillRules';
 import { PlayerActionBarView } from './PlayerActionBar';
 import { normalizePlayerActionBarConfig } from './PlayerActionBarConfig';
@@ -176,6 +177,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop videoW: number = 0;
   @Prop videoH: number = 0;
   @Prop aspectMode: string = 'contain';
+  @Prop effectiveAspectMode: string = '';
   @Prop nonFsFillAdaptive: boolean = PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT;
   @Prop audioOnlyMode: boolean = false;
   @Prop screenLocked: boolean = false;
@@ -866,7 +868,8 @@ export struct PlayerMoreOptionsSheetView {
             this.isFullscreen,
             this.isWideSplit,
             this.nonFsFillAdaptive,
-            this.audioOnlyMode
+            this.audioOnlyMode,
+            this.effectiveAspectMode !== '' ? this.effectiveAspectMode : undefined
           )).fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
@@ -874,16 +877,16 @@ export struct PlayerMoreOptionsSheetView {
             Text(aspectLabelOf(m))
               .id('player_more_aspect_' + m)
               .fontSize(Tokens.fsCaption)
-              .fontWeight(this.aspectMode === m ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.aspectMode === m ? Tokens.accentInk : Tokens.fg)
+              .fontWeight(resolveAspectToolboxSelectedMode(this.aspectMode, this.effectiveAspectMode !== '' ? this.effectiveAspectMode : undefined, this.isFullscreen) === m ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(resolveAspectToolboxSelectedMode(this.aspectMode, this.effectiveAspectMode !== '' ? this.effectiveAspectMode : undefined, this.isFullscreen) === m ? Tokens.accentInk : Tokens.fg)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .margin({ right: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(this.aspectMode === m ? Tokens.accent : Tokens.surface2)
+              .backgroundColor(resolveAspectToolboxSelectedMode(this.aspectMode, this.effectiveAspectMode !== '' ? this.effectiveAspectMode : undefined, this.isFullscreen) === m ? Tokens.accent : Tokens.surface2)
               .onClick(() => {
                 this.onApplyAspectMode(m);
               })
-          }, (m: string) => m + '_' + (this.aspectMode === m ? '1' : '0'))
+          }, (m: string) => m + '_' + (resolveAspectToolboxSelectedMode(this.aspectMode, this.effectiveAspectMode !== '' ? this.effectiveAspectMode : undefined, this.isFullscreen) === m ? '1' : '0'))
         }.width('100%')
       }.width('100%')
 

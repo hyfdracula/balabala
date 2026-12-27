@@ -209,6 +209,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'landscapeAspectRatio',
   'portraitAspectRatio',
   'playerNonFsFillAdaptive',
+  'playerLandscapeFsFillKeepFit',
   'autoPlayNext',
   'pauseAutoNextOnComments',
   'notInterestedAutoNext',

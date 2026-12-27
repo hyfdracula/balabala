@@ -1,6 +1,5 @@
 import { BiliLinkNavigator } from './BiliLinkNavigator';
-import { parseBiliLink } from './BiliLinkParser';
-import { ClipboardLinkDetector } from './ClipboardLinkDetector';
+import { ClipboardAuthorizedReadResult, ClipboardLinkDetector } from './ClipboardLinkDetector';
 import { resolveClipboardBannerBottomVp } from './ClipboardLinkRules';
 import { DOCK_FOLLOW_SYSTEM_SCALE_DEFAULT } from './DockConfig';
 import { Haptics } from './Haptics';
@@ -14,11 +13,16 @@ import { ThemePalette, Tokens } from './Tokens';
  * 首页底部剪贴板链接快捷直达悬浮条：
  * - 严格遵守鸿蒙安全控件 PasteButton 合规要求：外层使用实色高对比卡片（无 blur / scale / opacity<1 遮挡或变形），
  *   确保用户点按安全粘贴按钮 100% 通过系统临时剪贴板授权校验；
+ * - 若系统已授予 READ_PASTEBOARD 并完成本地 B 站格式预校验（verifiedCandidate 非空），直接展示识别出的类型与摘要
+ *   并提供「打开」直达按钮；零权限模式下展示安全「粘贴」控件并在点击授权后做严格本地 B 站格式校验；
  * - 适配直板手机、折叠屏、阔折叠与平板侧边导航栏，自动避让底栏与独立「听」底条。
  */
 @Component
 export struct ClipboardLinkBanner {
   @Prop changeCount: number = 0;
+  @Prop verifiedCandidate: string = '';
+  @Prop verifiedKindLabel: string = '';
+  @Prop verifiedPreview: string = '';
   @Consume('stack') stack: NavPathStack;
   onDismiss: () => void = () => {};
 
@@ -52,6 +56,39 @@ export struct ClipboardLinkBanner {
     });
   }
 
+  private bannerTitleText(): string {
+    if (this.verifiedCandidate !== '') {
+      const label: string = this.verifiedKindLabel !== '' ? this.verifiedKindLabel : '链接';
+      return '检测到 B 站' + label;
+    }
+    return '检测到剪贴板链接';
+  }
+
+  private bannerSubtitleText(): string {
+    if (this.verifiedCandidate !== '') {
+      return this.verifiedPreview !== ''
+        ? (this.verifiedPreview + ' · 点右侧立即打开')
+        : '点右侧立即打开 B 站内容';
+    }
+    return '点粘贴校验 B 站 / BV / av';
+  }
+
+  private handleDirectOpenClick(): void {
+    if (this.changeCount > 0) {
+      ClipboardLinkDetector.markChangeCountHandled(this.changeCount);
+    }
+    const target: string = this.verifiedCandidate.trim();
+    this.onDismiss();
+    if (target === '') {
+      return;
+    }
+    Haptics.success();
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: target
+    });
+  }
+
   private async handlePasteClick(result: PasteButtonOnClickResult): Promise<void> {
     if (this.changeCount > 0) {
       ClipboardLinkDetector.markChangeCountHandled(this.changeCount);
@@ -61,20 +98,20 @@ export struct ClipboardLinkBanner {
       return;
     }
     try {
-      const candidate: string = await ClipboardLinkDetector.readAuthorizedCandidate();
+      const readRes: ClipboardAuthorizedReadResult = await ClipboardLinkDetector.readAuthorizedMatch();
       this.onDismiss();
-      if (candidate === '') {
-        Toast.info('剪贴板为空，请先复制 B 站链接或分享文案');
+      if (!readRes.hasContent) {
+        Toast.info('剪贴板为空，请先复制 B 站链接或 BV/av 号');
         return;
       }
-      if (parseBiliLink(candidate) === null) {
-        Toast.info('未在剪贴板中识别到 B 站链接（支持 BV/av/b23.tv/bili2233.cn/bilibili.com）');
+      if (readRes.match === null) {
+        Toast.info('当前剪贴板非 B 站链接（支持 bilibili.com/b23.tv/BV/av 号）');
         return;
       }
       Haptics.success();
       void BiliLinkNavigator.open({
         stack: this.stack,
-        rawUrl: candidate
+        rawUrl: readRes.match.candidate
       });
     } catch (_e) {
       this.onDismiss();
@@ -99,13 +136,13 @@ export struct ClipboardLinkBanner {
         .flexShrink(0)
 
         Column({ space: 2 }) {
-          Text('检测到剪贴板链接')
+          Text(this.bannerTitleText())
             .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text('点右侧粘贴直达 B 站视频或动态')
+          Text(this.bannerSubtitleText())
             .fontSize(11)
             .fontColor(this.pal.dim)
             .maxLines(1)
@@ -114,24 +151,38 @@ export struct ClipboardLinkBanner {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        PasteButton({
-          icon: PasteIconStyle.LINES,
-          text: PasteDescription.PASTE,
-          buttonType: ButtonType.Capsule
-        })
-          .id('clipboard_link_banner_paste')
-          .height(34)
-          .iconSize(14)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.accentInk)
-          .iconColor(this.pal.accentInk)
-          .backgroundColor(this.pal.accent)
-          .textIconSpace(5)
-          .padding({ left: 13, right: 13, top: 6, bottom: 6 })
-          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-            void this.handlePasteClick(result);
+        if (this.verifiedCandidate !== '') {
+          Button('打开', { type: ButtonType.Capsule, stateEffect: true })
+            .id('clipboard_link_banner_open')
+            .height(34)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.accentInk)
+            .backgroundColor(this.pal.accent)
+            .padding({ left: 16, right: 16 })
+            .onClick(() => {
+              this.handleDirectOpenClick();
+            })
+        } else {
+          PasteButton({
+            icon: PasteIconStyle.LINES,
+            text: PasteDescription.PASTE,
+            buttonType: ButtonType.Capsule
           })
+            .id('clipboard_link_banner_paste')
+            .height(34)
+            .iconSize(14)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.accentInk)
+            .iconColor(this.pal.accentInk)
+            .backgroundColor(this.pal.accent)
+            .textIconSpace(5)
+            .padding({ left: 13, right: 13, top: 6, bottom: 6 })
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+              void this.handlePasteClick(result);
+            })
+        }
 
         Row() {
           SymbolGlyph($r('sys.symbol.xmark'))

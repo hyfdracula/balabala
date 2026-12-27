@@ -79,6 +79,7 @@ import {
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { storyImmersiveTriggerSummary } from '../story/StoryTapModePolicy';
 import {
+  formatLandscapeFsFillKeepFitSubtitle,
   formatNonFsFillAdaptiveSubtitle
 } from '../player/PlayerAspectFillRules';
 import {
@@ -253,7 +254,7 @@ const PLAYER_PANEL_LAYOUT_MODE_OPTS: PickOption[] = [
 
 const ASPECT_MODE_OPTS: PickOption[] = [
   { id: 'fit', label: '适应（原比例无拉伸）', desc: '按视频真实分辨率完整显示，严禁变形（推荐）' },
-  { id: 'fill', label: '填充（等比裁切满屏）', desc: '保持原比例放大铺满屏幕，裁去边缘黑边' },
+  { id: 'fill', label: '填充（等比裁切满屏）', desc: '保持原比例放大铺满屏幕；非全屏横屏自适应视窗，横屏全屏默认保持原比例不裁切（可在下方开关调整）' },
   { id: 'stretch', label: '拉伸（强行铺满）', desc: '无视原比例强制拉伸填满画面（仅同朝向全屏生效，防跨朝向变形）' },
   { id: '16:9', label: '强制 16:9', desc: '按 16:9 宽屏比例显示' },
   { id: '4:3', label: '强制 4:3', desc: '按 4:3 传统画幅显示' },
@@ -3220,11 +3221,13 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.play_circle_fill'),
                 title: '进入视频页自动播放',
+                subtitle: '关闭后进入视频、番剧、离线缓存或直播间默认停留在封面，单击播放画面任意处即可开始播放',
                 isOn: this.cfg.autoPlayOnEnter,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
+                .id('settings_player_auto_play_on_enter')
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.uiwindow_split_2x1_fill'),
@@ -3789,6 +3792,20 @@ export struct SettingsPlayerPage {
                 })
                 .id('settings_nonfs_fill_adaptive_toggle_simple')
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.full_screen_tv'),
+                  title: '横屏填充全屏保持原比例',
+                  subtitle: formatLandscapeFsFillKeepFitSubtitle(this.cfg.playerLandscapeFsFillKeepFit, true),
+                  isOn: this.cfg.playerLandscapeFsFillKeepFit,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_behavior', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerLandscapeFsFillKeepFit = v; });
+                    Toast.ok(v ? '已开启横屏填充全屏保持原比例不裁切' : '已关闭全屏防裁切，横屏填充全屏将裁切铺满');
+                  }
+                })
+                .id('settings_landscape_fs_fill_keep_fit_toggle_simple')
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_subtitles'),
                   title: '播放控件显示 AI 字幕按钮',
@@ -4244,6 +4261,20 @@ export struct SettingsPlayerPage {
                   }
                 })
                 .id('settings_nonfs_fill_adaptive_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.full_screen_tv'),
+                  title: '横屏填充全屏保持原比例',
+                  subtitle: formatLandscapeFsFillKeepFitSubtitle(this.cfg.playerLandscapeFsFillKeepFit, false),
+                  isOn: this.cfg.playerLandscapeFsFillKeepFit,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerLandscapeFsFillKeepFit = v; });
+                    Toast.ok(v ? '已开启横屏填充全屏保持原比例不裁切' : '已关闭全屏防裁切，横屏填充全屏将裁切铺满');
+                  }
+                })
+                .id('settings_landscape_fs_fill_keep_fit_toggle')
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.lock_shield'),

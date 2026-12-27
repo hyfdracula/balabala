@@ -273,7 +273,6 @@ import {
   AvPlayerController,
   computeVideoRenderBox,
   PlayerCallbacks,
-  resolveEffectiveVideoAspectMode,
   VideoRenderBox
 } from '../../core/player/AvPlayerController';
 import { AvPlayerHandoffPayload, PlayerInstanceHandoff } from '../../core/player/PlayerInstanceHandoff';
@@ -545,7 +544,8 @@ import {
 } from './PlayerVolumeRules';
 import {
   formatAspectModeAppliedToast,
-  resolveNonFullscreenEffectiveAspectMode
+  resolveAspectToolboxSelectedMode,
+  resolvePlayerStageRenderAspectMode
 } from './PlayerAspectFillRules';
 import {
   computePlayerPanelMetrics,
@@ -775,11 +775,17 @@ import {
   resolveSubReplySheetChrome
 } from './PlayerInfoBoxStylePolicy';
 import {
+  ManualPlayDispatchAction,
   PlayerSessionAutoPlayPrediction,
   predictPlayerSessionAutoPlay,
   resolveControlsVisibleOnPlaybackCompleted,
   resolveControlsVisibleOnSessionStart,
-  shouldRevealControlsOnSessionBlocked
+  resolveManualPlayDispatchAction,
+  shouldAwaitManualStartOnResolvedLoad,
+  shouldAwaitManualStartOnSessionStart,
+  shouldProbeCellularForSessionAutoPlay,
+  shouldRevealControlsOnSessionBlocked,
+  shouldSingleTapStageStartPlayback
 } from './PlayerControlsVisibilityPolicy';
 import { PlayerMusicSheetHost } from './PlayerMusicSheet';
 import { PlayerPlaylistFloatingBar, PlayerPlaylistSheetHost } from './PlayerPlaylistSheet';
@@ -958,6 +964,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND) portraitVideoDefaultExpand: boolean = PrefsStore.settings().portraitVideoDefaultExpand;
   @StorageLink(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE) @Watch('onCommentSwipeCollapseSettingChange') playerCommentSwipeCollapse: boolean = PrefsStore.settings().playerCommentSwipeCollapse;
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
+  @StorageLink(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT) @Watch('onLandscapeFsFillKeepFitChange') playerLandscapeFsFillKeepFit: boolean = PrefsStore.settings().playerLandscapeFsFillKeepFit;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.SHOW_VIDEO_BGM_ENTRY) @Watch('onShowVideoBgmEntryChange') showVideoBgmEntry: boolean = PrefsStore.settings().showVideoBgmEntry;
   @StorageLink(StorageKeys.PLAYER_INTRO_COLLAPSE_CHIPS) @Watch('onPlayerIntroCollapseChipsChange') playerIntroCollapseChips: boolean = PrefsStore.settings().playerIntroCollapseChips;
@@ -1158,7 +1165,11 @@ export struct PlayerPage {
   private switchedInPlace: boolean = false;
   private suppressStoryAutoRedirect: boolean = false;
   private switchingVideoSession: boolean = false;
+  private awaitingManualStart: boolean = false;
+  private manualStartRequestedSeq: number = -1;
+  private sessionLoadInFlightSeq: number = -1;
   private userOverrodeAspectInVideo: boolean = false;
+  @State private userOverrodeAspectInFullscreen: boolean = false;
   private restoredRelatedBvid: string = '';
   private restoredAuthoritativeDetailBvid: string = '';
   private pendingDeferredCommentTask: (() => void) | null = null;
@@ -2410,6 +2421,7 @@ export struct PlayerPage {
         this.pipDmCtrl.setPlaying(nextPlaying);
         if (nextPlaying) {
           this.pendingExitFullscreenOnFgReturn = false;
+          this.awaitingManualStart = false;
           this.playStartPending = false;
           this.silentPausedByDoubleTap = false;
           this.switchingVideoSession = false;
@@ -2433,6 +2445,7 @@ export struct PlayerPage {
       },
       onFirstFrame: () => {
         this.bgListenState.restoringVideo = false;
+        this.awaitingManualStart = false;
         this.firstFrameReady = true;
         if (this.playStartPending) {
           this.playStartPending = false;
@@ -2614,6 +2627,7 @@ export struct PlayerPage {
       onError: (msg: string) => {
         this.bgListenState.restoringVideo = false;
         this.cancelKeyboardRightHold(true);
+        this.awaitingManualStart = false;
         this.playStartPending = false;
         this.isBuffering = false;
         this.playError = msg;
@@ -2709,6 +2723,7 @@ export struct PlayerPage {
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
     this.userOverrodeAspectInVideo = false;
+    this.userOverrodeAspectInFullscreen = false;
     if (this.param.forceVideoMode === true) {
       PrefsStore.saveRememberedAudioOnlyMode(false);
     }
@@ -3319,6 +3334,9 @@ export struct PlayerPage {
     this.modalBlockedOrientFlip = false;
     this.sessionScope.dispose();
     this.videoSessionSeq = this.sessionScope.sessionSeq;
+    this.awaitingManualStart = false;
+    this.manualStartRequestedSeq = -1;
+    this.sessionLoadInFlightSeq = -1;
     this.navDestCtx = null;
     this.commentCtrl.dispose();
     this.resetInPlaceSwitchAnim();
@@ -3812,11 +3830,32 @@ export struct PlayerPage {
    * - 以 UI 当前所见态（或强制播放意图）驱动显式 play() / pause()，杜绝音频打断/恢复竞态导致的 UI 与原生状态反相（点播放反被暂停）；
    * - 当底层播放器无源或已失效导致 play() 返回 false 时，自动重载当前视频/番剧/直播会话恢复播放。
    */
+  private shouldSingleTapStageStartPlaybackNow(): boolean {
+    return shouldSingleTapStageStartPlayback({
+      awaitingManualStart: this.awaitingManualStart,
+      screenLocked: this.screenLocked,
+      isUiPlaying: this.isUiPlaying(),
+      playError: this.playError,
+      dataSaverHold: this.dataSaverHold,
+      cellularConfirmHold: this.cellularConfirmHold,
+      videoCollapsed: this.isVideoCollapsedActive(),
+      autoNextOverlayVisible: this.shouldShowAutoNextOverlay()
+    });
+  }
+
+  private startManualPlaybackFromStageTap(): void {
+    Haptics.tap();
+    this.handleUserPlayPause(true);
+    this.ensurePlayerKeyFocus();
+  }
+
   private handleUserPlayPause(forcePlay: boolean = false, silentPause: boolean = false): void {
     const wantPlay: boolean = forcePlay || !this.isUiPlaying();
     if (wantPlay) {
       this.clearAutoNextBanner();
       const ctrl: AvPlayerController = this.ensureLiveAvCtrl();
+      this.awaitingManualStart = false;
+      this.manualStartRequestedSeq = this.videoSessionSeq;
       this.silentPausedByDoubleTap = false;
       if (this.videoCollapsed || this.videoCollapseCompositing || this.videoCollapseProgress > 0.001) {
         this.setVideoCollapsed(false, true);
@@ -3827,8 +3866,16 @@ export struct PlayerPage {
       if (ctrl.getState() === 'completed') {
         this.completedProgressKey = '';
       }
-      const ok: boolean = ctrl.play();
-      if (ok) {
+      const loadInFlight: boolean = this.sessionLoadInFlightSeq === this.videoSessionSeq;
+      const nativeAccepted: boolean = loadInFlight ? ctrl.promoteToAutoPlay() : ctrl.play();
+      const action: ManualPlayDispatchAction = resolveManualPlayDispatchAction(loadInFlight, nativeAccepted);
+      if (action === 'promote_inflight_load') {
+        if (!this.isPlaying) {
+          this.playStartPending = true;
+          this.isBuffering = true;
+        }
+        this.scheduleAutoHideControls();
+      } else if (action === 'adopt_playing') {
         if (!this.isPlaying) {
           if (this.audioOnlyMode || this.firstFrameReady) {
             this.isPlaying = true;
@@ -3842,13 +3889,14 @@ export struct PlayerPage {
       } else {
         this.playStartPending = false;
         if (this.detail !== null && this.detail.isBangumi === true) {
-          void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
+          void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid, true);
         } else if (this.currentBvid !== '') {
-          void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+          void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
         }
       }
     } else {
       this.cancelKeyboardRightHold(true);
+      this.awaitingManualStart = false;
       this.playStartPending = false;
       this.isPlaying = false;
       this.isBuffering = false;
@@ -5033,6 +5081,7 @@ export struct PlayerPage {
     this.pendingPopToStoryOnPortrait = false;
     this.sessionFsOrientOverride = incoming.startLandscapeFullscreen === true ? 'landscape' : 'none';
     this.userOverrodeAspectInVideo = false;
+    this.userOverrodeAspectInFullscreen = false;
     this.pageActive = true;
     this.appBackgrounded = false;
     this.bgListenState.reset();
@@ -5710,6 +5759,13 @@ export struct PlayerPage {
     this.syncNonFsAdaptiveStageHeight(false);
   }
 
+  private onLandscapeFsFillKeepFitChange(): void {
+    if (this.playerLandscapeFsFillKeepFit) {
+      this.userOverrodeAspectInFullscreen = false;
+    }
+    this.clampVideoPan();
+  }
+
   private canOpenFsCommentDrawerNow(): boolean {
     return playerCanOpenFsCommentDrawer({
       isFullscreen: this.isFullscreen,
@@ -5837,22 +5893,19 @@ export struct PlayerPage {
   }
 
   private effectiveRenderAspectMode(): string {
-    const nonFsMode: string = resolveNonFullscreenEffectiveAspectMode({
+    const fullStage: boolean = this.isFullscreen && !this.isFsCommentSplitActive();
+    return resolvePlayerStageRenderAspectMode({
       aspectMode: this.aspectMode,
-      isFullscreen: this.isFullscreen,
+      stageW: this.effectiveStageW(),
+      stageH: this.effectiveStageH(),
       videoW: this.videoW,
       videoH: this.videoH,
-      adaptiveFillEnabled: this.playerNonFsFillAdaptive
+      isFullscreen: this.isFullscreen,
+      fullStage: fullStage,
+      adaptiveFillEnabled: this.playerNonFsFillAdaptive,
+      landscapeFsFillKeepFit: this.playerLandscapeFsFillKeepFit,
+      manualFullscreenFill: this.userOverrodeAspectInFullscreen
     });
-    const fullStage: boolean = this.isFullscreen && !this.isFsCommentSplitActive();
-    return resolveEffectiveVideoAspectMode(
-      nonFsMode,
-      this.effectiveStageW(),
-      this.effectiveStageH(),
-      this.videoW,
-      this.videoH,
-      fullStage
-    );
   }
 
   private renderVideoBox(): VideoRenderBox {
@@ -7008,7 +7061,7 @@ export struct PlayerPage {
       this.bypassNetworkHold = true;
       this.dataSaverHold = false;
       this.cellularConfirmHold = false;
-      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
     } else {
       this.handleUserPlayPause(true);
     }
@@ -8854,6 +8907,7 @@ export struct PlayerPage {
 
   private applyAspectMode(next: string): void {
     this.userOverrodeAspectInVideo = true;
+    this.userOverrodeAspectInFullscreen = this.isFullscreen && next === 'fill';
     this.aspectMode = next;
     this.resetVideoZoom(false);
     this.syncNonFsAdaptiveStageHeight(false);
@@ -8876,18 +8930,23 @@ export struct PlayerPage {
       this.videoW,
       this.videoH,
       this.playerNonFsFillAdaptive,
-      this.effectiveRenderAspectMode()
+      this.effectiveRenderAspectMode(),
+      this.playerLandscapeFsFillKeepFit
     ));
   }
 
+  private displayAspectMode(): string {
+    return resolveAspectToolboxSelectedMode(this.aspectMode, this.effectiveRenderAspectMode(), this.isFullscreen);
+  }
+
   private cycleAspectRatio(): void {
-    const idx: number = ASPECT_MODES.indexOf(this.aspectMode);
+    const idx: number = ASPECT_MODES.indexOf(this.displayAspectMode());
     const next: string = ASPECT_MODES[(idx + 1) % ASPECT_MODES.length];
     this.applyAspectMode(next);
   }
 
   private aspectLabel(): string {
-    return aspectLabelOf(this.aspectMode);
+    return aspectLabelOf(this.displayAspectMode());
   }
 
   private setLoopMode(mode: string): void {
@@ -12585,28 +12644,43 @@ export struct PlayerPage {
     }
   }
 
+  private buildSessionAutoPlayPrediction(
+    cfg: AppSettings,
+    adoptedLive: boolean,
+    adoptedIsPlaying: boolean,
+    forceAutoPlay: boolean,
+    isOffline: boolean,
+    isBangumi: boolean,
+    suppressAutoPlay: boolean = false
+  ): PlayerSessionAutoPlayPrediction {
+    const isLive: boolean = this.param.isLive === true;
+    const needCell: boolean = shouldProbeCellularForSessionAutoPlay({
+      adoptedLive: adoptedLive, forceAutoPlay: forceAutoPlay, suppressAutoPlay: suppressAutoPlay,
+      autoPlayOnEnter: cfg.autoPlayOnEnter, autoPlayWifiOnly: cfg.autoPlayWifiOnly,
+      isOffline: isOffline, isBangumi: isBangumi, isLive: isLive,
+      bypassNetworkHold: this.bypassNetworkHold, dataSaverReadMode: cfg.dataSaverReadMode, cellularWarn: cfg.cellularWarn
+    });
+    return predictPlayerSessionAutoPlay({
+      adoptedLive: adoptedLive, adoptedIsPlaying: adoptedIsPlaying, forceAutoPlay: forceAutoPlay,
+      suppressAutoPlay: suppressAutoPlay, autoPlayOnEnter: cfg.autoPlayOnEnter, autoPlayWifiOnly: cfg.autoPlayWifiOnly,
+      isCellular: needCell ? NetUtil.isCellular() : false, isOffline: isOffline, isBangumi: isBangumi, isLive: isLive,
+      bypassNetworkHold: this.bypassNetworkHold, dataSaverReadMode: cfg.dataSaverReadMode, cellularWarn: cfg.cellularWarn
+    });
+  }
+
   private applyControlsVisibilityForSessionStart(
     cfg: AppSettings,
     adoptedLive: boolean,
     adoptedIsPlaying: boolean,
     forceAutoPlay: boolean,
     isOffline: boolean,
-    isBangumi: boolean
+    isBangumi: boolean,
+    suppressAutoPlay: boolean = false
   ): void {
-    const pred: PlayerSessionAutoPlayPrediction = predictPlayerSessionAutoPlay({
-      adoptedLive: adoptedLive,
-      adoptedIsPlaying: adoptedIsPlaying,
-      forceAutoPlay: forceAutoPlay,
-      autoPlayOnEnter: cfg.autoPlayOnEnter,
-      autoPlayWifiOnly: cfg.autoPlayWifiOnly,
-      isCellular: NetUtil.isCellular(),
-      isOffline: isOffline,
-      isBangumi: isBangumi,
-      isLive: this.param.isLive === true,
-      bypassNetworkHold: this.bypassNetworkHold,
-      dataSaverReadMode: cfg.dataSaverReadMode,
-      cellularWarn: cfg.cellularWarn
-    });
+    const pred: PlayerSessionAutoPlayPrediction = this.buildSessionAutoPlayPrediction(
+      cfg, adoptedLive, adoptedIsPlaying, forceAutoPlay, isOffline, isBangumi, suppressAutoPlay
+    );
+    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(pred, adoptedLive);
     const nextVisible: boolean = resolveControlsVisibleOnSessionStart({
       showControlsOnAutoPlay: cfg.showControlsOnAutoPlay,
       willAutoPlay: pred.willAutoPlay,
@@ -12622,6 +12696,10 @@ export struct PlayerPage {
   }
 
   private revealControlsIfSessionBlocked(allowAutoPlay: boolean): void {
+    if (this.playError !== '' || this.dataSaverHold || this.cellularConfirmHold) {
+      this.playStartPending = false;
+      this.awaitingManualStart = false;
+    }
     if (shouldRevealControlsOnSessionBlocked(
       this.playError,
       this.dataSaverHold,
@@ -12898,15 +12976,38 @@ export struct PlayerPage {
     overrideStartMs: number = -1
   ): Promise<void> {
     const sessionSeq: number = this.sessionScope.nextSession();
+    this.videoSessionSeq = sessionSeq;
+    this.manualStartRequestedSeq = -1;
+    this.sessionLoadInFlightSeq = sessionSeq;
+    try {
+      await this.loadBangumiSessionImpl(sessionSeq, seasonId, epId, preferredAid, forceAutoPlay, overrideStartMs);
+    } finally {
+      if (this.sessionLoadInFlightSeq === sessionSeq) {
+        this.sessionLoadInFlightSeq = -1;
+      }
+    }
+  }
+
+  private async loadBangumiSessionImpl(
+    sessionSeq: number,
+    seasonId: number,
+    epId: number,
+    preferredAid: number = 0,
+    forceAutoPlay: boolean = false,
+    overrideStartMs: number = -1
+  ): Promise<void> {
     this.relatedBloomTarget = '';
     this.relatedEntered = true;
     this.clearAutoNextBanner();
     this.cancelKeyboardRightHold(true);
-    this.videoSessionSeq = sessionSeq;
     this.suppressCloudResume = overrideStartMs >= 0;
     this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
+    const bgmInitPred: PlayerSessionAutoPlayPrediction = this.buildSessionAutoPlayPrediction(
+      PrefsStore.settings(), adoptingLive, this.isPlaying, forceAutoPlay, false, true, false
+    );
+    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(bgmInitPred, adoptingLive);
     const restoredSnap: PlayerPipSessionSnapshot | null = this.restoredPipSnapshot;
     this.restoredPipSnapshot = null;
     const hasRestoredSnap: boolean = restoredSnap !== null &&
@@ -13116,7 +13217,9 @@ export struct PlayerPage {
             this.onDurationUpdated();
           }
           const bCfg: AppSettings = PrefsStore.settings();
-          const allowAutoPlay: boolean = (forceAutoPlay || (bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
+          const bgmUserRequestedPlay: boolean = this.manualStartRequestedSeq === sessionSeq;
+          const allowAutoPlay: boolean = (forceAutoPlay || bgmUserRequestedPlay || (bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
+          this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowAutoPlay, false, false, this.playError);
           this.revealControlsIfSessionBlocked(allowAutoPlay);
           const bgmDurMs: number = resolveEffectiveVideoPartDurationMs(
             this.durationMs, 0, stream.durationMs, 0,
@@ -13887,7 +13990,8 @@ export struct PlayerPage {
       playlistKind: this.playlistItems.length > 0 ? this.playlistKind : undefined,
       videoHistoryStack: this.videoHistoryStack.slice(), switchedInPlace: this.switchedInPlace,
       isVrVideo: this.isVrVideo, vrModeActive: this.vrModeActive, aspectMode: this.aspectMode,
-      userOverrodeAspectInVideo: this.userOverrodeAspectInVideo, audioOnlyMode: this.audioOnlyMode,
+      userOverrodeAspectInVideo: this.userOverrodeAspectInVideo,
+      userOverrodeAspectInFullscreen: this.userOverrodeAspectInFullscreen, audioOnlyMode: this.audioOnlyMode,
       localFilePath: this.activeLocalFilePath !== '' ? this.activeLocalFilePath : undefined,
       offlineQualityLabel: this.activeOfflineQualityLabel !== '' ? this.activeOfflineQualityLabel : undefined
     };
@@ -13965,7 +14069,11 @@ export struct PlayerPage {
     }
     this.videoHistoryStack = snap.videoHistoryStack.slice(); this.videoHistoryDepth = this.videoHistoryStack.length;
     this.switchedInPlace = snap.switchedInPlace; this.isVrVideo = snap.isVrVideo; this.vrModeActive = snap.vrModeActive;
-    if (snap.aspectMode !== '') { this.aspectMode = snap.aspectMode; this.userOverrodeAspectInVideo = snap.userOverrodeAspectInVideo; }
+    if (snap.aspectMode !== '') {
+      this.aspectMode = snap.aspectMode;
+      this.userOverrodeAspectInVideo = snap.userOverrodeAspectInVideo;
+      this.userOverrodeAspectInFullscreen = snap.userOverrodeAspectInFullscreen === true;
+    }
     this.audioOnlyMode = this.param.forceVideoMode === true ? false : snap.audioOnlyMode;
     if (snap.localFilePath !== undefined && snap.localFilePath !== '') {
       this.activeLocalFilePath = snap.localFilePath;
@@ -14146,7 +14254,9 @@ export struct PlayerPage {
       const tAuthor: string = this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
       const tCover: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
       this.avCtrl.setMetadata(this.resolveAvSessionTitle(), tAuthor, tCover, this.durationMs);
-      const allowAutoPlay: boolean = !suppressAutoPlay && (forceAutoPlay || cfg.autoPlayOnEnter) && this.isPlaybackPermitted();
+      const offlineUserRequestedPlay: boolean = this.manualStartRequestedSeq === sessionSeq;
+      const allowAutoPlay: boolean = (offlineUserRequestedPlay || (!suppressAutoPlay && (forceAutoPlay || cfg.autoPlayOnEnter))) && this.isPlaybackPermitted();
+      this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowAutoPlay, false, false, this.playError);
       this.revealControlsIfSessionBlocked(allowAutoPlay);
       this.switchingVideoSession = false;
       this.isBuffering = true;
@@ -14184,6 +14294,33 @@ export struct PlayerPage {
     overridePageIndex: number = 0,
     suppressAutoPlay: boolean = false
   ): Promise<void> {
+    const sessionSeq: number = this.sessionScope.nextSession();
+    this.videoSessionSeq = sessionSeq;
+    this.manualStartRequestedSeq = -1;
+    this.sessionLoadInFlightSeq = sessionSeq;
+    try {
+      await this.loadVideoSessionImpl(
+        sessionSeq, bvid, preferredCid, preferredAid,
+        forceStartZero, forceAutoPlay, overrideResumeMs, overridePageIndex, suppressAutoPlay
+      );
+    } finally {
+      if (this.sessionLoadInFlightSeq === sessionSeq) {
+        this.sessionLoadInFlightSeq = -1;
+      }
+    }
+  }
+
+  private async loadVideoSessionImpl(
+    sessionSeq: number,
+    bvid: string,
+    preferredCid: number,
+    preferredAid: number = 0,
+    forceStartZero: boolean = false,
+    forceAutoPlay: boolean = false,
+    overrideResumeMs: number = -1,
+    overridePageIndex: number = 0,
+    suppressAutoPlay: boolean = false
+  ): Promise<void> {
     const prevBvid: string = this.currentBvid;
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
     const effPreferredCid: number = PlayPreloadCache.resolveKnownCid(bvid, preferredCid);
@@ -14194,6 +14331,10 @@ export struct PlayerPage {
         : 0);
     const adoptingLive: boolean = this.adoptedFromInAppPip && !isVideoChanged;
     this.adoptedFromInAppPip = false;
+    const vodInitPred: PlayerSessionAutoPlayPrediction = this.buildSessionAutoPlayPrediction(
+      PrefsStore.settings(), adoptingLive, this.isPlaying, forceAutoPlay, this.sessionPreferOffline, false, suppressAutoPlay
+    );
+    this.awaitingManualStart = shouldAwaitManualStartOnSessionStart(vodInitPred, adoptingLive);
     const restoredSnap: PlayerPipSessionSnapshot | null = !isVideoChanged ? this.restoredPipSnapshot : null;
     this.restoredPipSnapshot = null;
     const hasRestoredSnap: boolean = restoredSnap !== null &&
@@ -14208,12 +14349,10 @@ export struct PlayerPage {
       }
     }
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
-    const sessionSeq: number = this.sessionScope.nextSession();
     this.relatedBloomTarget = '';
     this.relatedEntered = true;
     this.clearAutoNextBanner();
     this.cancelKeyboardRightHold(true);
-    this.videoSessionSeq = sessionSeq;
     this.silentPausedByDoubleTap = false;
     this.clearPendingSecondaryLoads();
     this.currentBvid = bvid;
@@ -14773,8 +14912,10 @@ export struct PlayerPage {
       const tTitle: string = this.resolveAvSessionTitle();
       const tAuthor: string = detailMatchesNow && this.detail !== null ? this.detail.ownerName : this.param.ownerName;
       const tCover: string = detailMatchesNow && this.detail !== null ? this.detail.cover : this.param.cover;
-      const allowAutoPlay: boolean = !suppressAutoPlay && (forceAutoPlay || (cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
+      const vodUserRequestedPlay: boolean = this.manualStartRequestedSeq === sessionSeq;
+      const allowAutoPlay: boolean = (vodUserRequestedPlay || (!suppressAutoPlay && (forceAutoPlay || (cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()))))) && this.isPlaybackPermitted();
       willAutoPlay = allowAutoPlay;
+      this.awaitingManualStart = shouldAwaitManualStartOnResolvedLoad(allowAutoPlay, this.dataSaverHold, this.cellularConfirmHold, this.playError);
       this.revealControlsIfSessionBlocked(allowAutoPlay);
       if (detailMatchesNow || !this.switchedInPlace) {
         this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
@@ -16236,6 +16377,7 @@ export struct PlayerPage {
     this.subForceShowRoot = false;
     HeroTransition.clearPendingPlayerSource();
     this.userOverrodeAspectInVideo = false;
+    this.userOverrodeAspectInFullscreen = false;
     this.updateVideoDimensions(16, 9);
     this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.liked = false;
@@ -16499,6 +16641,7 @@ export struct PlayerPage {
     this.sessionForceShowAiTab = false;
     HeroTransition.clearPendingPlayerSource();
     this.userOverrodeAspectInVideo = false;
+    this.userOverrodeAspectInFullscreen = false;
     if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
       this.updateVideoDimensions(item.width, item.height);
     } else {
@@ -16551,7 +16694,8 @@ export struct PlayerPage {
       false,
       forceAutoPlay,
       this.sessionPreferOffline,
-      false
+      false,
+      suppressAutoPlay
     );
     this.scrollIntroToTop();
     this.scrollRelatedTabToTop();
@@ -22042,6 +22186,7 @@ export struct PlayerPage {
       videoW: this.videoW,
       videoH: this.videoH,
       aspectMode: this.aspectMode,
+      effectiveAspectMode: this.effectiveRenderAspectMode(),
       nonFsFillAdaptive: this.playerNonFsFillAdaptive,
       audioOnlyMode: this.audioOnlyMode,
       screenLocked: this.screenLocked,
@@ -25354,6 +25499,7 @@ export struct PlayerPage {
 
           // 全自定义手势交互层（锁屏时仅响应单击呼出解锁钮；支持三区双击累加、中区竖滑进退全屏、长按上滑锁定+左右调速、横滑上滑取消与智感拇指侧映射）
           Row()
+            .id('player_stage_gesture_layer')
             .width('100%')
             .height('100%')
             .onTouch((ev: TouchEvent) => {
@@ -25475,6 +25621,9 @@ export struct PlayerPage {
               if (this.sliderBarTouchActive) {
                 return GestureJudgeResult.REJECT;
               }
+              if (this.awaitingManualStart && current.getTag() === 'player_stage_double_tap' && this.shouldSingleTapStageStartPlaybackNow()) {
+                return GestureJudgeResult.REJECT;
+              }
               const gType: GestureControl.GestureType = current.getType();
               if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                 const cfg: AppSettings = PrefsStore.settings();
@@ -25499,8 +25648,13 @@ export struct PlayerPage {
               GestureGroup(GestureMode.Parallel,
                 GestureGroup(GestureMode.Exclusive,
                   TapGesture({ count: 2 })
+                    .tag('player_stage_double_tap')
                     .onAction((e: GestureEvent) => {
                       if (this.screenLocked || this.isPinching) {
+                        return;
+                      }
+                      if (this.shouldSingleTapStageStartPlaybackNow()) {
+                        this.startManualPlaybackFromStageTap();
                         return;
                       }
                       const cfg: AppSettings = PrefsStore.settings();
@@ -25561,6 +25715,10 @@ export struct PlayerPage {
                       if (tapAction === 'pick_danmaku' && hitDm !== null) {
                         Haptics.tick();
                         this.showPickedDanmaku(hitDm, hitAnchor);
+                        return;
+                      }
+                      if (this.shouldSingleTapStageStartPlaybackNow()) {
+                        this.startManualPlaybackFromStageTap();
                         return;
                       }
                       this.toggleControls();
@@ -26163,7 +26321,7 @@ export struct PlayerPage {
                   this.bypassNetworkHold = true;
                   this.dataSaverHold = false;
                   this.cellularConfirmHold = false;
-                  void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+                  void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
                 })
             }
             .padding(16)
@@ -26241,9 +26399,9 @@ export struct PlayerPage {
                   .onClick(() => {
                     Haptics.tap();
                     if (this.detail !== null && this.detail.isBangumi === true) {
-                      void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
+                      void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid, true);
                     } else {
-                      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+                      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid, false, true);
                     }
                   })
                 if (this.audioOnlyMode) {

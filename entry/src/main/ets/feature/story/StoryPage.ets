@@ -141,6 +141,7 @@ import {
   vrProjectionLabel
 } from '../../core/player/VrController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { resolveFullscreenFillEffectiveAspectMode } from '../player/PlayerAspectFillRules';
 import { isResumePositionCompleted } from '../../core/storage/WatchProgressHelper';
 import { WatchProgressSync } from '../../core/storage/WatchProgressSync';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -2894,7 +2895,7 @@ export struct StoryPage {
     const cfg: AppSettings = this.playbackRev >= 0 ? PrefsStore.settings() : PrefsStore.settings();
     const isPort: boolean = vh > vw * 1.05;
     const raw: string = isPort ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
-    const valid: string = (raw === 'fit' || raw === 'fill' || raw === 'stretch' || raw === '16:9' || raw === '4:3' || raw === '1:1')
+    const rawValid: string = (raw === 'fit' || raw === 'fill' || raw === 'stretch' || raw === '16:9' || raw === '4:3' || raw === '1:1')
       ? raw
       : 'fit';
     const sw: number = stageWOverride !== undefined && Number.isFinite(stageWOverride) && stageWOverride > 1
@@ -2903,6 +2904,17 @@ export struct StoryPage {
     const sh: number = stageHOverride !== undefined && Number.isFinite(stageHOverride) && stageHOverride > 1
       ? stageHOverride
       : this.stageH;
+    const valid: string = resolveFullscreenFillEffectiveAspectMode({
+      aspectMode: rawValid,
+      stageW: sw,
+      stageH: sh,
+      videoW: vw,
+      videoH: vh,
+      isFullscreen: true,
+      fullStage: true,
+      landscapeFsFillKeepFit: cfg.playerLandscapeFsFillKeepFit,
+      manualFullscreenFill: false
+    });
     return resolveEffectiveVideoAspectMode(valid, sw, sh, vw, vh, true);
   }
 
