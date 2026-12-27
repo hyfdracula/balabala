@@ -804,12 +804,14 @@ import {
   composePortraitVideoTransform,
   PanelTouchEndOutcome,
   PanelTouchMoveOutcome,
+  PortraitCompositorRenderBox,
   PortraitExpandCompositorPose,
   PortraitExpandDragFinishResult,
   PortraitExpandDragTracker,
   PortraitExpandHostState,
   PortraitExpandSettlePlan,
   PortraitStageExpandBounds,
+  resolvePortraitAnchoredVideoBox,
   resolvePortraitAutoExpandOnEnter,
   resolvePortraitExpandProgress,
   resolvePortraitExpandSettleFallbackMs,
@@ -893,7 +895,8 @@ import {
   playerShouldAllowAutoFullscreenWithAudioOnly,
   playerShouldAllowAutoStoryWithAudioOnly,
   playerShouldAllowBackgroundPlay,
-  playerShouldShowQuickAudioBtn
+  playerShouldShowQuickAudioBtn,
+  playerShouldSkipAutoBgListenForReturn
 } from './PlayerAudioModeRules';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
@@ -3428,7 +3431,11 @@ export struct PlayerPage {
       const ctrlToRelease: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
       ctrlToRelease.setPipStateListener(null);
-      ctrlToRelease.silenceAndPauseNow(true);
+      ctrlToRelease.setPipVisibilityListener(null);
+      ctrlToRelease.setPipAutoFallbackListener(null);
+      if (!ctrlToRelease.isDisposed()) {
+        ctrlToRelease.silenceAndPauseNow(true);
+      }
       // 立即静音止播，将 AVPlayer 解绑事件/会话反激活等重型原生清理错峰 24ms 执行，避免返回列表首帧卡顿
       setTimeout(() => {
         void ctrlToRelease.release();
@@ -3446,6 +3453,19 @@ export struct PlayerPage {
       this.getUIContext().animateToImmediately({ duration: 0 }, applyStart);
     } catch (_e) {
       applyStart();
+    }
+  }
+
+  /**
+   * 合成态落位/中止专用 vsync 原子 0ms 提交：
+   * - 与 `animateToImmediately`（跳过 vsync 提前下发 GPU 变换导致与容器布局错开 1 帧闪屏）不同，
+   *   `animateTo({ duration: 0 })` 在停止在途弹簧的同时保证布局几何与 GPU 变换在同一 vsync 帧原子生效。
+   */
+  private commitZeroDurationFrame(applyCommit: () => void): void {
+    try {
+      this.getUIContext().animateTo({ duration: 0 }, applyCommit);
+    } catch (_e) {
+      applyCommit();
     }
   }
 
@@ -4907,6 +4927,8 @@ export struct PlayerPage {
       const deadCtrl: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
       deadCtrl.setPipStateListener(null);
+      deadCtrl.setPipVisibilityListener(null);
+      deadCtrl.setPipAutoFallbackListener(null);
       void deadCtrl.release();
     }
     const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
@@ -4945,7 +4967,11 @@ export struct PlayerPage {
       const ctrlToRelease: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
       ctrlToRelease.setPipStateListener(null);
-      ctrlToRelease.silenceAndPauseNow(true);
+      ctrlToRelease.setPipVisibilityListener(null);
+      ctrlToRelease.setPipAutoFallbackListener(null);
+      if (!ctrlToRelease.isDisposed()) {
+        ctrlToRelease.silenceAndPauseNow(true);
+      }
       void ctrlToRelease.release();
     }
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
@@ -6197,12 +6223,11 @@ export struct PlayerPage {
     }
     if (intent === 'brightness') {
       this.dragMode = 'brightness';
-      if (!this.hasCustomBrightness) {
-        this.brightnessVal = Math.max(
-          BRIGHTNESS_HAPTIC_MIN,
-          Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(0.5))
-        );
-      }
+      const fallbackBright: number = this.hasCustomBrightness ? this.brightnessVal : 0.5;
+      this.brightnessVal = Math.max(
+        BRIGHTNESS_HAPTIC_MIN,
+        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(fallbackBright))
+      );
       this.gestureStartBright = this.brightnessVal;
       this.brightPanStartOffsetY = offsetY;
       this.brightHaptics.begin(this.brightnessVal);
@@ -6551,7 +6576,7 @@ export struct PlayerPage {
     this.sessionScope.cancelPage('videoCollapse.settle');
     this.sessionScope.cancelPage('videoCollapse.wheelSettle');
     Motion.endTransitionPriority('video_collapse');
-    this.flushStartFrame(() => {
+    this.commitZeroDurationFrame(() => {
       this.videoCollapseCompositing = false;
       this.videoCollapseDragging = false;
       this.videoCollapseSettling = false;
@@ -6619,13 +6644,55 @@ export struct PlayerPage {
   private portraitExpandCompositorPose(): PortraitExpandCompositorPose {
     return this.portraitExpandHost.poseFor(this.portraitExpandCompositing, this.portraitExpandDragH, this.videoW, this.videoH, this.effectiveRenderAspectMode());
   }
+  private isPortraitExpandAnchorActive(): boolean {
+    if (this.portraitExpandCompositing) {
+      return this.portraitExpandHost.compBounds.eligible && this.portraitExpandHost.compBounds.spanVp > 0;
+    }
+    const b: PortraitStageExpandBounds = this.portraitExpandBounds();
+    return b.eligible && b.spanVp > 0;
+  }
   private stageVideoLayoutBox(): VideoRenderBox {
     if (this.portraitExpandCompositing) {
       return { w: this.portraitExpandHost.compAnchorBox.w, h: this.portraitExpandHost.compAnchorBox.h };
     }
+    const anchored: PortraitCompositorRenderBox | null = resolvePortraitAnchoredVideoBox(
+      this.portraitExpandBounds(),
+      this.effectiveStageW(),
+      this.videoW,
+      this.videoH,
+      this.effectiveRenderAspectMode()
+    );
+    if (anchored !== null) {
+      return { w: anchored.w, h: anchored.h };
+    }
     return this.renderVideoBox();
   }
   private stageVideoTransform(): ComposedPortraitVideoTransform {
+    if (this.isPortraitExpandAnchorActive()) {
+      const b: PortraitStageExpandBounds = this.portraitExpandCompositing
+        ? this.portraitExpandHost.compBounds
+        : this.portraitExpandBounds();
+      const sw: number = this.portraitExpandCompositing
+        ? this.portraitExpandHost.compStageW
+        : this.effectiveStageW();
+      const visH: number = this.portraitExpandCompositing
+        ? this.portraitExpandDragH
+        : (this.portraitStageExpanded ? b.expandedH : b.normalH);
+      return this.portraitExpandHost.anchoredTransformFor(
+        b,
+        sw,
+        visH,
+        this.videoW,
+        this.videoH,
+        this.effectiveRenderAspectMode(),
+        this.videoScale,
+        this.videoMirrored,
+        this.videoPanX,
+        this.videoPanY,
+        this.portraitExpandCompositing ? this.portraitExpandHost.compAnchorBox.w : 0,
+        this.portraitExpandCompositing ? this.portraitExpandHost.compAnchorBox.h : 0
+      );
+    }
     return composePortraitVideoTransform(this.videoScale, this.videoMirrored, this.videoPanX, this.videoPanY, this.portraitExpandCompositorPose());
   }
   private portraitCompStageHeight(): number { return this.portraitExpandHost.compBounds.expandedH; }
@@ -6729,12 +6796,22 @@ export struct PlayerPage {
     if (!bounds.eligible || bounds.spanVp <= 0) { return; }
     this.sessionScope.cancelPage('portraitExpand.settle');
     const totalH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : 844);
-    const anchorBox: VideoRenderBox = this.renderVideoBox();
-    this.portraitExpandHost.captureCompositor(wasCompositing, bounds, this.effectiveStageW(), totalH, this.topInset, { w: anchorBox.w, h: anchorBox.h });
+    const stageWNow: number = this.effectiveStageW();
+    const anchoredBox: PortraitCompositorRenderBox | null = resolvePortraitAnchoredVideoBox(
+      bounds,
+      stageWNow,
+      this.videoW,
+      this.videoH,
+      this.effectiveRenderAspectMode()
+    );
+    const anchorBox: VideoRenderBox = anchoredBox !== null
+      ? { w: anchoredBox.w, h: anchoredBox.h }
+      : this.renderVideoBox();
+    this.portraitExpandHost.captureCompositor(wasCompositing, bounds, stageWNow, totalH, this.topInset, { w: anchorBox.w, h: anchorBox.h });
     Motion.beginTransitionPriority('portrait_expand', 1800);
     const clampedH: number = Math.max(bounds.normalH, Math.min(bounds.expandedH, startVisualH));
     if (interruptingSpring) {
-      this.flushStartFrame(() => {
+      this.commitZeroDurationFrame(() => {
         this.portraitExpandDragH = clampedH;
         this.portraitExpandCompositing = true;
       });
@@ -6748,7 +6825,7 @@ export struct PlayerPage {
     this.portraitExpandHost.nextAnimSeq();
     this.sessionScope.cancelPage('portraitExpand.settle');
     Motion.endTransitionPriority('portrait_expand');
-    this.flushStartFrame(() => {
+    this.commitZeroDurationFrame(() => {
       this.portraitExpandCompositing = false;
       this.portraitExpandDragging = false;
       this.portraitExpandDragH = -1;
@@ -6772,7 +6849,7 @@ export struct PlayerPage {
       if (nextExpanded !== undefined) { this.portraitStageExpanded = nextExpanded; }
     };
     if (wasCompositing) {
-      this.flushStartFrame(resetState);
+      this.commitZeroDurationFrame(resetState);
     } else {
       resetState();
     }
@@ -6816,7 +6893,7 @@ export struct PlayerPage {
     }
     if (plan.mode === 'animate_from_idle' || plan.mode === 'animate_from_compositing') {
       if (plan.mode === 'animate_from_idle') {
-        this.flushStartFrame(() => { this.enterPortraitExpandCompositor(plan.startH); });
+        this.commitZeroDurationFrame(() => { this.enterPortraitExpandCompositor(plan.startH); });
       }
       const seq: number = this.portraitExpandHost.nextAnimSeq();
       this.sessionScope.cancelPage('portraitExpand.settle');
@@ -7020,7 +7097,7 @@ export struct PlayerPage {
       Math.abs(targetProgress - fromProgress) > 0.001;
     if (shouldAnimate) {
       if (!this.videoCollapseCompositing) {
-        this.flushStartFrame(() => {
+        this.commitZeroDurationFrame(() => {
           this.enterVideoCollapseCompositor(fromProgress, bounds);
         });
       }
@@ -9431,8 +9508,18 @@ export struct PlayerPage {
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     }
     this.cancelPendingFgPipTimers();
+    const willHeroCard: boolean = !clearToHome && !openPlayerPage && this.canHeroPopToCard();
     if (this.avCtrl !== null) {
       void this.avCtrl.teardownPiPForExit('handoff_audio');
+      // 必须先静音停播旧视频控制器再移交全局音频引擎，避免旧控制器滞后清掉新音频会话与后台保活任务
+      if (!clearToHome && !openPlayerPage) {
+        this.avCtrl.silenceAndPauseNow(true, true, willHeroCard);
+      } else {
+        this.avCtrl.silenceAndPauseNow(true);
+      }
+    }
+    if (autoPlay) {
+      AvPlayerController.extendBackgroundSwitchGrace(4500);
     }
     const opts: AudioHandoffOptions = {
       autoPlay: autoPlay, videoReturnMode: videoReturnMode, expandMiniBar: videoReturnMode,
@@ -9451,9 +9538,6 @@ export struct PlayerPage {
     if (!clearToHome && !openPlayerPage) {
       this.commitPopWithHeroPrep(hadPushInFlight, doPop);
     } else {
-      if (this.avCtrl !== null) {
-        this.avCtrl.silenceAndPauseNow(true);
-      }
       doPop();
     }
     if (openPlayerPage) {
@@ -9476,6 +9560,9 @@ export struct PlayerPage {
   }
 
   private tryAutoBgListenOnLeave(clearToHome: boolean): boolean {
+    if (playerShouldSkipAutoBgListenForReturn(clearToHome, this.fromStoryPage, this.switchedInPlace)) {
+      return false;
+    }
     const cfg: AppSettings = PrefsStore.settings();
     const canMusic: boolean = playerCanHandoffToMusicPage(this.param.isLive === true, this.currentBvid, this.hasPreloadedAudioStream());
     const wasPlaying: boolean = this.avCtrl !== null && !this.avCtrl.isUserPaused() && (this.isPlaying || this.avCtrl.isActivelyPlayingOrResuming());
@@ -9503,11 +9590,12 @@ export struct PlayerPage {
     }
   }
 
-  private enterAutoBgListenOnSystemBg(): void {
+  private enterAutoBgListenOnSystemBg(ignoreArmedPip: boolean = false): boolean {
     this.bgListenState.restoringVideo = false;
-    if (this.avCtrl === null) { return; }
+    if (this.avCtrl === null) { return false; }
     const cfg: AppSettings = PrefsStore.settings();
-    const pipNow: boolean = this.enteringPip || this.isSystemPipInFlight() || this.avCtrl.isPipActive() || this.avCtrl.isAutoPiPArmed();
+    const pipNow: boolean = this.enteringPip || this.isSystemPipInFlight() ||
+      this.avCtrl.isPipActive() || (!ignoreArmedPip && this.avCtrl.isAutoPiPArmed());
     const hasDashAudio: boolean = this.streamBundle !== null && this.streamBundle.dashAudios.length > 0;
     const hasLocal: boolean = this.activeLocalFilePath !== '';
     const hasMedia: boolean = hasLocal || (this.streamBundle !== null && (hasDashAudio || this.streamBundle.durlFallbackUrl !== ''));
@@ -9521,7 +9609,7 @@ export struct PlayerPage {
       holdOrError: this.dataSaverHold || this.cellularConfirmHold || this.playError !== '',
       hasMediaSource: hasMedia, hasSeparateAudioStream: hasDashAudio || hasLocal, wasPlaying: wasPlaying
     });
-    if (action === 'none') { return; }
+    if (action === 'none') { return false; }
     if (this.portraitExpandCompositing || this.portraitExpandDragging || this.portraitExpandDragH > 0) {
       this.abortPortraitExpandCompositor();
     }
@@ -9546,23 +9634,29 @@ export struct PlayerPage {
       const pos: number = livePos > 0 ? livePos : this.currentMs;
       if (this.streamBundle !== null && hasDashAudio) {
         const safeQn: number = (this.currentQuality > 0 && this.currentQuality < 30000) ? this.currentQuality : 80;
-        void this.avCtrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, undefined, true);
+        const bgBvid: string = this.currentBvid;
+        const bgCid: number = this.currentCid;
+        const bgMp4Resolver = (bgBvid !== '' && bgCid > 0)
+          ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)
+          : undefined;
+        void this.avCtrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, bgMp4Resolver, true);
       } else if (hasLocal) {
         void this.avCtrl.loadDirectUrl(this.activeLocalFilePath, pos, true, true, true);
       }
-      return;
+      return true;
     }
     this.bgListenState.streamSwitched = false;
     this.avCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
     if (action === 'keep_audio_playing') {
       this.avCtrl.prepareForBackgroundPlay();
-      return;
+      return true;
     }
     if (!cfg.bgPlay && !wasPlaying) {
       this.avCtrl.pauseForBackgroundDisabled();
     } else if (wasPlaying) {
       this.avCtrl.prepareForBackgroundPlay();
     }
+    return false;
   }
 
   /** 系统后台自动听视频回到前台时恢复视频播放；返回 true 表示已主动重建视频流，调用方无需再发冗余 handleForegroundReturn */
@@ -18288,7 +18382,7 @@ export struct PlayerPage {
   private commitPopWithHeroPrep(hadPushInFlight: boolean, popFn: () => void): void {
     const willHeroCard: boolean = this.canHeroPopToCard();
     this.heroPopDeferTeardown = willHeroCard;
-    if (this.avCtrl !== null) {
+    if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
       // 一镜到底退场首帧仅 0ms 静音停播，将后台长时任务销毁延后至退场结束后的 aboutToDisappear，避免 stopBackgroundRunning 阻塞转场启动
       this.avCtrl.silenceAndPauseNow(true, true, willHeroCard);
     }
@@ -18535,6 +18629,12 @@ export struct PlayerPage {
         this.pipDmCtrl.setPipVisible(visible);
       }
     });
+    this.avCtrl.setPipAutoFallbackListener((): boolean => {
+      if (this.pageDisposed || this.popCommitted || this.openingInAppPip || !this.pageActive) {
+        return false;
+      }
+      return this.enterAutoBgListenOnSystemBg(true);
+    });
     this.avCtrl.setPipStateListener((active: boolean, _reason: string) => {
       if (this.pageDisposed) {
         return;
@@ -18611,10 +18711,13 @@ export struct PlayerPage {
     PrefsStore.saveSettings(cfg);
     if (!cfg.autoSystemPipOnBackground) {
       AvPlayerController.disarmAnyAutoPiPNow();
+      AvPlayerController.syncBackgroundPlaySetting();
     }
     this.syncAutoSystemPiP();
     Toast.playerInfo(cfg.autoSystemPipOnBackground
-      ? '已开启退后台自动系统画中画（需系统智慧多窗允许）'
+      ? (cfg.autoBgListenOnLeave
+        ? '已开启退后台自动画中画（上滑优先画中画，息屏或未授权时自动转后台听视频）'
+        : '已开启退后台自动系统画中画（需系统智慧多窗允许）')
       : '已关闭退后台自动系统画中画');
   }
 
@@ -25308,6 +25411,9 @@ export struct PlayerPage {
           // 视频画面与封面统一 GPU 缩放承托层：暂停态评论区上滑收起/展开时按 stageH / normalH 亚像素等比微缩，零 Surface 重建与裁切突变
           Stack({ alignContent: Alignment.Center }) {
           if (!this.shouldHideVideoSurfaceForHero()) {
+            // 竖屏可展开视频常驻顶边锚定承托层（Alignment.Top + 恒定 expandedBox），
+            // 展开/收起起手与落位瞬间 XComponent/ColorSurfaceView 宽高、缩放、位移四项全零跳变，根治真实 HWC Surface 闪屏
+            Stack({ alignContent: this.isPortraitExpandAnchorActive() ? Alignment.Top : Alignment.Center }) {
             if (this.vrModeActive) {
               VrSurfaceView({
                 surfaceKey: 'balabala_vr_surface',
@@ -25369,6 +25475,9 @@ export struct PlayerPage {
                   }
                 })
             }
+            }
+            .width('100%')
+            .height('100%')
           }
 
           // 一镜到底进场并行预挂载 Surface 期间（飞行层尚未落位淡出前）以纯黑幕遮蔽舞台，允许后台解码首帧但绝不提前透出双影

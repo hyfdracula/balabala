@@ -2,6 +2,7 @@ import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { colorSpaceManager, hdrCapability } from '@kit.ArkGraphics2D';
 import { videoProcessing } from '@kit.MediaKit';
 import { sensor } from '@kit.SensorServiceKit';
@@ -13,6 +14,12 @@ import {
   LandscapeMultiWindowCoordinator,
   shouldEnableLandscapeMultiWindow
 } from './LandscapeMultiWindowGuard';
+import {
+  ScreenBrightnessResolveResult,
+  WindowBrightnessTracker,
+  clampWindowBrightnessLevel,
+  resolveScreenBrightnessDetail
+} from './ScreenBrightnessRules';
 import { isMultiWindowStatusCode, WindowStatusCache } from './WindowStatusCache';
 import { StorageKeys } from './StorageKeys';
 import { extractDisplayColorSpaceLabels } from '../core/player/VideoColorRules';
@@ -163,6 +170,7 @@ export class SafeArea {
   private static readonly keepScreenOnCoord: KeepScreenOnCoordinator = new KeepScreenOnCoordinator();
   private static readonly landscapeMultiWinCoord: LandscapeMultiWindowCoordinator =
     new LandscapeMultiWindowCoordinator();
+  private static readonly brightnessTracker: WindowBrightnessTracker = new WindowBrightnessTracker();
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
   private static playerPortraitLocked: boolean = false;
@@ -1479,6 +1487,7 @@ export class SafeArea {
     }
     SafeArea.keepScreenOnCoord.markWindowChanged();
     SafeArea.landscapeMultiWinCoord.markWindowChanged();
+    SafeArea.brightnessTracker.reset();
     SafeArea.refreshInsets(win, true);
     if (!SafeArea.avoidBound) {
       try {
@@ -1552,6 +1561,7 @@ export class SafeArea {
     SafeArea.wideGamutActive = false;
     SafeArea.keepScreenOnCoord.reset();
     SafeArea.landscapeMultiWinCoord.reset();
+    SafeArea.brightnessTracker.reset();
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
@@ -2293,28 +2303,139 @@ export class SafeArea {
     await SafeArea.syncKeepScreenOnAsync(false);
   }
 
-  static getScreenBrightness(fallback: number = 0.5): number {
-    if (SafeArea.mainWin === null) {
-      return fallback;
+  private static readSystemBrightnessSettingRaw(): string {
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return '';
     }
     try {
-      const b: number = SafeArea.mainWin.getWindowProperties().brightness;
-      if (Number.isFinite(b) && b >= 0 && b <= 1) {
-        return b;
+      const shared: string = settings.getValueSync(
+        ctx,
+        settings.display.SCREEN_BRIGHTNESS_STATUS,
+        '',
+        settings.domainName.DEVICE_SHARED
+      );
+      if (shared.trim() !== '') {
+        return shared;
       }
     } catch (_e) {
     }
-    return fallback;
+    try {
+      const defVal: string = settings.getValueSync(
+        ctx,
+        settings.display.SCREEN_BRIGHTNESS_STATUS,
+        ''
+      );
+      if (defVal.trim() !== '') {
+        return defVal;
+      }
+    } catch (_e) {
+    }
+    try {
+      const userVal: string = settings.getValueSync(
+        ctx,
+        settings.display.SCREEN_BRIGHTNESS_STATUS,
+        '',
+        settings.domainName.USER_PROPERTY
+      );
+      if (userVal.trim() !== '') {
+        return userVal;
+      }
+    } catch (_e) {
+    }
+    return '';
+  }
+
+  static getScreenBrightness(fallback: number = 0.5): number {
+    const pendingReset: boolean = SafeArea.brightnessTracker.isPendingResetToSystem();
+    const pendingCustom: number | null = SafeArea.brightnessTracker.getPendingCustom();
+    let winBright: number = -1;
+    let displayId: number = -1;
+    if (SafeArea.mainWin !== null) {
+      try {
+        const props: window.WindowProperties = SafeArea.mainWin.getWindowProperties();
+        if (typeof props.brightness === 'number') {
+          winBright = props.brightness;
+        }
+        if (typeof props.displayId === 'number' && Number.isInteger(props.displayId) && props.displayId >= 0) {
+          displayId = props.displayId;
+        }
+      } catch (_e) {
+      }
+    }
+
+    // 快速路径：窗口存在有效自定义亮度（或刚写入在途）且未请求复位系统亮度，直接返回避免无谓系统查询
+    if (!pendingReset) {
+      if (pendingCustom !== null && Number.isFinite(pendingCustom) && pendingCustom >= 0 && pendingCustom <= 1) {
+        return pendingCustom;
+      }
+      if (Number.isFinite(winBright) && winBright >= 0 && winBright <= 1) {
+        return winBright;
+      }
+    }
+
+    // 窗口亮度跟随系统（WindowProperties.brightness === -1）：优先查当前物理屏亮度条位置，次选系统设置库
+    if (displayId < 0) {
+      try {
+        const disp: display.Display = display.getDefaultDisplaySync();
+        if (typeof disp.id === 'number' && Number.isInteger(disp.id) && disp.id >= 0) {
+          displayId = disp.id;
+        }
+      } catch (_e) {
+      }
+    }
+    let dispPos: number | undefined = undefined;
+    let dispNits: number | undefined = undefined;
+    if (displayId >= 0) {
+      try {
+        if (canIUse('SystemCapability.Window.SessionManager')) {
+          const info: display.BrightnessInfo = display.getBrightnessInfo(displayId);
+          if (info !== undefined && info !== null) {
+            dispPos = info.brightnessPosition;
+            dispNits = info.sdrNits;
+          }
+        }
+      } catch (_e) {
+      }
+    }
+
+    let settingsRaw: string = '';
+    if (dispPos === undefined || !Number.isFinite(dispPos) || dispPos <= 0 || dispPos > 1) {
+      settingsRaw = SafeArea.readSystemBrightnessSettingRaw();
+    }
+
+    const resolved: ScreenBrightnessResolveResult = resolveScreenBrightnessDetail({
+      windowBrightness: winBright,
+      pendingCustomBrightness: pendingCustom,
+      pendingResetToSystem: pendingReset,
+      displayBrightnessPosition: dispPos,
+      displaySdrNits: dispNits,
+      settingsBrightnessRaw: settingsRaw,
+      fallback: fallback
+    });
+    const detail: string = 'src=' + resolved.source +
+      ' val=' + resolved.brightness.toFixed(3) +
+      ' win=' + String(winBright) +
+      ' dispId=' + String(displayId) +
+      ' pos=' + String(dispPos) +
+      ' nits=' + String(dispNits) +
+      ' raw=' + settingsRaw;
+    DiagLog.record('BRIGHTNESS', detail);
+    hilog.info(0x0000, 'BalaBrightness', '%{public}s', detail);
+    return resolved.brightness;
   }
 
   static async setScreenBrightness(level: number): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
     }
+    const clamped: number = clampWindowBrightnessLevel(level);
+    const seq: number = SafeArea.brightnessTracker.beginSet(clamped);
     try {
-      const clamped: number = level < 0 ? -1 : Math.min(1, Math.max(0.02, level));
       await SafeArea.mainWin.setWindowBrightness(clamped);
     } catch (_e) {
+    } finally {
+      SafeArea.brightnessTracker.finishSet(seq);
     }
   }
 

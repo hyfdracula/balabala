@@ -155,6 +155,11 @@ import {
 } from '../player/PlayerMediaSheets';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
 import {
+  AV_BG_PLAY_POLICY_BG_LISTEN,
+  playerShouldAllowBackgroundPlay
+} from '../player/PlayerAudioModeRules';
+import { StoryBgListenController } from './StoryBgListenController';
+import {
   playerClampSliderValueMs,
   shouldAcceptSimpleSliderEnd
 } from '../player/PlayerSliderClockRules';
@@ -227,6 +232,7 @@ import {
   storyComputeHeroStageRect,
   storyComputeSlideShiftUp,
   storyResolveHeroEntryMatchKey,
+  storyResolveSlideCoverFit,
   storyShouldUseCardHeroTransition
 } from './StoryHeroTransition';
 import {
@@ -495,6 +501,47 @@ export struct StoryPage {
   @State private sleepTimerSheetOpen: boolean = false;
   @StorageLink(StorageKeys.SLEEP_TIMER_MODE) sleepModeMin: number = 0;
   @StorageLink(StorageKeys.SLEEP_TIMER_REMAIN_SEC) sleepRemainSec: number = 0;
+  @StorageLink(StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStorageChanged') appBgStorageLink: boolean = false;
+  private readonly bgListenCtrl: StoryBgListenController = new StoryBgListenController({
+    isPageDisposed: (): boolean => this.pageDisposed,
+    isPopCommitted: (): boolean => this.popCommitted,
+    isPageActive: (): boolean => this.pageActive,
+    isAppBackgrounded: (): boolean => this.appBackgrounded,
+    isFromPlayerDetail: (): boolean => this.param.fromPlayerDetail === true,
+    isUiPlaying: (): boolean => this.isPlaying,
+    getPlayError: (): string => this.playError,
+    getCurrentMs: (): number => this.currentMs,
+    getDurationMs: (): number => this.durationMs,
+    getCurrentCid: (): number => this.currentCid,
+    getCurrentIndex: (): number => this.currentIndex,
+    getItems: (): VideoCardItem[] => this.items,
+    getCurrentItem: (): VideoCardItem | null => this.currentItem(),
+    getActiveSlot: (): StoryPlayerSlot | null => this.activeSlot(),
+    resolveItemBvid: (item: VideoCardItem): string => this.resolveItemBvid(item),
+    resolveStoryQuality: (): number => this.resolveStoryQuality(),
+    resolveEffectiveSurfaceId: (slot: StoryPlayerSlot): string => this.effectiveSlotSurfaceId(slot),
+    resolveOwnerFace: (item: VideoCardItem): string => this.slideOwnerFace(item, this.itemMetaRev),
+    resolveViewCount: (item: VideoCardItem): number => this.slideViewCount(item, this.itemMetaRev),
+    onSyncRestoredPosition: (posMs: number, wantAutoPlay: boolean): void => {
+      this.currentMs = posMs;
+      this.dmHitBridge.setTimeMs(posMs);
+      this.subCtrl.syncAtMs(posMs);
+      this.danmakuSeekRev += 1;
+      this.firstFrameReady = false;
+      this.isBuffering = wantAutoPlay;
+      this.playError = '';
+    },
+    onPrepareLeaveForAudioHandoff: (): void => {
+      this.popCommitted = true;
+      this.pageActive = false;
+      this.setStoryScreenLocked(false, false);
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      this.clearPendingNextPrefetch();
+    },
+    silenceAllSlotsStopping: (): void => { this.silenceAllSlots(true); },
+    commitLeavePopWithoutSilence: (hadPushInFlight: boolean): void => { this.triggerPopWithVisualPrep(hadPushInFlight, true); }
+  });
   private sleepStopUnsub: (() => void) | null = null;
   @State private subtitleSheetOpen: boolean = false;
   @State private subModel: StorySubtitleModel = new StorySubtitleModel();
@@ -2085,6 +2132,9 @@ export struct StoryPage {
         if (!isActive) {
           return;
         }
+        if (this.bgListenCtrl.consumeRestoreStateEvent(st, slot.ctrl.isPureAudioStream(), slot.wantPlay)) {
+          return;
+        }
         this.isPlaying = st === 'playing';
         if (st === 'playing') {
           this.firstFrameReady = true;
@@ -2108,6 +2158,7 @@ export struct StoryPage {
         slot.errorMsg = '';
         this.bumpSlotVisualRev();
         if (this.activeSlotId === itemId) {
+          this.bgListenCtrl.clearRestoringVideo();
           this.firstFrameReady = true;
           this.isBuffering = false;
           this.playError = '';
@@ -2267,6 +2318,7 @@ export struct StoryPage {
         slot.preparedReady = false;
         slot.errorMsg = errText;
         if (this.activeSlotId === itemId) {
+          this.bgListenCtrl.clearRestoringVideo();
           this.clearStallWatchdog();
           this.isBuffering = false;
           this.isPlaying = false;
@@ -2404,6 +2456,7 @@ export struct StoryPage {
     const ctrl: AvPlayerController = new AvPlayerController(this.buildSlotCallbacks(itemId));
     ctrl.setCompactBufferMode(true);
     ctrl.setAvSessionEnabled(false);
+    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
     return ctrl;
   }
 
@@ -2574,6 +2627,10 @@ export struct StoryPage {
       slot.idx = resolvedIdx;
       slot.surfaceId = surfaceId;
       if (slot.vrActive || slot.colorSurfaceKind !== 'direct') {
+        return;
+      }
+      if (this.activeSlotId === itemId && this.bgListenCtrl.isRestoringVideo()) {
+        slot.ctrl.updateSurface(surfaceId, true);
         return;
       }
       const surfAct: StorySurfaceLoadedAction = resolveStorySurfaceLoadedAction(
@@ -2816,10 +2873,10 @@ export struct StoryPage {
     if (slot === undefined) {
       return;
     }
-    // 开启后台播放或切回前台自动续播且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
+    // 开启后台播放、后台听视频模式或切回前台自动续播且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
     const bgCfg: AppSettings = PrefsStore.settings();
     if ((this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
-      (bgCfg.bgPlay || bgCfg.autoResumeOnForeground) && this.activeSlotId === itemId && !this.pageDisposed) {
+      (bgCfg.bgPlay || bgCfg.autoResumeOnForeground || bgCfg.autoBgListenOnLeave) && this.activeSlotId === itemId && !this.pageDisposed) {
       const oldSid: string = this.effectiveSlotSurfaceId(slot);
       slot.surfaceId = '';
       slot.vrVideoSurfaceId = '';
@@ -2920,13 +2977,22 @@ export struct StoryPage {
 
   private slideCoverFit(item: VideoCardItem, rev: number): ImageFit {
     const mode: string = this.resolveSlideAspectMode(item, rev);
-    if (mode === 'fill') {
-      return ImageFit.Cover;
+    const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
+    const isCardSeed: boolean = this.startedWithInitialItems &&
+      this.heroEntrySeedIdx >= 0 &&
+      this.heroEntrySeedIdx < this.items.length &&
+      this.items[this.heroEntrySeedIdx].id === item.id;
+    let vw: number = isCardSeed ? 16 : 9;
+    let vh: number = isCardSeed ? 9 : 16;
+    if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
+      vw = slot.videoW;
+      vh = slot.videoH;
+    } else if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+      vw = item.width;
+      vh = item.height;
     }
-    if (mode === 'stretch') {
-      return ImageFit.Fill;
-    }
-    return ImageFit.Contain;
+    const isPort: boolean = vh > vw * 1.05;
+    return storyResolveSlideCoverFit(mode, this.stageW, this.stageH, isPort, isCardSeed);
   }
 
   private slideRenderBox(item: VideoCardItem, _rev: number): VideoRenderBox {
@@ -5003,12 +5069,14 @@ export struct StoryPage {
     }
   }
 
-  private triggerPopWithVisualPrep(hadPushInFlight: boolean): void {
+  private triggerPopWithVisualPrep(hadPushInFlight: boolean, skipSilence: boolean = false): void {
     const commitPop = (): void => {
       if (this.pageDisposed) {
         return;
       }
-      this.silenceAllSlots(true);
+      if (!skipSilence) {
+        this.silenceAllSlots(true);
+      }
       if (hadPushInFlight) {
         this.heroDeferredPopTimer = setTimeout(() => {
           this.heroDeferredPopTimer = -1;
@@ -5637,6 +5705,7 @@ export struct StoryPage {
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.pageActive = false;
     this.pageDisposed = true;
+    this.bgListenCtrl.reset();
     if (this.sleepStopUnsub !== null) {
       this.sleepStopUnsub();
       this.sleepStopUnsub = null;
@@ -6709,6 +6778,16 @@ export struct StoryPage {
     this.stack.pop();
   }
 
+  private onAppBgStorageChanged(): void {
+    if (this.pageDisposed || this.popCommitted || !this.pageActive) { return; }
+    if (this.appBgStorageLink) {
+      this.bgListenCtrl.enterSystemBackground();
+    } else if (this.bgListenCtrl.isSystemBgActive()) {
+      this.appBackgrounded = false;
+      this.bgListenCtrl.restoreVideoOnForegroundIfNeeded();
+    }
+  }
+
   private isCurrentStoryDisliked(): boolean {
     if (this.dislikedVideosTick < 0) { return false; }
     const cur: VideoCardItem | null = this.currentItem();
@@ -7284,6 +7363,9 @@ export struct StoryPage {
           const hadPushInFlight: boolean = this.heroPushRunning;
           if (hadPushInFlight) {
             this.finishActiveHeroPushIfAny();
+          }
+          if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
+            return;
           }
           this.publishReturnProgressToPlayerIfNeeded();
           this.popCommitted = true;
@@ -8088,7 +8170,7 @@ export struct StoryPage {
                       .width('100%')
                       .height('100%')
                       .objectFit(this.slideCoverFit(item, this.slotVisualRev))
-                      .syncLoad(this.heroPopFrozen || this.heroActive || this.resolvedSlideCover(item).startsWith('file://'))
+                      .syncLoad(this.heroPopFrozen || this.heroActive || this.resolvedSlideCover(item).startsWith('file://') || COVER_MEMORY_READY.has(this.resolvedSlideCover(item)))
                       .backgroundColor('#000000')
                   }
 
@@ -9554,6 +9636,7 @@ export struct StoryPage {
           this.speedBeforeBoost = st.liveSpeed;
           this.dmHitBridge.setPlaybackSpeed(st.liveSpeed);
         }
+        adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
         adoptedCtrl.rebindCallbacks(this.buildSlotCallbacks(active.itemId));
         this.mediaCtrl.syncActiveSlotVolume(adoptedCtrl);
         this.isPlaying = st.playingNow;
@@ -9612,23 +9695,26 @@ export struct StoryPage {
             void this.loadSlotMedia(active, false, true, returnRecovery.resumeMs);
           }
         } else {
+          const rebuiltVideoOnShown: boolean = this.bgListenCtrl.restoreVideoOnForegroundIfNeeded();
           const ctrl: AvPlayerController | null = active !== null ? active.ctrl : null;
           if (ctrl !== null) {
-            const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
-            this.isPlaying = effectivePlaying;
-            if (!effectivePlaying) {
-              this.isBuffering = false;
+            if (!rebuiltVideoOnShown) {
+              const effectivePlaying: boolean = ctrl.isEffectiveUiPlaying();
+              this.isPlaying = effectivePlaying;
+              if (!effectivePlaying) {
+                this.isBuffering = false;
+              }
+              if (active !== null && active.currentMs >= 0 && !this.isSeeking && !this.isPanSeeking) {
+                this.currentMs = active.currentMs;
+                this.dmHitBridge.setTimeMs(active.currentMs);
+                this.subCtrl.syncAtMs(active.currentMs);
+                this.checkStorySponsorAtMs(active.currentMs, false);
+              }
+              if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
+                this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
+              }
+              ctrl.reconcileUiStateNow();
             }
-            if (active !== null && active.currentMs >= 0 && !this.isSeeking && !this.isPanSeeking) {
-              this.currentMs = active.currentMs;
-              this.dmHitBridge.setTimeMs(active.currentMs);
-              this.subCtrl.syncAtMs(active.currentMs);
-              this.checkStorySponsorAtMs(active.currentMs, false);
-            }
-            if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
-              this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
-            }
-            ctrl.reconcileUiStateNow();
             if (fsReturn !== null) {
               this.currentMs = fsReturn.posMs;
               if (active !== null) {
@@ -9640,7 +9726,13 @@ export struct StoryPage {
               this.danmakuSeekRev += 1;
             }
             const liveSidNow: string = active !== null ? this.effectiveSlotSurfaceId(active) : '';
-            void ctrl.handleForegroundReturn(liveSidNow).then(() => {
+            if (rebuiltVideoOnShown && liveSidNow !== '') {
+              ctrl.updateSurface(liveSidNow, true);
+            }
+            const fgTask: Promise<void> = rebuiltVideoOnShown
+              ? Promise.resolve()
+              : ctrl.handleForegroundReturn(liveSidNow);
+            void fgTask.then(() => {
               if (this.pageDisposed || !this.pageActive || active === null || fsReturn === null) {
                 return;
               }
@@ -9721,6 +9813,9 @@ export struct StoryPage {
         if (hadPushInFlight) {
           this.finishActiveHeroPushIfAny();
         }
+        if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
+          return true;
+        }
         this.publishReturnProgressToPlayerIfNeeded();
         this.popCommitted = true;
         this.pageActive = false;
@@ -9793,9 +9888,10 @@ export struct StoryPage {
             slot.loadState = 'paused';
           }
         });
+        this.bgListenCtrl.enterSystemBackground();
         if (active !== null && AvPlayerController.isActiveOrSessionOwner(active.ctrl)) {
           const bgCfg: AppSettings = PrefsStore.settings();
-          if (bgCfg.bgPlay) {
+          if (playerShouldAllowBackgroundPlay(false, this.bgListenCtrl.isSystemBgActive(), false, bgCfg.bgPlay, bgCfg.autoBgListenOnLeave)) {
             active.ctrl.prepareForBackgroundPlay();
           } else {
             active.wantPlay = bgCfg.autoResumeOnForeground && active.wantPlay;
@@ -9894,6 +9990,9 @@ export struct StoryPage {
       const hadPushInFlight: boolean = this.heroPushRunning;
       if (hadPushInFlight) {
         this.finishActiveHeroPushIfAny();
+      }
+      if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
+        return true;
       }
       this.publishReturnProgressToPlayerIfNeeded();
       this.popCommitted = true;

@@ -115,10 +115,12 @@ import {
   setPlayerActionBarTripleHidden
 } from '../player/PlayerActionBarConfig';
 import {
+  BgListenToggleConflictResult,
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
   normalizePlayerAudioQuickTarget,
-  playerAudioQuickTargetShortLabel
+  playerAudioQuickTargetShortLabel,
+  playerResolveBgListenToggleConflicts
 } from '../player/PlayerAudioModeRules';
 import {
   PlayerInfoBoxStyle,
@@ -3147,9 +3149,13 @@ export struct SettingsPlayerPage {
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
+                  const hasBgListen: boolean = v && this.cfg.autoBgListenOnLeave;
                   this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
                   if (!v) {
                     AvPlayerController.disarmAnyAutoPiPNow();
+                    AvPlayerController.syncBackgroundPlaySetting();
+                  } else if (hasBgListen) {
+                    Toast.info('已开启退后台自动画中画：上滑优先画中画，息屏或系统未允许时自动转后台听视频');
                   }
                 }
               })
@@ -3157,23 +3163,35 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.headphones'),
                 title: '后台听视频模式',
-                subtitle: this.cfg.bgPlay
-                  ? '离开视频页返回应用内时自动切为纯音频并拉起播控续听，直接上滑退至系统后台也会自动切入听视频持续播放；再切回前台或点播控即恢复视频'
-                  : '离开视频页返回应用内时拉起播控并暂停挂起，点击播控继续播放后退后台可持续听；视频页直接上滑退至系统后台也会自动切入听视频续播（不影响总「后台播放」开关）',
+                subtitle: this.cfg.autoSystemPipOnBackground
+                  ? '离开视频页返回应用内自动拉起播控；上滑退后台优先系统画中画，息屏或画中画未拉起时自动切入听视频续播'
+                  : (this.cfg.bgPlay
+                    ? '离开视频页返回应用内时自动切为纯音频并拉起播控续听，直接上滑退至系统后台也会自动切入听视频持续播放；再切回前台或点播控即恢复视频'
+                    : '离开视频页返回应用内时拉起播控并暂停挂起，点击播控继续播放后退后台可持续听；视频页直接上滑退至系统后台也会自动切入听视频续播（不影响总「后台播放」开关）'),
                 isOn: this.cfg.autoBgListenOnLeave,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
                 onChanged: (v: boolean) => {
-                  const hadAutoPip: boolean = v && this.cfg.autoPip;
+                  const conflict: BgListenToggleConflictResult = playerResolveBgListenToggleConflicts(
+                    v,
+                    this.cfg.autoPip,
+                    this.cfg.autoSystemPipOnBackground
+                  );
                   this.save((c: AppSettings) => {
                     c.autoBgListenOnLeave = v;
-                    if (v && c.autoPip) {
+                    if (conflict.clearAutoPip) {
                       c.autoPip = false;
                     }
+                    if (conflict.clearAutoSystemPip) {
+                      c.autoSystemPipOnBackground = false;
+                    }
                   });
+                  if (conflict.clearAutoSystemPip) {
+                    AvPlayerController.disarmAnyAutoPiPNow();
+                  }
                   AvPlayerController.syncBackgroundPlaySetting();
-                  if (hadAutoPip) {
-                    Toast.info('已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突');
+                  if (conflict.toastMessage !== '') {
+                    Toast.info(conflict.toastMessage);
                   }
                 }
               })

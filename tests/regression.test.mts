@@ -1394,6 +1394,16 @@ import {
   serializeCutoutSnapshot
 } from '../entry/src/main/ets/common/SafeArea.ets';
 import {
+  SCREEN_BRIGHTNESS_MAX,
+  SCREEN_BRIGHTNESS_MIN,
+  VIRTUAL_DISPLAY_DEFAULT_SDR_NITS,
+  WindowBrightnessTracker,
+  clampWindowBrightnessLevel,
+  parseSystemBrightnessSettingRaw,
+  resolveScreenBrightness,
+  resolveScreenBrightnessDetail
+} from '../entry/src/main/ets/common/ScreenBrightnessRules.ets';
+import {
   LandscapeMultiWindowCoordinator,
   shouldEnableLandscapeMultiWindow
 } from '../entry/src/main/ets/common/LandscapeMultiWindowGuard.ets';
@@ -2288,6 +2298,7 @@ import {
   playerResolveAutoBgListenOnForeground,
   playerResolveAutoBgListenOnLeave,
   playerResolveAutoBgListenOnSystemBg,
+  playerResolveBgListenToggleConflicts,
   playerResolveControllerCanPlayInBackground,
   playerResolveInitialAudioOnlyMode,
   playerResolvePlayerPageBgPlayPolicy,
@@ -2295,8 +2306,11 @@ import {
   playerShouldAllowAutoFullscreenWithAudioOnly,
   playerShouldAllowAutoStoryWithAudioOnly,
   playerShouldAllowBackgroundPlay,
+  playerShouldFallbackPipTimeoutToBgListen,
   playerShouldShowQuickAudioBtn,
-  resolveAudioMiniBarTapAction
+  playerShouldSkipAutoBgListenForReturn,
+  resolveAudioMiniBarTapAction,
+  storyBuildAudioHandoffQueue
 } from '../entry/src/main/ets/feature/player/PlayerAudioModeRules.ets';
 import {
   normalizeVolumeSlideSensitivity,
@@ -2513,11 +2527,14 @@ import {
   storyResolveHeroEntryMatchKey
 } from '../entry/src/main/ets/feature/story/StoryHeroTransition.ets';
 import {
+  STORY_CARD_HERO_MIGRATION_KEY,
   STORY_CARD_HERO_TRANSITION_DEFAULT,
   normalizeStoryCardHeroTransition,
+  resolveStoryCardHeroMigration,
   storyCardHeroMorePillText,
   storyCardHeroStatusSubtitle,
   storyCardHeroToggleToast,
+  storyResolveSlideCoverFit,
   storyShouldUseCardHeroTransition
 } from '../entry/src/main/ets/feature/story/StoryCardHeroPolicy.ets';
 import {
@@ -2592,6 +2609,8 @@ import {
   PORTRAIT_VIDEO_PULL_EXPAND_DEFAULT,
   PortraitExpandDragTracker,
   PortraitExpandHostState,
+  resolvePortraitAnchoredVideoBox,
+  resolvePortraitAnchoredVideoTransform,
   resolvePortraitAutoExpandOnEnter,
   resolvePortraitExpandCompositorPose,
   resolvePortraitExpandDragFinish,
@@ -55627,7 +55646,8 @@ describe('Suite 290: Dynamic Native Frictionless Swiper Mode & Settings Opt-In (
 // ============================================================================
 describe('Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct Play (#681)', () => {
   it('evaluates storyShouldUseCardHeroTransition truth table, normalization & UX copy deterministically', () => {
-    assert.equal(STORY_CARD_HERO_TRANSITION_DEFAULT, true);
+    assert.equal(STORY_CARD_HERO_TRANSITION_DEFAULT, false);
+    assert.equal(STORY_CARD_HERO_MIGRATION_KEY, 'migrated_story_card_hero_off_v1');
     assert.equal(storyShouldUseCardHeroTransition(true, true), true);
     assert.equal(storyShouldUseCardHeroTransition(true, false), false);
     assert.equal(storyShouldUseCardHeroTransition(false, true), false);
@@ -55635,8 +55655,8 @@ describe('Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct 
 
     assert.equal(normalizeStoryCardHeroTransition(false), false);
     assert.equal(normalizeStoryCardHeroTransition(true), true);
-    assert.equal(normalizeStoryCardHeroTransition(undefined), true);
-    assert.equal(normalizeStoryCardHeroTransition(null), true);
+    assert.equal(normalizeStoryCardHeroTransition(undefined), false);
+    assert.equal(normalizeStoryCardHeroTransition(null), false);
 
     assert.equal(storyCardHeroMorePillText(true, true), '已开启');
     assert.equal(storyCardHeroMorePillText(true, false), '直接起播');
@@ -55657,10 +55677,10 @@ describe('Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct 
     const prevCfg = { ...PrefsStore.settings() };
     try {
       const def = defaultAppSettings();
-      assert.equal(def.storyCardHeroTransition, true);
+      assert.equal(def.storyCardHeroTransition, false);
       assert.equal(classifyPrefsFieldDomain('storyCardHeroTransition'), 'appearance');
 
-      const domains = computeChangedPrefsDomains(def, Object.assign({}, def, { storyCardHeroTransition: false }));
+      const domains = computeChangedPrefsDomains(def, Object.assign({}, def, { storyCardHeroTransition: true }));
       assert.deepEqual(domains, {
         appearance: true,
         danmaku: false,
@@ -55671,22 +55691,22 @@ describe('Suite 291: Story Vertical Video Card Hero Transition Opt-Out & Direct 
         any: true
       });
 
+      const enabledCfg = Object.assign({}, prevCfg, { storyCardHeroTransition: true });
+      PrefsStore.saveSettings(enabledCfg);
+      assert.equal(PrefsStore.settings().storyCardHeroTransition, true);
+      assert.equal(AppStorage.get<boolean>(StorageKeys.STORY_CARD_HERO_TRANSITION), true);
+
       const disabledCfg = Object.assign({}, prevCfg, { storyCardHeroTransition: false });
       PrefsStore.saveSettings(disabledCfg);
       assert.equal(PrefsStore.settings().storyCardHeroTransition, false);
       assert.equal(AppStorage.get<boolean>(StorageKeys.STORY_CARD_HERO_TRANSITION), false);
 
-      const reenabledCfg = Object.assign({}, prevCfg, { storyCardHeroTransition: true });
-      PrefsStore.saveSettings(reenabledCfg);
-      assert.equal(PrefsStore.settings().storyCardHeroTransition, true);
-      assert.equal(AppStorage.get<boolean>(StorageKeys.STORY_CARD_HERO_TRANSITION), true);
-
-      const mergedOff = mergeBackupSettingsJsonPayload(
+      const mergedOn = mergeBackupSettingsJsonPayload(
         def,
-        { storyCardHeroTransition: false },
+        { storyCardHeroTransition: true },
         'merge'
       ) as Record<string, unknown>;
-      assert.equal(mergedOff['storyCardHeroTransition'], false);
+      assert.equal(mergedOn['storyCardHeroTransition'], true);
     } finally {
       PrefsStore.saveSettings(prevCfg);
     }
@@ -58518,6 +58538,138 @@ describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
   });
+
+  it('resolves autoSystemPipOnBackground conflict, 900ms PiP timeout fallback, sibling-page return guard & Story queue handoff (#706 r2)', () => {
+    // 1. Turning ON autoBgListenOnLeave clears BOTH autoPip and autoSystemPipOnBackground with clear user toast
+    assert.deepEqual(playerResolveBgListenToggleConflicts(true, true, true), {
+      clearAutoPip: true,
+      clearAutoSystemPip: true,
+      toastMessage: '已开启后台听视频模式，并自动关闭「返回自动小窗」和「退至后台自动开启系统画中画」避免冲突'
+    });
+    assert.deepEqual(playerResolveBgListenToggleConflicts(true, true, false), {
+      clearAutoPip: true,
+      clearAutoSystemPip: false,
+      toastMessage: '已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突'
+    });
+    assert.deepEqual(playerResolveBgListenToggleConflicts(true, false, true), {
+      clearAutoPip: false,
+      clearAutoSystemPip: true,
+      toastMessage: '已开启后台听视频模式，并自动关闭「退至后台自动开启系统画中画」避免冲突'
+    });
+    assert.deepEqual(playerResolveBgListenToggleConflicts(true, false, false), {
+      clearAutoPip: false,
+      clearAutoSystemPip: false,
+      toastMessage: ''
+    });
+    assert.deepEqual(playerResolveBgListenToggleConflicts(false, true, true), {
+      clearAutoPip: false,
+      clearAutoSystemPip: false,
+      toastMessage: ''
+    });
+
+    // 2. 900ms auto-PiP timeout fallback (screen lock / OS PiP permission off) transitions to bg-listen instead of pausing
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(true, false, false, false, false), true);
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(false, false, false, false, false), false);
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(true, true, false, false, false), false);
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(true, false, true, false, false), false);
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(true, false, false, true, false), false);
+    assert.equal(playerShouldFallbackPipTimeoutToBgListen(true, false, false, false, true), false);
+
+    // 3. Sibling video-page return (PlayerPage <-> StoryPage) skips AudioMiniBar handoff unless clearToHome or switchedInPlace
+    assert.equal(playerShouldSkipAutoBgListenForReturn(false, true, false), true);
+    assert.equal(playerShouldSkipAutoBgListenForReturn(true, true, false), false);
+    assert.equal(playerShouldSkipAutoBgListenForReturn(false, true, true), false);
+    assert.equal(playerShouldSkipAutoBgListenForReturn(false, false, false), false);
+
+    // 4. Story queue builder preserves vertical feed order, skips live rooms, and patches resolved bvid/cid/ownerFace/viewCount
+    const mkCard = (id: string, bvid: string, cid: number, isLive: boolean = false) => ({
+      id, bvid, aid: 100, cid, title: 'T_' + id, cover: 'https://c/' + id,
+      ownerName: 'UP_' + id, ownerMid: 42, ownerFace: 'https://f/raw_' + id,
+      viewCount: 10, danmakuCount: 1, likeCount: 2, duration: 95, pubdate: 0,
+      tname: '竖屏', badgeText: '', isLive, roomId: isLive ? 99 : 0, progressSec: 0
+    });
+    const q = storyBuildAudioHandoffQueue(
+      [mkCard('s0', 'BV1AAA', 11), mkCard('sLive', 'BV1LIVE', 12, true), mkCard('s1', '', 0), mkCard('s2', 'BV1CCC', 33)],
+      2,
+      'BV1RESOLVED',
+      777,
+      'https://f/hd_face',
+      9999
+    );
+    assert.equal(q.cards.length, 3);
+    assert.equal(q.index, 1);
+    assert.equal(q.cards[0].bvid, 'BV1AAA');
+    assert.equal(q.cards[1].bvid, 'BV1RESOLVED');
+    assert.equal(q.cards[1].cid, 777);
+    assert.equal(q.cards[1].ownerFace, 'https://f/hd_face');
+    assert.equal(q.cards[1].viewCount, 9999);
+    assert.equal(q.cards[2].bvid, 'BV1CCC');
+  });
+
+  it('guards Round 2 silence-before-handoff order, auto-PiP fallback listener, MP4 fallback resolver & StoryPage 2.1/2.2 wiring with zero Emoji (#706 r2)', () => {
+    const playerSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerPage.ets'), 'utf8');
+    const avSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/player/AvPlayerController.ets'), 'utf8');
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const storyBgSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryBgListenController.ets'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'), 'utf8');
+
+    // Bug 1: PlayerPage must silence old controller BEFORE AudioPlayerManager.handoffFromVideoPlayer
+    const handoffFnStart = playerSrc.indexOf('private performBackgroundListenHandoff(');
+    const handoffFnEnd = playerSrc.indexOf('private tryAutoBgListenOnLeave(', handoffFnStart);
+    assert.ok(handoffFnStart > 0 && handoffFnEnd > handoffFnStart);
+    const handoffFnBody = playerSrc.slice(handoffFnStart, handoffFnEnd);
+    const silenceIdx = handoffFnBody.indexOf('this.avCtrl.silenceAndPauseNow(true, true, willHeroCard)');
+    const mgrIdx = handoffFnBody.indexOf('AudioPlayerManager.shared().handoffFromVideoPlayer(');
+    assert.ok(silenceIdx > 0 && mgrIdx > silenceIdx, 'silenceAndPauseNow must execute BEFORE handoffFromVideoPlayer');
+    assert.equal(handoffFnBody.includes('AvPlayerController.extendBackgroundSwitchGrace(4500)'), true);
+    assert.equal(playerSrc.includes('if (this.avCtrl !== null && !this.avCtrl.isDisposed())'), true);
+
+    // Bug 2 & 4: auto-PiP fallback listener + MP4 fallback resolver + sibling return guard + 3-site teardown symmetry + toolbox syncBackgroundPlaySetting
+    assert.equal(avSrc.includes('setPipAutoFallbackListener(listener: (() => boolean) | null): void'), true);
+    assert.equal(avSrc.includes('playerShouldFallbackPipTimeoutToBgListen('), true);
+    assert.equal(playerSrc.includes('this.avCtrl.setPipAutoFallbackListener('), true);
+    assert.equal(playerSrc.includes('this.enterAutoBgListenOnSystemBg(true)'), true);
+    assert.equal(playerSrc.includes('BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)'), true);
+    assert.equal(playerSrc.includes('playerShouldSkipAutoBgListenForReturn(clearToHome, this.fromStoryPage, this.switchedInPlace)'), true);
+    assert.equal((playerSrc.match(/\.setPipAutoFallbackListener\(null\)/g) || []).length, 3, 'all 3 avCtrl teardown sites in PlayerPage must clear setPipAutoFallbackListener');
+    const toggleSysPipStart = playerSrc.indexOf('private toggleAutoSystemPipSetting(): void');
+    const toggleSysPipEnd = playerSrc.indexOf('private triggerPiP(): void', toggleSysPipStart);
+    assert.ok(toggleSysPipStart > 0 && toggleSysPipEnd > toggleSysPipStart);
+    assert.equal(playerSrc.slice(toggleSysPipStart, toggleSysPipEnd).includes('AvPlayerController.syncBackgroundPlaySetting();'), true);
+
+    // Settings conflict auto-disable for both autoPip and autoSystemPipOnBackground
+    assert.equal(settingsSrc.includes('playerResolveBgListenToggleConflicts('), true);
+    assert.equal(settingsSrc.includes('if (conflict.clearAutoSystemPip)'), true);
+    assert.equal(settingsSrc.includes('AvPlayerController.disarmAnyAutoPiPNow();'), true);
+
+    // Bug 3: StoryPage 2.1 + 2.2 wiring via extracted StoryBgListenController
+    assert.equal(storySrc.includes('ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);'), true);
+    assert.equal(storySrc.includes("StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStorageChanged')"), true);
+    assert.equal(storySrc.includes('bgCfg.autoBgListenOnLeave'), true);
+    assert.equal(storySrc.includes('this.bgListenCtrl.isRestoringVideo()'), true);
+    assert.equal(storySrc.includes('this.bgListenCtrl.enterSystemBackground()'), true);
+    assert.equal(storySrc.includes('this.bgListenCtrl.restoreVideoOnForegroundIfNeeded()'), true);
+    assert.equal((storySrc.match(/this\.bgListenCtrl\.tryHandoffOnLeave\(/g) || []).length >= 3, true);
+    assert.equal(storySrc.includes('playerShouldAllowBackgroundPlay(false, this.bgListenCtrl.isSystemBgActive(), false, bgCfg.bgPlay, bgCfg.autoBgListenOnLeave)'), true);
+
+    const storySilenceIdx = storyBgSrc.indexOf('this.host.silenceAllSlotsStopping()');
+    const storyHandoffIdx = storyBgSrc.indexOf('AudioPlayerManager.shared().handoffFromVideoPlayer(');
+    assert.ok(storySilenceIdx > 0 && storyHandoffIdx > storySilenceIdx, 'StoryBgListenController must silence slots BEFORE handoffFromVideoPlayer');
+    assert.equal(storyBgSrc.includes('storyBuildAudioHandoffQueue('), true);
+    assert.equal(storyBgSrc.includes('playerResolveAutoBgListenOnSystemBg('), true);
+    assert.equal(storyBgSrc.includes('playerResolveAutoBgListenOnForeground('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryPage.ets', storySrc],
+      ['StoryBgListenController.ets', storyBgSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['SettingsPlayerPages.ets', settingsSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
 });
 
 // ============================================================================
@@ -58750,8 +58902,181 @@ describe('Suite 315: Portrait Expand Zero-Flash Hardening & Cross-Compositor Gua
       playerSrc.includes('if (seq !== this.portraitExpandHost.animSeq || this.pageDisposed) { return; }\r\n    this.portraitExpandHost.nextAnimSeq();'), true, 'commitPortraitExpandCompositor must advance animSeq on entry for one-shot idempotency');
     assert.equal(playerSrc.includes('videoCollapseCompositing: this.videoCollapseCompositing,'), true, 'applyVideoZoomTransform must guard against videoCollapseCompositing');
 
+    // Round 2 (#705): permanent Alignment.Top anchored video box + vsync-atomic commitZeroDurationFrame (no animateToImmediately on compositor seams)
+    assert.equal(playerSrc.includes('private commitZeroDurationFrame(applyCommit: () => void): void {'), true);
+    assert.equal(playerSrc.includes('this.getUIContext().animateTo({ duration: 0 }, applyCommit);'), true);
+    assert.equal(playerSrc.includes('private isPortraitExpandAnchorActive(): boolean {'), true);
+    assert.equal(playerSrc.includes('Stack({ alignContent: this.isPortraitExpandAnchorActive() ? Alignment.Top : Alignment.Center })'), true);
+    assert.equal(playerSrc.includes('this.portraitExpandHost.anchoredTransformFor('), true);
+    assert.equal(playerSrc.includes('resolvePortraitAnchoredVideoBox('), true);
+
+    const extractMethod = (sig: string, nextSig: string): string => {
+      const s = playerSrc.indexOf(sig);
+      const e = playerSrc.indexOf(nextSig, s);
+      assert.ok(s > 0 && e > s, `method slice ${sig} -> ${nextSig} must exist`);
+      return playerSrc.slice(s, e);
+    };
+    const commitPortraitBody = extractMethod('private commitPortraitExpandCompositor(', 'private abortPortraitExpandCompositor(');
+    const abortPortraitBody = extractMethod('private abortPortraitExpandCompositor(', 'private setPortraitStageExpanded(');
+    const enterPortraitBody = extractMethod('private enterPortraitExpandCompositor(', 'private commitPortraitExpandCompositor(');
+    const setPortraitBody = extractMethod('private setPortraitStageExpanded(', 'private tryAutoExpandPortraitForCurrentSession(');
+    const commitCollapseBody = extractMethod('private commitVideoCollapseCompositor(', 'private abortVideoCollapseCompositor(');
+    const setCollapseBody = extractMethod('private setVideoCollapsed(', 'private resumeOrStartFromCollapsedBar(');
+
+    for (const [name, body] of [
+      ['enterPortraitExpandCompositor', enterPortraitBody],
+      ['commitPortraitExpandCompositor', commitPortraitBody],
+      ['abortPortraitExpandCompositor', abortPortraitBody],
+      ['setPortraitStageExpanded', setPortraitBody],
+      ['commitVideoCollapseCompositor', commitCollapseBody]
+    ] as Array<[string, string]>) {
+      assert.equal(body.includes('this.flushStartFrame('), false, name + ' must not call animateToImmediately (flushStartFrame) across layout+transform seams');
+      assert.equal(body.includes('this.commitZeroDurationFrame('), true, name + ' must use vsync-atomic commitZeroDurationFrame');
+    }
+    assert.equal(setCollapseBody.includes('this.flushStartFrame('), false, 'setVideoCollapsed must not call animateToImmediately when priming compositor');
+
     const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
     assert.equal(emojiRe.test(rulesSrc), false, 'PlayerPortraitExpandRules.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(playerSrc), false, 'PlayerPage.ets must contain zero literal Emoji');
+  });
+
+  it('keeps anchored portrait video Surface size and GPU transform strictly invariant across drag-start and settle-commit seams (#705 R2)', () => {
+    const bounds = resolvePortraitStageExpandBounds({
+      winW: 436,
+      winH: 960,
+      topInset: 47,
+      normalH: 245,
+      isFullscreen: false,
+      isWideSplit: false,
+      isBottomDual: false,
+      isLive: false,
+      videoW: 1080,
+      videoH: 1920,
+      enabled: true,
+      audioOnlyMode: false
+    });
+    assert.equal(bounds.eligible, true);
+    assert.ok(bounds.spanVp > 200);
+
+    // Ineligible (landscape, fullscreen, wideSplit) must disable anchoring cleanly
+    const ineligible = resolvePortraitStageExpandBounds({
+      winW: 436,
+      winH: 960,
+      topInset: 47,
+      normalH: 245,
+      isFullscreen: false,
+      isWideSplit: false,
+      isBottomDual: false,
+      isLive: false,
+      videoW: 1920,
+      videoH: 1080,
+      enabled: true,
+      audioOnlyMode: false
+    });
+    assert.equal(ineligible.eligible, false);
+    assert.equal(resolvePortraitAnchoredVideoBox(ineligible, 436, 1920, 1080, 'fit'), null);
+    const unanchoredTf = resolvePortraitAnchoredVideoTransform({
+      bounds: ineligible,
+      stageW: 436,
+      visualStageH: 245,
+      videoW: 1920,
+      videoH: 1080,
+      aspectMode: 'fit',
+      videoScale: 1.5,
+      videoMirrored: true,
+      videoPanX: 12,
+      videoPanY: -8
+    });
+    assert.equal(unanchoredTf.anchored, false);
+    assert.equal(unanchoredTf.scaleX, -1.5);
+    assert.equal(unanchoredTf.scaleY, 1.5);
+    assert.equal(unanchoredTf.translateX, 12);
+    assert.equal(unanchoredTf.translateY, -8);
+
+    const modes = ['fit', 'stretch', '16:9', '4:3', 'fill'];
+    const host = new PortraitExpandHostState();
+    for (const mode of modes) {
+      const anchorBox = resolvePortraitAnchoredVideoBox(bounds, 436, 1080, 1920, mode);
+      assert.ok(anchorBox !== null, 'anchorBox must exist for mode ' + mode);
+
+      for (const visH of [bounds.normalH, (bounds.normalH + bounds.expandedH) * 0.5, bounds.expandedH]) {
+        for (const [vScale, mirrored, panX, panY] of [
+          [1, false, 0, 0],
+          [1.6, true, 18, -14]
+        ] as Array<[number, boolean, number, number]>) {
+          const idleTf = resolvePortraitAnchoredVideoTransform({
+            bounds,
+            stageW: 436,
+            visualStageH: visH,
+            videoW: 1080,
+            videoH: 1920,
+            aspectMode: mode,
+            videoScale: vScale,
+            videoMirrored: mirrored,
+            videoPanX: panX,
+            videoPanY: panY
+          });
+          const compTf = resolvePortraitAnchoredVideoTransform({
+            bounds,
+            stageW: 436,
+            visualStageH: visH,
+            videoW: 1080,
+            videoH: 1920,
+            aspectMode: mode,
+            videoScale: vScale,
+            videoMirrored: mirrored,
+            videoPanX: panX,
+            videoPanY: panY,
+            anchorBoxW: anchorBox!.w,
+            anchorBoxH: anchorBox!.h
+          });
+          // Strictly bit-for-bit identical across idle <-> compositing seam (zero layout, scale, or translate jump)
+          assert.deepEqual(compTf, idleTf, `seam invariance failed for mode=${mode}, visH=${visH}`);
+          assert.equal(idleTf.anchored, true);
+          assert.equal(idleTf.layoutW, anchorBox!.w);
+          assert.equal(idleTf.layoutH, anchorBox!.h);
+
+          // Visual center under Alignment.Top: center = anchorBox.h * 0.5 + translateY === visH * 0.5 + panY
+          const visualCenterY = idleTf.layoutH * 0.5 + idleTf.translateY;
+          assert.ok(Math.abs(visualCenterY - (visH * 0.5 + panY)) < 1e-6, `visual center mismatch for mode=${mode}, visH=${visH}`);
+
+          // For fit/stretch at videoScale=1, panY=0: visual top === 0 and visual bottom === visH
+          if ((mode === 'fit' || mode === 'stretch') && vScale === 1 && panY === 0) {
+            const renderedH = idleTf.layoutH * idleTf.scaleY;
+            const visualTop = visualCenterY - renderedH * 0.5;
+            const visualBottom = visualCenterY + renderedH * 0.5;
+            assert.ok(Math.abs(visualTop) < 1e-6, `visual top must be 0 for mode=${mode}, visH=${visH}, got ${visualTop}`);
+            assert.ok(Math.abs(visualBottom - visH) < 1e-6, `visual bottom must equal visH=${visH} for mode=${mode}, got ${visualBottom}`);
+          }
+
+          // Memoized host helper matches direct pure result and reuses object reference on identical inputs
+          const m1 = host.anchoredTransformFor(bounds, 436, visH, 1080, 1920, mode, vScale, mirrored, panX, panY, 0, 0);
+          const m2 = host.anchoredTransformFor(bounds, 436, visH, 1080, 1920, mode, vScale, mirrored, panX, panY, 0, 0);
+          assert.strictEqual(m1, m2, 'anchoredTransformFor must memoize identical per-frame inputs');
+          assert.equal(m1.scaleX, idleTf.scaleX);
+          assert.equal(m1.scaleY, idleTf.scaleY);
+          assert.equal(m1.translateX, idleTf.translateX);
+          assert.equal(m1.translateY, idleTf.translateY);
+        }
+      }
+    }
+
+    // Expanded pose must have identity GPU scale (1.0) and zero translateY for natural-resolution playback
+    const expFit = resolvePortraitAnchoredVideoTransform({
+      bounds,
+      stageW: 436,
+      visualStageH: bounds.expandedH,
+      videoW: 1080,
+      videoH: 1920,
+      aspectMode: 'fit',
+      videoScale: 1,
+      videoMirrored: false,
+      videoPanX: 0,
+      videoPanY: 0
+    });
+    assert.equal(expFit.scaleX, 1);
+    assert.equal(expFit.scaleY, 1);
+    assert.equal(expFit.translateY, 0);
   });
 });
 
@@ -62122,5 +62447,324 @@ describe('Suite 335: Tap Anywhere on Stage to Start Playback When Auto-Play Disa
     assert.equal(setPlayerSrc.includes('单击播放画面任意处即可开始播放'), true);
   });
 });
+
+// ============================================================================
+// Suite 336: Story Vertical Video Direct-Play Default, Legacy Migration & Anti-Stretch Cover Fit (#730)
+// ============================================================================
+describe('Suite 336: Story Vertical Video Direct-Play Default, Legacy Migration & Anti-Stretch Cover Fit (#730)', () => {
+  it('defaults storyCardHeroTransition to false and migrates legacy v1.8.12/v1.8.13 true exactly once while respecting post-migration opt-in & backup overrides (#730)', () => {
+    assert.equal(STORY_CARD_HERO_TRANSITION_DEFAULT, false);
+    assert.equal(STORY_CARD_HERO_MIGRATION_KEY, 'migrated_story_card_hero_off_v1');
+
+    // Legacy v1.8.12/v1.8.13 persisted true -> one-time upgrade migration flips to false
+    const legacyUpgrade = resolveStoryCardHeroMigration(true, false, false);
+    assert.equal(legacyUpgrade.nextValue, false);
+    assert.equal(legacyUpgrade.needPersist, true);
+
+    // Already-false legacy user still stamps migration flag once
+    const legacyOff = resolveStoryCardHeroMigration(false, false, false);
+    assert.equal(legacyOff.nextValue, false);
+    assert.equal(legacyOff.needPersist, true);
+
+    // After migration, user manually opting back in to true is permanently respected
+    const postMigrationOptIn = resolveStoryCardHeroMigration(true, false, true);
+    assert.equal(postMigrationOptIn.nextValue, true);
+    assert.equal(postMigrationOptIn.needPersist, false);
+
+    // Backup / override JSON import is never clobbered
+    const backupOverrideTrue = resolveStoryCardHeroMigration(true, true, false);
+    assert.equal(backupOverrideTrue.nextValue, true);
+    assert.equal(backupOverrideTrue.needPersist, false);
+
+    // PrefsStore.loadSettingsFromDisk override JSON preserves explicit true without clobbering
+    const loader = (PrefsStore as unknown as {
+      loadSettingsFromDisk: (raw?: string) => { storyCardHeroTransition: boolean };
+    }).loadSettingsFromDisk;
+    const loadedOverrideTrue = loader.call(PrefsStore, JSON.stringify({ storyCardHeroTransition: true }));
+    assert.equal(loadedOverrideTrue.storyCardHeroTransition, true);
+    const loadedOverrideEmpty = loader.call(PrefsStore, JSON.stringify({}));
+    assert.equal(loadedOverrideEmpty.storyCardHeroTransition, false);
+  });
+
+  it('prevents 290% cropped cover zoom in StoryHeroFlyOverlay and cover stretching in StoryPage slideCoverFit (#730)', () => {
+    const cardSrc = { left: 196, top: 310, width: 178, height: 103 };
+
+    // Matching 16:10 -> 16:9 horizontal Story stage keeps GPU scale + Cover
+    const landDst = { left: 0, top: 264.5, width: 390, height: 219 };
+    const landPlan = storyComputeCardFlyerPlan(cardSrc, 12, landDst);
+    assert.equal(landPlan.useBoxMorph, false);
+    assert.equal(landPlan.fit, ImageFit.Cover);
+
+    // Moderate aspect mismatch (ratioDiff ~ 1.56 <= 1.65) keeps boxMorph + Cover
+    const squareDst = { left: 0, top: 200, width: 390, height: 350 };
+    const squarePlan = storyComputeCardFlyerPlan(cardSrc, 12, squareDst);
+    assert.equal(squarePlan.useBoxMorph, true);
+    assert.equal(squarePlan.fit, ImageFit.Cover);
+
+    // Large aspect mismatch (16:10 horizontal card -> 9:16 portrait Story, ratioDiff ~ 3.07 > 1.65) uses Contain
+    const portDst = { left: 0, top: 40.5, width: 390, height: 693 };
+    const portPlan = storyComputeCardFlyerPlan(cardSrc, 12, portDst);
+    assert.equal(portPlan.useBoxMorph, true);
+    assert.equal(portPlan.fit, ImageFit.Contain);
+
+    // StoryPage pre-first-frame slide cover fit never stretches (ImageFit.Fill) or 300%-zooms card/portrait covers
+    assert.equal(storyResolveSlideCoverFit('stretch', 390, 844, true, true), ImageFit.Contain);
+    assert.equal(storyResolveSlideCoverFit('stretch', 844, 390, false, false), ImageFit.Contain);
+    assert.equal(storyResolveSlideCoverFit('fill', 390, 844, true, true), ImageFit.Contain);
+    assert.equal(storyResolveSlideCoverFit('fill', 390, 844, true, false), ImageFit.Contain);
+    assert.equal(storyResolveSlideCoverFit('fill', 390, 844, false, true), ImageFit.Contain);
+    assert.equal(storyResolveSlideCoverFit('fill', 844, 390, false, false), ImageFit.Cover);
+    assert.equal(storyResolveSlideCoverFit('fit', 390, 844, true, true), ImageFit.Contain);
+  });
+
+  it('wires PrefsStore one-time migration, StoryPage cover fit & syncLoad, StoryHeroTransition Contain background & zero Emoji (#730)', () => {
+    const files: Array<[string, string]> = [
+      ['StoryCardHeroPolicy.ets', 'entry/src/main/ets/feature/story/StoryCardHeroPolicy.ets'],
+      ['StoryHeroTransition.ets', 'entry/src/main/ets/feature/story/StoryHeroTransition.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const prefsSrc = srcMap.get('PrefsStore.ets')!;
+    assert.equal(prefsSrc.includes('STORY_CARD_HERO_MIGRATION_KEY'), true);
+    assert.equal(prefsSrc.includes('resolveStoryCardHeroMigration('), true);
+    const migWrites = prefsSrc.match(/PrefsStore\.putBool\(STORY_CARD_HERO_MIGRATION_KEY,\s*true\)/g) ?? [];
+    assert.equal(migWrites.length, 3, 'PrefsStore must stamp STORY_CARD_HERO_MIGRATION_KEY in upgrade, fresh-install & saveSettings');
+
+    const storyHeroSrc = srcMap.get('StoryHeroTransition.ets')!;
+    assert.equal(storyHeroSrc.includes('fit: ratioDiff > 1.65 ? ImageFit.Contain : ImageFit.Cover'), true);
+    assert.equal(storyHeroSrc.includes("this.fly.fit === ImageFit.Contain ? '#000000' : '#1A1A1E'"), true);
+
+    const storySrc = srcMap.get('StoryPage.ets')!;
+    assert.equal(storySrc.includes('storyResolveSlideCoverFit('), true);
+    assert.equal(storySrc.includes('COVER_MEMORY_READY.has(this.resolvedSlideCover(item))'), true);
+  });
+});
+
+// ============================================================================
+// Suite 337: System Screen Brightness Probe & No-Jump Gesture Baseline (#731)
+// ============================================================================
+describe('Suite 337: System Screen Brightness Probe & No-Jump Gesture Baseline (#731)', () => {
+  it('normalizes SCREEN_BRIGHTNESS_STATUS raw values across 0..255, normalized float & 0..10000 scales without mis-scaling 1 or invalid tokens (#731)', () => {
+    assert.equal(parseSystemBrightnessSettingRaw(''), -1);
+    assert.equal(parseSystemBrightnessSettingRaw('   '), -1);
+    assert.equal(parseSystemBrightnessSettingRaw('abc'), -1);
+    assert.equal(parseSystemBrightnessSettingRaw('-1'), -1);
+    assert.equal(parseSystemBrightnessSettingRaw('99999'), -1);
+
+    assert.equal(parseSystemBrightnessSettingRaw('0'), 0);
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('1') - (1 / 255)) < 1e-6, '"1" must be 1/255 rather than 100%');
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('51') - 0.2) < 1e-6);
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw(' 102 ') - 0.4) < 1e-6);
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('255') - 1.0) < 1e-6);
+
+    // Fractional normalized float (0, 1) passes through directly
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('0.28') - 0.28) < 1e-6);
+    // High-precision 0..10000 backlight scale normalizes rather than saturating to 1.0
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('2500') - 0.25) < 1e-6);
+    assert.ok(Math.abs(parseSystemBrightnessSettingRaw('10000') - 1.0) < 1e-6);
+
+    assert.equal(clampWindowBrightnessLevel(-1), -1);
+    assert.equal(clampWindowBrightnessLevel(-0.2), -1);
+    assert.equal(clampWindowBrightnessLevel(Number.NaN), -1);
+    assert.equal(clampWindowBrightnessLevel(0), SCREEN_BRIGHTNESS_MIN);
+    assert.equal(clampWindowBrightnessLevel(0.01), SCREEN_BRIGHTNESS_MIN);
+    assert.equal(clampWindowBrightnessLevel(0.36), 0.36);
+    assert.equal(clampWindowBrightnessLevel(1.5), SCREEN_BRIGHTNESS_MAX);
+  });
+
+  it('resolves real system brightness when WindowProperties.brightness is -1 instead of jumping to 50% fallback (#731)', () => {
+    // Active window custom brightness wins immediately when not resetting
+    const winRes = resolveScreenBrightnessDetail({
+      windowBrightness: 0.33,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0.82,
+      displaySdrNits: 350,
+      settingsBrightnessRaw: '200',
+      fallback: 0.5
+    });
+    assert.deepEqual(winRes, { brightness: 0.33, source: 'window' });
+
+    // In-flight custom setWindowBrightness wins over lagging WindowProperties.brightness
+    const pendingRes = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: 0.27,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0.80,
+      displaySdrNits: 350,
+      settingsBrightnessRaw: '200',
+      fallback: 0.5
+    });
+    assert.deepEqual(pendingRes, { brightness: 0.27, source: 'pending_custom' });
+
+    // Window following system (-1): API 26+ brightnessPosition takes priority (handles auto-brightness accurately)
+    const dispPosRes = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0.18,
+      displaySdrNits: 42,
+      settingsBrightnessRaw: '128',
+      fallback: 0.5
+    });
+    assert.deepEqual(dispPosRes, { brightness: 0.18, source: 'display_position' });
+
+    // Subtle upward drag from 18% starts smoothly at ~20% instead of jumping to 52%+
+    const stepFromSys = playerComputeBrightnessStep(dispPosRes.brightness, -14, -8, 220, false);
+    assert.ok(stepFromSys.brightness > 0.18 && stepFromSys.brightness < 0.25,
+      `Expected smooth brightness step from 18%, got ${stepFromSys.brightness}`);
+
+    // Real physical screen at minimum brightness (brightnessPosition=0, sdrNits=4.0 != default 500) => 0
+    const realZeroRes = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0,
+      displaySdrNits: 4.0,
+      settingsBrightnessRaw: '128',
+      fallback: 0.5
+    });
+    assert.deepEqual(realZeroRes, { brightness: 0, source: 'display_position' });
+
+    // Virtual display / emulator default { brightnessPosition: 0, sdrNits: 500 } must NOT falsely snap to 0% when settings has real brightness
+    const virtualDefaultRes = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0,
+      displaySdrNits: VIRTUAL_DISPLAY_DEFAULT_SDR_NITS,
+      settingsBrightnessRaw: '51',
+      fallback: 0.5
+    });
+    assert.equal(virtualDefaultRes.source, 'settings');
+    assert.ok(Math.abs(virtualDefaultRes.brightness - 0.2) < 1e-6);
+
+    // Virtual display default with no settings available falls back safely to fallback (0.5), not 0%
+    const virtualNoSettings = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: 0,
+      displaySdrNits: VIRTUAL_DISPLAY_DEFAULT_SDR_NITS,
+      settingsBrightnessRaw: '',
+      fallback: 0.5
+    });
+    assert.deepEqual(virtualNoSettings, { brightness: 0.5, source: 'fallback' });
+
+    // API < 26 (brightnessPosition undefined): falls back to settings SCREEN_BRIGHTNESS_STATUS (0..255)
+    const legacyRes = resolveScreenBrightnessDetail({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: undefined,
+      displaySdrNits: undefined,
+      settingsBrightnessRaw: '64',
+      fallback: 0.5
+    });
+    assert.equal(legacyRes.source, 'settings');
+    assert.ok(Math.abs(legacyRes.brightness - (64 / 255)) < 1e-6);
+
+    // Pending reset-to-system (-1) ignores stale WindowProperties.brightness (0.85) and reads live system brightness immediately
+    const resetRaceRes = resolveScreenBrightnessDetail({
+      windowBrightness: 0.85,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: true,
+      displayBrightnessPosition: 0.22,
+      displaySdrNits: 60,
+      settingsBrightnessRaw: '56',
+      fallback: 0.5
+    });
+    assert.deepEqual(resetRaceRes, { brightness: 0.22, source: 'display_position' });
+
+    // All sources unavailable => clamped fallback
+    assert.equal(resolveScreenBrightness({
+      windowBrightness: -1,
+      pendingCustomBrightness: null,
+      pendingResetToSystem: false,
+      displayBrightnessPosition: undefined,
+      displaySdrNits: undefined,
+      settingsBrightnessRaw: '',
+      fallback: 0.5
+    }), 0.5);
+  });
+
+  it('tracks concurrent async setWindowBrightness & reset-to-system tokens without out-of-order clobber (#731)', () => {
+    const tracker = new WindowBrightnessTracker();
+    assert.equal(tracker.getPendingCustom(), null);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+
+    const s1 = tracker.beginSet(0.24);
+    assert.equal(tracker.getPendingCustom(), 0.24);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+
+    // Newer write supersedes s1; finishing s1 out of order must NOT clear s2
+    const s2 = tracker.beginSet(0.31);
+    tracker.finishSet(s1);
+    assert.equal(tracker.getPendingCustom(), 0.31);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+
+    // Reset to system (-1) immediately marks pendingResetToSystem and clears pendingCustom
+    const s3 = tracker.beginSet(-1);
+    assert.equal(tracker.getPendingCustom(), null);
+    assert.equal(tracker.isPendingResetToSystem(), true);
+    tracker.finishSet(s2);
+    assert.equal(tracker.isPendingResetToSystem(), true);
+
+    tracker.finishSet(s3);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+    assert.equal(tracker.getPendingCustom(), null);
+
+    tracker.beginSet(0.42);
+    tracker.reset();
+    assert.equal(tracker.getPendingCustom(), null);
+    assert.equal(tracker.isPendingResetToSystem(), false);
+  });
+
+  it('wires SafeArea, PlayerPage, StoryMediaControlController & LivePlayerPage consistently with zero Emoji (#731)', () => {
+    const files: Array<[string, string]> = [
+      ['ScreenBrightnessRules.ets', 'entry/src/main/ets/common/ScreenBrightnessRules.ets'],
+      ['SafeArea.ets', 'entry/src/main/ets/common/SafeArea.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryMediaControlController.ets', 'entry/src/main/ets/feature/story/StoryMediaControlController.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const safeAreaSrc = srcMap.get('SafeArea.ets')!;
+    assert.equal(safeAreaSrc.includes('display.getBrightnessInfo(displayId)'), true);
+    assert.equal(safeAreaSrc.includes('settings.display.SCREEN_BRIGHTNESS_STATUS'), true);
+    assert.equal(safeAreaSrc.includes('resolveScreenBrightnessDetail({'), true);
+    assert.equal(safeAreaSrc.includes('SafeArea.brightnessTracker.beginSet(clamped)'), true);
+    assert.equal(safeAreaSrc.includes('SafeArea.brightnessTracker.finishSet(seq)'), true);
+    assert.equal(safeAreaSrc.includes('SafeArea.brightnessTracker.reset()'), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('const fallbackBright: number = this.hasCustomBrightness ? this.brightnessVal : 0.5;'), true);
+    assert.equal(playerSrc.includes('SafeArea.getScreenBrightness(fallbackBright)'), true);
+
+    const storyMediaSrc = srcMap.get('StoryMediaControlController.ets')!;
+    assert.equal(storyMediaSrc.includes('const fallbackBright: number = this.hasCustomBrightness ? this.brightnessVal : 0.5;'), true);
+    assert.equal(storyMediaSrc.includes('SafeArea.getScreenBrightness(fallbackBright)'), true);
+
+    const liveSrc = srcMap.get('LivePlayerPage.ets')!;
+    assert.equal(liveSrc.includes('SafeArea.getScreenBrightness(this.brightnessVal)'), true);
+  });
+});
+
 
 

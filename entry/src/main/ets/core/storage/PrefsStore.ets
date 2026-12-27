@@ -286,7 +286,12 @@ import {
   VOLUME_SLIDE_SENSITIVITY_DEFAULT,
   normalizeVolumeSlideSensitivity
 } from '../../feature/player/PlayerVolumeRules';
-import { STORY_CARD_HERO_TRANSITION_DEFAULT } from '../../feature/story/StoryCardHeroPolicy';
+import {
+  STORY_CARD_HERO_MIGRATION_KEY,
+  STORY_CARD_HERO_TRANSITION_DEFAULT,
+  StoryCardHeroMigrationResult,
+  resolveStoryCardHeroMigration
+} from '../../feature/story/StoryCardHeroPolicy';
 import {
   PINCH_FULLSCREEN_MODE_DEFAULT,
   PinchFullscreenMode,
@@ -625,7 +630,7 @@ export interface AppSettings extends DockCustomSnapshot {
   motionMode: string; // 'vivid' | 'classic'
   animationSpeed: string; // 'elegant' | 'balanced' | 'fast'（优雅 / 均衡 / 快速）
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
-  storyCardHeroTransition: boolean; // 从视频卡片进竖屏 Story 页时播放封面展开一镜到底过渡（默认开启；关闭后跳过封面拉伸放大直接起播）
+  storyCardHeroTransition: boolean; // 从视频卡片进竖屏 Story 页时播放封面展开一镜到底过渡（默认关闭，跳过封面拉伸放大直接起播；可按需开启）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
@@ -1888,6 +1893,13 @@ export class PrefsStore {
         out.animationSpeed = Motion.normalizeAnimSpeed(mergeStr('animationSpeed', def.animationSpeed));
         out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
         out.storyCardHeroTransition = mergeBool('storyCardHeroTransition', def.storyCardHeroTransition);
+        const storyCardHeroMig: StoryCardHeroMigrationResult = resolveStoryCardHeroMigration(
+          out.storyCardHeroTransition,
+          isOverride,
+          PrefsStore.getBool(STORY_CARD_HERO_MIGRATION_KEY, false)
+        );
+        out.storyCardHeroTransition = storyCardHeroMig.nextValue;
+        const needPersistStoryCardHeroOff: boolean = storyCardHeroMig.needPersist;
         out.itemEnterAnim = Motion.normalizeItemEnterAnim(mergeStr('itemEnterAnim', def.itemEnterAnim));
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
         out.homeColumns = out.homeLayout === 'grid3' ? 3 : (out.homeLayout === 'grid2' ? 2 : 1);
@@ -2770,7 +2782,7 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
-        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot || needPersistIntroWrapChips)) {
+        if (!isOverride && (needPersistDafeiyuBannerOff || needPersistSubtitleBtnAll || needPersistMineHistoryModule || needPersistSubReplyShowRoot || needPersistIntroWrapChips || needPersistStoryCardHeroOff)) {
           if (needPersistDafeiyuBannerOff) {
             PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
           }
@@ -2785,6 +2797,9 @@ export class PrefsStore {
           }
           if (needPersistIntroWrapChips) {
             PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
+          }
+          if (needPersistStoryCardHeroOff) {
+            PrefsStore.putBool(STORY_CARD_HERO_MIGRATION_KEY, true);
           }
           PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
           PrefsStore.flushPrefSync();
@@ -2813,6 +2828,9 @@ export class PrefsStore {
     }
     if (!PrefsStore.getBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, false)) {
       PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
+    }
+    if (!PrefsStore.getBool(STORY_CARD_HERO_MIGRATION_KEY, false)) {
+      PrefsStore.putBool(STORY_CARD_HERO_MIGRATION_KEY, true);
     }
 
     // 兼容旧版单键迁移
@@ -3033,6 +3051,7 @@ export class PrefsStore {
     PrefsStore.putBool('migrated_mine_history_module_v1', true);
     PrefsStore.putBool(SUB_REPLY_SHOW_ROOT_MIGRATION_KEY, true);
     PrefsStore.putBool(PLAYER_INTRO_WRAP_CHIPS_MIGRATION_KEY, true);
+    PrefsStore.putBool(STORY_CARD_HERO_MIGRATION_KEY, true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);

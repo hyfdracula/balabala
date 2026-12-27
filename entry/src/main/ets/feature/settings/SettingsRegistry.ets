@@ -416,7 +416,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_story_card_hero',
     title: '竖屏视频封面展开过渡（封面放大动画）',
     simpleTitle: '竖屏视频封面展开过渡',
-    subtitle: '播放与手势 → 播放设置 → 播放行为（取消勾选即跳过封面放大直接起播，也可在高级视觉与 Story 更多面板调整）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为（默认关闭即点击直接起播，也可在高级视觉与 Story 更多面板调整）',
     keywords: '竖屏视频 封面 拉伸 放大 封面拉伸 封面放大 展开过渡 过渡动画 封面过渡 直接播放 直接起播 立即播放 跳过封面 去掉封面 取消封面放大 取消封面拉伸 Story story 竖屏连刷 一镜到底 卡片转场',
     group: '播放与手势',
     route: 'settings_player',

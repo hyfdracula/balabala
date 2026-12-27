@@ -170,12 +170,11 @@ export class StoryMediaControlController {
   // ---- 手势通道：左侧/右侧竖滑亮度与音量 ----
 
   beginBrightnessDrag(offsetY: number): void {
-    if (!this.hasCustomBrightness) {
-      this.brightnessVal = Math.max(
-        BRIGHTNESS_HAPTIC_MIN,
-        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(0.5))
-      );
-    }
+    const fallbackBright: number = this.hasCustomBrightness ? this.brightnessVal : 0.5;
+    this.brightnessVal = Math.max(
+      BRIGHTNESS_HAPTIC_MIN,
+      Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(fallbackBright))
+    );
     this.gestureStartBright = this.brightnessVal;
     this.brightPanStartOffsetY = offsetY;
     this.brightHaptics.begin(this.brightnessVal);
@@ -244,12 +243,11 @@ export class StoryMediaControlController {
         this.volCtrl.mountPanelAt(curStep);
       }
     }
-    if (!this.hasCustomBrightness) {
-      this.brightnessVal = Math.max(
-        BRIGHTNESS_HAPTIC_MIN,
-        Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(0.5))
-      );
-    }
+    const fallbackBright: number = this.hasCustomBrightness ? this.brightnessVal : 0.5;
+    this.brightnessVal = Math.max(
+      BRIGHTNESS_HAPTIC_MIN,
+      Math.min(BRIGHTNESS_HAPTIC_MAX, SafeArea.getScreenBrightness(fallbackBright))
+    );
     this.host.getQuickModel().syncBrightness(this.brightnessVal, this.hasCustomBrightness);
     this.host.getQuickModel().syncVolume(this.volState.currentRatio());
   }

@@ -15,7 +15,8 @@ import {
   AV_BG_PLAY_POLICY_DEFAULT,
   AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
   AvBgPlayPolicy,
-  playerResolveControllerCanPlayInBackground
+  playerResolveControllerCanPlayInBackground,
+  playerShouldFallbackPipTimeoutToBgListen
 } from '../../feature/player/PlayerAudioModeRules';
 import { shouldRebindPipControllerForCustomUi } from '../danmaku/PipDanmakuRules';
 import { shouldCancelOrphanDashSession } from '../../feature/player/PlayerHistorySwitchPolicy';
@@ -475,6 +476,7 @@ export class AvPlayerController implements SystemMediaHost {
   private pipFallbackPauseTimer: number = -1;
   private pipStateListener: ((active: boolean, reason: string) => void) | null = null;
   private pipVisibilityListener: ((visible: boolean) => void) | null = null;
+  private pipAutoFallbackListener: (() => boolean) | null = null;
   private remoteCastActive: boolean = false;
   private disposed: boolean = false;
   private surfaceId: string = '';
@@ -2138,6 +2140,10 @@ export class AvPlayerController implements SystemMediaHost {
     this.pipVisibilityListener = listener;
   }
 
+  setPipAutoFallbackListener(listener: (() => boolean) | null): void {
+    this.pipAutoFallbackListener = listener;
+  }
+
   private clearPipFallbackPauseTimer(): void {
     if (this.pipFallbackPauseTimer >= 0) {
       clearTimeout(this.pipFallbackPauseTimer);
@@ -2172,7 +2178,18 @@ export class AvPlayerController implements SystemMediaHost {
         if (this.disposed || !AvPlayerController.appInBackground || this.bgEpoch !== snapEpoch) {
           return;
         }
-        if (!this.pipActive && !PrefsStore.settings().bgPlay && !this.audioOnlyActive && !this.remoteCastActive) {
+        const curCfg: AppSettings = PrefsStore.settings();
+        if (!this.pipActive && !curCfg.bgPlay && !this.audioOnlyActive && !this.remoteCastActive) {
+          if (playerShouldFallbackPipTimeoutToBgListen(
+            curCfg.autoBgListenOnLeave,
+            this.pipActive,
+            curCfg.bgPlay,
+            this.audioOnlyActive,
+            this.remoteCastActive
+          ) && this.pipAutoFallbackListener !== null && this.pipAutoFallbackListener()) {
+            DiagLog.record('PLAYER', 'auto-PiP did not start in background -> fallback to bg listen');
+            return;
+          }
           DiagLog.record('PLAYER', 'auto-PiP did not start in background, pausing playback');
           this.pauseForBackgroundDisabled();
         }
@@ -7063,6 +7080,7 @@ export class AvPlayerController implements SystemMediaHost {
     this.remoteCastActive = false;
     this.pipStateListener = null;
     this.pipVisibilityListener = null;
+    this.pipAutoFallbackListener = null;
     this.clearPipFallbackPauseTimer();
     this.clearMetadataSyncTimer();
     this.detachCallbacks();

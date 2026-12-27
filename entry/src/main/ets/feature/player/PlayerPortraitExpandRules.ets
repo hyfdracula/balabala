@@ -148,6 +148,31 @@ export interface ComposedPortraitVideoTransform {
   translateY: number;
 }
 
+export interface PortraitAnchoredVideoTransformInput {
+  bounds: PortraitStageExpandBounds;
+  stageW: number;
+  visualStageH: number;
+  videoW: number;
+  videoH: number;
+  aspectMode: string;
+  videoScale: number;
+  videoMirrored: boolean;
+  videoPanX: number;
+  videoPanY: number;
+  anchorBoxW?: number;
+  anchorBoxH?: number;
+}
+
+export interface PortraitAnchoredVideoTransform {
+  anchored: boolean;
+  layoutW: number;
+  layoutH: number;
+  scaleX: number;
+  scaleY: number;
+  translateX: number;
+  translateY: number;
+}
+
 export interface CenterVideoExpandInput {
   eligible: boolean;
   isFullscreen: boolean;
@@ -532,6 +557,87 @@ export function composePortraitVideoTransform(
   };
 }
 
+/**
+ * 计算竖屏可展开视频常驻锚定画框（固定锁定为展开态 `bounds.expandedH` 的全高清渲染框）：
+ * - 在展开态、默认 16:9 态、跟手拖拽态与弹簧落位态全程保持 `XComponent`/`ColorSurfaceView` 物理宽高恒定，
+ *   配合顶边锚定容器（`Alignment.Top`）杜绝落位与起手瞬间的 Native Surface 尺寸重配、HWC 图层闪切与上采样模糊。
+ */
+export function resolvePortraitAnchoredVideoBox(
+  bounds: PortraitStageExpandBounds,
+  stageW: number,
+  videoW: number,
+  videoH: number,
+  aspectMode: string
+): PortraitCompositorRenderBox | null {
+  if (!bounds.eligible || bounds.spanVp <= 0 || bounds.expandedH <= 0) {
+    return null;
+  }
+  return computePortraitCompositorRenderBox(stageW, bounds.expandedH, videoW, videoH, aspectMode);
+}
+
+/**
+ * 统一解算顶边锚定（`Alignment.Top`）竖屏视频 Surface 在任意视觉舞台高度 `visualStageH ∈ [normalH, expandedH]`
+ * 下的纯 GPU 变换（闲置展开 / 闲置 16:9 / 拖拽 / 弹簧落位共用同一连续公式）：
+ * - 起手与落位边界前后 `layoutW/layoutH/scaleX/scaleY/translateX/translateY` 严格逐位相等（零跳变、零 Surface 重设）；
+ * - `translateY = videoPanY + (visualStageH - anchorBox.h) * 0.5` 仅依赖视觉高度与锚定框高，彻底解耦 `Stage.height` 变化。
+ */
+export function resolvePortraitAnchoredVideoTransform(
+  input: PortraitAnchoredVideoTransformInput
+): PortraitAnchoredVideoTransform {
+  const safeScale: number = Number.isFinite(input.videoScale) && input.videoScale > 0 ? input.videoScale : 1;
+  const safePanX: number = Number.isFinite(input.videoPanX) ? input.videoPanX : 0;
+  const safePanY: number = Number.isFinite(input.videoPanY) ? input.videoPanY : 0;
+  const signX: number = input.videoMirrored ? -1 : 1;
+  const anchorBox: PortraitCompositorRenderBox | null =
+    (input.anchorBoxW !== undefined && input.anchorBoxH !== undefined &&
+      Number.isFinite(input.anchorBoxW) && input.anchorBoxW > 1 &&
+      Number.isFinite(input.anchorBoxH) && input.anchorBoxH > 1)
+      ? { w: input.anchorBoxW, h: input.anchorBoxH }
+      : resolvePortraitAnchoredVideoBox(input.bounds, input.stageW, input.videoW, input.videoH, input.aspectMode);
+  if (!input.bounds.eligible || input.bounds.spanVp <= 0 || anchorBox === null) {
+    const fallbackBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
+      input.stageW,
+      input.visualStageH,
+      input.videoW,
+      input.videoH,
+      input.aspectMode
+    );
+    return {
+      anchored: false,
+      layoutW: fallbackBox.w,
+      layoutH: fallbackBox.h,
+      scaleX: signX * safeScale,
+      scaleY: safeScale,
+      translateX: safePanX,
+      translateY: safePanY
+    };
+  }
+  const rawVis: number = Number.isFinite(input.visualStageH) && input.visualStageH > 0
+    ? input.visualStageH
+    : input.bounds.normalH;
+  const clampedH: number = Math.max(input.bounds.normalH, Math.min(input.bounds.expandedH, rawVis));
+  const curBox: PortraitCompositorRenderBox = computePortraitCompositorRenderBox(
+    input.stageW,
+    clampedH,
+    input.videoW,
+    input.videoH,
+    input.aspectMode
+  );
+  const ratioX: number = Math.max(0.1, Math.min(4.0, curBox.w / anchorBox.w));
+  const ratioY: number = Math.max(0.1, Math.min(4.0, curBox.h / anchorBox.h));
+  const centerShiftY: number = (clampedH - anchorBox.h) * 0.5;
+  const translateY: number = centerShiftY === 0 ? safePanY : (safePanY + centerShiftY);
+  return {
+    anchored: true,
+    layoutW: anchorBox.w,
+    layoutH: anchorBox.h,
+    scaleX: signX * safeScale * ratioX,
+    scaleY: safeScale * ratioY,
+    translateX: safePanX,
+    translateY: translateY
+  };
+}
+
 /** 弹簧落位前判定已处于目标高度的容差（vp），避免拖至端点松手后仍发起零位移 animateTo 导致长时间锁滚与延迟提交 */
 export const PORTRAIT_EXPAND_SETTLE_EPSILON_VP: number = 0.5;
 
@@ -713,6 +819,19 @@ export class PortraitExpandHostState {
   private memoAspect: string = '';
   private memoBoundsRef: PortraitStageExpandBounds = EMPTY_EXPAND_BOUNDS;
   private memoPose: PortraitExpandCompositorPose = INACTIVE_COMPOSITOR_POSE;
+  private memoATBounds: PortraitStageExpandBounds = EMPTY_EXPAND_BOUNDS;
+  private memoATStageW: number = -1;
+  private memoATVisH: number = Number.NaN;
+  private memoATVideoW: number = -1;
+  private memoATVideoH: number = -1;
+  private memoATAspect: string = '';
+  private memoATScale: number = Number.NaN;
+  private memoATMirrored: boolean = false;
+  private memoATPanX: number = Number.NaN;
+  private memoATPanY: number = Number.NaN;
+  private memoATAnchorW: number = -1;
+  private memoATAnchorH: number = -1;
+  private memoATResult: ComposedPortraitVideoTransform = { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0 };
 
   stableBounds(next: PortraitStageExpandBounds): PortraitStageExpandBounds {
     const c: PortraitStageExpandBounds = this.cachedBounds;
@@ -784,6 +903,70 @@ export class PortraitExpandHostState {
     this.memoAspect = aspectMode;
     this.memoPose = pose;
     return pose;
+  }
+
+  anchoredTransformFor(
+    bounds: PortraitStageExpandBounds,
+    stageW: number,
+    visualStageH: number,
+    videoW: number,
+    videoH: number,
+    aspectMode: string,
+    videoScale: number,
+    videoMirrored: boolean,
+    videoPanX: number,
+    videoPanY: number,
+    anchorW: number,
+    anchorH: number
+  ): ComposedPortraitVideoTransform {
+    if (this.memoATBounds === bounds &&
+      this.memoATStageW === stageW &&
+      this.memoATVisH === visualStageH &&
+      this.memoATVideoW === videoW &&
+      this.memoATVideoH === videoH &&
+      this.memoATAspect === aspectMode &&
+      this.memoATScale === videoScale &&
+      this.memoATMirrored === videoMirrored &&
+      this.memoATPanX === videoPanX &&
+      this.memoATPanY === videoPanY &&
+      this.memoATAnchorW === anchorW &&
+      this.memoATAnchorH === anchorH) {
+      return this.memoATResult;
+    }
+    const res: PortraitAnchoredVideoTransform = resolvePortraitAnchoredVideoTransform({
+      bounds: bounds,
+      stageW: stageW,
+      visualStageH: visualStageH,
+      videoW: videoW,
+      videoH: videoH,
+      aspectMode: aspectMode,
+      videoScale: videoScale,
+      videoMirrored: videoMirrored,
+      videoPanX: videoPanX,
+      videoPanY: videoPanY,
+      anchorBoxW: anchorW > 1 ? anchorW : undefined,
+      anchorBoxH: anchorH > 1 ? anchorH : undefined
+    });
+    const out: ComposedPortraitVideoTransform = {
+      scaleX: res.scaleX,
+      scaleY: res.scaleY,
+      translateX: res.translateX,
+      translateY: res.translateY
+    };
+    this.memoATBounds = bounds;
+    this.memoATStageW = stageW;
+    this.memoATVisH = visualStageH;
+    this.memoATVideoW = videoW;
+    this.memoATVideoH = videoH;
+    this.memoATAspect = aspectMode;
+    this.memoATScale = videoScale;
+    this.memoATMirrored = videoMirrored;
+    this.memoATPanX = videoPanX;
+    this.memoATPanY = videoPanY;
+    this.memoATAnchorW = anchorW;
+    this.memoATAnchorH = anchorH;
+    this.memoATResult = out;
+    return out;
   }
 
   panelLayoutHeight(): number {

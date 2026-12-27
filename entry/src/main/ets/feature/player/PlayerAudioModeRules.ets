@@ -286,6 +286,126 @@ export function playerResolveAutoBgListenOnLeave(input: AutoBgListenLeaveInput):
   return (input.bgPlayEnabled && input.wasPlaying) ? 'handoff_playing' : 'handoff_paused';
 }
 
+/** 从播放页返回关联的竖屏 Story（或反之）属于同源视频页间无缝归位，不触发离页听视频交接；显式返回首页时仍触发 */
+export function playerShouldSkipAutoBgListenForReturn(
+  clearToHome: boolean,
+  fromSiblingVideoPage: boolean,
+  switchedInPlace: boolean
+): boolean {
+  return !clearToHome && fromSiblingVideoPage && !switchedInPlace;
+}
+
+export interface BgListenToggleConflictResult {
+  clearAutoPip: boolean;
+  clearAutoSystemPip: boolean;
+  toastMessage: string;
+}
+
+/**
+ * 开启「后台听视频模式」时的互斥设置冲突消解（#706）：
+ * - 同时关闭「返回自动小窗」（避免离页被应用内小窗抢占）与「退至后台自动开启系统画中画」（避免上滑退后台被画中画拦截无法切听视频）；
+ * - 关闭「后台听视频模式」时不反向改动其他开关。
+ */
+export function playerResolveBgListenToggleConflicts(
+  enablingBgListen: boolean,
+  hadAutoPip: boolean,
+  hadAutoSystemPip: boolean
+): BgListenToggleConflictResult {
+  if (!enablingBgListen) {
+    return {
+      clearAutoPip: false,
+      clearAutoSystemPip: false,
+      toastMessage: ''
+    };
+  }
+  const clearAutoPip: boolean = hadAutoPip;
+  const clearAutoSystemPip: boolean = hadAutoSystemPip;
+  let toastMessage: string = '';
+  if (clearAutoPip && clearAutoSystemPip) {
+    toastMessage = '已开启后台听视频模式，并自动关闭「返回自动小窗」和「退至后台自动开启系统画中画」避免冲突';
+  } else if (clearAutoPip) {
+    toastMessage = '已开启后台听视频模式，并自动关闭「返回自动小窗」避免冲突';
+  } else if (clearAutoSystemPip) {
+    toastMessage = '已开启后台听视频模式，并自动关闭「退至后台自动开启系统画中画」避免冲突';
+  }
+  return {
+    clearAutoPip: clearAutoPip,
+    clearAutoSystemPip: clearAutoSystemPip,
+    toastMessage: toastMessage
+  };
+}
+
+/**
+ * 系统自动画中画 900ms 兜底超时（如息屏锁屏或系统未授予自动画中画权限）时，是否应降级转入「后台听视频」续播：
+ * - 当用户同时开启「退至后台自动开启系统画中画」与「后台听视频模式」且未开总「后台播放」时，
+ *   若系统画中画未能实际拉起，优先自动切入纯音频后台听视频，而非直接暂停断播。
+ */
+export function playerShouldFallbackPipTimeoutToBgListen(
+  autoBgListenOnLeave: boolean,
+  pipActive: boolean,
+  bgPlayEnabled: boolean,
+  audioOnlyActive: boolean,
+  remoteCastActive: boolean
+): boolean {
+  return autoBgListenOnLeave && !pipActive && !bgPlayEnabled && !audioOnlyActive && !remoteCastActive;
+}
+
+/** 为竖屏连刷（StoryPage）离开切入后台听视频构建连播听单队列（保留当前精确 bvid/cid 与上下划连刷上下文） */
+export function storyBuildAudioHandoffQueue(
+  items: VideoCardItem[],
+  currentIndex: number,
+  currentBvid: string,
+  currentCid: number,
+  resolvedOwnerFace: string,
+  resolvedViewCount: number
+): AudioHandoffQueueResult {
+  const cards: VideoCardItem[] = [];
+  let matchedIdx: number = -1;
+  const safeCurrentBvid: string = currentBvid.trim();
+  for (let i = 0; i < items.length; i++) {
+    const it: VideoCardItem = items[i];
+    if (it.isLive) {
+      continue;
+    }
+    const isCur: boolean = i === currentIndex;
+    const bv: string = isCur && safeCurrentBvid !== '' ? safeCurrentBvid : it.bvid.trim();
+    if (bv === '') {
+      continue;
+    }
+    const cid: number = isCur && currentCid > 0 ? currentCid : it.cid;
+    const ownerFace: string = isCur && resolvedOwnerFace !== '' ? resolvedOwnerFace : it.ownerFace;
+    const viewCount: number = isCur && resolvedViewCount > 0 ? resolvedViewCount : it.viewCount;
+    if (isCur) {
+      matchedIdx = cards.length;
+    }
+    cards.push({
+      id: 'st_bg_' + bv + '_' + String(cid),
+      bvid: bv,
+      aid: it.aid,
+      cid: cid,
+      title: it.title,
+      cover: it.cover,
+      ownerName: it.ownerName,
+      ownerMid: it.ownerMid,
+      ownerFace: ownerFace,
+      viewCount: viewCount,
+      danmakuCount: it.danmakuCount,
+      likeCount: it.likeCount,
+      duration: it.duration,
+      pubdate: it.pubdate,
+      tname: it.tname,
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    });
+  }
+  return {
+    cards: cards,
+    index: matchedIdx >= 0 ? matchedIdx : 0
+  };
+}
+
 export type AutoBgListenSystemBgAction =
   | 'none'
   | 'switch_audio_playing'

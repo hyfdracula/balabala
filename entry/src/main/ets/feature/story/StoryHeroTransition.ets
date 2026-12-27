@@ -7,11 +7,15 @@ import { avToBv } from '../../core/net/Md5';
 import { computeVideoRenderBox, resolveEffectiveVideoAspectMode, VideoRenderBox } from '../../core/player/PlaybackTransport';
 
 export {
+  STORY_CARD_HERO_MIGRATION_KEY,
   STORY_CARD_HERO_TRANSITION_DEFAULT,
+  StoryCardHeroMigrationResult,
   normalizeStoryCardHeroTransition,
+  resolveStoryCardHeroMigration,
   storyCardHeroMorePillText,
   storyCardHeroStatusSubtitle,
   storyCardHeroToggleToast,
+  storyResolveSlideCoverFit,
   storyShouldUseCardHeroTransition
 } from './StoryCardHeroPolicy';
 
@@ -180,7 +184,9 @@ export function storyComputeCardFlyerPlan(
     tx: srcRect.left,
     ty: srcRect.top,
     radius: Math.max(0, srcRadiusVp),
-    fit: ImageFit.Cover
+    // 超大宽高比差（如 16:10 横向卡片 -> 9:16 竖屏 Story，ratioDiff > 1.65）改用 Contain，
+    // 消除横图封面整高放大 290% 裁切及飞行结束交接至底图 ImageFit.Contain 时的回缩跳变（对齐 PlayerHeroTransitionPolicy）
+    fit: ratioDiff > 1.65 ? ImageFit.Contain : ImageFit.Cover
   };
 }
 
@@ -559,7 +565,7 @@ export struct StoryHeroFlyOverlay {
       }
       .width(this.fly.boxW)
       .height(this.fly.boxH)
-      .backgroundColor('#1A1A1E')
+      .backgroundColor(this.fly.fit === ImageFit.Contain ? '#000000' : '#1A1A1E')
       .borderRadius(this.fly.radius)
       .clip(true)
       .scale({ x: this.fly.scaleX, y: this.fly.scaleY, centerX: 0, centerY: 0 })
