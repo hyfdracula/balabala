@@ -2,6 +2,7 @@ import { Adaptive } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
@@ -152,6 +153,7 @@ import {
   StoryCommentBackStep,
   storyComputeSubReplyLayerStyle,
   storyResolveCommentBackStep,
+  storyResolveCommentPaneCachedCount,
   storySheetBodyStartOffsetVp,
   storySheetBodyStartOpacity,
   StorySubReplyLayerStyle
@@ -311,6 +313,7 @@ export class StoryCommentSheetController {
 class StoryCommentSortFeedModel {
   sortMode: number = STORY_COMMENT_SORT_HOT;
   comments: CommentItem[] = [];
+  rev: number = 0;
   loading: boolean = false;
   loadingMore: boolean = false;
   hasMore: boolean = true;
@@ -326,9 +329,15 @@ class StoryCommentSortFeedModel {
     this.sortMode = storyNormalizeCommentSortMode(sortMode);
   }
 
+  replaceComments(next: CommentItem[]): void {
+    this.comments = next;
+    this.rev += 1;
+  }
+
   resetForOid(): void {
     this.reqSeq += 1;
     this.comments = [];
+    this.rev += 1;
     this.loading = false;
     this.loadingMore = false;
     this.hasMore = true;
@@ -343,6 +352,7 @@ class StoryCommentSortFeedModel {
   invalidateForReload(): void {
     this.reqSeq += 1;
     this.comments = [];
+    this.rev += 1;
     this.loading = false;
     this.loadingMore = false;
     this.hasMore = true;
@@ -604,10 +614,12 @@ export struct StoryCommentSheetView {
     if (!hasAnyState) {
       return;
     }
+    const allowHotLive: boolean = allowLiveRead && this.commentSortMode === STORY_COMMENT_SORT_HOT;
+    const allowTimeLive: boolean = allowLiveRead && this.commentSortMode === STORY_COMMENT_SORT_TIME;
     this.controller.saveSession({
       oid: oid,
-      hot: this.buildFeedCacheEntry(STORY_COMMENT_SORT_HOT, allowLiveRead),
-      time: this.buildFeedCacheEntry(STORY_COMMENT_SORT_TIME, allowLiveRead),
+      hot: this.buildFeedCacheEntry(STORY_COMMENT_SORT_HOT, allowHotLive),
+      time: this.buildFeedCacheEntry(STORY_COMMENT_SORT_TIME, allowTimeLive),
       commentServerTotal: this.commentServerTotal,
       commentClosed: this.commentClosed,
       expandedCommentIds: this.expandedCommentIds.slice(),
@@ -633,7 +645,7 @@ export struct StoryCommentSheetView {
       nextComments = HomeFilterEngine.reapplyCommentFilter(nextComments, this.ownerMid, false);
     }
     feed.reqSeq += 1;
-    feed.comments = nextComments;
+    feed.replaceComments(nextComments);
     feed.loading = false;
     feed.loadingMore = false;
     feed.page = entry.page;
@@ -1082,7 +1094,7 @@ export struct StoryCommentSheetView {
       return;
     }
     if (res.nextMain !== null) {
-      activeFeed.comments = res.nextMain;
+      activeFeed.replaceComments(res.nextMain);
       if (res.nextMain.length === 0 && prevLen > 0) {
         activeFeed.filteredOutCount = prevLen;
       }
@@ -1093,7 +1105,7 @@ export struct StoryCommentSheetView {
     }
     if (otherFeed.loaded) {
       if (blockOnly) {
-        otherFeed.comments = HomeFilterEngine.filterLocalBlockedComments(otherFeed.comments);
+        otherFeed.replaceComments(HomeFilterEngine.filterLocalBlockedComments(otherFeed.comments));
       } else {
         otherFeed.invalidateForReload();
         clearStoryCommentPaneScrollAnchor(this.scrollStateFor(this.inactiveSortMode()));
@@ -1178,8 +1190,8 @@ export struct StoryCommentSheetView {
 
   private blockAiCommentUser(c: CommentItem, forceAsk: boolean = false): void {
     this.threadCtrl.blockAiCommentUser(c, this.commentOid, 1, (mid: number) => {
-      this.hotFeed.comments = AiCommentGuard.removeMidFromList(this.hotFeed.comments, mid);
-      this.timeFeed.comments = AiCommentGuard.removeMidFromList(this.timeFeed.comments, mid);
+      this.hotFeed.replaceComments(AiCommentGuard.removeMidFromList(this.hotFeed.comments, mid));
+      this.timeFeed.replaceComments(AiCommentGuard.removeMidFromList(this.timeFeed.comments, mid));
       this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, mid);
       this.subDialogReplies = AiCommentGuard.removeMidFromList(this.subDialogReplies, mid);
       if (this.subRoot !== null && this.subRoot.mid > 0 && this.subRoot.mid === mid) {
@@ -1193,8 +1205,8 @@ export struct StoryCommentSheetView {
     if (mids.length === 0) {
       return;
     }
-    this.hotFeed.comments = AiCommentGuard.removeMidsFromList(this.hotFeed.comments, mids);
-    this.timeFeed.comments = AiCommentGuard.removeMidsFromList(this.timeFeed.comments, mids);
+    this.hotFeed.replaceComments(AiCommentGuard.removeMidsFromList(this.hotFeed.comments, mids));
+    this.timeFeed.replaceComments(AiCommentGuard.removeMidsFromList(this.timeFeed.comments, mids));
     this.subReplies = AiCommentGuard.removeMidsFromList(this.subReplies, mids);
     this.subDialogReplies = AiCommentGuard.removeMidsFromList(this.subDialogReplies, mids);
     this.syncActiveLoadedCount();
@@ -1207,7 +1219,7 @@ export struct StoryCommentSheetView {
       this.ownerMid,
       () => this.feedFor(targetMode).comments,
       (next: CommentItem[]) => {
-        this.feedFor(targetMode).comments = next;
+        this.feedFor(targetMode).replaceComments(next);
         if (targetMode === this.commentSortMode) {
           this.syncActiveLoadedCount();
         }
@@ -1329,7 +1341,7 @@ export struct StoryCommentSheetView {
       }
       const meta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(oid, 1, reqSort);
       if (reset) {
-        feed.comments = list;
+        feed.replaceComments(list);
         feed.page = 1;
         feed.loaded = true;
         feed.closed = meta.closed;
@@ -1377,7 +1389,7 @@ export struct StoryCommentSheetView {
         }
         if (list.length > 0) {
           const mergedRes: StoryCommentMergeResult = storyMergeUniqueComments(feed.comments, list);
-          feed.comments = mergedRes.merged;
+          feed.replaceComments(mergedRes.merged);
           feed.filteredOutCount = 0;
           feed.page = reqPage;
           feed.hasMore = meta.hasMore;
@@ -1465,7 +1477,7 @@ export struct StoryCommentSheetView {
       }
     }
     if (changed) {
-      feed.comments = arr;
+      feed.replaceComments(arr);
     }
   }
 
@@ -2168,8 +2180,8 @@ export struct StoryCommentSheetView {
       if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
         this.subRoot = cloneCommentWithReplyDelta(this.subRoot, 1, '', postedIsUp, posted);
       }
-      this.hotFeed.comments = adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, 1, '', postedIsUp, posted);
-      this.timeFeed.comments = adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, 1, '', postedIsUp, posted);
+      this.hotFeed.replaceComments(adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, 1, '', postedIsUp, posted));
+      this.timeFeed.replaceComments(adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, 1, '', postedIsUp, posted));
       const nextSubTotal: number = Math.max(this.commentServerTotal, this.activeLoadedCount) + 1;
       this.commentServerTotal = nextSubTotal;
       this.notifyServerTotal(this.commentOid, nextSubTotal, false);
@@ -2230,8 +2242,8 @@ export struct StoryCommentSheetView {
     Haptics.tap();
     AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
       this.threadCtrl.deleteComment(c, this.commentOid, 1, () => {
-        this.hotFeed.comments = removeCommentByRpid(this.hotFeed.comments, c.rpid);
-        this.timeFeed.comments = removeCommentByRpid(this.timeFeed.comments, c.rpid);
+        this.hotFeed.replaceComments(removeCommentByRpid(this.hotFeed.comments, c.rpid));
+        this.timeFeed.replaceComments(removeCommentByRpid(this.timeFeed.comments, c.rpid));
         this.syncActiveLoadedCount();
         if (this.commentServerTotal > 0) {
           this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
@@ -2265,8 +2277,8 @@ export struct StoryCommentSheetView {
           if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
             this.subRoot = cloneCommentWithReplyDelta(this.subRoot, -1, sc.rpid);
           }
-          this.hotFeed.comments = adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, -1, sc.rpid);
-          this.timeFeed.comments = adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, -1, sc.rpid);
+          this.hotFeed.replaceComments(adjustCommentReplyCountInList(this.hotFeed.comments, root.rpid, -1, sc.rpid));
+          this.timeFeed.replaceComments(adjustCommentReplyCountInList(this.timeFeed.comments, root.rpid, -1, sc.rpid));
         }
         if (this.subReplyTarget !== null && this.subReplyTarget.rpid === sc.rpid) {
           this.subReplyTarget = null;
@@ -2305,6 +2317,7 @@ export struct StoryCommentSheetView {
         this.commentServerTotal = nextMainTotal;
         this.notifyServerTotal(oid, nextMainTotal, false);
         // 发评成功后重置非当前排序页签缓存，确保切到「按时间」时立即看到新发评论且锚点在顶部
+        Motion.beginTransitionPriority('story_comment_sheet', 320);
         const otherMode: number = this.inactiveSortMode();
         this.feedFor(otherMode).invalidateForReload();
         clearStoryCommentPaneScrollAnchor(this.scrollStateFor(otherMode));
@@ -3269,6 +3282,12 @@ export struct StoryCommentSheetView {
             this.subMentionNames = syncDraftMentionNames(v, this.subSelectedMentions, this.localSubMentionCandidates());
             this.subReplyDraft = v;
           },
+          onInputFocus: () => {
+            Motion.beginTransitionPriority('story_comment_ime', 420);
+          },
+          onInputBlur: () => {
+            Motion.beginTransitionPriority('story_comment_ime', 320);
+          },
           onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
             this.subMentionQuery = q;
             if (q === null) {
@@ -3359,14 +3378,17 @@ export struct StoryCommentSheetView {
               .borderRadius(this.subBox().chipRadius)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_HOT
                 ? this.pal.accentSoft : Color.Transparent)
-              .onAreaChange((_o: Area, n: Area) => {
-                const x: number = Number(n.position.x);
-                const w: number = Number(n.width);
-                const h: number = Number(n.height);
-                if (w > 1 && h > 1 && (Math.abs(x - this.hotPillX) > 0.5 || Math.abs(w - this.hotPillW) > 0.5 || Math.abs(h - this.hotPillH) > 0.5)) {
-                  this.hotPillX = x;
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                const w: number = Number(n.width ?? 0);
+                const h: number = Number(n.height ?? 0);
+                if (w > 1 && h > 1 && (Math.abs(this.hotPillX) > 0.5 || Math.abs(w - this.hotPillW) > 0.5 || Math.abs(h - this.hotPillH) > 0.5)) {
+                  this.hotPillX = 0;
                   this.hotPillW = w;
                   this.hotPillH = h;
+                  const nextTimeX: number = w + 4;
+                  if (Math.abs(nextTimeX - this.timePillX) > 0.5) {
+                    this.timePillX = nextTimeX;
+                  }
                 }
               })
               .onClick(() => { this.switchCommentSort(STORY_COMMENT_SORT_HOT); })
@@ -3381,10 +3403,10 @@ export struct StoryCommentSheetView {
               .borderRadius(this.subBox().chipRadius)
               .backgroundColor(!this.sortPillMeasured() && this.visualSortMode() === STORY_COMMENT_SORT_TIME
                 ? this.pal.accentSoft : Color.Transparent)
-              .onAreaChange((_o: Area, n: Area) => {
-                const x: number = Number(n.position.x);
-                const w: number = Number(n.width);
-                const h: number = Number(n.height);
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+                const w: number = Number(n.width ?? 0);
+                const h: number = Number(n.height ?? 0);
+                const x: number = this.hotPillW > 1 ? (this.hotPillW + 4) : 0;
                 if (w > 1 && h > 1 && (Math.abs(x - this.timePillX) > 0.5 || Math.abs(w - this.timePillW) > 0.5 || Math.abs(h - this.timePillH) > 0.5)) {
                   this.timePillX = x;
                   this.timePillW = w;
@@ -3458,6 +3480,8 @@ export struct StoryCommentSheetView {
       Swiper(this.sortSwiperCtrl) {
         StoryCommentSortPane({
           feed: this.hotFeed,
+          feedRev: this.hotFeed.rev,
+          isActivePane: this.commentSortMode === STORY_COMMENT_SORT_HOT,
           scroller: this.hotListScroller,
           scrollState: this.hotScrollState,
           getStack: this.getStack,
@@ -3495,6 +3519,8 @@ export struct StoryCommentSheetView {
 
         StoryCommentSortPane({
           feed: this.timeFeed,
+          feedRev: this.timeFeed.rev,
+          isActivePane: this.commentSortMode === STORY_COMMENT_SORT_TIME,
           scroller: this.timeListScroller,
           scrollState: this.timeScrollState,
           getStack: this.getStack,
@@ -3539,8 +3565,8 @@ export struct StoryCommentSheetView {
       .duration(Motion.swiperDuration(240, this.animationSpeed))
       .curve(Curve.FastOutSlowIn)
       .disableSwipe(this.subPanelOpen || this.subRoot !== null)
-      .onAreaChange((_oldVal: Area, newVal: Area) => {
-        const w: number = Number(newVal.width);
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+        const w: number = Number(newVal.width ?? 0);
         if (Number.isFinite(w) && w > 100 && Math.abs(w - this.swiperWidthVp) > 0.5) {
           this.swiperWidthVp = w;
         }
@@ -3755,6 +3781,12 @@ export struct StoryCommentSheetView {
               this.commentMentionNames = syncDraftMentionNames(v, this.commentSelectedMentions, this.localMainMentionCandidates());
               this.commentDraft = v;
             },
+            onInputFocus: () => {
+              Motion.beginTransitionPriority('story_comment_ime', 420);
+            },
+            onInputBlur: () => {
+              Motion.beginTransitionPriority('story_comment_ime', 320);
+            },
             onMentionQueryChange: (q: ActiveMentionSpanQuery | null) => {
               this.commentMentionQuery = q;
               if (q === null) {
@@ -3830,8 +3862,8 @@ export struct StoryCommentSheetView {
     .height('100%')
     .clip(true)
     .backgroundColor(this.sheetBg())
-    .onAreaChange((_o: Area, n: Area) => {
-      const w: number = Number(n.width);
+    .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+      const w: number = Number(n.width ?? 0);
       if (Number.isFinite(w) && w > 120 && Math.abs(w - this.sheetWidthVp) >= 1) {
         this.sheetWidthVp = w;
       }
@@ -3848,19 +3880,21 @@ export struct StoryCommentSheetView {
 @Component
 struct StoryCommentSortPane {
   @ObjectLink feed: StoryCommentSortFeedModel;
+  @Prop @Watch('onSyncRowsDep') feedRev: number = 0;
+  @Prop isActivePane: boolean = true;
   scroller: Scroller = new Scroller();
   scrollState: StoryCommentPaneScrollState = createStoryCommentPaneScrollState();
   getStack: () => NavPathStack = () => new NavPathStack();
   @Prop @Watch('onPaneOidChange') oid: string = '';
-  @Prop ownerMid: number = 0;
+  @Prop @Watch('onSyncRowsDep') ownerMid: number = 0;
   @Prop maxTimestampSec: number = 0;
   @Prop compact: boolean = false;
   @Prop hdsOn: boolean = false;
   @Prop themeDark: boolean = true;
   @Prop commentServerTotal: number = 0;
   @Prop commentClosed: boolean = false;
-  @Prop expandedCommentIds: string[] = [];
-  @Prop unfoldedAiCommentIds: string[] = [];
+  @Prop @Watch('onSyncRowsDep') expandedCommentIds: string[] = [];
+  @Prop @Watch('onSyncRowsDep') unfoldedAiCommentIds: string[] = [];
   @Prop lastJumpedKey: string = '';
   @Prop lastJumpedSec: number = -1;
 
@@ -3880,21 +3914,50 @@ struct StoryCommentSortPane {
   onTriggerTimestampJump: (key: string, sec: number, label: string) => void = () => {};
   onTextSelectionActiveChange: (active: boolean) => void = () => {};
 
-  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentFilterMode') @Watch('onSyncRowsDep') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') @Watch('onSyncRowsDep') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.PLAYER_WIN_WIDTH_VP) winWidthVp: number = Adaptive.currentWidthVp();
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private readonly commentDataSource: ArrayDataSource<CommentItem> = new ArrayDataSource<CommentItem>();
   private scrollRestoreTimer: number = -1;
   private programmaticScrollUntilMs: number = 0;
   private disposed: boolean = false;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
 
+  private buildCommentItemKey(c: CommentItem): string {
+    return c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
+      (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' +
+      (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') +
+      buildChargedCommentStateSig(c) + '_' + this.aiCommentFilterMode + '_' +
+      (this.isAiFolded(c, 'sm_' + c.rpid)
+        ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? ''))
+        : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)
+          ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
+          : 'an')) + '_' +
+      buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold);
+  }
+
+  private onSyncRowsDep(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.syncCommentDataSource();
+  }
+
+  private syncCommentDataSource(): void {
+    this.commentDataSource.sync(
+      this.feed.comments,
+      (c: CommentItem): string => this.buildCommentItemKey(c)
+    );
+  }
+
   aboutToAppear(): void {
     this.disposed = false;
+    this.syncCommentDataSource();
   }
 
   aboutToDisappear(): void {
@@ -3925,6 +3988,7 @@ struct StoryCommentSortPane {
     if (this.disposed) {
       return;
     }
+    this.syncCommentDataSource();
     this.clearScrollRestoreTimer();
     if (this.scrollState.pendingRestore !== null && this.scrollState.listViewportH > 0) {
       this.scheduleScrollRestoreRetry(this.scrollState.listViewportH, 0);
@@ -4260,7 +4324,7 @@ struct StoryCommentSortPane {
           initialIndex: this.resolveInitialListIndex(),
           scroller: this.scroller
         }) {
-          ForEach(this.feed.comments, (c: CommentItem) => {
+          LazyForEach(this.commentDataSource, (c: CommentItem) => {
             ListItem() {
               if (this.isAiFolded(c, 'sm_' + c.rpid)) {
                 Row() {
@@ -4592,7 +4656,7 @@ struct StoryCommentSortPane {
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + buildChargedCommentStateSig(c) + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
+          }, (c: CommentItem) => this.buildCommentItemKey(c))
 
           ListItem() {
             Row() {
@@ -4620,6 +4684,7 @@ struct StoryCommentSortPane {
           }
         }
         .id(this.feed.sortMode === STORY_COMMENT_SORT_TIME ? 'story_cmt_list_time' : 'story_cmt_list_hot')
+        .cachedCount(storyResolveCommentPaneCachedCount(this.isActivePane))
         .layoutWeight(1)
         .width('100%')
         .padding({
@@ -4648,8 +4713,8 @@ struct StoryCommentSortPane {
             this.cancelPendingScrollRestore();
           }
         })
-        .onAreaChange((_oldArea: Area, newArea: Area) => {
-          const h: number = Number(newArea.height);
+        .onSizeChange((_oldSize: SizeOptions, newSize: SizeOptions) => {
+          const h: number = Number(newSize.height ?? 0);
           if (Number.isFinite(h) && h > 0) {
             this.scrollState.listViewportH = h;
             if (this.scrollState.pendingRestore !== null) {

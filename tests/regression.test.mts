@@ -2206,7 +2206,10 @@ import {
   resolvePlayerHeroFlyerBg,
   resolvePlayerHeroFlyerPlan,
   resolvePlayerHeroPopChoreography,
+  resolvePlayerHeroPopSnapFit,
   resolvePlayerHeroPushChoreography,
+  shouldDeferPlayerPopSideEffects,
+  shouldRenderStagePopSnapOverlay,
   shouldSyncLoadHeroCover
 } from '../entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets';
 import {
@@ -2700,8 +2703,12 @@ import {
   storyComputeCommentStagePose,
   storyComputeSubReplyLayerStyle,
   storyResolveCommentBackStep,
+  storyResolveCommentDismissChoreography,
+  storyResolveCommentPaneCachedCount,
   storySheetBodyStartOffsetVp,
-  storySheetBodyStartOpacity
+  storySheetBodyStartOpacity,
+  storyShouldPauseDanmakuForCommentSheet,
+  storyShouldPauseTimeSyncForCommentSheet
 } from '../entry/src/main/ets/feature/story/StoryCommentMotion.ets';
 import {
   computeStoryCommentSortDragProgress,
@@ -2728,11 +2735,13 @@ import {
   STORY_HERO_MODE_NONE,
   STORY_HERO_MODE_ORB,
   StoryHeroFlyModel,
+  resolveStoryCardPopVisualSettleMs,
   storyCanHeroPopToCard,
   storyComputeCardFlyerPlan,
   storyComputeHeroStageRect,
   storyComputeSlideShiftUp,
-  storyResolveHeroEntryMatchKey
+  storyResolveHeroEntryMatchKey,
+  storyShouldRenderStagePopSnapOverlay
 } from '../entry/src/main/ets/feature/story/StoryHeroTransition.ets';
 import {
   STORY_CARD_HERO_MIGRATION_KEY,
@@ -2867,13 +2876,17 @@ import {
 } from '../entry/src/main/ets/common/WindowStatusCache.ets';
 import {
   canReuseAuthoritativeDetailOnHistoryPop,
+  IN_PLACE_SWITCH_SESSION_DEFER_MS,
+  IN_PLACE_SWITCH_SNAP_DEADLINE_MS,
   OFFSCREEN_COMMENT_AVATAR_PREFETCH_LIMIT,
   OFFSCREEN_COMMENT_DEFER_MS,
   resolveCommentAvatarPrefetchLimit,
   resolveCommentListCachedCount,
+  resolvePlayerInPlaceSwitchAnimPlan,
   shouldAllowZeroOffsetPrewarm,
   shouldCancelOrphanDashSession,
   shouldDeferOffscreenCommentLoad,
+  shouldDeferSessionLoadForInPlaceSwitch,
   VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT
 } from '../entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets';
 import {
@@ -67635,6 +67648,218 @@ describe('Suite 360: Player Hide Top Status Bar Policy, Multi-Device Geometry & 
     assert.ok(map.get('SettingsPlayerPages.ets')!.includes('settings_player_hide_status_bar_toggle'));
     assert.ok(map.get('SettingsPlayerPages.ets')!.includes('settings_player_hide_status_bar_toggle_simple'));
     assert.ok(map.get('SettingsRegistry.ets')!.includes("id: 'sr_player_hide_status_bar'"));
+  });
+});
+
+// ============================================================================
+// Suite 361: Vertical Story Back/Comment Jank, Video/Live Return Handoff Smoothness & Whole-Repo IME/IPC De-Jank (#757)
+// ============================================================================
+describe('Suite 361: Vertical Story Back/Comment Jank, Video/Live Return Handoff Smoothness & Whole-Repo IME/IPC De-Jank (#757)', () => {
+  it('choreographs two-phase Story comment dismiss, encapsulates stage timers in StoryCommentSheetHostState, pauses hidden danmaku/timeSync & virtualizes sort panes', async () => {
+    const vividDismiss = storyResolveCommentDismissChoreography(250, true);
+    const classicDismiss = storyResolveCommentDismissChoreography(200, false);
+    const fastDismiss = storyResolveCommentDismissChoreography(130, true);
+    assert.ok(vividDismiss.chromeRestoreDelayMs >= 36 && vividDismiss.chromeRestoreDelayMs <= 130);
+    assert.ok(vividDismiss.chromeRestoreDurationMs >= 55);
+    assert.ok(vividDismiss.stageSettleMs > vividDismiss.stageDurationMs);
+    assert.ok(vividDismiss.stageSettleMs >= vividDismiss.chromeRestoreDelayMs + vividDismiss.chromeRestoreDurationMs);
+    assert.ok(fastDismiss.stageSettleMs < vividDismiss.stageSettleMs);
+    assert.ok(classicDismiss.chromeRestoreDelayMs < vividDismiss.chromeRestoreDelayMs);
+
+    assert.equal(storyShouldPauseDanmakuForCommentSheet(false, false), false);
+    assert.equal(storyShouldPauseDanmakuForCommentSheet(true, false), true);
+    assert.equal(storyShouldPauseDanmakuForCommentSheet(false, true), true);
+    assert.equal(storyShouldPauseTimeSyncForCommentSheet(false, false), false);
+    assert.equal(storyShouldPauseTimeSyncForCommentSheet(true, false), true);
+    assert.equal(storyShouldPauseTimeSyncForCommentSheet(false, true), true);
+    assert.equal(storyResolveCommentPaneCachedCount(true), 4);
+    assert.equal(storyResolveCommentPaneCachedCount(false), 0);
+
+    // Stage timer lifecycle inside StoryCommentSheetHostState
+    const hostState = new StoryCommentSheetHostState();
+    let chromeFired = 0;
+    let settleFired = 0;
+    hostState.scheduleChromeRestore(5, () => { chromeFired += 1; });
+    hostState.scheduleStageSettle(10, () => { settleFired += 1; });
+    hostState.dispose();
+    await new Promise<void>((r) => setTimeout(r, 25));
+    assert.equal(chromeFired, 0, 'dispose() must cancel pending chromeRestoreTimer');
+    assert.equal(settleFired, 0, 'dispose() must cancel pending stageSettleTimer');
+
+    hostState.scheduleChromeRestore(5, () => { chromeFired += 1; });
+    hostState.scheduleStageSettle(8, () => { settleFired += 1; });
+    await new Promise<void>((r) => setTimeout(r, 25));
+    assert.equal(chromeFired, 1);
+    assert.equal(settleFired, 1);
+  });
+
+  it('prevents double-ghost & 3x portrait snap jump on Player/Story Hero pop and settles spring tail cleanly', () => {
+    // 9:16 portrait video inside 16:9 stage must use Contain for popSnap (zero 3x zoom jump)
+    assert.equal(resolvePlayerHeroPopSnapFit(720, 1280, 390, 219, ImageFit.Cover, false), ImageFit.Contain);
+    // 21:9 ultrawide inside 16:9 stage also uses Contain
+    assert.equal(resolvePlayerHeroPopSnapFit(2560, 1080, 390, 219, ImageFit.Cover, false), ImageFit.Contain);
+    // 4:3 inside 16:9 stage uses Contain
+    assert.equal(resolvePlayerHeroPopSnapFit(1440, 1080, 390, 219, ImageFit.Cover, false), ImageFit.Contain);
+    // Standard 16:9 inside 16:9 stage keeps flyerFit (Cover)
+    assert.equal(resolvePlayerHeroPopSnapFit(1920, 1080, 390, 219, ImageFit.Cover, false), ImageFit.Cover);
+    // PiP always uses Contain
+    assert.equal(resolvePlayerHeroPopSnapFit(1920, 1080, 390, 219, ImageFit.Cover, true), ImageFit.Contain);
+
+    // Stage pop snap must hide once flyer takes over to eliminate top-of-screen stationary ghost
+    assert.equal(shouldRenderStagePopSnapOverlay(true, true, false, true), false);
+    assert.equal(shouldRenderStagePopSnapOverlay(true, true, false, false), true);
+    assert.equal(shouldRenderStagePopSnapOverlay(false, true, false, false), false);
+    assert.equal(shouldRenderStagePopSnapOverlay(true, true, true, false), false);
+
+    assert.equal(storyShouldRenderStagePopSnapOverlay(true, true, true, true), false);
+    assert.equal(storyShouldRenderStagePopSnapOverlay(true, true, true, false), true);
+    assert.equal(storyShouldRenderStagePopSnapOverlay(true, false, true, false), false);
+
+    assert.equal(shouldDeferPlayerPopSideEffects(true, true, false), true);
+    assert.equal(shouldDeferPlayerPopSideEffects(true, false, true), true);
+    assert.equal(shouldDeferPlayerPopSideEffects(false, true, true), false);
+    assert.equal(shouldDeferPlayerPopSideEffects(true, false, false), false);
+
+    // Pop visualSettleMs must sit strictly after flyTail ends and well before fallbackMs
+    const popBal = resolvePlayerHeroPopChoreography(350, true, false, true);
+    assert.ok(popBal.visualSettleMs >= popBal.flyTailDelayMs + popBal.flyTailDurMs);
+    assert.ok(popBal.visualSettleMs < popBal.fallbackMs);
+    assert.equal(resolveStoryCardPopVisualSettleMs(350), popBal.visualSettleMs);
+
+    const storyFly = new StoryHeroFlyModel();
+    const startRect = { left: 0, top: 0, width: 390, height: 693 };
+    const plan = storyComputeCardFlyerPlan({ left: 10, top: 180, width: 178, height: 110 }, 12, startRect);
+    storyFly.armCardPopStart('file:///cover.jpg', startRect, plan, true, true, ImageFit.Contain);
+    assert.equal(storyFly.popSnapOpacity, 1);
+    assert.equal(storyFly.popSnapFit, ImageFit.Contain);
+    storyFly.reset();
+    assert.equal(storyFly.active, false);
+  });
+
+  it('plans zero-SaveLayer in-place back/forward video switches, defers heavy session reset by 1 frame, and dispatches NavPushTransitionGuard onPopSettled', () => {
+    const backVivid = resolvePlayerInPlaceSwitchAnimPlan(false, true, 285, true);
+    const backClassic = resolvePlayerInPlaceSwitchAnimPlan(false, true, 285, false);
+    const fwdFlyVivid = resolvePlayerInPlaceSwitchAnimPlan(true, false, 330, true);
+
+    assert.equal(backVivid.useSpring, true);
+    assert.equal(backVivid.panelStartOpacity, 1.0, 'panel must stay opaque during switch to avoid full-panel SaveLayer FBO');
+    assert.ok(backVivid.panelStartTx < 0 && backVivid.stageOutEndTx > 0 && backVivid.stageInStartTx < 0);
+    assert.ok(backVivid.visualSettleMs >= backVivid.durationMs && backVivid.fallbackMs > backVivid.visualSettleMs);
+
+    assert.equal(backClassic.useSpring, false);
+    assert.equal(backClassic.visualSettleMs, backClassic.durationMs);
+    assert.equal(fwdFlyVivid.panelStartTx, 0);
+    assert.ok(fwdFlyVivid.panelStartTy > 0);
+    assert.equal(fwdFlyVivid.panelStartOpacity, 1.0);
+
+    assert.equal(IN_PLACE_SWITCH_SESSION_DEFER_MS, 16);
+    assert.equal(IN_PLACE_SWITCH_SNAP_DEADLINE_MS, 24);
+    assert.equal(shouldDeferSessionLoadForInPlaceSwitch(true, false), true);
+    assert.equal(shouldDeferSessionLoadForInPlaceSwitch(false, false), false);
+    assert.equal(shouldDeferSessionLoadForInPlaceSwitch(true, true), false);
+
+    // NavPushTransitionGuard shared onPopSettled hook (works even when heroActive=true so push deferral was skipped)
+    const guard = new NavPushTransitionGuard();
+    let boundEnd: ((isPush: boolean) => void) | null = null;
+    let pushSettled = 0;
+    let popSettled = 0;
+    const armed = guard.arm(
+      { heroActive: true, windowRotating: false, isFullscreenTransitionBusy: false },
+      380,
+      {
+        bindLifecycle: (_s, e) => { boundEnd = e; },
+        scheduleGuard: () => {},
+        cancelGuard: () => {},
+        onActiveChange: () => {},
+        onSettled: () => { pushSettled += 1; },
+        onPopSettled: () => { popSettled += 1; },
+        isDisposedOrPopped: () => false
+      }
+    );
+    assert.equal(armed, false);
+    assert.ok(boundEnd !== null, 'bindLifecycle must bind onEnd even when heroActive=true');
+    boundEnd!(true);
+    assert.equal(pushSettled, 1);
+    assert.equal(popSettled, 0);
+    boundEnd!(false);
+    assert.equal(popSettled, 1, 'onPopSettled must fire when non-Hero POP finishes');
+  });
+
+  it('wires #757 smoothness fixes across StoryPage (all 3 back exits), StoryCommentSheet, PlayerPage, LivePlayerPage, EmoteRichInput, PageTransitionEngine & SafeArea with zero Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const storySheetSrc = read('entry/src/main/ets/feature/story/StoryCommentSheet.ets');
+    const storyMotionSrc = read('entry/src/main/ets/feature/story/StoryCommentMotion.ets');
+    const storyHeroSrc = read('entry/src/main/ets/feature/story/StoryHeroTransition.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const liveSrc = read('entry/src/main/ets/feature/live/LivePlayerPage.ets');
+    const pipStoreSrc = read('entry/src/main/ets/feature/player/PlayerPipSessionStore.ets');
+    const playerHeroPolicySrc = read('entry/src/main/ets/feature/player/PlayerHeroTransitionPolicy.ets');
+    const historyPolicySrc = read('entry/src/main/ets/feature/player/PlayerHistorySwitchPolicy.ets');
+    const navEngineSrc = read('entry/src/main/ets/common/PageTransitionEngine.ets');
+    const safeAreaSrc = read('entry/src/main/ets/common/SafeArea.ets');
+    const emoteInputSrc = read('entry/src/main/ets/common/EmoteRichInput.ets');
+
+    // Story comment sheet virtualization, onSizeChange & staged dismiss
+    assert.equal(storySheetSrc.includes('LazyForEach(this.commentDataSource,'), true);
+    assert.equal(storySheetSrc.includes('.cachedCount(storyResolveCommentPaneCachedCount(this.isActivePane))'), true);
+    assert.equal(storySheetSrc.includes("Motion.beginTransitionPriority('story_comment_ime'"), true);
+    assert.equal(storySheetSrc.includes('ForEach(this.feed.comments,'), false, 'StoryCommentSortPane must use LazyForEach');
+
+    // Whole-repo EmoteRichInput keyboard transition priority window
+    assert.equal(emoteInputSrc.includes("Motion.beginTransitionPriority('rich_input_ime', 420);"), true);
+    assert.equal(emoteInputSrc.includes("Motion.beginTransitionPriority('rich_input_ime', 320);"), true);
+    assert.equal(emoteInputSrc.includes("Motion.endTransitionPriority('rich_input_ime');"), true);
+
+    // StoryPage comment danmaku/timeSync pause + unified 3-path back exit (including .onBackPressed!) + live-frame Hero pop
+    assert.equal(storySrc.includes('storyResolveCommentDismissChoreography('), true);
+    assert.equal(storySrc.includes('storyShouldPauseDanmakuForCommentSheet(this.commentSheetOpen, this.commentStageTransitioning)'), true);
+    assert.equal(storySrc.includes('storyShouldPauseTimeSyncForCommentSheet(this.commentSheetOpen, this.commentStageTransitioning)'), true);
+    assert.equal(storySrc.includes('cleanupDeferredStoryPopSideEffects('), true);
+    assert.equal(storySrc.includes('resolveStoryCardPopVisualSettleMs('), true);
+    assert.equal(storySrc.includes('storyShouldRenderStagePopSnapOverlay('), true);
+    assert.equal((storySrc.match(/this\.armStoryPopDeferOnLeave\(/g) || []).length, 3,
+      'Top back button, keyboard back handler, and .onBackPressed edge-swipe must all arm deferred Story pop teardown');
+
+    // PlayerPage non-Hero pop deferral, double-ghost & aspect fix, spring visualSettle, back switch deferral & syncLoad
+    assert.equal(playerSrc.includes('resolvePlayerHeroPopSnapFit('), true);
+    assert.equal(playerSrc.includes('shouldRenderStagePopSnapOverlay('), true);
+    assert.equal(playerSrc.includes('shouldDeferPlayerPopSideEffects('), true);
+    assert.equal(playerSrc.includes("this.sessionScope.schedulePage('hero.popVisualSettle'"), true);
+    assert.equal(playerSrc.includes('resolvePlayerInPlaceSwitchAnimPlan('), true);
+    assert.equal(playerSrc.includes('shouldDeferSessionLoadForInPlaceSwitch('), true);
+    assert.equal(playerSrc.includes('.syncLoad(this.shouldSyncLoadCoverSrc(this.switchOutCover))'), true);
+    assert.equal(playerSrc.includes('this.fsCommentCompositing || this.popCommitted,'), true);
+
+    // LivePlayerPage sibling Frame-0 swipe-back de-jank parity (keeping zero raw timers)
+    assert.equal(liveSrc.includes('cleanupDeferredLivePopSideEffects('), true);
+    assert.equal(liveSrc.includes('shouldDeferPlayerPopSideEffects('), true);
+    assert.equal(liveSrc.includes('this.windowRotating || this.popCommitted,'), true);
+    assert.equal(/\bset(?:Timeout|Interval)\s*\(/.test(liveSrc), false, 'LivePlayerPage must keep zero raw timers');
+
+    // PageTransitionEngine darkPopSurface spring tail settlement & SafeArea leaveImmersiveBars + leaveStatusBarHidden fast-paths
+    assert.equal(navEngineSrc.includes('const darkPopSettleMs: number = Math.min('), true);
+    assert.equal(safeAreaSrc.includes("const hadToken: boolean = token !== '' ? SafeArea.immersiveBarTokens.delete(token) : true;"), true);
+    assert.equal(safeAreaSrc.includes("const hadToken: boolean = token !== '' ? SafeArea.statusBarHiddenTokens.delete(token) : true;"), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['StoryPage.ets', storySrc],
+      ['StoryCommentSheet.ets', storySheetSrc],
+      ['StoryCommentMotion.ets', storyMotionSrc],
+      ['StoryHeroTransition.ets', storyHeroSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['LivePlayerPage.ets', liveSrc],
+      ['PlayerPipSessionStore.ets', pipStoreSrc],
+      ['PlayerSessionScope.ets', read('entry/src/main/ets/feature/player/PlayerSessionScope.ets')],
+      ['PlayerHeroTransitionPolicy.ets', playerHeroPolicySrc],
+      ['PlayerHistorySwitchPolicy.ets', historyPolicySrc],
+      ['PageTransitionEngine.ets', navEngineSrc],
+      ['SafeArea.ets', safeAreaSrc],
+      ['EmoteRichInput.ets', emoteInputSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
   });
 });
 

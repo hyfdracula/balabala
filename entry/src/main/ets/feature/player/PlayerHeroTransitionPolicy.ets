@@ -56,6 +56,8 @@ export interface PlayerHeroPopChoreography {
   leaveDarkBarDelayMs: number;
   underlayStartScale: number;
   flyerBgColor: string;
+  /** 视觉落位收敛窗口（ms）：截断 curves.springMotion 超长不可见亚像素尾段，飞行层淡出后立即交还首页触控 */
+  visualSettleMs: number;
   fallbackMs: number;
 }
 
@@ -176,20 +178,80 @@ export function resolvePlayerHeroPopChoreography(
 ): PlayerHeroPopChoreography {
   const dur: number = Number.isFinite(closeDurMs) && closeDurMs > 80 ? Math.round(closeDurMs) : 350;
   const doDissolve: boolean = !toPip && hasLiveSnap;
+  const flyTailDelayMs: number = Math.max(0, Math.round(dur * 0.88));
+  const flyTailDurMs: number = Math.max(42, Math.round(dur * 0.16));
+  const sourceRevealDelayMs: number = Math.max(0, Math.min(flyTailDelayMs - 6, Math.round(dur * 0.85)));
+  const visualSettleMs: number = flyTailDelayMs + flyTailDurMs + 16;
   return {
     scrimStartAlpha: themeDark ? 0.26 : 0.13,
     pageExitDurMs: Math.max(95, Math.round(dur * 0.62)),
     overlayExitDurMs: Math.max(68, Math.round(dur * 0.38)),
     snapDissolveDelayMs: doDissolve ? Math.max(14, Math.round(dur * 0.08)) : 0,
     snapDissolveDurMs: doDissolve ? Math.max(82, Math.round(dur * 0.46)) : 0,
-    flyTailDelayMs: Math.max(0, Math.round(dur * 0.86)),
-    flyTailDurMs: Math.max(42, Math.round(dur * 0.16)),
-    sourceRevealDelayMs: Math.max(0, Math.round(dur * 0.82)),
+    flyTailDelayMs: flyTailDelayMs,
+    flyTailDurMs: flyTailDurMs,
+    sourceRevealDelayMs: sourceRevealDelayMs,
     leaveDarkBarDelayMs: Math.max(28, Math.round(dur * 0.36)),
     underlayStartScale: 0.972,
     flyerBgColor: resolvePlayerHeroFlyerBg(themeDark),
-    fallbackMs: dur + 320
+    visualSettleMs: visualSettleMs,
+    fallbackMs: Math.max(dur + 320, visualSettleMs + 220)
   };
+}
+
+/**
+ * 判定退场飞行层内实时视频截屏（heroPopSnap）的安全适配模式：
+ * - 小窗归位或视频真实比例与起始舞台存在明显黑边差异（ratioDiff > 1.12，如 9:16 竖屏、4:3、21:9 在 16:9 舞台内）时，
+ *   使用 ImageFit.Contain 与黑底承托实现第 0 帧像素级无跳变衔接，随后在飞行中柔和溶解露出下层 Cover 封面；
+ * - 常规 16:9 横屏视频沿用 flyerFit，避免不必要黑边。
+ */
+export function resolvePlayerHeroPopSnapFit(
+  videoW: number,
+  videoH: number,
+  stageW: number,
+  stageH: number,
+  flyerFit: ImageFit,
+  toPip: boolean
+): ImageFit {
+  if (toPip) {
+    return ImageFit.Contain;
+  }
+  if (!Number.isFinite(videoW) || videoW <= 16 || !Number.isFinite(videoH) || videoH <= 16) {
+    return flyerFit;
+  }
+  if (!Number.isFinite(stageW) || stageW <= 20 || !Number.isFinite(stageH) || stageH <= 20) {
+    return flyerFit;
+  }
+  const vidAspect: number = videoW / videoH;
+  const stageAspect: number = stageW / stageH;
+  const diff: number = Math.max(vidAspect / stageAspect, stageAspect / vidAspect);
+  return diff > 1.12 ? ImageFit.Contain : flyerFit;
+}
+
+/**
+ * 判定舞台内部静止冻结帧图层是否应继续渲染：
+ * - 当独立飞行层（heroFlyActive）已接管退场实播帧飞行时，必须隐藏舞台内重复的静止冻结帧，
+ *   彻底根治顶部残留一帧静止画面慢慢淡出、同时另一份画面飞向首页卡片的双影跳变。
+ */
+export function shouldRenderStagePopSnapOverlay(
+  heroPopFrozen: boolean,
+  hasPopSnap: boolean,
+  audioOnlyMode: boolean,
+  heroFlyActive: boolean
+): boolean {
+  return heroPopFrozen && hasPopSnap && !audioOnlyMode && !heroFlyActive;
+}
+
+/**
+ * 判定播放页/直播间退出（含一镜到底与非一镜到底右滑退场）是否应在 onHidden 阶段延后释放
+ * 窗口方向、深色状态栏、广色域与首页预缓存恢复，避开退场第 0 帧重型窗口 IPC 抢占动画首帧。
+ */
+export function shouldDeferPlayerPopSideEffects(
+  popCommitted: boolean,
+  heroPopDeferTeardown: boolean,
+  heroActive: boolean
+): boolean {
+  return popCommitted && (heroPopDeferTeardown || heroActive);
 }
 
 /**

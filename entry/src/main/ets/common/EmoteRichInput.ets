@@ -24,6 +24,7 @@ import {
 } from './EmoteInputCodec';
 import { Format } from './Format';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
+import { Motion } from './Motion';
 import { StorageKeys } from './StorageKeys';
 import { currentThemePalette } from './ThemeAppearance';
 import { ThemePalette, Tokens } from './Tokens';
@@ -251,6 +252,7 @@ export struct EmoteRichInput {
     this.clearEpoch += 1;
     this.pendingReadyInserts = [];
     KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+    Motion.endTransitionPriority('rich_input_ime');
     if (this.inputController !== undefined && this.bindId > 0) {
       this.inputController.detach(this.bindId);
     }
@@ -1068,6 +1070,7 @@ export struct EmoteRichInput {
       })
       .onFocus(() => {
         KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, true);
+        Motion.beginTransitionPriority('rich_input_ime', 420);
         this.applyTypingStyle();
         if (this.onInputFocus !== undefined) {
           this.onInputFocus();
@@ -1075,6 +1078,7 @@ export struct EmoteRichInput {
       })
       .onBlur(() => {
         KeyboardShortcuts.setTextInputFocused(this.inputFocusToken, false);
+        Motion.beginTransitionPriority('rich_input_ime', 320);
         if (this.onInputBlur !== undefined) {
           this.onInputBlur();
         }

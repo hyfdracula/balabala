@@ -3,6 +3,60 @@ import { VideoDetailModel } from '../../common/Types';
 export const OFFSCREEN_COMMENT_DEFER_MS: number = 380;
 export const VISIBLE_COMMENT_AVATAR_PREFETCH_LIMIT: number = 24;
 export const OFFSCREEN_COMMENT_AVATAR_PREFETCH_LIMIT: number = 8;
+/** 页内切换/返回上一视频时延后 1 帧启动 loadVideoSession 同步重状态清理，避开动画第 0 帧与 35+ @State 突变撞车 */
+export const IN_PLACE_SWITCH_SESSION_DEFER_MS: number = 16;
+/** 返回上一视频时异步捕获当前实播帧用于平滑滑出的紧上限（ms），超限即回退同步封面零卡滞 */
+export const IN_PLACE_SWITCH_SNAP_DEADLINE_MS: number = 24;
+
+export interface PlayerInPlaceSwitchAnimPlan {
+  useSpring: boolean;
+  durationMs: number;
+  visualSettleMs: number;
+  fallbackMs: number;
+  panelStartOpacity: number;
+  panelStartTx: number;
+  panelStartTy: number;
+  stageOutEndTx: number;
+  stageInStartTx: number;
+}
+
+/**
+ * 计算播放页内切换推荐视频与返回上一视频（popVideoHistory）的零 SaveLayer 纯 GPU 过渡编排：
+ * - 灵动档使用 springMotion（不混传 duration 避免被忽略后被短定时器中途斩断），并通过 visualSettleMs 精准收敛不可见尾段；
+ * - 信息面板保持 opacity=1.0 纯位移滑入（零整半屏离屏 SaveLayer FBO 分配与暗闪）；
+ * - 经典档沿用确定性 duration 贝塞尔曲线，严格尊重全局动画速度与档位。
+ */
+export function resolvePlayerInPlaceSwitchAnimPlan(
+  hasFlyer: boolean,
+  isBack: boolean,
+  nominalMs: number,
+  useSpring: boolean
+): PlayerInPlaceSwitchAnimPlan {
+  const safeDur: number = Number.isFinite(nominalMs) && nominalMs > 60 ? Math.round(nominalMs) : (hasFlyer ? 330 : 285);
+  const visualSettleMs: number = useSpring
+    ? Math.max(safeDur, Math.round(safeDur * 1.12))
+    : safeDur;
+  const fallbackMs: number = visualSettleMs + 160;
+  return {
+    useSpring: useSpring,
+    durationMs: safeDur,
+    visualSettleMs: visualSettleMs,
+    fallbackMs: fallbackMs,
+    panelStartOpacity: 1.0,
+    panelStartTx: hasFlyer ? 0 : (isBack ? -24 : 24),
+    panelStartTy: hasFlyer ? 20 : 0,
+    stageOutEndTx: isBack ? 32 : -26,
+    stageInStartTx: isBack ? -18 : 18
+  };
+}
+
+/** 判定返回上一视频时是否应将 loadVideoSession 的同步重状态清理延后 1 帧，避免与切换动画首帧抢占主线程 */
+export function shouldDeferSessionLoadForInPlaceSwitch(
+  inPlaceSwitchRunning: boolean,
+  reduceMotion: boolean
+): boolean {
+  return inPlaceSwitchRunning && !reduceMotion;
+}
 
 export interface HistoryDetailReuseInput {
   targetBvid: string;

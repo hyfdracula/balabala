@@ -842,18 +842,19 @@ export class SafeArea {
     }
   }
 
-  /** 退出播放页仅隐藏顶部状态栏作用域：若全屏与其他沉浸作用域均已退出，则恢复顶部状态栏与安全区 */
+  /** 退出播放页仅隐藏顶部状态栏作用域：仅当本 token 确实处于隐藏态（或全量兜底清空）时才触发窗口 IPC 恢复顶部状态栏与安全区 */
   static leaveStatusBarHidden(token: string): void {
-    if (token !== '') {
-      SafeArea.statusBarHiddenTokens.delete(token);
-    }
+    const hadToken: boolean = token !== '' ? SafeArea.statusBarHiddenTokens.delete(token) : true;
     const statusOnlyActive: boolean = SafeArea.statusBarHiddenTokens.size > 0;
     if (AppStorage.get<boolean>('playerStatusBarHiddenActive') !== statusOnlyActive) {
       AppStorage.setOrCreate('playerStatusBarHiddenActive', statusOnlyActive);
     }
+    const stillHideStatus: boolean = SafeArea.shouldHideStatusBar();
+    if (!hadToken) {
+      return;
+    }
     if (SafeArea.mainWin !== null) {
       const win: window.Window = SafeArea.mainWin;
-      const stillHideStatus: boolean = SafeArea.shouldHideStatusBar();
       void SafeArea.syncActiveSystemBarVisibility(win, false).then(() => {
         if (!stillHideStatus && !SafeArea.shouldHideStatusBar() && SafeArea.mainWin === win) {
           SafeArea.refreshInsets(win, true);
@@ -877,14 +878,15 @@ export class SafeArea {
     }
   }
 
-  /** 退出纯净沉浸系统栏隐藏作用域：仅当全屏播放与其他沉浸作用域均已退出时恢复系统栏（若播放页开启隐藏状态栏则保持仅藏顶栏） */
+  /** 退出纯净沉浸系统栏隐藏作用域：仅当本 token 确实处于隐藏态（或全量兜底清空）且无其余隐藏作用域时才恢复系统栏，避免普通退页触发冗余窗口 IPC */
   static leaveImmersiveBars(token: string): void {
-    if (token !== '') {
-      SafeArea.immersiveBarTokens.delete(token);
-    }
+    const hadToken: boolean = token !== '' ? SafeArea.immersiveBarTokens.delete(token) : true;
     const stillHiddenAll: boolean = SafeArea.shouldHideSystemBars();
     if (AppStorage.get<boolean>('immersiveBarsActive') !== (SafeArea.immersiveBarTokens.size > 0)) {
       AppStorage.setOrCreate('immersiveBarsActive', SafeArea.immersiveBarTokens.size > 0);
+    }
+    if (!hadToken && !stillHiddenAll) {
+      return;
     }
     if (!stillHiddenAll && SafeArea.mainWin !== null) {
       const win: window.Window = SafeArea.mainWin;

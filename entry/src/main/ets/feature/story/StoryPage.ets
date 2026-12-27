@@ -227,6 +227,7 @@ import {
   StoryCardFlyerPlan,
   StoryHeroFlyModel,
   StoryHeroFlyOverlay,
+  resolveStoryCardPopVisualSettleMs,
   runStoryCardPopAnim,
   runStoryCardPushAnim,
   runStoryOrbPopAnim,
@@ -237,8 +238,14 @@ import {
   storyComputeSlideShiftUp,
   storyResolveHeroEntryMatchKey,
   storyResolveSlideCoverFit,
+  storyShouldRenderStagePopSnapOverlay,
   storyShouldUseCardHeroTransition
 } from './StoryHeroTransition';
+import {
+  HeroPopSurfaceSnapPolicy,
+  resolveHeroPopSurfaceSnapPolicy,
+  resolvePlayerHeroPopSnapFit
+} from '../player/PlayerHeroTransitionPolicy';
 import {
   STORY_HISTORY_MIN_WATCH_MS,
   StoryDedupInitialResult,
@@ -304,9 +311,13 @@ import {
 } from '../player/PlayerFsOrientSwitchRules';
 import {
   STORY_COMMENT_DETENT_HALF,
+  StoryCommentDismissChoreography,
   StoryCommentSheetHostState,
   StoryCommentStagePose,
-  storyComputeCommentStagePose
+  storyComputeCommentStagePose,
+  storyResolveCommentDismissChoreography,
+  storyShouldPauseDanmakuForCommentSheet,
+  storyShouldPauseTimeSyncForCommentSheet
 } from './StoryCommentMotion';
 import { StoryCommentSheetController, StoryCommentSheetView } from './StoryCommentSheet';
 import {
@@ -487,6 +498,9 @@ export struct StoryPage {
   @State private commentStageScale: number = 1;
   @State private commentStageTy: number = 0;
   @State private commentChromeOpacity: number = 1;
+  @State private commentStageTransitioning: boolean = false;
+  private storyPopDeferTeardown: boolean = false;
+  private storyPopCleanupDone: boolean = false;
   private commentSheetMounted: boolean = false;
   private commentHost: StoryCommentSheetHostState = new StoryCommentSheetHostState();
   private commentSheetOptsCache: SheetOptions | null = null;
@@ -2059,7 +2073,7 @@ export struct StoryPage {
     }
   }
 
-  private silenceAllSlots(stopping: boolean): void {
+  private silenceAllSlots(stopping: boolean, deferBgTaskStop: boolean = false): void {
     this.slots.forEach((slot: StoryPlayerSlot) => {
       slot.wantPlay = false;
       if (slot.vrCtrl !== null) {
@@ -2069,14 +2083,14 @@ export struct StoryPage {
         slot.colorCtrl.setPaused(true);
       }
       slot.ctrl.setAvSessionEnabled(false);
-      slot.ctrl.silenceAndPauseNow(stopping);
+      slot.ctrl.silenceAndPauseNow(stopping, true, deferBgTaskStop);
       if (!stopping && slot.loadState === 'playing') {
         slot.loadState = 'paused';
       }
     });
   }
 
-  private releaseAllSlots(): void {
+  private releaseAllSlots(deferNativeRelease: boolean = false): void {
     const list: StoryPlayerSlot[] = [];
     this.slots.forEach((slot: StoryPlayerSlot) => {
       list.push(slot);
@@ -2094,7 +2108,14 @@ export struct StoryPage {
       this.detachSlotColor(s);
       s.ctrl.setAvSessionEnabled(false);
       s.ctrl.silenceAndPauseNow(true);
-      void s.ctrl.release();
+      if (deferNativeRelease) {
+        const ctrlRef: AvPlayerController = s.ctrl;
+        setTimeout(() => {
+          void ctrlRef.release();
+        }, 24);
+      } else {
+        void s.ctrl.release();
+      }
     }
   }
 
@@ -2200,8 +2221,14 @@ export struct StoryPage {
               this.checkStorySponsorAtMs(ms, false);
             }
           }
-          // 旋转或一镜到底转场窗口内暂停 10Hz @State currentMs 刷新，避免与系统旋转动画抢占主线程；落定后自动补齐
-          if (this.heroActive || this.windowRotating || SafeArea.isRotationInProgress()) {
+          // 旋转、评论抽屉开合/展示或退场转场窗口内暂停 10Hz @State currentMs 刷新，避免抢占主线程；落定后自动补齐
+          if (
+            this.heroActive ||
+            this.windowRotating ||
+            SafeArea.isRotationInProgress() ||
+            this.popCommitted ||
+            storyShouldPauseTimeSyncForCommentSheet(this.commentSheetOpen, this.commentStageTransitioning)
+          ) {
             return;
           }
           if (!this.isSeeking && !this.isPanSeeking) {
@@ -4353,12 +4380,24 @@ export struct StoryPage {
     return this.isSquareOrWideCommentMode();
   }
 
+  private syncCurrentMsAfterCommentSettle(): void {
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    if (active !== null && !this.isSeeking && !this.isPanSeeking && active.currentMs >= 0) {
+      this.lastUiTimeSyncTs = Date.now();
+      if (this.currentMs !== active.currentMs) {
+        this.currentMs = active.currentMs;
+      }
+    }
+  }
+
   private syncStoryCommentStagePose(open: boolean, expandedFull: boolean, animate: boolean): void {
+    this.commentHost.clearStageTimers();
     const cur: VideoCardItem | null = this.currentItem();
     const stageW: number = this.storyViewportWidth();
     const stageH: number = this.storyViewportHeight();
     const box: VideoRenderBox | null = cur !== null ? this.slideRenderBox(cur, this.slotVisualRev) : null;
     const shiftUp: number = cur !== null ? this.slideShiftUp(cur, this.slotVisualRev) : 0;
+    const isFlagship: boolean = Motion.isFlagship();
     const pose: StoryCommentStagePose = storyComputeCommentStagePose({
       commentOpen: open,
       expandedFull: expandedFull,
@@ -4370,7 +4409,7 @@ export struct StoryPage {
       baseShiftUp: shiftUp,
       isSquareOrWide: this.isSquareOrWideCommentMode(),
       isVrActive: this.activeSlideVrOn,
-      isFlagshipMotion: Motion.isFlagship()
+      isFlagshipMotion: isFlagship
     });
     const applyPose = (): void => {
       this.commentStageScale = pose.scale;
@@ -4378,13 +4417,72 @@ export struct StoryPage {
       this.commentChromeOpacity = pose.chromeOpacity;
     };
     if (animate && !this.pageDisposed && !this.windowRotating) {
+      if (!open) {
+        const closeBaseMs: number = Motion.scaleDuration(isFlagship ? 250 : 200, undefined, 75);
+        const choreo: StoryCommentDismissChoreography = storyResolveCommentDismissChoreography(closeBaseMs, isFlagship);
+        Motion.beginTransitionPriority('story_comment_sheet', choreo.stageSettleMs + 60);
+        this.commentStageTransitioning = true;
+        try {
+          this.getUIContext().animateTo(Motion.sheetCloseAnim(), () => {
+            this.commentStageScale = pose.scale;
+            this.commentStageTy = pose.translateY;
+          });
+        } catch (_e) {
+          this.commentStageScale = pose.scale;
+          this.commentStageTy = pose.translateY;
+        }
+        this.commentHost.scheduleChromeRestore(choreo.chromeRestoreDelayMs, () => {
+          if (this.pageDisposed || this.commentSheetOpen) {
+            return;
+          }
+          try {
+            this.getUIContext().animateTo({
+              duration: choreo.chromeRestoreDurationMs,
+              curve: Motion.smoothDecelFor(),
+              expectedFrameRateRange: Motion.highPriorityFrameRate()
+            }, () => {
+              this.commentChromeOpacity = pose.chromeOpacity;
+            });
+          } catch (_ce) {
+            this.commentChromeOpacity = pose.chromeOpacity;
+          }
+        });
+        this.commentHost.scheduleStageSettle(choreo.stageSettleMs, () => {
+          if (this.pageDisposed) {
+            return;
+          }
+          if (!this.commentSheetOpen) {
+            this.commentChromeOpacity = pose.chromeOpacity;
+          }
+          this.commentStageTransitioning = false;
+          this.syncCurrentMsAfterCommentSettle();
+          Motion.endTransitionPriority('story_comment_sheet');
+        });
+        return;
+      }
+      const openHoldMs: number = Motion.scaleDuration(isFlagship ? 340 : 240, undefined, 100);
+      Motion.beginTransitionPriority('story_comment_sheet', openHoldMs + 80);
+      this.commentStageTransitioning = true;
       try {
-        this.getUIContext().animateTo(open ? Motion.sheetOpenAnim() : Motion.sheetCloseAnim(), applyPose);
+        this.getUIContext().animateTo(Motion.sheetOpenAnim(), applyPose);
+        this.commentHost.scheduleStageSettle(openHoldMs, () => {
+          if (!this.pageDisposed) {
+            this.commentStageTransitioning = false;
+            Motion.endTransitionPriority('story_comment_sheet');
+          }
+        });
         return;
       } catch (_e) {
+        this.commentStageTransitioning = false;
+        Motion.endTransitionPriority('story_comment_sheet');
       }
     }
     applyPose();
+    if (!open) {
+      this.commentStageTransitioning = false;
+      this.syncCurrentMsAfterCommentSettle();
+      Motion.endTransitionPriority('story_comment_sheet');
+    }
   }
 
   private finalizeStoryCommentFallback(): void {
@@ -5077,13 +5175,55 @@ export struct StoryPage {
     }
   }
 
+  private cleanupDeferredStoryPopSideEffects(deferDiskAndRelease: boolean = true): void {
+    if (!this.popCommitted || this.storyPopCleanupDone) {
+      return;
+    }
+    this.storyPopCleanupDone = true;
+    this.storyPopDeferTeardown = false;
+    this.releaseHeroPopSnap();
+    if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+      HeroTransition.unregisterStory(this.navDestId, this.heroHandlerObj);
+    }
+    SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+    SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
+    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+    this.releaseAllSlots(deferDiskAndRelease);
+    if (deferDiskAndRelease) {
+      setTimeout(() => {
+        PrefsStore.flushLocalHistoryNow();
+        PrefsStore.flushRecentSeenImmediate();
+      }, 32);
+    } else {
+      PrefsStore.flushLocalHistoryNow();
+      PrefsStore.flushRecentSeenImmediate();
+    }
+  }
+
+  /** 统一标记 Story 返回退场延迟释放态（供顶栏返回、键盘返回与系统侧滑返回三端共用，零首帧窗口 IPC） */
+  private armStoryPopDeferOnLeave(unlockScreen: boolean): void {
+    this.publishReturnProgressToPlayerIfNeeded();
+    this.popCommitted = true;
+    this.storyPopDeferTeardown = true;
+    this.storyPopCleanupDone = false;
+    this.pageActive = false;
+    if (unlockScreen) {
+      this.setStoryScreenLocked(false, false);
+    }
+    this.clearPendingNextPrefetch();
+  }
+
   private triggerPopWithVisualPrep(hadPushInFlight: boolean, skipSilence: boolean = false): void {
+    this.storyPopDeferTeardown = true;
+    this.storyPopCleanupDone = false;
     const commitPop = (): void => {
       if (this.pageDisposed) {
         return;
       }
       if (!skipSilence) {
-        this.silenceAllSlots(true);
+        this.silenceAllSlots(true, true);
       }
       if (hadPushInFlight) {
         this.heroDeferredPopTimer = setTimeout(() => {
@@ -5097,11 +5237,19 @@ export struct StoryPage {
       }
     };
     if (this.canHeroPopToCard()) {
-      if (this.currentResolvedStoryCover() !== '') {
+      const active: StoryPlayerSlot | null = this.activeSlot();
+      const snapPolicy: HeroPopSurfaceSnapPolicy = resolveHeroPopSurfaceSnapPolicy(
+        false,
+        active !== null && active.firstFrameReady,
+        false,
+        active !== null && active.surfaceId !== ''
+      );
+      if (snapPolicy.shouldCapture) {
+        this.prepareHeroPopVisualsAsync(commitPop);
+      } else {
+        this.releaseHeroPopSnap();
         this.heroPopFrozen = true;
         commitPop();
-      } else {
-        this.prepareHeroPopVisualsAsync(commitPop);
       }
       return;
     }
@@ -5393,16 +5541,21 @@ export struct StoryPage {
           const plan: StoryCardFlyerPlan = storyComputeCardFlyerPlan(targetRect, targetRadius, startRect);
           const coverSrc: string = this.currentResolvedStoryCover();
           const closeDurMs: number = HeroTransition.playerCloseDuration(false);
+          const hasLiveSnap: boolean = this.heroPopSnap !== null;
+          const dims: number[] = curItem !== null ? this.slideEffectiveDims(curItem, this.slotVisualRev) : [0, 0];
+          const snapFit: ImageFit = resolvePlayerHeroPopSnapFit(
+            dims[0], dims[1], startRect.width, startRect.height, plan.fit, false
+          );
           HeroTransition.setSourceNodeHidden(cardSnap.nodeId, true);
 
           this.flushStartFrame(() => {
             HeroTransition.applyActiveUnderlayScale(0.972);
             this.resetHeroShellFullWindow(winW, winH, 0.26, 1, 1);
-            this.heroFly.armCardPopStart(coverSrc, startRect, plan, COVER_MEMORY_READY.has(coverSrc));
+            this.heroFly.armCardPopStart(coverSrc, startRect, plan, COVER_MEMORY_READY.has(coverSrc), hasLiveSnap, snapFit);
             this.heroActive = true;
           });
 
-          this.scheduleHeroPhaseTimer(Math.max(0, Math.round(closeDurMs * 0.82)), () => {
+          this.scheduleHeroPhaseTimer(Math.max(0, Math.round(closeDurMs * 0.85)), () => {
             HeroTransition.clearHiddenSourceNode();
           });
           this.scheduleHeroPhaseTimer(Math.max(28, Math.round(closeDurMs * 0.36)), () => {
@@ -5415,8 +5568,14 @@ export struct StoryPage {
             setScrim: (a: number) => { this.heroScrimAlpha = a; },
             hideContent: () => { this.heroContentOpacity = 0; this.heroContentScale = 1; },
             onDone: () => { done(); }
-          });
+          }, hasLiveSnap);
           if (!finished) {
+            if (Motion.isFlagship()) {
+              this.heroVisualSettleTimer = setTimeout(() => {
+                this.heroVisualSettleTimer = -1;
+                done();
+              }, resolveStoryCardPopVisualSettleMs(closeDurMs));
+            }
             this.heroFallbackTimer = setTimeout(() => {
               this.heroFallbackTimer = -1;
               done();
@@ -5471,6 +5630,8 @@ export struct StoryPage {
         if (ok === false && this.isStillTopDestination() && !this.pageDisposed) {
           SafeArea.enterDarkSurface(this.darkBarToken);
           this.popCommitted = false;
+          this.storyPopDeferTeardown = false;
+          this.storyPopCleanupDone = false;
           this.heroPopFrozen = false;
           this.pageActive = true;
           this.releaseHeroPopSnap();
@@ -5483,14 +5644,7 @@ export struct StoryPage {
         this.heroFly.opacity = 0;
         this.heroFly.active = false;
         if (this.popCommitted) {
-          if (this.navDestId !== '' || this.heroHandlerObj !== null) {
-            HeroTransition.unregisterStory(this.navDestId, this.heroHandlerObj);
-          }
-          SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-          SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
-          SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-          SafeArea.leaveWideGamut(this.wideGamutToken);
-          SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+          this.cleanupDeferredStoryPopSideEffects(true);
         }
       }
     };
@@ -5711,8 +5865,10 @@ export struct StoryPage {
         BiliFeedApi.getStoryLastSeedAid()
       );
     }
-    PrefsStore.flushLocalHistoryNow();
-    PrefsStore.flushRecentSeenImmediate();
+    if (!this.storyPopCleanupDone) {
+      PrefsStore.flushLocalHistoryNow();
+      PrefsStore.flushRecentSeenImmediate();
+    }
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.pageActive = false;
     this.pageDisposed = true;
@@ -5723,6 +5879,10 @@ export struct StoryPage {
     }
     this.pageTrans.unbind();
     Motion.endTransitionPriority('story_swiper');
+    Motion.endTransitionPriority('story_comment_sheet');
+    Motion.endTransitionPriority('story_comment_ime');
+    this.commentStageTransitioning = false;
+    this.storyPopDeferTeardown = false;
     this.capturingVideoFrame = false;
     this.clearCaptureSheetTimer();
     this.clearHeroTimers();
@@ -5757,14 +5917,16 @@ export struct StoryPage {
     this.clearPendingNextPrefetch();
     this.pendingAdvanceAfterDislikeIdx = -1;
     this.sessionSeq += 1;
-    SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-    SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
-    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-    SafeArea.leaveWideGamut(this.wideGamutToken);
-    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+    if (!this.storyPopCleanupDone) {
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+      SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+    }
     BiliDanmakuApi.clearSegmentCache();
     PlayerInstanceHandoff.clearPlayerToStory(true);
-    this.releaseAllSlots();
+    this.releaseAllSlots(true);
   }
 
   private async loadMoreFeed(anchorAid: number, anchorBvid: string = '', blendRelated: boolean = false, retryCount: number = 0): Promise<void> {
@@ -7378,12 +7540,7 @@ export struct StoryPage {
           if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
             return;
           }
-          this.publishReturnProgressToPlayerIfNeeded();
-          this.popCommitted = true;
-          this.pageActive = false;
-          SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-          SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-          this.clearPendingNextPrefetch();
+          this.armStoryPopDeferOnLeave(false);
           this.triggerPopWithVisualPrep(hadPushInFlight);
         })
 
@@ -8185,8 +8342,8 @@ export struct StoryPage {
                       .backgroundColor('#000000')
                   }
 
-                  if (this.heroPopFrozen && idx === this.currentIndex && this.heroPopSnap !== null) {
-                    Image(this.heroPopSnap)
+                  if (storyShouldRenderStagePopSnapOverlay(this.heroPopFrozen, idx === this.currentIndex, this.heroPopSnap !== null, this.heroFly.active)) {
+                    Image(this.heroPopSnap!)
                       .width(this.slideRenderBox(item, this.slotVisualRev).w)
                       .height(this.slideRenderBox(item, this.slotVisualRev).h)
                       .objectFit(ImageFit.Fill)
@@ -8213,7 +8370,8 @@ export struct StoryPage {
                 })) {
                   DanmakuOverlay({
                     isPlaying: this.isPlaying,
-                    pausedForTransition: this.heroActive || this.windowRotating,
+                    pausedForTransition: this.heroActive || this.windowRotating || this.popCommitted ||
+                      storyShouldPauseDanmakuForCommentSheet(this.commentSheetOpen, this.commentStageTransitioning),
                     dmEnabled: storyIsDanmakuOverlayEnabled({
                       storyDanmakuOn: this.storyDanmakuOn,
                       pureImmersiveMode: this.pureImmersiveMode,
@@ -9551,6 +9709,11 @@ export struct StoryPage {
     .backgroundColor(Color.Transparent)
     .onReady((ctx: NavDestinationContext) => {
       this.pageTrans.bind(ctx);
+      this.pageTrans.setTransitionLifecycle(null, (isPush: boolean) => {
+        if (!isPush && this.popCommitted && !this.pageDisposed && !this.isStillTopDestination()) {
+          this.cleanupDeferredStoryPopSideEffects(true);
+        }
+      });
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       this.willDisappearPending = false;
@@ -9582,6 +9745,11 @@ export struct StoryPage {
       this.returnBridgePublished = false;
       this.appBackgrounded = false;
       this.pageActive = true;
+      if (this.popCommitted) {
+        this.popCommitted = false;
+        this.storyPopDeferTeardown = false;
+        this.storyPopCleanupDone = false;
+      }
       this.handedOffToDetailItemId = '';
       if (!this.commentSheetOpen && !this.commentHost.dismissing &&
         (this.commentStageScale !== 1 || this.commentStageTy !== 0 || this.commentChromeOpacity !== 1)) {
@@ -9847,18 +10015,12 @@ export struct StoryPage {
         if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
           return true;
         }
-        this.publishReturnProgressToPlayerIfNeeded();
-        this.popCommitted = true;
-        this.pageActive = false;
-        this.setStoryScreenLocked(false, false);
-        SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-        this.clearPendingNextPrefetch();
+        this.armStoryPopDeferOnLeave(true);
         if (this.canHeroPop()) {
           this.triggerPopWithVisualPrep(hadPushInFlight);
           return true;
         }
-        this.silenceAllSlots(true);
+        this.silenceAllSlots(true, true);
         if (hadPushInFlight) {
           this.heroDeferredPopTimer = setTimeout(() => {
             this.heroDeferredPopTimer = -1;
@@ -9880,13 +10042,16 @@ export struct StoryPage {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
         return;
       }
-      this.reportActiveStoryHeartbeat(false, false);
-      PrefsStore.flushLocalHistoryNow();
       const isNavTransition: boolean = reason === VisibilityChangeReason.TRANSITION;
       const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
         (!isNavTransition && AvPlayerController.isAppInBackground()) ||
         (!isNavTransition && !this.willDisappearPending && this.isStillTopDestination()) ||
         (reason === undefined && !navWillHide && !this.willDisappearPending);
+      const deferForStoryPop: boolean = !isAppBackground && this.popCommitted && (this.storyPopDeferTeardown || this.heroActive);
+      this.reportActiveStoryHeartbeat(false, false);
+      if (!deferForStoryPop) {
+        PrefsStore.flushLocalHistoryNow();
+      }
       if (isAppBackground) {
         PrefsStore.flushRecentSeenImmediate();
         this.appBackgrounded = true;
@@ -9934,14 +10099,13 @@ export struct StoryPage {
         }
         return;
       }
-      PrefsStore.flushRecentSeenImmediate();
+      if (!deferForStoryPop) {
+        PrefsStore.flushRecentSeenImmediate();
+      }
       AppStorage.setOrCreate('activeContinuePlay', undefined);
       this.needsRelationResyncOnShow = true;
       this.pageActive = false;
       this.setStoryScreenLocked(false, false);
-      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearSingleTapTimer();
       this.seekHaptics.reset();
       this.resetTwoFingerImmersiveState();
@@ -9950,6 +10114,14 @@ export struct StoryPage {
       this.clearStallWatchdog();
       this.clearPendingNextPrefetch();
       this.pendingAdvanceAfterDislikeIdx = -1;
+      if (deferForStoryPop) {
+        // 竖屏退场动画（一镜到底或右滑退场）在途：将同步磁盘落盘、窗口方向/状态栏/广色域 IPC 与底层释放延后至退场落定后执行，
+        // 彻底消除侧滑返回首帧同步磁盘 I/O + 5 连窗口 IPC 导致的严重掉帧。
+        return;
+      }
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       const coveringStoryChild: string = !this.willDisappearPending
@@ -10069,18 +10241,12 @@ export struct StoryPage {
       if (this.bgListenCtrl.tryHandoffOnLeave(hadPushInFlight)) {
         return true;
       }
-      this.publishReturnProgressToPlayerIfNeeded();
-      this.popCommitted = true;
-      this.pageActive = false;
-      this.setStoryScreenLocked(false, false);
-      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-      this.clearPendingNextPrefetch();
+      this.armStoryPopDeferOnLeave(true);
       if (this.canHeroPop()) {
         this.triggerPopWithVisualPrep(hadPushInFlight);
         return true;
       }
-      this.silenceAllSlots(true);
+      this.silenceAllSlots(true, true);
       if (hadPushInFlight) {
         this.heroDeferredPopTimer = setTimeout(() => {
           this.heroDeferredPopTimer = -1;

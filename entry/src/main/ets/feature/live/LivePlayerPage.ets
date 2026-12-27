@@ -52,6 +52,7 @@ import {
   playerShouldEnterLandscapeFsOnAppear,
   playerShouldPreserveLandscapeOnPageExit
 } from '../player/PlayerLandscapeDeskRules';
+import { shouldDeferPlayerPopSideEffects } from '../player/PlayerHeroTransitionPolicy';
 import {
   INTRO_TITLE_LONG_PRESS_DURATION_MS,
   resolveIntroTitleCopyText,
@@ -534,6 +535,8 @@ export struct LivePlayerPage {
   private initialOnShownCompleted: boolean = false;
   private deferredPostPushShownSync: boolean = false;
   private popCommitted: boolean = false;
+  private livePopDeferTeardown: boolean = false;
+  private livePopCleanupDone: boolean = false;
   private exitingToMiniWindow: boolean = false;
   private ownStackIndex: number = -1;
   private willHideNavPending: boolean = false;
@@ -3956,7 +3959,12 @@ export struct LivePlayerPage {
       });
       if (fsBackAction === 'pop_preserve_landscape') {
         this.popCommitted = true;
+        this.livePopDeferTeardown = true;
+        this.livePopCleanupDone = false;
         this.pageActive = false;
+        if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+          this.avCtrl.silenceAndPauseNow(true, true, true);
+        }
         void this.pipCtrl.teardownForExit('live_back_preserve_land');
         this.stack.pop();
         return true;
@@ -3965,7 +3973,12 @@ export struct LivePlayerPage {
       return true;
     }
     this.popCommitted = true;
+    this.livePopDeferTeardown = true;
+    this.livePopCleanupDone = false;
     this.pageActive = false;
+    if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+      this.avCtrl.silenceAndPauseNow(true, true, true);
+    }
     void this.pipCtrl.teardownForExit('live_back');
     this.volCtrl.unmountPanel();
     this.stack.pop();
@@ -4006,6 +4019,48 @@ export struct LivePlayerPage {
     }
   }
 
+  private cleanupDeferredLivePopSideEffects(): void {
+    if (!this.popCommitted || this.livePopCleanupDone) {
+      return;
+    }
+    this.livePopCleanupDone = true;
+    this.livePopDeferTeardown = false;
+    if (this.liveWs !== null) {
+      this.liveWs.disconnect();
+      this.liveWs = null;
+    }
+    if (!this.exitingToMiniWindow && this.avCtrl !== null) {
+      const ctrl: AvPlayerController = this.avCtrl;
+      this.avCtrl = null;
+      ctrl.setPipStateListener(null);
+      ctrl.setPipVisibilityListener(null);
+      if (!ctrl.isDisposed()) {
+        ctrl.silenceAndPauseNow(true);
+      }
+      PlayerSessionScope.scheduleDetached(24, () => {
+        void ctrl.release();
+      });
+    }
+    AppStorage.setOrCreate('playerRouteActive', false);
+    AppStorage.setOrCreate('playerFullscreenActive', false);
+    SafeArea.stopGravityRotationWatch(this.playerOrientToken);
+    SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+    if (!SafeArea.isPlayerOrientationManaged()) {
+      PlayerSessionScope.scheduleDetached(48, () => {
+        HomeRcmdCache.onPlayerRouteExited();
+      });
+    }
+    if (this.isFullscreen) {
+      this.exitFullscreenForPageLeave(true);
+    } else {
+      void SafeArea.releasePlayerPortraitLock();
+    }
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
+    SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
+    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
+  }
+
   private teardownLiveResources(): void {
     this.pipCtrl.resetForDispose();
     this.dmHitBridge.setMirror(null);
@@ -4019,7 +4074,9 @@ export struct LivePlayerPage {
     this.colorCapUnsub();
     this.colorCapUnsub = () => {};
     this.colorHost.dispose();
-    SafeArea.leaveWideGamut(this.wideGamutToken);
+    if (!this.livePopCleanupDone) {
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    }
     this.liveDanmakuBatch = [];
     this.liveDanmakus = [];
     this.liveSuperChats = [];
@@ -4042,8 +4099,12 @@ export struct LivePlayerPage {
       this.avCtrl = null;
       ctrl.setPipStateListener(null);
       ctrl.setPipVisibilityListener(null);
-      ctrl.silenceAndPauseNow(true);
-      void ctrl.release();
+      if (!ctrl.isDisposed()) {
+        ctrl.silenceAndPauseNow(true);
+      }
+      PlayerSessionScope.scheduleDetached(24, () => {
+        void ctrl.release();
+      });
     }
     KeyboardShortcuts.unregisterPlayerActionHandler(this.shortcutToken);
     KeyboardShortcuts.unregisterBackHandler(this.shortcutToken);
@@ -4051,18 +4112,20 @@ export struct LivePlayerPage {
     void SafeArea.setScreenBrightness(-1);
     AppStorage.setOrCreate('playerRouteActive', false);
     AppStorage.setOrCreate('playerFullscreenActive', false);
-    SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
-    if (!SafeArea.isPlayerOrientationManaged()) {
-      HomeRcmdCache.onPlayerRouteExited();
+    if (!this.livePopCleanupDone) {
+      SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+      if (!SafeArea.isPlayerOrientationManaged()) {
+        HomeRcmdCache.onPlayerRouteExited();
+      }
+      if (this.isFullscreen) {
+        this.exitFullscreenForPageLeave(true);
+      } else {
+        void SafeArea.releasePlayerPortraitLock();
+      }
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+      SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
+      SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     }
-    if (this.isFullscreen) {
-      this.exitFullscreenForPageLeave(true);
-    } else {
-      void SafeArea.releasePlayerPortraitLock();
-    }
-    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-    SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
-    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
   }
 
   private exitFullscreenForPageLeave(restoreAutoRotate: boolean): void {
@@ -4310,6 +4373,11 @@ export struct LivePlayerPage {
       },
       onSettled: (): void => {
         this.onLiveNavPushSettled();
+      },
+      onPopSettled: (): void => {
+        if (this.popCommitted && !this.pageDisposed && !this.isStillTopDestination()) {
+          this.cleanupDeferredLivePopSideEffects();
+        }
       },
       isDisposedOrPopped: (): boolean => this.pageDisposed || this.popCommitted
     };
@@ -5371,7 +5439,7 @@ export struct LivePlayerPage {
             DanmakuOverlay({
               isLive: true,
               isPlaying: this.isPlaying || this.liveWsConnected,
-              pausedForTransition: this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating,
+              pausedForTransition: this.navPushTransitionActive || this.isOrientationTransitioning || this.windowRotating || this.popCommitted,
               dmEnabled: this.danmakuOn && !this.audioOnlyMode,
               seekRevision: 0,
               opacityLevel: this.dmPrefs.opacity,
@@ -6326,6 +6394,11 @@ export struct LivePlayerPage {
       this.willHideNavPending = false;
       this.willDisappearPending = false;
       this.pageActive = true;
+      if (this.popCommitted && !this.exitingToMiniWindow) {
+        this.popCommitted = false;
+        this.livePopDeferTeardown = false;
+        this.livePopCleanupDone = false;
+      }
       this.pipCtrl.onShown();
       this.resetTransientGestureState();
       if (!this.initialOnShownCompleted && this.navPushTransitionActive) {
@@ -6426,14 +6499,21 @@ export struct LivePlayerPage {
       this.modalBlockedOrientFlip = false;
       this.clearPendingFullscreenTimers();
       this.colorHost.setPausedIfActive(true);
-      SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
-      if (!SafeArea.isPlayerOrientationManaged()) {
-        HomeRcmdCache.onPlayerRouteExited();
+      const deferForLivePop: boolean = shouldDeferPlayerPopSideEffects(
+        this.popCommitted,
+        this.livePopDeferTeardown,
+        false
+      );
+      if (!deferForLivePop) {
+        SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+        if (!SafeArea.isPlayerOrientationManaged()) {
+          HomeRcmdCache.onPlayerRouteExited();
+        }
+        void SafeArea.releasePlayerPortraitLock();
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+        SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
+        SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       }
-      void SafeArea.releasePlayerPortraitLock();
-      SafeArea.leaveWideGamut(this.wideGamutToken);
-      SafeArea.leaveStatusBarHidden(this.statusBarHiddenToken);
-      SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       this.syncKeepScreenOn(false);
       this.syncFsStatusTimer();
       this.pipCtrl.onHiddenByNavigation(this.willDisappearPending || this.popCommitted);

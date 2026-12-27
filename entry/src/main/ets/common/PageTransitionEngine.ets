@@ -649,8 +649,19 @@ export class PageTransitionEngine {
 
             if (darkPopSurface) {
               // 深色视频舞台页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零活跃 XComponent Alpha 离屏混叠闪黑），
-              // 底层首页同步平滑归位，彻底消除关闭一镜到底或页内切视频后返回时的闪黑硬切。
+              // 底层首页同步平滑归位；灵动档弹簧截断不可见亚像素尾段（~1.22x 标称时长即刻收口），避免退回首页后触控空等 200ms+。
               if (stepSpec.useSpring) {
+                const darkPopSettleMs: number = Math.min(
+                  stepSpec.fallbackMs,
+                  Math.max(stepSpec.nominalMs + 48, Math.round(stepSpec.nominalMs * 1.22))
+                );
+                if (PageTransitionEngine.activeTimer >= 0) {
+                  clearTimeout(PageTransitionEngine.activeTimer);
+                }
+                PageTransitionEngine.activeTimer = setTimeout(() => {
+                  PageTransitionEngine.activeTimer = -1;
+                  finalize(false, true);
+                }, darkPopSettleMs);
                 uiCtx.animateTo({
                   curve: Motion.navPagePushSlideCurve(speed, mode, true),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),

@@ -366,6 +366,7 @@ export interface NavPushGuardHooks {
   cancelGuard: () => void;
   onActiveChange: (active: boolean) => void;
   onSettled: () => void;
+  onPopSettled?: () => void;
   isDisposedOrPopped: () => boolean;
 }
 
@@ -405,6 +406,8 @@ export class NavPushTransitionGuard {
       (isPush: boolean) => {
         if (isPush) {
           this.settle(hooks);
+        } else if (hooks.onPopSettled !== undefined) {
+          hooks.onPopSettled();
         }
       }
     );

@@ -162,6 +162,39 @@ export class StoryCommentSheetHostState {
   pendingReopen: boolean = false;
   private dismissFallbackTimer: number = -1;
   private reopenTimer: number = -1;
+  private chromeRestoreTimer: number = -1;
+  private stageSettleTimer: number = -1;
+
+  clearStageTimers(): void {
+    if (this.chromeRestoreTimer >= 0) {
+      clearTimeout(this.chromeRestoreTimer);
+      this.chromeRestoreTimer = -1;
+    }
+    if (this.stageSettleTimer >= 0) {
+      clearTimeout(this.stageSettleTimer);
+      this.stageSettleTimer = -1;
+    }
+  }
+
+  scheduleChromeRestore(delayMs: number, fn: () => void): void {
+    if (this.chromeRestoreTimer >= 0) {
+      clearTimeout(this.chromeRestoreTimer);
+    }
+    this.chromeRestoreTimer = setTimeout(() => {
+      this.chromeRestoreTimer = -1;
+      fn();
+    }, Math.max(0, delayMs));
+  }
+
+  scheduleStageSettle(delayMs: number, fn: () => void): void {
+    if (this.stageSettleTimer >= 0) {
+      clearTimeout(this.stageSettleTimer);
+    }
+    this.stageSettleTimer = setTimeout(() => {
+      this.stageSettleTimer = -1;
+      fn();
+    }, Math.max(0, delayMs));
+  }
 
   clearTimers(): void {
     if (this.dismissFallbackTimer >= 0) {
@@ -176,6 +209,7 @@ export class StoryCommentSheetHostState {
 
   dispose(): void {
     this.clearTimers();
+    this.clearStageTimers();
     this.pendingReopen = false;
     this.dismissing = false;
   }
@@ -267,6 +301,68 @@ export class StoryCommentSheetHostState {
     }
     return true;
   }
+}
+
+export interface StoryCommentDismissChoreography {
+  stageDurationMs: number;
+  chromeRestoreDelayMs: number;
+  chromeRestoreDurationMs: number;
+  stageSettleMs: number;
+}
+
+/**
+ * 计算竖屏评论抽屉收起（侧滑返回 / 下滑关闭 / 点关闭钮）的两段式视觉编排：
+ * - 第 0 帧仅以纯 GPU scale/translate 归位视频舞台，暂缓恢复 10+ 层半透玻璃 HUD 与弹幕叠加层，
+ *   避免与实时液态玻璃半模态退场叠帧造成 Rosen 离屏合成瓶颈；
+ * - 待半模态滑过中上部视口后（约 36% 时长）柔和淡入顶底控栏与字幕，并在 stageSettleMs 解除弹幕与进度暂停。
+ */
+export function storyResolveCommentDismissChoreography(
+  closeDurationMs: number,
+  isFlagshipMotion: boolean
+): StoryCommentDismissChoreography {
+  const safeDur: number = Number.isFinite(closeDurationMs) && closeDurationMs > 60
+    ? Math.round(closeDurationMs)
+    : (isFlagshipMotion ? 250 : 200);
+  const chromeDelay: number = Math.max(36, Math.min(130, Math.round(safeDur * (isFlagshipMotion ? 0.36 : 0.32))));
+  const chromeDur: number = Math.max(55, Math.round(safeDur * 0.56));
+  const settleMs: number = Math.max(safeDur, chromeDelay + chromeDur) + 24;
+  return {
+    stageDurationMs: safeDur,
+    chromeRestoreDelayMs: chromeDelay,
+    chromeRestoreDurationMs: chromeDur,
+    stageSettleMs: settleMs
+  };
+}
+
+/**
+ * 竖屏评论抽屉打开及开合过渡期间弹幕已完全透明不可见，暂停 60/120Hz DanmakuOverlay 绘制
+ * 可避免后台 Canvas 持续触发液态玻璃重采样并在侧滑返回/键盘升降时抢占主线程。
+ */
+export function storyShouldPauseDanmakuForCommentSheet(
+  commentSheetOpen: boolean,
+  commentStageTransitioning: boolean
+): boolean {
+  return commentSheetOpen || commentStageTransitioning;
+}
+
+/**
+ * 竖屏评论抽屉打开及开合过渡期间底部进度条不可见，暂停 10Hz @State currentMs 刷新，
+ * 消除宿主 10000 行 StoryPage 在键盘升降与侧滑关闭期间的周期性脏检查重绘，收起落定后再一次补齐。
+ */
+export function storyShouldPauseTimeSyncForCommentSheet(
+  commentSheetOpen: boolean,
+  commentStageTransitioning: boolean
+): boolean {
+  return commentSheetOpen || commentStageTransitioning;
+}
+
+/**
+ * 竖屏评论双页签（按热度 / 按时间）LazyForEach 虚拟列表动态 cachedCount：
+ * - 当前可见页签保底预渲染 4 条兼顾顺滑滑动；
+ * - 离屏保活页签收敛为 0，彻底消除键盘升降连续调高时双页签同步全量测量掉帧。
+ */
+export function storyResolveCommentPaneCachedCount(isActivePane: boolean): number {
+  return isActivePane ? 4 : 0;
 }
 
 export type StoryCommentBackStep =

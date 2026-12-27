@@ -276,6 +276,15 @@ export class PlayerSessionScope {
     return this.sessionTimers.activeCount();
   }
 
+  /**
+   * Schedule detached post-teardown work (e.g. staggered native AvPlayer release or Home cache wakeup after page exit)
+   * that intentionally survives `dispose()` while keeping host pages free of raw timer calls.
+   */
+  static scheduleDetached(delayMs: number, fn: () => void): void {
+    const safeDelay: number = Number.isFinite(delayMs) && delayMs > 0 ? Math.floor(delayMs) : 0;
+    setTimeout(fn, safeDelay);
+  }
+
   /** Permanently dispose the scope on aboutToDisappear: invalidates every seq token and clears all timers. */
   dispose(): void {
     this.disposed = true;

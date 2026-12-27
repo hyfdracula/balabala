@@ -336,6 +336,8 @@ export class StoryHeroFlyModel {
   fit: ImageFit = ImageFit.Cover;
   useBoxMorph: boolean = false;
   revealing: boolean = false;
+  popSnapOpacity: number = 1;
+  popSnapFit: ImageFit = ImageFit.Contain;
 
   reset(): void {
     this.active = false;
@@ -350,6 +352,8 @@ export class StoryHeroFlyModel {
     this.fit = ImageFit.Cover;
     this.useBoxMorph = false;
     this.revealing = false;
+    this.popSnapOpacity = 1;
+    this.popSnapFit = ImageFit.Contain;
   }
 
   armCardPushStart(
@@ -372,6 +376,8 @@ export class StoryHeroFlyModel {
     this.radius = plan.radius;
     this.opacity = 1;
     this.revealing = false;
+    this.popSnapOpacity = 0;
+    this.popSnapFit = ImageFit.Contain;
     this.active = true;
   }
 
@@ -392,7 +398,9 @@ export class StoryHeroFlyModel {
     coverSrc: string,
     startRect: HeroRectVp,
     plan: StoryCardFlyerPlan,
-    memoryDecodedReady: boolean = false
+    memoryDecodedReady: boolean = false,
+    hasLiveSnap: boolean = false,
+    snapFit: ImageFit = ImageFit.Contain
   ): void {
     this.coverSrc = coverSrc;
     this.syncLoadCover = coverSrc !== '' && (coverSrc.startsWith('file://') || memoryDecodedReady);
@@ -407,6 +415,8 @@ export class StoryHeroFlyModel {
     this.radius = 0;
     this.opacity = 1;
     this.revealing = false;
+    this.popSnapOpacity = hasLiveSnap ? 1 : 0;
+    this.popSnapFit = snapFit;
     this.active = true;
   }
 
@@ -437,6 +447,24 @@ export interface StoryCardPopCallbacks {
   setScrim: (alpha: number) => void;
   hideContent: () => void;
   onDone: () => void;
+}
+
+/** 判定 Story 舞台内部静止冻结帧是否渲染（卡片一镜到底飞行层已接管时隐藏，避免与飞行层重影） */
+export function storyShouldRenderStagePopSnapOverlay(
+  heroPopFrozen: boolean,
+  isCurrentSlide: boolean,
+  hasPopSnap: boolean,
+  heroFlyActive: boolean
+): boolean {
+  return heroPopFrozen && isCurrentSlide && hasPopSnap && !heroFlyActive;
+}
+
+/** 计算 Story 卡片一镜到底退场视觉落位收敛窗口（ms），截断 curves.springMotion 超长亚像素尾段 */
+export function resolveStoryCardPopVisualSettleMs(closeDurMs: number): number {
+  const dur: number = Number.isFinite(closeDurMs) && closeDurMs > 80 ? Math.round(closeDurMs) : 350;
+  const tailDelay: number = Math.max(0, Math.round(dur * 0.88));
+  const tailDur: number = Math.max(42, Math.round(dur * 0.16));
+  return tailDelay + tailDur + 16;
 }
 
 /** 驱动卡片 -> Story 一镜到底进场动画（返回兜底超时毫秒数，全面联动全局三档动画速度） */
@@ -494,11 +522,15 @@ export function runStoryCardPopAnim(
   targetRect: HeroRectVp,
   targetRadius: number,
   plan: StoryCardFlyerPlan,
-  cb: StoryCardPopCallbacks
+  cb: StoryCardPopCallbacks,
+  hasLiveSnap: boolean = false
 ): number {
   const closeDurMs: number = HeroTransition.playerCloseDuration(false);
   const pageExitDurMs: number = Math.max(95, Math.round(closeDurMs * 0.62));
+  const flyTailDelayMs: number = Math.max(0, Math.round(closeDurMs * 0.88));
   const flyTailDurMs: number = Math.max(42, Math.round(closeDurMs * 0.16));
+  const snapDissolveDelayMs: number = Math.max(14, Math.round(closeDurMs * 0.08));
+  const snapDissolveDurMs: number = Math.max(82, Math.round(closeDurMs * 0.46));
   const useSpring: boolean = Motion.isFlagship();
   try {
     uiCtx.animateTo(useSpring ? {
@@ -526,9 +558,19 @@ export function runStoryCardPopAnim(
     }, () => {
       cb.hideContent();
     });
+    if (hasLiveSnap && fly.coverSrc !== '') {
+      uiCtx.animateTo({
+        duration: snapDissolveDurMs,
+        delay: snapDissolveDelayMs,
+        curve: Motion.smoothDecelFor(),
+        expectedFrameRateRange: Motion.highPriorityFrameRate()
+      }, () => {
+        fly.popSnapOpacity = 0;
+      });
+    }
     uiCtx.animateTo({
       duration: flyTailDurMs,
-      delay: Math.max(0, Math.round(closeDurMs * 0.86)),
+      delay: flyTailDelayMs,
       curve: Motion.std,
       expectedFrameRateRange: Motion.highPriorityFrameRate()
     }, () => {
@@ -555,12 +597,19 @@ export struct StoryHeroFlyOverlay {
             .height('100%')
             .objectFit(this.fly.fit)
             .syncLoad(this.fly.syncLoadCover)
-        } else if (this.popSnap !== null) {
-          Image(this.popSnap)
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
-            .syncLoad(true)
+        }
+        if (this.popSnap !== null && (this.fly.coverSrc === '' || this.fly.popSnapOpacity > 0.001)) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(this.popSnap)
+              .width('100%')
+              .height('100%')
+              .objectFit(this.fly.popSnapFit)
+              .syncLoad(true)
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.fly.popSnapFit === ImageFit.Contain ? '#000000' : Color.Transparent)
+          .opacity(this.fly.coverSrc === '' ? 1 : this.fly.popSnapOpacity)
         }
       }
       .width(this.fly.boxW)
