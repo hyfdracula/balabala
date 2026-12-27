@@ -2497,6 +2497,8 @@ export struct StoryCommentSheetView {
                       rawUrl: link.url !== '' ? link.url : link.key,
                       titleHint: link.title,
                       linkKind: link.kind,
+                      picUrls: link.picUrls,
+                      picRid: link.picRid,
                       isPlayerOrStoryTop: true,
                       onBeforeNavigate: () => {
                         this.onRequestClose();
@@ -2703,6 +2705,8 @@ export struct StoryCommentSheetView {
                             rawUrl: link.url !== '' ? link.url : link.key,
                             titleHint: link.title,
                             linkKind: link.kind,
+                            picUrls: link.picUrls,
+                            picRid: link.picRid,
                             isPlayerOrStoryTop: true,
                             onBeforeNavigate: () => {
                               this.onRequestClose();
@@ -2965,6 +2969,8 @@ export struct StoryCommentSheetView {
                   rawUrl: link.url !== '' ? link.url : link.key,
                   titleHint: link.title,
                   linkKind: link.kind,
+                  picUrls: link.picUrls,
+                  picRid: link.picRid,
                   isPlayerOrStoryTop: true,
                   onBeforeNavigate: () => {
                     this.onRequestClose();
@@ -3882,6 +3888,8 @@ struct StoryCommentSortPane {
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
       linkKind: link.kind,
+      picUrls: link.picUrls,
+      picRid: link.picRid,
       isPlayerOrStoryTop: true,
       onBeforeNavigate: () => {
         this.onRequestClose();

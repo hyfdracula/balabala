@@ -11,6 +11,7 @@ import {
   MentionPlainMatch
 } from './CommentMentionHelper';
 import { CommentTimestampPoint, Format } from './Format';
+import { VIEW_PICTURE_URL_SCHEME } from './DynamicRichPictureHelper';
 import { CommentJumpLink } from './Types';
 
 export interface CommentJumpExtractResult {
@@ -19,7 +20,7 @@ export interface CommentJumpExtractResult {
 }
 
 export interface LinkOpenPlan {
-  mode: string; // 'bili' | 'system_browser' | 'unsupported'
+  mode: string; // 'bili' | 'system_browser' | 'view_picture' | 'unsupported'
   url: string;
   parsed: ParsedBiliLink | null;
 }
@@ -33,6 +34,8 @@ export interface RichTextSegment {
   linkKey: string;
   linkTitle: string;
   timeSec: number;
+  picUrls?: string[];
+  picRid?: string;
 }
 
 interface RawLinkMatch {
@@ -296,6 +299,9 @@ export function isBiliHostOrShortlinkUrl(raw: string): boolean {
  */
 export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
   const normalized: string = normalizeHttpScheme(rawUrl);
+  if (linkKind === 'view_picture' || normalized.startsWith(VIEW_PICTURE_URL_SCHEME)) {
+    return { mode: 'view_picture', url: normalized, parsed: null };
+  }
   if (normalized === '') {
     return { mode: 'unsupported', url: '', parsed: null };
   }
@@ -326,7 +332,7 @@ export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
 }
 
 function registerGlobalLink(link: CommentJumpLink): void {
-  if (link.kind === 'web' || link.kind === 'mention' || !isBiliSiteUrlOrId(link.key)) {
+  if (link.kind === 'web' || link.kind === 'mention' || link.kind === 'view_picture' || !isBiliSiteUrlOrId(link.key)) {
     return;
   }
   const normKey: string = normalizeLinkLookupKey(link.key);
@@ -734,15 +740,17 @@ function scanPlainTextLinks(
   localMap: Map<string, CommentJumpLink>,
   enableTimestamps: boolean,
   maxDurationSec: number,
-  out: RichTextSegment[]
+  out: RichTextSegment[],
+  occCounters: Map<string, number>
 ): void {
   if (plainText === '') {
     return;
   }
   const matches: RawLinkMatch[] = [];
 
-  // 1. 显式 jump_url 键值子串匹配与边界安全 @ 提及匹配
+  // 1. 显式 jump_url 键值子串匹配（支持按出现次序精准绑定内联查看图片节点）与边界安全 @ 提及匹配
   const mentionLinks: CommentJumpLink[] = [];
+  const occLinksByKey: Map<string, Map<number, CommentJumpLink>> = new Map<string, Map<number, CommentJumpLink>>();
   for (let i = 0; i < jumpLinks.length; i++) {
     const jl: CommentJumpLink = jumpLinks[i];
     if (jl.key === '') {
@@ -750,6 +758,17 @@ function scanPlainTextLinks(
     }
     if (jl.kind === 'mention') {
       mentionLinks.push(jl);
+      continue;
+    }
+    if (jl.matchOccurrence !== undefined && jl.matchOccurrence >= 0) {
+      let byOcc: Map<number, CommentJumpLink> | undefined = occLinksByKey.get(jl.key);
+      if (byOcc === undefined) {
+        byOcc = new Map<number, CommentJumpLink>();
+        occLinksByKey.set(jl.key, byOcc);
+      }
+      if (!byOcc.has(jl.matchOccurrence)) {
+        byOcc.set(jl.matchOccurrence, jl);
+      }
       continue;
     }
     let searchFrom: number = 0;
@@ -767,6 +786,28 @@ function scanPlainTextLinks(
       searchFrom = pos + jl.key.length;
     }
   }
+  occLinksByKey.forEach((byOcc: Map<number, CommentJumpLink>, occKey: string) => {
+    let curOcc: number = occCounters.get(occKey) ?? 0;
+    let searchFrom: number = 0;
+    while (searchFrom <= plainText.length - occKey.length) {
+      const pos: number = plainText.indexOf(occKey, searchFrom);
+      if (pos < 0) {
+        break;
+      }
+      const hit: CommentJumpLink | undefined = byOcc.get(curOcc);
+      if (hit !== undefined) {
+        matches.push({
+          start: pos,
+          end: pos + occKey.length,
+          rawText: occKey,
+          link: hit
+        });
+      }
+      curOcc += 1;
+      searchFrom = pos + occKey.length;
+    }
+    occCounters.set(occKey, curOcc);
+  });
   if (mentionLinks.length > 0) {
     const mHits: MentionPlainMatch[] = findMentionMatchesInPlainText(plainText, mentionLinks);
     for (let i = 0; i < mHits.length; i++) {
@@ -881,7 +922,9 @@ function scanPlainTextLinks(
         linkKind: cur.link.kind,
         linkKey: cur.rawText,
         linkTitle: displayTitle,
-        timeSec: -1
+        timeSec: -1,
+        picUrls: cur.link.picUrls,
+        picRid: cur.link.picRid
       });
       out.push({
         segKind: 'link_text',
@@ -891,7 +934,9 @@ function scanPlainTextLinks(
         linkKind: cur.link.kind,
         linkKey: cur.rawText,
         linkTitle: displayTitle,
-        timeSec: -1
+        timeSec: -1,
+        picUrls: cur.link.picUrls,
+        picRid: cur.link.picRid
       });
     }
     cursor = cur.end;
@@ -934,6 +979,7 @@ export function tokenizeRichText(
   }
 
   const localMap: Map<string, CommentJumpLink> = buildLocalLinkLookup(jumpLinks);
+  const occCounters: Map<string, number> = new Map<string, number>();
   for (let i = 0; i < emoteSegs.length; i++) {
     const es: EmoteSegment = emoteSegs[i];
     if (es.isEmote && es.url !== '') {
@@ -948,7 +994,7 @@ export function tokenizeRichText(
         timeSec: -1
       });
     } else {
-      scanPlainTextLinks(es.text, jumpLinks, localMap, enableTimestamps, maxDurationSec, out);
+      scanPlainTextLinks(es.text, jumpLinks, localMap, enableTimestamps, maxDurationSec, out, occCounters);
     }
   }
   return out;
@@ -969,7 +1015,11 @@ function buildRichTextCacheKey(
   if (enableLinks && jumpLinks.length > 0) {
     const parts: string[] = [];
     for (let i = 0; i < jumpLinks.length; i++) {
-      parts.push(jumpLinks[i].kind + ':' + jumpLinks[i].key + '>' + jumpLinks[i].url + '>' + jumpLinks[i].title);
+      const jl: CommentJumpLink = jumpLinks[i];
+      const picSig: string = (jl.picUrls !== undefined && jl.picUrls.length > 0) ? ('|p:' + jl.picUrls.join(';')) : '';
+      const ridSig: string = (jl.picRid !== undefined && jl.picRid !== '') ? ('|r:' + jl.picRid) : '';
+      const occSig: string = (jl.matchOccurrence !== undefined && jl.matchOccurrence >= 0) ? ('|o:' + String(jl.matchOccurrence)) : '';
+      parts.push(jl.kind + ':' + jl.key + '>' + jl.url + '>' + jl.title + picSig + ridSig + occSig);
     }
     jlSig = '|j:' + parts.join(',');
   }

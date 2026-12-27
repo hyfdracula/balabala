@@ -1770,6 +1770,8 @@ export struct MessagesPage {
                   rawUrl: link.url !== '' ? link.url : link.key,
                   titleHint: link.title,
                   linkKind: link.kind,
+                  picUrls: link.picUrls,
+                  picRid: link.picRid,
                   onBeforeNavigate: () => {
                     this.threadSheetOpen = false;
                   }
@@ -1900,6 +1902,8 @@ export struct MessagesPage {
                         rawUrl: link.url !== '' ? link.url : link.key,
                         titleHint: link.title,
                         linkKind: link.kind,
+                        picUrls: link.picUrls,
+                        picRid: link.picRid,
                         onBeforeNavigate: () => {
                           this.threadSheetOpen = false;
                         }

@@ -35,7 +35,7 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { formatUpSpaceIpLabel } from '../../common/UpSpaceIpRules';
+import { formatUpSpaceIpLabel, shouldRefreshUpSpaceInfoOnShown } from '../../common/UpSpaceIpRules';
 import {
   ArticleDetailRouteParam,
   CommentJumpLink,
@@ -261,6 +261,10 @@ export struct UpSpacePage {
   @State private colDetailSubPending: boolean = false;
   private pendingPreferLiveReplay: boolean = false;
   private pageDisposed: boolean = false;
+  private infoLoadedOnce: boolean = false;
+  private infoLoadedAuthTag: string = '';
+  private ipRetryCount: number = 0;
+  private infoRefreshing: boolean = false;
   private videoFilterSubSyncSeq: number = 0;
   private colDetailSubSyncSeq: number = 0;
 
@@ -565,6 +569,9 @@ export struct UpSpacePage {
       return;
     }
     this.info = res[0];
+    this.infoLoadedOnce = true;
+    this.infoLoadedAuthTag = BiliHttp.authIdentityTag();
+    this.ipRetryCount = 0;
     if (res[0] !== null) {
       this.followed = res[0].isFollowed;
     }
@@ -601,6 +608,47 @@ export struct UpSpacePage {
     this.videosLoadingMore = false;
     this.pageNum = 2;
     this.loading = false;
+  }
+
+  private refreshInfoIfNeededOnShown(): void {
+    if (this.pageDisposed || this.loading || this.infoRefreshing || this.param.mid <= 0) {
+      return;
+    }
+    const curAuthTag: string = BiliHttp.authIdentityTag();
+    const curIp: string | undefined = this.info !== null ? this.info.ipLocation : undefined;
+    const authChanged: boolean = this.infoLoadedAuthTag !== '' && curAuthTag !== this.infoLoadedAuthTag;
+    if (!shouldRefreshUpSpaceInfoOnShown(
+      this.infoLoadedOnce,
+      curIp,
+      BiliHttp.hasLoginCookie(),
+      this.infoLoadedAuthTag,
+      curAuthTag,
+      this.ipRetryCount
+    )) {
+      return;
+    }
+    if (authChanged) {
+      this.ipRetryCount = 0;
+    } else {
+      this.ipRetryCount += 1;
+    }
+    this.infoRefreshing = true;
+    const reqMid: number = this.param.mid;
+    void BiliUserApi.fetchUpSpaceInfo(reqMid).then((fresh: UpSpaceInfo | null) => {
+      if (this.pageDisposed || this.param.mid !== reqMid) {
+        return;
+      }
+      this.infoLoadedAuthTag = BiliHttp.authIdentityTag();
+      if (fresh !== null) {
+        this.info = fresh;
+        if (authChanged) {
+          this.followed = fresh.isFollowed;
+        }
+      }
+    }).catch(() => {
+    }).finally(() => {
+      this.infoRefreshing = false;
+    });
   }
 
   private tabBottomSafeHeight(): number {
@@ -1546,7 +1594,9 @@ export struct UpSpacePage {
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
-      linkKind: link.kind
+      linkKind: link.kind,
+      picUrls: link.picUrls,
+      picRid: link.picRid
     });
   }
 
@@ -3402,13 +3452,18 @@ export struct UpSpacePage {
                       .alignItems(VerticalAlign.Center)
                     }
                     if (d.origText !== '') {
-                      Text(d.origText)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim)
-                        .lineHeight(19)
-                        .maxLines(3)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
+                      RichEmoteText({
+                        content: d.origText,
+                        fontSizeVal: Tokens.fsFoot,
+                        fontColorVal: Tokens.dim,
+                        lineHeightVal: 19,
+                        maxLinesVal: 3,
+                        enableLinks: true,
+                        jumpLinks: d.origItem !== undefined ? (d.origItem.jumpLinks ?? []) : [],
+                        onLinkClick: (link: CommentJumpLink) => {
+                          this.openDynLink(link);
+                        }
+                      })
                     }
                     if (d.origVideoCover !== '' && d.origVideoTitle !== '') {
                       Row({ space: 8 }) {
@@ -5098,6 +5153,7 @@ export struct UpSpacePage {
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
       this.blocked = PrefsStore.isBlockedUp(this.param.mid);
       this.syncCachedAccountBlockState();
+      this.refreshInfoIfNeededOnShown();
     })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

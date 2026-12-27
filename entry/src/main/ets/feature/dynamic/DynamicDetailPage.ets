@@ -2278,6 +2278,8 @@ export struct DynamicDetailPage {
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
       linkKind: link.kind,
+      picUrls: link.picUrls,
+      picRid: link.picRid,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
           this.subSheetOpen = false;

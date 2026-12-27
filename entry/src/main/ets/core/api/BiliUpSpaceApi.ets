@@ -9,11 +9,15 @@ import { Format } from '../../common/Format';
 import { extractOfficialVerifyFromUserRaw, OfficialVerifyInfo } from '../../common/OfficialVerifyRules';
 import { FollowGroupItem, RelationUserItem, VideoCardItem } from '../../common/Types';
 import {
+  AppSpaceFollowedState,
   extractSpaceIpLocationFromAppPayload,
   extractSpaceIpLocationFromCard,
+  isAppSpaceGuestDegraded,
   isAppSpaceRateLimited,
   mergeUpSpaceIpLocation,
+  parseAppSpaceFollowedState,
   resolveUpSpaceIpCacheTtlMs,
+  shouldCacheAppSpaceIpResult,
   shouldRefreshAppSpaceAuth,
   UP_SPACE_IP_RATE_LIMIT_BACKOFF_MS
 } from '../../common/UpSpaceIpRules';
@@ -263,7 +267,9 @@ export class BiliUpSpaceApi {
       if (requireAuth && accessKey === '') {
         return { data: null, attemptedNetwork: false };
       }
-      const selfMid: number = wantsAuth ? BiliHttp.cookieMid() : 0;
+      const cachedSelfMid: number = PrefsStore.loadCachedProfile()?.mid ?? 0;
+      const cookieSelfMid: number = BiliHttp.cookieMid();
+      const selfMid: number = wantsAuth ? (cookieSelfMid > 0 ? cookieSelfMid : cachedSelfMid) : 0;
       const sendReq = async (ak: string): Promise<HttpJsonResult> => {
         const baseParams: Record<string, string> = {
           'vmid': String(mid),
@@ -283,14 +289,20 @@ export class BiliUpSpaceApi {
       };
 
       let appRes: HttpJsonResult = await sendReq(accessKey);
-      if (accessKey !== '' && (!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code)) {
-        BiliAuthApi.invalidateAppAccessKey('up_space_' + String(appRes.code));
+      let ad: Record<string, Object> | null = (appRes.ok && appRes.raw !== null) ? asObj(appRes.raw['data']) : null;
+      let guestDegraded: boolean = accessKey !== '' && ad !== null && isAppSpaceGuestDegraded(ad, mid, selfMid);
+      const authErrorFirst: boolean = accessKey !== '' && (!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code);
+      if (authErrorFirst || guestDegraded) {
+        BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'up_space_guest_degraded' : ('up_space_' + String(appRes.code)));
         const refreshed: string = await BiliAuthApi.ensureAppAccessKey(true);
         if (refreshed !== '') {
           accessKey = refreshed;
           appRes = await sendReq(accessKey);
-          if ((!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code)) {
-            BiliAuthApi.invalidateAppAccessKey('up_space_retry_' + String(appRes.code));
+          ad = (appRes.ok && appRes.raw !== null) ? asObj(appRes.raw['data']) : null;
+          guestDegraded = ad !== null && isAppSpaceGuestDegraded(ad, mid, selfMid);
+          const authErrorRetry: boolean = (!appRes.ok || appRes.raw === null) && shouldRefreshAppSpaceAuth(appRes.code);
+          if (authErrorRetry || guestDegraded) {
+            BiliAuthApi.invalidateAppAccessKey(guestDegraded ? 'up_space_guest_degraded_retry' : ('up_space_retry_' + String(appRes.code)));
           }
         }
       }
@@ -301,11 +313,15 @@ export class BiliUpSpaceApi {
         }
         return { data: null, attemptedNetwork: true };
       }
-      const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
-      if (ad !== null && accessKey !== '') {
+      if (ad !== null && shouldCacheAppSpaceIpResult(accessKey !== '', guestDegraded)) {
         const ipLoc: string = extractSpaceIpLocationFromAppPayload(ad);
         BiliUpSpaceApi.writeCachedIpLocation(mid, ipLoc);
-        DiagLog.record('UPSPACE', 'app_space_ok mid=' + String(mid) + ' has_ip=' + (ipLoc !== '' ? '1' : '0'));
+        DiagLog.record(
+          'UPSPACE',
+          'app_space_ok mid=' + String(mid) + ' has_ip=' + (ipLoc !== '' ? '1' : '0') + ' rel=' + String(asNum(ad['relation'], -1))
+        );
+      } else if (ad !== null && guestDegraded) {
+        DiagLog.record('UPSPACE', 'app_space_guest_degraded mid=' + String(mid));
       }
       return { data: ad, attemptedNetwork: true };
     } catch (_e) {
@@ -736,9 +752,10 @@ export class BiliUpSpaceApi {
           const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
           const liveObj: Record<string, Object> | null = asObj(appData['live']);
           const appOfficial: OfficialVerifyInfo = extractOfficialVerifyFromUserRaw(card);
-          const appFollowed: boolean = asNum(card['relation']) === 2 || asNum(card['relation']) === 6;
+          const appRelState: AppSpaceFollowedState = parseAppSpaceFollowedState(appData);
+          const appFollowed: boolean = appRelState.isFollowed;
           const appIpLocation: string = mergeUpSpaceIpLocation(extractSpaceIpLocationFromCard(card), cachedIp);
-          if (BiliHttp.hasLoginCookie()) {
+          if (appRelState.hasState && BiliHttp.hasLoginCookie()) {
             const authTag: string = BiliHttp.authIdentityTag();
             FollowedUpLabel.rememberAuthoritativeRelation(authTag, mid, appFollowed);
             PrefsStore.setFollowedMid(mid, appFollowed, authTag);

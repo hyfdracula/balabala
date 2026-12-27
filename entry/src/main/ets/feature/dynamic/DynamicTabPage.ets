@@ -438,7 +438,9 @@ export struct DynamicTabPage {
         stack: this.stack,
         rawUrl: link.url !== '' ? link.url : link.key,
         titleHint: link.title,
-        linkKind: link.kind
+        linkKind: link.kind,
+        picUrls: link.picUrls,
+        picRid: link.picRid
       });
     },
     onToggleLike: (d: DynamicFeedItem, idx: number): void => {
@@ -3923,6 +3925,8 @@ export struct DynamicTabPage {
                         rawUrl: link.url !== '' ? link.url : link.key,
                         titleHint: link.title,
                         linkKind: link.kind,
+                        picUrls: link.picUrls,
+                        picRid: link.picRid,
                         onBeforeNavigate: () => {
                           this.commentSheetOpen = false;
                         }
@@ -4211,7 +4215,9 @@ export struct DynamicTabPage {
                   stack: this.stack,
                   rawUrl: link.url !== '' ? link.url : link.key,
                   titleHint: link.title,
-                  linkKind: link.kind
+                  linkKind: link.kind,
+                  picUrls: link.picUrls,
+                  picRid: link.picRid
                 });
               },
               onToggleLike: (d: DynamicFeedItem, idx: number) => {

@@ -318,6 +318,9 @@ export struct RichEmoteText {
   }
 
   private linkSymbolOf(kind: string): Resource {
+    if (kind === 'view_picture') {
+      return $r('sys.symbol.picture_on_square');
+    }
     if (kind === 'video' || kind === 'bangumi') {
       return $r('sys.symbol.play_circle');
     }
@@ -340,14 +343,18 @@ export struct RichEmoteText {
   }
 
   private triggerLinkClick(seg: RichTextSegment): void {
-    if (this.onLinkClick === undefined || seg.url === '') {
+    const hasViewPicTarget: boolean = seg.linkKind === 'view_picture' &&
+      ((seg.picUrls !== undefined && seg.picUrls.length > 0) || (seg.picRid !== undefined && seg.picRid !== ''));
+    if (this.onLinkClick === undefined || (seg.url === '' && !hasViewPicTarget)) {
       return;
     }
     const item: CommentJumpLink = {
       key: seg.linkKey,
       title: seg.linkTitle,
       url: seg.url,
-      kind: seg.linkKind
+      kind: seg.linkKind,
+      picUrls: seg.picUrls,
+      picRid: seg.picRid
     };
     this.onLinkClick(item);
   }

@@ -193,11 +193,15 @@ import {
   extractSpaceIpLocationFromAppPayload,
   extractSpaceIpLocationFromCard,
   formatUpSpaceIpLabel,
+  isAppSpaceGuestDegraded,
   isAppSpaceRateLimited,
   mergeUpSpaceIpLocation,
   normalizeSpaceIpLocation,
+  parseAppSpaceFollowedState,
   resolveUpSpaceIpCacheTtlMs,
+  shouldCacheAppSpaceIpResult,
   shouldRefreshAppSpaceAuth,
+  shouldRefreshUpSpaceInfoOnShown,
   UP_SPACE_IP_EMPTY_CACHE_TTL_MS,
   UP_SPACE_IP_POSITIVE_CACHE_TTL_MS
 } from '../entry/src/main/ets/common/UpSpaceIpRules.ets';
@@ -2038,6 +2042,29 @@ import {
   tokenizeRichText,
   tokenizeRichTextCached
 } from '../entry/src/main/ets/common/CommentLinkHelper.ets';
+import {
+  buildViewPictureJumpLink,
+  extractAllPicsFromDynamicItemRaw,
+  extractOpusParagraphRichLinks,
+  extractViewPictureUrlsFromRaw,
+  hasViewPictureJumpLink,
+  isPlaceholderArticleUrl,
+  isValidDirectImageUrl,
+  parseDetailPicApiResponse,
+  parseViewPictureRidFromUrl,
+  shiftOccurrenceJumpLinksForPrefix,
+  VIEW_PICTURE_URL_SCHEME
+} from '../entry/src/main/ets/common/DynamicRichPictureHelper.ets';
+import {
+  ARTICLE_IMAGE_MAX_ASPECT_RATIO,
+  ARTICLE_IMAGE_MIN_ASPECT_RATIO,
+  ARTICLE_LIST_PRELOAD_TAIL_DEFAULT,
+  articleBlockNeedsRichText,
+  buildArticleBlockRows,
+  extractHtmlImgDimensions,
+  resolveArticleImageAspectRatio,
+  shouldTriggerArticleListPreload
+} from '../entry/src/main/ets/feature/article/ArticleRenderRules.ets';
 import { parseMarkdownInlines } from '../entry/src/main/ets/common/MarkdownText.ets';
 import {
   isPlayerSessionContentSwitch,
@@ -21797,7 +21824,9 @@ describe('Suite 105: Relations Following UP Search & Dynamic/Article Main Commen
     assert.equal(artSrc.includes('BiliVideoApi.getLastCommentFetchMeta(targetOid, targetType, targetSort)'), true);
     assert.equal(artSrc.includes("loadMoreBtnId: 'article_comments_load_more_btn'"), true);
     assert.equal(artSrc.includes("retryBtnId: 'article_comments_retry_more_btn'"), true);
-    assert.equal(artSrc.includes('onScrollEdge((side: Edge)'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(artSrc.includes('.onReachEnd(() => {'), true);
+    assert.equal(artSrc.includes('.onScrollIndex((_start: number, end: number) => {'), true);
   });
 });
 
@@ -24010,11 +24039,12 @@ describe('Suite 119: Comment & Sub-Reply Avatar / Nickname UpSpace Navigation Wi
     assert.equal(dynTabSrc.includes(".id('dyntab_comment_avatar_' + c.rpid)"), true);
     assert.ok((dynTabSrc.match(/this\.openCommentSheetAuthorSpace\(c\)/g) ?? []).length >= 2);
 
-    // Sibling ArticleDetailPage main & sub-reply comments must both wire avatar and nickname clicks
-    assert.equal(artDetailSrc.includes(".id('article_comment_avatar_' + c.rpid)"), true);
+    // Sibling ArticleDetailPage main (@Reusable) & sub-reply comments must both wire avatar and nickname clicks
+    assert.equal(artDetailSrc.includes(".id('article_comment_avatar_' + this.row.item.rpid)"), true);
     assert.equal(artDetailSrc.includes(".id('article_sub_avatar_' + c.rpid)"), true);
     assert.ok((artDetailSrc.match(/this\.openCommentAuthorSpace\(c, true\)/g) ?? []).length >= 2);
-    assert.ok((artDetailSrc.match(/this\.openCommentAuthorSpace\(c, false\)/g) ?? []).length >= 2);
+    assert.equal(artDetailSrc.includes('this.openCommentAuthorSpace(c, false);'), true);
+    assert.ok((artDetailSrc.match(/this\.onOpenAuthor\(this\.row\.item\)/g) ?? []).length >= 2);
 
     // Sibling MessagesPage quick thread drawer must wire both avatar and nickname clicks
     assert.equal(msgSrc.includes(".id('msg_sub_avatar_' + c.rpid)"), true);
@@ -36290,7 +36320,9 @@ describe('Suite 187: Plaintext HTTP/HTTPS Link Highlighting & System Browser Rou
     assert.equal(ctxSrc.includes("entities: ['entity.system.browsable']"), true);
     assert.equal(introSrc.includes('RichEmoteText({'), true);
     assert.equal(introSrc.includes('onOpenDescLink: (link: CommentJumpLink) => void'), true);
-    assert.equal(artSrc.includes('content: blk.text,'), true);
+    assert.equal(artSrc.includes('struct ArticleDetailRichBlockCard'), true);
+    assert.equal(artSrc.includes('content: this.text,'), true);
+    assert.equal(artSrc.includes('onLinkClick: this.onOpenLink'), true);
     assert.equal(dynApiSrc.includes("nodeType === 'RICH_TEXT_NODE_TYPE_WEB'"), true);
 
     // Whole-repo sibling verification: every CommentJumpLink host forwards linkKind: link.kind
@@ -51844,9 +51876,9 @@ describe('Suite 270: Dynamic Multi-Column Enter/Exit Frame-Drop Governance, Reco
     const loadCommentsIdx = detailSrc.indexOf('private async loadComments(): Promise<void> {');
     assert.equal(detailSrc.slice(loadCommentsIdx, loadCommentsIdx + 1600).includes('await Motion.awaitTransitionSettle(500);'), true);
 
-    // Sibling ArticleDetailPage elevates Scroll comments via resolveDetailCommentWindow + settle wait + EMPTY_JUMP_LINKS
-    assert.equal(articleSrc.includes('resolveDetailCommentWindow('), true);
-    assert.equal(articleSrc.includes('this.visibleArticleComments()'), true);
+    // Sibling ArticleDetailPage upgraded to #729 List + dual LazyForEach + @Reusable + settle wait + EMPTY_JUMP_LINKS
+    assert.equal(articleSrc.includes('LazyForEach(this.blockSource,'), true);
+    assert.equal(articleSrc.includes('LazyForEach(this.commentSource,'), true);
     assert.equal(articleSrc.includes('await Motion.awaitTransitionSettle(500);'), true);
     assert.equal(articleSrc.includes('EMPTY_JUMP_LINKS'), true);
 
@@ -52426,9 +52458,9 @@ describe('Suite 273: Sub-reply list footer spacer & unified Article/Dynamic floa
     assert.equal(artSrc.includes('resolveDetailCommentFabBottomOffsetVp(this.winHeightVp, this.bottomInset)'), true);
     assert.equal(artSrc.includes('if (this.commentComposeOpen)'), true, 'ArticleDetailPage back handler must unwind commentComposeOpen');
 
-    // #661 virtualization & settle guard must remain intact after #664 + #665 fusion
-    assert.equal(artSrc.includes('resolveDetailCommentWindow('), true);
-    assert.equal(artSrc.includes('this.visibleArticleComments()'), true);
+    // Native List + LazyForEach virtualization & settle guard must remain intact after #664 + #665 + #729 fusion
+    assert.equal(artSrc.includes('LazyForEach(this.blockSource,'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.commentSource,'), true);
     assert.equal(artSrc.includes('EMPTY_JUMP_LINKS'), true);
     assert.equal(artSrc.includes('await Motion.awaitTransitionSettle(500);'), true);
 
@@ -52470,19 +52502,14 @@ describe('Suite 274: Whole-Repo Unified Comment Fold Wiring, Reactive commentFol
     assert.equal(storageSrc.includes("static readonly COMMENT_FOLD_LINES: string = 'commentFoldLines';"), true);
     assert.equal(prefsSrc.includes('AppStorage.setOrCreate(StorageKeys.COMMENT_FOLD_LINES, normalizeCommentFoldLines(cfg.commentFoldLines));'), true);
 
-    // ArticleDetailPage core #665 contract + #661x#665 measuredCommentH invalidation + #673 real-layout FoldableCommentText upgrade
-    assert.equal(articleSrc.includes("@StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onCommentFoldLinesChange') commentFoldLines: number"), true);
-    assert.equal(articleSrc.includes('@State private expandedCommentIds: string[] = [];'), true);
+    // ArticleDetailPage core #665 contract + #673 real-layout FoldableCommentText + #729 native List/@Reusable upgrade
+    assert.equal(articleSrc.includes("@State @Watch('syncCommentSource') private expandedCommentIds: string[] = [];"), true);
     assert.equal((articleSrc.match(/FoldableCommentText\(\{/g) ?? []).length, 2);
-    assert.equal(articleSrc.includes("toggleId: 'article_comment_fold_btn_' + c.rpid"), true);
+    assert.equal(articleSrc.includes("toggleId: 'article_comment_fold_btn_' + this.row.item.rpid"), true);
     assert.equal(articleSrc.includes("toggleId: 'article_sub_comment_fold_btn_' + c.rpid"), true);
     assert.equal(articleSrc.includes('(Date.now() - this.lastCommentFoldTapAt) < 280'), true);
-    assert.equal(articleSrc.includes("this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c'"), true);
+    assert.equal(articleSrc.includes("this.isCommentExpanded('art_' + c.rpid)"), true);
     assert.equal(articleSrc.includes("this.isCommentExpanded('asub_' + c.rpid) ? 'e' : 'c'"), true);
-    assert.equal(articleSrc.includes('this.measuredCommentH.delete(key.substring(4));'), true,
-      'ArticleDetailPage expand/collapse must invalidate #661 measuredCommentH cache');
-    assert.equal(articleSrc.includes('this.measuredCommentH.clear();'), true,
-      'ArticleDetailPage foldLines setting change & reload must clear #661 measuredCommentH cache');
 
     // All 7 sibling comment surfaces unified onto FoldableCommentText (which subscribes reactively to StorageKeys.COMMENT_FOLD_LINES)
     const foldCompSrc = readSrc('entry/src/main/ets/common/FoldableCommentText.ets');
@@ -58367,6 +58394,46 @@ describe('Suite 311: UP Space IP Location Parsing, Auth/Cache Policy & UI Wiring
     assert.equal(resolveUpSpaceIpCacheTtlMs('浙江'), UP_SPACE_IP_POSITIVE_CACHE_TTL_MS);
     assert.equal(resolveUpSpaceIpCacheTtlMs(''), UP_SPACE_IP_EMPTY_CACHE_TTL_MS);
     assert.equal(resolveUpSpaceIpCacheTtlMs('未知'), UP_SPACE_IP_EMPTY_CACHE_TTL_MS);
+
+    // Silent guest degradation under HTTP 200 / code 0 (relation === -999 & empty space_tag)
+    assert.equal(
+      isAppSpaceGuestDegraded({ relation: -999, card: { space_tag: [] } }, 946974, 12345),
+      true
+    );
+    assert.equal(
+      isAppSpaceGuestDegraded({ relation: -999, card: { space_tag: [{ type: 'location', title: 'IP属地：浙江' }] } }, 946974, 12345),
+      false
+    );
+    assert.equal(
+      isAppSpaceGuestDegraded({ relation: 0, card: { space_tag: [] } }, 946974, 12345),
+      false
+    );
+    assert.equal(
+      isAppSpaceGuestDegraded({ relation: -999, card: { space_tag: [] } }, 12345, 12345),
+      false
+    );
+
+    // Never poison IP cache with a degraded guest response
+    assert.equal(shouldCacheAppSpaceIpResult(true, false), true);
+    assert.equal(shouldCacheAppSpaceIpResult(true, true), false);
+    assert.equal(shouldCacheAppSpaceIpResult(false, false), false);
+
+    // App space followed-state parsing (top-level numeric relation vs object card.relation vs -999 sentinel)
+    assert.deepEqual(parseAppSpaceFollowedState({ relation: 2, card: { relation: { status: 1 } } }), { hasState: true, isFollowed: true });
+    assert.deepEqual(parseAppSpaceFollowedState({ relation: 6, card: {} }), { hasState: true, isFollowed: true });
+    assert.deepEqual(parseAppSpaceFollowedState({ relation: 0, card: {} }), { hasState: true, isFollowed: false });
+    assert.deepEqual(parseAppSpaceFollowedState({ relation: -999, card: { relation: { status: 1 } } }), { hasState: false, isFollowed: false });
+    assert.deepEqual(parseAppSpaceFollowedState({ card: { relation: { status: 2, is_follow: 1 } } }), { hasState: true, isFollowed: true });
+    assert.deepEqual(parseAppSpaceFollowedState({ card: { relation: { status: 1, is_follow: 0 } } }), { hasState: true, isFollowed: false });
+
+    // onShown recovery rules (post-login reload & one-shot transient IP retry)
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(false, undefined, true, 'guest', 'u_1', 0), false);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, undefined, true, 'guest', 'u_1', 0), true);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, '浙江', false, 'u_1', 'guest', 0), true);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, undefined, true, 'u_1', 'u_1', 0), true);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, undefined, true, 'u_1', 'u_1', 1), false);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, '浙江', true, 'u_1', 'u_1', 0), false);
+    assert.equal(shouldRefreshUpSpaceInfoOnShown(true, undefined, false, 'guest', 'guest', 0), false);
   });
 
   it('guards BiliUpSpaceApi, BiliUserApi, StoryPage & UpSpacePage wiring with zero Emoji (#703)', () => {
@@ -58390,6 +58457,9 @@ describe('Suite 311: UP Space IP Location Parsing, Auth/Cache Policy & UI Wiring
     assert.equal(upApiSrc.includes("baseParams['access_key'] = ak;"), true);
     assert.equal(upApiSrc.includes("'__no_cookie__': '1'"), true);
     assert.equal(upApiSrc.includes('shouldRefreshAppSpaceAuth(appRes.code)'), true);
+    assert.equal(upApiSrc.includes('isAppSpaceGuestDegraded(ad, mid, selfMid)'), true);
+    assert.equal(upApiSrc.includes("shouldCacheAppSpaceIpResult(accessKey !== '', guestDegraded)"), true);
+    assert.equal(upApiSrc.includes('parseAppSpaceFollowedState(appData)'), true);
     assert.equal(upApiSrc.includes('extractSpaceIpLocationFromAppPayload(appData)'), true);
     assert.equal(upApiSrc.includes('extractSpaceIpLocationFromCard(card)'), true);
 
@@ -58403,6 +58473,7 @@ describe('Suite 311: UP Space IP Location Parsing, Auth/Cache Policy & UI Wiring
     assert.equal(upPageSrc.includes("id('up_space_ip_location')"), true);
     assert.equal(upPageSrc.includes("$r('sys.symbol.local')"), true);
     assert.equal(upPageSrc.includes('formatUpSpaceIpLabel(this.info.ipLocation)'), true);
+    assert.equal(upPageSrc.includes('this.refreshInfoIfNeededOnShown()'), true);
   });
 });
 
@@ -61154,8 +61225,8 @@ describe('Suite 328: SubReplyPreviewCard Clickable @Mention Jump & Anti-Bubble G
     assert.equal(previewBlock(storySrc, 'StoryCommentSheet').includes('onLinkClick: (link: CommentJumpLink) =>'), true);
     assert.equal(previewBlock(storySrc, 'StoryCommentSheet').includes('!this.isLinkTapRecent()'), true);
     assert.equal(previewBlock(dynSrc, 'DynamicDetailPage').includes('onLinkClick: this.onOpenCommentLink'), true);
-    assert.equal(previewBlock(artSrc, 'ArticleDetailPage').includes('onLinkClick: (link: CommentJumpLink) =>'), true);
-    assert.equal(previewBlock(artSrc, 'ArticleDetailPage').includes('this.lastCommentLinkTapAt'), true);
+    assert.equal(previewBlock(artSrc, 'ArticleDetailPage').includes('onLinkClick: this.onOpenCommentLink'), true);
+    assert.equal(artSrc.includes('this.lastCommentLinkTapAt'), true);
 
     assert.equal(playerPageSrc.includes('onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => {\n        const now: number = Date.now();\n        if ((now - this.lastCommentLinkTapAt) < 280') ||
       playerPageSrc.includes('onOpenSubReplies: (c: CommentItem, targetSub?: CommentItem) => {\r\n        const now: number = Date.now();\r\n        if ((now - this.lastCommentLinkTapAt) < 280'), true,
@@ -61830,20 +61901,15 @@ describe('Suite 332: ArticleDetailPage Comment Section Coordinate Space & Non-Bl
     assert.ok(afterImgLoadWin.endIdx >= 5);
   });
 
-  it('guards ArticleDetailPage two-level Scroll coordinate composition, width/stop resync, #712/#717/#719 preservation & zero Emoji (#725)', () => {
+  it('guards ArticleDetailPage native List + LazyForEach non-blank architecture, #712/#717/#719 preservation & zero Emoji (#725 x #729)', () => {
     const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
     const cmtHelpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/comment/CommentThreadHelpers.ets'), 'utf8');
 
-    assert.equal(artSrc.includes('resolveDetailCommentSectionTopY('), true);
-    assert.equal(artSrc.includes('this.commentSectionWrapperY'), true);
-    assert.equal(artSrc.includes('this.commentListOffsetInSectionY'), true);
-    assert.equal(artSrc.includes('this.updateCommentsSectionTopY()'), true);
+    assert.equal(artSrc.includes("id('article_detail_list')"), true);
     assert.equal(artSrc.includes("id('article_comment_section')"), true);
-    assert.equal(artSrc.includes("id('article_comment_list')"), true);
-    assert.equal(artSrc.includes('this.lastMeasuredWinWidthVp'), true);
-
-    assert.equal(artSrc.includes('resolveDetailCommentWindow('), true);
-    assert.equal(artSrc.includes('this.visibleArticleComments()'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.blockSource,'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(artSrc.includes('.onAreaChange('), false, 'ArticleDetailPage must eliminate Scroll onAreaChange coordinate loops');
     assert.equal(artSrc.includes('resolveSubReplySheetChrome('), true);
     assert.equal(artSrc.includes('this.lastCommentLinkTapAt'), true);
 
@@ -63522,6 +63588,482 @@ describe('Suite 340: Offline Playback Expanded Video List Panel, Three-Dot Detai
     assert.equal(srcMap.get('SettingsPage.ets')!.includes(".id('settings_offline_play_expand_list_row')"), true);
     assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_offline_play_expand_list_toggle')"), true);
     assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_offline_play_expand_list_toggle_simple')"), true);
+  });
+});
+
+// ============================================================================
+// Suite 341: Dynamic & Opus Inline "查看图片" (RICH_TEXT_NODE_TYPE_VIEW_PICTURE) Viewer (#723)
+// ============================================================================
+describe('Suite 341: Dynamic & Opus Inline View Picture (RICH_TEXT_NODE_TYPE_VIEW_PICTURE) (#723)', () => {
+  it('parses live-shape RICH_TEXT_NODE_TYPE_VIEW_PICTURE with empty or placeholder cv jump_url, http/scheme-less pics, and rid fallback (#723)', () => {
+    assert.equal(isPlaceholderArticleUrl('//www.bilibili.com/read/cv/'), true);
+    assert.equal(isPlaceholderArticleUrl('https://www.bilibili.com/read/cv'), true);
+    assert.equal(isPlaceholderArticleUrl('https://www.bilibili.com/read/cv12345'), false);
+    assert.equal(isValidDirectImageUrl('http://i0.hdslb.com/bfs/new_dyn/demo.png'), true);
+    assert.equal(isValidDirectImageUrl('//www.bilibili.com/read/cv/'), false);
+
+    // 1. Live dynamic 1069394178937454662 shape: DYNAMIC_TYPE_FORWARD + empty jump_url + emote before 查看图片 + http:// src
+    const rawForwardWithViewPic = {
+      id_str: '1069394178937454662',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      modules: {
+        module_author: { mid: 36081646, name: '洛天依' },
+        module_dynamic: {
+          desc: {
+            text: '设定也分享给大家~！[doge]查看图片',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: '设定也分享给大家~！', orig_text: '设定也分享给大家~！', jump_url: '' },
+              {
+                type: 'RICH_TEXT_NODE_TYPE_EMOJI',
+                text: '[doge]',
+                orig_text: '[doge]',
+                emoji: { text: '[doge]', icon_url: 'https://i0.hdslb.com/bfs/emote/doge.png', size: 1 }
+              },
+              {
+                type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE',
+                text: '查看图片',
+                orig_text: '查看图片',
+                jump_url: '',
+                rid: '1069394178937454662',
+                pics: [
+                  { src: 'http://i0.hdslb.com/bfs/new_dyn/d13a5793f7101824e9c9181ebc4df1a936081646.png', width: 6411, height: 4000 }
+                ]
+              }
+            ]
+          },
+          major: null
+        }
+      }
+    };
+    const parsed1 = parseDynamicItem(rawForwardWithViewPic);
+    assert.ok(parsed1 !== null);
+    assert.equal(hasViewPictureJumpLink(parsed1!.jumpLinks), true);
+    assert.equal(parsed1!.jumpLinks?.length, 1);
+    assert.equal(parsed1!.jumpLinks![0].kind, 'view_picture');
+    assert.equal(parsed1!.jumpLinks![0].key, '查看图片');
+    assert.equal(parsed1!.jumpLinks![0].picRid, '1069394178937454662');
+    assert.deepEqual(parsed1!.jumpLinks![0].picUrls, [
+      'https://i0.hdslb.com/bfs/new_dyn/d13a5793f7101824e9c9181ebc4df1a936081646.png'
+    ]);
+
+    // 2. Placeholder "//www.bilibili.com/read/cv/" + multi-pic in major.opus.summary + title prefix containing "查看图片"
+    const rawOpusPlaceholder = {
+      id_str: '1271520214728572935',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 1001, name: '测试UP' },
+        module_dynamic: {
+          major: {
+            type: 'MAJOR_TYPE_OPUS',
+            opus: {
+              title: '查看图片汇总',
+              summary: {
+                text: '正文里也可以说查看图片，点这里：查看图片',
+                rich_text_nodes: [
+                  { type: 'RICH_TEXT_NODE_TYPE_TEXT', orig_text: '正文里也可以说查看图片，点这里：', text: '正文里也可以说查看图片，点这里：' },
+                  {
+                    type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE',
+                    orig_text: '查看图片',
+                    text: '查看图片',
+                    jump_url: '//www.bilibili.com/read/cv/',
+                    rid: '1271520214728572935',
+                    pics: [
+                      { src: 'http://i0.hdslb.com/bfs/new_dyn/one.jpg' },
+                      { url: '//i0.hdslb.com/bfs/new_dyn/two.jpg' }
+                    ]
+                  }
+                ]
+              },
+              pics: []
+            }
+          }
+        }
+      }
+    };
+    const parsed2 = parseDynamicItem(rawOpusPlaceholder);
+    assert.ok(parsed2 !== null);
+    assert.equal(parsed2!.jumpLinks?.length, 1);
+    const vp2 = parsed2!.jumpLinks![0];
+    assert.equal(vp2.kind, 'view_picture');
+    assert.equal(vp2.matchOccurrence, 2, 'must skip title occurrence (0) and plain body occurrence (1) and bind strictly to occurrence 2');
+    assert.deepEqual(vp2.picUrls, [
+      'https://i0.hdslb.com/bfs/new_dyn/one.jpg',
+      'https://i0.hdslb.com/bfs/new_dyn/two.jpg'
+    ]);
+
+    // 3. Empty pics[] in feed payload falls back to lazy rid scheme bili-view-pic://<rid>
+    const rawLazyPic = {
+      id_str: '1092404028147499014',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: { mid: 1002, name: '懒加载UP' },
+        module_dynamic: {
+          desc: {
+            text: '附一张图查看图片',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', orig_text: '附一张图', text: '附一张图' },
+              {
+                type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE',
+                orig_text: '查看图片',
+                text: '查看图片',
+                jump_url: '',
+                rid: '1092404028147499014',
+                pics: []
+              }
+            ]
+          }
+        }
+      }
+    };
+    const parsed3 = parseDynamicItem(rawLazyPic);
+    assert.ok(parsed3 !== null);
+    assert.equal(parsed3!.jumpLinks?.length, 1);
+    assert.equal(parsed3!.jumpLinks![0].url, VIEW_PICTURE_URL_SCHEME + '1092404028147499014');
+    assert.equal(parsed3!.jumpLinks![0].picRid, '1092404028147499014');
+    assert.equal(parsed3!.jumpLinks![0].picUrls, undefined);
+    assert.equal(parseViewPictureRidFromUrl(parsed3!.jumpLinks![0].url), '1092404028147499014');
+
+    // 4. RICH_TEXT_NODE_TYPE_CV with placeholder jump_url synthesizes valid article URL from rid
+    const rawCvNode = {
+      id_str: '20001',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: { mid: 1003, name: '专栏UP' },
+        module_dynamic: {
+          desc: {
+            text: '欢迎阅读我的专栏',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', orig_text: '欢迎阅读', text: '欢迎阅读' },
+              { type: 'RICH_TEXT_NODE_TYPE_CV', orig_text: '我的专栏', text: '我的专栏', jump_url: '//www.bilibili.com/read/cv/', rid: '334455' }
+            ]
+          }
+        }
+      }
+    };
+    const parsedCv = parseDynamicItem(rawCvNode);
+    assert.equal(parsedCv?.jumpLinks?.[0]?.kind, 'article');
+    assert.equal(parsedCv?.jumpLinks?.[0]?.url, 'https://www.bilibili.com/read/cv334455');
+
+    // 5. /detail/pic response parser & /detail raw item fallback extractor
+    const detailPicRes = parseDetailPicApiResponse({
+      code: 0,
+      data: [
+        { src: 'http://i0.hdslb.com/bfs/new_dyn/a.png', width: 800, height: 600 },
+        { url: '//i0.hdslb.com/bfs/new_dyn/b.jpg', width: 800, height: 600 },
+        { src: 'https://i0.hdslb.com/bfs/new_dyn/a.png' }
+      ]
+    });
+    assert.deepEqual(detailPicRes, [
+      'https://i0.hdslb.com/bfs/new_dyn/a.png',
+      'https://i0.hdslb.com/bfs/new_dyn/b.jpg'
+    ]);
+    assert.deepEqual(
+      extractAllPicsFromDynamicItemRaw(rawForwardWithViewPic),
+      ['https://i0.hdslb.com/bfs/new_dyn/d13a5793f7101824e9c9181ebc4df1a936081646.png']
+    );
+    assert.deepEqual(extractViewPictureUrlsFromRaw([{ src: 'not-a-url' }, { img_src: '//i0.hdslb.com/bfs/new_dyn/c.webp' }]), [
+      'https://i0.hdslb.com/bfs/new_dyn/c.webp'
+    ]);
+    assert.equal(buildViewPictureJumpLink({ type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE', text: '查看图片', pics: [], rid: '' }, ''), null);
+  });
+
+  it('tokenizes multiple distinct VIEW_PICTURE nodes with exact occurrence isolation, cache separation & planLinkOpen routing (#723)', () => {
+    clearRichTextTokenCacheForTests();
+
+    const text = '普通字样查看图片：第一张查看图片[doge]第二张查看图片';
+    const links = [
+      {
+        key: '查看图片',
+        title: '查看图片',
+        url: 'https://i0.hdslb.com/bfs/new_dyn/pic1.jpg',
+        kind: 'view_picture',
+        picUrls: ['https://i0.hdslb.com/bfs/new_dyn/pic1.jpg'],
+        picRid: '111',
+        matchOccurrence: 1
+      },
+      {
+        key: '查看图片',
+        title: '查看图片',
+        url: 'https://i0.hdslb.com/bfs/new_dyn/pic2.jpg',
+        kind: 'view_picture',
+        picUrls: ['https://i0.hdslb.com/bfs/new_dyn/pic2.jpg', 'https://i0.hdslb.com/bfs/new_dyn/pic3.jpg'],
+        picRid: '111',
+        matchOccurrence: 2
+      }
+    ];
+    const segs = tokenizeRichText(text, links, true, false, 0);
+    const linkTexts = segs.filter((s) => s.segKind === 'link_text');
+    assert.equal(linkTexts.length, 2, 'must skip plain occurrence 0 and match only occurrences 1 and 2');
+    assert.deepEqual(linkTexts[0].picUrls, ['https://i0.hdslb.com/bfs/new_dyn/pic1.jpg']);
+    assert.deepEqual(linkTexts[1].picUrls, [
+      'https://i0.hdslb.com/bfs/new_dyn/pic2.jpg',
+      'https://i0.hdslb.com/bfs/new_dyn/pic3.jpg'
+    ]);
+    const plainTexts = segs.filter((s) => s.segKind === 'text').map((s) => s.text).join('');
+    assert.equal(plainTexts.includes('普通字样查看图片：第一张'), true);
+
+    // LRU cache must not collide across different picUrls for identical dynamic text
+    const c1 = tokenizeRichTextCached('查看图片', [links[0]], true, false, 0, 1);
+    const c2 = tokenizeRichTextCached('查看图片', [links[1]], true, false, 0, 1);
+    assert.notEqual(c1, c2);
+
+    // planLinkOpen routes view_picture & bili-view-pic:// directly instead of unsupported or system browser
+    assert.equal(planLinkOpen('https://i0.hdslb.com/bfs/new_dyn/pic1.jpg', 'view_picture').mode, 'view_picture');
+    assert.equal(planLinkOpen('', 'view_picture').mode, 'view_picture');
+    assert.equal(planLinkOpen('bili-view-pic://1069394178937454662').mode, 'view_picture');
+
+    // Opus paragraph rich-node extraction preserves VIEW_PICTURE + emojis + links
+    const opusPara = extractOpusParagraphRichLinks([
+      { word: { words: '专栏配图：' } },
+      {
+        rich: {
+          type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE',
+          orig_text: '查看图片',
+          text: '查看图片',
+          jump_url: '//www.bilibili.com/read/cv/',
+          rid: '998877665544',
+          pics: [{ src: 'http://i0.hdslb.com/bfs/new_dyn/opus_inline.png' }]
+        }
+      },
+      { word: { words: ' 详见 ' } },
+      {
+        rich: {
+          type: 'RICH_TEXT_NODE_TYPE_CV',
+          text: '原专栏',
+          jump_url: '',
+          rid: '778899'
+        }
+      }
+    ], '998877665544');
+    assert.equal(opusPara.text, '专栏配图：查看图片 详见 原专栏');
+    assert.equal(opusPara.jumpLinks.length, 2);
+    assert.equal(opusPara.jumpLinks[0].kind, 'view_picture');
+    assert.deepEqual(opusPara.jumpLinks[0].picUrls, ['https://i0.hdslb.com/bfs/new_dyn/opus_inline.png']);
+    assert.equal(opusPara.jumpLinks[1].kind, 'article');
+    assert.equal(opusPara.jumpLinks[1].url, 'https://www.bilibili.com/read/cv778899');
+
+    // shiftOccurrenceJumpLinksForPrefix updates matchOccurrence cleanly
+    const shiftSample = [{ key: '查看图片', title: '查看图片', url: 'bili-view-pic://1', kind: 'view_picture', matchOccurrence: 0 }];
+    shiftOccurrenceJumpLinksForPrefix(shiftSample, '查看图片标题\n');
+    assert.equal(shiftSample[0].matchOccurrence, 1);
+  });
+
+  it('guards end-to-end wiring across BiliDynamicApi, BiliLinkNavigator, RichEmoteText, DynamicCardView, all 8 CommentJumpLink hosts & ArticleDetailPage with zero Emoji (#723)', () => {
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/DynamicRichPictureHelper.ets'), 'utf8');
+    const linkHelperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/CommentLinkHelper.ets'), 'utf8');
+    const richSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/RichEmoteText.ets'), 'utf8');
+    const navSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/common/BiliLinkNavigator.ets'), 'utf8');
+    const dynApiSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/api/BiliDynamicApi.ets'), 'utf8');
+    const cardSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicCardView.ets'), 'utf8');
+    const tabSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    const detailSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets'), 'utf8');
+    const upSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/up/UpSpacePage.ets'), 'utf8');
+    const articleSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+
+    assert.equal(dynApiSrc.includes('isViewPictureNodeType('), true);
+    assert.equal(dynApiSrc.includes('/x/polymer/web-dynamic/v1/detail/pic'), true);
+    assert.equal(dynApiSrc.includes('fetchDynamicRichPics('), true);
+    assert.equal(richSrc.includes("if (kind === 'view_picture')"), true);
+    assert.equal(richSrc.includes('sys.symbol.picture_on_square'), true);
+    assert.equal(richSrc.includes('picUrls: seg.picUrls'), true);
+    assert.equal(navSrc.includes("initialPlan.mode === 'view_picture'"), true);
+    assert.equal(navSrc.includes('BiliDynamicApi.fetchDynamicRichPics(rid)'), true);
+    assert.equal(navSrc.includes('HeroTransition.openBigImageGallery('), true);
+    assert.equal(cardSrc.includes('shouldUseRichListPrimaryTitle('), true);
+    assert.equal(cardSrc.includes('hasViewPictureJumpLink(item.jumpLinks)'), true);
+    assert.equal(cardSrc.includes('hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined)'), true);
+    assert.equal(articleSrc.includes('extractOpusParagraphRichLinks('), true);
+    assert.equal(articleSrc.includes('jumpLinks: row.block.jumpLinks ?? EMPTY_JUMP_LINKS'), true);
+    assert.equal(articleSrc.includes('jumpLinks: this.jumpLinks,'), true);
+
+    // Every CommentJumpLink host across the whole repo forwards picUrls & picRid to BiliLinkNavigator.open
+    const siblingHosts = [
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/article/ArticleDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets',
+      'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets',
+      'entry/src/main/ets/feature/mine/MessagesPage.ets',
+      'entry/src/main/ets/feature/mine/WhisperChatPage.ets',
+      'entry/src/main/ets/feature/story/StoryCommentSheet.ets',
+      'entry/src/main/ets/feature/up/UpSpacePage.ets'
+    ];
+    for (const rel of siblingHosts) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(src.includes('picUrls: link.picUrls'), true, rel + ' must forward picUrls: link.picUrls');
+      assert.equal(src.includes('picRid: link.picRid'), true, rel + ' must forward picRid: link.picRid');
+    }
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicRichPictureHelper.ets', helperSrc],
+      ['CommentLinkHelper.ets', linkHelperSrc],
+      ['RichEmoteText.ets', richSrc],
+      ['BiliLinkNavigator.ets', navSrc],
+      ['BiliDynamicApi.ets', dynApiSrc],
+      ['DynamicCardView.ets', cardSrc],
+      ['DynamicTabPage.ets', tabSrc],
+      ['DynamicDetailPage.ets', detailSrc],
+      ['UpSpacePage.ets', upSrc],
+      ['ArticleDetailPage.ets', articleSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 342: ArticleDetailPage Native List + Dual LazyForEach + @Reusable Scroll Perf (#729 x #723)
+// ============================================================================
+describe('Suite 342: ArticleDetailPage Native List + Dual LazyForEach + @Reusable Scroll Perf (#729 x #723)', () => {
+  it('routes plain prose paragraphs to lightweight native Text and rich/emote/link/view_picture paragraphs to RichEmoteText (#729 x #723)', () => {
+    assert.equal(articleBlockNeedsRichText(''), false);
+    assert.equal(articleBlockNeedsRichText('大家好：'), false);
+    assert.equal(articleBlockNeedsRichText('自《白银之城》上线以来，我们迎来了世界各地的侦探。'), false);
+    assert.equal(articleBlockNeedsRichText('【破幕补充说明】概率递增规则：90次与70次保底'), false);
+    assert.equal(articleBlockNeedsRichText('孤立左括号 [ 未闭合不会误触发富文本'), false);
+    assert.equal(articleBlockNeedsRichText('空方括号 [] 不算表情'), false);
+
+    assert.equal(articleBlockNeedsRichText('感谢大家的支持[doge]！'), true);
+    assert.equal(articleBlockNeedsRichText('官方公告详见 https://www.bilibili.com/read/cv123456'), true);
+    assert.equal(articleBlockNeedsRichText('外部链接 http://example.com/patch'), true);
+    assert.equal(articleBlockNeedsRichText('站内直达 bilibili://video/12345'), true);
+    assert.equal(articleBlockNeedsRichText('裸域名 bilibili.com/video/BV1xx411c7mD'), true);
+    assert.equal(articleBlockNeedsRichText('短链 b23.tv/AbCdEfG 跳转'), true);
+    assert.equal(articleBlockNeedsRichText('请看视频 BV116kpzaEDB 获取详情'), true);
+    assert.equal(articleBlockNeedsRichText('关联专栏 cv9876543 与番剧 ep123456 / ss78901'), true);
+    assert.equal(articleBlockNeedsRichText('老视频 av170001'), true);
+
+    // Cross-ticket #723 x #729 fusion: paragraphs with structured jumpLinks (e.g. VIEW_PICTURE "查看图片") without brackets/URLs must route to RichEmoteText!
+    assert.equal(articleBlockNeedsRichText('设定也分享给大家~！查看图片'), false, 'without jumpLinks plain words stay native Text');
+    assert.equal(
+      articleBlockNeedsRichText('设定也分享给大家~！查看图片', [
+        {
+          key: '查看图片',
+          title: '查看图片',
+          url: 'https://i0.hdslb.com/bfs/new_dyn/demo.png',
+          kind: 'view_picture',
+          picUrls: ['https://i0.hdslb.com/bfs/new_dyn/demo.png']
+        }
+      ]),
+      true,
+      'with structured jumpLinks (#723 VIEW_PICTURE / CV / mention), block must route to RichEmoteText'
+    );
+  });
+
+  it('resolves deterministic image aspect ratios and parses classic CV HTML img dimensions safely (#729)', () => {
+    assert.equal(resolveArticleImageAspectRatio(1920, 1080), 1920 / 1080);
+    assert.equal(resolveArticleImageAspectRatio(800, 8000), 0.1);
+    assert.equal(resolveArticleImageAspectRatio(0, 1080), 0);
+    assert.equal(resolveArticleImageAspectRatio(1920, 0), 0);
+    assert.equal(resolveArticleImageAspectRatio(-100, 200), 0);
+    assert.equal(resolveArticleImageAspectRatio(Number.NaN, 200), 0);
+    assert.equal(resolveArticleImageAspectRatio(1, 100), 0);
+    assert.equal(resolveArticleImageAspectRatio(5000, 100), 0);
+    assert.equal(ARTICLE_IMAGE_MIN_ASPECT_RATIO, 0.02);
+    assert.equal(ARTICLE_IMAGE_MAX_ASPECT_RATIO, 20);
+
+    assert.deepEqual(
+      extractHtmlImgDimensions('<img data-src="//i0.hdslb.com/a.jpg" width="1280" height="720" />'),
+      { width: 1280, height: 720 }
+    );
+    assert.deepEqual(
+      extractHtmlImgDimensions('<img src="//i0.hdslb.com/a.jpg" data-width="960px" data-height="540px">'),
+      { width: 960, height: 540 }
+    );
+    assert.deepEqual(
+      extractHtmlImgDimensions('<img src="//i0.hdslb.com/a.jpg" data-size="1080x1920">'),
+      { width: 1080, height: 1920 }
+    );
+    assert.deepEqual(
+      extractHtmlImgDimensions('<img src="//i0.hdslb.com/a.jpg" alt="no dims">'),
+      { width: 0, height: 0 }
+    );
+    assert.deepEqual(extractHtmlImgDimensions(''), { width: 0, height: 0 });
+  });
+
+  it('builds pre-classified LazyForEach block rows (including #723 jumpLinks paragraphs) and triggers tail comment preload at exact flat List indices (#729 x #723)', () => {
+    const vpLinks = [{
+      key: '查看图片',
+      title: '查看图片',
+      url: 'https://i0.hdslb.com/bfs/new_dyn/opus_inline.png',
+      kind: 'view_picture',
+      picUrls: ['https://i0.hdslb.com/bfs/new_dyn/opus_inline.png']
+    }];
+    const rows = buildArticleBlockRows('987654321012', [
+      { kind: 'heading', text: '【重要优化项】', imageUrl: '', imgWidth: 0, imgHeight: 0 },
+      { kind: 'text', text: '普通纯文本段落', imageUrl: '', imgWidth: 0, imgHeight: 0 },
+      { kind: 'text', text: '含链接 BV116kpzaEDB 段落', imageUrl: '', imgWidth: 0, imgHeight: 0 },
+      { kind: 'text', text: '内联附图：查看图片', imageUrl: '', imgWidth: 0, imgHeight: 0, jumpLinks: vpLinks },
+      { kind: 'image', text: '', imageUrl: 'https://i0.hdslb.com/a.webp', imgWidth: 1600, imgHeight: 900 },
+      { kind: 'image', text: '', imageUrl: 'https://i0.hdslb.com/b.webp', imgWidth: 0, imgHeight: 0 }
+    ]);
+    assert.equal(rows.length, 6);
+    assert.equal(rows[0].key, 'ab_987654321012_0_head');
+    assert.equal(rows[0].needsRichText, false);
+    assert.equal(rows[1].key, 'ab_987654321012_1_text');
+    assert.equal(rows[1].needsRichText, false);
+    assert.equal(rows[2].key, 'ab_987654321012_2_rich');
+    assert.equal(rows[2].needsRichText, true);
+    assert.equal(rows[3].key, 'ab_987654321012_3_rich');
+    assert.equal(rows[3].needsRichText, true);
+    assert.deepEqual(rows[3].block.jumpLinks, vpLinks);
+    assert.equal(rows[4].key, 'ab_987654321012_4_imgr');
+    assert.equal(rows[4].aspectRatio, 1600 / 900);
+    assert.equal(rows[5].key, 'ab_987654321012_5_imga');
+    assert.equal(rows[5].aspectRatio, 0);
+
+    // Flat List index math: 50 blocks + 20 comments => last comment at 1 + 50 + 20 = 71; tail 3 => threshold 68
+    assert.equal(ARTICLE_LIST_PRELOAD_TAIL_DEFAULT, 3);
+    assert.equal(shouldTriggerArticleListPreload(10, 50, 20, false, false, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(51, 50, 20, false, false, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(67, 50, 20, false, false, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(68, 50, 20, false, false, true, false), true);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 20, false, false, true, false), true);
+    assert.equal(shouldTriggerArticleListPreload(2, 0, 5, false, false, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(3, 0, 5, false, false, true, false), true);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 20, true, false, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 20, false, true, true, false), false);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 20, false, false, false, false), false);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 20, false, false, true, true), false);
+    assert.equal(shouldTriggerArticleListPreload(71, 50, 0, false, false, true, false), false);
+  });
+
+  it('guards full ArticleDetailPage List + dual LazyForEach + 6 @Reusable cards, #723x#729 jumpLinks reuse reset, zero Scroll/onDidScroll/onAreaChange & zero Emoji (#729 x #723)', () => {
+    const artSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleDetailPage.ets'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/article/ArticleRenderRules.ets'), 'utf8');
+
+    assert.equal(artSrc.includes('Scroll(this.pageScroller)'), false, 'ArticleDetailPage must not wrap article+comments in non-virtualized Scroll');
+    assert.equal(artSrc.includes('.onDidScroll('), false, 'ArticleDetailPage must not run per-frame onDidScroll JS callbacks');
+    assert.equal(artSrc.includes('.onAreaChange('), false, 'ArticleDetailPage must not trigger onAreaChange layout loops during scroll');
+    assert.equal(artSrc.includes('resolveDetailCommentWindow('), false, 'ArticleDetailPage must replace hand-rolled commentWindow with native List LazyForEach');
+    assert.equal(artSrc.includes('private commentWindow'), false);
+    assert.equal(artSrc.includes('ForEach(this.blocks,'), false, 'Article body blocks must use LazyForEach instead of eager ForEach');
+
+    assert.equal(artSrc.includes('List({ space: 0, scroller: this.pageScroller })'), true);
+    assert.equal(artSrc.includes('.alignListItem(ListItemAlign.Center)'), true);
+    assert.equal(artSrc.includes('.cachedCount(8)'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.blockSource,'), true);
+    assert.equal(artSrc.includes('LazyForEach(this.commentSource,'), true);
+    assert.equal(artSrc.includes('shouldTriggerArticleListPreload('), true);
+    assert.equal(artSrc.includes('struct ArticleDetailTextBlockCard'), true);
+    assert.equal(artSrc.includes('struct ArticleDetailHeadingBlockCard'), true);
+    assert.equal(artSrc.includes('struct ArticleDetailRichBlockCard'), true);
+    assert.equal(artSrc.includes("const nextLinks: CommentJumpLink[] | undefined = params['jumpLinks']"), true,
+      'ArticleDetailRichBlockCard.aboutToReuse must update/reset jumpLinks to prevent stale link leakage across recycled nodes');
+    assert.equal(artSrc.includes('struct ArticleDetailImageBlockCard'), true);
+    assert.equal(artSrc.includes('struct ArticleDetailCommentFoldRowCard'), true);
+    assert.equal(artSrc.includes('struct ArticleDetailCommentRowCard'), true);
+    for (const rid of ['art_blk_text', 'art_blk_head', 'art_blk_rich', 'art_blk_img_r', 'art_blk_img_a', 'art_cmt_fold', 'art_cmt_row']) {
+      assert.equal(artSrc.includes(`.reuseId('${rid}')`), true, 'ArticleDetailPage must bind reuseId ' + rid);
+    }
+    assert.equal(artSrc.includes('.autoResize(true)'), true);
+    assert.equal(artSrc.includes('.syncLoad(false)'), true);
+    assert.equal(artSrc.includes('.aspectRatio(this.aspectRatioVal)'), true);
+    assert.equal(artSrc.includes('extractHtmlImgDimensions('), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(artSrc), false, 'ArticleDetailPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(rulesSrc), false, 'ArticleRenderRules.ets must contain zero literal Emoji');
   });
 });
 

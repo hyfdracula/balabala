@@ -4,8 +4,13 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeInfo, ContentNoticeKind } from '../../common/AiContentLabel';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { AppCtx } from '../../common/AppCtx';
-import { ViewportWindowSlice } from '../../common/ArrayDataSource';
+import { ArrayDataSource } from '../../common/ArrayDataSource';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import {
+  extractOpusParagraphRichLinks,
+  OpusParagraphTextResult,
+  shiftOccurrenceJumpLinksForPrefix
+} from '../../common/DynamicRichPictureHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import {
@@ -67,6 +72,7 @@ import {
   UploadedDynPic
 } from '../../common/Types';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
+import { BiliEmoteApi } from '../../core/api/BiliEmoteApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import {
@@ -150,21 +156,17 @@ import {
   CommentJumpMatch,
   computeSubReplyScrollDelayMs,
   computeSubReplyTargetListIndex,
-  estimateMainCommentHeightVp,
+  deduplicateRowKeys,
   formatSubReplyContent,
   hasOwnerReplied,
-  MAIN_COMMENT_SCROLL_PRELOAD_VP,
   MainCommentFirstPageState,
   MainCommentFooterKind,
   MainCommentLoadMoreStep,
   prependCommentIfMissing,
   removeCommentByRpid,
   resolveCommentJumpMatch,
-  resolveDetailCommentSectionTopY,
-  resolveDetailCommentWindow,
   resolveMainCommentFirstPageState,
   resolveMainCommentFooterKind,
-  shouldTriggerScrollLoadMore,
   SUB_REPLY_SORT_DEFAULT,
   toggleIdInList
 } from '../../core/comment/CommentThreadHelpers';
@@ -173,13 +175,588 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { AvatarCache } from '../../core/storage/AvatarCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  ArticleBlock,
+  ArticleBlockRow,
+  ArticleImageDimensions,
+  buildArticleBlockRows,
+  extractHtmlImgDimensions,
+  shouldTriggerArticleListPreload
+} from './ArticleRenderRules';
 
 const EMPTY_JUMP_LINKS: CommentJumpLink[] = [];
 
-interface ArticleBlock {
-  kind: string; // 'text' | 'heading' | 'image'
-  text: string;
-  imageUrl: string;
+interface ArticleCommentRow {
+  item: CommentItem;
+  index: number;
+  key: string;
+  aiFolded: boolean;
+  expanded: boolean;
+  isUp: boolean;
+  upReplied: boolean;
+  highlighted: boolean;
+  canDelete: boolean;
+  canBlock: boolean;
+}
+
+const EMPTY_ARTICLE_COMMENT_ITEM: CommentItem = {
+  rpid: '', oid: '', type: 12, mid: 0, uname: '', avatar: '', level: 0,
+  content: '', ctime: 0, likeCount: 0, replyCount: 0, isLiked: false,
+  isUpOwner: false, isTop: false, location: '', subReplies: []
+};
+
+const EMPTY_ARTICLE_COMMENT_ROW: ArticleCommentRow = {
+  item: EMPTY_ARTICLE_COMMENT_ITEM,
+  index: 0,
+  key: '',
+  aiFolded: false,
+  expanded: false,
+  isUp: false,
+  upReplied: false,
+  highlighted: false,
+  canDelete: false,
+  canBlock: false
+};
+
+/** 专栏正文纯文本段落轻量复用组件（@Reusable：零 RichEmoteText/TextController/正则扫描开销） */
+@Reusable
+@Component
+struct ArticleDetailTextBlockCard {
+  @Prop text: string = '';
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextText: string | undefined = params['text'] as string | undefined;
+    if (nextText !== undefined) {
+      this.text = nextText;
+    }
+  }
+
+  build() {
+    Text(this.text)
+      .fontSize(15)
+      .fontColor(this.pal.fg)
+      .lineHeight(25)
+      .wordBreak(WordBreak.BREAK_WORD)
+      .width('100%')
+  }
+}
+
+/** 专栏正文小标题轻量复用组件（@Reusable） */
+@Reusable
+@Component
+struct ArticleDetailHeadingBlockCard {
+  @Prop text: string = '';
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextText: string | undefined = params['text'] as string | undefined;
+    if (nextText !== undefined) {
+      this.text = nextText;
+    }
+  }
+
+  build() {
+    Text(this.text)
+      .fontSize(17)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(this.pal.fg)
+      .lineHeight(25)
+      .wordBreak(WordBreak.BREAK_WORD)
+      .width('100%')
+      .padding({ top: 6 })
+  }
+}
+
+/** 专栏正文含表情/站内链接/内联查看图片富文本段落复用组件（@Reusable，仅对含标记段落按需挂载） */
+@Reusable
+@Component
+struct ArticleDetailRichBlockCard {
+  @Prop text: string = '';
+  @Prop jumpLinks: CommentJumpLink[] = EMPTY_JUMP_LINKS;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  onOpenLink: (link: CommentJumpLink) => void = () => {};
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextText: string | undefined = params['text'] as string | undefined;
+    if (nextText !== undefined) {
+      this.text = nextText;
+    }
+    const nextLinks: CommentJumpLink[] | undefined = params['jumpLinks'] as CommentJumpLink[] | undefined;
+    this.jumpLinks = nextLinks !== undefined ? nextLinks : EMPTY_JUMP_LINKS;
+  }
+
+  build() {
+    RichEmoteText({
+      content: this.text,
+      fontSizeVal: 15,
+      fontColorVal: this.pal.fg,
+      lineHeightVal: 25,
+      enableLinks: true,
+      jumpLinks: this.jumpLinks,
+      onLinkClick: this.onOpenLink
+    })
+  }
+}
+
+/**
+ * 专栏正文插图复用组件（@Reusable）：
+ * - 已知原图宽高比时按 `aspectRatio` 首帧锁定几何高度，杜绝滑动中异步解码引发的整页跳动重排；
+ * - 统一开启 `autoResize(true)` + `syncLoad(false)` 异步降采样解码并配合 `List + LazyForEach` 离屏回收显存。
+ */
+@Reusable
+@Component
+struct ArticleDetailImageBlockCard {
+  @Prop imageUrl: string = '';
+  @Prop imageNodeId: string = '';
+  @Prop blockIndex: number = 0;
+  @Prop aspectRatioVal: number = 0;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  onOpenGallery: (idx: number) => void = () => {};
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextUrl: string | undefined = params['imageUrl'] as string | undefined;
+    if (nextUrl !== undefined) {
+      this.imageUrl = nextUrl;
+    }
+    const nextId: string | undefined = params['imageNodeId'] as string | undefined;
+    if (nextId !== undefined) {
+      this.imageNodeId = nextId;
+    }
+    const nextIdx: number | undefined = params['blockIndex'] as number | undefined;
+    if (nextIdx !== undefined) {
+      this.blockIndex = nextIdx;
+    }
+    const nextRatio: number | undefined = params['aspectRatioVal'] as number | undefined;
+    if (nextRatio !== undefined) {
+      this.aspectRatioVal = nextRatio;
+    }
+  }
+
+  build() {
+    if (this.aspectRatioVal > 0) {
+      Image(this.imageUrl)
+        .id(this.imageNodeId)
+        .width('100%')
+        .aspectRatio(this.aspectRatioVal)
+        .borderRadius(Tokens.rMd)
+        .objectFit(ImageFit.Contain)
+        .autoResize(true)
+        .syncLoad(false)
+        .backgroundColor(this.pal.surface2)
+        .onClick(() => {
+          this.onOpenGallery(this.blockIndex);
+        })
+    } else {
+      Image(this.imageUrl)
+        .id(this.imageNodeId)
+        .width('100%')
+        .borderRadius(Tokens.rMd)
+        .objectFit(ImageFit.Contain)
+        .autoResize(true)
+        .syncLoad(false)
+        .backgroundColor(this.pal.surface2)
+        .onClick(() => {
+          this.onOpenGallery(this.blockIndex);
+        })
+    }
+  }
+}
+
+/** 专栏详情页主评论区 AI 折叠行复用组件（@Reusable 消除滑动销毁重建） */
+@Reusable
+@Component
+struct ArticleDetailCommentFoldRowCard {
+  @Prop row: ArticleCommentRow = EMPTY_ARTICLE_COMMENT_ROW;
+  @Prop foldBarPadV: number = 6;
+  @Prop showBottomDivider: boolean = false;
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  onUnfold: (rpid: string) => void = () => {};
+  onBlock: (c: CommentItem) => void = () => {};
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextRow: ArticleCommentRow | undefined = params['row'] as ArticleCommentRow | undefined;
+    if (nextRow !== undefined) {
+      this.row = nextRow;
+    }
+    const nextPadV: number | undefined = params['foldBarPadV'] as number | undefined;
+    if (nextPadV !== undefined) {
+      this.foldBarPadV = nextPadV;
+    }
+    const nextDiv: boolean | undefined = params['showBottomDivider'] as boolean | undefined;
+    if (nextDiv !== undefined) {
+      this.showBottomDivider = nextDiv;
+    }
+  }
+
+  build() {
+    Row() {
+      AiCommentFoldBar({
+        reason: this.row.item.aiBotReason ?? '',
+        score: this.row.item.aiBotScore ?? 0,
+        isRuleHit: this.row.item.aiBotRuleHit === true,
+        canBlock: this.row.item.mid > 0,
+        onExpand: () => {
+          this.onUnfold(this.row.item.rpid);
+        },
+        onBlock: () => {
+          this.onBlock(this.row.item);
+        }
+      })
+    }
+    .width('100%')
+    .padding({
+      top: this.foldBarPadV,
+      bottom: this.foldBarPadV
+    })
+    .border(this.showBottomDivider
+      ? { width: { bottom: 0.5 }, color: this.pal.line }
+      : { width: 0, color: Color.Transparent })
+  }
+}
+
+/**
+ * 专栏详情页主评论区单条评论复用组件（@Reusable）：
+ * - 配合外层 List + LazyForEach + reuseId('art_cmt_row') 实现全量原生虚拟化与节点复用；
+ * - 彻底消除原 Scroll + 手写 @State commentWindow + ForEach 在滑动中高频重建评论树导致的卡顿掉帧。
+ */
+@Reusable
+@Component
+struct ArticleDetailCommentRowCard {
+  @Prop row: ArticleCommentRow = EMPTY_ARTICLE_COMMENT_ROW;
+  @Prop ownerMid: number = 0;
+  @Prop aiCommentFilterMode: string = 'off';
+  @Prop aiCommentThreshold: number = 0;
+  @Prop boxLayoutVal: SiblingCommentBoxLayout = resolveSiblingCommentBoxLayout('card', 'standard', 10, 10, 32, 4);
+  @Prop spacingVal: CardCommentSpacingMetrics = resolveCardCommentSpacing('standard', 10, 10, 32, 4);
+  @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
+
+  copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  onOpenAuthor: (c: CommentItem) => void = () => {};
+  onOpenCommentLink: (link: CommentJumpLink) => void = () => {};
+  onToggleExpanded: (rpid: string) => void = () => {};
+  onLike: (c: CommentItem, idx: number) => void = () => {};
+  onReply: (c: CommentItem) => void = () => {};
+  onBlockUser: (c: CommentItem) => void = () => {};
+  onDelete: (c: CommentItem) => void = () => {};
+  onOpenSub: (c: CommentItem, targetSub?: CommentItem) => void = () => {};
+  shouldIgnoreCardTap: () => boolean = () => false;
+
+  aboutToReuse(params: Record<string, Object>): void {
+    const nextRow: ArticleCommentRow | undefined = params['row'] as ArticleCommentRow | undefined;
+    if (nextRow !== undefined) {
+      this.row = nextRow;
+    }
+    const nextOwner: number | undefined = params['ownerMid'] as number | undefined;
+    if (nextOwner !== undefined) {
+      this.ownerMid = nextOwner;
+    }
+    const nextAiMode: string | undefined = params['aiCommentFilterMode'] as string | undefined;
+    if (nextAiMode !== undefined) {
+      this.aiCommentFilterMode = nextAiMode;
+    }
+    const nextAiTh: number | undefined = params['aiCommentThreshold'] as number | undefined;
+    if (nextAiTh !== undefined) {
+      this.aiCommentThreshold = nextAiTh;
+    }
+    const nextBox: SiblingCommentBoxLayout | undefined = params['boxLayoutVal'] as SiblingCommentBoxLayout | undefined;
+    if (nextBox !== undefined) {
+      this.boxLayoutVal = nextBox;
+    }
+    const nextSp: CardCommentSpacingMetrics | undefined = params['spacingVal'] as CardCommentSpacingMetrics | undefined;
+    if (nextSp !== undefined) {
+      this.spacingVal = nextSp;
+    }
+  }
+
+  private itemBg(): ResourceColor {
+    if (!this.boxLayoutVal.showCardChrome) {
+      return this.row.highlighted ? this.pal.accentTintCard : Color.Transparent;
+    }
+    return Mat.cardBg(this.hdsOn, this.pal);
+  }
+
+  private itemBorder(): BorderOptions {
+    if (!this.boxLayoutVal.showCardChrome) {
+      return {
+        width: { bottom: 0.5 },
+        color: this.row.highlighted ? this.pal.accent : this.pal.line
+      };
+    }
+    return this.row.highlighted
+      ? { width: 1.2, color: this.pal.accent }
+      : Mat.cardBorder(this.hdsOn, this.pal);
+  }
+
+  build() {
+    Row({ space: this.spacingVal.rowGap }) {
+      VerifiedAvatarView({
+        srcUrl: this.row.item.avatar,
+        avatarSize: this.spacingVal.avatarSize,
+        officialVerify: this.row.item.officialVerify ?? -1,
+        onTap: () => {
+          this.onOpenAuthor(this.row.item);
+        }
+      })
+        .id('article_comment_avatar_' + this.row.item.rpid)
+        .accessibilityText('查看 ' + PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname) + ' 的主页')
+      Column({ space: this.spacingVal.contentGap }) {
+        Row({ space: 6 }) {
+          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+            Text(PrefsStore.formatUpName(this.row.item.mid, this.row.item.uname))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+              .onClick(() => {
+                this.onOpenAuthor(this.row.item);
+              })
+            if (this.row.isUp) {
+              Text('UP')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accent)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.level > 0) {
+              Text('LV' + this.row.item.level)
+                .fontSize(9)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.levelBg)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.isTop) {
+              Text('置顶')
+                .fontSize(9.5)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.item.upLiked === true) {
+              Text('UP赞过')
+                .fontSize(9.5)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (this.row.highlighted) {
+              Text('定位评论')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(this.pal.accentSoft)
+                .margin({ left: 5 })
+                .flexShrink(0)
+            }
+            if (AiCommentGuard.shouldShowAiTag(this.row.item, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+              AiCommentTagBadge({
+                reason: this.row.item.aiBotReason ?? '',
+                score: this.row.item.aiBotScore ?? 0,
+                isRuleHit: this.row.item.aiBotRuleHit === true
+              })
+            }
+          }
+          .layoutWeight(1)
+          Text(Format.relativeTime(this.row.item.ctime))
+            .fontSize(10.5)
+            .fontColor(this.pal.dim2)
+            .maxLines(1)
+            .flexShrink(0)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (isChargedComment(this.row.item)) {
+          ChargedCommentBadge({
+            label: resolveChargedCommentBadgeText(this.row.item, false),
+            toastHint: resolveChargedCommentToastText(this.row.item),
+            badgeId: 'article_comment_charged_badge_' + this.row.item.rpid
+          })
+        }
+
+        FoldableCommentText({
+          content: this.row.item.content,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: this.pal.fg,
+          lineHeightVal: 20,
+          enableLinks: true,
+          jumpLinks: this.row.item.jumpLinks ?? EMPTY_JUMP_LINKS,
+          copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
+          expanded: this.row.expanded,
+          sceneKey: 'article_main',
+          toggleId: 'article_comment_fold_btn_' + this.row.item.rpid,
+          copyTapGuard: this.copyTapGuard,
+          onToggleExpanded: () => {
+            this.onToggleExpanded(this.row.item.rpid);
+          },
+          onSelectionActiveChange: (active: boolean) => {
+            markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
+          },
+          onCopyText: (_copied: string) => {
+            markCommentTextCopied(this.copyTapGuard, Date.now());
+          },
+          onLinkClick: (link: CommentJumpLink) => {
+            this.onOpenCommentLink(link);
+          }
+        })
+
+        if (this.row.item.images !== undefined && this.row.item.images.length > 0) {
+          CommentImageStrip({
+            images: this.row.item.images,
+            thumbSize: 76,
+            keyPrefix: 'art_ci_' + this.row.item.rpid
+          })
+        }
+
+        Row({ space: 14 }) {
+          Row({ space: 4 }) {
+            SymbolGlyph(this.row.item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(14)
+              .fontColor([this.row.item.isLiked ? this.pal.accent : this.pal.dim2])
+            Text(this.row.item.likeCount > 0 ? Format.count(this.row.item.likeCount) : '赞')
+              .fontSize(11)
+              .fontColor(this.row.item.isLiked ? this.pal.accent : this.pal.dim2)
+          }
+          .padding({ top: 4, bottom: 2, right: 4 })
+          .onClick(() => {
+            this.onLike(this.row.item, this.row.index);
+          })
+
+          Text('回复')
+            .fontSize(11)
+            .fontColor(this.pal.dim2)
+            .padding({ top: 4, bottom: 2, left: 2, right: 4 })
+            .onClick(() => {
+              this.onReply(this.row.item);
+            })
+
+          if (this.row.canBlock || this.row.canDelete) {
+            Blank()
+          }
+
+          if (this.row.canBlock) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.nosign'))
+                .fontSize(13)
+                .fontColor([this.pal.dim2])
+            }
+            .id('article_comment_block_btn_' + this.row.item.rpid)
+            .accessibilityText('拉黑该用户')
+            .constraintSize({ minWidth: 28, minHeight: 28 })
+            .padding({ top: 4, bottom: 2, left: 6, right: 4 })
+            .flexShrink(0)
+            .onClick(() => {
+              Haptics.tap();
+              this.onBlockUser(this.row.item);
+            })
+          }
+
+          if (this.row.canDelete) {
+            Row({ space: 2 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(12)
+                .fontColor([this.pal.dim2])
+              Text('删除')
+                .fontSize(11)
+                .fontColor(this.pal.dim2)
+            }
+            .padding({ top: 4, bottom: 2, left: 6, right: 2 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.onDelete(this.row.item);
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.row.item.replyCount > 0 || this.row.item.subReplies.length > 0) {
+          SubReplyPreviewCard({
+            rootRpid: this.row.item.rpid,
+            subReplies: this.row.item.subReplies,
+            replyCount: this.row.item.replyCount,
+            upReplied: this.row.upReplied,
+            ownerMid: this.ownerMid,
+            idPrefix: 'article_comment',
+            onOpenSubReplies: (targetSub?: CommentItem) => {
+              this.onOpenSub(this.row.item, targetSub);
+            },
+            onLinkClick: this.onOpenCommentLink
+          })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({
+      left: this.boxLayoutVal.itemPadH,
+      right: this.boxLayoutVal.itemPadH,
+      top: this.boxLayoutVal.itemPadTop,
+      bottom: this.boxLayoutVal.itemPadBottom
+    })
+    .borderRadius(this.boxLayoutVal.itemRadius)
+    .backgroundColor(this.itemBg())
+    .border(this.itemBorder())
+    .alignItems(VerticalAlign.Top)
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        markCommentCardTouchDown(this.copyTapGuard);
+      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+        markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+      }
+    })
+    .onClick(() => {
+      if (this.shouldIgnoreCardTap() || shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
+        return;
+      }
+      this.onOpenSub(this.row.item);
+    })
+    .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+      if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+        return shouldEnableWholeCommentLongPress(this.commentCopyMode)
+          ? GestureJudgeResult.CONTINUE
+          : GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
+    .parallelGesture(
+      LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
+        .onAction(() => {
+          if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
+            return;
+          }
+          markCommentLongPressStart(this.copyTapGuard, Date.now());
+          if (Format.copyText(this.row.item.content)) {
+            Haptics.success();
+            Toast.ok(resolveCommentCopyToastText('main'));
+          }
+        })
+        .onActionCancel(() => {
+          markCommentLongPressEnd(this.copyTapGuard, Date.now());
+        })
+    )
+  }
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -244,12 +821,11 @@ export struct ArticleDetailPage {
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('filterRev') @Watch('onGlobalSettingsRev') filterRev: number = 0;
-  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentFilterMode') @Watch('syncCommentSource') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') @Watch('syncCommentSource') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
-  @StorageLink(StorageKeys.COMMENT_FOLD_LINES) @Watch('onCommentFoldLinesChange') commentFoldLines: number = PrefsStore.settings().commentFoldLines;
   @StorageLink(StorageKeys.COMMENT_CARD_SPACING) commentCardSpacing: string = PrefsStore.settings().commentCardSpacing;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink(StorageKeys.COMMENT_COPY_MODE) commentCopyMode: string = PrefsStore.settings().commentCopyMode;
@@ -260,13 +836,32 @@ export struct ArticleDetailPage {
 
   private readonly copyTapGuard: CommentTapGuardState = createCommentTapGuardState();
   private readonly subCopyTapGuard: CommentTapGuardState = createCommentTapGuardState();
+  private cachedMainSpacingKey: string = '';
+  private cachedMainSpacing: CardCommentSpacingMetrics =
+    resolveCardCommentSpacing(PrefsStore.settings().commentCardSpacing, 10, 10, 32, 4);
+  private cachedMainBoxKey: string = '';
+  private cachedMainBox: SiblingCommentBoxLayout = resolveSiblingCommentBoxLayout(
+    PrefsStore.settings().playerInfoBoxStyle,
+    PrefsStore.settings().commentCardSpacing,
+    10, 10, 32, 4
+  );
 
   private mainCommentSpacing(): CardCommentSpacingMetrics {
-    return resolveCardCommentSpacing(this.commentCardSpacing, 10, 10, 32, 4);
+    const key: string = this.commentCardSpacing;
+    if (key !== this.cachedMainSpacingKey) {
+      this.cachedMainSpacingKey = key;
+      this.cachedMainSpacing = resolveCardCommentSpacing(key, 10, 10, 32, 4);
+    }
+    return this.cachedMainSpacing;
   }
 
   private mainCommentBox(): SiblingCommentBoxLayout {
-    return resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 10, 10, 32, 4);
+    const key: string = this.playerInfoBoxStyle + '|' + this.commentCardSpacing;
+    if (key !== this.cachedMainBoxKey) {
+      this.cachedMainBoxKey = key;
+      this.cachedMainBox = resolveSiblingCommentBoxLayout(this.playerInfoBoxStyle, this.commentCardSpacing, 10, 10, 32, 4);
+    }
+    return this.cachedMainBox;
   }
 
   private detailBodyBox(): DetailBodyBoxLayout {
@@ -282,27 +877,6 @@ export struct ArticleDetailPage {
     return resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg;
   }
 
-  private mainCommentItemBg(rpid: string): ResourceColor {
-    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
-    if (!this.mainCommentBox().showCardChrome) {
-      return highlighted ? this.pal.accentTintCard : Color.Transparent;
-    }
-    return Mat.cardBg(this.hdsOn, this.pal);
-  }
-
-  private mainCommentItemBorder(rpid: string): BorderOptions {
-    const highlighted: boolean = this.highlightMainRpid !== '' && rpid === this.highlightMainRpid;
-    if (!this.mainCommentBox().showCardChrome) {
-      return {
-        width: { bottom: 0.5 },
-        color: highlighted ? this.pal.accent : this.pal.line
-      };
-    }
-    return highlighted
-      ? { width: 1.2, color: this.pal.accent }
-      : Mat.cardBorder(this.hdsOn, this.pal);
-  }
-
   private subCommentSpacing(): FlatCommentSpacingMetrics {
     return resolveFlatCommentSpacing(this.commentCardSpacing, 16, 12, 6, 6, 30, 38, 8);
   }
@@ -314,7 +888,7 @@ export struct ArticleDetailPage {
   @State private title: string = '';
   @State private cover: string = '';
   @State private authorName: string = '';
-  @State private authorMid: number = 0;
+  @State @Watch('syncCommentSource') private authorMid: number = 0;
   @State private authorFace: string = '';
   @State private authorOfficialVerify: number = -1;
   @State private pubTimeText: string = '';
@@ -323,7 +897,7 @@ export struct ArticleDetailPage {
   @State private contentNotice: string = '';
   @State private contentNoticeLink: string = '';
   @State private isAigc: boolean = false;
-  @State private blocks: ArticleBlock[] = [];
+  @State @Watch('syncBlockSource') private blocks: ArticleBlock[] = [];
   @State private loading: boolean = true;
   @State private errorMsg: string = '';
   @State private commentOid: string = '';
@@ -337,8 +911,7 @@ export struct ArticleDetailPage {
   @State private commentLoadMoreError: string = '';
   @State private commentFilteredOutCount: number = 0;
   @State private commentServerTotal: number = 0;
-  @State @Watch('onArticleCommentsChanged') private comments: CommentItem[] = [];
-  @State private commentWindow: ViewportWindowSlice = { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
+  @State @Watch('syncCommentSource') private comments: CommentItem[] = [];
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
@@ -347,8 +920,8 @@ export struct ArticleDetailPage {
   @State private commentMentionQuery: ActiveMentionSpanQuery | null = null;
   @State private commentMentionDismissedStart: number = -1;
   @State private commentMentionNames: string[] = [];
-  @State private expandedCommentIds: string[] = [];
-  @State private unfoldedAiCommentIds: string[] = [];
+  @State @Watch('syncCommentSource') private expandedCommentIds: string[] = [];
+  @State @Watch('syncCommentSource') private unfoldedAiCommentIds: string[] = [];
   @State private subSheetOpen: boolean = false;
   @State private subTarget: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
@@ -368,18 +941,12 @@ export struct ArticleDetailPage {
   @State private subMentionDismissedStart: number = -1;
   @State private subMentionNames: string[] = [];
   @State private subForceShowRoot: boolean = false;
-  @State private highlightMainRpid: string = '';
+  @State @Watch('syncCommentSource') private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
   private pendingCommentJump: CommentJumpTarget | null = null;
   private pageScroller: Scroller = new Scroller();
-  private scrollViewH: number = 0;
-  private scrollContentH: number = 0;
-  private commentSectionWrapperY: number = 0;
-  private commentListOffsetInSectionY: number = 0;
-  private commentsSectionTopY: number = 0;
-  private lastCommentWindowScrollY: number = -1;
-  private lastMeasuredWinWidthVp: number = 0;
-  private measuredCommentH: Map<string, number> = new Map<string, number>();
+  private readonly blockSource: ArrayDataSource<ArticleBlockRow> = new ArrayDataSource<ArticleBlockRow>();
+  private readonly commentSource: ArrayDataSource<ArticleCommentRow> = new ArrayDataSource<ArticleCommentRow>();
   private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
   private commentReqSeq: number = 0;
@@ -394,6 +961,60 @@ export struct ArticleDetailPage {
   private lastCommentFoldTapAt: number = 0;
   private subComposerFocusTimer: number = -1;
   private subScrollTimer: number = -1;
+
+  private readonly handleOpenArticleGallery = (idx: number): void => {
+    Haptics.tap();
+    this.openArticleImageGallery(idx);
+  };
+
+  private readonly handleUnfoldAiComment = (rpid: string): void => {
+    this.unfoldAiComment(rpid);
+  };
+
+  private readonly handleBlockAiFoldUser = (c: CommentItem): void => {
+    this.blockArticleAiCommentUser(c);
+  };
+
+  private readonly handleBlockMainCommentUser = (c: CommentItem): void => {
+    this.blockArticleAiCommentUser(c, true);
+  };
+
+  private readonly handleOpenMainCommentAuthor = (c: CommentItem): void => {
+    this.openCommentAuthorSpace(c, false);
+  };
+
+  private readonly handleOpenMainCommentLink = (link: CommentJumpLink): void => {
+    this.openCommentLink(link, false);
+  };
+
+  private readonly handleToggleMainCommentExpanded = (rpid: string): void => {
+    this.lastCommentFoldTapAt = Date.now();
+    this.toggleCommentExpanded('art_' + rpid);
+  };
+
+  private readonly handleLikeMainComment = (c: CommentItem, idx: number): void => {
+    this.toggleCommentLike(c, idx);
+  };
+
+  private readonly handleReplyMainComment = (c: CommentItem): void => {
+    this.openSubReplies(c);
+  };
+
+  private readonly handleDeleteMainComment = (c: CommentItem): void => {
+    this.confirmDeleteMainComment(c);
+  };
+
+  private readonly handleOpenMainSubReplies = (c: CommentItem, targetSub?: CommentItem): void => {
+    if (this.handleShouldIgnoreCommentCardTap()) {
+      return;
+    }
+    this.openSubReplies(c, false, targetSub);
+  };
+
+  private readonly handleShouldIgnoreCommentCardTap = (): boolean => {
+    return (Date.now() - this.lastCommentLinkTapAt) < 280 ||
+      (Date.now() - this.lastCommentFoldTapAt) < 280;
+  };
 
   private clearSubComposerFocusTimer(): void {
     if (this.subComposerFocusTimer >= 0) {
@@ -736,7 +1357,6 @@ export struct ArticleDetailPage {
     this.commentLoadMoreError = '';
     this.commentFilteredOutCount = 0;
     this.expandedCommentIds = [];
-    this.measuredCommentH.clear();
     this.unfoldedAiCommentIds = [];
     this.threadCtrl.invalidateMainScope();
     if (targetOid === '' || targetOid === '0') {
@@ -838,134 +1458,86 @@ export struct ArticleDetailPage {
     });
   }
 
-  private currentArticleScrollY(): number {
-    try {
-      const off = this.pageScroller.currentOffset();
-      if (off !== undefined && off !== null && Number.isFinite(off.yOffset) && off.yOffset > 0) {
-        return off.yOffset;
-      }
-    } catch (_e) {
-    }
-    return 0;
-  }
-
-  private onArticleCommentsChanged(): void {
-    this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
-  }
-
-  private resolveArticleCommentWindow(): ViewportWindowSlice {
-    const total: number = this.comments.length;
-    if (this.commentWindow.startIdx <= this.commentWindow.endIdx && this.commentWindow.endIdx <= total) {
-      if (total > 0 && this.commentWindow.endIdx === 0) {
-        return { startIdx: 0, endIdx: Math.min(total, 6), topSpacerVp: 0, bottomSpacerVp: 0 };
-      }
-      return this.commentWindow;
-    }
-    return { startIdx: 0, endIdx: total, topSpacerVp: 0, bottomSpacerVp: 0 };
-  }
-
-  private visibleArticleComments(): CommentItem[] {
-    const w: ViewportWindowSlice = this.resolveArticleCommentWindow();
-    if (w.startIdx === 0 && w.endIdx === this.comments.length) {
-      return this.comments;
-    }
-    return this.comments.slice(w.startIdx, w.endIdx);
-  }
-
-  private updateCommentsSectionTopY(): void {
-    const nextTopY: number = resolveDetailCommentSectionTopY(
-      this.commentSectionWrapperY,
-      this.commentListOffsetInSectionY,
-      420
+  private syncBlockSource(): void {
+    const rows: ArticleBlockRow[] = buildArticleBlockRows(this.param.id, this.blocks);
+    this.blockSource.sync(
+      rows,
+      (r: ArticleBlockRow): string => r.key,
+      (a: ArticleBlockRow, b: ArticleBlockRow): boolean =>
+        a.key === b.key &&
+        a.index === b.index &&
+        a.block === b.block &&
+        a.needsRichText === b.needsRichText &&
+        a.aspectRatio === b.aspectRatio
     );
-    if (Math.abs(nextTopY - this.commentsSectionTopY) >= 4) {
-      this.commentsSectionTopY = nextTopY;
-      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
-    }
   }
 
-  private syncArticleCommentWindow(scrollY: number, force: boolean): void {
-    const total: number = this.comments.length;
-    if (total === 0) {
-      if (this.commentWindow.startIdx !== 0 || this.commentWindow.endIdx !== 0 ||
-        this.commentWindow.topSpacerVp !== 0 || this.commentWindow.bottomSpacerVp !== 0) {
-        this.commentWindow = { startIdx: 0, endIdx: 0, topSpacerVp: 0, bottomSpacerVp: 0 };
-      }
-      this.lastCommentWindowScrollY = 0;
-      return;
+  private syncCommentSource(): void {
+    const list: CommentItem[] = this.comments;
+    const myMid: number = BiliHttp.cookieMid();
+    const rawKeys: string[] = [];
+    const aiFoldedFlags: boolean[] = [];
+    const expandedFlags: boolean[] = [];
+    const upFlags: boolean[] = [];
+    const upRepliedFlags: boolean[] = [];
+    const highlightFlags: boolean[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const c: CommentItem = list[i];
+      const expanded: boolean = this.isCommentExpanded('art_' + c.rpid);
+      const isUp: boolean = c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid);
+      const upRep: boolean = this.hasArticleUpReplied(c);
+      const highlighted: boolean = this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid;
+      const aiFolded: boolean = this.isAiFolded(c) && !highlighted;
+      aiFoldedFlags.push(aiFolded);
+      expandedFlags.push(expanded);
+      upFlags.push(isUp);
+      upRepliedFlags.push(upRep);
+      highlightFlags.push(highlighted);
+      const aiSig: string = aiFolded
+        ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? ''))
+        : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)
+          ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0))
+          : 'an');
+      rawKeys.push(
+        'ac_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' +
+        (expanded ? 'e' : 'c') + '_' +
+        (isUp ? 'u' : '') + (c.upLiked === true ? 'l' : '') +
+        (upRep ? 'r' : '') + buildChargedCommentStateSig(c) + '_' + (highlighted ? 'hl' : '') + '_' +
+        this.aiCommentFilterMode + '_' + aiSig + '_' +
+        buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold)
+      );
     }
-    const widthChanged: boolean = this.lastMeasuredWinWidthVp > 0 &&
-      Math.abs(this.winWidthVp - this.lastMeasuredWinWidthVp) >= 24;
-    if (widthChanged) {
-      this.measuredCommentH.clear();
+    const keys: string[] = deduplicateRowKeys(rawKeys);
+    const rows: ArticleCommentRow[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const c: CommentItem = list[i];
+      rows.push({
+        item: c,
+        index: i,
+        key: keys[i],
+        aiFolded: aiFoldedFlags[i],
+        expanded: expandedFlags[i],
+        isUp: upFlags[i],
+        upReplied: upRepliedFlags[i],
+        highlighted: highlightFlags[i],
+        canDelete: BiliVideoApi.canDeleteComment(c, this.authorMid),
+        canBlock: c.mid > 0 && c.mid !== myMid
+      });
     }
-    this.lastMeasuredWinWidthVp = this.winWidthVp;
-    if (!force && !widthChanged && this.lastCommentWindowScrollY >= 0 && Math.abs(scrollY - this.lastCommentWindowScrollY) < 96) {
-      return;
-    }
-    this.lastCommentWindowScrollY = scrollY;
-    const heights: number[] = new Array<number>(total);
-    let highlightIdx: number = -1;
-    for (let i = 0; i < total; i++) {
-      const c: CommentItem = this.comments[i];
-      if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
-        highlightIdx = i;
-      }
-      const measured: number | undefined = this.measuredCommentH.get(c.rpid);
-      if (measured !== undefined && measured > 20) {
-        heights[i] = measured;
-      } else {
-        const folded: boolean = this.isAiFolded(c) && c.rpid !== this.highlightMainRpid;
-        heights[i] = estimateMainCommentHeightVp(c, folded);
-      }
-    }
-    const vh: number = this.scrollViewH > 120 ? this.scrollViewH : (this.winHeightVp > 120 ? this.winHeightVp : 844);
-    const estTop: number = resolveDetailCommentSectionTopY(
-      this.commentSectionWrapperY,
-      this.commentListOffsetInSectionY,
-      420
+    this.commentSource.sync(
+      rows,
+      (r: ArticleCommentRow): string => r.key,
+      (a: ArticleCommentRow, b: ArticleCommentRow): boolean =>
+        a.key === b.key && a.item === b.item && a.index === b.index
     );
-    this.commentsSectionTopY = estTop;
-    const next: ViewportWindowSlice = resolveDetailCommentWindow(
-      heights,
-      this.mainCommentBox().listSpace,
-      scrollY,
-      estTop,
-      vh,
-      highlightIdx,
-      6
-    );
-    const prev: ViewportWindowSlice = this.commentWindow;
-    if (force ||
-      prev.startIdx !== next.startIdx ||
-      prev.endIdx !== next.endIdx ||
-      Math.abs(prev.topSpacerVp - next.topSpacerVp) >= 2 ||
-      Math.abs(prev.bottomSpacerVp - next.bottomSpacerVp) >= 2) {
-      this.commentWindow = next;
-    }
   }
 
-  private checkArticleCommentsAutoLoad(forceAtEnd: boolean): void {
-    this.syncArticleCommentWindow(this.currentArticleScrollY(), false);
+  private checkArticleCommentsReachEnd(): void {
     if (this.commentOid.trim() === '' || this.commentsLoading || this.commentLoadingMore ||
       !this.commentHasMore || this.commentClosed || this.comments.length === 0) {
       return;
     }
-    let atEnd: boolean = false;
-    let yOffset: number = 0;
-    try {
-      atEnd = this.pageScroller.isAtEnd();
-      const off = this.pageScroller.currentOffset();
-      if (off !== undefined && off !== null && Number.isFinite(off.yOffset)) {
-        yOffset = off.yOffset;
-      }
-    } catch (_e) {
-    }
-    if (shouldTriggerScrollLoadMore(
-      forceAtEnd, atEnd, yOffset, this.scrollViewH, this.scrollContentH, MAIN_COMMENT_SCROLL_PRELOAD_VP
-    )) {
-      void this.loadMoreArticleComments(false);
-    }
+    void this.loadMoreArticleComments(false);
   }
 
   private articleCommentFooterKind(): MainCommentFooterKind {
@@ -1104,10 +1676,6 @@ export struct ArticleDetailPage {
   private async loadArticle(): Promise<void> {
     this.loading = true;
     this.errorMsg = '';
-    this.commentSectionWrapperY = 0;
-    this.commentListOffsetInSectionY = 0;
-    this.commentsSectionTopY = 0;
-    this.lastCommentWindowScrollY = -1;
     const cleanId: string = this.param.id.replace(/^cv/i, '').trim();
     if (cleanId === '') {
       this.errorMsg = '无效的专栏或图文 ID';
@@ -1122,6 +1690,7 @@ export struct ArticleDetailPage {
     if (!ok && !this.pageDisposed) {
       ok = await this.loadCvArticle(cleanId);
     }
+    await Motion.awaitTransitionSettle(500);
     if (this.pageDisposed) {
       return;
     }
@@ -1196,12 +1765,17 @@ export struct ArticleDetailPage {
           if (Array.isArray(pics)) {
             for (let pi = 0; pi < pics.length; pi++) {
               const po: Record<string, Object> | null = asObj(pics[pi] as Object);
-              const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
+              const rawU: string = po !== null
+                ? (asStr(po['url']) !== '' ? asStr(po['url']) : asStr(po['src']))
+                : '';
+              const u: string = Format.imgUrl(rawU, 960);
+              const pw: number = po !== null ? asNum(po['width']) : 0;
+              const ph: number = po !== null ? asNum(po['height']) : 0;
               if (u !== '') {
                 if (this.cover === '') {
                   this.cover = u;
                 }
-                parsed.push({ kind: 'image', text: '', imageUrl: u });
+                parsed.push({ kind: 'image', text: '', imageUrl: u, imgWidth: pw, imgHeight: ph });
               }
             }
           }
@@ -1209,47 +1783,9 @@ export struct ArticleDetailPage {
           const mc: Record<string, Object> | null = asObj(mod['module_content']);
           const paras = mc !== null ? mc['paragraphs'] : undefined;
           if (Array.isArray(paras)) {
-            for (let pi = 0; pi < paras.length; pi++) {
-              const pObj: Record<string, Object> | null = asObj(paras[pi] as Object);
-              if (pObj === null) {
-                continue;
-              }
-              const paraType: number = asNum(pObj['para_type'], 1);
-              if (paraType === 2) {
-                const picObj: Record<string, Object> | null = asObj(pObj['pic']);
-                const pics = picObj !== null ? picObj['pics'] : undefined;
-                if (Array.isArray(pics)) {
-                  for (let k = 0; k < pics.length; k++) {
-                    const po: Record<string, Object> | null = asObj(pics[k] as Object);
-                    const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
-                    if (u !== '') {
-                      parsed.push({ kind: 'image', text: '', imageUrl: u });
-                    }
-                  }
-                }
-              } else {
-                const txtObj: Record<string, Object> | null = asObj(pObj['text']);
-                const nodes = txtObj !== null ? txtObj['nodes'] : undefined;
-                let line: string = '';
-                if (Array.isArray(nodes)) {
-                  for (let k = 0; k < nodes.length; k++) {
-                    const no: Record<string, Object> | null = asObj(nodes[k] as Object);
-                    if (no === null) {
-                      continue;
-                    }
-                    const word: Record<string, Object> | null = asObj(no['word']);
-                    const rich: Record<string, Object> | null = asObj(no['rich']);
-                    if (word !== null) {
-                      line += asStr(word['words']);
-                    } else if (rich !== null) {
-                      line += asStr(rich['text']);
-                    }
-                  }
-                }
-                if (line.trim() !== '') {
-                  parsed.push({ kind: paraType === 3 ? 'heading' : 'text', text: line.trim(), imageUrl: '' });
-                }
-              }
+            const contentBlocks: ArticleBlock[] = this.parseOpusParagraphBlocks(paras as Object[], opusId);
+            for (let bi = 0; bi < contentBlocks.length && parsed.length < 220; bi++) {
+              parsed.push(contentBlocks[bi]);
             }
           }
         } else if (mType === 'MODULE_TYPE_DISPUTE') {
@@ -1272,7 +1808,7 @@ export struct ArticleDetailPage {
     return parsed.length > 0 || this.title !== '';
   }
 
-  private parseOpusParagraphBlocks(paras: Object[]): ArticleBlock[] {
+  private parseOpusParagraphBlocks(paras: Object[], fallbackOpusId: string = ''): ArticleBlock[] {
     const parsed: ArticleBlock[] = [];
     for (let pi = 0; pi < paras.length && parsed.length < 220; pi++) {
       const pObj: Record<string, Object> | null = asObj(paras[pi]);
@@ -1286,58 +1822,61 @@ export struct ArticleDetailPage {
         if (Array.isArray(pics)) {
           for (let k = 0; k < pics.length; k++) {
             const po: Record<string, Object> | null = asObj(pics[k] as Object);
-            const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
+            const rawU: string = po !== null
+              ? (asStr(po['url']) !== '' ? asStr(po['url']) : asStr(po['src']))
+              : '';
+            const u: string = Format.imgUrl(rawU, 960);
+            const pw: number = po !== null ? asNum(po['width']) : 0;
+            const ph: number = po !== null ? asNum(po['height']) : 0;
             if (u !== '') {
-              parsed.push({ kind: 'image', text: '', imageUrl: u });
+              parsed.push({ kind: 'image', text: '', imageUrl: u, imgWidth: pw, imgHeight: ph });
             }
           }
         }
       } else {
         const txtObj: Record<string, Object> | null = asObj(pObj['text']);
-        const nodes = txtObj !== null ? txtObj['nodes'] : undefined;
-        let line: string = '';
-        if (Array.isArray(nodes)) {
-          for (let k = 0; k < nodes.length; k++) {
-            const no: Record<string, Object> | null = asObj(nodes[k] as Object);
-            if (no === null) {
-              continue;
-            }
-            const word: Record<string, Object> | null = asObj(no['word']);
-            const rich: Record<string, Object> | null = asObj(no['rich']);
-            if (word !== null) {
-              line += asStr(word['words']);
-            } else if (rich !== null) {
-              line += asStr(rich['text']);
-            }
-          }
+        const paraRes: OpusParagraphTextResult = extractOpusParagraphRichLinks(
+          txtObj !== null ? txtObj['nodes'] : undefined,
+          fallbackOpusId
+        );
+        if (paraRes.emojiNodes.length > 0) {
+          BiliEmoteApi.registerFromRichNodes(paraRes.emojiNodes);
         }
-        if (line.trim() !== '') {
-          parsed.push({ kind: (paraType === 3 || paraType === 9) ? 'heading' : 'text', text: line.trim(), imageUrl: '' });
+        if (paraRes.text !== '') {
+          parsed.push({
+            kind: (paraType === 3 || paraType === 8 || paraType === 9) ? 'heading' : 'text',
+            text: paraRes.text,
+            imageUrl: '',
+            imgWidth: 0,
+            imgHeight: 0,
+            jumpLinks: paraRes.jumpLinks.length > 0 ? paraRes.jumpLinks : undefined
+          });
         } else if (paraType === 5) {
           const listObj: Record<string, Object> | null = asObj(pObj['list']);
           const listItems = listObj !== null ? listObj['items'] : undefined;
           if (Array.isArray(listItems)) {
             for (let li = 0; li < listItems.length; li++) {
               const liObj: Record<string, Object> | null = asObj(listItems[li] as Object);
-              const liNodes = liObj !== null ? liObj['nodes'] : undefined;
-              let liText: string = '';
-              if (Array.isArray(liNodes)) {
-                for (let k = 0; k < liNodes.length; k++) {
-                  const no: Record<string, Object> | null = asObj(liNodes[k] as Object);
-                  if (no === null) {
-                    continue;
-                  }
-                  const word: Record<string, Object> | null = asObj(no['word']);
-                  const rich: Record<string, Object> | null = asObj(no['rich']);
-                  if (word !== null) {
-                    liText += asStr(word['words']);
-                  } else if (rich !== null) {
-                    liText += asStr(rich['text']);
-                  }
-                }
+              const liRes: OpusParagraphTextResult = extractOpusParagraphRichLinks(
+                liObj !== null ? liObj['nodes'] : undefined,
+                fallbackOpusId
+              );
+              if (liRes.emojiNodes.length > 0) {
+                BiliEmoteApi.registerFromRichNodes(liRes.emojiNodes);
               }
-              if (liText.trim() !== '') {
-                parsed.push({ kind: 'text', text: '• ' + liText.trim(), imageUrl: '' });
+              if (liRes.text !== '') {
+                const bulletPrefix: string = '\u2022 ';
+                if (liRes.jumpLinks.length > 0) {
+                  shiftOccurrenceJumpLinksForPrefix(liRes.jumpLinks, bulletPrefix);
+                }
+                parsed.push({
+                  kind: 'text',
+                  text: bulletPrefix + liRes.text,
+                  imageUrl: '',
+                  imgWidth: 0,
+                  imgHeight: 0,
+                  jumpLinks: liRes.jumpLinks.length > 0 ? liRes.jumpLinks : undefined
+                });
               }
             }
           }
@@ -1355,16 +1894,26 @@ export struct ArticleDetailPage {
       if (m[3] !== undefined && m[3] !== '') {
         const imgUrl: string = Format.imgUrl(m[3], 960);
         if (imgUrl.indexOf('hdslb.com') >= 0 && imgUrl.indexOf('face') < 0) {
-          parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+          const dims: ArticleImageDimensions = extractHtmlImgDimensions(m[0]);
+          parsed.push({ kind: 'image', text: '', imageUrl: imgUrl, imgWidth: dims.width, imgHeight: dims.height });
         }
       } else if (m[1] !== undefined) {
         const tag: string = m[1].toLowerCase();
         const inner: string = m[2] ?? '';
-        const imgIn = inner.match(/(?:data-src|src)=["']([^"']+)["']/i);
-        if (imgIn !== null && imgIn.length > 1) {
-          const imgUrl: string = Format.imgUrl(imgIn[1], 960);
+        const imgTagMatch = inner.match(/<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>/i);
+        if (imgTagMatch !== null && imgTagMatch.length > 1) {
+          const imgUrl: string = Format.imgUrl(imgTagMatch[1], 960);
           if (imgUrl.indexOf('hdslb.com') >= 0) {
-            parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+            const dims: ArticleImageDimensions = extractHtmlImgDimensions(imgTagMatch[0]);
+            parsed.push({ kind: 'image', text: '', imageUrl: imgUrl, imgWidth: dims.width, imgHeight: dims.height });
+          }
+        } else {
+          const imgIn = inner.match(/(?:data-src|src)=["']([^"']+)["']/i);
+          if (imgIn !== null && imgIn.length > 1) {
+            const imgUrl: string = Format.imgUrl(imgIn[1], 960);
+            if (imgUrl.indexOf('hdslb.com') >= 0) {
+              parsed.push({ kind: 'image', text: '', imageUrl: imgUrl, imgWidth: 0, imgHeight: 0 });
+            }
           }
         }
         const plain: string = decodeHtmlText(inner);
@@ -1372,7 +1921,9 @@ export struct ArticleDetailPage {
           parsed.push({
             kind: tag.startsWith('h') ? 'heading' : 'text',
             text: plain,
-            imageUrl: ''
+            imageUrl: '',
+            imgWidth: 0,
+            imgHeight: 0
           });
         }
       }
@@ -1433,11 +1984,12 @@ export struct ArticleDetailPage {
       this.commentOid = cvId;
       this.commentType = 12;
 
+      const dynIdStrForOpus: string = asStr(viewData['dyn_id_str']).trim();
       const opusObj: Record<string, Object> | null = asObj(viewData['opus']);
       const opusContent: Record<string, Object> | null = opusObj !== null ? asObj(opusObj['content']) : null;
       const opusParas = opusContent !== null ? opusContent['paragraphs'] : undefined;
       if (Array.isArray(opusParas) && opusParas.length > 0) {
-        const parsedOpus: ArticleBlock[] = this.parseOpusParagraphBlocks(opusParas as Object[]);
+        const parsedOpus: ArticleBlock[] = this.parseOpusParagraphBlocks(opusParas as Object[], dynIdStrForOpus);
         if (parsedOpus.length > 0) {
           this.blocks = parsedOpus;
           return true;
@@ -1451,16 +2003,15 @@ export struct ArticleDetailPage {
           return true;
         }
       }
-      const dynIdStr: string = asStr(viewData['dyn_id_str']).trim();
-      if (dynIdStr !== '' && dynIdStr.length >= 12) {
-        const opOk: boolean = await this.loadOpusDetail(dynIdStr);
+      if (dynIdStrForOpus !== '' && dynIdStrForOpus.length >= 12) {
+        const opOk: boolean = await this.loadOpusDetail(dynIdStrForOpus);
         if (opOk && this.blocks.length > 0) {
           return true;
         }
       }
       const sumText: string = Format.stripHtml(asStr(viewData['summary'])).replace(/\[图片\]/g, '').trim();
       if (sumText !== '') {
-        this.blocks = [{ kind: 'text', text: sumText, imageUrl: '' }];
+        this.blocks = [{ kind: 'text', text: sumText, imageUrl: '', imgWidth: 0, imgHeight: 0 }];
         return true;
       }
     }
@@ -1611,11 +2162,6 @@ export struct ArticleDetailPage {
     return hasOwnerReplied(c, this.authorMid);
   }
 
-  private onCommentFoldLinesChange(): void {
-    this.measuredCommentH.clear();
-    this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
-  }
-
   private isCommentExpanded(key: string): boolean {
     return this.expandedCommentIds.indexOf(key) >= 0;
   }
@@ -1623,10 +2169,6 @@ export struct ArticleDetailPage {
   private toggleCommentExpanded(key: string): void {
     Haptics.tick();
     this.expandedCommentIds = toggleIdInList(this.expandedCommentIds, key);
-    if (key.startsWith('art_')) {
-      this.measuredCommentH.delete(key.substring(4));
-      this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
-    }
   }
 
   private toggleSubReplyLike(c: CommentItem, _idx: number): void {
@@ -1997,6 +2539,8 @@ export struct ArticleDetailPage {
       rawUrl: link.url !== '' ? link.url : link.key,
       titleHint: link.title,
       linkKind: link.kind,
+      picUrls: link.picUrls,
+      picRid: link.picRid,
       onBeforeNavigate: () => {
         if (closeSubSheet) {
           this.subSheetOpen = false;
@@ -2800,149 +3344,178 @@ export struct ArticleDetailPage {
           .width('100%')
         } else {
           Stack({ alignContent: Alignment.Top }) {
-            Scroll(this.pageScroller) {
-            Column({ space: 14 }) {
-              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-              if (this.title !== '') {
-                Text(this.title)
-                  .id('article_detail_title_text')
-                  .fontSize(21)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.pal.fg)
-                  .lineHeight(30)
-                  .width('100%')
-                  .parallelGesture(
-                    LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
-                      .onAction(() => {
-                        if (!shouldEnableIntroTitleCopy(this.title)) {
-                          return;
-                        }
-                        const cleanTitle: string = resolveIntroTitleCopyText(this.title);
-                        if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
-                          Haptics.success();
-                          Toast.ok(resolveArticleTitleCopyToast());
-                        }
-                      })
-                  )
-              }
-
-              // 作者信息条
-              if (this.authorName !== '') {
-                Row({ space: 10 }) {
-                  if (this.authorFace !== '') {
-                    VerifiedAvatarView({
-                      srcUrl: this.authorFace,
-                      avatarSize: 36,
-                      officialVerify: this.authorOfficialVerify
-                    })
-                  }
-                  Column({ space: 2 }) {
-                    Text(PrefsStore.formatUpName(this.authorMid, this.authorName))
-                      .fontSize(Tokens.fsBody)
+            List({ space: 0, scroller: this.pageScroller }) {
+              ListItem() {
+                Column({ space: 14 }) {
+                  Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+                  if (this.title !== '') {
+                    Text(this.title)
+                      .id('article_detail_title_text')
+                      .fontSize(21)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(this.pal.fg)
-                    if (this.pubTimeText !== '' || this.likeCount > 0) {
-                      Text(this.pubTimeText + (this.likeCount > 0 ? (' · ' + Format.count(this.likeCount) + ' 赞') : ''))
-                        .fontSize(11.5)
-                        .fontColor(this.pal.dim2)
-                    }
+                      .lineHeight(30)
+                      .width('100%')
+                      .parallelGesture(
+                        LongPressGesture({ repeat: false, duration: INTRO_TITLE_LONG_PRESS_DURATION_MS })
+                          .onAction(() => {
+                            if (!shouldEnableIntroTitleCopy(this.title)) {
+                              return;
+                            }
+                            const cleanTitle: string = resolveIntroTitleCopyText(this.title);
+                            if (cleanTitle !== '' && Format.copyText(cleanTitle)) {
+                              Haptics.success();
+                              Toast.ok(resolveArticleTitleCopyToast());
+                            }
+                          })
+                      )
                   }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
 
-                  if (this.authorMid > 0) {
-                    Text('看主页')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(this.pal.accent)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.pal.accentSoft)
+                  // 作者信息条
+                  if (this.authorName !== '') {
+                    Row({ space: 10 }) {
+                      if (this.authorFace !== '') {
+                        VerifiedAvatarView({
+                          srcUrl: this.authorFace,
+                          avatarSize: 36,
+                          officialVerify: this.authorOfficialVerify
+                        })
+                      }
+                      Column({ space: 2 }) {
+                        Text(PrefsStore.formatUpName(this.authorMid, this.authorName))
+                          .fontSize(Tokens.fsBody)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(this.pal.fg)
+                        if (this.pubTimeText !== '' || this.likeCount > 0) {
+                          Text(this.pubTimeText + (this.likeCount > 0 ? (' · ' + Format.count(this.likeCount) + ' 赞') : ''))
+                            .fontSize(11.5)
+                            .fontColor(this.pal.dim2)
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+
+                      if (this.authorMid > 0) {
+                        Text('看主页')
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(this.pal.accent)
+                          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(this.pal.accentSoft)
+                          .onClick(() => {
+                            Haptics.tap();
+                            const up: UpSpaceRouteParam = { mid: this.authorMid, name: this.authorName, face: this.authorFace };
+                            this.stack.pushPathByName('up_space', up);
+                          })
+                      }
+                    }
+                    .width('100%')
+                    .padding(this.detailBodyBox().showCardChrome ? 10 : { left: 0, right: 0, top: 6, bottom: 10 })
+                    .borderRadius(this.detailBodyBox().bodyRadius)
+                    .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent)
+                    .border(this.detailBodyBox().showCardChrome
+                      ? Mat.cardBorder(this.hdsOn, this.pal)
+                      : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
+                  }
+
+                  if (this.shouldShowArticleNotice()) {
+                    AiContentNoticeBanner({
+                      message: this.contentNotice,
+                      link: this.contentNoticeLink,
+                      isAigc: this.isAigc,
+                      onOpenLink: (url: string) => {
+                        void BiliLinkNavigator.open({
+                          stack: this.stack,
+                          rawUrl: url,
+                          titleHint: '内容说明'
+                        });
+                      }
+                    })
+                  }
+
+                  if (this.cover !== '' && this.blocks.length === 0) {
+                    Image(this.cover)
+                      .id('hl_art_cover_' + this.param.id)
+                      .width('100%')
+                      .borderRadius(this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard)
+                      .objectFit(ImageFit.Cover)
+                      .autoResize(true)
+                      .syncLoad(false)
                       .onClick(() => {
                         Haptics.tap();
-                        const up: UpSpaceRouteParam = { mid: this.authorMid, name: this.authorName, face: this.authorFace };
-                        this.stack.pushPathByName('up_space', up);
+                        HeroTransition.openBigImage(
+                          this.getUIContext(),
+                          this.cover,
+                          'hl_art_cover_' + this.param.id,
+                          this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard
+                        );
                       })
                   }
                 }
                 .width('100%')
-                .padding(this.detailBodyBox().showCardChrome ? 10 : { left: 0, right: 0, top: 6, bottom: 10 })
-                .borderRadius(this.detailBodyBox().bodyRadius)
-                .backgroundColor(this.detailBodyBox().showCardChrome ? Mat.cardBg(this.hdsOn, this.pal) : Color.Transparent)
-                .border(this.detailBodyBox().showCardChrome
-                  ? Mat.cardBorder(this.hdsOn, this.pal)
-                  : { width: { bottom: 0.5 }, color: this.pal.lineSoft })
-              }
-
-              if (this.shouldShowArticleNotice()) {
-                AiContentNoticeBanner({
-                  message: this.contentNotice,
-                  link: this.contentNoticeLink,
-                  isAigc: this.isAigc,
-                  onOpenLink: (url: string) => {
-                    void BiliLinkNavigator.open({
-                      stack: this.stack,
-                      rawUrl: url,
-                      titleHint: '内容说明'
-                    });
-                  }
+                .padding({
+                  left: resolvePagePad(this.winWidthVp),
+                  right: resolvePagePad(this.winWidthVp),
+                  top: 6,
+                  bottom: 14
                 })
               }
+              .width('100%')
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
 
-              if (this.cover !== '' && this.blocks.length === 0) {
-                Image(this.cover)
-                  .id('hl_art_cover_' + this.param.id)
+              // 正文块原生虚拟化渲染（LazyForEach + @Reusable：纯文本直走原生 Text，仅含表情/链接/内联查看图片段落按需挂载 RichEmoteText，插图首帧锁宽高比 + 异步降采样）
+              if (this.blocks.length > 0) {
+                LazyForEach(this.blockSource, (row: ArticleBlockRow) => {
+                  ListItem() {
+                    Column() {
+                      if (row.block.kind === 'image' && row.block.imageUrl !== '' && row.aspectRatio > 0) {
+                        ArticleDetailImageBlockCard({
+                          imageUrl: row.block.imageUrl,
+                          imageNodeId: 'hl_art_img_' + this.param.id + '_' + row.index,
+                          blockIndex: row.index,
+                          aspectRatioVal: row.aspectRatio,
+                          onOpenGallery: this.handleOpenArticleGallery
+                        })
+                          .reuseId('art_blk_img_r')
+                      } else if (row.block.kind === 'image' && row.block.imageUrl !== '') {
+                        ArticleDetailImageBlockCard({
+                          imageUrl: row.block.imageUrl,
+                          imageNodeId: 'hl_art_img_' + this.param.id + '_' + row.index,
+                          blockIndex: row.index,
+                          aspectRatioVal: 0,
+                          onOpenGallery: this.handleOpenArticleGallery
+                        })
+                          .reuseId('art_blk_img_a')
+                      } else if (row.block.kind === 'heading') {
+                        ArticleDetailHeadingBlockCard({ text: row.block.text })
+                          .reuseId('art_blk_head')
+                      } else if (row.needsRichText) {
+                        ArticleDetailRichBlockCard({
+                          text: row.block.text,
+                          jumpLinks: row.block.jumpLinks ?? EMPTY_JUMP_LINKS,
+                          onOpenLink: this.handleOpenMainCommentLink
+                        })
+                          .reuseId('art_blk_rich')
+                      } else {
+                        ArticleDetailTextBlockCard({ text: row.block.text })
+                          .reuseId('art_blk_text')
+                      }
+                    }
+                    .width('100%')
+                    .padding({
+                      left: resolvePagePad(this.winWidthVp),
+                      right: resolvePagePad(this.winWidthVp),
+                      bottom: 14
+                    })
+                  }
                   .width('100%')
-                  .borderRadius(this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard)
-                  .objectFit(ImageFit.Cover)
-                  .onClick(() => {
-                    Haptics.tap();
-                    HeroTransition.openBigImage(
-                      this.getUIContext(),
-                      this.cover,
-                      'hl_art_cover_' + this.param.id,
-                      this.detailBodyBox().continuous ? this.detailBodyBox().mediaRadius : Tokens.rCard
-                    );
-                  })
+                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                }, (row: ArticleBlockRow) => row.key)
               }
 
-              // 正文块渲染
-              ForEach(this.blocks, (blk: ArticleBlock, idx: number) => {
-                if (blk.kind === 'image' && blk.imageUrl !== '') {
-                  Image(blk.imageUrl)
-                    .id('hl_art_img_' + this.param.id + '_' + idx)
-                    .width('100%')
-                    .borderRadius(Tokens.rMd)
-                    .objectFit(ImageFit.Contain)
-                    .backgroundColor(this.pal.surface2)
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.openArticleImageGallery(idx);
-                    })
-                } else if (blk.kind === 'heading') {
-                  Text(blk.text)
-                    .fontSize(17)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.pal.fg)
-                    .lineHeight(25)
-                    .width('100%')
-                    .padding({ top: 6 })
-                } else {
-                  RichEmoteText({
-                    content: blk.text,
-                    fontSizeVal: 15,
-                    fontColorVal: this.pal.fg,
-                    lineHeightVal: 25,
-                    enableLinks: true,
-                    onLinkClick: (link: CommentJumpLink) => {
-                      this.openCommentLink(link, false);
-                    }
-                  })
-                }
-              }, (_b: ArticleBlock, idx: number) => 'ab_' + idx)
-
-              // 评论区
+              // 评论区抬头与排序栏
               if (this.commentOid !== '') {
-                Column({ space: 10 }) {
+                ListItem() {
                   Column() {
                     Row({ space: 8 }) {
                       Row({ space: 6 }) {
@@ -3004,407 +3577,151 @@ export struct ArticleDetailPage {
                       onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
                     })
                   }
+                  .id('article_comment_section')
                   .width('100%')
+                  .padding({
+                    left: resolvePagePad(this.winWidthVp),
+                    right: resolvePagePad(this.winWidthVp),
+                    bottom: 10
+                  })
+                }
+                .width('100%')
+                .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
 
-                  if (this.commentsLoading && this.comments.length === 0) {
+                if (this.commentsLoading && this.comments.length === 0) {
+                  ListItem() {
                     Column() {
                       LoadingProgress().width(28).height(28).color(this.pal.accent)
                     }
                     .width('100%')
-                    .padding({ top: 32, bottom: 32 })
-                    .alignItems(HorizontalAlign.Center)
-                  } else if (this.comments.length === 0) {
-                    MainCommentEmptyStateView({
-                      commentClosed: this.commentClosed,
-                      closedTitle: '该专栏已关闭评论区',
-                      loadError: this.commentLoadError,
-                      filteredOutCount: this.commentFilteredOutCount,
-                      hasMore: this.commentHasMore,
-                      loadingMore: this.commentLoadingMore,
-                      padVertical: 36,
-                      reloadBtnId: 'article_comments_reload_btn',
-                      nextFilteredBtnId: 'article_comments_next_filtered_btn',
-                      onReload: () => { void this.loadArticleComments(this.commentSortMode); },
-                      onLoadNextFiltered: () => { void this.loadMoreArticleComments(true); }
+                    .padding({
+                      left: resolvePagePad(this.winWidthVp),
+                      right: resolvePagePad(this.winWidthVp),
+                      top: 32,
+                      bottom: 32
                     })
-                  } else {
-                  Column({ space: this.mainCommentBox().listSpace }) {
-                  if (this.resolveArticleCommentWindow().topSpacerVp > 0) {
-                    Blank().height(this.resolveArticleCommentWindow().topSpacerVp)
+                    .alignItems(HorizontalAlign.Center)
                   }
-                  ForEach(this.visibleArticleComments(), (c: CommentItem, idx: number) => {
+                  .width('100%')
+                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                } else if (this.comments.length === 0) {
+                  ListItem() {
                     Column() {
-                    if (this.isAiFolded(c) && c.rpid !== this.highlightMainRpid) {
-                      Row() {
-                        AiCommentFoldBar({
-                          reason: c.aiBotReason ?? '',
-                          score: c.aiBotScore ?? 0,
-                          isRuleHit: c.aiBotRuleHit === true,
-                          canBlock: c.mid > 0,
-                          onExpand: () => { this.unfoldAiComment(c.rpid); },
-                          onBlock: () => { this.blockArticleAiCommentUser(c); }
-                        })
-                      }
-                      .width('100%')
-                      .padding({
-                        top: this.mainCommentBox().foldBarPadV,
-                        bottom: this.mainCommentBox().foldBarPadV
+                      MainCommentEmptyStateView({
+                        commentClosed: this.commentClosed,
+                        closedTitle: '该专栏已关闭评论区',
+                        loadError: this.commentLoadError,
+                        filteredOutCount: this.commentFilteredOutCount,
+                        hasMore: this.commentHasMore,
+                        loadingMore: this.commentLoadingMore,
+                        padVertical: 36,
+                        reloadBtnId: 'article_comments_reload_btn',
+                        nextFilteredBtnId: 'article_comments_next_filtered_btn',
+                        onReload: () => { void this.loadArticleComments(this.commentSortMode); },
+                        onLoadNextFiltered: () => { void this.loadMoreArticleComments(true); }
                       })
-                      .border(this.mainCommentBox().showBottomDivider
-                        ? { width: { bottom: 0.5 }, color: this.pal.line }
-                        : { width: 0, color: Color.Transparent })
-                    } else {
-                    Row({ space: this.mainCommentSpacing().rowGap }) {
-                      VerifiedAvatarView({
-                        srcUrl: c.avatar,
-                        avatarSize: this.mainCommentSpacing().avatarSize,
-                        officialVerify: c.officialVerify ?? -1,
-                        onTap: () => {
-                          this.openCommentAuthorSpace(c, false);
-                        }
-                      })
-                        .id('article_comment_avatar_' + c.rpid)
-                        .accessibilityText('查看 ' + PrefsStore.formatUpName(c.mid, c.uname) + ' 的主页')
-                      Column({ space: this.mainCommentSpacing().contentGap }) {
-                        Row({ space: 6 }) {
-                          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                            Text(PrefsStore.formatUpName(c.mid, c.uname))
-                              .fontSize(Tokens.fsCaption)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(this.pal.dim)
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                              .flexShrink(1)
-                              .onClick(() => {
-                                this.openCommentAuthorSpace(c, false);
-                              })
-                            if (c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) {
-                              Text('UP')
-                                .fontSize(9.5)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor('#FFFFFF')
-                                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                                .borderRadius(4)
-                                .backgroundColor(this.pal.accent)
-                                .margin({ left: 5 })
-                                .flexShrink(0)
-                            }
-                            if (c.level > 0) {
-                              Text('LV' + c.level)
-                                .fontSize(9)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor('#FFFFFF')
-                                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(this.pal.levelBg)
-                                .margin({ left: 5 })
-                                .flexShrink(0)
-                            }
-                            if (c.isTop) {
-                              Text('置顶')
-                                .fontSize(9.5)
-                                .fontColor(this.pal.accent)
-                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(this.pal.accentSoft)
-                                .margin({ left: 5 })
-                                .flexShrink(0)
-                            }
-                            if (c.upLiked === true) {
-                              Text('UP赞过')
-                                .fontSize(9.5)
-                                .fontColor(this.pal.accent)
-                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(this.pal.accentSoft)
-                                .margin({ left: 5 })
-                                .flexShrink(0)
-                            }
-                            if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
-                              Text('定位评论')
-                                .fontSize(9.5)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(this.pal.accent)
-                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(this.pal.accentSoft)
-                                .margin({ left: 5 })
-                                .flexShrink(0)
-                            }
-                            if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
-                              AiCommentTagBadge({
-                                reason: c.aiBotReason ?? '',
-                                score: c.aiBotScore ?? 0,
-                                isRuleHit: c.aiBotRuleHit === true
-                              })
-                            }
-                          }
-                          .layoutWeight(1)
-                          Text(Format.relativeTime(c.ctime))
-                            .fontSize(10.5)
-                            .fontColor(this.pal.dim2)
-                            .maxLines(1)
-                            .flexShrink(0)
-                        }
-                        .width('100%')
-                        .alignItems(VerticalAlign.Center)
-                        if (isChargedComment(c)) {
-                          ChargedCommentBadge({
-                            label: resolveChargedCommentBadgeText(c, false),
-                            toastHint: resolveChargedCommentToastText(c),
-                            badgeId: 'article_comment_charged_badge_' + c.rpid
-                          })
-                        }
-                        FoldableCommentText({
-                          content: c.content,
-                          fontSizeVal: Tokens.fsBody,
-                          fontColorVal: this.pal.fg,
-                          lineHeightVal: 20,
-                          enableLinks: true,
-                          jumpLinks: c.jumpLinks ?? EMPTY_JUMP_LINKS,
-                          copyable: shouldEnableCommentTextSelection(this.commentCopyMode),
-                          expanded: this.isCommentExpanded('art_' + c.rpid),
-                          sceneKey: 'article_main',
-                          toggleId: 'article_comment_fold_btn_' + c.rpid,
-                          copyTapGuard: this.copyTapGuard,
-                          onToggleExpanded: () => {
-                            this.lastCommentFoldTapAt = Date.now();
-                            this.toggleCommentExpanded('art_' + c.rpid);
-                          },
-                          onSelectionActiveChange: (active: boolean) => {
-                            markCommentTextSelectionChange(this.copyTapGuard, active, Date.now());
-                          },
-                          onCopyText: (_copied: string) => {
-                            markCommentTextCopied(this.copyTapGuard, Date.now());
-                          },
-                          onLinkClick: (link: CommentJumpLink) => {
-                            this.openCommentLink(link, false);
-                          }
-                        })
-                        if (c.images !== undefined && c.images.length > 0) {
-                          CommentImageStrip({
-                            images: c.images,
-                            thumbSize: 76,
-                            keyPrefix: 'art_ci_' + c.rpid
-                          })
-                        }
-                        Row({ space: 14 }) {
-                          Row({ space: 4 }) {
-                            SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                              .fontSize(14)
-                              .fontColor([c.isLiked ? this.pal.accent : this.pal.dim2])
-                            Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                              .fontSize(11)
-                              .fontColor(c.isLiked ? this.pal.accent : this.pal.dim2)
-                          }
-                          .padding({ top: 4, bottom: 2, right: 4 })
-                          .onClick(() => {
-                            this.toggleCommentLike(c, this.resolveArticleCommentWindow().startIdx + idx);
-                          })
-
-                          Text('回复')
-                            .fontSize(11)
-                            .fontColor(this.pal.dim2)
-                            .padding({ top: 4, bottom: 2, left: 2, right: 4 })
-                            .onClick(() => {
-                              this.openSubReplies(c);
-                            })
-
-                          if ((c.mid > 0 && c.mid !== BiliHttp.cookieMid()) ||
-                            BiliVideoApi.canDeleteComment(c, this.authorMid)) {
-                            Blank()
-                          }
-
-                          if (c.mid > 0 && c.mid !== BiliHttp.cookieMid()) {
-                            Stack({ alignContent: Alignment.Center }) {
-                              SymbolGlyph($r('sys.symbol.nosign'))
-                                .fontSize(13)
-                                .fontColor([this.pal.dim2])
-                            }
-                            .id('article_comment_block_btn_' + c.rpid)
-                            .accessibilityText('拉黑该用户')
-                            .constraintSize({ minWidth: 28, minHeight: 28 })
-                            .padding({ top: 4, bottom: 2, left: 6, right: 4 })
-                            .flexShrink(0)
-                            .onClick(() => {
-                              Haptics.tap();
-                              this.blockArticleAiCommentUser(c, true);
-                            })
-                          }
-
-                          if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
-                            Row({ space: 2 }) {
-                              SymbolGlyph($r('sys.symbol.trash'))
-                                .fontSize(12)
-                                .fontColor([this.pal.dim2])
-                              Text('删除')
-                                .fontSize(11)
-                                .fontColor(this.pal.dim2)
-                            }
-                            .padding({ top: 4, bottom: 2, left: 6, right: 2 })
-                            .alignItems(VerticalAlign.Center)
-                            .onClick(() => {
-                              this.confirmDeleteMainComment(c);
-                            })
-                          }
-                        }
-                        .width('100%')
-                        .alignItems(VerticalAlign.Center)
-
-                        if (c.replyCount > 0 || c.subReplies.length > 0) {
-                          SubReplyPreviewCard({
-                            rootRpid: c.rpid,
-                            subReplies: c.subReplies,
-                            replyCount: c.replyCount,
-                            upReplied: this.hasArticleUpReplied(c),
-                            ownerMid: this.authorMid,
-                            idPrefix: 'article_comment',
-                            onOpenSubReplies: (targetSub?: CommentItem) => {
-                              if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
-                                return;
-                              }
-                              this.openSubReplies(c, false, targetSub);
-                            },
-                            onLinkClick: (link: CommentJumpLink) => {
-                              this.openCommentLink(link, false);
-                            }
-                          })
-                        }
-                      }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
                     }
                     .width('100%')
                     .padding({
-                      left: this.mainCommentBox().itemPadH,
-                      right: this.mainCommentBox().itemPadH,
-                      top: this.mainCommentBox().itemPadTop,
-                      bottom: this.mainCommentBox().itemPadBottom
+                      left: resolvePagePad(this.winWidthVp),
+                      right: resolvePagePad(this.winWidthVp)
                     })
-                    .borderRadius(this.mainCommentBox().itemRadius)
-                    .backgroundColor(this.mainCommentItemBg(c.rpid))
-                    .border(this.mainCommentItemBorder(c.rpid))
-                    .alignItems(VerticalAlign.Top)
-                    .onTouch((ev: TouchEvent) => {
-                      if (ev.type === TouchType.Down) {
-                        markCommentCardTouchDown(this.copyTapGuard);
-                      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                        markCommentCardTouchFinish(this.copyTapGuard, Date.now());
+                  }
+                  .width('100%')
+                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                } else {
+                  LazyForEach(this.commentSource, (row: ArticleCommentRow) => {
+                    ListItem() {
+                      Column() {
+                        if (row.aiFolded) {
+                          ArticleDetailCommentFoldRowCard({
+                            row: row,
+                            foldBarPadV: this.mainCommentBox().foldBarPadV,
+                            showBottomDivider: this.mainCommentBox().showBottomDivider,
+                            onUnfold: this.handleUnfoldAiComment,
+                            onBlock: this.handleBlockAiFoldUser
+                          })
+                            .reuseId('art_cmt_fold')
+                        } else {
+                          ArticleDetailCommentRowCard({
+                            row: row,
+                            ownerMid: this.authorMid,
+                            aiCommentFilterMode: this.aiCommentFilterMode,
+                            aiCommentThreshold: this.aiCommentThreshold,
+                            boxLayoutVal: this.mainCommentBox(),
+                            spacingVal: this.mainCommentSpacing(),
+                            copyTapGuard: this.copyTapGuard,
+                            onOpenAuthor: this.handleOpenMainCommentAuthor,
+                            onOpenCommentLink: this.handleOpenMainCommentLink,
+                            onToggleExpanded: this.handleToggleMainCommentExpanded,
+                            onLike: this.handleLikeMainComment,
+                            onReply: this.handleReplyMainComment,
+                            onBlockUser: this.handleBlockMainCommentUser,
+                            onDelete: this.handleDeleteMainComment,
+                            onOpenSub: this.handleOpenMainSubReplies,
+                            shouldIgnoreCardTap: this.handleShouldIgnoreCommentCardTap
+                          })
+                            .reuseId('art_cmt_row')
+                        }
                       }
-                    })
-                    .onClick(() => {
-                      if ((Date.now() - this.lastCommentLinkTapAt) < 280 ||
-                        (Date.now() - this.lastCommentFoldTapAt) < 280 ||
-                        shouldBlockCommentCardTap(this.copyTapGuard, Date.now())) {
-                        return;
-                      }
-                      this.openSubReplies(c);
-                    })
-                    .onGestureRecognizerJudgeBegin((_ev: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
-                      if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.LONG_PRESS_GESTURE) {
-                        return shouldEnableWholeCommentLongPress(this.commentCopyMode)
-                          ? GestureJudgeResult.CONTINUE
-                          : GestureJudgeResult.REJECT;
-                      }
-                      return GestureJudgeResult.CONTINUE;
-                    })
-                    .parallelGesture(
-                      LongPressGesture({ repeat: false, duration: COMMENT_LONG_PRESS_DURATION_MS })
-                        .onAction(() => {
-                          if (!shouldEnableWholeCommentLongPress(this.commentCopyMode)) {
-                            return;
-                          }
-                          markCommentLongPressStart(this.copyTapGuard, Date.now());
-                          if (Format.copyText(c.content)) {
-                            Haptics.success();
-                            Toast.ok(resolveCommentCopyToastText('main'));
-                          }
-                        })
-                        .onActionCancel(() => {
-                          markCommentLongPressEnd(this.copyTapGuard, Date.now());
-                        })
-                    )
-                    }
+                      .width('100%')
+                      .padding({
+                        left: resolvePagePad(this.winWidthVp),
+                        right: resolvePagePad(this.winWidthVp),
+                        bottom: this.mainCommentBox().listSpace
+                      })
+                      .opacity(this.commentsLoading ? 0.45 : 1)
                     }
                     .width('100%')
-                    .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
-                      const h: number = Number(n.height);
-                      if (Number.isFinite(h) && h > 20) {
-                        this.measuredCommentH.set(c.rpid, h);
-                      }
-                    })
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded('art_' + c.rpid) ? 'e' : 'c') + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + buildChargedCommentStateSig(c) + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + buildSubReplyPreviewStateSig(c.subReplies, this.aiCommentFilterMode, this.aiCommentThreshold))
-                  if (this.resolveArticleCommentWindow().bottomSpacerVp > 0) {
-                    Blank().height(this.resolveArticleCommentWindow().bottomSpacerVp)
-                  }
-                  }
-                  .id('article_comment_list')
-                  .width('100%')
-                  .opacity(this.commentsLoading ? 0.45 : 1)
-                  .onAreaChange((_o: Area, n: Area) => {
-                    const y: number = Number(n.position.y);
-                    if (Number.isFinite(y) && y >= 0 && Math.abs(y - this.commentListOffsetInSectionY) >= 4) {
-                      this.commentListOffsetInSectionY = y;
-                      this.updateCommentsSectionTopY();
-                    }
-                  })
-
-                  MainCommentPaginationFooter({
-                    footerKind: this.articleCommentFooterKind(),
-                    retryBtnId: 'article_comments_retry_more_btn',
-                    loadMoreBtnId: 'article_comments_load_more_btn',
-                    onManualLoadMore: () => { void this.loadMoreArticleComments(true); }
-                  })
-                  }
+                    .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                  }, (row: ArticleCommentRow) => row.key)
                 }
-                .id('article_comment_section')
-                .width('100%')
-                .onAreaChange((_o: Area, n: Area) => {
-                  const y: number = Number(n.position.y);
-                  if (Number.isFinite(y) && y > 0 && Math.abs(y - this.commentSectionWrapperY) >= 4) {
-                    this.commentSectionWrapperY = y;
-                    this.updateCommentsSectionTopY();
+              }
+
+              ListItem() {
+                Column({ space: 10 }) {
+                  if (this.commentOid !== '' && this.comments.length > 0) {
+                    MainCommentPaginationFooter({
+                      footerKind: this.articleCommentFooterKind(),
+                      retryBtnId: 'article_comments_retry_more_btn',
+                      loadMoreBtnId: 'article_comments_load_more_btn',
+                      onManualLoadMore: () => { void this.loadMoreArticleComments(true); }
+                    })
                   }
+                  Blank().height((this.commentOid !== '' && !this.commentClosed) ? (this.bottomInset + 86) : (this.bottomInset + 20))
+                }
+                .width('100%')
+                .padding({
+                  left: resolvePagePad(this.winWidthVp),
+                  right: resolvePagePad(this.winWidthVp)
                 })
               }
-
-              Blank().height((this.commentOid !== '' && !this.commentClosed) ? (this.bottomInset + 86) : (this.bottomInset + 20))
+              .width('100%')
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
             }
+            .id('article_detail_list')
             .width('100%')
-            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 6 })
-            .onAreaChange((_oldArea: Area, newArea: Area) => {
-              const h: number = Number(newArea.height);
-              if (Number.isFinite(h) && h > 0) {
-                this.scrollContentH = h;
+            .height('100%')
+            .alignListItem(ListItemAlign.Center)
+            .cachedCount(8)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .onScrollIndex((_start: number, end: number) => {
+              if (shouldTriggerArticleListPreload(
+                end,
+                this.blocks.length,
+                this.comments.length,
+                this.commentsLoading,
+                this.commentLoadingMore,
+                this.commentHasMore,
+                this.commentClosed
+              )) {
+                void this.loadMoreArticleComments(false);
               }
             })
-          }
-          .width('100%')
-          .height('100%')
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-          .onAreaChange((_oldArea: Area, newArea: Area) => {
-            const h: number = Number(newArea.height);
-            if (Number.isFinite(h) && h > 0) {
-              const changed: boolean = Math.abs(h - this.scrollViewH) >= 4;
-              this.scrollViewH = h;
-              this.syncArticleCommentWindow(this.currentArticleScrollY(), changed);
-            }
-          })
-          .onDidScroll(() => {
-            this.checkArticleCommentsAutoLoad(false);
-          })
-          .onScrollStop(() => {
-            this.syncArticleCommentWindow(this.currentArticleScrollY(), true);
-            this.checkArticleCommentsAutoLoad(false);
-          })
-          .onScrollEdge((side: Edge) => {
-            if (side === Edge.Bottom) {
-              this.checkArticleCommentsAutoLoad(true);
-            }
-          })
+            .onReachEnd(() => {
+              this.checkArticleCommentsReachEnd();
+            })
 
           // 统一对齐动态详情页：悬浮液态玻璃圆形发评论键（横向 Tabs BarPosition.End 激活 API 26 原生 ImmersiveMaterial，随智感握姿左右切换）
           if (this.commentOid !== '' && !this.commentClosed) {

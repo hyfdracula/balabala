@@ -11,6 +11,15 @@ import {
 } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import {
+  buildViewPictureJumpLink,
+  countNonOverlappingOccurrences,
+  extractAllPicsFromDynamicItemRaw,
+  isPlaceholderArticleUrl,
+  isViewPictureNodeType,
+  parseDetailPicApiResponse,
+  shiftOccurrenceJumpLinksForPrefix
+} from '../../common/DynamicRichPictureHelper';
+import {
   DynamicUpdateParseResult,
   normalizeDynamicBaselineId,
   parseDynamicPortalUpdateFallback,
@@ -486,39 +495,75 @@ export function detectRawDynamicIsGoods(
   return false;
 }
 
-function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJumpLink[]): void {
+function extractRichTextJumpLinks(
+  rawNodes: Object | undefined,
+  out: CommentJumpLink[],
+  fallbackDynId: string = ''
+): void {
   if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
     return;
   }
+  let scanPrior: string = '';
   for (let i = 0; i < rawNodes.length; i++) {
     const node: Record<string, Object> | null = asObj(rawNodes[i] as Object);
     if (node === null) {
       continue;
     }
     const nodeType: string = asStr(node['type']).trim().toUpperCase();
+    const rawOrigText: string = asStr(node['orig_text']);
+    const rawNodeText: string = asStr(node['text']);
+    const nodeTextPiece: string = rawOrigText !== '' ? rawOrigText : rawNodeText;
+
+    if (nodeType === 'RICH_TEXT_NODE_TYPE_EMOJI' || asObj(node['emoji']) !== null) {
+      scanPrior += '\u0000';
+      continue;
+    }
     if (nodeType === 'RICH_TEXT_NODE_TYPE_GOODS' || asObj(node['goods']) !== null) {
+      scanPrior += nodeTextPiece;
       continue;
     }
-    const rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
+    if (isViewPictureNodeType(nodeType)) {
+      const vpKey: string = rawOrigText.trim() !== ''
+        ? rawOrigText.trim()
+        : (rawNodeText.trim() !== '' ? rawNodeText.trim() : '查看图片');
+      const occ: number = countNonOverlappingOccurrences(scanPrior, vpKey);
+      const vpLink: CommentJumpLink | null = buildViewPictureJumpLink(node, fallbackDynId, occ);
+      if (vpLink !== null) {
+        out.push(vpLink);
+      }
+      scanPrior += nodeTextPiece !== '' ? nodeTextPiece : vpKey;
+      continue;
+    }
+
+    let rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
+    if ((rawJump === '' || isPlaceholderArticleUrl(rawJump)) && nodeType === 'RICH_TEXT_NODE_TYPE_CV') {
+      const cvRid: string = asStr(node['rid']).trim();
+      if (/^\d+$/.test(cvRid) && Number(cvRid) > 0) {
+        rawJump = 'https://www.bilibili.com/read/cv' + cvRid;
+      }
+    }
     if (rawJump === '' || isCommercialUrl(rawJump)) {
+      scanPrior += nodeTextPiece;
       continue;
     }
-    const origText: string = asStr(node['orig_text']).trim();
-    const nodeText: string = asStr(node['text']).trim();
+    const origText: string = rawOrigText.trim();
+    const nodeText: string = rawNodeText.trim();
     const key: string = origText !== '' ? origText : nodeText;
     if (key === '') {
+      scanPrior += nodeTextPiece;
       continue;
     }
     const allowBiliParse: boolean = !isPlainHttpWebUrl(rawJump) || isBiliHostOrShortlinkUrl(rawJump);
     const parsed: ParsedBiliLink | null = allowBiliParse ? parseBiliLink(rawJump) : null;
     let dup: boolean = false;
     for (let j = 0; j < out.length; j++) {
-      if (out[j].key === key) {
+      if (out[j].key === key && out[j].kind !== 'view_picture') {
         dup = true;
         break;
       }
     }
     if (dup) {
+      scanPrior += nodeTextPiece;
       continue;
     }
     if (parsed === null) {
@@ -535,6 +580,7 @@ function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJump
           kind: 'web'
         });
       }
+      scanPrior += nodeTextPiece;
       continue;
     }
     const isGenericLabel: boolean = nodeText === '' || nodeText === '网页链接' || /^https?:\/\//i.test(nodeText);
@@ -550,6 +596,7 @@ function extractRichTextJumpLinks(rawNodes: Object | undefined, out: CommentJump
       url: (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : rawJump,
       kind: parsed.kind
     });
+    scanPrior += nodeTextPiece;
   }
 }
 
@@ -660,10 +707,13 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
 
   if (dyn !== null) {
     const desc: Record<string, Object> | null = asObj(dyn['desc']);
+    let hasDescRichNodes: boolean = false;
     if (desc !== null) {
       text = asStr(desc['text']);
-      BiliEmoteApi.registerFromRichNodes(desc['rich_text_nodes']);
-      extractRichTextJumpLinks(desc['rich_text_nodes'], jumpLinks);
+      const descNodes = desc['rich_text_nodes'];
+      hasDescRichNodes = Array.isArray(descNodes) && (descNodes as Object[]).length > 0;
+      BiliEmoteApi.registerFromRichNodes(descNodes);
+      extractRichTextJumpLinks(descNodes, jumpLinks, id);
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -743,14 +793,21 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
         const summary: Record<string, Object> | null = asObj(opus['summary']);
         if (summary !== null) {
           BiliEmoteApi.registerFromRichNodes(summary['rich_text_nodes']);
-          extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks);
           if (text === '') {
             text = asStr(summary['text']);
+            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id);
+          } else if (!hasDescRichNodes) {
+            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id);
           }
         }
         const opusTitle: string = asStr(opus['title']);
         if (opusTitle !== '') {
-          text = text !== '' ? (opusTitle + '\n' + text) : opusTitle;
+          if (text !== '') {
+            shiftOccurrenceJumpLinksForPrefix(jumpLinks, opusTitle + '\n');
+            text = opusTitle + '\n' + text;
+          } else {
+            text = opusTitle;
+          }
         }
         const pics = opus['pics'];
         if (Array.isArray(pics)) {
@@ -2163,6 +2220,103 @@ export class BiliDynamicApi {
       filteredAll: opCollected.filteredAll,
       error: opCollected.error
     };
+  }
+
+  private static readonly RICH_PIC_CACHE_MAX: number = 96;
+  private static readonly richPicCache: Map<string, string[]> = new Map<string, string[]>();
+
+  static getCachedDynamicRichPics(rid: string): string[] | null {
+    const clean: string = rid.trim();
+    if (clean === '') {
+      return null;
+    }
+    const hit: string[] | undefined = BiliDynamicApi.richPicCache.get(clean);
+    return hit !== undefined && hit.length > 0 ? hit.slice() : null;
+  }
+
+  private static rememberDynamicRichPics(rid: string, urls: string[]): void {
+    if (rid === '' || urls.length === 0) {
+      return;
+    }
+    if (BiliDynamicApi.richPicCache.size >= BiliDynamicApi.RICH_PIC_CACHE_MAX && !BiliDynamicApi.richPicCache.has(rid)) {
+      const oldest = BiliDynamicApi.richPicCache.keys().next();
+      if (!oldest.done && oldest.value !== undefined) {
+        BiliDynamicApi.richPicCache.delete(oldest.value);
+      }
+    }
+    BiliDynamicApi.richPicCache.set(rid, urls.slice());
+  }
+
+  /**
+   * 按需拉取动态内联「查看图片」节点（RICH_TEXT_NODE_TYPE_VIEW_PICTURE）关联的图片列表：
+   * - 登录态优先走 `/x/polymer/web-dynamic/v1/detail/pic?id=<rid>&web_location=333.1368`；
+   * - 游客态或接口失败/空回包时自动降级 `/x/polymer/web-dynamic/v1/detail?id=<rid>` 提取内联节点及正文配图；
+   * - 结果做有界 LRU 缓存，二次点击零网络等待。
+   */
+  static async fetchDynamicRichPics(rid: string): Promise<string[]> {
+    const clean: string = rid.trim();
+    if (clean === '' || !/^\d+$/.test(clean)) {
+      return [];
+    }
+    const cached: string[] | null = BiliDynamicApi.getCachedDynamicRichPics(clean);
+    if (cached !== null) {
+      return cached;
+    }
+    await BiliHttp.ensureBuvid();
+    const hdr: Record<string, string> = { 'referer': 'https://t.bilibili.com/' + clean };
+    if (BiliHttp.hasLoginCookie()) {
+      const picParams: Record<string, string> = {
+        'id': clean,
+        'web_location': '333.1368'
+      };
+      let picRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail/pic',
+        picParams,
+        hdr
+      );
+      if (!picRes.ok || picRes.raw === null) {
+        picRes = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail/pic',
+          picParams,
+          hdr
+        );
+      }
+      if (picRes.ok && picRes.raw !== null) {
+        const urls: string[] = parseDetailPicApiResponse(picRes.raw);
+        if (urls.length > 0) {
+          BiliDynamicApi.rememberDynamicRichPics(clean, urls);
+          return urls;
+        }
+      }
+    }
+
+    const detailParams: Record<string, string> = {
+      'id': clean,
+      'timezone_offset': '-480',
+      'features': DYN_FEED_FEATURES
+    };
+    let detRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail',
+      detailParams,
+      hdr
+    );
+    if (!detRes.ok || detRes.raw === null) {
+      detRes = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail',
+        detailParams,
+        hdr
+      );
+    }
+    if (detRes.ok && detRes.raw !== null) {
+      const dataObj: Record<string, Object> | null = asObj(detRes.raw['data']);
+      const itemObj: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['item']) : null;
+      const urls: string[] = extractAllPicsFromDynamicItemRaw(itemObj);
+      if (urls.length > 0) {
+        BiliDynamicApi.rememberDynamicRichPics(clean, urls);
+        return urls;
+      }
+    }
+    return [];
   }
 
   /** 拉取单条动态完整详情（优先无 412 直连 detail，补全长文本/全部图片/转发正文/评论 oid） */

@@ -7,6 +7,7 @@ import {
   resolveCoverViewCountPlan,
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
+import { hasViewPictureJumpLink } from '../../common/DynamicRichPictureHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -932,6 +933,17 @@ export struct DynamicFeedCard {
     return item.text;
   }
 
+  private shouldUseRichListPrimaryTitle(item: DynamicFeedItem, kind: string): boolean {
+    if (item.text === '' || item.type === 'DYNAMIC_TYPE_ARTICLE') {
+      return false;
+    }
+    return kind === 'image' ||
+      kind === 'orig_image' ||
+      kind === 'orig_video' ||
+      kind === 'orig_pgc' ||
+      kind === 'orig_live';
+  }
+
   private hasVideoStat(raw: string | undefined): boolean {
     if (raw === undefined) {
       return false;
@@ -1432,15 +1444,29 @@ export struct DynamicFeedCard {
 
           // 右侧标题与副文案
           Column({ space: 4 }) {
-            if (this.listMediaKind(item) === 'image' && item.text !== '' && item.type !== 'DYNAMIC_TYPE_ARTICLE') {
+            if (this.shouldUseRichListPrimaryTitle(item, this.listMediaKind(item))) {
               RichEmoteText({
                 content: item.text,
                 fontSizeVal: 13.5,
                 fontColorVal: Tokens.fg,
                 lineHeightVal: 18.5,
-                maxLinesVal: 3,
+                maxLinesVal: this.listMediaKind(item) === 'image' ? 3 : 2,
                 enableLinks: true,
                 jumpLinks: item.jumpLinks ?? EMPTY_JUMP_LINKS,
+                onLinkClick: (link: CommentJumpLink) => {
+                  this.triggerInlineLink(link);
+                }
+              })
+            } else if (this.listMediaKind(item) === 'orig_image' && item.text === '' && item.origText !== '' &&
+              hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined)) {
+              RichEmoteText({
+                content: item.origText,
+                fontSizeVal: 13.5,
+                fontColorVal: Tokens.fg,
+                lineHeightVal: 18.5,
+                maxLinesVal: 2,
+                enableLinks: true,
+                jumpLinks: item.origItem !== undefined ? (item.origItem.jumpLinks ?? EMPTY_JUMP_LINKS) : EMPTY_JUMP_LINKS,
                 onLinkClick: (link: CommentJumpLink) => {
                   this.triggerInlineLink(link);
                 }
@@ -1458,7 +1484,45 @@ export struct DynamicFeedCard {
 
             if (this.listSecondaryLine(this.curItem(), this.listMediaKind(item)) !== '' || this.listMediaKind(item) === 'video') {
               Row({ space: 4 }) {
-                if (this.listSecondaryLine(this.curItem(), this.listMediaKind(item)) !== '') {
+                if (((this.listMediaKind(item) === 'video' && item.text !== item.videoTitle) ||
+                  (this.listMediaKind(item) === 'pgc' && item.text !== this.pgcDisplayTitle(item))) &&
+                  item.text !== '' && hasViewPictureJumpLink(item.jumpLinks)) {
+                  Column() {
+                    RichEmoteText({
+                      content: item.text,
+                      fontSizeVal: 11.5,
+                      fontColorVal: Tokens.dim,
+                      lineHeightVal: 16,
+                      maxLinesVal: 1,
+                      enableLinks: true,
+                      jumpLinks: item.jumpLinks ?? EMPTY_JUMP_LINKS,
+                      onLinkClick: (link: CommentJumpLink) => {
+                        this.triggerInlineLink(link);
+                      }
+                    })
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                } else if (this.listMediaKind(item) === 'orig_image' && item.text !== '' && item.origText !== '' &&
+                  hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined)) {
+                  Column() {
+                    RichEmoteText({
+                      prefixText: item.origAuthorName !== '' ? ('@' + item.origAuthorName + '：') : '',
+                      content: item.origText,
+                      fontSizeVal: 11.5,
+                      fontColorVal: Tokens.dim,
+                      lineHeightVal: 16,
+                      maxLinesVal: 1,
+                      enableLinks: true,
+                      jumpLinks: item.origItem !== undefined ? (item.origItem.jumpLinks ?? EMPTY_JUMP_LINKS) : EMPTY_JUMP_LINKS,
+                      onLinkClick: (link: CommentJumpLink) => {
+                        this.triggerInlineLink(link);
+                      }
+                    })
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                } else if (this.listSecondaryLine(this.curItem(), this.listMediaKind(item)) !== '') {
                   Text(this.listSecondaryLine(this.curItem(), this.listMediaKind(item)))
                     .fontSize(11.5)
                     .fontColor(Tokens.dim)
@@ -1546,11 +1610,18 @@ export struct DynamicFeedCard {
               .alignItems(VerticalAlign.Center)
             }
             if (item.origText !== '') {
-              Text(item.origText)
-                .fontSize(12)
-                .fontColor(Tokens.dim)
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              RichEmoteText({
+                content: item.origText,
+                fontSizeVal: 12,
+                fontColorVal: Tokens.dim,
+                lineHeightVal: 17,
+                maxLinesVal: 2,
+                enableLinks: true,
+                jumpLinks: item.origItem !== undefined ? (item.origItem.jumpLinks ?? EMPTY_JUMP_LINKS) : EMPTY_JUMP_LINKS,
+                onLinkClick: (link: CommentJumpLink) => {
+                  this.triggerInlineLink(link);
+                }
+              })
             }
             if (item.origReserve !== undefined) {
               DynamicReserveCard({
@@ -2417,11 +2488,18 @@ export struct DynamicFeedCard {
             .alignItems(VerticalAlign.Center)
           }
           if (item.origText !== '') {
-            Text(item.origText)
-              .fontSize(dense ? 10.5 : (compact ? 11.5 : Tokens.fsFoot))
-              .fontColor(Tokens.dim)
-              .maxLines(dense ? 2 : 3)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            RichEmoteText({
+              content: item.origText,
+              fontSizeVal: dense ? 10.5 : (compact ? 11.5 : Tokens.fsFoot),
+              fontColorVal: Tokens.dim,
+              lineHeightVal: dense ? 15 : (compact ? 16.5 : 18.5),
+              maxLinesVal: dense ? 2 : 3,
+              enableLinks: true,
+              jumpLinks: item.origItem !== undefined ? (item.origItem.jumpLinks ?? EMPTY_JUMP_LINKS) : EMPTY_JUMP_LINKS,
+              onLinkClick: (link: CommentJumpLink) => {
+                this.triggerInlineLink(link);
+              }
+            })
           }
           if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
             if (compact) {

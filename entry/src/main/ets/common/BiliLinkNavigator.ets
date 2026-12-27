@@ -1,8 +1,15 @@
+import { UIContext } from '@kit.ArkUI';
+import { BiliDynamicApi } from '../core/api/BiliDynamicApi';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { AppCtx } from './AppCtx';
 import { IncomingLinkPayload, mergeShortlinkModifiers, ParsedBiliLink } from './BiliLinkParser';
 import { isPlainHttpWebUrl, LinkOpenPlan, planLinkOpen } from './CommentLinkHelper';
+import {
+  isValidDirectImageUrl,
+  normalizeRichPictureUrl,
+  parseViewPictureRidFromUrl
+} from './DynamicRichPictureHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
 import { HeroTransition } from './HeroTransition';
@@ -22,6 +29,9 @@ export interface InAppLinkOpenOptions {
   rawUrl: string;
   titleHint?: string;
   linkKind?: string;
+  picUrls?: string[];
+  picRid?: string;
+  uiContext?: UIContext | null;
   isPlayerOrStoryTop?: boolean;
   onBeforeNavigate?: () => void;
   onInPlaceVideo?: (link: ParsedBiliLink, titleHint: string) => boolean;
@@ -93,13 +103,67 @@ export class BiliLinkNavigator {
 
   static async open(opts: InAppLinkOpenOptions): Promise<void> {
     const cleanUrl: string = opts.rawUrl.trim();
-    if (cleanUrl === '') {
+    const hasViewPicTarget: boolean = opts.linkKind === 'view_picture' &&
+      ((opts.picUrls !== undefined && opts.picUrls.length > 0) ||
+        (opts.picRid !== undefined && opts.picRid.trim() !== ''));
+    if (cleanUrl === '' && !hasViewPicTarget) {
       return;
     }
     const seq: number = ++BiliLinkNavigator.navSeq;
     const titleHint: string = (opts.titleHint ?? '').trim();
 
     const initialPlan: LinkOpenPlan = planLinkOpen(cleanUrl, opts.linkKind);
+    if (initialPlan.mode === 'view_picture' || opts.linkKind === 'view_picture') {
+      const directUrls: string[] = [];
+      if (opts.picUrls !== undefined && opts.picUrls.length > 0) {
+        for (let i = 0; i < opts.picUrls.length; i++) {
+          const norm: string = normalizeRichPictureUrl(opts.picUrls[i]);
+          if (norm !== '' && directUrls.indexOf(norm) < 0) {
+            directUrls.push(norm);
+          }
+        }
+      }
+      if (directUrls.length === 0 && isValidDirectImageUrl(cleanUrl)) {
+        const single: string = normalizeRichPictureUrl(cleanUrl);
+        if (single !== '') {
+          directUrls.push(single);
+        }
+      }
+      if (directUrls.length > 0) {
+        Haptics.tap();
+        if (opts.onBeforeNavigate !== undefined) {
+          opts.onBeforeNavigate();
+        }
+        HeroTransition.openBigImageGallery(opts.uiContext ?? null, directUrls, 0, [], 8);
+        return;
+      }
+      const rid: string = (opts.picRid !== undefined && opts.picRid.trim() !== '')
+        ? opts.picRid.trim()
+        : parseViewPictureRidFromUrl(cleanUrl);
+      if (rid === '') {
+        Toast.info('暂未获取到图片');
+        return;
+      }
+      Haptics.tap();
+      const cachedPics: string[] | null = BiliDynamicApi.getCachedDynamicRichPics(rid);
+      let resolvedPics: string[] = cachedPics !== null ? cachedPics : [];
+      if (resolvedPics.length === 0) {
+        Toast.info('正在加载图片...');
+        resolvedPics = await BiliDynamicApi.fetchDynamicRichPics(rid);
+        if (seq !== BiliLinkNavigator.navSeq) {
+          return;
+        }
+      }
+      if (resolvedPics.length === 0) {
+        Toast.info('暂未获取到图片');
+        return;
+      }
+      if (opts.onBeforeNavigate !== undefined) {
+        opts.onBeforeNavigate();
+      }
+      HeroTransition.openBigImageGallery(opts.uiContext ?? null, resolvedPics, 0, [], 8);
+      return;
+    }
     if (initialPlan.mode === 'system_browser') {
       Haptics.tap();
       await BiliLinkNavigator.openInSystemBrowser(initialPlan.url);

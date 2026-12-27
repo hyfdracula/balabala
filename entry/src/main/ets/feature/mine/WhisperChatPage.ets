@@ -236,7 +236,9 @@ export struct WhisperChatPage {
       stack: this.stack,
       rawUrl: target,
       titleHint: link.title,
-      linkKind: link.kind
+      linkKind: link.kind,
+      picUrls: link.picUrls,
+      picRid: link.picRid
     });
   }
 
