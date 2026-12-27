@@ -63,6 +63,8 @@ export interface PlayerRouteParam {
   localFilePath?: string;
   preferOffline?: boolean;
   offlineQualityLabel?: string;
+  coverHostStackIndex?: number;
+  coverHostMediaKey?: string;
 }
 
 export interface StoryRouteParam {
@@ -778,6 +780,8 @@ export interface InAppPipPayload {
   localFilePath?: string;
   preferOffline?: boolean;
   offlineQualityLabel?: string;
+  coverHostStackIndex?: number;
+  coverHostMediaKey?: string;
 }
 
 export interface EmoteItem {

@@ -298,13 +298,22 @@ export struct PlayerOfflineListPanel {
   }
 
   private loopIcon(): Resource {
+    if (this.playLoopMode === 'single') {
+      return $r('sys.symbol.repeat_1');
+    }
+    if (this.playLoopMode === 'list_loop') {
+      return $r('sys.symbol.repeat');
+    }
+    if (this.playLoopMode === 'reverse') {
+      return $r('sys.symbol.text_and_arrow_up');
+    }
     if (this.playLoopMode === 'random') {
-      return $r('sys.symbol.arrow_left_arrow_right');
+      return $r('sys.symbol.shuffle');
     }
     if (this.playLoopMode === 'pause') {
-      return $r('sys.symbol.pause_fill');
+      return $r('sys.symbol.pause_circle');
     }
-    return $r('sys.symbol.repeat');
+    return $r('sys.symbol.order_play');
   }
 
   private floatingFg(): ResourceColor {

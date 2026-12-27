@@ -117,6 +117,16 @@ export interface InAppPipHandoff {
   isHdr: boolean;
 }
 
+export interface InAppPipReclaimResult {
+  mediaKey: string;
+  payload: InAppPipPayload;
+  ctrl: AvPlayerController | null;
+  bundle: PlayStreamBundle | null;
+  isHdr: boolean;
+  posMs: number;
+  wasPlaying: boolean;
+}
+
 /**
  * 全局应用内浮动小窗状态管理器（对齐 PiliNara In-App Floating Mini-Player）：
  * 通过 AppStorage 驱动根页面 Index 中的浮动小窗，支持拖曳、缩放、暂停/续播、
@@ -130,6 +140,7 @@ export class InAppPipManager {
   private static openHandoffTimer: number = -1;
   private static expandHandoff: InAppPipHandoff | null = null;
   private static expandHandoffTimer: number = -1;
+  private static overlayReclaimFn: (() => InAppPipReclaimResult | null) | null = null;
 
   /**
    * 根据视频真实宽高比与当前窗口尺寸计算应用内悬浮小窗的自适应卡片宽高（单位：vp）：
@@ -381,6 +392,45 @@ export class InAppPipManager {
     const p: InAppPipPayload | undefined = AppStorage.get<InAppPipPayload>('inAppPipPayload');
     return p !== undefined && (p.bvid !== '' || (p.roomId ?? 0) > 0 || (p.epId ?? 0) > 0);
   }
+
+  static registerOverlayReclaimHandler(fn: (() => InAppPipReclaimResult | null) | null): void {
+    InAppPipManager.overlayReclaimFn = fn;
+  }
+
+  /**
+   * 供栈内滞留的原播放页在 onShown 返回时同步无缝收回借出的小窗控制器（零重载、不经异步释放）：
+   * - 优先拦截尚未被 InAppPipOverlay 认领的极速回退 openHandoff；
+   * - 否则向当前存活的 InAppPipOverlay 同步拆离活跃控制器并关闭悬浮小窗。
+   */
+  static reclaimActiveOverlayForPlayer(): InAppPipReclaimResult | null {
+    const pendingOpen: InAppPipHandoff | null = InAppPipManager.openHandoff;
+    if (pendingOpen !== null) {
+      const payloadSnap: InAppPipPayload | undefined = AppStorage.get<InAppPipPayload>('inAppPipPayload');
+      InAppPipManager.clearOpenHandoff(false);
+      InAppPipManager.close();
+      if (payloadSnap !== undefined && !pendingOpen.ctrl.isDisposed()) {
+        const livePos: number = pendingOpen.ctrl.getCurrentPosMs();
+        return {
+          mediaKey: pendingOpen.key,
+          payload: payloadSnap,
+          ctrl: pendingOpen.ctrl,
+          bundle: pendingOpen.bundle,
+          isHdr: pendingOpen.isHdr,
+          posMs: livePos > 0 ? livePos : payloadSnap.startMs,
+          wasPlaying: pendingOpen.ctrl.getState() === 'playing'
+        };
+      }
+      if (!pendingOpen.ctrl.isDisposed()) {
+        pendingOpen.ctrl.silenceAndPauseNow(true);
+        void pendingOpen.ctrl.release();
+      }
+      return null;
+    }
+    if (InAppPipManager.overlayReclaimFn !== null) {
+      return InAppPipManager.overlayReclaimFn();
+    }
+    return null;
+  }
 }
 
 /**
@@ -519,9 +569,11 @@ export struct InAppPipOverlay {
       this.heroControlsOpacity = 0;
       this.armHeroRevealGuardTimer();
     }
+    InAppPipManager.registerOverlayReclaimHandler((): InAppPipReclaimResult | null => this.reclaimForHostPlayer());
   }
 
   aboutToDisappear(): void {
+    InAppPipManager.registerOverlayReclaimHandler(null);
     if (this.sleepStopUnsub !== null) {
       this.sleepStopUnsub();
       this.sleepStopUnsub = null;
@@ -1433,6 +1485,8 @@ export struct InAppPipOverlay {
       nextPayload.videoHeight !== undefined && nextPayload.videoHeight > 0) {
       this.applyVideoDimensions(nextPayload.videoWidth, nextPayload.videoHeight);
     }
+    nextPayload.coverHostStackIndex = undefined;
+    nextPayload.coverHostMediaKey = undefined;
     InAppPipManager.updatePayloadInPlace(nextPayload);
     this.queueStatus = resolvePipQueueStatus(nextPayload);
     this.activeKey = this.makePayloadSessionKey(nextPayload);
@@ -1684,6 +1738,9 @@ export struct InAppPipOverlay {
         if (dec.action === 'switch' && dec.nextPayload !== null) {
           this.applySwitchedPayload(dec.nextPayload, dec.toastText);
           return;
+        }
+        if (dec.toastText !== '') {
+          Toast.playerInfo(dec.toastText);
         }
         this.isPlaying = false;
         this.pipDmCtrl.setPlaying(false);
@@ -2187,6 +2244,11 @@ export struct InAppPipOverlay {
         SafeArea.leaveWideGamut(this.wideGamutToken);
       }
       InAppPipManager.close();
+      const curKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
+      const hasMatchingCoverHost: boolean = p.coverHostStackIndex !== undefined &&
+        p.coverHostMediaKey !== undefined &&
+        p.coverHostMediaKey !== '' &&
+        p.coverHostMediaKey === curKey;
       const routeParam: PlayerRouteParam = {
         bvid: p.bvid,
         aid: p.aid,
@@ -2216,12 +2278,86 @@ export struct InAppPipOverlay {
         forcePlayerPage: (p.preferOffline === true || (p.localFilePath !== undefined && p.localFilePath !== '')) ? true : undefined,
         localFilePath: p.localFilePath,
         preferOffline: p.preferOffline,
-        offlineQualityLabel: p.offlineQualityLabel
+        offlineQualityLabel: p.offlineQualityLabel,
+        coverHostStackIndex: hasMatchingCoverHost ? p.coverHostStackIndex : undefined,
+        coverHostMediaKey: hasMatchingCoverHost ? p.coverHostMediaKey : undefined
       };
       this.onExpand(routeParam);
     } finally {
       this.expanding = false;
     }
+  }
+
+  private reclaimForHostPlayer(): InAppPipReclaimResult | null {
+    const p: InAppPipPayload | undefined = this.payload;
+    if (p === undefined || this.expanding) {
+      return null;
+    }
+    this.clearManualCloseTimer();
+    this.clearHideTimer();
+    this.clearFgPipTimers();
+    this.resetSeekFeedbackState();
+    const liveCtrl: AvPlayerController | null = this.avCtrl;
+    const bundleSnap: PlayStreamBundle | null = this.handoffBundle;
+    const hdrSnap: boolean = this.isHdrActive;
+    const livePos: number = liveCtrl !== null ? liveCtrl.getCurrentPosMs() : 0;
+    const effPos: number = livePos > 0 ? livePos : (this.currentMs > 0 ? this.currentMs : p.startMs);
+    const wasPlaying: boolean = liveCtrl !== null
+      ? (liveCtrl.getState() === 'playing' || (!liveCtrl.isUserPaused() && this.isPlaying))
+      : this.isPlaying;
+    const mediaKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
+    const hadKeepScreenOnOrWideGamut: boolean = this.isPlaying || this.isBuffering || this.colorHost.wantWideGamut();
+    this.playSeq += 1;
+    this.avCtrl = null;
+    this.handoffBundle = null;
+    const canHandBack: boolean = liveCtrl !== null && !liveCtrl.isDisposed() && liveCtrl.canSeamlessHandoff();
+    if (canHandBack && liveCtrl !== null) {
+      this.colorHost.detachForHandoff(liveCtrl);
+      liveCtrl.setPipStateListener(null);
+      liveCtrl.setPipVisibilityListener(null);
+      this.resetPipDanmakuSession(true);
+      this.pipDmCtrl.onPipStopped();
+      if (liveCtrl.hasLiveOrTransitioningPiP()) {
+        void liveCtrl.stopPiP('inapp_reclaim');
+      }
+      liveCtrl.detachCallbacks();
+      if (shouldUsePipExpandTokenGrace(true, hadKeepScreenOnOrWideGamut)) {
+        this.armExpandTokenGrace();
+      } else {
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+      }
+      InAppPipManager.close();
+      return {
+        mediaKey: mediaKey,
+        payload: p,
+        ctrl: liveCtrl,
+        bundle: bundleSnap,
+        isHdr: hdrSnap,
+        posMs: effPos,
+        wasPlaying: wasPlaying
+      };
+    }
+    if (liveCtrl !== null && !liveCtrl.isDisposed()) {
+      liveCtrl.setPipStateListener(null);
+      liveCtrl.setPipVisibilityListener(null);
+      liveCtrl.silenceAndPauseNow(true);
+      void liveCtrl.release();
+    }
+    this.resetPipDanmakuSession(true);
+    this.pipDmCtrl.onPipStopped();
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
+    InAppPipManager.close();
+    return {
+      mediaKey: mediaKey,
+      payload: p,
+      ctrl: null,
+      bundle: null,
+      isHdr: false,
+      posMs: effPos,
+      wasPlaying: wasPlaying
+    };
   }
 
   private isPipCtrlImmersiveActive(): boolean {

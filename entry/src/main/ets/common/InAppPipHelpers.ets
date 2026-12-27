@@ -1,5 +1,10 @@
 import { avToBv, bvToAv } from '../core/net/Md5';
 import {
+  normalizePlayLoopMode,
+  resolveListBoundaryStopToast,
+  shouldWrapLoopNavigation
+} from '../feature/player/PlayerAutoNextRules';
+import {
   InAppPipPayload,
   VideoCardItem,
   VideoDetailModel,
@@ -594,19 +599,26 @@ export function resolvePipQueueStatus(p: InAppPipPayload | undefined): PipQueueS
     };
   }
 
+  const wrapLoop: boolean = shouldWrapLoopNavigation(p.playLoopMode);
+
   // 1. 外部播放队列（稍后再看 / 收藏夹 / 离线文件夹）
   if (p.playlist !== undefined && p.playlist.length > 1) {
     const idx: number = findPlaylistIndex(p);
     return {
       kind: 'playlist',
-      hasPrev: idx > 0,
-      hasNext: idx >= 0 && idx + 1 < p.playlist.length,
+      hasPrev: idx > 0 || (idx >= 0 && wrapLoop),
+      hasNext: (idx >= 0 && idx + 1 < p.playlist.length) || (idx >= 0 && wrapLoop),
       currentIndex: idx,
       totalCount: p.playlist.length,
       indexLabel: String(idx + 1) + '/' + String(p.playlist.length),
       displayTitle: p.title
     };
   }
+
+  const hasSeasonEpsForStatus: boolean = p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1;
+  const seasonIdxForStatus: number = hasSeasonEpsForStatus ? findSeasonEpisodeIndex(p) : -1;
+  const inActiveSeasonForStatus: boolean = hasSeasonEpsForStatus && seasonIdxForStatus >= 0 &&
+    p.seasonEpisodes !== undefined && seasonIdxForStatus < p.seasonEpisodes.length;
 
   // 2. 分 P 选集
   if (p.isBangumi !== true && p.pages !== undefined && p.pages.length > 1) {
@@ -617,10 +629,13 @@ export function resolvePipQueueStatus(p: InAppPipPayload | undefined): PipQueueS
     const title: string = pt.part !== '' && pt.part !== p.title
       ? (pPrefix + ' ' + pt.part + ' · ' + p.title)
       : (pPrefix + ' · ' + p.title);
+    const canPrevSeason: boolean = inActiveSeasonForStatus && (seasonIdxForStatus > 0 || wrapLoop);
+    const canNextSeason: boolean = inActiveSeasonForStatus && p.seasonEpisodes !== undefined &&
+      (seasonIdxForStatus + 1 < p.seasonEpisodes.length || wrapLoop);
     return {
       kind: 'parts',
-      hasPrev: idx > 0,
-      hasNext: idx >= 0 && idx + 1 < p.pages.length,
+      hasPrev: idx > 0 || (idx >= 0 && (canPrevSeason || (!inActiveSeasonForStatus && wrapLoop))),
+      hasNext: (idx >= 0 && idx + 1 < p.pages.length) || (idx >= 0 && (canNextSeason || (!inActiveSeasonForStatus && wrapLoop))),
       currentIndex: idx,
       totalCount: p.pages.length,
       indexLabel: pPrefix + '/' + String(p.pages.length),
@@ -630,11 +645,11 @@ export function resolvePipQueueStatus(p: InAppPipPayload | undefined): PipQueueS
 
   // 3. 合集 / 系列 / 番剧正片
   if (p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1) {
-    const idx: number = findSeasonEpisodeIndex(p);
+    const idx: number = seasonIdxForStatus;
     return {
       kind: 'season',
-      hasPrev: idx > 0,
-      hasNext: idx >= 0 && idx + 1 < p.seasonEpisodes.length,
+      hasPrev: idx > 0 || (idx >= 0 && wrapLoop),
+      hasNext: (idx >= 0 && idx + 1 < p.seasonEpisodes.length) || (idx >= 0 && wrapLoop),
       currentIndex: idx,
       totalCount: p.seasonEpisodes.length,
       indexLabel: String(idx + 1) + '/' + String(p.seasonEpisodes.length),
@@ -667,11 +682,15 @@ export function resolvePipEpisodeSwitch(
     return { switched: false, nextPayload: null, toastText: '', needsDetailHydrate: false };
   }
   const step: number = direction > 0 ? 1 : -1;
+  const wrapLoop: boolean = shouldWrapLoopNavigation(p.playLoopMode);
 
   // 1. 外部播放队列
   if (p.playlist !== undefined && p.playlist.length > 1) {
     const curIdx: number = findPlaylistIndex(p);
-    const nextIdx: number = curIdx + step;
+    let nextIdx: number = curIdx + step;
+    if ((nextIdx < 0 || nextIdx >= p.playlist.length) && curIdx >= 0 && wrapLoop) {
+      nextIdx = step > 0 ? 0 : (p.playlist.length - 1);
+    }
     if (nextIdx < 0 || nextIdx >= p.playlist.length) {
       return {
         switched: false,
@@ -720,11 +739,34 @@ export function resolvePipEpisodeSwitch(
     };
   }
 
+  const hasSeasonEpsForStep: boolean = p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1;
+  const curSeasonIdxForStep: number = hasSeasonEpsForStep ? findSeasonEpisodeIndex(p) : -1;
+  const inActiveSeasonForStep: boolean = hasSeasonEpsForStep && curSeasonIdxForStep >= 0 &&
+    p.seasonEpisodes !== undefined && curSeasonIdxForStep < p.seasonEpisodes.length;
+
   // 2. 分 P 选集
   if (p.isBangumi !== true && p.pages !== undefined && p.pages.length > 1) {
     const curIdx: number = findPartIndex(p);
-    const nextIdx: number = curIdx + step;
-    if (nextIdx < 0 || nextIdx >= p.pages.length) {
+    let nextIdx: number = curIdx + step;
+    if ((nextIdx < 0 || nextIdx >= p.pages.length) && curIdx >= 0 && !inActiveSeasonForStep && wrapLoop) {
+      nextIdx = step > 0 ? 0 : (p.pages.length - 1);
+    }
+    if (nextIdx >= 0 && nextIdx < p.pages.length) {
+      const pt: VideoPagePart = p.pages[nextIdx];
+      const next: InAppPipPayload = clonePayloadBase(p);
+      next.cid = pt.cid;
+      next.duration = pt.duration > 0 ? pt.duration : p.duration;
+      next.startMs = 0;
+      next.localFilePath = undefined;
+      const pNum: number = pt.page > 0 ? pt.page : (nextIdx + 1);
+      return {
+        switched: true,
+        nextPayload: next,
+        toastText: (step > 0 ? '下一P：P' : '上一P：P') + String(pNum) + (pt.part !== '' ? (' ' + pt.part) : ''),
+        needsDetailHydrate: false
+      };
+    }
+    if (!inActiveSeasonForStep) {
       return {
         switched: false,
         nextPayload: null,
@@ -732,25 +774,15 @@ export function resolvePipEpisodeSwitch(
         needsDetailHydrate: false
       };
     }
-    const pt: VideoPagePart = p.pages[nextIdx];
-    const next: InAppPipPayload = clonePayloadBase(p);
-    next.cid = pt.cid;
-    next.duration = pt.duration > 0 ? pt.duration : p.duration;
-    next.startMs = 0;
-    next.localFilePath = undefined;
-    const pNum: number = pt.page > 0 ? pt.page : (nextIdx + 1);
-    return {
-      switched: true,
-      nextPayload: next,
-      toastText: (step > 0 ? '下一P：P' : '上一P：P') + String(pNum) + (pt.part !== '' ? (' ' + pt.part) : ''),
-      needsDetailHydrate: false
-    };
   }
 
   // 3. 合集 / 系列 / 番剧正片
   if (p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1) {
-    const curIdx: number = findSeasonEpisodeIndex(p);
-    const nextIdx: number = curIdx + step;
+    const curIdx: number = curSeasonIdxForStep;
+    let nextIdx: number = curIdx + step;
+    if ((nextIdx < 0 || nextIdx >= p.seasonEpisodes.length) && curIdx >= 0 && wrapLoop) {
+      nextIdx = step > 0 ? 0 : (p.seasonEpisodes.length - 1);
+    }
     if (nextIdx < 0 || nextIdx >= p.seasonEpisodes.length) {
       return {
         switched: false,
@@ -917,7 +949,7 @@ export function resolvePipEpisodeSwitch(
 }
 
 function pickAutoIndex(cur: number, len: number, mode: string, randomUnit?: number): number {
-  if (len <= 1 || cur < 0) {
+  if (len <= 1 || cur < 0 || cur >= len) {
     return -1;
   }
   if (mode === 'random') {
@@ -930,13 +962,19 @@ function pickAutoIndex(cur: number, len: number, mode: string, randomUnit?: numb
     }
     return r;
   }
+  if (mode === 'list_loop') {
+    return (cur + 1) % len;
+  }
   const step: number = mode === 'reverse' ? -1 : 1;
   const next: number = cur + step;
   return next >= 0 && next < len ? next : -1;
 }
 
 /**
- * 小窗视频自然播完时的连播决策（与 PlayerPage.onCompleted 行为保持一致）。
+ * 小窗视频自然播完时的连播决策（与 PlayerPage.onCompleted 行为保持严格一致）：
+ * - 外部队列 / 分 P / 合集在自身边界内收敛：顺序播放（list）与倒序连播（reverse）播完边界即停，绝不穿透至无关推荐；
+ * - 列表循环（list_loop）在最后一项/最后一 P/最后一集播完后自动回绕至第 1 项循环播放；
+ * - 仅非合集 / 非分 P / 非外部队列的普通单视频按 autoPlayNext 决定是否连播相关推荐。
  */
 export function resolvePipAutoComplete(
   p: InAppPipPayload | undefined,
@@ -946,7 +984,7 @@ export function resolvePipAutoComplete(
   if (p === undefined || p.isLive === true) {
     return { action: 'stop', nextPayload: null, toastText: '', needsDetailHydrate: false };
   }
-  const mode: string = p.playLoopMode !== undefined && p.playLoopMode !== '' ? p.playLoopMode : 'list';
+  const mode: string = normalizePlayLoopMode(p.playLoopMode);
   if (mode === 'single') {
     return { action: 'replay', nextPayload: null, toastText: '', needsDetailHydrate: false };
   }
@@ -957,70 +995,147 @@ export function resolvePipAutoComplete(
   // 1. 外部播放队列
   if (p.playlist !== undefined && p.playlist.length > 1) {
     const curIdx: number = findPlaylistIndex(p);
-    const nextIdx: number = pickAutoIndex(curIdx, p.playlist.length, mode, randomUnit);
-    if (nextIdx >= 0) {
-      const item: VideoCardItem = p.playlist[nextIdx];
-      const nextBv: string = normalizeBvid(item.bvid, item.aid);
-      const nextAid: number = resolveAid(nextBv, item.aid);
-      const next: InAppPipPayload = {
-        bvid: nextBv,
-        aid: nextAid,
-        cid: item.cid,
-        title: item.title,
-        cover: item.cover,
-        ownerName: item.ownerName,
-        ownerMid: item.ownerMid,
-        ownerFace: item.ownerFace,
-        duration: item.duration,
-        startMs: 0,
-        quality: p.quality,
-        isLive: false,
-        roomId: 0,
-        isBangumi: false,
-        seasonId: 0,
-        epId: 0,
-        videoWidth: item.width,
-        videoHeight: item.height,
-        is360: false,
-        playlist: p.playlist.slice(),
-        playlistIndex: nextIdx,
-        playlistTitle: p.playlistTitle,
-        playlistKind: p.playlistKind,
-        playLoopMode: mode
-      };
+    if (curIdx >= 0 && curIdx < p.playlist.length) {
+      const nextIdx: number = pickAutoIndex(curIdx, p.playlist.length, mode, randomUnit);
+      if (nextIdx >= 0) {
+        const item: VideoCardItem = p.playlist[nextIdx];
+        const nextBv: string = normalizeBvid(item.bvid, item.aid);
+        const nextAid: number = resolveAid(nextBv, item.aid);
+        const next: InAppPipPayload = {
+          bvid: nextBv,
+          aid: nextAid,
+          cid: item.cid,
+          title: item.title,
+          cover: item.cover,
+          ownerName: item.ownerName,
+          ownerMid: item.ownerMid,
+          ownerFace: item.ownerFace,
+          duration: item.duration,
+          startMs: 0,
+          quality: p.quality,
+          isLive: false,
+          roomId: 0,
+          isBangumi: false,
+          seasonId: 0,
+          epId: 0,
+          videoWidth: item.width,
+          videoHeight: item.height,
+          is360: false,
+          playlist: p.playlist.slice(),
+          playlistIndex: nextIdx,
+          playlistTitle: p.playlistTitle,
+          playlistKind: p.playlistKind,
+          playLoopMode: mode
+        };
+        const prefix: string = mode === 'random'
+          ? '随机连播'
+          : (mode === 'list_loop' && nextIdx === 0 ? '列表循环：回到' : '自动连播');
+        return {
+          action: 'switch',
+          nextPayload: next,
+          toastText: prefix + '列表第 ' + String(nextIdx + 1) + ' 项',
+          needsDetailHydrate: item.cid <= 0
+        };
+      }
       return {
-        action: 'switch',
-        nextPayload: next,
-        toastText: (mode === 'random' ? '随机连播' : '自动连播') + '列表第 ' + String(nextIdx + 1) + ' 项',
-        needsDetailHydrate: item.cid <= 0
-      };
-    }
-  }
-
-  // 2. 分 P
-  if (p.isBangumi !== true && p.pages !== undefined && p.pages.length > 1) {
-    const curIdx: number = findPartIndex(p);
-    const nextIdx: number = pickAutoIndex(curIdx, p.pages.length, mode, randomUnit);
-    if (nextIdx >= 0) {
-      const pt: VideoPagePart = p.pages[nextIdx];
-      const next: InAppPipPayload = clonePayloadBase(p);
-      next.cid = pt.cid;
-      next.duration = pt.duration > 0 ? pt.duration : p.duration;
-      next.startMs = 0;
-      const pNum: number = pt.page > 0 ? pt.page : (nextIdx + 1);
-      return {
-        action: 'switch',
-        nextPayload: next,
-        toastText: (mode === 'random' ? '随机连播' : '自动连播') + ' P' + String(pNum),
+        action: 'stop',
+        nextPayload: null,
+        toastText: resolveListBoundaryStopToast(mode, true, false, false, false),
         needsDetailHydrate: false
       };
     }
   }
 
+  const hasSeasonEps: boolean = p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1;
+  const curSeasonIdx: number = hasSeasonEps ? findSeasonEpisodeIndex(p) : -1;
+  const inActiveSeason: boolean = hasSeasonEps && curSeasonIdx >= 0 && p.seasonEpisodes !== undefined && curSeasonIdx < p.seasonEpisodes.length;
+
+  // 2. 分 P
+  if (p.isBangumi !== true && p.pages !== undefined && p.pages.length > 1) {
+    const curIdx: number = findPartIndex(p);
+    if (curIdx >= 0 && curIdx < p.pages.length) {
+      if (inActiveSeason && mode === 'list_loop' && p.seasonEpisodes !== undefined) {
+        if (curIdx + 1 < p.pages.length) {
+          const ptNext: VideoPagePart = p.pages[curIdx + 1];
+          const nextP: InAppPipPayload = clonePayloadBase(p);
+          nextP.cid = ptNext.cid;
+          nextP.duration = ptNext.duration > 0 ? ptNext.duration : p.duration;
+          nextP.startMs = 0;
+          const pNumNext: number = ptNext.page > 0 ? ptNext.page : (curIdx + 2);
+          return {
+            action: 'switch',
+            nextPayload: nextP,
+            toastText: '自动连播 P' + String(pNumNext),
+            needsDetailHydrate: false
+          };
+        }
+        const wrapEpIdx: number = (curSeasonIdx + 1) % p.seasonEpisodes.length;
+        const wrapEp: VideoSeasonEpisode = p.seasonEpisodes[wrapEpIdx];
+        const wrapBv: string = normalizeBvid(wrapEp.bvid, wrapEp.aid);
+        const wrapAid: number = resolveAid(wrapBv, wrapEp.aid);
+        const nextSeasonPayload: InAppPipPayload = {
+          bvid: wrapBv,
+          aid: wrapAid,
+          cid: wrapEp.cid,
+          title: wrapEp.title !== '' ? wrapEp.title : p.title,
+          cover: wrapEp.cover !== '' ? wrapEp.cover : p.cover,
+          ownerName: p.ownerName,
+          ownerMid: p.ownerMid,
+          ownerFace: p.ownerFace,
+          duration: wrapEp.duration > 0 ? wrapEp.duration : p.duration,
+          startMs: 0,
+          quality: p.quality,
+          isLive: false,
+          roomId: 0,
+          isBangumi: p.isBangumi,
+          seasonId: p.seasonId,
+          epId: wrapEp.epId !== undefined ? wrapEp.epId : 0,
+          videoWidth: p.videoWidth,
+          videoHeight: p.videoHeight,
+          is360: false,
+          seasonEpisodes: p.seasonEpisodes.slice(),
+          seasonTitle: p.seasonTitle,
+          playLoopMode: mode
+        };
+        return {
+          action: 'switch',
+          nextPayload: nextSeasonPayload,
+          toastText: (wrapEpIdx === 0 ? '列表循环：' : '自动连播：') + nextSeasonPayload.title,
+          needsDetailHydrate: wrapEp.cid <= 0
+        };
+      }
+      const nextIdx: number = pickAutoIndex(curIdx, p.pages.length, mode, randomUnit);
+      if (nextIdx >= 0) {
+        const pt: VideoPagePart = p.pages[nextIdx];
+        const next: InAppPipPayload = clonePayloadBase(p);
+        next.cid = pt.cid;
+        next.duration = pt.duration > 0 ? pt.duration : p.duration;
+        next.startMs = 0;
+        const pNum: number = pt.page > 0 ? pt.page : (nextIdx + 1);
+        const prefix: string = mode === 'random'
+          ? '随机连播'
+          : (mode === 'list_loop' && nextIdx === 0 ? '列表循环：回到' : '自动连播');
+        return {
+          action: 'switch',
+          nextPayload: next,
+          toastText: prefix + ' P' + String(pNum),
+          needsDetailHydrate: false
+        };
+      }
+      if (!inActiveSeason) {
+        return {
+          action: 'stop',
+          nextPayload: null,
+          toastText: resolveListBoundaryStopToast(mode, false, true, false, false),
+          needsDetailHydrate: false
+        };
+      }
+    }
+  }
+
   // 3. 合集 / 番剧
-  if (p.seasonEpisodes !== undefined && p.seasonEpisodes.length > 1) {
-    const curIdx: number = findSeasonEpisodeIndex(p);
-    const nextIdx: number = pickAutoIndex(curIdx, p.seasonEpisodes.length, mode, randomUnit);
+  if (inActiveSeason && p.seasonEpisodes !== undefined) {
+    const nextIdx: number = pickAutoIndex(curSeasonIdx, p.seasonEpisodes.length, mode, randomUnit);
     if (nextIdx >= 0) {
       const ep: VideoSeasonEpisode = p.seasonEpisodes[nextIdx];
       const nextBv: string = normalizeBvid(ep.bvid, ep.aid);
@@ -1049,16 +1164,25 @@ export function resolvePipAutoComplete(
         seasonTitle: p.seasonTitle,
         playLoopMode: mode
       };
+      const prefix: string = mode === 'random'
+        ? '随机连播：'
+        : (mode === 'list_loop' && nextIdx === 0 ? '列表循环：' : '自动连播：');
       return {
         action: 'switch',
         nextPayload: next,
-        toastText: (mode === 'random' ? '随机连播：' : '自动连播：') + next.title,
+        toastText: prefix + next.title,
         needsDetailHydrate: ep.cid <= 0
       };
     }
+    return {
+      action: 'stop',
+      nextPayload: null,
+      toastText: resolveListBoundaryStopToast(mode, false, false, true, p.isBangumi === true),
+      needsDetailHydrate: false
+    };
   }
 
-  // 4. 单视频相关推荐自动连播
+  // 4. 非合集单视频相关推荐自动连播
   if (autoPlayNext) {
     const relRes: PipSwitchResult = resolvePipEpisodeSwitch(p, 1);
     if (relRes.switched && relRes.nextPayload !== null) {

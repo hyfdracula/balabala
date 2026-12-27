@@ -96,6 +96,7 @@ import {
   fullscreenClockModeLabel,
   fullscreenStatusItemsSummary,
   loopModeLabel,
+  playLoopModeHintText,
   progressBarModeLabel
 } from './PlayerModels';
 import {
@@ -229,7 +230,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop fullscreenClockShowBattery: boolean = false;
   @Prop fullscreenClockShowNetwork: boolean = false;
   @Prop fullscreenStatusSide: string = 'top_right';
-  @Prop playLoopMode: string = 'next';
+  @Prop playLoopMode: string = 'list';
   @Prop autoPlayNext: boolean = true;
   @Prop pauseAutoNextOnComments: boolean = true;
   @Prop sleepRemainSec: number = 0;
@@ -2546,17 +2547,27 @@ export struct PlayerMoreOptionsSheetView {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(LOOP_MODES, (lm: string) => {
             Text(loopModeLabel(lm))
+              .id('more_loop_mode_' + lm)
               .fontSize(Tokens.fsCaption)
+              .fontWeight(this.playLoopMode === lm ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.playLoopMode === lm ? Tokens.accentInk : Tokens.fg)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .margin({ right: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.playLoopMode === lm ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 this.onSetLoopMode(lm);
               })
           }, (lm: string) => lm + '_' + (this.playLoopMode === lm ? '1' : '0'))
         }.width('100%')
+
+        Text(playLoopModeHintText(this.playLoopMode))
+          .id('more_loop_mode_hint')
+          .fontSize(11)
+          .fontColor(Tokens.dim2)
+          .lineHeight(15)
+          .width('100%')
 
         Flex({ wrap: FlexWrap.Wrap }) {
           Row({ space: 5 }) {

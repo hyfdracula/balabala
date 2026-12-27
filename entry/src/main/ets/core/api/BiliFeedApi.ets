@@ -2817,6 +2817,142 @@ export class BiliFeedApi {
     return { items: HomeFilterEngine.filterVideosForScope(out, 'rank'), error: '' };
   }
 
+  /**
+   * 拉取 B 站官方新版主分区视频流（`/x/web-interface/region/feed/rcmd`，`from_region` 为 1001..1031）：
+   * - 必须先确保 `buvid3`/`buvid4` 就绪以规避游客 412 风控拦截；
+   * - `request_cnt` 严格限制在 1..20（实测超过 20 会触发 code 62013 参数报错）；
+   * - 兼容 `cover` / `author.{mid,name}` / `rec_reason` / `trackid` 字段，过滤非视频卡片，并接入统一内容过滤引擎。
+   */
+  static async fetchRegionFeed(
+    regionTid: number,
+    page: number = 1,
+    pageSize: number = 20,
+    regionLabel: string = ''
+  ): Promise<FeedResult> {
+    const safeTid: number = Number.isFinite(regionTid) && regionTid > 0 ? Math.floor(regionTid) : 0;
+    if (safeTid <= 0) {
+      return { items: [], error: '无效的分区编号', rawCount: 0, noMore: true };
+    }
+    const safePage: number = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+    const safeCnt: number = Math.max(1, Math.min(20, Number.isFinite(pageSize) ? Math.floor(pageSize) : 20));
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/region/feed/rcmd',
+      {
+        'display_id': String(safePage),
+        'request_cnt': String(safeCnt),
+        'from_region': String(safeTid),
+        'device': 'web',
+        'plat': '30'
+      },
+      { 'referer': 'https://www.bilibili.com/' }
+    );
+    if (!res.ok || res.raw === null) {
+      if (res.code === 62011) {
+        return { items: [], error: '', rawCount: 0, noMore: true };
+      }
+      return {
+        items: [],
+        error: res.message !== '' ? res.message : '加载分区视频失败',
+        rawCount: 0,
+        noMore: false
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawList = data !== null ? data['archives'] : undefined;
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      return { items: [], error: '', rawCount: 0, noMore: true };
+    }
+    const out: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < rawList.length; i++) {
+      const raw: Record<string, Object> | null = asObj(rawList[i] as Object);
+      if (raw === null) {
+        continue;
+      }
+      const gotoVal: string = asStr(raw['goto']).trim();
+      if (gotoVal !== '' && gotoVal !== 'av' && gotoVal !== 'vertical_av') {
+        continue;
+      }
+      const rawBvid: string = asStr(raw['bvid']);
+      const aid: number = asNum(raw['aid'] ?? raw['id']);
+      const bvid: string = rawBvid !== '' ? rawBvid : (aid > 0 ? avToBv(aid) : '');
+      if (bvid === '' && aid <= 0) {
+        continue;
+      }
+      const videoKey: string = bvid !== '' ? bvid : String(aid);
+      const cardId: string = 'zone_' + String(safeTid) + '_' + videoKey;
+      if (seen.has(cardId)) {
+        continue;
+      }
+      seen.add(cardId);
+      const authorObj: Record<string, Object> | null = asObj(raw['author']) ?? asObj(raw['owner']);
+      const stat: Record<string, Object> | null = asObj(raw['stat']);
+      const rawCover: string = asStr(raw['cover']) !== '' ? asStr(raw['cover']) : asStr(raw['pic']);
+      const recReason: string = asStr(raw['rec_reason']).trim();
+      const rawCharge: boolean = ChargeContentLabel.detectFromRaw(raw) ||
+        ChargeContentLabel.isChargeBadgeText(recReason);
+      if (bvid !== '' && rawCharge) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const isCharge: boolean = rawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+      const pubdate: number = asNum(raw['pubdate']);
+      if (aid > 0 && pubdate > 0) {
+        VideoPubdateCache.rememberSilent(aid, pubdate);
+      }
+      const rawReply: Object | undefined = pickRawOptionalStat(stat, raw, null, 'reply');
+      const rawFav: Object | undefined = pickRawOptionalStat(stat, raw, null, 'favorite', 'favorites');
+      const trackVal: string = asStr(raw['trackid'] ?? raw['track_id']).trim();
+      const tnameVal: string = asStr(raw['tname']) !== ''
+        ? asStr(raw['tname'])
+        : (asStr(raw['tname_v2']) !== '' ? asStr(raw['tname_v2']) : regionLabel);
+      let dimW: number | undefined = undefined;
+      let dimH: number | undefined = undefined;
+      if (gotoVal === 'vertical_av') {
+        dimW = 720;
+        dimH = 1280;
+      }
+      out.push({
+        id: cardId,
+        bvid: bvid,
+        aid: aid,
+        cid: asNum(raw['cid']),
+        title: Format.stripHtml(asStr(raw['title'])),
+        cover: Format.imgUrl(rawCover, 480),
+        ownerName: authorObj !== null ? asStr(authorObj['name']) : asStr(raw['author']),
+        ownerMid: authorObj !== null ? asNum(authorObj['mid']) : asNum(raw['mid']),
+        ownerFace: authorObj !== null && asStr(authorObj['face']) !== ''
+          ? Format.imgUrl(asStr(authorObj['face']), 100)
+          : '',
+        viewCount: extractStandardFeedViewCount(stat, raw),
+        danmakuCount: stat !== null ? parseCountText(stat['danmaku'] ?? stat['danmakus']) : 0,
+        likeCount: stat !== null ? asNum(stat['like']) : asNum(raw['like']),
+        replyCount: parseOptionalCount(rawReply),
+        favoriteCount: parseOptionalCount(rawFav),
+        duration: typeof raw['duration'] === 'string'
+          ? parseDurationText(raw['duration'] as string)
+          : asNum(raw['duration']),
+        pubdate: pubdate,
+        tname: tnameVal,
+        badgeText: recReason,
+        isLive: false,
+        roomId: 0,
+        progressSec: 0,
+        width: dimW,
+        height: dimH,
+        isChargeOnly: isCharge,
+        tid: safeTid,
+        trackId: trackVal !== '' ? trackVal : undefined
+      });
+    }
+    return {
+      items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'),
+      error: '',
+      rawCount: out.length,
+      noMore: out.length === 0
+    };
+  }
+
   static async fetchLiveList(page: number = 1, pageSize: number = 24): Promise<FeedResult> {
     return await BiliFeedApi.fetchLiveByArea(0, page, pageSize);
   }
@@ -3189,7 +3325,7 @@ export class BiliFeedApi {
         indexShow: asStr(o['index_show']),
         score: asStr(o['score']),
         desc: orderInfo !== '' ? orderInfo : asStr(o['subTitle']),
-        seasonTypeName: seasonType === 1 ? '番剧' : (seasonType === 4 ? '国创' : (seasonType === 3 ? '纪录片' : (seasonType === 2 ? '电影' : '电视剧')))
+        seasonTypeName: seasonType === 1 ? '番剧' : (seasonType === 4 ? '国创' : (seasonType === 3 ? '纪录片' : (seasonType === 2 ? '电影' : (seasonType === 7 ? '综艺' : '电视剧'))))
       });
     }
     return {

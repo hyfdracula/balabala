@@ -390,6 +390,17 @@ export class AvPlayerController implements SystemMediaHost {
     SystemMediaBridge.teardownAll();
   }
 
+  /** 新播放页 / 直播间 / Story 进场时立即 0ms 静音暂停仍在后台（如跳页保持播放）运行的旧活跃播放器 */
+  static silenceActiveOwnerOnNewPlayerEntry(keepCtrl: AvPlayerController | null = null): void {
+    const prev: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (prev !== null && prev !== keepCtrl && !prev.disposed) {
+      if (prev.hasLiveOrTransitioningPiP()) {
+        void prev.stopPiP('new_player_entry');
+      }
+      prev.silenceAndPauseNow(false);
+    }
+  }
+
   /** 供全站睡眠定时到期调用：暂停当前活跃 AVPlayer 实例（含后台播放兜底）并释放后台保活任务 */
   static pauseActivePlayback(): boolean {
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
@@ -1015,6 +1026,7 @@ export class AvPlayerController implements SystemMediaHost {
 
   /** 页面退场移交前摘除旧页面回调，保持底层 AVPlayer / AVSession / 后台长时任务持续运行不中断 */
   detachCallbacks(): void {
+    this.pipAutoFallbackListener = null;
     this.callbacks = {
       onStateChange: () => {},
       onTimeUpdate: () => {},
@@ -2977,6 +2989,71 @@ export class AvPlayerController implements SystemMediaHost {
       } else if (!this.remoteCastActive) {
         AvPlayerController.scheduleReleaseBackgroundTask(1500);
       }
+    }
+  }
+
+  /**
+   * 播放页被应用内非媒体子页面（如 UP 主空间 / 搜索 / 网页）覆盖时的温和静音暂停：
+   * - 立即 0ms 静音并暂停播放、撤除待机系统画中画，不留残音；
+   * - 与 `silenceAndPauseNow` 的核心区别：严禁篡改 `userPausedIntent`（不写入 `true`），
+   *   使返回播放页时 `onShown` 的 `resumeOnNavReturn` 能正确判定非用户手动暂停并自动续播；
+   * - 同时保留 `activeOwner` 引用，确保若用户在子页面打开新视频，`silenceActiveOwnerOnNewPlayerEntry` / `claimAudioFocus`
+   *   会自动将旧实例置 `userPausedIntent = true`，避免退回旧页时意外抢播。
+   */
+  pauseForNavigationCover(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (!this.pipActive) {
+      this.disarmAutoPiPNow(false);
+    }
+    this.clearUpgradeTimer();
+    this.clearStartupWatchdog();
+    this.clearMetadataSyncTimer();
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+      this.deferredSessionTimer = -1;
+    }
+    this.clearPendingPlayPauseIntent();
+    this.resetBufferingTracking();
+    this.pendingUpgradeTarget = null;
+    this.pendingPromoteAutoPlay = false;
+    this.autoPlayNextPrepare = false;
+    this.pausedByAudioInterrupt = false;
+    this.bgInterruptedByAudioFocus = false;
+    this.needsForegroundRecover = false;
+    this.wasPlayingBeforeBg = false;
+    this.pausedForBgDisabled = false;
+    this.resumeGuardUntilTs = 0;
+    this.resumeAnchorPosMs = -1;
+    this.resumeStartedTs = 0;
+    const snapPos: number = this.getBestResumePosMs();
+    if (!this.liveStreamMode && snapPos >= 0) {
+      this.pausedPosSnapshotMs = snapPos;
+    }
+    if (this.player !== null) {
+      const st: string = this.getNativeState(this.player);
+      const canControl: boolean = st === 'prepared' || st === 'playing' ||
+        st === 'paused' || st === 'completed';
+      if (canControl) {
+        try {
+          this.player.setVolume(0);
+        } catch (_ve) {
+        }
+      }
+      if (st === 'playing') {
+        try {
+          void this.player.pause().catch(() => {});
+        } catch (_pe) {
+        }
+      }
+    }
+    this.pitchSidecar.pauseImmediate();
+    if (AvPlayerController.activeOwner === this && SystemMediaBridge.getSharedSession() !== null && this.avSessionEnabled) {
+      void this.syncAvSessionState(false, snapPos);
+    }
+    if (!this.remoteCastActive && (AvPlayerController.activeOwner === this || AvPlayerController.activeOwner === null)) {
+      AvPlayerController.scheduleReleaseBackgroundTask(1500);
     }
   }
 

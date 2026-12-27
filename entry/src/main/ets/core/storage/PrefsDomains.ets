@@ -205,6 +205,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'inAppPipShowSeekBtns',
   'inAppPipShowEpisodeBtns',
   'inAppPipShowTimeInfo',
+  'playerSubRoutePlayMode',
   'lockAspectRatio',
   'savedAspectRatio',
   'landscapeAspectRatio',

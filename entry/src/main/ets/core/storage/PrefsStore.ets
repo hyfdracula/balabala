@@ -49,10 +49,16 @@ import {
   normalizePlayerAudioQuickTarget
 } from '../../feature/player/PlayerAudioModeRules';
 import {
+  PLAYER_SUB_ROUTE_PLAY_DEFAULT,
+  PlayerSubRoutePlayMode,
+  normalizePlayerSubRoutePlayMode
+} from '../../feature/player/PlayerSubRoutePlayPolicy';
+import {
   LIVE_AUDIO_BOOST_DEFAULT,
   normalizeLiveAudioBoostMode
 } from '../player/LiveAudioLoudnessRules';
 import { AUDIO_LOOP_MODE_LIST, AudioLoopMode, normalizeAudioLoopMode } from '../player/AudioLoopModeRules';
+import { normalizePlayLoopMode } from '../../feature/player/PlayerAutoNextRules';
 import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
@@ -672,8 +678,8 @@ export interface AppSettings extends DockCustomSnapshot {
   dockTopItems: string[]; // 顶栏自定义扩展槽位序列（最多 3 项）
   dockLabelMode: string; // 主胶囊按键显示模式：'icon_text' | 'icon_only'
   defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
-  defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live'
-  homeTabs: string[]; // 首页顶部频道标签显隐与左右顺序（'rcmd' 常驻必留，1~5 项）
+  defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live' | 'zone' | 'zone_<tid>' | 'pgc_<st>'
+  homeTabs: string[]; // 首页顶部频道标签显隐与左右顺序（'rcmd' 常驻必留，支持官方分区共 1~12 项）
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
   backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
   homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
@@ -757,6 +763,7 @@ export interface AppSettings extends DockCustomSnapshot {
   inAppPipShowSeekBtns: boolean; // 应用内悬浮小窗显示快进/快退按钮
   inAppPipShowEpisodeBtns: boolean; // 应用内悬浮小窗显示上/下一集切换按钮
   inAppPipShowTimeInfo: boolean; // 应用内悬浮小窗显示底部时间与集数信息
+  playerSubRoutePlayMode: PlayerSubRoutePlayMode; // 播放页跳入 UP 主空间/搜索/网页等应用内子页面时的播放策略：'pause'（默认暂停且返回自动续播）| 'keep_playing'（保持继续播放）| 'in_app_pip'（自动转为应用内悬浮小窗）
   lockAspectRatio: boolean;
   savedAspectRatio: string; // 兼容旧字段（同步横屏视频默认画面比例）
   landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
@@ -1062,7 +1069,7 @@ export interface AppSettings extends DockCustomSnapshot {
   subtitleBgColor: string; // 底框背景颜色（默认 '#000000'）
   subtitleBgRadius: number; // 底框圆角 vp（0–18，默认 6）
   subtitleOpacity: number; // 字幕整体不透明度（0.4–1.0，默认 1.0）
-  playLoopMode: string; // 'pause' | 'single' | 'list' | 'reverse' | 'random'
+  playLoopMode: string; // 'pause' | 'single' | 'list' | 'list_loop' | 'reverse' | 'random'
   incognitoMode: boolean; // 无痕模式：播放视频不上报历史记录与心跳
   guestRcmdMode: boolean; // 游客推荐模式：首页推荐视为未登录拉取
   skipBangumiOpEd: boolean; // 自动跳过番剧片头片尾
@@ -1198,6 +1205,7 @@ export function defaultAppSettings(): AppSettings {
     inAppPipShowSeekBtns: true,
     inAppPipShowEpisodeBtns: true,
     inAppPipShowTimeInfo: true,
+    playerSubRoutePlayMode: PLAYER_SUB_ROUTE_PLAY_DEFAULT,
     lockAspectRatio: false,
     savedAspectRatio: 'fit',
     landscapeAspectRatio: 'fit',
@@ -2087,6 +2095,9 @@ export class PrefsStore {
         out.inAppPipShowSeekBtns = mergeBool('inAppPipShowSeekBtns', def.inAppPipShowSeekBtns);
         out.inAppPipShowEpisodeBtns = mergeBool('inAppPipShowEpisodeBtns', def.inAppPipShowEpisodeBtns);
         out.inAppPipShowTimeInfo = mergeBool('inAppPipShowTimeInfo', def.inAppPipShowTimeInfo);
+        out.playerSubRoutePlayMode = normalizePlayerSubRoutePlayMode(
+          mergeStr('playerSubRoutePlayMode', def.playerSubRoutePlayMode)
+        );
         out.lockAspectRatio = mergeBool('lockAspectRatio', def.lockAspectRatio);
         const validAspect = (v: string, fb: string): string => {
           return (v === 'fit' || v === 'fill' || v === 'stretch' || v === '16:9' || v === '4:3' || v === '1:1') ? v : fb;
@@ -2798,7 +2809,7 @@ export class PrefsStore {
         out.subtitleBgColor = /^#[0-9a-fA-F]{6}$/.test(rawSubBgColor) ? rawSubBgColor.toUpperCase() : def.subtitleBgColor;
         out.subtitleBgRadius = Math.max(0, Math.min(18, Math.round(mergeNum('subtitleBgRadius', def.subtitleBgRadius))));
         out.subtitleOpacity = Math.max(0.4, Math.min(1.0, mergeNum('subtitleOpacity', def.subtitleOpacity)));
-        out.playLoopMode = mergeStr('playLoopMode', def.playLoopMode);
+        out.playLoopMode = normalizePlayLoopMode(mergeStr('playLoopMode', def.playLoopMode));
         out.incognitoMode = mergeBool('incognitoMode', def.incognitoMode);
         out.guestRcmdMode = mergeBool('guestRcmdMode', def.guestRcmdMode);
         out.skipBangumiOpEd = mergeBool('skipBangumiOpEd', def.skipBangumiOpEd);
@@ -2961,6 +2972,8 @@ export class PrefsStore {
       next.storyHideImmersiveBtn = false;
     }
     next.storyCompleteMode = normalizeStoryCompleteMode(next.storyCompleteMode);
+    next.playLoopMode = normalizePlayLoopMode(next.playLoopMode);
+    next.playerSubRoutePlayMode = normalizePlayerSubRoutePlayMode(next.playerSubRoutePlayMode);
     if (next.speedLockHintMode !== 'pill_keep' && next.speedLockHintMode !== 'pill_auto_hide' && next.speedLockHintMode !== 'toast_only') {
       next.speedLockHintMode = next.speedLockPillAutoHide ? 'pill_auto_hide' : 'pill_keep';
     }
@@ -3488,6 +3501,10 @@ export class PrefsStore {
     );
     AppStorage.setOrCreate(StorageKeys.REMEMBER_AUDIO_ONLY_MODE, cfg.rememberAudioOnlyMode);
     AppStorage.setOrCreate(StorageKeys.AUTO_BG_LISTEN_ON_LEAVE, cfg.autoBgListenOnLeave);
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_SUB_ROUTE_PLAY_MODE,
+      normalizePlayerSubRoutePlayMode(cfg.playerSubRoutePlayMode)
+    );
     AppStorage.setOrCreate(
       StorageKeys.PLAYER_ACTION_BAR_KEY,
       playerActionBarConfigSignature(normalizePlayerActionBarConfig(cfg.playerActionBar))

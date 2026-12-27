@@ -18,7 +18,8 @@ export type PlayerVideoSwitchReason =
   | 'external_media_playlist_next'
   | 'external_media_prev'
   | 'not_interested_next'
-  | 'story_return_sync';
+  | 'story_return_sync'
+  | 'pip_return_sync';
 
 export interface PlayerVideoSwitchHistoryPolicy {
   /** 是否压入页内返回栈（`videoHistoryStack`），影响侧滑/左上角返回键逐级回退 */
@@ -52,6 +53,7 @@ export function resolvePlayerVideoSwitchHistoryPolicy(
     case 'external_media_prev':
     case 'not_interested_next':
     case 'story_return_sync':
+    case 'pip_return_sync':
     default:
       return { pushBackStack: false, recordMediaPrev: false };
   }

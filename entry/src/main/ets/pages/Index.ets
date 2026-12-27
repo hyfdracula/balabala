@@ -84,6 +84,7 @@ import {
   shouldSuppressShareButtonClick
 } from '../common/ImageShareRules';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
+import { resolvePipExpandStackAction } from '../feature/player/PlayerSubRoutePlayPolicy';
 import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { LegalDocKind } from '../common/LegalDocs';
 import { LegalSheet } from '../common/LegalSheet';
@@ -4752,6 +4753,15 @@ struct Index {
       InAppPipOverlay({
         onExpand: (p: PlayerRouteParam) => {
           HeroTransition.clearPendingPlayerSource();
+          const expandKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
+          const sameHostMedia: boolean = p.coverHostMediaKey !== undefined &&
+            p.coverHostMediaKey !== '' &&
+            p.coverHostMediaKey === expandKey;
+          if (resolvePipExpandStackAction(this.stack.getAllPathName(), p.coverHostStackIndex, sameHostMedia) === 'pop_to_host' &&
+            p.coverHostStackIndex !== undefined) {
+            this.stack.popToIndex(Math.floor(p.coverHostStackIndex), true);
+            return;
+          }
           if (!InAppPipManager.hasExpandHandoff()) {
             if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
               PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);

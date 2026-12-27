@@ -208,7 +208,7 @@ export function normalizeStoryCompleteMode(raw: string | undefined | null): Stor
  * - 默认 follow（跟随播放设置）：
  *   - playLoopMode === 'single' -> 单集循环（'single'）；
  *   - playLoopMode === 'pause' -> 播完暂停（'pause'）；
- *   - 其余模式（list / reverse / random）下受 autoPlayNext 开关控制：关闭时播完暂停，开启时自动连播下一条。
+ *   - 其余模式（list / list_loop / reverse / random）下受 autoPlayNext 开关控制：关闭时播完暂停，开启时自动连播下一条。
  */
 export function storyResolveEffectiveCompleteAction(
   storyCompleteMode: string | undefined | null,

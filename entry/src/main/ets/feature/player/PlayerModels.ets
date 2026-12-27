@@ -11,11 +11,16 @@ import {
 import { bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind } from '../../core/net/NetUtil';
 import { AppSettings } from '../../core/storage/PrefsStore';
-import { PlayerAutoNextCandidate } from './PlayerAutoNextRules';
+import {
+  PLAY_LOOP_MODES_ALL,
+  PlayerAutoNextCandidate,
+  normalizePlayLoopMode,
+  playLoopModeHintText
+} from './PlayerAutoNextRules';
 import { PlayerCommentHistorySnapshot } from './PlayerCommentHistoryCache';
 import { findSubtitleCueTextAtSec } from './PlayerSubtitleRules';
 
-export { PlayerAutoNextCandidate };
+export { PlayerAutoNextCandidate, normalizePlayLoopMode, playLoopModeHintText };
 
 export interface CompactBatteryStatus {
   available: boolean;
@@ -26,7 +31,7 @@ export interface CompactBatteryStatus {
 export const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 export const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
 export const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1'];
-export const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
+export const LOOP_MODES: string[] = PLAY_LOOP_MODES_ALL.slice();
 export const AUTO_ROTATE_MODES: string[] = ['off', 'system', 'gravity'];
 export const PROGRESS_BAR_MODES: string[] = ['always', 'controls_only', 'hidden'];
 export const FULLSCREEN_CLOCK_MODES: string[] = ['off', 'controls_only', 'always'];
@@ -343,7 +348,10 @@ export function loopModeLabel(mode: string): string {
     return '单集循环';
   }
   if (mode === 'list') {
-    return '顺序连播';
+    return '顺序播放';
+  }
+  if (mode === 'list_loop') {
+    return '列表循环';
   }
   if (mode === 'reverse') {
     return '倒序连播';
@@ -388,7 +396,7 @@ export function formatSubStamp(sec: number, comma: boolean): string {
 }
 
 export function pickNextIndex(cur: number, len: number, mode: string): number {
-  if (len <= 1) {
+  if (len <= 1 || cur < 0 || cur >= len) {
     return -1;
   }
   if (mode === 'random') {
@@ -397,6 +405,9 @@ export function pickNextIndex(cur: number, len: number, mode: string): number {
       r = (cur + 1) % len;
     }
     return r;
+  }
+  if (mode === 'list_loop') {
+    return (cur + 1) % len;
   }
   const step: number = mode === 'reverse' ? -1 : 1;
   const next: number = cur + step;

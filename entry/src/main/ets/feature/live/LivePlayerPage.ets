@@ -325,10 +325,12 @@ import {
   mergeLiveSuperChat,
   normalizeLiveReplyTargetInput,
   pruneExpiredLiveSuperChats,
+  resolveLiveMediaViewportHeight,
   resolveLiveQualityBadge,
   resolveLiveQualityOptions,
   resolveLiveSelfSenderIdentity,
-  resolveLiveUserProfileUnavailableHint
+  resolveLiveUserProfileUnavailableHint,
+  resolveLiveWideSplitMediaTopInset
 } from './LivePlayerHelpers';
 
 /**
@@ -848,6 +850,39 @@ export struct LivePlayerPage {
     return geoEffectiveStageH(this.viewportSnapshot());
   }
 
+  /** 直播间顶栏与媒体视口共用的顶部安全退让基线（取系统顶栏与物理居中刘海较大值） */
+  private liveTopSafeInsetVp(): number {
+    const safeTop: number = Number.isFinite(this.topInset) && this.topInset > 0 ? this.topInset : 0;
+    return Math.max(safeTop, this.danmakuTopSafePad());
+  }
+
+  /** 直播间顶部控制栏统一距顶内边距（兼容半屏、平板/折叠宽屏左右分栏、竖屏全屏与横屏全屏，#749） */
+  private liveTopControlsBarPadTop(): number {
+    return resolveLiveFsTopPad(
+      this.isFullscreen,
+      this.isLandscapeFullscreen(),
+      this.liveTopSafeInsetVp(),
+      this.liveLayout(),
+      this.isWideSplitLayout()
+    );
+  }
+
+  /** 宽屏左右分栏非全屏态左侧视频视口顶部黑衬高度（使 9:16 等高画面避让平板系统顶栏与三点句柄，#749） */
+  private liveWideSplitMediaTopInset(): number {
+    return resolveLiveWideSplitMediaTopInset(
+      this.isFullscreen,
+      this.isWideSplitLayout(),
+      this.topInset,
+      this.danmakuTopSafePad(),
+      this.effectiveStageH()
+    );
+  }
+
+  /** 直播间媒体画布实际渲染视口高度（扣除宽屏分栏顶部黑衬） */
+  private effectiveMediaViewportH(): number {
+    return resolveLiveMediaViewportHeight(this.effectiveStageH(), this.liveWideSplitMediaTopInset());
+  }
+
   private syncStageDimensions(): void {
     const nextW: number = this.effectiveStageW();
     const nextH: number = this.effectiveStageH();
@@ -861,6 +896,7 @@ export struct LivePlayerPage {
   }
 
   private effectiveRenderAspectMode(): string {
+    const mediaH: number = this.effectiveMediaViewportH();
     const nonFsMode: string = resolveNonFullscreenEffectiveAspectMode({
       aspectMode: this.aspectMode,
       isFullscreen: this.isFullscreen,
@@ -871,7 +907,7 @@ export struct LivePlayerPage {
     const fsFillMode: string = resolveFullscreenFillEffectiveAspectMode({
       aspectMode: nonFsMode,
       stageW: this.effectiveStageW(),
-      stageH: this.effectiveStageH(),
+      stageH: mediaH,
       videoW: this.videoW,
       videoH: this.videoH,
       isFullscreen: this.isFullscreen,
@@ -882,7 +918,7 @@ export struct LivePlayerPage {
     return resolveEffectiveVideoAspectMode(
       fsFillMode,
       this.effectiveStageW(),
-      this.effectiveStageH(),
+      mediaH,
       this.videoW,
       this.videoH,
       this.isFullscreen
@@ -905,6 +941,16 @@ export struct LivePlayerPage {
   }
 
   private renderVideoBox(): VideoRenderBox {
+    const mediaTopInset: number = this.liveWideSplitMediaTopInset();
+    if (mediaTopInset > 0) {
+      return computeVideoRenderBox(
+        this.effectiveStageW(),
+        resolveLiveMediaViewportHeight(this.effectiveStageH(), mediaTopInset),
+        this.videoW,
+        this.videoH,
+        this.effectiveRenderAspectMode()
+      );
+    }
     return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.effectiveRenderAspectMode());
   }
 
@@ -924,7 +970,7 @@ export struct LivePlayerPage {
       box.w,
       box.h,
       this.effectiveStageW(),
-      this.effectiveStageH(),
+      this.effectiveMediaViewportH(),
       scale
     );
     if (next.x !== this.videoPanX) {
@@ -1022,7 +1068,7 @@ export struct LivePlayerPage {
       box.w,
       box.h,
       this.effectiveStageW(),
-      this.effectiveStageH()
+      this.effectiveMediaViewportH()
     );
     if (res.action === 'reset') {
       Haptics.soft();
@@ -1089,7 +1135,7 @@ export struct LivePlayerPage {
       box.w,
       box.h,
       this.effectiveStageW(),
-      this.effectiveStageH()
+      this.effectiveMediaViewportH()
     );
     if (res.shouldTickHaptic) {
       Haptics.tick();
@@ -1243,6 +1289,7 @@ export struct LivePlayerPage {
       return;
     }
     this.refreshLivePanelMetrics(false);
+    this.clampVideoPan();
   }
 
   private onWindowRotatingChange(): void {
@@ -1725,12 +1772,11 @@ export struct LivePlayerPage {
 
   /** 直播顶栏控件可见时的弹幕画布顶部动态避让高度（vp），防密集弹幕与顶栏工具重叠 */
   private danmakuTopControlsAvoidVp(): number {
-    const layout: PlayerControlLayoutConfig = this.liveLayout();
     return resolveLiveDanmakuTopControlsAvoid({
       controlsVisible: this.controlsVisible && !this.screenLocked,
       stageH: this.effectiveStageH(),
       danmakuTopSafePadVp: this.danmakuTopSafePad(),
-      topBarPadTopVp: resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, layout),
+      topBarPadTopVp: this.liveTopControlsBarPadTop(),
       topBarBtnSizeVp: this.lm().btnSize
     });
   }
@@ -4026,6 +4072,9 @@ export struct LivePlayerPage {
     this.userOverrodeAspectInVideo = false;
     this.userOverrodeAspectInFullscreen = false;
     AudioPlayerManager.shared().pauseForVideoPlayerEntry();
+    if (this.param.fromInAppPip !== true && !InAppPipManager.hasExpandHandoff()) {
+      AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(null);
+    }
     HeroTransition.clearPendingPlayerSource();
     const cfg: AppSettings = PrefsStore.settings();
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
@@ -4993,9 +5042,9 @@ export struct LivePlayerPage {
         }
         .width('100%')
         .padding({
-          left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
-          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
-          top: resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, this.playbackRev >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout),
+          left: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()),
+          right: resolveFsTopSidePad(this.isLandscapeFullscreen(), this.liveLayout()),
+          top: this.liveTopControlsBarPadTop(),
           bottom: 8
         })
         .linearGradient({
@@ -5132,123 +5181,137 @@ export struct LivePlayerPage {
         }) {
         // 1. 直播视频舞台
         Stack({ alignContent: Alignment.Center }) {
-          if (!this.audioOnlyMode) {
-            if (this.colorPlan.surfaceKind === 'vpe') {
-              ColorSurfaceView({
-                surfaceKey: 'live_color_vpe',
-                colorCtrl: this.colorHost.ctrl,
-                surfaceKind: 'vpe',
-                hdrBrightnessVal: this.colorPlan.hdrBrightness,
-                hdrTypeVal: this.colorPlan.hdrType,
-                onVideoSurfaceReady: (vSid: string, dSid: string) => {
-                  this.colorHost.onVideoSurfaceReady(vSid, dSid);
-                  if (this.colorHost.isDirect()) {
-                    return;
-                  }
-                  this.colorHost.setPausedIfActive(this.audioOnlyMode || this.appInBackground);
-                  if (this.avCtrl !== null && !this.avCtrl.isDisposed() && vSid !== '') {
-                    this.avCtrl.updateSurface(vSid);
-                  }
-                },
-                onVideoSurfaceDestroyed: (vSid: string) => {
-                  this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
-                },
-                onColorInitFailed: (kind: 'vpe') => {
-                  this.handleColorPipelineFallback(kind);
-                }
-              })
-                .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
-                .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
-                .width(this.renderVideoBox().w)
-                .height(this.renderVideoBox().h)
-            } else {
-              XComponent({
-                id: 'live_video_surface',
-                type: XComponentType.SURFACE,
-                controller: this.xController
-              })
-                .scale({
-                  x: this.videoMirrored ? -this.videoScale : this.videoScale,
-                  y: this.videoScale
-                })
-                .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
-                .width(this.renderVideoBox().w)
-                .height(this.renderVideoBox().h)
-                .backgroundColor('#000000')
-                .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
-                .onLoad(() => {
-                  applyOpaqueVideoSurfaceConfig(this.xController);
-                  this.surfaceId = this.xController.getXComponentSurfaceId();
-                  if (this.colorPlan.surfaceKind === 'direct' && this.avCtrl !== null && !this.avCtrl.isDisposed() && this.surfaceId !== '') {
-                    this.avCtrl.updateSurface(this.surfaceId);
-                  }
-                  this.syncAutoSystemPiP();
-                })
-                .onDestroy(() => {
-                  const oldSid: string = this.surfaceId;
-                  this.surfaceId = '';
-                  if (this.avCtrl !== null) {
-                    this.avCtrl.markSurfaceDetached(oldSid);
-                    if (!this.isSystemPipInFlight()) {
-                      this.syncAutoSystemPiP();
+          // 直播媒体视口承托层（单树保活：宽屏左右分栏非全屏态顶部预留系统状态栏黑衬，避免 9:16 竖屏直播画面及封面与平板系统顶栏重合，#749）
+          Column() {
+            Row()
+              .width('100%')
+              .height(this.liveWideSplitMediaTopInset())
+              .backgroundColor(this.audioOnlyMode ? '#121318' : '#000000')
+            Stack({ alignContent: Alignment.Center }) {
+              if (!this.audioOnlyMode) {
+                if (this.colorPlan.surfaceKind === 'vpe') {
+                  ColorSurfaceView({
+                    surfaceKey: 'live_color_vpe',
+                    colorCtrl: this.colorHost.ctrl,
+                    surfaceKind: 'vpe',
+                    hdrBrightnessVal: this.colorPlan.hdrBrightness,
+                    hdrTypeVal: this.colorPlan.hdrType,
+                    onVideoSurfaceReady: (vSid: string, dSid: string) => {
+                      this.colorHost.onVideoSurfaceReady(vSid, dSid);
+                      if (this.colorHost.isDirect()) {
+                        return;
+                      }
+                      this.colorHost.setPausedIfActive(this.audioOnlyMode || this.appInBackground);
+                      if (this.avCtrl !== null && !this.avCtrl.isDisposed() && vSid !== '') {
+                        this.avCtrl.updateSurface(vSid);
+                      }
+                    },
+                    onVideoSurfaceDestroyed: (vSid: string) => {
+                      this.colorHost.onVideoSurfaceDestroyed(vSid, this.avCtrl);
+                    },
+                    onColorInitFailed: (kind: 'vpe') => {
+                      this.handleColorPipelineFallback(kind);
                     }
+                  })
+                    .scale({ x: this.videoMirrored ? -this.videoScale : this.videoScale, y: this.videoScale })
+                    .translate({ x: this.videoPanX, y: this.videoPanY })
+                    .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
+                    .width(this.renderVideoBox().w)
+                    .height(this.renderVideoBox().h)
+                } else {
+                  XComponent({
+                    id: 'live_video_surface',
+                    type: XComponentType.SURFACE,
+                    controller: this.xController
+                  })
+                    .scale({
+                      x: this.videoMirrored ? -this.videoScale : this.videoScale,
+                      y: this.videoScale
+                    })
+                    .translate({ x: this.videoPanX, y: this.videoPanY })
+                    .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating || this.navPushTransitionActive) ? null : Motion.flagshipSpring(0, this.animationSpeed))
+                    .width(this.renderVideoBox().w)
+                    .height(this.renderVideoBox().h)
+                    .backgroundColor('#000000')
+                    .hdrBrightness(this.colorPlan.hdrBrightness, this.colorPlan.hdrType)
+                    .onLoad(() => {
+                      applyOpaqueVideoSurfaceConfig(this.xController);
+                      this.surfaceId = this.xController.getXComponentSurfaceId();
+                      if (this.colorPlan.surfaceKind === 'direct' && this.avCtrl !== null && !this.avCtrl.isDisposed() && this.surfaceId !== '') {
+                        this.avCtrl.updateSurface(this.surfaceId);
+                      }
+                      this.syncAutoSystemPiP();
+                    })
+                    .onDestroy(() => {
+                      const oldSid: string = this.surfaceId;
+                      this.surfaceId = '';
+                      if (this.avCtrl !== null) {
+                        this.avCtrl.markSurfaceDetached(oldSid);
+                        if (!this.isSystemPipInFlight()) {
+                          this.syncAutoSystemPiP();
+                        }
+                      }
+                    })
+                }
+              } else {
+                Column({ space: 10 }) {
+                  if (this.resolvedAnchorFace() !== '') {
+                    VerifiedAvatarView({
+                      srcUrl: this.resolvedAnchorFace(),
+                      avatarSize: 64,
+                      officialVerify: this.liveAnchorOfficialVerify,
+                      onDarkSurface: true
+                    })
                   }
-                })
-            }
-          } else {
-            Column({ space: 10 }) {
-              if (this.resolvedAnchorFace() !== '') {
-                VerifiedAvatarView({
-                  srcUrl: this.resolvedAnchorFace(),
-                  avatarSize: 64,
-                  officialVerify: this.liveAnchorOfficialVerify,
-                  onDarkSurface: true
-                })
+                  Text('听直播中 · ' + this.resolvedAnchorName())
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#E6FFFFFF')
+                  Text('恢复画面')
+                    .fontSize(12)
+                    .fontColor(this.pal.accent)
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#26FFFFFF')
+                    .onClick(() => {
+                      this.audioOnlyMode = false;
+                      this.syncColorDisplayState();
+                      this.syncKeepScreenOn(false);
+                      if (this.avCtrl !== null) {
+                        void this.avCtrl.enableBackgroundAudio(false);
+                      }
+                      this.pipCtrl.syncDanmakuConfig();
+                      this.syncAutoSystemPiP();
+                    })
+                }
+                .width('100%')
+                .height('100%')
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+                .backgroundColor('#121318')
               }
-              Text('听直播中 · ' + this.resolvedAnchorName())
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#E6FFFFFF')
-              Text('恢复画面')
-                .fontSize(12)
-                .fontColor(this.pal.accent)
-                .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#26FFFFFF')
-                .onClick(() => {
-                  this.audioOnlyMode = false;
-                  this.syncColorDisplayState();
-                  this.syncKeepScreenOn(false);
-                  if (this.avCtrl !== null) {
-                    void this.avCtrl.enableBackgroundAudio(false);
-                  }
-                  this.pipCtrl.syncDanmakuConfig();
-                  this.syncAutoSystemPiP();
-                })
+
+              // 直播首帧前封面（宽屏分栏与全屏一律 Contain，避免首帧前全高放大封面闪黑跳变）
+              if (!this.firstFrameReady && !this.audioOnlyMode && this.resolvedRoomCover() !== '') {
+                Image(this.resolvedRoomCover())
+                  .width('100%')
+                  .height('100%')
+                  .objectFit(playerResolveLiveStageCoverFit(
+                    this.effectiveStageW(),
+                    this.effectiveMediaViewportH(),
+                    this.isFullscreen,
+                    this.isWideSplitLayout()
+                  ))
+                  .opacity(0.45)
+                  .hitTestBehavior(HitTestMode.None)
+              }
             }
             .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .backgroundColor('#121318')
+            .layoutWeight(1)
+            .clip(true)
           }
-
-          // 直播首帧前封面（宽屏分栏与全屏一律 Contain，避免首帧前全高放大封面闪黑跳变）
-          if (!this.firstFrameReady && !this.audioOnlyMode && this.resolvedRoomCover() !== '') {
-            Image(this.resolvedRoomCover())
-              .width('100%')
-              .height('100%')
-              .objectFit(playerResolveLiveStageCoverFit(
-                this.effectiveStageW(),
-                this.effectiveStageH(),
-                this.isFullscreen,
-                this.isWideSplitLayout()
-              ))
-              .opacity(0.45)
-              .hitTestBehavior(HitTestMode.None)
-          }
+          .width('100%')
+          .height('100%')
 
           // 原生 60Hz 直播飘屏弹幕画布（关闭弹幕或纯音频听直播时卸载 Canvas 图层，减少 GPU 合成负载）
           if (this.danmakuOn && !this.audioOnlyMode) {
@@ -5434,7 +5497,7 @@ export struct LivePlayerPage {
                           box.w,
                           box.h,
                           this.effectiveStageW(),
-                          this.effectiveStageH(),
+                          this.effectiveMediaViewportH(),
                           this.videoScale
                         );
                         this.videoPanX = clamped.x;
@@ -5580,7 +5643,7 @@ export struct LivePlayerPage {
                       renderW: box.w,
                       renderH: box.h,
                       stageW: this.effectiveStageW(),
-                      stageH: this.effectiveStageH(),
+                      stageH: this.effectiveMediaViewportH(),
                       prevHitEdge: this.pinchHitEdge,
                       prevSide: this.pinchLastSide
                     });
@@ -5762,7 +5825,7 @@ export struct LivePlayerPage {
             PlayerLayoutQuickOverlay({
               stageW: this.stageW,
               stageH: this.stageH,
-              autoTopPadVp: 14,
+              autoTopPadVp: this.isWideSplitLayout() ? this.liveTopControlsBarPadTop() : 14,
               playbackRev: this.playbackRev,
               isFullscreen: this.isFullscreen,
               isLive: true,
@@ -5794,7 +5857,7 @@ export struct LivePlayerPage {
                 false,
                 this.isFullscreen,
                 this.isFullscreen,
-                resolveLiveFsTopPad(this.isFullscreen, this.isLandscapeFullscreen(), this.topInset, this.liveLayout()),
+                this.liveTopControlsBarPadTop(),
                 this.danmakuTopSafePad()
               )
             })

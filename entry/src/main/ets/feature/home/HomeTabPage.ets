@@ -55,6 +55,7 @@ export struct HomeTabPage {
   @StorageLink('homeBangumiType') @Watch('onExternalBangumiType') syncedBangumiType: number = 1;
   @StorageLink('homeRankRid') @Watch('onExternalRankRid') syncedRankRid: number = 0;
   @StorageLink('homeLiveAreaId') @Watch('onExternalLiveArea') syncedLiveAreaId: number = 0;
+  @StorageLink('homeZoneTid') @Watch('onExternalZoneTid') syncedZoneTid: number = 0;
   @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) @Watch('onInfoBoxStyleChange') playerInfoBoxStyle: string =
     PrefsStore.settings().playerInfoBoxStyle;
@@ -446,6 +447,13 @@ export struct HomeTabPage {
     }
   }
 
+  private onExternalZoneTid(): void {
+    const zoneBridge: HomePaneBridge | undefined = this.paneBridges.get('zone');
+    if (zoneBridge !== undefined) {
+      zoneBridge.switchSubNum(this.syncedZoneTid);
+    }
+  }
+
   private onCycleLayoutTick(): void {
     if (this.homeCycleLayoutTick > 0) {
       this.cycleColumnsQuick();
@@ -526,7 +534,9 @@ export struct HomeTabPage {
               selectedSubStr: tabId === 'hot' ? this.syncedHotSub : 'popular',
               selectedSubNum: tabId === 'bangumi'
                 ? this.syncedBangumiType
-                : (tabId === 'rank' ? this.syncedRankRid : (tabId === 'live' ? this.syncedLiveAreaId : 0)),
+                : (tabId === 'rank'
+                  ? this.syncedRankRid
+                  : (tabId === 'live' ? this.syncedLiveAreaId : (tabId === 'zone' ? this.syncedZoneTid : 0))),
               bridge: this.ensurePaneBridge(tabId),
               sharedItemsCache: this.tabItemsCache,
               sharedBangumiCache: this.bangumiCache,

@@ -130,6 +130,16 @@ import {
   playerResolveBgListenToggleConflicts
 } from '../player/PlayerAudioModeRules';
 import {
+  PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP,
+  PLAYER_SUB_ROUTE_PLAY_PAUSE,
+  PlayerSubRoutePlayMode,
+  normalizePlayerSubRoutePlayMode,
+  playerSubRoutePlayModeOptionMetas,
+  playerSubRoutePlayModeShortLabel,
+  playerSubRoutePlayModeSubtitle,
+  playerSubRoutePlayModeToast
+} from '../player/PlayerSubRoutePlayPolicy';
+import {
   PlayerInfoBoxStyle,
   normalizePlayerInfoBoxStyle,
   playerInfoBoxStyleShortLabel,
@@ -293,9 +303,10 @@ const FULLSCREEN_QN_OPTS: PickOption[] = [
 const LOOP_MODE_OPTS: PickOption[] = [
   { id: 'pause', label: '播完暂停', desc: '当前视频结束后停止播放' },
   { id: 'single', label: '单集循环', desc: '重复循环播放当前视频' },
-  { id: 'list', label: '列表连播', desc: '自动顺序播放下一分 P / 合集 / 播放列表 / 相关推荐' },
-  { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' },
-  { id: 'random', label: '随机连播', desc: '在分 P / 合集 / 播放列表中随机挑选下一集' }
+  { id: 'list', label: '顺序播放', desc: '按顺序播放当前分 P / 合集 / 播放列表，播完最后一集自动暂停（非合集单视频按自动连播推荐开关决定）' },
+  { id: 'list_loop', label: '列表循环', desc: '循环播放当前分 P / 合集 / 播放列表，播完最后一集自动回到第一集，不跳出到相关推荐' },
+  { id: 'reverse', label: '倒序连播', desc: '按倒序依次播放上一集，播完第 1 集后自动暂停' },
+  { id: 'random', label: '随机连播', desc: '在当前分 P / 合集 / 播放列表中随机挑选下一集' }
 ];
 
 const STORY_COMPLETE_MODE_OPTS: PickOption[] = [
@@ -457,6 +468,12 @@ const PLAYER_AUDIO_QUICK_TARGET_OPTS: PickOption[] = [
     desc: '轻点顶栏耳机钮携当前进度与合集/分 P 队列直达全屏听音乐页（大封面、滚动歌词、音质与定时关闭）；长按留在页内听视频'
   }
 ];
+
+const PLAYER_SUB_ROUTE_PLAY_OPTS: PickOption[] = playerSubRoutePlayModeOptionMetas().map((m): PickOption => ({
+  id: m.id,
+  label: m.label,
+  desc: m.desc
+}));
 
 const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
   { id: 'always', label: '常显底部细条（默认）', desc: '隐藏播放控件时底边保留极细进度线，唤出控制栏时显示完整进度条' },
@@ -2126,6 +2143,24 @@ export struct SettingsPlayerPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'playerSubRoutePlayMode') {
+      OptionSheetContent({
+        title: '跳页进入其他页面时',
+        options: PLAYER_SUB_ROUTE_PLAY_OPTS,
+        selectedId: normalizePlayerSubRoutePlayMode(this.cfg.playerSubRoutePlayMode),
+        onPick: (id: string) => {
+          const nextMode: PlayerSubRoutePlayMode = normalizePlayerSubRoutePlayMode(id);
+          const autoEnabledPip: boolean = nextMode === PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP && !this.cfg.inAppPipEnabled;
+          this.save((c: AppSettings) => {
+            c.playerSubRoutePlayMode = nextMode;
+            if (autoEnabledPip) {
+              c.inAppPipEnabled = true;
+            }
+          });
+          this.sheetOpen = false;
+          Toast.ok(playerSubRoutePlayModeToast(nextMode, autoEnabledPip));
+        }
+      })
     } else if (this.sheetKind === 'inAppPipControls') {
       Column({ space: 12 }) {
         Row() {
@@ -3536,13 +3571,14 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.repeat'),
                   title: '播完循环模式',
-                  subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
+                  subtitle: '播完暂停 / 单集循环 / 顺序播放 / 列表循环 / 倒序 / 随机',
                   valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
                   showArrow: false,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onTap: () => { this.openSheet('loopMode'); }
                 })
+                  .id('settings_play_loop_mode_row')
               }
               SettingsDivider()
               SettingsToggleRow({
@@ -4764,6 +4800,9 @@ export struct SettingsPlayerPage {
                       c.inAppPipEnabled = v;
                       if (!v) {
                         c.autoPip = false;
+                        if (c.playerSubRoutePlayMode === PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP) {
+                          c.playerSubRoutePlayMode = PLAYER_SUB_ROUTE_PLAY_PAUSE;
+                        }
                       }
                     });
                   }
@@ -4797,6 +4836,26 @@ export struct SettingsPlayerPage {
                   }
                 }
               })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.dual_view_PIP'),
+                title: '跳页进入其他页面时',
+                subtitle: playerSubRoutePlayModeSubtitle(
+                  this.cfg.playerSubRoutePlayMode,
+                  this.cfg.inAppPipEnabled
+                ),
+                valueText: playerSubRoutePlayModeShortLabel(
+                  this.cfg.playerSubRoutePlayMode,
+                  this.cfg.inAppPipEnabled
+                ),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_pip', 560),
+                onTap: () => {
+                  this.openSheet('playerSubRoutePlayMode');
+                }
+              })
+                .id('settings_player_sub_route_play_mode')
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.play_round_rectangle'),

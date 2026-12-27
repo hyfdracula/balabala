@@ -1469,14 +1469,15 @@ export struct SettingsDockCustomPage {
       Row({ space: 6 }) {
         // 左侧模拟频道胶囊（实时同步当前首页顶部频道标签，点按直接打开自定义弹窗）
         Row({ space: 6 }) {
-          ForEach(normalizeHomeTabs(this.cfg.homeTabs).slice(0, 4), (tabId: HomeTabId, idx: number) => {
+          ForEach(normalizeHomeTabs(this.cfg.homeTabs).slice(0, 3), (tabId: HomeTabId, idx: number) => {
             Text(homeTabLabel(tabId))
               .fontSize(10)
               .maxFontScale(1.1)
+              .maxLines(1)
               .fontWeight(idx === 0 ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(idx === 0 ? Tokens.accent : Tokens.dim2)
           }, (tabId: HomeTabId) => 'dc_ht_prev_' + tabId)
-          if (normalizeHomeTabs(this.cfg.homeTabs).length > 4) {
+          if (normalizeHomeTabs(this.cfg.homeTabs).length > 3) {
             Text('...')
               .fontSize(9.5)
               .fontColor(Tokens.dim2)
@@ -2878,7 +2879,7 @@ export struct SettingsDockCustomPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet_square'),
                   title: '首页顶部频道标签',
-                  subtitle: '自定义首页左上角「推荐 / 热门 / 番剧 / 排行 / 直播」显隐（1~5 项）与左右顺序',
+                  subtitle: '自定义首页左上角频道与官方分区标签（「推荐」必留，1~12 项）与左右顺序',
                   valueText: summarizeHomeTabs(this.cfg.homeTabs),
                   showArrow: false,
                   entered: this.entered,

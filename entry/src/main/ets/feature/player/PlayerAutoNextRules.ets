@@ -17,6 +17,93 @@ import { VideoCardItem, VideoPagePart, VideoSeasonEpisode } from '../../common/T
 export type PlayerAutoNextTargetKind = 'playlist' | 'part' | 'season' | 'related';
 export type PlayerCompleteAutoNextAction = 'none' | 'immediate' | 'countdown' | 'defer_comments';
 export type PlayerAutoNextBannerMode = 'countdown' | 'deferred';
+export type PlayLoopMode = 'pause' | 'single' | 'list' | 'list_loop' | 'reverse' | 'random';
+
+export const PLAY_LOOP_MODE_PAUSE: PlayLoopMode = 'pause';
+export const PLAY_LOOP_MODE_SINGLE: PlayLoopMode = 'single';
+export const PLAY_LOOP_MODE_LIST: PlayLoopMode = 'list';
+export const PLAY_LOOP_MODE_LIST_LOOP: PlayLoopMode = 'list_loop';
+export const PLAY_LOOP_MODE_REVERSE: PlayLoopMode = 'reverse';
+export const PLAY_LOOP_MODE_RANDOM: PlayLoopMode = 'random';
+
+export const PLAY_LOOP_MODES_ALL: PlayLoopMode[] = [
+  PLAY_LOOP_MODE_PAUSE,
+  PLAY_LOOP_MODE_SINGLE,
+  PLAY_LOOP_MODE_LIST,
+  PLAY_LOOP_MODE_LIST_LOOP,
+  PLAY_LOOP_MODE_REVERSE,
+  PLAY_LOOP_MODE_RANDOM
+];
+
+/** 归一化点播播完循环模式，未知或历史非法值安全回退为默认顺序播放（'list'） */
+export function normalizePlayLoopMode(raw: string | undefined | null): PlayLoopMode {
+  if (raw === PLAY_LOOP_MODE_PAUSE ||
+    raw === PLAY_LOOP_MODE_SINGLE ||
+    raw === PLAY_LOOP_MODE_LIST ||
+    raw === PLAY_LOOP_MODE_LIST_LOOP ||
+    raw === PLAY_LOOP_MODE_REVERSE ||
+    raw === PLAY_LOOP_MODE_RANDOM) {
+    return raw;
+  }
+  return PLAY_LOOP_MODE_LIST;
+}
+
+/** 仅列表循环（'list_loop'）在播完最后一集或手动/外设首尾切集时回绕至首/尾集；顺序播放（'list'）到末尾即止 */
+export function shouldWrapLoopNavigation(playLoopMode: string | undefined | null): boolean {
+  return normalizePlayLoopMode(playLoopMode) === PLAY_LOOP_MODE_LIST_LOOP;
+}
+
+/** 面向播放工具箱与设置页的一句话模式释义，清晰区分「顺序播放（播完即止）」与「列表循环（首尾循环）」 */
+export function playLoopModeHintText(playLoopMode: string | undefined | null): string {
+  const mode: PlayLoopMode = normalizePlayLoopMode(playLoopMode);
+  if (mode === PLAY_LOOP_MODE_PAUSE) {
+    return '播完暂停：当前视频结束后停止播放';
+  }
+  if (mode === PLAY_LOOP_MODE_SINGLE) {
+    return '单集循环：重复循环播放当前视频';
+  }
+  if (mode === PLAY_LOOP_MODE_LIST_LOOP) {
+    return '列表循环：播完当前分 P / 合集 / 列表最后一集后回到第 1 集循环';
+  }
+  if (mode === PLAY_LOOP_MODE_REVERSE) {
+    return '倒序连播：按倒序依次播放上一集，播完第 1 集后自动暂停';
+  }
+  if (mode === PLAY_LOOP_MODE_RANDOM) {
+    return '随机连播：在当前分 P / 合集 / 列表中随机切换下一集';
+  }
+  return '顺序播放：播完当前分 P / 合集 / 列表最后一集后自动暂停，不循环也不跳出推荐';
+}
+
+/** 顺序播放 / 倒序连播到达结构化选集（列表 / 分 P / 合集 / 番剧）首尾边界自然停播时的前台轻提示 */
+export function resolveListBoundaryStopToast(
+  playLoopMode: string | undefined | null,
+  hasPlaylist: boolean,
+  hasParts: boolean,
+  hasSeason: boolean,
+  isBangumi: boolean
+): string {
+  const mode: PlayLoopMode = normalizePlayLoopMode(playLoopMode);
+  if (mode !== PLAY_LOOP_MODE_LIST && mode !== PLAY_LOOP_MODE_REVERSE) {
+    return '';
+  }
+  const isRev: boolean = mode === PLAY_LOOP_MODE_REVERSE;
+  if (hasPlaylist) {
+    return isRev ? '已播完播放列表第 1 项，已自动暂停' : '播放列表已播完，已自动暂停';
+  }
+  if (hasParts && (isBangumi || !hasSeason)) {
+    if (isBangumi) {
+      return isRev ? '已播完第 1 集，已自动暂停' : '已播完最后一集，已自动暂停';
+    }
+    return isRev ? '已播完 P1，已自动暂停' : '分 P 已全部播完，已自动暂停';
+  }
+  if (hasSeason) {
+    if (isBangumi) {
+      return isRev ? '已播完第 1 集，已自动暂停' : '已播完最后一集，已自动暂停';
+    }
+    return isRev ? '已播完合集第 1 集，已自动暂停' : '合集已播完，已自动暂停';
+  }
+  return '';
+}
 
 export interface PlayerAutoNextCandidate {
   kind: PlayerAutoNextTargetKind;
@@ -304,7 +391,8 @@ function pickSlotIndex(cur: number, len: number, mode: string, randomUnit?: numb
   if (len <= 1 || cur < 0 || cur >= len) {
     return -1;
   }
-  if (mode === 'random') {
+  const norm: PlayLoopMode = normalizePlayLoopMode(mode);
+  if (norm === PLAY_LOOP_MODE_RANDOM) {
     const unit: number = (randomUnit !== undefined && Number.isFinite(randomUnit))
       ? Math.max(0, Math.min(0.999999, randomUnit))
       : Math.random();
@@ -314,39 +402,73 @@ function pickSlotIndex(cur: number, len: number, mode: string, randomUnit?: numb
     }
     return r;
   }
-  const step: number = mode === 'reverse' ? -1 : 1;
+  if (norm === PLAY_LOOP_MODE_LIST_LOOP) {
+    return (cur + 1) % len;
+  }
+  const step: number = norm === PLAY_LOOP_MODE_REVERSE ? -1 : 1;
   const next: number = cur + step;
   return next >= 0 && next < len ? next : -1;
 }
 
 /**
- * 统一 4 级优先级的连播目标槽位选择器（外部队列 -> 分 P / 番剧分集 -> 合集/系列 -> 非合集相关推荐）。
+ * 统一 4 级优先级的连播目标槽位选择器（外部队列 -> 分 P / 番剧分集 -> 合集/系列 -> 非合集单视频相关推荐）：
+ * - 严格尊重结构化选集边界：处于活跃外部队列 / 多分 P / 合集 / 番剧时：
+ *   - `list`（顺序播放）与 `reverse`（倒序连播）播到末尾/首集后直接停播，绝不回绕循环，也不越界穿透至无关相关推荐；
+ *   - `list_loop`（列表循环）播到最后一集后自动回绕至第 1 集循环播放，绝不跳出当前合集/分 P/列表；
+ *   - 普通多 P 视频若同时隶属多集合集，P 末顺延进入所属合集下一集（`list_loop` 在合集末回绕第 1 集）；
+ * - 仅非合集 / 非分 P / 非外部队列的普通单视频才受 `allowRelated`（自动连播推荐）控制。
  */
 export function pickPlayerAutoNextSlot(input: PlayerAutoNextSlotInput): PlayerAutoNextSlotResult {
-  if (input.mode === 'pause' || input.mode === 'single') {
+  const norm: PlayLoopMode = normalizePlayLoopMode(input.mode);
+  if (norm === PLAY_LOOP_MODE_PAUSE || norm === PLAY_LOOP_MODE_SINGLE) {
     return { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false };
   }
-  const isRand: boolean = input.mode === 'random';
-  if (input.playlistCount > 1 && input.playlistIdx >= 0) {
-    const nextIdx: number = pickSlotIndex(input.playlistIdx, input.playlistCount, input.mode, input.randomUnit);
+  const isRand: boolean = norm === PLAY_LOOP_MODE_RANDOM;
+  const isListLoop: boolean = norm === PLAY_LOOP_MODE_LIST_LOOP;
+  const hasPlaylist: boolean = input.playlistCount > 1 && input.playlistIdx >= 0 && input.playlistIdx < input.playlistCount;
+  const hasParts: boolean = input.partCount > 1 && input.currentPartIdx >= 0 && input.currentPartIdx < input.partCount;
+  const hasSeason: boolean = input.seasonCount > 1 && input.currentSeasonIdx >= 0 && input.currentSeasonIdx < input.seasonCount;
+
+  if (hasPlaylist) {
+    const nextIdx: number = pickSlotIndex(input.playlistIdx, input.playlistCount, norm, input.randomUnit);
     if (nextIdx >= 0) {
       return { kind: 'playlist', index: nextIdx, isRandom: isRand, useBangumiSeasonEp: false };
     }
+    return { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false };
   }
-  if (input.partCount > 1 && input.currentPartIdx >= 0) {
-    const nextP: number = pickSlotIndex(input.currentPartIdx, input.partCount, input.mode, input.randomUnit);
+  if (hasParts) {
+    if (!input.isBangumi && hasSeason && isListLoop) {
+      if (input.currentPartIdx + 1 < input.partCount) {
+        return { kind: 'part', index: input.currentPartIdx + 1, isRandom: false, useBangumiSeasonEp: false };
+      }
+      return {
+        kind: 'season',
+        index: (input.currentSeasonIdx + 1) % input.seasonCount,
+        isRandom: false,
+        useBangumiSeasonEp: false
+      };
+    }
+    const nextP: number = pickSlotIndex(input.currentPartIdx, input.partCount, norm, input.randomUnit);
     if (nextP >= 0) {
       if (input.isBangumi && nextP < input.bangumiSeasonEpCount) {
         return { kind: 'season', index: nextP, isRandom: isRand, useBangumiSeasonEp: true };
       }
       return { kind: 'part', index: nextP, isRandom: isRand, useBangumiSeasonEp: false };
     }
+    if (!input.isBangumi && hasSeason) {
+      const nextSeasonFromPart: number = pickSlotIndex(input.currentSeasonIdx, input.seasonCount, norm, input.randomUnit);
+      if (nextSeasonFromPart >= 0) {
+        return { kind: 'season', index: nextSeasonFromPart, isRandom: isRand, useBangumiSeasonEp: false };
+      }
+    }
+    return { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false };
   }
-  if (input.seasonCount > 1 && input.currentSeasonIdx >= 0) {
-    const nextE: number = pickSlotIndex(input.currentSeasonIdx, input.seasonCount, input.mode, input.randomUnit);
+  if (hasSeason) {
+    const nextE: number = pickSlotIndex(input.currentSeasonIdx, input.seasonCount, norm, input.randomUnit);
     if (nextE >= 0) {
       return { kind: 'season', index: nextE, isRandom: isRand, useBangumiSeasonEp: false };
     }
+    return { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false };
   }
   if (input.allowRelated && input.relatedCount > 0) {
     const unit: number = (input.randomUnit !== undefined && Number.isFinite(input.randomUnit))
@@ -489,4 +611,70 @@ export function resolveAutoNextCountdownTick(input: AutoNextCountdownTickInput):
     return 'clear';
   }
   return input.remainSec <= 1 ? 'execute' : 'tick';
+}
+
+export interface ManualPartOrSeasonStepInput {
+  direction: -1 | 1;
+  playLoopMode: string;
+  partCount: number;
+  currentPartIdx: number;
+  seasonCount: number;
+  currentSeasonIdx: number;
+}
+
+export interface ManualPartOrSeasonStepResult {
+  targetKind: '' | 'part' | 'season';
+  targetIdx: number;
+  boundaryToast: string;
+}
+
+/**
+ * 播放页与外部媒体键（耳机/播控中心）统一的手动「上一集 / 下一集」分 P + 合集步进仲裁：
+ * - 仅在 `list_loop`（列表循环）下允许首尾回绕，`list`（顺序播放）与其余模式到达首尾直接收敛并给出边界提示；
+ * - 若当前视频同时是多 P 且隶属多集合集，在 P 末点「下一集」自动步进至合集下一集，在 P1 点「上一集」自动回退至合集上一集。
+ */
+export function resolveManualPartOrSeasonStep(input: ManualPartOrSeasonStepInput): ManualPartOrSeasonStepResult {
+  const wrap: boolean = shouldWrapLoopNavigation(input.playLoopMode);
+  const hasParts: boolean = input.partCount > 1 && input.currentPartIdx >= 0 && input.currentPartIdx < input.partCount;
+  const hasSeason: boolean = input.seasonCount > 1 && input.currentSeasonIdx >= 0 && input.currentSeasonIdx < input.seasonCount;
+  if (input.direction > 0) {
+    if (hasParts) {
+      if (input.currentPartIdx + 1 < input.partCount) {
+        return { targetKind: 'part', targetIdx: input.currentPartIdx + 1, boundaryToast: '' };
+      }
+      if (!hasSeason) {
+        return wrap
+          ? { targetKind: 'part', targetIdx: 0, boundaryToast: '' }
+          : { targetKind: '', targetIdx: -1, boundaryToast: '已经是最后一 P 了' };
+      }
+    }
+    if (hasSeason) {
+      if (input.currentSeasonIdx + 1 < input.seasonCount) {
+        return { targetKind: 'season', targetIdx: input.currentSeasonIdx + 1, boundaryToast: '' };
+      }
+      return wrap
+        ? { targetKind: 'season', targetIdx: 0, boundaryToast: '' }
+        : { targetKind: '', targetIdx: -1, boundaryToast: '已经是最后一集了' };
+    }
+    return { targetKind: '', targetIdx: -1, boundaryToast: '' };
+  }
+  if (hasParts) {
+    if (input.currentPartIdx > 0) {
+      return { targetKind: 'part', targetIdx: input.currentPartIdx - 1, boundaryToast: '' };
+    }
+    if (!hasSeason) {
+      return wrap
+        ? { targetKind: 'part', targetIdx: input.partCount - 1, boundaryToast: '' }
+        : { targetKind: '', targetIdx: -1, boundaryToast: '已经是第 1 P 了' };
+    }
+  }
+  if (hasSeason) {
+    if (input.currentSeasonIdx > 0) {
+      return { targetKind: 'season', targetIdx: input.currentSeasonIdx - 1, boundaryToast: '' };
+    }
+    return wrap
+      ? { targetKind: 'season', targetIdx: input.seasonCount - 1, boundaryToast: '' }
+      : { targetKind: '', targetIdx: -1, boundaryToast: '已经是第 1 集了' };
+  }
+  return { targetKind: '', targetIdx: -1, boundaryToast: '' };
 }

@@ -11,7 +11,7 @@ export const PLAYER_PLAYLIST_BAR_BOTTOM_GAP_VP: number = 10;
 export const PLAYER_PLAYLIST_BAR_CLEARANCE_VP: number = PLAYER_PLAYLIST_BAR_HEIGHT_VP + PLAYER_PLAYLIST_BAR_BOTTOM_GAP_VP + 12;
 export const PLAYER_PLAYLIST_BAR_FAB_LIFT_VP: number = PLAYER_PLAYLIST_BAR_HEIGHT_VP + PLAYER_PLAYLIST_BAR_BOTTOM_GAP_VP + 8;
 
-const PLAYLIST_LOOP_CYCLE: string[] = ['list', 'reverse', 'random', 'single', 'pause'];
+const PLAYLIST_LOOP_CYCLE: string[] = ['list', 'list_loop', 'reverse', 'random', 'single', 'pause'];
 
 export interface PlayerPlaylistEntry {
   item: VideoCardItem;
@@ -222,7 +222,7 @@ export function resolvePlaylistStepTarget(
   if (candidate >= 0 && candidate < total) {
     return candidate;
   }
-  if (loopMode === 'list' || loopMode === 'reverse') {
+  if (loopMode === 'list_loop') {
     return step > 0 ? 0 : (total - 1);
   }
   return -1;

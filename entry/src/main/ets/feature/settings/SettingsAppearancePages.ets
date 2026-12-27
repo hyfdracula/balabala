@@ -2312,7 +2312,7 @@ export struct SettingsAppearancePage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.list_bullet_square'),
                     title: '首页顶部频道标签',
-                    subtitle: '自定义首页顶部显示频道（「推荐」必留，1~5 项）与左右顺序',
+                    subtitle: '自定义首页顶部频道与官方分区（「推荐」必留，1~12 项）与左右顺序',
                     valueText: summarizeHomeTabs(this.cfg.homeTabs),
                     showArrow: false,
                     entered: this.entered,

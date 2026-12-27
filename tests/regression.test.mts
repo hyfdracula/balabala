@@ -59,6 +59,24 @@ import {
   shouldShowOfflineListPanel
 } from '../entry/src/main/ets/feature/player/PlayerOfflineListPolicy.ets';
 import {
+  PLAYER_SUB_ROUTE_PLAY_DEFAULT,
+  PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP,
+  PLAYER_SUB_ROUTE_PLAY_KEEP,
+  PLAYER_SUB_ROUTE_PLAY_MODES,
+  PLAYER_SUB_ROUTE_PLAY_PAUSE,
+  isMediaDestinationRouteName,
+  normalizePlayerSubRoutePlayMode,
+  playerSubRoutePlayModeOptionMetas,
+  playerSubRoutePlayModeShortLabel,
+  playerSubRoutePlayModeSubtitle,
+  playerSubRoutePlayModeToast,
+  resolveCoveringChildRouteName,
+  resolvePipExpandStackAction,
+  resolvePlayerSubRouteCoverAction,
+  resolvePlayerSubRouteReturnAction,
+  resolveStorySubRouteCoverAction
+} from '../entry/src/main/ets/feature/player/PlayerSubRoutePlayPolicy.ets';
+import {
   STORY_PURE_PAUSED_HINT_TEXT,
   STORY_PURE_TAP_DOUBLE_WINDOW_MS,
   STORY_RESUME_GUARD_MS,
@@ -1121,6 +1139,7 @@ import {
 } from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
 import {
   ALL_HOME_TABS,
+  CORE_HOME_TABS,
   DEFAULT_HOME_TABS,
   DEFAULT_HOME_TABS_KEY,
   HOME_TAB_BANGUMI,
@@ -1128,18 +1147,32 @@ import {
   HOME_TAB_LIVE,
   HOME_TAB_RANK,
   HOME_TAB_RCMD,
+  HOME_TAB_ZONE,
   HOME_TABS_MAX_COUNT,
   HOME_TABS_MIN_COUNT,
+  OFFICIAL_PGC_CATALOG,
+  OFFICIAL_ZONE_CATALOG,
+  homeTabCategory,
   homeTabHasSubBar,
   homeTabLabel,
+  isBangumiStyleHomeTab,
+  isCoreHomeTab,
   isDefaultHomeTabs,
   isHomeTabEnabled,
   isHomeTabPinned,
   isHomeTabValid,
+  isPgcFeedTab,
+  isZoneFeedTab,
+  makePgcTabId,
+  makeZoneTabId,
   moveHomeTab,
   normalizeHomeTabs,
+  officialZoneByTid,
   orderedHomeTabIdsForEditor,
   parseHomeTabsKey,
+  parsePgcSeasonType,
+  parseZoneTabTid,
+  pgcSeasonLabel,
   resolveEffectiveHomeTab,
   resolveHomeTopCapsuleLayout,
   serializeHomeTabs,
@@ -1407,10 +1440,12 @@ import {
   normalizeLiveReplyTargetInput,
   pruneExpiredLiveSuperChats,
   resolveLiveChatRowMetrics,
+  resolveLiveMediaViewportHeight,
   resolveLiveQualityBadge,
   resolveLiveQualityOptions,
   resolveLiveSelfSenderIdentity,
   resolveLiveUserProfileUnavailableHint,
+  resolveLiveWideSplitMediaTopInset,
   shouldSuppressLiveRowTapAfterSenderTap
 } from '../entry/src/main/ets/feature/live/LivePlayerHelpers.ets';
 import {
@@ -2005,7 +2040,10 @@ import {
   formatVideoScale,
   isAuthoritativeVideoDetail,
   LONG_SLIDE_SPEEDS,
+  LOOP_MODES,
+  loopModeLabel,
   MAX_HEAVY_VIDEO_HISTORY_SNAPSHOTS,
+  pickNextIndex,
   PlayerHistoryEntry,
   pruneVideoHistorySnapshots,
   resolveEffectiveDetailSnapshot,
@@ -2813,18 +2851,24 @@ import {
   PLAYER_AUTO_NEXT_COUNTDOWN_SEC,
   PLAYER_COMMENT_INTERACT_HOLD_MS,
   PLAYER_COMMENT_SCROLL_THRESHOLD_VP,
+  PLAY_LOOP_MODES_ALL,
   createAutoNextBannerState,
   formatAutoNextActionLabel,
   formatAutoNextHeadline,
   isPlayerActivelyReadingComments,
+  normalizePlayLoopMode,
   pickPlayerAutoNextSlot,
+  playLoopModeHintText,
   resolveAutoNextCardOffsetY,
   resolveAutoNextCardWidthVp,
   resolveAutoNextCountdownTick,
+  resolveListBoundaryStopToast,
+  resolveManualPartOrSeasonStep,
   resolvePlayerAutoNextCandidate,
   resolvePlayerCompleteAutoNext,
   shouldCancelAutoNextCountdownOnTabSwitch,
-  shouldSuppressAutoNextOverlay
+  shouldSuppressAutoNextOverlay,
+  shouldWrapLoopNavigation
 } from '../entry/src/main/ets/feature/player/PlayerAutoNextRules.ets';
 import {
   DOUBLE_BACK_EXIT_TOAST_TEXT,
@@ -43304,7 +43348,8 @@ describe('Suite 222: External Playlist Floating Bar, Sheet & Watch-Later Play-Al
     assert.equal(resolvePlayerFabLiftForPlaylistBar('compose', true), 0);
     assert.equal(resolvePlayerFabLiftForPlaylistBar('quick', false), 0);
 
-    assert.equal(cyclePlaylistLoopMode('list'), 'reverse');
+    assert.equal(cyclePlaylistLoopMode('list'), 'list_loop');
+    assert.equal(cyclePlaylistLoopMode('list_loop'), 'reverse');
     assert.equal(cyclePlaylistLoopMode('reverse'), 'random');
     assert.equal(cyclePlaylistLoopMode('random'), 'single');
     assert.equal(cyclePlaylistLoopMode('single'), 'pause');
@@ -43313,11 +43358,13 @@ describe('Suite 222: External Playlist Floating Bar, Sheet & Watch-Later Play-Al
 
     assert.equal(resolvePlaylistStepTarget(5, 0, 1, 'pause'), 1);
     assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'pause'), -1);
-    assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'list'), 4);
-    assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'list'), 0);
+    assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'list'), -1);
+    assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'list'), -1);
+    assert.equal(resolvePlaylistStepTarget(5, 0, -1, 'list_loop'), 4);
+    assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'list_loop'), 0);
     assert.equal(resolvePlaylistStepTarget(5, 4, 1, 'pause'), -1);
     assert.equal(resolvePlaylistStepTarget(5, -1, 1, 'pause'), 0);
-    assert.equal(resolvePlaylistStepTarget(1, 0, 1, 'list'), -1);
+    assert.equal(resolvePlaylistStepTarget(1, 0, 1, 'list_loop'), -1);
   });
 
   it('builds stable playlist entries with reference reuse & safely adjusts active index on watch-later removal (#605)', () => {
@@ -50779,8 +50826,9 @@ describe('Suite 265: Home Top Bar Channel Tabs Customization, Reordering, Capsul
       [HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_RCMD, HOME_TAB_RANK, HOME_TAB_BANGUMI]
     );
     assert.equal(HOME_TABS_MIN_COUNT, 1);
-    assert.equal(HOME_TABS_MAX_COUNT, 5);
-    assert.equal(ALL_HOME_TABS.length, 5);
+    assert.equal(HOME_TABS_MAX_COUNT, 12);
+    assert.equal(CORE_HOME_TABS.length, 6);
+    assert.equal(ALL_HOME_TABS.length, CORE_HOME_TABS.length + OFFICIAL_ZONE_CATALOG.length + OFFICIAL_PGC_CATALOG.length);
     assert.equal(isHomeTabPinned('rcmd'), true);
     assert.equal(isHomeTabPinned('hot'), false);
     assert.equal(isHomeTabValid('live'), true);
@@ -50818,7 +50866,7 @@ describe('Suite 265: Home Top Bar Channel Tabs Customization, Reordering, Capsul
     cur = toggleHomeTab(cur, 'hot', true);
     assert.deepEqual(cur, [HOME_TAB_RCMD, HOME_TAB_LIVE, HOME_TAB_HOT]);
     assert.deepEqual(orderedHomeTabIdsForEditor(cur), [
-      HOME_TAB_RCMD, HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_BANGUMI, HOME_TAB_RANK
+      HOME_TAB_RCMD, HOME_TAB_LIVE, HOME_TAB_HOT, HOME_TAB_BANGUMI, HOME_TAB_RANK, HOME_TAB_ZONE
     ]);
 
     cur = moveHomeTab(cur, 'live', -1);
@@ -65551,6 +65599,803 @@ describe('Suite 350: Long-Press Fast-Forward Anti-Stutter Pipeline (#744)', () =
     assert.equal(playerSrc.includes('shouldDeferBackgroundSyncDuringLongPress('), true);
     assert.equal(storySrc.includes('this.gestureHud.setLongPressDragOffsetY(vertRes.dragOffsetY);'), true);
     assert.equal(storySrc.includes('shouldDeferBackgroundSyncDuringLongPress('), true);
+  });
+});
+
+// ============================================================================
+// Suite 351: Official Bilibili Partition Custom Home Top Bar Tabs, Zone Directory Hub & Extended Scroll Geometry (#740)
+// ============================================================================
+describe('Suite 351: Official Bilibili Partition Custom Home Top Bar Tabs, Zone Directory Hub & Extended Scroll Geometry (#740)', () => {
+  it('supports core zone hub + 31 official v2 video partitions + 5 PGC standalone channels with 1..12 bounds', () => {
+    assert.equal(OFFICIAL_ZONE_CATALOG.length, 31);
+    assert.equal(OFFICIAL_PGC_CATALOG.length, 5);
+    assert.equal(HOME_TABS_MAX_COUNT, 12);
+
+    const idSet = new Set<string>();
+    for (const id of ALL_HOME_TABS) {
+      assert.equal(idSet.has(id), false, 'duplicate tab id: ' + id);
+      idSet.add(id);
+      assert.equal(isHomeTabValid(id), true);
+      assert.equal(homeTabLabel(id).trim().length > 0, true);
+    }
+
+    assert.equal(homeTabHasSubBar(HOME_TAB_ZONE), true);
+    assert.equal(isCoreHomeTab(HOME_TAB_ZONE), true);
+    assert.equal(homeTabLabel(HOME_TAB_ZONE), '分区');
+
+    const gameTab = makeZoneTabId(1008);
+    const techTab = makeZoneTabId(1012);
+    const aiTab = makeZoneTabId(1011);
+    assert.equal(gameTab, 'zone_1008');
+    assert.equal(isHomeTabValid(gameTab), true);
+    assert.equal(isZoneFeedTab(gameTab), true);
+    assert.equal(isCoreHomeTab(gameTab), false);
+    assert.equal(homeTabCategory(gameTab), 'zone_feed');
+    assert.equal(parseZoneTabTid(gameTab), 1008);
+    assert.equal(homeTabLabel(gameTab), '游戏');
+    assert.equal(homeTabLabel(techTab), '科技数码');
+    assert.equal(homeTabLabel(aiTab), '人工智能');
+    assert.equal(homeTabHasSubBar(gameTab), false);
+    assert.equal(isBangumiStyleHomeTab(gameTab), false);
+    assert.equal(officialZoneByTid(1008)?.label, '游戏');
+    assert.equal(officialZoneByTid(9999), null);
+
+    const guochuangTab = makePgcTabId(4);
+    const varietyTab = makePgcTabId(7);
+    assert.equal(guochuangTab, 'pgc_4');
+    assert.equal(isPgcFeedTab(guochuangTab), true);
+    assert.equal(isBangumiStyleHomeTab(guochuangTab), true);
+    assert.equal(isBangumiStyleHomeTab(HOME_TAB_BANGUMI), true);
+    assert.equal(parsePgcSeasonType(guochuangTab), 4);
+    assert.equal(parsePgcSeasonType(varietyTab), 7);
+    assert.equal(homeTabHasSubBar(guochuangTab), false);
+    assert.equal(homeTabLabel(varietyTab), '综艺');
+    assert.equal(pgcSeasonLabel(7), '综艺');
+    assert.equal(pgcSeasonLabel(1), '番剧');
+
+    let tabs = toggleHomeTab(DEFAULT_HOME_TABS, HOME_TAB_ZONE, true);
+    tabs = toggleHomeTab(tabs, 'zone_1005', true);
+    tabs = toggleHomeTab(tabs, 'zone_1008', true);
+    tabs = toggleHomeTab(tabs, 'zone_1012', true);
+    tabs = toggleHomeTab(tabs, 'zone_1010', true);
+    tabs = toggleHomeTab(tabs, 'zone_1020', true);
+    tabs = toggleHomeTab(tabs, 'pgc_4', true);
+    assert.equal(tabs.length, 12);
+    assert.equal(isHomeTabEnabled(tabs, 'zone_1008'), true);
+    assert.equal(isHomeTabEnabled(tabs, 'pgc_4'), true);
+    assert.equal(resolveEffectiveHomeTab('zone_1012', tabs), 'zone_1012');
+    assert.equal(resolveEffectiveHomeTab('zone_1024', tabs), HOME_TAB_RCMD);
+    assert.equal(summarizeHomeTabs(tabs), '推荐 / 热门 / 番剧 等 12 项');
+    assert.equal(summarizeHomeTabsCompact(tabs), '顶部 12 标签');
+
+    const capped = toggleHomeTab(tabs, 'zone_1024', true);
+    assert.deepEqual(capped, tabs);
+
+    const moved = moveHomeTab(tabs, 'zone_1005', -1);
+    assert.equal(moved.indexOf('zone_1005'), tabs.indexOf('zone_1005') - 1);
+
+    const serialized = serializeHomeTabs(moved);
+    assert.deepEqual(parseHomeTabsKey(serialized), moved);
+
+    const noRcmd12 = [
+      'hot', 'bangumi', 'rank', 'live', 'zone',
+      'zone_1005', 'zone_1008', 'zone_1012', 'zone_1010', 'zone_1020', 'zone_1003', 'pgc_4'
+    ];
+    const norm12 = normalizeHomeTabs(noRcmd12);
+    assert.equal(norm12.length, 12);
+    assert.equal(norm12[0], HOME_TAB_RCMD);
+    assert.equal(norm12.indexOf('pgc_4'), -1);
+
+    const editorOrder = orderedHomeTabIdsForEditor(['rcmd', 'zone_1008', 'zone']);
+    assert.deepEqual(editorOrder, ['rcmd', 'zone_1008', 'zone', 'hot', 'bangumi', 'rank', 'live']);
+  });
+
+  it('switches top bar capsule to scrollable natural-width mode when > 5 tabs or containing long official labels', () => {
+    const legacy5 = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 5, mdBreakpointVp: 840,
+      tabLabels: ['推荐', '热门', '番剧', '排行', '直播']
+    });
+    assert.equal(legacy5.capsuleWidthVp, 248);
+    assert.equal(legacy5.scrollable, false);
+    assert.equal(legacy5.equalWidth, true);
+
+    const sevenPhone = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 7, mdBreakpointVp: 840,
+      tabLabels: ['推荐', '热门', '番剧', '排行', '直播', '分区', '游戏']
+    });
+    assert.equal(sevenPhone.scrollable, true);
+    assert.equal(sevenPhone.equalWidth, false);
+    assert.equal(sevenPhone.capsuleWidthVp, 312);
+
+    const longLabels3 = resolveHomeTopCapsuleLayout({
+      winWidthVp: 390, pagePadVp: 14, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 3, mdBreakpointVp: 840,
+      tabLabels: ['推荐', '科技数码', '人工智能']
+    });
+    assert.equal(longLabels3.scrollable, true);
+    assert.equal(longLabels3.equalWidth, false);
+    assert.equal(longLabels3.capsuleWidthVp, 312);
+
+    const nineTablet = resolveHomeTopCapsuleLayout({
+      winWidthVp: 1024, pagePadVp: 24, topBarWidth: 'standard',
+      btnSizeVp: 40, btnGapVp: 10, extraBtnCount: 0, tabCount: 9, mdBreakpointVp: 840,
+      tabLabels: ['推荐', '热门', '番剧', '排行', '直播', '分区', '动画', '游戏', '科技数码']
+    });
+    assert.equal(nineTablet.scrollable, true);
+    assert.equal(nineTablet.equalWidth, false);
+    assert.equal(nineTablet.capsuleWidthVp, 620);
+  });
+
+  it('guards end-to-end region API, Zone directory (with TopBarScrollTracker auto-hide), HomeFeedCanvas/ShellTopBar wiring, search & zero Emoji (#740)', () => {
+    const files: Array<[string, string]> = [
+      ['HomeTabsConfig.ets', 'entry/src/main/ets/feature/home/HomeTabsConfig.ets'],
+      ['HomeTabsCustomSheet.ets', 'entry/src/main/ets/feature/home/HomeTabsCustomSheet.ets'],
+      ['HomeZoneDirectoryView.ets', 'entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets'],
+      ['HomeFeedCanvas.ets', 'entry/src/main/ets/feature/home/HomeFeedCanvas.ets'],
+      ['HomeTabPage.ets', 'entry/src/main/ets/feature/home/HomeTabPage.ets'],
+      ['ShellTopBar.ets', 'entry/src/main/ets/feature/shell/ShellTopBar.ets'],
+      ['BiliFeedApi.ets', 'entry/src/main/ets/core/api/BiliFeedApi.ets'],
+      ['SettingsHomeSearchPages.ets', 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'],
+      ['SettingsAppearancePages.ets', 'entry/src/main/ets/feature/settings/SettingsAppearancePages.ets'],
+      ['SettingsDockCustomPage.ets', 'entry/src/main/ets/feature/settings/SettingsDockCustomPage.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets']
+    ];
+    const byName = new Map<string, string>();
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      byName.set(name, src);
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+
+    const apiSrc = byName.get('BiliFeedApi.ets')!;
+    assert.equal(apiSrc.includes('static async fetchRegionFeed('), true);
+    assert.equal(apiSrc.includes('/x/web-interface/region/feed/rcmd'), true);
+    assert.equal(apiSrc.includes('await BiliHttp.ensureBuvid()'), true);
+    assert.equal(apiSrc.includes('Math.min(20,'), true);
+
+    const canvasSrc = byName.get('HomeFeedCanvas.ets')!;
+    assert.equal(canvasSrc.includes('this.forceHasSubBar || homeTabHasSubBar(this.tabId)'), true);
+    assert.equal(canvasSrc.includes('BiliFeedApi.fetchRegionFeed('), true);
+    assert.equal(canvasSrc.includes('HomeZoneDirectoryView({'), true);
+    assert.equal(canvasSrc.includes('tid === -1 ? HOME_TAB_BANGUMI : makePgcTabId(-tid)'), true);
+    assert.equal(canvasSrc.includes("setShellTabScrolled('0:' + this.scrollKeyTab()"), true);
+
+    const homeTabSrc = byName.get('HomeTabPage.ets')!;
+    assert.equal(homeTabSrc.includes("@StorageLink('homeZoneTid')"), true);
+    assert.equal(homeTabSrc.includes("this.paneBridges.get('zone')"), true);
+
+    const topBarSrc = byName.get('ShellTopBar.ets')!;
+    assert.equal(topBarSrc.includes("@StorageLink('homeZoneTid')"), true);
+    assert.equal(topBarSrc.includes('tabLabels: labels'), true);
+    assert.equal(topBarSrc.includes(".id('shell_home_zone_sub_bar')"), true);
+    assert.equal(topBarSrc.includes('this.shouldShowHomeLayoutSwitch()'), true);
+
+    const sheetSrc = byName.get('HomeTabsCustomSheet.ets')!;
+    assert.equal(sheetSrc.includes(".id('home_tabs_official_zone_section')"), true);
+    assert.equal(sheetSrc.includes(".id('home_tabs_official_pgc_section')"), true);
+    assert.equal(sheetSrc.includes("'home_tab_chip_' + this.tabId"), true);
+    assert.equal(/\bToggle\s*\(/.test(sheetSrc), false);
+
+    const zoneDirSrc = byName.get('HomeZoneDirectoryView.ets')!;
+    assert.equal(zoneDirSrc.includes(".id('home_zone_directory_root')"), true);
+    assert.equal(zoneDirSrc.includes(".id('home_zone_quick_pin_btn')"), true);
+    assert.equal(zoneDirSrc.includes(".id('home_zone_open_custom_btn')"), true);
+    assert.equal(zoneDirSrc.includes("'home_zone_tile_' + String(entry.tid)"), true);
+    assert.equal(zoneDirSrc.includes('new TopBarScrollTracker()'), true);
+    assert.equal(zoneDirSrc.includes('this.topBarTracker.onScroll('), true);
+
+    const tabEntry = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_home_tabs');
+    assert.ok(tabEntry, 'sr_home_tabs must exist in SETTINGS_SEARCH_INDEX');
+    assert.ok(matchSettingsSearchRank(tabEntry!, '分区', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(tabEntry!, '官方分区', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(tabEntry!, '科技数码', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 352: Player Sub-Route Navigation Playback Continuity (#746)
+// ============================================================================
+describe('Suite 352: Player Sub-Route Navigation Playback Continuity (pause+resume / keep_playing / in_app_pip, #746)', () => {
+  it('normalizes modes, labels, subtitles, options and toasts safely', () => {
+    assert.equal(PLAYER_SUB_ROUTE_PLAY_DEFAULT, 'pause');
+    assert.deepEqual(PLAYER_SUB_ROUTE_PLAY_MODES, ['pause', 'keep_playing', 'in_app_pip']);
+    assert.equal(normalizePlayerSubRoutePlayMode('keep_playing'), PLAYER_SUB_ROUTE_PLAY_KEEP);
+    assert.equal(normalizePlayerSubRoutePlayMode('in_app_pip'), PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP);
+    assert.equal(normalizePlayerSubRoutePlayMode('pause'), PLAYER_SUB_ROUTE_PLAY_PAUSE);
+    assert.equal(normalizePlayerSubRoutePlayMode('unknown_val'), PLAYER_SUB_ROUTE_PLAY_PAUSE);
+
+    assert.equal(playerSubRoutePlayModeShortLabel('pause', true), '暂停并续播');
+    assert.equal(playerSubRoutePlayModeShortLabel('keep_playing', true), '保持播放');
+    assert.equal(playerSubRoutePlayModeShortLabel('in_app_pip', true), '自动转小窗');
+    assert.equal(playerSubRoutePlayModeShortLabel('in_app_pip', false), '暂停并续播');
+
+    assert.equal(playerSubRoutePlayModeOptionMetas().length, 3);
+    assert.ok(playerSubRoutePlayModeSubtitle('in_app_pip', false).includes('回退'));
+    assert.ok(playerSubRoutePlayModeSubtitle('keep_playing', true).includes('保持播放'));
+    assert.ok(playerSubRoutePlayModeToast('in_app_pip', true).includes('自动开启'));
+    assert.ok(playerSubRoutePlayModeToast('pause', false).includes('自动续播'));
+  });
+
+  it('classifies media destination routes and extracts covering child route from nav stack', () => {
+    assert.equal(isMediaDestinationRouteName('player'), true);
+    assert.equal(isMediaDestinationRouteName('story'), true);
+    assert.equal(isMediaDestinationRouteName('up_space'), false);
+    assert.equal(isMediaDestinationRouteName('search'), false);
+    assert.equal(isMediaDestinationRouteName('web_view'), false);
+    assert.equal(isMediaDestinationRouteName('settings_player'), false);
+
+    assert.equal(resolveCoveringChildRouteName(['player'], 0, 'player'), '');
+    assert.equal(resolveCoveringChildRouteName(['player', 'up_space'], 0, 'player'), 'up_space');
+    assert.equal(resolveCoveringChildRouteName(['search', 'player', 'up_space', 'dynamic_detail'], 1, 'player'), 'up_space');
+    assert.equal(resolveCoveringChildRouteName(['player', 'story'], 0, 'player'), 'story');
+    assert.equal(resolveCoveringChildRouteName(['story', 'up_space'], 0, 'story'), 'up_space');
+    assert.equal(resolveCoveringChildRouteName(['story', 'up_space'], 0, 'player'), '');
+    assert.equal(resolveCoveringChildRouteName(['player', 'up_space'], -1, 'player'), '');
+  });
+
+  it('resolves sub-route cover actions across all modes and safety guardrails', () => {
+    const base = {
+      mode: PLAYER_SUB_ROUTE_PLAY_PAUSE,
+      inAppPipEnabled: true,
+      coveringRouteName: 'up_space',
+      isActivelyPlaying: true,
+      isUserPaused: false,
+      canOpenInAppPip: true,
+      audioOnlyMode: false,
+      vrModeActive: false,
+      remoteCastActive: false,
+      dataSaverOrCellularHold: false,
+      completedAtEnd: false
+    };
+    assert.equal(resolvePlayerSubRouteCoverAction(base), 'pause_and_resume_on_return');
+    assert.equal(resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_KEEP }), 'keep_playing');
+    assert.equal(resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP }), 'open_in_app_pip');
+
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, inAppPipEnabled: false }),
+      'pause_and_resume_on_return'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, audioOnlyMode: true }),
+      'keep_playing'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, vrModeActive: true }),
+      'keep_playing'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, canOpenInAppPip: false }),
+      'keep_playing'
+    );
+
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_KEEP, coveringRouteName: 'story' }),
+      'pause_no_resume'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, coveringRouteName: 'player' }),
+      'pause_no_resume'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, coveringRouteName: '' }),
+      'pause_no_resume'
+    );
+
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, isActivelyPlaying: false }),
+      'pause_no_resume'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_IN_APP_PIP, isUserPaused: true }),
+      'pause_no_resume'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_PAUSE, completedAtEnd: true }),
+      'pause_no_resume'
+    );
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_KEEP, dataSaverOrCellularHold: true }),
+      'pause_no_resume'
+    );
+
+    assert.equal(
+      resolvePlayerSubRouteCoverAction({ ...base, mode: PLAYER_SUB_ROUTE_PLAY_PAUSE, remoteCastActive: true }),
+      'keep_playing'
+    );
+  });
+
+  it('resolves cover-PiP return reclaim, expand stack action, and Story sibling cover actions', () => {
+    assert.equal(resolvePlayerSubRouteReturnAction({
+      wasLentToInAppPip: false, lentMediaKey: 'bv|BV1|1', activePipMediaKey: 'bv|BV1|1',
+      hasLiveReclaimedCtrl: true, hasSwitchedPayload: true
+    }), 'none');
+    assert.equal(resolvePlayerSubRouteReturnAction({
+      wasLentToInAppPip: true, lentMediaKey: 'bv|BV1|1', activePipMediaKey: 'bv|BV1|1',
+      hasLiveReclaimedCtrl: true, hasSwitchedPayload: true
+    }), 'reclaim_same_media');
+    assert.equal(resolvePlayerSubRouteReturnAction({
+      wasLentToInAppPip: true, lentMediaKey: 'bv|BV1|1', activePipMediaKey: 'bv|BV2|2',
+      hasLiveReclaimedCtrl: true, hasSwitchedPayload: true
+    }), 'reclaim_switched_media');
+    assert.equal(resolvePlayerSubRouteReturnAction({
+      wasLentToInAppPip: true, lentMediaKey: 'bv|BV1|1', activePipMediaKey: '',
+      hasLiveReclaimedCtrl: false, hasSwitchedPayload: false
+    }), 'revive_paused_after_pip_closed');
+
+    assert.equal(resolvePipExpandStackAction(['player', 'up_space'], 0, true), 'pop_to_host');
+    assert.equal(resolvePipExpandStackAction(['search', 'player', 'up_space', 'dynamic_detail'], 1, true), 'pop_to_host');
+    assert.equal(resolvePipExpandStackAction(['player', 'up_space'], 0, false), 'push_fresh');
+    assert.equal(resolvePipExpandStackAction(['player'], 0, true), 'push_fresh');
+    assert.equal(resolvePipExpandStackAction(['up_space', 'search'], 0, true), 'push_fresh');
+    assert.equal(resolvePipExpandStackAction(['player', 'up_space'], undefined, true), 'push_fresh');
+
+    assert.equal(resolveStorySubRouteCoverAction('pause', 'up_space', true, false), 'pause_and_resume_on_return');
+    assert.equal(resolveStorySubRouteCoverAction('keep_playing', 'up_space', true, false), 'keep_playing');
+    assert.equal(resolveStorySubRouteCoverAction('in_app_pip', 'up_space', true, false), 'keep_playing');
+    assert.equal(resolveStorySubRouteCoverAction('keep_playing', 'player', true, false), 'pause_no_resume');
+    assert.equal(resolveStorySubRouteCoverAction('pause', 'up_space', false, true), 'pause_no_resume');
+  });
+
+  it('wires PrefsStore, PrefsDomains, Backup, SettingsRegistry, AvPlayerController, InAppPip and Players cleanly with zero Emoji', () => {
+    assert.equal(classifyPrefsFieldDomain('playerSubRoutePlayMode'), 'playback');
+    const srItem = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_player_sub_route_play');
+    assert.ok(srItem !== undefined, 'sr_player_sub_route_play must be registered in SettingsRegistry');
+    assert.equal(srItem.route, 'settings_player');
+    assert.equal(srItem.anchorId, 'window_pip');
+    assert.ok(matchSettingsSearchRank(srItem, 'UP主空间 保持播放', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(srItem, '跳页 自动小窗', false, false) > 0);
+
+    const files: Array<[string, string]> = [
+      ['PlayerSubRoutePlayPolicy.ets', 'entry/src/main/ets/feature/player/PlayerSubRoutePlayPolicy.ets'],
+      ['AvPlayerController.ets', 'entry/src/main/ets/core/player/AvPlayerController.ets'],
+      ['InAppPip.ets', 'entry/src/main/ets/common/InAppPip.ets'],
+      ['Index.ets', 'entry/src/main/ets/pages/Index.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StoryPage.ets', 'entry/src/main/ets/feature/story/StoryPage.ets'],
+      ['LivePlayerPage.ets', 'entry/src/main/ets/feature/live/LivePlayerPage.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['Types.ets', 'entry/src/main/ets/common/Types.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    const avSrc = srcMap.get('AvPlayerController.ets')!;
+    const navPauseStart = avSrc.indexOf('pauseForNavigationCover(): void {');
+    assert.ok(navPauseStart > 0, 'AvPlayerController must expose pauseForNavigationCover()');
+    const navPauseEnd = avSrc.indexOf('private enqueueOp(', navPauseStart);
+    const navPauseBody = avSrc.slice(navPauseStart, navPauseEnd);
+    assert.equal(
+      navPauseBody.includes('this.userPausedIntent = true'),
+      false,
+      'pauseForNavigationCover must NOT overwrite userPausedIntent=true so resumeOnNavReturn can auto-resume'
+    );
+    assert.equal(avSrc.includes('static silenceActiveOwnerOnNewPlayerEntry('), true);
+
+    const playerPageSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(srcMap.get('InAppPip.ets')!.includes('static reclaimActiveOverlayForPlayer('), true);
+    assert.equal(srcMap.get('InAppPip.ets')!.includes('static registerOverlayReclaimHandler('), true);
+    assert.equal(srcMap.get('Index.ets')!.includes('resolvePipExpandStackAction('), true);
+    assert.equal(playerPageSrc.includes('lendToInAppMiniWindowOnCover('), true);
+    assert.equal(playerPageSrc.includes('reclaimFromCoverInAppPipOnShown('), true);
+    assert.equal(playerPageSrc.includes('this.avCtrl.pauseForNavigationCover()'), true);
+    assert.equal(playerPageSrc.includes('AvPlayerController.silenceActiveOwnerOnNewPlayerEntry('), true);
+    assert.equal(playerPageSrc.includes('rp.isBangumi === true && ((rp.seasonId ?? 0) > 0 || (rp.epId ?? 0) > 0)'), true);
+    assert.equal(playerPageSrc.includes('localFilePath: rp.localFilePath, preferOffline: rp.preferOffline'), true);
+    assert.equal(srcMap.get('StoryPage.ets')!.includes('resolveStorySubRouteCoverAction('), true);
+    assert.equal(srcMap.get('StoryPage.ets')!.includes('slot.ctrl.pauseForNavigationCover()'), true);
+    assert.equal(srcMap.get('LivePlayerPage.ets')!.includes('AvPlayerController.silenceActiveOwnerOnNewPlayerEntry('), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes(".id('settings_player_sub_route_play_mode')"), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'playerSubRoutePlayMode'"), true);
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("PLAYER_SUB_ROUTE_PLAY_MODE: string = 'playerSubRoutePlayMode'"), true);
+  });
+});
+
+// ============================================================================
+// Suite 353: Sequential Play vs List Loop Boundary Convergence & Full-Stack Sync (#747)
+// ============================================================================
+describe('Suite 353: Sequential Play vs List Loop Boundary Convergence & Full-Stack Sync (#747)', () => {
+  it('normalizes 6 playLoopMode values, distinguishes list (顺序播放) vs list_loop (列表循环), and keeps navigation wrap strictly on list_loop (#747)', () => {
+    assert.deepEqual(PLAY_LOOP_MODES_ALL, ['pause', 'single', 'list', 'list_loop', 'reverse', 'random']);
+    assert.deepEqual(LOOP_MODES, ['pause', 'single', 'list', 'list_loop', 'reverse', 'random']);
+    assert.equal(normalizePlayLoopMode('pause'), 'pause');
+    assert.equal(normalizePlayLoopMode('single'), 'single');
+    assert.equal(normalizePlayLoopMode('list'), 'list');
+    assert.equal(normalizePlayLoopMode('list_loop'), 'list_loop');
+    assert.equal(normalizePlayLoopMode('reverse'), 'reverse');
+    assert.equal(normalizePlayLoopMode('random'), 'random');
+    assert.equal(normalizePlayLoopMode(''), 'list');
+    assert.equal(normalizePlayLoopMode('next'), 'list');
+    assert.equal(normalizePlayLoopMode(undefined), 'list');
+
+    assert.equal(loopModeLabel('pause'), '播完暂停');
+    assert.equal(loopModeLabel('single'), '单集循环');
+    assert.equal(loopModeLabel('list'), '顺序播放');
+    assert.equal(loopModeLabel('list_loop'), '列表循环');
+    assert.equal(loopModeLabel('reverse'), '倒序连播');
+    assert.equal(loopModeLabel('random'), '随机连播');
+    assert.ok(playLoopModeHintText('list').includes('自动暂停'));
+    assert.ok(playLoopModeHintText('list_loop').includes('回到第 1 集'));
+
+    assert.equal(shouldWrapLoopNavigation('list_loop'), true);
+    assert.equal(shouldWrapLoopNavigation('list'), false);
+    assert.equal(shouldWrapLoopNavigation('reverse'), false);
+    assert.equal(shouldWrapLoopNavigation('pause'), false);
+    assert.equal(shouldWrapLoopNavigation('single'), false);
+
+    assert.equal(pickNextIndex(2, 3, 'list'), -1);
+    assert.equal(pickNextIndex(2, 3, 'list_loop'), 0);
+    assert.equal(pickNextIndex(0, 3, 'reverse'), -1);
+
+    // Unified manual Part + Season step across list vs list_loop (including multi-P inside UGC season)
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: 1, playLoopMode: 'list', partCount: 3, currentPartIdx: 2, seasonCount: 0, currentSeasonIdx: -1 }),
+      { targetKind: '', targetIdx: -1, boundaryToast: '已经是最后一 P 了' }
+    );
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: 1, playLoopMode: 'list_loop', partCount: 3, currentPartIdx: 2, seasonCount: 0, currentSeasonIdx: -1 }),
+      { targetKind: 'part', targetIdx: 0, boundaryToast: '' }
+    );
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: 1, playLoopMode: 'list', partCount: 2, currentPartIdx: 1, seasonCount: 4, currentSeasonIdx: 1 }),
+      { targetKind: 'season', targetIdx: 2, boundaryToast: '' }
+    );
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: -1, playLoopMode: 'list', partCount: 2, currentPartIdx: 0, seasonCount: 4, currentSeasonIdx: 2 }),
+      { targetKind: 'season', targetIdx: 1, boundaryToast: '' }
+    );
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: 1, playLoopMode: 'list_loop', partCount: 2, currentPartIdx: 1, seasonCount: 4, currentSeasonIdx: 3 }),
+      { targetKind: 'season', targetIdx: 0, boundaryToast: '' }
+    );
+    assert.deepEqual(
+      resolveManualPartOrSeasonStep({ direction: -1, playLoopMode: 'list_loop', partCount: 2, currentPartIdx: 0, seasonCount: 4, currentSeasonIdx: 0 }),
+      { targetKind: 'season', targetIdx: 3, boundaryToast: '' }
+    );
+  });
+
+  it('converges pickPlayerAutoNextSlot at structured list boundaries without leaking to related videos or looping in sequential mode (#747)', () => {
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 86, currentSeasonIdx: 32, relatedCount: 10
+      }),
+      { kind: 'season', index: 33, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 86, currentSeasonIdx: 85, relatedCount: 10
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 86, currentSeasonIdx: 85, relatedCount: 10
+      }),
+      { kind: 'season', index: 0, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'reverse', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 86, currentSeasonIdx: 0, relatedCount: 10
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 4, currentPartIdx: 3, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 8
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 4, currentPartIdx: 3, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 8
+      }),
+      { kind: 'part', index: 0, isRandom: false, useBangumiSeasonEp: false }
+    );
+
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 2, currentPartIdx: 1, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 5, currentSeasonIdx: 2, relatedCount: 8
+      }),
+      { kind: 'season', index: 3, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 2, currentPartIdx: 1, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 5, currentSeasonIdx: 4, relatedCount: 8
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 2, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 5, currentSeasonIdx: 4, relatedCount: 8
+      }),
+      { kind: 'part', index: 1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 2, currentPartIdx: 1, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 5, currentSeasonIdx: 4, relatedCount: 8
+      }),
+      { kind: 'season', index: 0, isRandom: false, useBangumiSeasonEp: false }
+    );
+
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 3, playlistIdx: 2,
+        partCount: 2, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 10, currentSeasonIdx: 1, relatedCount: 8
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 3, playlistIdx: 2,
+        partCount: 2, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 10, currentSeasonIdx: 1, relatedCount: 8
+      }),
+      { kind: 'playlist', index: 0, isRandom: false, useBangumiSeasonEp: false }
+    );
+
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 12, currentPartIdx: 11, isBangumi: true, bangumiSeasonEpCount: 12,
+        seasonCount: 12, currentSeasonIdx: 11, relatedCount: 5
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 12, currentPartIdx: 11, isBangumi: true, bangumiSeasonEpCount: 12,
+        seasonCount: 12, currentSeasonIdx: 11, relatedCount: 5
+      }),
+      { kind: 'season', index: 0, isRandom: false, useBangumiSeasonEp: true }
+    );
+
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list', allowRelated: true, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 5
+      }),
+      { kind: 'related', index: 0, isRandom: false, useBangumiSeasonEp: false }
+    );
+    assert.deepEqual(
+      pickPlayerAutoNextSlot({
+        mode: 'list_loop', allowRelated: false, playlistCount: 0, playlistIdx: -1,
+        partCount: 1, currentPartIdx: 0, isBangumi: false, bangumiSeasonEpCount: 0,
+        seasonCount: 0, currentSeasonIdx: -1, relatedCount: 5
+      }),
+      { kind: '', index: -1, isRandom: false, useBangumiSeasonEp: false }
+    );
+
+    assert.equal(resolveListBoundaryStopToast('list', true, false, false, false), '播放列表已播完，已自动暂停');
+    assert.equal(resolveListBoundaryStopToast('list', false, true, false, false), '分 P 已全部播完，已自动暂停');
+    assert.equal(resolveListBoundaryStopToast('list', false, false, true, false), '合集已播完，已自动暂停');
+    assert.equal(resolveListBoundaryStopToast('list', false, false, true, true), '已播完最后一集，已自动暂停');
+    assert.equal(resolveListBoundaryStopToast('reverse', false, false, true, false), '已播完合集第 1 集，已自动暂停');
+    assert.equal(resolveListBoundaryStopToast('list_loop', false, false, true, false), '');
+    assert.equal(resolveListBoundaryStopToast('list', false, false, false, false), '');
+  });
+
+  it('keeps InAppPip auto-complete, PiP manual |< / >| buttons, and Story follow mode strictly aligned with list vs list_loop contracts (#747)', () => {
+    const relCard = {
+      id: 'rel1', bvid: 'BV1REL00001', aid: 901, cid: 9011, title: '无关推荐',
+      cover: '', ownerName: 'UP', ownerMid: 1, ownerFace: '', duration: 100,
+      viewCount: 1, danmakuCount: 1, likeCount: 1, pubdate: 0, tname: '',
+      badgeText: '', isLive: false, roomId: 0
+    };
+    const ep1 = { bvid: 'BV1EP000001', aid: 101, cid: 1011, title: '第1集', cover: '', duration: 120, viewCount: 10 };
+    const ep2 = { bvid: 'BV1EP000002', aid: 102, cid: 1022, title: '第2集', cover: '', duration: 120, viewCount: 10 };
+    const seasonTailSeqPayload = {
+      bvid: ep2.bvid, aid: ep2.aid, cid: ep2.cid, title: ep2.title, cover: '',
+      ownerName: 'UP', ownerMid: 1, ownerFace: '', duration: 120, startMs: 0, quality: 80,
+      isLive: false, roomId: 0, isBangumi: false, seasonId: 10, epId: 0,
+      seasonEpisodes: [ep1, ep2], seasonTitle: '测试合集', related: [relCard], playLoopMode: 'list'
+    };
+
+    const pipSeqStop = resolvePipAutoComplete(seasonTailSeqPayload, true);
+    assert.equal(pipSeqStop.action, 'stop');
+    assert.equal(pipSeqStop.toastText, '合集已播完，已自动暂停');
+    assert.equal(resolvePipQueueStatus(seasonTailSeqPayload).hasNext, false);
+    assert.equal(resolvePipEpisodeSwitch(seasonTailSeqPayload, 1).switched, false);
+
+    const seasonTailLoopPayload = {
+      ...seasonTailSeqPayload,
+      playLoopMode: 'list_loop'
+    };
+    const pipLoopWrap = resolvePipAutoComplete(seasonTailLoopPayload, true);
+    assert.equal(pipLoopWrap.action, 'switch');
+    assert.equal(pipLoopWrap.nextPayload?.bvid, ep1.bvid);
+    assert.ok(pipLoopWrap.toastText.includes('列表循环'));
+    assert.equal(resolvePipQueueStatus(seasonTailLoopPayload).hasNext, true);
+    const pipManualWrapNext = resolvePipEpisodeSwitch(seasonTailLoopPayload, 1);
+    assert.equal(pipManualWrapNext.switched, true);
+    assert.equal(pipManualWrapNext.nextPayload?.bvid, ep1.bvid);
+
+    const pipPartsStop = resolvePipAutoComplete({
+      bvid: 'BV1PART0001', aid: 201, cid: 202, title: '多P视频', cover: '',
+      ownerName: 'UP', ownerMid: 1, ownerFace: '', duration: 120, startMs: 0, quality: 80,
+      isLive: false, roomId: 0, isBangumi: false, seasonId: 0, epId: 0,
+      pages: [{ cid: 201, page: 1, part: 'P1', duration: 60 }, { cid: 202, page: 2, part: 'P2', duration: 60 }],
+      related: [relCard], playLoopMode: 'list'
+    }, true);
+    assert.equal(pipPartsStop.action, 'stop');
+    assert.equal(pipPartsStop.toastText, '分 P 已全部播完，已自动暂停');
+
+    const pipPartsLoop = resolvePipAutoComplete({
+      bvid: 'BV1PART0001', aid: 201, cid: 202, title: '多P视频', cover: '',
+      ownerName: 'UP', ownerMid: 1, ownerFace: '', duration: 120, startMs: 0, quality: 80,
+      isLive: false, roomId: 0, isBangumi: false, seasonId: 0, epId: 0,
+      pages: [{ cid: 201, page: 1, part: 'P1', duration: 60 }, { cid: 202, page: 2, part: 'P2', duration: 60 }],
+      related: [relCard], playLoopMode: 'list_loop'
+    }, true);
+    assert.equal(pipPartsLoop.action, 'switch');
+    assert.equal(pipPartsLoop.nextPayload?.cid, 201);
+
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list_loop', true), 'next');
+    assert.equal(storyResolveEffectiveCompleteAction('follow', 'list_loop', false), 'pause');
+  });
+
+  it('guards end-to-end wiring, stable UI ids, SettingsRegistry keywords & zero literal Emoji (#747)', () => {
+    const files = [
+      'entry/src/main/ets/feature/player/PlayerAutoNextRules.ets',
+      'entry/src/main/ets/feature/player/PlayerModels.ets',
+      'entry/src/main/ets/feature/player/PlayerPlaylistRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets',
+      'entry/src/main/ets/feature/player/PlayerPlaylistSheet.ets',
+      'entry/src/main/ets/feature/player/PlayerOfflineListPanel.ets',
+      'entry/src/main/ets/common/InAppPipHelpers.ets',
+      'entry/src/main/ets/common/InAppPip.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const contents: Record<string, string> = {};
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      contents[rel] = src;
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero literal Emoji`);
+    }
+
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'].includes(".id('more_loop_mode_' + lm)"), true);
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'].includes(".id('more_loop_mode_hint')"), true);
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerMoreOptionsSheet.ets'].includes("playLoopMode: string = 'list'"), true);
+    assert.equal(contents['entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'].includes("id: 'list_loop', label: '列表循环'"), true);
+    assert.equal(contents['entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'].includes("id: 'list', label: '顺序播放'"), true);
+    assert.equal(contents['entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'].includes(".id('settings_play_loop_mode_row')"), true);
+    assert.equal(contents['entry/src/main/ets/core/storage/PrefsStore.ets'].includes('normalizePlayLoopMode('), true);
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerPage.ets'].includes('shouldWrapLoopNavigation('), true);
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerPage.ets'].includes('resolveManualPartOrSeasonStep('), true);
+    assert.equal(contents['entry/src/main/ets/feature/player/PlayerPage.ets'].includes('resolveListBoundaryStopToast('), true);
+    assert.equal(contents['entry/src/main/ets/common/InAppPip.ets'].includes("if (dec.toastText !== '')"), true);
+    const behaviorItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_behavior');
+    assert.ok(behaviorItem !== undefined);
+    assert.ok(matchSettingsSearchRank(behaviorItem!, '列表循环', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(behaviorItem!, '顺序播放', false, false) > 0);
+  });
+});
+
+// ============================================================================
+// Suite 354: Tablet Wide-Split Live Player Top Safe-Area Avoidance (#749)
+// ============================================================================
+describe('Suite 354: Tablet Wide-Split Live Player Top Safe-Area Avoidance (#749)', () => {
+  it('clears tablet system status bar & multi-window handle for live top controls in wide-split without regressing portrait or fullscreen', () => {
+    const def = defaultPlayerControlLayout();
+    const compact = buildPlayerLayoutPreset('compact_top').layout;
+
+    assert.equal(resolveLiveFsTopPad(false, false, 40, def, false), 6);
+    assert.equal(resolveLiveFsTopPad(false, false, 40, def), 6);
+
+    assert.equal(resolveLiveFsTopPad(false, false, 36, def, true), 42);
+    assert.equal(resolveLiveFsTopPad(false, false, 38, compact, true), 44,
+      'compact_top preset must not push wide-split live top bar back into visible tablet status bar');
+    assert.equal(resolveLiveFsTopPad(false, false, 0, def, true), 6);
+    assert.equal(resolveLiveFsTopPad(false, false, Number.NaN, def, true), 6);
+
+    assert.equal(resolveLiveFsTopPad(true, true, 38, def, false), 14);
+    assert.equal(resolveLiveFsTopPad(true, true, 38, compact, false), 10);
+    assert.equal(resolveLiveFsTopPad(true, false, 40, def, false), 46);
+  });
+
+  it('reserves top safe inset for live wide-split media viewport so 9:16 portrait live streams clear tablet top bar while 16:9 keeps full width', () => {
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, false, 40, 40, 220), 0);
+    assert.equal(resolveLiveWideSplitMediaTopInset(true, false, 40, 40, 800), 0);
+    assert.equal(resolveLiveWideSplitMediaTopInset(true, true, 40, 40, 800), 0);
+
+    const topPad = resolveLiveWideSplitMediaTopInset(false, true, 36, 36, 800);
+    assert.equal(topPad, 36);
+    const mediaH = resolveLiveMediaViewportHeight(800, topPad);
+    assert.equal(mediaH, 764);
+
+    assert.deepEqual(computeVideoRenderBox(864, mediaH, 1920, 1080, 'fit'), { w: 864, h: 486 });
+    const portraitBox = computeVideoRenderBox(864, mediaH, 720, 1280, 'fit');
+    assert.deepEqual(portraitBox, { w: 430, h: 764 });
+    assert.ok(portraitBox.h <= mediaH, 'Portrait live stream must stay strictly below tablet status bar');
+
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, 28, 36, 853), 36);
+
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, 60, 0, 200), 50);
+    assert.equal(resolveLiveMediaViewportHeight(200, 50), 150);
+    assert.equal(resolveLiveMediaViewportHeight(130, 50), 120);
+    assert.equal(resolveLiveWideSplitMediaTopInset(false, true, Number.NaN, -5, 800), 0);
+  });
+
+  it('keeps wide-split live danmaku controls-avoid and zoom reset pill aligned below the top safe-area control bar', () => {
+    const def = defaultPlayerControlLayout();
+    const wideTopPad = resolveLiveFsTopPad(false, false, 36, def, true);
+    assert.equal(wideTopPad, 42);
+
+    const dmAvoid = resolveLiveDanmakuTopControlsAvoid({
+      controlsVisible: true,
+      stageH: 800,
+      danmakuTopSafePadVp: 36,
+      topBarPadTopVp: wideTopPad,
+      topBarBtnSizeVp: 34
+    });
+    assert.equal(dmAvoid, 48);
+    assert.ok(36 + dmAvoid >= wideTopPad + 34, 'Danmaku must start below the moved-down wide-split live top control bar');
+
+    const pillVisibleY = geoZoomResetPillTopY(true, false, false, false, wideTopPad, 36);
+    const pillHiddenY = geoZoomResetPillTopY(false, false, false, false, wideTopPad, 36);
+    assert.equal(pillVisibleY, 88);
+    assert.equal(pillHiddenY, 44);
+    assert.ok(pillVisibleY >= wideTopPad + 34, 'Zoom reset pill must not overlap wide-split top control bar');
+    assert.ok(pillHiddenY > 36, 'Zoom reset pill must clear tablet status bar when controls are hidden');
+  });
+
+  it('wires wide-split top safe-area avoidance in LivePlayerPage with single-tree media host and zero Emoji (#749)', () => {
+    const liveSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    const helperSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerHelpers.ets'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/player/PlayerControlLayout.ets'), 'utf8');
+
+    assert.equal(liveSrc.includes('private liveTopControlsBarPadTop(): number'), true);
+    assert.equal(liveSrc.includes('this.isWideSplitLayout()'), true);
+    assert.equal(liveSrc.includes('top: this.liveTopControlsBarPadTop(),'), true);
+    assert.equal(liveSrc.includes('topBarPadTopVp: this.liveTopControlsBarPadTop(),'), true);
+    assert.equal(liveSrc.includes('autoTopPadVp: this.isWideSplitLayout() ? this.liveTopControlsBarPadTop() : 14,'), true);
+    assert.equal(liveSrc.includes('private liveWideSplitMediaTopInset(): number'), true);
+    assert.equal(liveSrc.includes('private effectiveMediaViewportH(): number'), true);
+    assert.equal(liveSrc.includes('.height(this.liveWideSplitMediaTopInset())'), true);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    assert.equal(emojiRe.test(liveSrc), false, 'LivePlayerPage.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(helperSrc), false, 'LivePlayerHelpers.ets must contain zero literal Emoji');
+    assert.equal(emojiRe.test(layoutSrc), false, 'PlayerControlLayout.ets must contain zero literal Emoji');
   });
 });
 

@@ -636,3 +636,41 @@ export function buildLiveWatchHistoryCard(
     liveStatus: liveStatus
   };
 }
+
+/**
+ * 计算直播间宽屏左右分栏（非全屏，平板系统顶栏与多窗三点句柄常驻可见）下，
+ * 左侧视频媒体视口顶部需要预留的安全退让高度（vp）：
+ * - 竖屏半屏由外层黑色状态栏顶衬统一避让，全屏态已隐藏系统状态栏，均返回 0；
+ * - 宽屏分栏非全屏态返回 `Math.max(topInset, cutoutSafePad)`（并受舞台高度 25% 上限保护防极端矮窗压扁画面），
+ *   使 9:16 竖屏直播等满高画面、首帧封面与放大平移画面均完整落于平板系统顶栏下方，零重合零遮挡（#749）。
+ */
+export function resolveLiveWideSplitMediaTopInset(
+  isFullscreen: boolean,
+  isWideSplit: boolean,
+  topInsetVp: number,
+  cutoutSafePadVp: number,
+  stageH: number
+): number {
+  if (isFullscreen || !isWideSplit) {
+    return 0;
+  }
+  const safeTop: number = Number.isFinite(topInsetVp) && topInsetVp > 0 ? Math.ceil(topInsetVp) : 0;
+  const safeCutout: number = Number.isFinite(cutoutSafePadVp) && cutoutSafePadVp > 0 ? Math.ceil(cutoutSafePadVp) : 0;
+  const desired: number = Math.max(safeTop, safeCutout);
+  if (desired <= 0) {
+    return 0;
+  }
+  if (Number.isFinite(stageH) && stageH > 120) {
+    return Math.min(desired, Math.floor(stageH * 0.25));
+  }
+  return Math.min(desired, 76);
+}
+
+/**
+ * 计算直播间媒体渲染视口有效高度（扣除宽屏分栏非全屏态顶部系统状态栏黑衬，兜底不低于 120vp）。
+ */
+export function resolveLiveMediaViewportHeight(stageH: number, mediaTopInsetVp: number): number {
+  const safeStageH: number = Number.isFinite(stageH) && stageH > 120 ? stageH : 120;
+  const safeTop: number = Number.isFinite(mediaTopInsetVp) && mediaTopInsetVp > 0 ? mediaTopInsetVp : 0;
+  return Math.max(120, Math.round(safeStageH - safeTop));
+}

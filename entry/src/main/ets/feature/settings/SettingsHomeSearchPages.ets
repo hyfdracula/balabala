@@ -597,7 +597,7 @@ export struct SettingsHomeFeedPage {
                 SettingsLinkRow({
                   icon: $r('sys.symbol.list_bullet_square'),
                   title: '首页顶部频道标签',
-                  subtitle: '自定义显示频道（「推荐」必留，1~5 项）与左右排列顺序',
+                  subtitle: '自定义顶部频道与官方分区标签（「推荐」必留，1~12 项）与左右顺序',
                   valueText: summarizeHomeTabs(this.cfg.homeTabs),
                   showArrow: false,
                   entered: this.entered,

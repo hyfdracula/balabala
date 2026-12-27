@@ -20,6 +20,10 @@ import {
   HeroTransition
 } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
+import {
+  resolveCoveringChildRouteName,
+  resolveStorySubRouteCoverAction
+} from '../player/PlayerSubRoutePlayPolicy';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import {
   GLASS_COMMENT_ON_DEFAULT,
@@ -763,6 +767,7 @@ export struct StoryPage {
   private appBackgrounded: boolean = false;
   private willHideNavPending: boolean = false;
   private willDisappearPending: boolean = false;
+  private resumeActiveOnNavReturn: boolean = false;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
   private colorCapUnsub: () => void = () => {};
@@ -5510,6 +5515,9 @@ export struct StoryPage {
       InAppPipManager.close();
     }
     AudioPlayerManager.shared().pauseForVideoPlayerEntry();
+    if (this.param.fromPlayerDetail !== true) {
+      AvPlayerController.silenceActiveOwnerOnNewPlayerEntry(null);
+    }
     if (!this.heroActive || this.heroMode !== STORY_HERO_MODE_CARD) {
       SafeArea.enterDarkSurface(this.darkBarToken);
     }
@@ -9743,6 +9751,16 @@ export struct StoryPage {
             const fgTask: Promise<void> = rebuiltVideoOnShown
               ? Promise.resolve()
               : ctrl.handleForegroundReturn(liveSidNow);
+            const shouldResumeStoryNavReturn: boolean = this.resumeActiveOnNavReturn && fsReturn === null;
+            this.resumeActiveOnNavReturn = false;
+            if (shouldResumeStoryNavReturn && active !== null && !this.pageDisposed && !ctrl.isUserPaused() &&
+              !ctrl.isEffectiveUiPlaying()) {
+              active.wantPlay = true;
+              ctrl.setAvSessionEnabled(true);
+              if (!ctrl.play()) {
+                this.activateSlide(this.currentIndex, true);
+              }
+            }
             void fgTask.then(() => {
               if (this.pageDisposed || !this.pageActive || active === null || fsReturn === null) {
                 return;
@@ -9932,7 +9950,51 @@ export struct StoryPage {
       this.pendingAdvanceAfterDislikeIdx = -1;
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
-      this.silenceAllSlots(false);
+      const coveringStoryChild: string = !this.willDisappearPending
+        ? resolveCoveringChildRouteName(this.stack.getAllPathName(), this.ownStackIndex, 'story')
+        : '';
+      const activeForCover: StoryPlayerSlot | null = this.activeSlot();
+      const storyCoverAct: 'pause_and_resume_on_return' | 'keep_playing' | 'pause_no_resume' = activeForCover !== null
+        ? resolveStorySubRouteCoverAction(
+          PrefsStore.settings().playerSubRoutePlayMode,
+          coveringStoryChild,
+          this.isPlaying || activeForCover.ctrl.isActivelyPlayingOrResuming(),
+          activeForCover.ctrl.isUserPaused()
+        )
+        : 'pause_no_resume';
+      if (storyCoverAct === 'keep_playing' && activeForCover !== null) {
+        this.resumeActiveOnNavReturn = false;
+        this.slots.forEach((slot: StoryPlayerSlot) => {
+          if (slot === activeForCover) {
+            return;
+          }
+          slot.wantPlay = false;
+          slot.ctrl.setAvSessionEnabled(false);
+          slot.ctrl.silenceAndPauseNow(false);
+          if (slot.loadState === 'playing') {
+            slot.loadState = 'paused';
+          }
+        });
+      } else if (storyCoverAct === 'pause_and_resume_on_return' && activeForCover !== null) {
+        this.resumeActiveOnNavReturn = true;
+        this.slots.forEach((slot: StoryPlayerSlot) => {
+          if (slot.vrCtrl !== null) { slot.vrCtrl.setPaused(true); }
+          if (slot.colorCtrl !== null) { slot.colorCtrl.setPaused(true); }
+          if (slot === activeForCover) {
+            slot.wantPlay = false;
+            slot.ctrl.pauseForNavigationCover();
+            if (slot.loadState === 'playing') { slot.loadState = 'paused'; }
+          } else {
+            slot.wantPlay = false;
+            slot.ctrl.setAvSessionEnabled(false);
+            slot.ctrl.silenceAndPauseNow(false);
+            if (slot.loadState === 'playing') { slot.loadState = 'paused'; }
+          }
+        });
+      } else {
+        this.resumeActiveOnNavReturn = false;
+        this.silenceAllSlots(false);
+      }
     })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

@@ -587,10 +587,12 @@ export function resolveLiveFsTopPad(
   isFullscreen: boolean,
   isLandscapeFs: boolean,
   topInset: number,
-  layout: PlayerControlLayoutConfig
+  layout: PlayerControlLayoutConfig,
+  isWideSplit: boolean = false
 ): number {
+  const safeTopInset: number = Number.isFinite(topInset) && topInset > 0 ? Math.ceil(topInset) : 0;
   if (!isFullscreen) {
-    return 6;
+    return isWideSplit ? Math.max(6, safeTopInset + 6) : 6;
   }
   if (isLandscapeFs) {
     return layout.fsTopBarPadVp >= 0
@@ -603,7 +605,7 @@ export function resolveLiveFsTopPad(
     PORTRAIT_FS_TOP_OFFSET_MAX,
     0
   );
-  return Math.max(4, topInset + 6 + offset);
+  return Math.max(4, safeTopInset + 6 + offset);
 }
 
 export interface FsStatusResolvedPlacement {

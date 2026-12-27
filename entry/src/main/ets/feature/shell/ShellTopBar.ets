@@ -40,11 +40,15 @@ import { StoryRouteParam } from '../../common/Types';
 import { DynamicUnreadCoordinator } from '../dynamic/DynamicUnreadCoordinator';
 import {
   DEFAULT_HOME_TABS_KEY,
+  HOME_TAB_ZONE,
   HomeTabId,
   HomeTopCapsuleLayout,
+  OFFICIAL_ZONE_CATALOG,
   homeTabHasSubBar,
   homeTabLabel,
+  isBangumiStyleHomeTab,
   parseHomeTabsKey,
+  pgcSeasonLabel,
   resolveEffectiveHomeTab,
   resolveHomeTopCapsuleLayout
 } from '../home/HomeTabsConfig';
@@ -88,6 +92,19 @@ const LIVE_AREAS: SegmentOption[] = [
   { id: '9', label: '虚拟' },
   { id: '5', label: '电台' }
 ];
+
+function buildZoneSubTabs(): SegmentOption[] {
+  const out: SegmentOption[] = [{ id: '0', label: '全部分区' }];
+  for (let i = 0; i < OFFICIAL_ZONE_CATALOG.length; i++) {
+    out.push({
+      id: String(OFFICIAL_ZONE_CATALOG[i].tid),
+      label: OFFICIAL_ZONE_CATALOG[i].label
+    });
+  }
+  return out;
+}
+
+const ZONE_SUB_TABS: SegmentOption[] = buildZoneSubTabs();
 
 const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
@@ -218,6 +235,7 @@ export struct ShellTopBar {
   @StorageLink('homeBangumiType') homeBangumiType: number = 1;
   @StorageLink('homeRankRid') homeRankRid: number = 0;
   @StorageLink('homeLiveAreaId') homeLiveAreaId: number = 0;
+  @StorageLink('homeZoneTid') homeZoneTid: number = 0;
   @StorageLink('homeLayout') homeLayout: string = 'grid2';
 
   // 动态状态同步
@@ -606,6 +624,11 @@ export struct ShellTopBar {
   }
 
   private homeTopCapsuleLayout(): HomeTopCapsuleLayout {
+    const ids: HomeTabId[] = this.enabledHomeTabIds();
+    const labels: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      labels.push(homeTabLabel(ids[i]));
+    }
     return resolveHomeTopCapsuleLayout({
       winWidthVp: this.winWidthVp,
       pagePadVp: resolvePagePad(this.winWidthVp),
@@ -613,9 +636,34 @@ export struct ShellTopBar {
       btnSizeVp: this.homeTopBtnSize(),
       btnGapVp: this.homeTopBtnGap(),
       extraBtnCount: this.topBarCustomItemsForTab(0).length,
-      tabCount: this.enabledHomeTabIds().length,
-      mdBreakpointVp: BREAKPOINT_MD_END
+      tabCount: ids.length,
+      mdBreakpointVp: BREAKPOINT_MD_END,
+      tabLabels: labels
     });
+  }
+
+  private zoneSubOptions(): SegmentOption[] {
+    if (this.homeZoneTid < 0) {
+      const out: SegmentOption[] = [
+        ZONE_SUB_TABS[0],
+        { id: String(this.homeZoneTid), label: pgcSeasonLabel(-this.homeZoneTid) }
+      ];
+      for (let i = 1; i < ZONE_SUB_TABS.length; i++) {
+        out.push(ZONE_SUB_TABS[i]);
+      }
+      return out;
+    }
+    return ZONE_SUB_TABS;
+  }
+
+  private shouldShowHomeLayoutSwitch(): boolean {
+    if (isBangumiStyleHomeTab(this.homeActiveTab)) {
+      return false;
+    }
+    if (this.homeActiveTab === HOME_TAB_ZONE && this.homeZoneTid <= 0) {
+      return false;
+    }
+    return true;
   }
 
   private homeTopCapsuleWidth(): number {
@@ -764,7 +812,7 @@ export struct ShellTopBar {
         // 右上角独立悬浮操作组（切列按钮 + 顶栏自定义扩展入口 + 隐藏「我的」时的兜底设置按钮）
         Row({ space: this.homeTopBtnGap() }) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.homeActiveTab !== 'bangumi') {
+            if (this.shouldShowHomeLayoutSwitch()) {
               GlassSymbolButton({
                 symbol: this.colIconRes(),
                 label: '切换列数',
@@ -877,6 +925,27 @@ export struct ShellTopBar {
               }
             })
           }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
+        }
+        if (this.homeActiveTab === HOME_TAB_ZONE) {
+          Row() {
+            SlidingSegment({
+              options: this.zoneSubOptions(),
+              selected: String(this.homeZoneTid),
+              compact: true,
+              floatingGlass: true,
+              scrollable: true,
+              onSelect: (id: string) => {
+                const nextNum: number = Number(id);
+                if (Number.isFinite(nextNum) && this.homeZoneTid !== nextNum) {
+                  this.homeZoneTid = nextNum;
+                }
+              }
+            })
+          }
+          .id('shell_home_zone_sub_bar')
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
           .transition(TransitionEffect.OPACITY.animation(Motion.fadeOpts(160, this.animationSpeed)))
