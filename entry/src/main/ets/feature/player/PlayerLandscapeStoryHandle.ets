@@ -10,8 +10,8 @@ import {
 import { PORTRAIT_EXPAND_HANDLE_HEIGHT_VP } from './PlayerPortraitExpandRules';
 
 /**
- * 横屏视频普通播放信息区顶缘「下拉进入竖屏观看」轻量化拉手按钮（#631 x #582）：
- * - 与竖屏视频下拉放大拉手（PlayerPortraitExpandHandle）保持完全一致的 16vp 轻量化视觉语法与圆角顶缘，
+ * 横屏视频普通播放信息区顶缘「下拉进入竖屏观看」轻量化拉手按钮（#631 x #582 x #751）：
+ * - 与竖屏视频下拉放大拉手（PlayerPortraitExpandHandle）保持完全一致的 16vp 轻量化视觉语法与平直顶缘，
  *   无需开启 Story 自动模式，也不与顶栏「竖屏刷」按钮互斥，控条自动隐藏后依然常驻可触发；
  * - 支持两种自然操作：轻点直接进入 Story 竖屏观看，或按住下拉越过阈值松手进入（拉回取消），
  *   下拉过程复用视频舞台中区 HUD 反馈与线性马达触感确认，浅色/深色/OLED 纯黑均清晰可辨。

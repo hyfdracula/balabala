@@ -7,7 +7,11 @@
  * - 控条显现下推轨道起点时，优先保留用户配置的弹幕显示区域厚度（受底部安全下界保护），避免轻触屏幕唤出控条瞬间误删已有轨道弹幕。
  */
 
+export const DANMAKU_AVOID_TOP_CONTROLS_DEFAULT: boolean = false;
+
 export interface PlayerDanmakuTopAvoidInput {
+  /** 是否启用「唤出顶部控制栏时弹幕下移避让」（未传默认 true 保持底层几何直调兼容；业务侧默认传 false 遵守新旧体验并存） */
+  enabled?: boolean;
   /** 顶栏控件当前是否处于可见态（`controlsVisible && !screenLocked && !videoCollapsed`） */
   controlsVisible: boolean;
   /** 视频舞台逻辑高度（vp） */
@@ -23,6 +27,8 @@ export interface PlayerDanmakuTopAvoidInput {
 }
 
 export interface LiveDanmakuTopAvoidInput {
+  /** 是否启用「唤出顶部控制栏时弹幕下移避让」（未传默认 true；业务侧默认传 false） */
+  enabled?: boolean;
   /** 直播顶栏控件当前是否处于可见态（`controlsVisible && !screenLocked`） */
   controlsVisible: boolean;
   /** 直播舞台逻辑高度（vp） */
@@ -33,6 +39,55 @@ export interface LiveDanmakuTopAvoidInput {
   topBarPadTopVp: number;
   /** 直播顶栏主按钮行高（`LiveControlMetrics.btnSize`，vp） */
   topBarBtnSizeVp: number;
+}
+
+/** 统一判定当前帧是否应触发弹幕顶部控制栏避让（默认关闭以保持稳定贴顶显示，避免随控条显隐上下跳动）。 */
+export function shouldAvoidTopControlsOnDanmaku(
+  enabled: boolean | undefined,
+  controlsVisible: boolean
+): boolean {
+  return enabled !== false && controlsVisible;
+}
+
+/** 弹幕显示区域占比简短文案（零 SDK 依赖，与设置面板及工具箱共用单一口径）。 */
+export function formatDanmakuAreaLabel(ratio: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    return '跟随全局';
+  }
+  if (ratio <= 0.2) {
+    return '1/6 屏';
+  }
+  if (ratio <= 0.29) {
+    return '1/4 屏';
+  }
+  if (ratio <= 0.42) {
+    return '1/3 屏';
+  }
+  if (ratio <= 0.62) {
+    return '半屏';
+  }
+  if (ratio <= 0.88) {
+    return '3/4 屏';
+  }
+  return '满屏';
+}
+
+/** 生成弹幕快捷入口与设置摘要文案（兼顾点播与直播独立区域，并体现避让顶栏开关状态）。 */
+export function formatDanmakuPositionSummary(
+  danmakuOn: boolean,
+  areaRatio: number,
+  avoidTopControls: boolean,
+  isLive: boolean = false,
+  liveAreaRatio: number = 0
+): string {
+  if (!danmakuOn) {
+    return '已关闭';
+  }
+  const effectiveArea: number = (isLive && Number.isFinite(liveAreaRatio) && liveAreaRatio > 0)
+    ? liveAreaRatio
+    : areaRatio;
+  const areaLabel: string = formatDanmakuAreaLabel(effectiveArea);
+  return avoidTopControls ? (areaLabel + ' · 避顶栏') : areaLabel;
 }
 
 export interface DanmakuVerticalBand {
@@ -73,7 +128,7 @@ function clampTopControlsAvoidToCanvas(
  * - 自动扣除画布外层已应用的 `danmakuTopSafePadVp`（状态栏 / 宽居中刘海），避免宽屏分栏与竖屏全屏重复叠加顶距。
  */
 export function resolvePlayerDanmakuTopControlsAvoid(input: PlayerDanmakuTopAvoidInput): number {
-  if (!input.controlsVisible) {
+  if (!shouldAvoidTopControlsOnDanmaku(input.enabled, input.controlsVisible)) {
     return 0;
   }
   const safeStageH: number = Number.isFinite(input.stageH) && input.stageH > 0 ? input.stageH : 0;
@@ -103,7 +158,7 @@ export function resolvePlayerDanmakuTopControlsAvoid(input: PlayerDanmakuTopAvoi
  * - 隐藏控条或锁屏态严格返回 0。
  */
 export function resolveLiveDanmakuTopControlsAvoid(input: LiveDanmakuTopAvoidInput): number {
-  if (!input.controlsVisible) {
+  if (!shouldAvoidTopControlsOnDanmaku(input.enabled, input.controlsVisible)) {
     return 0;
   }
   const safeStageH: number = Number.isFinite(input.stageH) && input.stageH > 0 ? input.stageH : 0;

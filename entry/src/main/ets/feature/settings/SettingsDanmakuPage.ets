@@ -1074,12 +1074,25 @@ export struct SettingsDanmakuPage {
               SettingsLinkRow({
                 icon: $r('sys.symbol.rectangle_split_2x1'),
                 title: '弹幕显示区域',
+                subtitle: '控制弹幕在画面顶部占用的高度范围（1/6 屏 ~ 满屏）',
                 valueText: danmakuAreaShortLabel(this.cfg.danmakuArea),
                 showArrow: false,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_dm_display', 200),
                 onTap: () => { this.openSheet('area'); }
               })
+                .id('settings_danmaku_area_row')
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.align_top'),
+                title: '弹幕避让顶部控制栏',
+                subtitle: '默认关闭，弹幕固定按显示区域与顶部边距停留在顶部；开启后唤出顶栏时自动下移防文字重叠',
+                isOn: this.cfg.danmakuAvoidTopControls,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('c_dm_display', 200),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuAvoidTopControls = v; }); }
+              })
+                .id('settings_danmaku_avoid_top_controls_toggle')
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsLinkRow({
@@ -1161,25 +1174,25 @@ export struct SettingsDanmakuPage {
                     this.save((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
                   })
 
-                if (!this.simpleSettingsMode) {
-                  Row({ space: 8 }) {
-                    VividSpinIcon({
-                      symbol: $r('sys.symbol.align_top'),
-                      entered: this.entered,
-                      cardDelay: this.cardDelayOf('c_dm_display', 200),
-                      glyphSize: 20,
-                      slotSize: 22
-                    })
-                    Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                    Blank()
-                    Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                  }.width('100%').alignItems(VerticalAlign.Center)
-                  Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
-                    .selectedColor(Tokens.accent)
-                    .onChange((v: number) => {
-                      this.save((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
-                    })
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.align_top'),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_dm_display', 200),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
+                  Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                }.width('100%').alignItems(VerticalAlign.Center)
+                Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
+                  })
 
+                if (!this.simpleSettingsMode) {
                   if (this.cfg.danmakuStrokeStyle !== 'none') {
                     Row({ space: 8 }) {
                       VividSpinIcon({

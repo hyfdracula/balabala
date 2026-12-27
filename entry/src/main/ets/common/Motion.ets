@@ -272,6 +272,10 @@ export class Motion {
   static readonly sheetSpringBalanced: ICurve = curves.springMotion(0.32, 0.88);
   static readonly sheetSpringElegant: ICurve = curves.springMotion(0.56, 0.86);
   static readonly sheetSpringFast: ICurve = curves.springMotion(0.17, 0.92);
+  /** 贴边侧栏滑入专用临界阻尼物理弹簧（与 Story 评论抽屉同响应节拍 0.32/0.56/0.17，高阻尼杜绝右缘过冲露黑缝） */
+  static readonly sideDrawerSpringBalanced: ICurve = curves.springMotion(0.32, 0.96);
+  static readonly sideDrawerSpringElegant: ICurve = curves.springMotion(0.56, 0.95);
+  static readonly sideDrawerSpringFast: ICurve = curves.springMotion(0.17, 0.97);
   static readonly parallaxSpringBalanced: ICurve = curves.springMotion(0.38, 0.90);
   static readonly parallaxSpringElegant: ICurve = curves.springMotion(0.66, 0.88);
   static readonly parallaxSpringFast: ICurve = curves.springMotion(0.20, 0.92);
@@ -559,6 +563,17 @@ export class Motion {
       return Motion.sheetSpringFast;
     }
     return Motion.sheetSpringBalanced;
+  }
+
+  private static sideDrawerCurveFor(speed?: string): ICurve {
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (s === ANIM_SPEED_ELEGANT) {
+      return Motion.sideDrawerSpringElegant;
+    }
+    if (s === ANIM_SPEED_FAST) {
+      return Motion.sideDrawerSpringFast;
+    }
+    return Motion.sideDrawerSpringBalanced;
   }
 
   private static parallaxCurveFor(speed?: string): ICurve {
@@ -1377,6 +1392,25 @@ export class Motion {
     const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
     return {
       duration: Motion.scaleDuration(flagship ? 250 : 200, s, 75),
+      curve: Motion.smoothDecelFor(s),
+      expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+      onFinish: onFinish
+    };
+  }
+
+  /** 贴边全屏侧栏（如横屏全屏评论抽屉）滑入展开动效（与 Story 评论同响应节拍 + 临界阻尼零露边 + 三档速度联动） */
+  static sideDrawerOpenAnim(mode?: string, speed?: string, onFinish?: () => void): AnimateParam {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const s: string = speed !== undefined ? Motion.normalizeAnimSpeed(speed) : Motion.currentAnimSpeed();
+    if (flagship) {
+      return {
+        curve: Motion.sideDrawerCurveFor(s),
+        expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
+        onFinish: onFinish
+      };
+    }
+    return {
+      duration: Motion.scaleDuration(220, s, 80),
       curve: Motion.smoothDecelFor(s),
       expectedFrameRateRange: Motion.HIGH_PRIORITY_FPS,
       onFinish: onFinish

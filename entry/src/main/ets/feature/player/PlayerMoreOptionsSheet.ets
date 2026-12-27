@@ -59,6 +59,7 @@ import {
   sleepPresetLabel
 } from '../../core/player/SleepTimerRules';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { formatDanmakuPositionSummary } from '../../core/danmaku/DanmakuTopAvoidRules';
 import {
   formatAspectToolboxStatusHint,
   PLAYER_NON_FS_FILL_ADAPTIVE_DEFAULT,
@@ -348,6 +349,7 @@ export struct PlayerMoreOptionsSheetView {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('danmakuRev') danmakuRev: number = 0;
   @StorageLink('playbackRev') playbackRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_ACTION_BAR_KEY) actionBarKey: string = '';
   @StorageLink(StorageKeys.PLAYER_TOAST_HINTS_ON) playerToastHintsOn: boolean = PLAYER_TOAST_HINTS_DEFAULT;
@@ -359,6 +361,23 @@ export struct PlayerMoreOptionsSheetView {
   private currentPlayerLayout(): PlayerControlLayoutConfig {
     const revGuard: number = this.playbackRev;
     return revGuard >= 0 ? PrefsStore.settings().playerLayout : PrefsStore.settings().playerLayout;
+  }
+
+  private currentDanmakuQuickStatus(): string {
+    const revGuard: number = this.danmakuRev;
+    const cfg: AppSettings = revGuard >= 0 ? PrefsStore.settings() : PrefsStore.settings();
+    return formatDanmakuPositionSummary(
+      cfg.danmakuOn,
+      cfg.danmakuArea,
+      cfg.danmakuAvoidTopControls,
+      this.isLive,
+      cfg.danmakuLiveArea
+    );
+  }
+
+  private isDanmakuQuickActive(): boolean {
+    const revGuard: number = this.danmakuRev;
+    return revGuard >= 0 ? PrefsStore.settings().danmakuOn : PrefsStore.settings().danmakuOn;
   }
 
   private isFsScaleIndependent(): boolean {
@@ -783,6 +802,54 @@ export struct PlayerMoreOptionsSheetView {
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.message_fill'))
+            .fontSize(15)
+            .fontColor([this.isDanmakuQuickActive() ? Tokens.accent : Tokens.dim])
+            .flexShrink(0)
+          Text('弹幕设置')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .flexShrink(0)
+          Text('区域 / 位置 / 样式 / 屏蔽')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Row({ space: 2 }) {
+            Text(this.currentDanmakuQuickStatus())
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isDanmakuQuickActive() ? Tokens.accent : Tokens.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(11.5)
+              .fontColor([Tokens.dim2])
+              .flexShrink(0)
+          }
+          .padding({ left: 8, right: 6, top: 4.5, bottom: 4.5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+        }
+        .id(this.isLive ? 'live_more_dm_quick_card' : 'player_more_dm_quick_card')
+        .accessibilityText('弹幕设置')
+        .width('100%')
+        .padding({ left: 11, right: 8, top: 9, bottom: 9 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface)
+        .border({ width: 0.5, color: Tokens.lineSoft })
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+        .onClick(() => {
+          this.onOpenDmSettings();
+        })
 
         if (!this.isLive) {
           Column({ space: 7 }) {
@@ -1248,13 +1315,14 @@ export struct PlayerMoreOptionsSheetView {
           })
           .id(this.isLive ? 'live_more_lock_tile' : 'player_more_lock_tile')
           PlayerMoreToolTile({
-            sym: $r('sys.symbol.gearshape'),
+            sym: $r('sys.symbol.message_fill'),
             label: '弹幕设置',
             active: false,
             onTap: () => {
               this.onOpenDmSettings();
             }
           })
+          .id(this.isLive ? 'live_more_dm_settings_tile' : 'player_more_dm_settings_tile')
           PlayerMoreToolTile({
             sym: $r('sys.symbol.slider_horizontal_2'),
             label: '大小与位置',

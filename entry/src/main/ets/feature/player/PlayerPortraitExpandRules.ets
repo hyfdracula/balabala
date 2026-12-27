@@ -648,13 +648,14 @@ export interface ExplicitVideoTransformAnimInput {
   portraitExpandCompositing: boolean;
   navPushTransitionActive: boolean;
   videoCollapseCompositing?: boolean;
+  fsCommentCompositing?: boolean;
 }
 
 /**
  * 判定离散视频缩放/复位/镜像变换是否应播放显式弹簧动画（#692 x #705 x #698）：
  * - 严禁对 `XComponent`/`ColorSurfaceView` 挂载隐式 `.animation(...)`，改由本纯规则显式门控，
- *   同时在竖屏半屏合成（`portraitExpandCompositing`）与视频收起/展开合成（`videoCollapseCompositing`）期禁用，
- *   彻底杜绝布局提交瞬间触发额外缩放回弹闪屏。
+ *   同时在竖屏半屏合成（`portraitExpandCompositing`）、视频收起/展开合成（`videoCollapseCompositing`）
+ *   与横屏评论抽屉合成（`fsCommentCompositing`）期禁用，彻底杜绝布局提交瞬间触发额外缩放回弹闪屏。
  */
 export function shouldAnimateExplicitVideoTransform(input: ExplicitVideoTransformAnimInput): boolean {
   return !input.reduceMotion &&
@@ -662,6 +663,7 @@ export function shouldAnimateExplicitVideoTransform(input: ExplicitVideoTransfor
     !input.orientationTransitioning &&
     !input.portraitExpandCompositing &&
     input.videoCollapseCompositing !== true &&
+    input.fsCommentCompositing !== true &&
     !input.navPushTransitionActive;
 }
 

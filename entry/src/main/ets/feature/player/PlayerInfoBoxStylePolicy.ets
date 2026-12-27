@@ -497,6 +497,35 @@ export function resolvePlayerPanelUsesSurfaceBg(
   return isContinuousPlayerInfoBox(rawStyle) && !themeDark;
 }
 
+/** 播放页主信息面板（视频下方简介 / 评论 / 推荐 / AI / 离线列表区）外框顶边形态策略 */
+export interface PlayerInfoPanelShellChrome {
+  /** 面板顶部圆角（vp）：统一为 0vp 平直边界，与直播间页交界一致（#751） */
+  topRadiusVp: number;
+  /** 外层宿主是否需要黑色凹角垫底（仅顶角存在圆角切角时才需 #000000 补角） */
+  useBlackCornerBackdrop: boolean;
+}
+
+/** 播放页主信息面板默认顶部圆角常量（vp）：0vp 平直边界，与直播间页统一 */
+export const PLAYER_INFO_PANEL_TOP_RADIUS_VP: number = 0;
+
+/**
+ * 结算视频播放页下方主信息面板外框顶边圆角与外层垫底策略（#751 x #717）：
+ * - 无论默认「圆角卡片式」或「官方接续式」、无论是否挂载顶部下拉拉手（竖屏放大 / 横屏进 Story）、
+ *   无论是否处于纯 GPU 拖拽合成态，均与直播间页（LivePlayerPage）统一为 0vp 平直边界；
+ * - 同步取消外层宿主冗余 `#000000` 凹角黑底，消除交界处黑色仿 R 缺口及淡隐重绘开销；
+ * - 顶部 16vp 轻量化下拉拉手（PlayerPortraitExpandHandle / PlayerLandscapeStoryHandle）的挂载与交互完整保留。
+ */
+export function resolvePlayerInfoPanelShellChrome(
+  _rawStyle: string | undefined | null,
+  _hasTopHandle: boolean,
+  _stageGpuCompositing: boolean
+): PlayerInfoPanelShellChrome {
+  return {
+    topRadiusVp: PLAYER_INFO_PANEL_TOP_RADIUS_VP,
+    useBlackCornerBackdrop: false
+  };
+}
+
 /**
  * 结算播放页主评论区最终布局指标（正交叠加展示样式 + 四档间距密度）：
  * - `'card'` 模式 100% 透传 `resolvePlayerCommentSpacing` 原始数值，零漂移；

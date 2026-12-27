@@ -345,6 +345,7 @@ import {
   DanmakuFontManager,
   normalizeDanmakuFontFamily
 } from '../danmaku/DanmakuFontManager';
+import { DANMAKU_AVOID_TOP_CONTROLS_DEFAULT } from '../danmaku/DanmakuTopAvoidRules';
 import {
   LiveEmoteUsageEntry,
   parseLiveEmoteUsageJson,
@@ -1026,6 +1027,7 @@ export interface AppSettings extends DockCustomSnapshot {
   danmakuCustomFontPath: string; // 沙箱 danmaku_fonts/ 下导入的自定义字体文件名
   danmakuCustomFontName: string; // 自定义弹幕字体展示名
   danmakuTopMargin: number; // 顶部起始边距（0–48 vp，默认 2）
+  danmakuAvoidTopControls: boolean; // 唤出顶部控制栏时弹幕自动下移避让（默认关闭，保持弹幕固定在顶部不随控条显隐跳动）
   danmakuDensity: string; // 'sparse' | 'balanced' | 'dense' | 'unlimited'
   danmakuMinWeight: number; // 智能权重屏蔽等级（0 关闭 ~ 10 严格）
   danmakuAdaptiveSize: boolean; // 小窗/全屏/平板自适应基准字号
@@ -1456,6 +1458,7 @@ export function defaultAppSettings(): AppSettings {
     danmakuCustomFontPath: '',
     danmakuCustomFontName: '',
     danmakuTopMargin: 2,
+    danmakuAvoidTopControls: DANMAKU_AVOID_TOP_CONTROLS_DEFAULT,
     danmakuDensity: 'balanced',
     danmakuMinWeight: 0,
     danmakuAdaptiveSize: true,
@@ -2738,6 +2741,7 @@ export class PrefsStore {
           out.danmakuFontFamily = DANMAKU_FONT_DEFAULT;
         }
         out.danmakuTopMargin = Math.max(0, Math.min(48, Math.round(mergeNum('danmakuTopMargin', def.danmakuTopMargin))));
+        out.danmakuAvoidTopControls = mergeBool('danmakuAvoidTopControls', def.danmakuAvoidTopControls);
         const rawDensity: string = mergeStr('danmakuDensity', def.danmakuDensity);
         out.danmakuDensity = (rawDensity === 'sparse' || rawDensity === 'balanced' ||
           rawDensity === 'dense' || rawDensity === 'unlimited') ? rawDensity : def.danmakuDensity;

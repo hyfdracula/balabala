@@ -1773,6 +1773,7 @@ export struct LivePlayerPage {
   /** 直播顶栏控件可见时的弹幕画布顶部动态避让高度（vp），防密集弹幕与顶栏工具重叠 */
   private danmakuTopControlsAvoidVp(): number {
     return resolveLiveDanmakuTopControlsAvoid({
+      enabled: this.dmPrefs.avoidTopControls,
       controlsVisible: this.controlsVisible && !this.screenLocked,
       stageH: this.effectiveStageH(),
       danmakuTopSafePadVp: this.danmakuTopSafePad(),

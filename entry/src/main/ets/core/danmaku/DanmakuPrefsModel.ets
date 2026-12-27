@@ -17,6 +17,7 @@ export interface DanmakuPrefsSnapshot {
   fontWeight: string;
   fontFamily: string;
   topMargin: number;
+  avoidTopControls: boolean;
   density: string;
   minWeight: number;
   adaptiveSize: boolean;
@@ -51,6 +52,7 @@ export function danmakuPrefsFromSettings(cfg: AppSettings): DanmakuPrefsSnapshot
     fontWeight: cfg.danmakuFontWeight,
     fontFamily: cfg.danmakuFontFamily,
     topMargin: cfg.danmakuTopMargin,
+    avoidTopControls: cfg.danmakuAvoidTopControls,
     density: cfg.danmakuDensity,
     minWeight: cfg.danmakuMinWeight,
     adaptiveSize: cfg.danmakuAdaptiveSize,
@@ -88,6 +90,7 @@ export function danmakuPrefsEqual(a: DanmakuPrefsSnapshot, b: DanmakuPrefsSnapsh
     a.fontWeight !== b.fontWeight ||
     a.fontFamily !== b.fontFamily ||
     a.topMargin !== b.topMargin ||
+    a.avoidTopControls !== b.avoidTopControls ||
     a.density !== b.density ||
     a.minWeight !== b.minWeight ||
     a.adaptiveSize !== b.adaptiveSize ||
@@ -139,6 +142,7 @@ export function danmakuClonePrefs(
     fontWeight: base.fontWeight,
     fontFamily: base.fontFamily,
     topMargin: base.topMargin,
+    avoidTopControls: base.avoidTopControls,
     density: base.density,
     minWeight: base.minWeight,
     adaptiveSize: base.adaptiveSize,
@@ -171,6 +175,7 @@ export function danmakuWritePrefsToSettings(
   cfg.danmakuOpacity = snap.opacity;
   cfg.danmakuFontScale = snap.fontScale;
   cfg.danmakuArea = snap.area;
+  cfg.danmakuAvoidTopControls = snap.avoidTopControls;
   cfg.danmakuSpeed = snap.speed;
   cfg.danmakuLineHeight = snap.lineHeight;
   cfg.danmakuBlockScroll = snap.blockScroll;

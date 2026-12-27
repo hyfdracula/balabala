@@ -3,6 +3,10 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  FS_COMMENT_RIM_SHADOW_OFFSET_X_VP,
+  FS_COMMENT_RIM_SHADOW_RADIUS_VP
+} from './PlayerFsCommentMotion';
 import { resolvePlayerPanelUsesSurfaceBg } from './PlayerInfoBoxStylePolicy';
 
 /**
@@ -18,6 +22,9 @@ export struct PlayerFsCommentDrawer {
   @Prop rightSafePad: number = 0;
   @Prop topSafePad: number = 12;
   @Prop pal: ThemePalette = currentThemePalette();
+  @Prop bodyTranslateX: number = 0;
+  @Prop bodyOpacity: number = 1;
+  @Prop showRimShadow: boolean = false;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
   @StorageLink('themeDark') themeDark: boolean = false;
   onClose: () => void = () => {};
@@ -80,6 +87,8 @@ export struct PlayerFsCommentDrawer {
       .width('100%')
       .layoutWeight(1)
       .padding({ right: this.rightSafePad > 0 ? Math.min(18, Math.round(this.rightSafePad * 0.6)) : 0 })
+      .translate({ x: this.bodyTranslateX })
+      .opacity(this.bodyOpacity)
       .clip(true)
     }
     .id('player_fs_comment_drawer')
@@ -87,6 +96,9 @@ export struct PlayerFsCommentDrawer {
     .height('100%')
     .backgroundColor(resolvePlayerPanelUsesSurfaceBg(this.playerInfoBoxStyle, this.themeDark) ? this.pal.surface : this.pal.bg)
     .border({ width: { left: 0.5 }, color: this.pal.lineSoft })
+    .shadow(this.showRimShadow
+      ? { radius: FS_COMMENT_RIM_SHADOW_RADIUS_VP, color: '#40000000', offsetX: FS_COMMENT_RIM_SHADOW_OFFSET_X_VP, offsetY: 0 }
+      : undefined)
     .clip(true)
     .onClick(() => {})
   }

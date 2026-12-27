@@ -117,6 +117,7 @@ export function resetDanmakuDefaultsTo(cfg: AppSettings): void {
   cfg.danmakuFontWeight = def.danmakuFontWeight;
   cfg.danmakuFontFamily = def.danmakuFontFamily;
   cfg.danmakuTopMargin = def.danmakuTopMargin;
+  cfg.danmakuAvoidTopControls = def.danmakuAvoidTopControls;
   cfg.danmakuDensity = def.danmakuDensity;
   cfg.danmakuMinWeight = def.danmakuMinWeight;
   cfg.danmakuAdaptiveSize = def.danmakuAdaptiveSize;

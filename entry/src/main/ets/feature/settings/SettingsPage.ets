@@ -51,6 +51,7 @@ import {
   gesturePresetDisplayName,
   PrefsStore
 } from '../../core/storage/PrefsStore';
+import { formatDanmakuPositionSummary } from '../../core/danmaku/DanmakuTopAvoidRules';
 import {
   formatDefaultCacheQualitySettingValue,
   normalizeDefaultCacheQuality,
@@ -1430,6 +1431,19 @@ export struct SettingsPage {
                 })
                   .id('settings_guide_quality_row')
                 SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.message_fill'),
+                  title: '弹幕显示位置与样式设置',
+                  subtitle: '调节弹幕显示区域、顶部边距、是否避让顶栏、字号与屏蔽词',
+                  valueText: formatDanmakuPositionSummary(this.cfg.danmakuOn, this.cfg.danmakuArea, this.cfg.danmakuAvoidTopControls),
+                  onTap: () => {
+                    this.searchAutoFocus = false;
+                    this.stopSearchEditing();
+                    this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('dm_display'));
+                  }
+                })
+                  .id('settings_guide_danmaku_row')
+                SettingsDivider()
                 SettingsSplitToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '简洁模式（精简设置项）',
@@ -1739,8 +1753,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.message_fill'),
                       title: '弹幕与字幕',
                       subtitle: this.simpleSettingsMode
-                        ? '弹幕开关、显示区域、字号与字幕基础样式'
-                        : '弹幕样式、高能进度条、Pakku、屏蔽词与双语字幕',
+                        ? '弹幕开关、显示位置与区域、避让顶栏、字号与字幕基础样式'
+                        : '弹幕显示位置与区域、避让顶栏、样式、高能进度条、Pakku 与双语字幕',
                       valueText: this.cfg.danmakuOn ? '弹幕开' : '弹幕关',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),

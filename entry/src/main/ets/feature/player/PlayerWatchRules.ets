@@ -345,10 +345,10 @@ export function playerShouldShowDualSplitResizeHandle(input: DualSplitResizeHand
 }
 
 /**
- * 竖屏视频信息区顶部下拉放大拉手是否应保持结构挂载（含 14vp 圆角顶缘与 16vp 占位）：
- * - 该结果直接驱动信息区外框 `borderRadius: { topLeft: 14, topRight: 14 }`、16vp 顶部拉手占位与顶栏内边距；
+ * 竖屏视频信息区顶部下拉放大拉手是否应保持结构挂载（含 16vp 顶部拉手占位）：
+ * - 该结果直接驱动 16vp 顶部拉手占位与顶栏内边距（信息区顶缘统一采用 0vp 平直边界，见 #751）；
  * - 严禁在 `windowRotating` / `orientationTransitioning` / `heroActive` 过渡帧临时卸载，否则进退横屏全屏与
- *   Hero 转场瞬间会把圆角卡片拍平为直角矩形并造成 16vp 纵向跳变；过渡期仅通过 `playerCanInteractPanelTopHandle`
+ *   Hero 转场瞬间会造成 16vp 纵向跳变；过渡期仅通过 `playerCanInteractPanelTopHandle`
  *   锁闭触控交互，保持面板几何 100% 冻结不变形（#707）。
  */
 export function playerShouldShowPortraitExpandHandle(input: PortraitExpandHandleVisibleInput): boolean {

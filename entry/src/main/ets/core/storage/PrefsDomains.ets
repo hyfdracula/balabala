@@ -72,6 +72,7 @@ const DANMAKU_FIELDS: Set<string> = new Set<string>([
   'danmakuCustomFontPath',
   'danmakuCustomFontName',
   'danmakuTopMargin',
+  'danmakuAvoidTopControls',
   'danmakuDensity',
   'danmakuMinWeight',
   'danmakuAdaptiveSize',

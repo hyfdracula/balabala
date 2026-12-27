@@ -647,9 +647,9 @@ export struct DanmakuQuickPanel {
             }.width('100%')
           }.width('100%')
 
-          // 3. 显示区域 + 顶部起始位置
+          // 3. 显示区域 + 顶部起始位置 + 顶栏避让开关
           Column({ space: 8 }) {
-            Text(this.isLive && this.cfg.danmakuLiveArea > 0 ? '显示区域（当前由直播独立区域覆盖）' : '显示区域')
+            Text(this.isLive && this.cfg.danmakuLiveArea > 0 ? '显示区域与位置（当前由直播独立区域覆盖）' : '显示区域与位置')
               .fontSize(Tokens.fsFoot)
               .fontColor(Tokens.fg)
               .width('100%')
@@ -675,6 +675,39 @@ export struct DanmakuQuickPanel {
               .onChange((v: number) => {
                 this.mutate((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
               })
+
+            if (!this.isStory) {
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('弹幕避让顶部控制栏')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Text('默认关闭，弹幕固定按上方区域与边距停留在顶部；开启后唤出顶栏时自动下移避让')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Toggle({ type: ToggleType.Switch, isOn: this.cfg.danmakuAvoidTopControls })
+                  .id('dm_panel_avoid_top_controls_toggle')
+                  .selectedColor(Tokens.accent)
+                  .onChange((val: boolean) => {
+                    if (val === this.cfg.danmakuAvoidTopControls) {
+                      return;
+                    }
+                    Haptics.toggle(val);
+                    this.mutate((c: AppSettings) => { c.danmakuAvoidTopControls = val; });
+                    Toast.info(val ? '已开启唤出顶栏时弹幕下移避让' : '已关闭顶栏避让，弹幕将固定在顶部显示');
+                  })
+              }
+              .width('100%')
+              .padding({ left: 12, right: 10, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+            }
           }.width('100%')
 
           // 4. 不透明度 / 行高 / 滚动速度

@@ -84,6 +84,7 @@ import {
   syncCachedSystemAiHdrEnabled
 } from '../../core/player/VideoColorController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { formatDanmakuPositionSummary } from '../../core/danmaku/DanmakuTopAvoidRules';
 import { storyImmersiveTriggerSummary } from '../story/StoryTapModePolicy';
 import {
   formatLandscapeFsFillKeepFitSubtitle,
@@ -4253,6 +4254,19 @@ export struct SettingsPlayerPage {
                   onTap: () => { this.openSheet('subtitleBtnTapMode'); }
                 })
                 .id('settings_player_subtitle_btn_tap')
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.ellipsis_message_fill'),
+                  title: '弹幕显示位置与样式设置',
+                  subtitle: '前往「弹幕与字幕」调节显示区域、顶部边距、避让顶栏、字号与屏蔽词',
+                  valueText: formatDanmakuPositionSummary(this.cfg.danmakuOn, this.cfg.danmakuArea, this.cfg.danmakuAvoidTopControls),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_screen', 240),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('dm_display'));
+                  }
+                })
+                .id('settings_player_danmaku_entry')
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.AI_text_tv'),
