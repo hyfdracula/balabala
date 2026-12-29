@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -23,6 +24,7 @@ import { BlockedUpsManageSheet } from './LocalBlacklistSheet';
 import { SettingsAiSummaryPage, SettingsAsrPage } from './SettingsAiSummaryPage';
 import { SettingsBlacklistPage } from './SettingsBlacklistPage';
 import { SettingsDynCommentPage } from './SettingsDynCommentPage';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import { SettingsRouteParam } from './SettingsRegistry';
 import {
   OptionSheetContent,
@@ -1379,6 +1381,8 @@ export struct SettingsHomeFilterPage {
                 title: '启用方案',
                 subtitle: '支持一键切换、编辑方案规则与管理已保存方案',
                 valueText: this.activeProfileLabel(),
+                showNewBadge: isSettingNewBadgeActive('home_filter_profiles', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_home_filter_profiles',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_profile', 940),
                 onTap: () => { this.openSheet('pickProfile'); }

@@ -12,11 +12,13 @@ import { StorageKeys } from '../../common/StorageKeys';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrTrack } from '../api/BiliVideoApi';
 import {
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   AV_BG_PLAY_POLICY_DEFAULT,
   AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
   AvBgPlayPolicy,
   playerResolveControllerCanPlayInBackground,
-  playerShouldFallbackPipTimeoutToBgListen
+  playerShouldFallbackPipTimeoutToBgListen,
+  playerShouldGrantManualBgListenOnSessionPlay
 } from '../../feature/player/PlayerAudioModeRules';
 import {
   liveResolveEffectiveAutoBgListen,
@@ -493,6 +495,9 @@ export class AvPlayerController implements SystemMediaHost {
   private pipStateListener: ((active: boolean, reason: string) => void) | null = null;
   private pipVisibilityListener: ((visible: boolean) => void) | null = null;
   private pipAutoFallbackListener: (() => boolean) | null = null;
+  private manualBgListenResumeListener: (() => boolean) | null = null;
+  private bgManualListenGranted: boolean = false;
+  private bgManualListenEpoch: number = 0;
   private remoteCastActive: boolean = false;
   private disposed: boolean = false;
   private surfaceId: string = '';
@@ -890,13 +895,26 @@ export class AvPlayerController implements SystemMediaHost {
     return this.liveCandidates.length > 0 || this.hasRecoverableSource();
   }
 
-  /** 设置控制器后台播放授权策略（default / bg_listen_managed / strict_bg_play） */
+  /** 设置控制器后台播放授权策略（default / bg_listen_managed / bg_listen_manual / strict_bg_play） */
   setBackgroundPlayPolicy(policy: AvBgPlayPolicy): void {
     this.bgPlayPolicy = policy;
+    if (policy !== AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL) {
+      this.bgManualListenGranted = false;
+      this.bgManualListenEpoch = 0;
+    }
   }
 
   getBackgroundPlayPolicy(): AvBgPlayPolicy {
     return this.bgPlayPolicy;
+  }
+
+  /** 当前后台周期是否已由用户通过系统播控中心/锁屏/耳机手动点播解锁后台听视频/听直播（#767） */
+  isManualBgListenGranted(): boolean {
+    return this.bgManualListenGranted && this.bgManualListenEpoch === this.bgEpoch && AvPlayerController.appInBackground;
+  }
+
+  setManualBgListenResumeListener(listener: (() => boolean) | null): void {
+    this.manualBgListenResumeListener = listener;
   }
 
   /** 兼容接口：控制纯音频态是否严格仅服从总「后台播放」开关 */
@@ -1074,6 +1092,7 @@ export class AvPlayerController implements SystemMediaHost {
   /** 页面退场移交前摘除旧页面回调，保持底层 AVPlayer / AVSession / 后台长时任务持续运行不中断 */
   detachCallbacks(): void {
     this.pipAutoFallbackListener = null;
+    this.manualBgListenResumeListener = null;
     this.callbacks = {
       onStateChange: () => {},
       onTimeUpdate: () => {},
@@ -2149,7 +2168,8 @@ export class AvPlayerController implements SystemMediaHost {
         this.liveStreamMode,
         cfg.autoBgListenOnLeave,
         cfg.liveAutoBgListenOnLeave
-      )
+      ),
+      manualBgListenGranted: this.isManualBgListenGranted()
     });
   }
 
@@ -2223,6 +2243,8 @@ export class AvPlayerController implements SystemMediaHost {
     }
     this.clearPipFallbackPauseTimer();
     this.bgEpoch += 1;
+    this.bgManualListenGranted = false;
+    this.bgManualListenEpoch = 0;
     this.bgEnteredAtTs = Date.now();
     this.bgInterruptedByAudioFocus = false;
     const st: string = this.getState();
@@ -2366,6 +2388,8 @@ export class AvPlayerController implements SystemMediaHost {
       return;
     }
     this.clearPipFallbackPauseTimer();
+    this.bgManualListenGranted = false;
+    this.bgManualListenEpoch = 0;
     const needSurface: boolean = !this.pureAudioStream && !this.audioOnlyActive;
     if (liveSurfaceId !== '' && !this.pureAudioStream) {
       this.updateSurface(liveSurfaceId, true);
@@ -2571,6 +2595,22 @@ export class AvPlayerController implements SystemMediaHost {
       }
     }
     AvPlayerController.releaseBackgroundTask(true);
+  }
+
+  /**
+   * 未开对应「后台播放」时直接上滑退后台进入后台听暂停待命态（#767）：
+   * - 优雅暂停并释放 AUDIO_PLAYBACK 后台长时任务（绝不自动后台发声）；
+   * - 若退后台前正在播放且 AVSession 尚未落盘，补齐暂停态系统播控卡片供用户在播控中心/锁屏/耳机手动点击播放。
+   */
+  prepareForPausedBgListenStandby(ensureSessionCard: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    this.pauseForBackgroundDisabled();
+    if (ensureSessionCard && this.avSessionEnabled) {
+      this.flushDeferredAvSession(this.loadGen);
+      void this.syncAvSessionState(false, this.getFastResumePosMs());
+    }
   }
 
   private flushDeferredAvSession(gen: number): void {
@@ -6564,6 +6604,28 @@ export class AvPlayerController implements SystemMediaHost {
       this.resumeStartedTs = nowCmdTs;
       this.resumeGuardUntilTs = nowCmdTs + 8000;
     }
+    const cfgNow: AppSettings = PrefsStore.settings();
+    const effectiveBgPlay: boolean = liveResolveEffectiveBgPlay(this.liveStreamMode, cfgNow.bgPlay, cfgNow.liveBgPlay);
+    const effectiveAutoBgListen: boolean = liveResolveEffectiveAutoBgListen(
+      this.liveStreamMode,
+      cfgNow.autoBgListenOnLeave,
+      cfgNow.liveAutoBgListenOnLeave
+    );
+    const grantManualBgListen: boolean = playerShouldGrantManualBgListenOnSessionPlay(
+      AvPlayerController.appInBackground,
+      this.bgPlayPolicy,
+      effectiveBgPlay,
+      effectiveAutoBgListen
+    );
+    if (grantManualBgListen) {
+      if (this.bgEpoch === this.fgHandledEpoch) {
+        this.markEnteredBackground();
+      }
+      this.bgManualListenGranted = true;
+      this.bgManualListenEpoch = this.bgEpoch;
+      AvPlayerController.extendBackgroundSwitchGrace(8500);
+      DiagLog.record('AVS', 'manual bg-listen play granted epoch=' + String(this.bgEpoch));
+    }
     if (AvPlayerController.appInBackground || this.canPlayInBackground()) {
       await this.ensureAvSession();
       await AvPlayerController.acquireBackgroundTask(true);
@@ -6582,6 +6644,12 @@ export class AvPlayerController implements SystemMediaHost {
         if (proxyDeadNow) {
           this.needsRebuildOnPlay = true;
         }
+      }
+    }
+    if (grantManualBgListen && this.manualBgListenResumeListener !== null) {
+      const switchedByHost: boolean = this.manualBgListenResumeListener();
+      if (switchedByHost) {
+        return;
       }
     }
     if (!this.disposed) {
@@ -7218,6 +7286,9 @@ export class AvPlayerController implements SystemMediaHost {
     this.pipStateListener = null;
     this.pipVisibilityListener = null;
     this.pipAutoFallbackListener = null;
+    this.manualBgListenResumeListener = null;
+    this.bgManualListenGranted = false;
+    this.bgManualListenEpoch = 0;
     this.clearPipFallbackPauseTimer();
     this.clearMetadataSyncTimer();
     this.detachCallbacks();

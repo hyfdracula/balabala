@@ -2671,12 +2671,14 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerControlsVisibilityPolicy.ets';
 import {
   AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   AV_BG_PLAY_POLICY_DEFAULT,
   AV_BG_PLAY_POLICY_STRICT_BG_PLAY,
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
   PlayerBgListenSessionState,
   formatAudioMiniBarSubtitle,
+  formatVodBgListenSettingsSubtitle,
   normalizePlayerAudioQuickTarget,
   playerAudioHandoffOpenMusicDelayMs,
   playerAudioQuickTargetLabel,
@@ -2697,6 +2699,7 @@ import {
   playerShouldAllowAutoStoryWithAudioOnly,
   playerShouldAllowBackgroundPlay,
   playerShouldFallbackPipTimeoutToBgListen,
+  playerShouldGrantManualBgListenOnSessionPlay,
   playerShouldShowQuickAudioBtn,
   playerShouldSkipAutoBgListenForReturn,
   resolveAudioMiniBarTapAction,
@@ -3043,18 +3046,25 @@ import {
 } from '../entry/src/main/ets/feature/player/PlayerLayoutGeometry.ets';
 import {
   clampVideoCollapseProgress,
+  normalizeCommentSwipeFreeDock,
   PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
+  PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT,
   resolveVideoCollapseBounds,
   resolveVideoCollapseCollapsedBarOpacity,
   resolveVideoCollapseCompositorPose,
   resolveVideoCollapseControlsOpacity,
   resolveVideoCollapseDragFinish,
+  resolveVideoCollapseOrphanSettlePlan,
+  resolveVideoCollapsePanelHandleHeight,
+  resolveVideoCollapseReleasePlan,
   resolveVideoCollapseSettleBaseMs,
   resolveVideoCollapseSettleCurveSpec,
   resolveVideoCollapseSettleFallbackMs,
   resolveVideoCollapseStageHeight,
   resolveVideoCollapseVisuals,
   shouldAutoExpandCollapsedOnCommentScroll,
+  shouldExpandHalfDockedOnStageTap,
+  VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS,
   VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS,
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
   VIDEO_COLLAPSE_VELOCITY_STALE_MS,
@@ -3834,6 +3844,22 @@ import {
   resolveRuntimeBundleName,
   runStartupStepSafe
 } from '../entry/src/main/ets/common/StartupResiliencePolicy.ets';
+import {
+  SETTINGS_NEW_BADGE_CATALOG,
+  SETTINGS_NEW_BADGE_DEFAULT_WINDOW,
+  SETTINGS_NEW_BADGE_TEXT,
+  collectActiveBadgeIdsForRoute,
+  compareSemver,
+  countUnseenNewBadgesForParent,
+  hasUnseenNewBadgeForParent,
+  isSearchItemNewBadgeActive,
+  isSettingNewBadgeActive,
+  isVersionWithinNewBadgeWindow,
+  mergeSeenSettingNewBadgeIds,
+  parseSeenSettingNewBadgeIdsJson,
+  parseSemverTriplet,
+  resolveEffectiveCatalogVersion
+} from '../entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -46084,10 +46110,10 @@ describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
     };
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenOnLeave: false }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg(base), 'switch_audio_playing');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, hasSeparateAudioStream: false }), 'keep_audio_playing');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, bgPlayEnabled: false, hasSeparateAudioStream: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, alreadyAudioOnly: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, autoBgListenSystemBgActive: true }), 'none');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...base, pipActiveOrArmed: true }), 'none');
@@ -46173,7 +46199,8 @@ describe('Suite 234: Auto Background Listen-Video Mode (#617)', () => {
 
     assert.equal(playerShouldAllowBackgroundPlay(true, false, false, false, false), true);
     assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, false), false);
-    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true, false), false);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true, true), true);
     assert.equal(playerShouldAllowBackgroundPlay(true, true, false, true, false), true);
     assert.equal(playerShouldAllowBackgroundPlay(false, false, true, false, false), true);
 
@@ -59127,9 +59154,9 @@ describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up
     }), false);
   });
 
-  it('assigns PlayerPage policy accurately across VOD, manual audioOnly, system-bg listen & Live rooms (#706)', () => {
-    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, false, false), AV_BG_PLAY_POLICY_BG_LISTEN);
-    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, true, true), AV_BG_PLAY_POLICY_BG_LISTEN);
+  it('assigns PlayerPage policy accurately across VOD, manual audioOnly, system-bg listen & Live rooms (#706 / #767)', () => {
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, false, false), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    assert.equal(playerResolvePlayerPageBgPlayPolicy(false, true, true), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
     assert.equal(playerResolvePlayerPageBgPlayPolicy(false, true, false), AV_BG_PLAY_POLICY_DEFAULT);
     assert.equal(playerResolvePlayerPageBgPlayPolicy(true, false, false), AV_BG_PLAY_POLICY_DEFAULT);
 
@@ -59164,14 +59191,16 @@ describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up
       hasSeparateAudioStream: true,
       wasPlaying: true
     };
-    assert.equal(playerResolveAutoBgListenOnSystemBg(sysBase), 'switch_audio_playing');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, hasSeparateAudioStream: false }), 'keep_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg(sysBase), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, hasSeparateAudioStream: false }), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'switch_audio_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, hasSeparateAudioStream: false }), 'keep_audio_playing');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false, hasSeparateAudioStream: false }), 'suspend_audio_paused');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, autoBgListenOnLeave: false }), 'none');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, pipActiveOrArmed: true }), 'none');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, remoteCastActive: true }), 'none');
-    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, isLive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, autoBgListenOnLeave: false }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, pipActiveOrArmed: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, remoteCastActive: true }), 'none');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, isLive: true }), 'none');
 
     assert.deepEqual(playerResolveAutoBgListenOnForeground({
       autoBgListenSystemBgActive: true,
@@ -59349,14 +59378,14 @@ describe('Suite 312: Background Listen-Video Mode Resume-in-BG & Direct Swipe-Up
     assert.equal(settingsSrc.includes('AvPlayerController.disarmAnyAutoPiPNow();'), true);
 
     // Bug 3: StoryPage 2.1 + 2.2 wiring via extracted StoryBgListenController
-    assert.equal(storySrc.includes('ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);'), true);
+    assert.equal(storySrc.includes('ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);'), true);
     assert.equal(storySrc.includes("StorageKeys.APP_IN_BACKGROUND) @Watch('onAppBgStorageChanged')"), true);
     assert.equal(storySrc.includes('bgCfg.autoBgListenOnLeave'), true);
     assert.equal(storySrc.includes('this.bgListenCtrl.isRestoringVideo()'), true);
     assert.equal(storySrc.includes('this.bgListenCtrl.enterSystemBackground()'), true);
     assert.equal(storySrc.includes('this.bgListenCtrl.restoreVideoOnForegroundIfNeeded()'), true);
     assert.equal((storySrc.match(/this\.bgListenCtrl\.tryHandoffOnLeave\(/g) || []).length >= 3, true);
-    assert.equal(storySrc.includes('playerShouldAllowBackgroundPlay(false, this.bgListenCtrl.isSystemBgActive(), false, bgCfg.bgPlay, bgCfg.autoBgListenOnLeave)'), true);
+    assert.equal(storySrc.includes('active.ctrl.isManualBgListenGranted()'), true);
 
     const storySilenceIdx = storyBgSrc.indexOf('this.host.silenceAllSlotsStopping()');
     const storyHandoffIdx = storyBgSrc.indexOf('AudioPlayerManager.shared().handoffFromVideoPlayer(');
@@ -65944,7 +65973,7 @@ describe('Suite 349: Comment-Swipe Video Collapse 120Hz VSync Coalescing, Zero-J
     assert.equal(playerSrc.includes('this.videoCollapseDriver.scheduleNextFrame(launchSettleAnim);'), true);
     assert.equal(playerSrc.includes('curves.interpolatingSpring(curveSpec.normalizedVelocity, 1, curveSpec.stiffness, curveSpec.damping)'), true);
     assert.equal(playerSrc.includes('this.videoCollapseHost.estimateInFlightProgress(now)'), true);
-    assert.equal(playerSrc.includes(".height((!this.videoCollapseCompositing && this.isVideoCollapsedActive()) ? this.effectiveStageH() : '100%')"), true);
+    assert.equal(playerSrc.includes(".height((!this.videoCollapseCompositing && this.isVideoCollapseStageShrunk()) ? this.effectiveStageH() : '100%')"), true);
     assert.equal(playerSrc.includes('.backgroundColor(this.playerPanelOuterBackdrop())'), true);
     assert.equal(playerSrc.includes('.renderGroup(this.shouldRenderGroupPanelSwiper())'), true);
     assert.equal(playerSrc.includes('.visibility(this.videoCollapseControlsVisibility())'), true);
@@ -70103,20 +70132,30 @@ describe('Suite 372: Independent Live Auto-Play / Bg-Play & Background Live List
       autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, false)
     }), true);
 
-    // liveBgPlay=false, liveAutoBgListen=true -> live bg-listen authorizes background audio
+    // liveBgPlay=false, liveAutoBgListen=true -> paused standby on direct swipe-up, unlocked by manual session play (#767 / #794)
     assert.equal(playerResolveControllerCanPlayInBackground({
       policy: liveResolveBgPlayPolicy(false, false),
       audioOnlyActive: false,
       pipActive: false,
       autoPiPArmed: false,
       bgPlayEnabled: liveResolveEffectiveBgPlay(true, false, false),
-      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, true)
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, true),
+      manualBgListenGranted: false
+    }), false);
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: liveResolveBgPlayPolicy(false, false),
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: liveResolveEffectiveBgPlay(true, false, false),
+      autoBgListenOnLeave: liveResolveEffectiveAutoBgListen(true, false, true),
+      manualBgListenGranted: true
     }), true);
 
     // Manual in-page 听直播 (audioOnlyMode=true, autoBgListenSystemBg=false) always allowed via DEFAULT policy
     assert.equal(liveResolveBgPlayPolicy(true, false), AV_BG_PLAY_POLICY_DEFAULT);
-    assert.equal(liveResolveBgPlayPolicy(true, true), AV_BG_PLAY_POLICY_BG_LISTEN);
-    assert.equal(liveResolveBgPlayPolicy(false, false), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(liveResolveBgPlayPolicy(true, true), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    assert.equal(liveResolveBgPlayPolicy(false, false), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
     assert.equal(playerResolveControllerCanPlayInBackground({
       policy: liveResolveBgPlayPolicy(true, false),
       audioOnlyActive: true,
@@ -70168,7 +70207,9 @@ describe('Suite 372: Independent Live Auto-Play / Bg-Play & Background Live List
       wasPlaying: true
     };
     assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, liveAutoBgListenOnLeave: false }), 'none');
-    assert.equal(liveResolveAutoBgListenOnSystemBg(sysBase), 'keep_audio_playing');
+    assert.equal(liveResolveAutoBgListenOnSystemBg(sysBase), 'suspend_audio_paused');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, liveBgPlayEnabled: true }), 'keep_audio_playing');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, liveBgPlayEnabled: true, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, wasPlaying: false }), 'suspend_audio_paused');
     assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, alreadyAudioOnly: true }), 'none');
     assert.equal(liveResolveAutoBgListenOnSystemBg({ ...sysBase, autoBgListenSystemBgActive: true }), 'none');
@@ -71554,5 +71595,801 @@ describe('Suite 379: Cross-Issue Synthesis & Sibling Elevation Regression (#797 
     const httpSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/net/BiliHttp.ets'), 'utf8');
     assert.equal(httpSrc.includes('allowOutOfOrderWrite: boolean = false'), true, 'BiliHttp must retain #797 direct-offset write option');
     assert.equal(httpSrc.includes('isWbiRefreshableError(res.code, res.statusCode)'), true, 'BiliHttp must retain #808 WBI -412 refresh');
+  });
+});
+
+// ============================================================================
+// Suite 380: Direct Swipe-Up Background Listen Manual Control Alignment (#767)
+// ============================================================================
+describe('Suite 380: Direct Swipe-Up Background Listen Manual Control Alignment (#767)', () => {
+  it('aligns direct swipe-up system background behavior with in-app leave logic when bgPlay is disabled', () => {
+    const leaveBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: false,
+      isLive: false,
+      canHandoff: true,
+      remoteCastActive: false,
+      dataSaverOrCellularHold: false,
+      hasPlayError: false,
+      wasPlaying: true,
+      completedAtEnd: false,
+      hasLoadedProgressOrMedia: true
+    };
+    const sysBase = {
+      autoBgListenOnLeave: true,
+      bgPlayEnabled: false,
+      isLive: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      holdOrError: false,
+      hasMediaSource: true,
+      hasSeparateAudioStream: true,
+      wasPlaying: true
+    };
+
+    // bgPlay=false: BOTH in-app leave (2.1) and direct swipe-up (2.2) stay paused without auto-play
+    assert.equal(playerResolveAutoBgListenOnLeave(leaveBase), 'handoff_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg(sysBase), 'suspend_audio_paused');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, hasSeparateAudioStream: false }), 'suspend_audio_paused');
+
+    // bgPlay=true: BOTH in-app leave (2.1) and direct swipe-up (2.2) auto-play when playing prior to transition
+    assert.equal(playerResolveAutoBgListenOnLeave({ ...leaveBase, bgPlayEnabled: true }), 'handoff_playing');
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true }), 'switch_audio_playing');
+    assert.equal(
+      playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, hasSeparateAudioStream: false }),
+      'keep_audio_playing'
+    );
+
+    // bgPlay=true but already paused before swipe-up: never hijack playback
+    assert.equal(playerResolveAutoBgListenOnSystemBg({ ...sysBase, bgPlayEnabled: true, wasPlaying: false }), 'suspend_audio_paused');
+  });
+
+  it('gates bg_listen_manual controller authorization strictly on manual session play when bgPlay is off (#767)', () => {
+    // 1. Direct swipe-up from PlayerPage/StoryPage with bgPlay=false: denied before manual session play
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true,
+      manualBgListenGranted: false
+    }), false);
+
+    // 2. Manual Play from Control Center / Lockscreen / Earphones unlocks current background cycle
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true,
+      manualBgListenGranted: true
+    }), true);
+
+    // 3. Even if manualBgListenGranted=true, disabling autoBgListenOnLeave revokes authorization immediately
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: false,
+      manualBgListenGranted: true
+    }), false);
+
+    // 4. Global bgPlay=true or PiP always permitted regardless of manualBgListenGranted
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
+      audioOnlyActive: false,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: true,
+      autoBgListenOnLeave: false,
+      manualBgListenGranted: false
+    }), true);
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
+      audioOnlyActive: false,
+      pipActive: true,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: false,
+      manualBgListenGranted: false
+    }), true);
+
+    // 5. AudioPlayerManager (videoReturnMode=true) keeps AV_BG_PLAY_POLICY_BG_LISTEN so manual Play on AudioMiniBar plays in BG
+    assert.equal(playerResolveAudioManagerBgPlayPolicy(true), AV_BG_PLAY_POLICY_BG_LISTEN);
+    assert.equal(playerResolveControllerCanPlayInBackground({
+      policy: AV_BG_PLAY_POLICY_BG_LISTEN,
+      audioOnlyActive: true,
+      pipActive: false,
+      autoPiPArmed: false,
+      bgPlayEnabled: false,
+      autoBgListenOnLeave: true
+    }), true);
+
+    // 6. Session play grant predicate truth table
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(true, AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL, false, true), true);
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(false, AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL, false, true), false);
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(true, AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL, true, true), false);
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(true, AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL, false, false), false);
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(true, AV_BG_PLAY_POLICY_DEFAULT, false, true), false);
+    assert.equal(playerShouldGrantManualBgListenOnSessionPlay(true, AV_BG_PLAY_POLICY_BG_LISTEN, false, true), false);
+
+    // 7. Page-level background play gate distinguishes manual in-page audioOnly vs auto system-bg standby vs manual bg resume
+    assert.equal(playerShouldAllowBackgroundPlay(true, false, false, false, false, false), true);
+    assert.equal(playerShouldAllowBackgroundPlay(false, true, false, false, true, false), false);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true, false), false);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, true, true), true);
+    assert.equal(playerShouldAllowBackgroundPlay(true, true, false, false, false, true), false);
+    assert.equal(playerShouldAllowBackgroundPlay(false, true, false, true, true, false), true);
+  });
+
+  it('restores video accurately on foreground across paused standby, manual bg listen & subtitle formatting (#767)', () => {
+    // 1. Paused standby returned without tapping Play in BG -> zero stream rebuild, honors autoResumeOnForeground
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: false,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    }), { shouldRestoreVideo: true, rebuildVideoStream: false, wantAutoPlay: true });
+
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: false,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: false,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    }), { shouldRestoreVideo: true, rebuildVideoStream: false, wantAutoPlay: false });
+
+    // 2. Paused standby -> user manually tapped Play in Control Center (switched to DASH pure audio) -> returns while playing
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: false,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: true,
+      userPausedInBg: false,
+      completedInBg: false,
+      hasMediaSource: true
+    }), { shouldRestoreVideo: true, rebuildVideoStream: true, wantAutoPlay: true });
+
+    // 3. Manual Play in BG -> user later manually paused in Control Center -> rebuilds video in paused state
+    assert.deepEqual(playerResolveAutoBgListenOnForeground({
+      autoBgListenSystemBgActive: true,
+      streamWasSwitchedToAudio: true,
+      bgPlayEnabled: false,
+      autoResumeOnForeground: true,
+      wasPlayingBeforeBg: true,
+      currentlyPlayingInBg: false,
+      userPausedInBg: true,
+      completedInBg: false,
+      hasMediaSource: true
+    }), { shouldRestoreVideo: true, rebuildVideoStream: true, wantAutoPlay: false });
+
+    // 4. Settings copy accurately reflects all 4 (bgPlay x autoSystemPipOnBackground) states
+    assert.ok(formatVodBgListenSettingsSubtitle(true, false).includes('直接上滑退至系统后台也会自动切入听视频持续播放'));
+    assert.ok(formatVodBgListenSettingsSubtitle(false, false).includes('直接上滑退至系统后台同样默认暂停不自动播放'));
+    assert.ok(formatVodBgListenSettingsSubtitle(false, false).includes('手动点播放后可后台听视频'));
+    assert.ok(formatVodBgListenSettingsSubtitle(true, true).includes('自动切入听视频续播'));
+    assert.ok(formatVodBgListenSettingsSubtitle(false, true).includes('默认暂停'));
+  });
+
+  it('wires AvPlayerController, PlayerPage, StoryBgListenController, StoryPage, SettingsPlayerPages & SettingsRegistry with 3-site cleanup symmetry and zero Emoji (#767)', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const rulesSrc = read('entry/src/main/ets/feature/player/PlayerAudioModeRules.ets');
+    const avSrc = read('entry/src/main/ets/core/player/AvPlayerController.ets');
+    const playerSrc = read('entry/src/main/ets/feature/player/PlayerPage.ets');
+    const storyBgSrc = read('entry/src/main/ets/feature/story/StoryBgListenController.ets');
+    const storySrc = read('entry/src/main/ets/feature/story/StoryPage.ets');
+    const settingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const regSrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+
+    assert.equal(avSrc.includes('prepareForPausedBgListenStandby(ensureSessionCard: boolean): void'), true);
+    assert.equal(avSrc.includes('setManualBgListenResumeListener(listener: (() => boolean) | null): void'), true);
+    assert.equal(avSrc.includes('isManualBgListenGranted(): boolean'), true);
+    assert.equal(avSrc.includes('playerShouldGrantManualBgListenOnSessionPlay('), true);
+    assert.equal(avSrc.includes('this.manualBgListenResumeListener = null;'), true);
+
+    assert.equal(playerSrc.includes('this.avCtrl.prepareForPausedBgListenStandby(wasPlaying);'), true);
+    assert.equal(playerSrc.includes('private handleManualBgListenResumeFromSession(): boolean'), true);
+    assert.equal(playerSrc.includes('this.avCtrl.setManualBgListenResumeListener('), true);
+    assert.equal(playerSrc.includes('this.avCtrl.isManualBgListenGranted()'), true);
+    assert.equal(
+      (playerSrc.match(/\.setManualBgListenResumeListener\(null\)/g) || []).length,
+      3,
+      'all 3 avCtrl teardown sites in PlayerPage must clear setManualBgListenResumeListener'
+    );
+
+    assert.equal(storyBgSrc.includes('active.ctrl.prepareForPausedBgListenStandby(wasPlaying);'), true);
+    assert.equal(storyBgSrc.includes('resumeManualBgListenFromSession(slotItemId: string): boolean'), true);
+    assert.equal(storySrc.includes('ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);'), true);
+    assert.equal(storySrc.includes('adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);'), true);
+    assert.equal(storySrc.includes('this.bgListenCtrl.resumeManualBgListenFromSession('), true);
+
+    assert.equal(settingsSrc.includes('formatVodBgListenSettingsSubtitle(this.cfg.bgPlay, this.cfg.autoSystemPipOnBackground)'), true);
+    const reg = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_player_auto_bg_listen');
+    assert.ok(reg !== undefined);
+    assert.ok(matchSettingsSearchRank(reg!, '手动控制', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(reg!, '不自动播放', false, false) > 0);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['PlayerAudioModeRules.ets', rulesSrc],
+      ['AvPlayerController.ets', avSrc],
+      ['PlayerPage.ets', playerSrc],
+      ['StoryBgListenController.ets', storyBgSrc],
+      ['StoryPage.ets', storySrc],
+      ['SettingsPlayerPages.ets', settingsSrc],
+      ['SettingsRegistry.ets', regSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
+
+// ============================================================================
+// Suite 381: Paused Portrait Video Collapse Half-Dock / Free-Stop & Smooth Settle (#768)
+// ============================================================================
+describe('Suite 381: Paused Portrait Video Collapse Half-Dock / Free-Stop & Smooth Settle (#768)', () => {
+  it('resolves half-dock release physics (slow stop, gentle coast, edge snap, fast fling, cancel & legacy 2-state parity) (#768)', () => {
+    assert.equal(PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT, true);
+    assert.equal(normalizeCommentSwipeFreeDock(undefined), true);
+    assert.equal(normalizeCommentSwipeFreeDock(null), true);
+    assert.equal(normalizeCommentSwipeFreeDock(false), false);
+    assert.equal(normalizeCommentSwipeFreeDock(true), true);
+
+    const bounds = resolveVideoCollapseBounds({ normalH: 232, isFullscreen: false, isWideSplit: false, isLive: false });
+    assert.equal(bounds.eligible, true);
+    assert.equal(bounds.spanVp, 184);
+
+    // 1. Slow mid-range drag release -> docks right at integer-vp quantized half-expanded position
+    const slowMid = resolveVideoCollapseReleasePlan(bounds, 0.48, 0, -25, false, true, false);
+    assert.equal(slowMid.restState, 'half_docked');
+    assert.equal(slowMid.docked, true);
+    assert.equal(slowMid.targetCollapsed, false);
+    assert.equal(slowMid.targetStageH, 144);
+    assert.ok(Math.abs(slowMid.targetProgress - (232 - 144) / 184) < 1e-6);
+    assert.equal(slowMid.shouldAnimate, false, 'stationary release within 0.5vp of quantized height commits atomically');
+
+    // 2. Gentle momentum push -> smoothly coasts a short distance and docks half-expanded
+    const gentleCoast = resolveVideoCollapseReleasePlan(bounds, 0.35, 0, -240, false, true, false);
+    assert.equal(gentleCoast.restState, 'half_docked');
+    assert.equal(gentleCoast.docked, true);
+    assert.ok(gentleCoast.targetProgress > 0.35 && gentleCoast.targetProgress < 0.65);
+    assert.equal(gentleCoast.shouldAnimate, true, 'gentle coast must animate smoothly to final docked height');
+
+    // 3. Fast upward / downward flick -> glides straight to full collapse / full expand
+    const fastUp = resolveVideoCollapseReleasePlan(bounds, 0.18, 0, -680, false, true, false);
+    assert.equal(fastUp.restState, 'collapsed');
+    assert.equal(fastUp.targetCollapsed, true);
+    assert.equal(fastUp.targetProgress, 1);
+    assert.equal(fastUp.docked, false);
+
+    const fastDown = resolveVideoCollapseReleasePlan(bounds, 0.82, 1, 720, true, true, false);
+    assert.equal(fastDown.restState, 'expanded');
+    assert.equal(fastDown.targetCollapsed, false);
+    assert.equal(fastDown.targetProgress, 0);
+    assert.equal(fastDown.docked, false);
+
+    // 4. Edge cleanliness snap near top/bottom endpoints (within ~20vp)
+    const nearExpanded = resolveVideoCollapseReleasePlan(bounds, 0.07, 0, 0, false, true, false);
+    assert.equal(nearExpanded.restState, 'expanded');
+    assert.equal(nearExpanded.targetProgress, 0);
+    const nearCollapsed = resolveVideoCollapseReleasePlan(bounds, 0.93, 1, 0, true, true, false);
+    assert.equal(nearCollapsed.restState, 'collapsed');
+    assert.equal(nearCollapsed.targetProgress, 1);
+
+    // 5. Cancel mid-drag from half-dock returns smoothly to startProgress (not snapping to 0)
+    const cancelFromHalf = resolveVideoCollapseReleasePlan(bounds, 0.62, 0.45, -100, false, true, true);
+    assert.equal(cancelFromHalf.restState, 'half_docked');
+    assert.equal(cancelFromHalf.docked, true);
+    assert.ok(Math.abs(cancelFromHalf.targetProgress - 0.45) < 0.01);
+
+    // 6. Legacy 2-state mode (freeDockEnabled = false) preserves exact original binary snap
+    const legacyCollapse = resolveVideoCollapseReleasePlan(bounds, 0.42, 0, -40, false, false, false);
+    assert.equal(legacyCollapse.restState, 'collapsed');
+    assert.equal(legacyCollapse.targetCollapsed, true);
+    assert.equal(legacyCollapse.targetProgress, 1);
+    assert.equal(legacyCollapse.docked, false);
+    const legacyExpand = resolveVideoCollapseReleasePlan(bounds, 0.60, 1, 40, true, false, false);
+    assert.equal(legacyExpand.restState, 'expanded');
+    assert.equal(legacyExpand.targetCollapsed, false);
+    assert.equal(legacyExpand.targetProgress, 0);
+
+    // 7. Orphaned compositor settle honors freeDockEnabled
+    const orphanDocked = resolveVideoCollapseOrphanSettlePlan(bounds, 0.5, true);
+    assert.equal(orphanDocked.restState, 'half_docked');
+    assert.equal(orphanDocked.targetStageH, 140);
+    const orphanLegacy = resolveVideoCollapseOrphanSettlePlan(bounds, 0.5, false);
+    assert.equal(orphanLegacy.restState, 'collapsed');
+    assert.equal(orphanLegacy.targetProgress, 1);
+  });
+
+  it('maintains 0.00vp sub-pixel parity across compositor-to-rest half-dock, 16vp handle seam, GPU culling & multi-stroke tracking (#768)', () => {
+    const bounds = resolveVideoCollapseBounds({ normalH: 240, isFullscreen: false, isWideSplit: false, isLive: false });
+    const halfP = 0.5;
+    const host = new VideoCollapseHostState();
+
+    // Dragging 0 -> 0.5 with 16vp top handle: visual content top = stageH + 16 - 8 = 152vp
+    host.captureCompositor(false, bounds, 844, 44, 16, 16, 28);
+    assert.equal(host.compTopHandleH, 16);
+    assert.equal(host.compExpandTargetTopHandleH, 0);
+    const compMid = host.poseFor(true, false, halfP);
+    assert.equal(compMid.visualStageH, 144);
+    assert.equal(compMid.panelContentTranslateY, -8);
+
+    // Commit to resting half-dock at p = 0.5: resting handleH = 8vp, contentTy = 0 => visual top = 144 + 8 = 152vp (0.00vp seam!)
+    const restHandleH = resolveVideoCollapsePanelHandleHeight(false, host.compTopHandleH, 16, false, halfP);
+    assert.equal(restHandleH, 8);
+    assert.equal(compMid.visualStageH + 16 + compMid.panelContentTranslateY, 144 + restHandleH);
+
+    // Resting half-dock pose matches compositor videoScale and opacity identically with zero compositor translate
+    const dockedPose = host.poseFor(false, false, halfP);
+    assert.equal(dockedPose.active, false);
+    assert.equal(dockedPose.visualStageH, 144);
+    assert.equal(dockedPose.videoScale, compMid.videoScale);
+    assert.equal(dockedPose.videoTranslateY, 0);
+    assert.equal(dockedPose.panelTranslateY, 0);
+    assert.equal(dockedPose.controlsOpacity, 0);
+    assert.equal(dockedPose.collapsedBarOpacity, 0);
+    assert.equal(host.poseFor(false, false, halfP), dockedPose, 'resting half-dock pose must be memoized O(1)');
+
+    // GPU culling at rest hides invisible controls/collapsed bar cleanly
+    assert.equal(host.shouldHideControls(false, false, false, 0), false);
+    assert.equal(host.shouldHideControls(false, false, false, 0.5), true);
+    assert.equal(host.shouldHideCollapsedBar(false, false, false, 0.4), true);
+    assert.equal(host.shouldHideCollapsedBar(false, false, false, 0.72), false);
+    assert.equal(resolveVideoCollapseVisuals(240, VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS).collapsedBarInteractive, true);
+    assert.equal(resolveVideoCollapseVisuals(240, 0.5).collapsedBarInteractive, false);
+
+    // Second drag starting FROM resting half-dock (handleH = 8, fullHandleH = 16): 0.00vp seam at start, expand & collapse!
+    host.captureCompositor(false, bounds, 844, 44, restHandleH, 16, 28);
+    assert.equal(host.compTopHandleH, 8);
+    assert.equal(host.compExpandTargetTopHandleH, 16);
+    const reStart = host.poseFor(true, false, 0.5);
+    const reToExpand = host.poseFor(true, false, 0);
+    const reToCollapse = host.poseFor(true, false, 1);
+    assert.equal(reStart.panelContentTranslateY, 0, 're-entering compositor from half-dock must start at 0vp content offset');
+    assert.equal(reToExpand.panelContentTranslateY, 8, 'expanding from half-dock reaches +8vp (8+8=16vp exact full handle)');
+    assert.equal(reToCollapse.panelContentTranslateY, -8, 'collapsing from half-dock reaches -8vp (8-8=0vp exact collapsed top)');
+
+    // Window resize / fold updates resting scale without stale normalH
+    const foldBounds = resolveVideoCollapseBounds({ normalH: 320, isFullscreen: false, isWideSplit: false, isLive: false });
+    host.syncRestingBounds(foldBounds);
+    const resizedPose = host.poseFor(false, false, 0.5);
+    assert.equal(resizedPose.visualStageH, 184);
+    assert.ok(Math.abs(resizedPose.videoScale - 184 / 320) < 1e-6);
+
+    // Stage single-tap expands half-docked stage cleanly while leaving expanded/collapsed/fullscreen/live alone
+    assert.equal(shouldExpandHalfDockedOnStageTap(false, false, false, false, 0.45), true);
+    assert.equal(shouldExpandHalfDockedOnStageTap(false, false, false, false, 0), false);
+    assert.equal(shouldExpandHalfDockedOnStageTap(false, false, false, true, 1), false);
+    assert.equal(shouldExpandHalfDockedOnStageTap(true, false, false, false, 0.45), false);
+    assert.equal(shouldExpandHalfDockedOnStageTap(false, true, false, false, 0.45), false);
+    assert.equal(shouldExpandHalfDockedOnStageTap(false, false, true, false, 0.45), false);
+
+    // Multi-stroke VideoCollapseDragTracker flow: 0 -> half-dock -> release -> continue up to collapse
+    const tracker = new VideoCollapseDragTracker();
+    tracker.onTouchDown(200, 600, 0, 1000);
+    const mHalf = tracker.onTouchMove({
+      windowX: 200, windowY: 500, nowMs: 1120, bounds, currentProgress: 0,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mHalf.kind, 'drag');
+    const relHalf = tracker.onTouchEndRelease(bounds, false, false, 1120 + VIDEO_COLLAPSE_VELOCITY_STALE_MS + 30, true);
+    assert.equal(relHalf.wasDragging, true);
+    assert.equal(relHalf.plan.restState, 'half_docked');
+    assert.equal(relHalf.plan.docked, true);
+    assert.ok(relHalf.plan.targetProgress > 0.3 && relHalf.plan.targetProgress < 0.7);
+
+    // Next stroke from half-dock continuing upward reaches collapsed handoff
+    tracker.onTouchDown(200, 500, relHalf.plan.targetProgress, 2000);
+    const mDown2 = tracker.onTouchMove({
+      windowX: 200, windowY: 340, nowMs: 2080, bounds, currentProgress: relHalf.plan.targetProgress,
+      listFromTop: 0, canCollapse: true, canExpandCollapsed: true, blockedByOtherState: false
+    });
+    assert.equal(mDown2.kind, 'handoff_collapsed');
+    assert.equal(mDown2.progress, 1);
+  });
+
+  it('closes PrefsStore/StorageKeys/PrefsDomains/PrefsBackupHelper/PrefsResetHelper/PrefsTelemetry/Settings/PlayerPage loop with zero Emoji (#768)', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.playerCommentSwipeFreeDock, true);
+
+    const changed = defaultAppSettings();
+    changed.playerCommentSwipeFreeDock = false;
+    const domDiff = computeChangedPrefsDomains(def, changed);
+    assert.equal(domDiff.playback, true);
+    assert.equal(domDiff.appearance, false);
+    assert.equal(domDiff.general, false);
+
+    const safeDef = extractSafePrefsMap(def, def);
+    const safeChanged = extractSafePrefsMap(changed, def);
+    assert.deepEqual(computeDiffSafePrefKeys(safeChanged, safeDef), ['playerCommentSwipeFreeDock']);
+
+    const resetBack = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(resetBack.playerCommentSwipeFreeDock, true);
+
+    const files: Array<[string, string]> = [
+      ['PlayerVideoCollapseRules.ets', 'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets'],
+      ['PlayerPage.ets', 'entry/src/main/ets/feature/player/PlayerPage.ets'],
+      ['StorageKeys.ets', 'entry/src/main/ets/common/StorageKeys.ets'],
+      ['PrefsStore.ets', 'entry/src/main/ets/core/storage/PrefsStore.ets'],
+      ['PrefsDomains.ets', 'entry/src/main/ets/core/storage/PrefsDomains.ets'],
+      ['PrefsBackupHelper.ets', 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'],
+      ['PrefsTelemetryRules.ets', 'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets'],
+      ['SettingsRegistry.ets', 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'],
+      ['SettingsPlayerPages.ets', 'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets'],
+      ['SettingsGesturePage.ets', 'entry/src/main/ets/feature/settings/SettingsGesturePage.ets']
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    const srcMap = new Map<string, string>();
+    for (const [name, rel] of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+      srcMap.set(name, src);
+    }
+
+    assert.equal(srcMap.get('StorageKeys.ets')!.includes("PLAYER_COMMENT_SWIPE_FREE_DOCK: string = 'playerCommentSwipeFreeDock';"), true);
+    assert.equal(srcMap.get('PrefsBackupHelper.ets')!.includes("'playerCommentSwipeFreeDock'"), true);
+    assert.equal(srcMap.get('PrefsDomains.ets')!.includes("'playerCommentSwipeFreeDock'"), true);
+    assert.equal(srcMap.get('PrefsTelemetryRules.ets')!.includes("'playerCommentSwipeFreeDock'"), true);
+    assert.equal(srcMap.get('SettingsRegistry.ets')!.includes("id: 'sr_player_comment_swipe_free_dock'"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes("id('settings_player_comment_swipe_free_dock_toggle_simple')"), true);
+    assert.equal(srcMap.get('SettingsPlayerPages.ets')!.includes("id('settings_player_comment_swipe_free_dock_toggle')"), true);
+    assert.equal(srcMap.get('SettingsGesturePage.ets')!.includes("id('settings_gesture_comment_swipe_free_dock_toggle')"), true);
+
+    const playerSrc = srcMap.get('PlayerPage.ets')!;
+    assert.equal(playerSrc.includes('StorageKeys.PLAYER_COMMENT_SWIPE_FREE_DOCK'), true);
+    assert.equal(playerSrc.includes('this.videoCollapseTracker.onTouchEndRelease('), true);
+    assert.equal(playerSrc.includes('resolveVideoCollapseOrphanSettlePlan('), true);
+    assert.equal(playerSrc.includes('resolveVideoCollapsePanelHandleHeight('), true);
+    assert.equal(playerSrc.includes('shouldExpandHalfDockedOnStageTap('), true);
+    assert.equal(playerSrc.includes('this.videoCollapseHost.syncRestingBounds(nextBounds);'), true);
+    assert.equal(playerSrc.includes('.height(this.panelTopHandleDisplayHeight())'), true);
+    assert.equal(playerSrc.includes('videoCollapseProgress: (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseProgress > 0.001)'), true);
+  });
+});
+
+// ============================================================================
+// Suite 382: Settings New Feature Micro-Badge Catalog, Version Window & Bubbling (#799)
+// ============================================================================
+describe('Suite 382: Settings New Feature Micro-Badge Catalog, Version Window & Bubbling (#799)', () => {
+  it('parses semver triplets and enforces deterministic version-window auto-expiry', () => {
+    assert.equal(SETTINGS_NEW_BADGE_TEXT, '新');
+    assert.equal(SETTINGS_NEW_BADGE_DEFAULT_WINDOW, 2);
+
+    assert.deepEqual(parseSemverTriplet('1.8.16'), { major: 1, minor: 8, patch: 16 });
+    assert.deepEqual(parseSemverTriplet('v1.8.16-beta.1'), { major: 1, minor: 8, patch: 16 });
+    assert.deepEqual(parseSemverTriplet('1.9'), { major: 1, minor: 9, patch: 0 });
+    assert.equal(parseSemverTriplet(''), null);
+    assert.equal(parseSemverTriplet('invalid'), null);
+    assert.equal(parseSemverTriplet('1.-2.3'), null);
+
+    assert.equal(compareSemver({ major: 1, minor: 8, patch: 16 }, { major: 1, minor: 8, patch: 15 }), 1);
+    assert.equal(compareSemver({ major: 1, minor: 8, patch: 16 }, { major: 1, minor: 8, patch: 16 }), 0);
+    assert.equal(compareSemver({ major: 1, minor: 8, patch: 15 }, { major: 1, minor: 9, patch: 0 }), -1);
+
+    // Default 2-version window: active on introduced patch and next patch, auto-expired after 2 patches
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.15', '1.8.16'), true, 'dev pre-release tag should stay active');
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.16', '1.8.16'), true);
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.17', '1.8.16'), true);
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.18', '1.8.16'), false);
+    assert.equal(isVersionWithinNewBadgeWindow('1.9.0', '1.8.16'), true, 'first next minor .0 stays within 2-step window');
+    assert.equal(isVersionWithinNewBadgeWindow('1.9.1', '1.8.16'), false);
+    assert.equal(isVersionWithinNewBadgeWindow('1.10.0', '1.8.16'), false);
+    assert.equal(isVersionWithinNewBadgeWindow('2.0.0', '1.8.16'), false);
+
+    // Custom 1-version window expires on next patch or minor
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.16', '1.8.16', 1), true);
+    assert.equal(isVersionWithinNewBadgeWindow('1.8.17', '1.8.16', 1), false);
+    assert.equal(isVersionWithinNewBadgeWindow('1.9.0', '1.8.16', 1), false);
+
+    // Empty / invalid runtime appVersion gracefully falls back to highest catalog version
+    assert.equal(resolveEffectiveCatalogVersion(''), '1.8.16');
+    assert.equal(resolveEffectiveCatalogVersion('not_a_ver'), '1.8.16');
+    assert.equal(resolveEffectiveCatalogVersion('1.8.17'), '1.8.17');
+  });
+
+  it('bubbles unseen badges to parent categories, dismisses per visited route, and prunes expired seen IDs', () => {
+    // At v1.8.16 with nothing seen yet: v1.8.16 and v1.8.15 items are active
+    assert.equal(isSettingNewBadgeActive('home_background', '1.8.16'), true);
+    assert.equal(isSettingNewBadgeActive('long_press_hide_controls', '1.8.16'), true);
+    assert.equal(isSettingNewBadgeActive('player_hide_status_bar', '1.8.16'), true);
+    assert.equal(isSettingNewBadgeActive('danmaku_top_avoid', '1.8.16'), true);
+    assert.equal(isSettingNewBadgeActive('unknown_setting', '1.8.16'), false);
+
+    // Search results mirror active catalog entries
+    assert.equal(isSearchItemNewBadgeActive('sr_home_background', '1.8.16'), true);
+    assert.equal(isSearchItemNewBadgeActive('sr_long_press_hide_controls', '1.8.16'), true);
+    assert.equal(isSearchItemNewBadgeActive('sr_danmaku_top_avoid', '1.8.16'), true);
+    assert.equal(isSearchItemNewBadgeActive('sr_appearance', '1.8.16'), false);
+
+    // Parent bubbling counts at v1.8.16
+    assert.equal(countUnseenNewBadgesForParent('home_feed', '1.8.16', []), 4);
+    assert.equal(hasUnseenNewBadgeForParent('home_feed', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('gesture', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('play_settings', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('danmaku', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('advanced_visual', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('dyn_comment', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('appearance', '1.8.16', []), false);
+
+    // Visiting settings_home_background directly (e.g. via search) only clears home_background, leaving 3 unseen in home_feed
+    const bgRouteIds = collectActiveBadgeIdsForRoute('settings_home_background', '1.8.16');
+    assert.deepEqual(bgRouteIds, ['home_background']);
+    let seen = mergeSeenSettingNewBadgeIds([], bgRouteIds, '1.8.16');
+    assert.equal(countUnseenNewBadgesForParent('home_feed', '1.8.16', seen), 3);
+    assert.equal(hasUnseenNewBadgeForParent('home_feed', '1.8.16', seen), true);
+
+    // Visiting settings_home_feed marks all 4 home_feed entries seen -> parent clears immediately, leaves remain active
+    const homeRouteIds = collectActiveBadgeIdsForRoute('settings_home_feed', '1.8.16');
+    assert.equal(homeRouteIds.length, 4);
+    seen = mergeSeenSettingNewBadgeIds(seen, homeRouteIds, '1.8.16');
+    assert.equal(hasUnseenNewBadgeForParent('home_feed', '1.8.16', seen), false);
+    assert.equal(isSettingNewBadgeActive('home_background', '1.8.16'), true);
+
+    // Multi-parent shared feature (comment_send_immersive): visiting settings_advanced_visual clears both advanced_visual and dyn_comment
+    const avRouteIds = collectActiveBadgeIdsForRoute('settings_advanced_visual', '1.8.16');
+    assert.deepEqual(avRouteIds, ['comment_send_immersive']);
+    seen = mergeSeenSettingNewBadgeIds(seen, avRouteIds, '1.8.16');
+    assert.equal(hasUnseenNewBadgeForParent('advanced_visual', '1.8.16', seen), false);
+    assert.equal(hasUnseenNewBadgeForParent('dyn_comment', '1.8.16', seen), false);
+
+    // Version upgrade to 1.8.17: v1.8.15 badges auto-expire and get pruned on merge; v1.8.16 stays active
+    assert.equal(isSettingNewBadgeActive('player_hide_status_bar', '1.8.17'), false);
+    assert.equal(isSettingNewBadgeActive('danmaku_top_avoid', '1.8.17'), false);
+    assert.equal(isSettingNewBadgeActive('comment_send_immersive', '1.8.17'), false);
+    assert.equal(isSettingNewBadgeActive('home_background', '1.8.17'), true);
+    const prunedAt1817 = mergeSeenSettingNewBadgeIds(seen, [], '1.8.17');
+    assert.equal(prunedAt1817.includes('comment_send_immersive'), false);
+    assert.equal(prunedAt1817.includes('home_background'), true);
+
+    // Version upgrade to 1.8.18: v1.8.16 badges also auto-expire cleanly
+    assert.equal(isSettingNewBadgeActive('home_background', '1.8.18'), false);
+    assert.equal(hasUnseenNewBadgeForParent('home_feed', '1.8.18', []), false);
+    assert.deepEqual(mergeSeenSettingNewBadgeIds(prunedAt1817, [], '1.8.18'), []);
+
+    // Defensive JSON parser ignores corrupt or non-string entries
+    assert.deepEqual(parseSeenSettingNewBadgeIdsJson(''), []);
+    assert.deepEqual(parseSeenSettingNewBadgeIdsJson('{bad json'), []);
+    assert.deepEqual(parseSeenSettingNewBadgeIdsJson('{"a":1}'), []);
+    assert.deepEqual(
+      parseSeenSettingNewBadgeIdsJson('["home_background", " home_background ", "", 123, "danmaku_top_avoid"]'),
+      ['home_background', 'danmaku_top_avoid']
+    );
+  });
+
+  it('guards catalog referential integrity, unique badge IDs, route-seen hook, and zero literal Emoji (#799)', () => {
+    const simpleIds = new Set<string>();
+    for (const grp of SIMPLE_SETTINGS_GROUPS) {
+      for (const item of grp.items) {
+        simpleIds.add(item.id);
+      }
+    }
+    const searchIds = new Set<string>(SETTINGS_SEARCH_INDEX.map((it) => it.id));
+    const entryIds = new Set<string>();
+    for (const entry of SETTINGS_NEW_BADGE_CATALOG) {
+      assert.equal(entryIds.has(entry.id), false, `duplicate catalog entry id: ${entry.id}`);
+      entryIds.add(entry.id);
+      assert.notEqual(parseSemverTriplet(entry.sinceVersion), null, `invalid sinceVersion on ${entry.id}`);
+      assert.ok(entry.parentIds.length > 0, `parentIds required on ${entry.id}`);
+      for (const pid of entry.parentIds) {
+        assert.equal(simpleIds.has(pid), true, `unknown parentId ${pid} on ${entry.id}`);
+      }
+      assert.ok(entry.routes.length > 0, `routes required on ${entry.id}`);
+      if (entry.searchId !== undefined) {
+        assert.equal(searchIds.has(entry.searchId), true, `unknown searchId ${entry.searchId} on ${entry.id}`);
+      }
+    }
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const catalogSrc = read('entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets');
+    const badgeSrc = read('entry/src/main/ets/feature/settings/SettingsNewBadge.ets');
+    const widgetsSrc = read('entry/src/main/ets/feature/settings/SettingsWidgets.ets');
+    const settingsPageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    const appCtxSrc = read('entry/src/main/ets/common/AppCtx.ets');
+    const storageKeysSrc = read('entry/src/main/ets/common/StorageKeys.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const homeSrc = read('entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets');
+    const gestureSrc = read('entry/src/main/ets/feature/settings/SettingsGesturePage.ets');
+    const playerSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const danmakuSrc = read('entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets');
+    const avSrc = read('entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets');
+    const dcSrc = read('entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets');
+
+    // Badge component enforces touch passthrough, font scale guard, shrink guard, and theme reactivity
+    assert.equal(badgeSrc.includes('HitTestMode.None'), true);
+    assert.equal(badgeSrc.includes('.maxFontScale('), true);
+    assert.equal(badgeSrc.includes('.flexShrink(0)'), true);
+    assert.equal(badgeSrc.includes('StorageKeys.THEME_PALETTE'), true);
+
+    // All 5 shared settings row widgets expose showNewBadge & newBadgeId
+    assert.equal((widgetsSrc.match(/@Prop showNewBadge: boolean = false;/g) || []).length, 5);
+    assert.equal((widgetsSrc.match(/@Prop newBadgeId: string = '';/g) || []).length, 5);
+
+    // Closed-loop persistence & navigation hook
+    assert.equal(storageKeysSrc.includes('SETTINGS_NEW_BADGE_REV'), true);
+    assert.equal(appCtxSrc.includes('static appVersion(): string'), true);
+    assert.equal(prefsSrc.includes('getSeenSettingNewBadgeIds'), true);
+    assert.equal(prefsSrc.includes('markSettingNewBadgesSeenForRoute'), true);
+    assert.equal(indexSrc.includes("if (topRoute.startsWith('settings_'))"), true);
+    assert.equal(indexSrc.includes('PrefsStore.markSettingNewBadgesSeenForRoute(topRoute, AppCtx.appVersion())'), true);
+    assert.equal(settingsPageSrc.includes('StorageKeys.SETTINGS_NEW_BADGE_REV'), true);
+    assert.equal(settingsPageSrc.includes('this.hasParentNewBadge('), true);
+    assert.equal(settingsPageSrc.includes('this.isSearchHitNewBadge(it.id)'), true);
+
+    // Every current catalog entry is wired to its leaf row with distinct semantic newBadgeId
+    assert.equal(homeSrc.includes('settings_new_badge_home_background'), true);
+    assert.equal(homeSrc.includes('settings_new_badge_tap_current_tab_refresh'), true);
+    assert.equal(homeSrc.includes('settings_new_badge_home_zone_pinned'), true);
+    assert.equal(homeSrc.includes('settings_new_badge_listen_playlist_order'), true);
+    assert.equal(gestureSrc.includes('settings_new_badge_long_press_hide_controls'), true);
+    assert.equal(playerSrc.includes('settings_new_badge_player_hide_status_bar_simple'), true);
+    assert.equal(playerSrc.includes("settings_new_badge_player_hide_status_bar'"), true);
+    assert.equal(playerSrc.includes('settings_new_badge_player_sub_route_play'), true);
+    assert.equal(danmakuSrc.includes('settings_new_badge_danmaku_top_avoid'), true);
+    assert.equal(avSrc.includes('settings_new_badge_av_comment_send_immersive'), true);
+    assert.equal(dcSrc.includes('settings_new_badge_dc_comment_send_immersive'), true);
+
+    // Zero literal Emoji across all new & touched files
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [label, src] of [
+      ['SettingsNewBadgeCatalog.ets', catalogSrc],
+      ['SettingsNewBadge.ets', badgeSrc],
+      ['SettingsWidgets.ets', widgetsSrc],
+      ['SettingsPage.ets', settingsPageSrc],
+      ['AppCtx.ets', appCtxSrc]
+    ]) {
+      assert.equal(emojiRe.test(src), false, `${label} must contain zero literal Emoji`);
+    }
+  });
+});
+
+// ============================================================================
+// Suite 383: Cross-Issue Synthesis & Sibling Elevation Regression (#767 / #768 / #799)
+// ============================================================================
+describe('Suite 383: Cross-Issue Synthesis & Sibling Elevation Regression (#767 / #768 / #799)', () => {
+  it('elevates #767 manual background-listen standby & AVSession unlock symmetrically to LiveBgListenRules/Controller/LivePlayerPage (#767 x #794)', () => {
+    assert.equal(liveResolveBgPlayPolicy(false, false), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    assert.equal(liveResolveBgPlayPolicy(true, true), AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    assert.equal(liveResolveBgPlayPolicy(true, false), AV_BG_PLAY_POLICY_DEFAULT);
+
+    // Live swipe-up to system BG aligns with Live in-app leave: liveBgPlay=false stays paused until manual session Play
+    const liveSysBase = {
+      liveAutoBgListenOnLeave: true,
+      liveBgPlayEnabled: false,
+      alreadyAudioOnly: false,
+      autoBgListenSystemBgActive: false,
+      pipActiveOrArmed: false,
+      remoteCastActive: false,
+      pageDisposedOrPopped: false,
+      hasPlayError: false,
+      hasLiveMediaReady: true,
+      wasPlaying: true
+    };
+    assert.equal(liveResolveAutoBgListenOnSystemBg(liveSysBase), 'suspend_audio_paused');
+    assert.equal(liveResolveAutoBgListenOnSystemBg({ ...liveSysBase, liveBgPlayEnabled: true }), 'keep_audio_playing');
+    assert.equal(
+      playerShouldGrantManualBgListenOnSessionPlay(
+        true,
+        liveResolveBgPlayPolicy(false, true),
+        liveResolveEffectiveBgPlay(true, true, false),
+        liveResolveEffectiveAutoBgListen(true, false, true)
+      ),
+      true
+    );
+
+    const liveCtrlSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LiveBgListenController.ets'), 'utf8');
+    const livePageSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/live/LivePlayerPage.ets'), 'utf8');
+    assert.equal(liveCtrlSrc.includes('AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL'), true);
+    assert.equal(liveCtrlSrc.includes('ctrl.prepareForPausedBgListenStandby(wasPlaying);'), true);
+    assert.equal(liveCtrlSrc.includes('resumeManualBgListenFromSession(): boolean'), true);
+    assert.equal(livePageSrc.includes('ctrl.setManualBgListenResumeListener('), true);
+    assert.equal(
+      (livePageSrc.match(/\.setManualBgListenResumeListener\(null\)/g) || []).length,
+      5,
+      'all 5 avCtrl teardown sites in LivePlayerPage must clear setManualBgListenResumeListener'
+    );
+  });
+
+  it('unifies #768 half-dock & 1.8.16 cross-batch features into #799 SettingsNewBadgeCatalog, all 12 search-hit branches & SettingsSimpleModePage', () => {
+    for (const id of [
+      'comment_swipe_free_dock',
+      'live_playback_behavior',
+      'home_filter_profiles',
+      'bg_offline_download'
+    ]) {
+      assert.equal(isSettingNewBadgeActive(id, '1.8.16'), true, `${id} must be active in 1.8.16`);
+      assert.equal(isSettingNewBadgeActive(id, '1.8.18'), false, `${id} must auto-expire in 1.8.18`);
+    }
+    assert.equal(isSearchItemNewBadgeActive('sr_player_comment_swipe_free_dock', '1.8.16'), true);
+    assert.equal(isSearchItemNewBadgeActive('sr_live_playback_behavior', '1.8.16'), true);
+    assert.equal(isSearchItemNewBadgeActive('sr_bg_offline_download', '1.8.16'), true);
+    assert.equal(hasUnseenNewBadgeForParent('home_filter', '1.8.16', []), true);
+    assert.equal(hasUnseenNewBadgeForParent('bg_offline_download', '1.8.16', []), true);
+    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', []), 4);
+    assert.equal(countUnseenNewBadgesForParent('gesture', '1.8.16', []), 2);
+
+    // Multi-parent dismissal: visiting settings_gesture clears comment_swipe_free_dock + long_press_hide_controls
+    const gestureSeen = collectActiveBadgeIdsForRoute('settings_gesture', '1.8.16');
+    assert.deepEqual(gestureSeen, ['comment_swipe_free_dock', 'long_press_hide_controls']);
+    assert.equal(hasUnseenNewBadgeForParent('gesture', '1.8.16', gestureSeen), false);
+    assert.equal(countUnseenNewBadgesForParent('play_settings', '1.8.16', gestureSeen), 3);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const settingsPageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
+    const playerSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsPlayerPages.ets');
+    const gestureSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsGesturePage.ets');
+    const filterSettingsSrc = read('entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets');
+    const simpleModeSrc = read('entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets');
+
+    // All 12 search-hit branches in SettingsPage (including inline SettingsSplitToggleRow for sr_bg_offline_download) wire showNewBadge
+    assert.equal((settingsPageSrc.match(/showNewBadge: this\.isSearchHitNewBadge\(it\.id\),/g) || []).length, 12);
+    assert.equal(settingsPageSrc.includes("newBadgeId: 'settings_new_badge_bg_offline_download'"), true);
+    assert.equal(playerSettingsSrc.includes("newBadgeId: 'settings_new_badge_player_comment_swipe_free_dock_simple'"), true);
+    assert.equal(playerSettingsSrc.includes("newBadgeId: 'settings_new_badge_player_comment_swipe_free_dock'"), true);
+    assert.equal(playerSettingsSrc.includes("newBadgeId: 'settings_new_badge_live_auto_play'"), true);
+    assert.equal(playerSettingsSrc.includes("newBadgeId: 'settings_new_badge_live_bg_play'"), true);
+    assert.equal(playerSettingsSrc.includes("newBadgeId: 'settings_new_badge_live_auto_bg_listen'"), true);
+    assert.equal(gestureSettingsSrc.includes("newBadgeId: 'settings_new_badge_gesture_comment_swipe_free_dock'"), true);
+    assert.equal(filterSettingsSrc.includes("newBadgeId: 'settings_new_badge_home_filter_profiles'"), true);
+    assert.equal(simpleModeSrc.includes('showNewBadge: this.isSimpleSettingNewBadge(item.id),'), true);
+    assert.equal(simpleModeSrc.includes('StorageKeys.SETTINGS_NEW_BADGE_REV'), true);
+  });
+
+  it('verifies multi-issue file coexistence and zero literal Emoji across all 29 batch .ets files', () => {
+    const batchFiles: string[] = [
+      'entry/src/main/ets/common/AppCtx.ets',
+      'entry/src/main/ets/common/StorageKeys.ets',
+      'entry/src/main/ets/core/player/AvPlayerController.ets',
+      'entry/src/main/ets/core/storage/PrefsBackupHelper.ets',
+      'entry/src/main/ets/core/storage/PrefsDomains.ets',
+      'entry/src/main/ets/core/storage/PrefsStore.ets',
+      'entry/src/main/ets/core/storage/PrefsTelemetryRules.ets',
+      'entry/src/main/ets/feature/live/LiveBgListenController.ets',
+      'entry/src/main/ets/feature/live/LiveBgListenRules.ets',
+      'entry/src/main/ets/feature/live/LivePlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerAudioModeRules.ets',
+      'entry/src/main/ets/feature/player/PlayerPage.ets',
+      'entry/src/main/ets/feature/player/PlayerVideoCollapseRules.ets',
+      'entry/src/main/ets/feature/settings/SettingsAdvancedVisualPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsDanmakuPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsDynCommentPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsFilterAiPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsGesturePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsNewBadge.ets',
+      'entry/src/main/ets/feature/settings/SettingsNewBadgeCatalog.ets',
+      'entry/src/main/ets/feature/settings/SettingsPage.ets',
+      'entry/src/main/ets/feature/settings/SettingsPlayerPages.ets',
+      'entry/src/main/ets/feature/settings/SettingsRegistry.ets',
+      'entry/src/main/ets/feature/settings/SettingsSimpleModePage.ets',
+      'entry/src/main/ets/feature/settings/SettingsWidgets.ets',
+      'entry/src/main/ets/feature/story/StoryBgListenController.ets',
+      'entry/src/main/ets/feature/story/StoryPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ];
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of batchFiles) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
   });
 });

@@ -31,8 +31,9 @@ import {
   SettingsSwitchChangeDecision,
   evaluateSettingsSwitchChange
 } from './SettingsSwitchRules';
+import { SettingsNewBadge } from './SettingsNewBadge';
 
-export { VividSpinIcon };
+export { SettingsNewBadge, VividSpinIcon };
 
 export interface PickOption {
   id: string;
@@ -374,6 +375,8 @@ export struct SettingsLinkRow {
   @Prop showArrow: boolean = true;
   @Prop disabled: boolean = false;
   @Prop danger: boolean = false;
+  @Prop showNewBadge: boolean = false;
+  @Prop newBadgeId: string = '';
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   onTap: () => void = () => {};
@@ -407,10 +410,25 @@ export struct SettingsLinkRow {
       }
 
       Column({ space: 3 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.danger ? this.pal.err : this.pal.fg)
+        if (this.showNewBadge) {
+          Row({ space: 5 }) {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.danger ? this.pal.err : this.pal.fg)
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
+            SettingsNewBadge({ badgeId: this.newBadgeId })
+          }
+          .width('100%')
+          .constraintSize({ minWidth: 0 })
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text(this.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.danger ? this.pal.err : this.pal.fg)
+        }
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
@@ -506,6 +524,8 @@ export struct SettingsToggleRow {
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
   @Prop disabled: boolean = false;
+  @Prop showNewBadge: boolean = false;
+  @Prop newBadgeId: string = '';
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   onChanged: (on: boolean) => void = () => {};
@@ -529,10 +549,25 @@ export struct SettingsToggleRow {
       }
 
       Column({ space: 3 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.fg)
+        if (this.showNewBadge) {
+          Row({ space: 5 }) {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
+            SettingsNewBadge({ badgeId: this.newBadgeId })
+          }
+          .width('100%')
+          .constraintSize({ minWidth: 0 })
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text(this.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.fg)
+        }
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
@@ -541,6 +576,7 @@ export struct SettingsToggleRow {
         }
       }
       .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
       .opacity(this.disabled ? 0.45 : 1.0)
 
@@ -566,6 +602,8 @@ export struct SettingsSplitToggleRow {
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
   @Prop disabled: boolean = false;
+  @Prop showNewBadge: boolean = false;
+  @Prop newBadgeId: string = '';
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   onTap: () => void = () => {};
@@ -590,10 +628,25 @@ export struct SettingsSplitToggleRow {
         }
 
         Column({ space: 3 }) {
-          Text(this.title)
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.pal.fg)
+          if (this.showNewBadge) {
+            Row({ space: 5 }) {
+              Text(this.title)
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.pal.fg)
+                .constraintSize({ minWidth: 0 })
+                .flexShrink(1)
+              SettingsNewBadge({ badgeId: this.newBadgeId })
+            }
+            .width('100%')
+            .constraintSize({ minWidth: 0 })
+            .alignItems(VerticalAlign.Center)
+          } else {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+          }
           if (this.subtitle !== '') {
             Text(this.subtitle)
               .fontSize(11.5)
@@ -602,6 +655,7 @@ export struct SettingsSplitToggleRow {
           }
         }
         .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
         .alignItems(HorizontalAlign.Start)
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -661,6 +715,8 @@ export struct SettingsReorderToggleRow {
   @Prop canMoveUp: boolean = false;
   @Prop canMoveDown: boolean = false;
   @Prop pillSurface: boolean = false;
+  @Prop showNewBadge: boolean = false;
+  @Prop newBadgeId: string = '';
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   onMoveUp: () => void = () => {};
@@ -687,10 +743,25 @@ export struct SettingsReorderToggleRow {
       }
 
       Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pal.fg)
+        if (this.showNewBadge) {
+          Row({ space: 5 }) {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.pal.fg)
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
+            SettingsNewBadge({ badgeId: this.newBadgeId })
+          }
+          .width('100%')
+          .constraintSize({ minWidth: 0 })
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text(this.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.pal.fg)
+        }
         if (this.subtitle !== '') {
           Text(this.subtitle)
             .fontSize(11.5)
@@ -699,6 +770,7 @@ export struct SettingsReorderToggleRow {
         }
       }
       .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
       .opacity(this.disabled ? 0.45 : 1.0)
 
@@ -1093,6 +1165,8 @@ export struct SettingsChipSelectorRow {
   @Prop options: PickOption[] = [];
   @Prop selectedId: string = '';
   @Prop idPrefix: string = '';
+  @Prop showNewBadge: boolean = false;
+  @Prop newBadgeId: string = '';
   @Prop entered: boolean = true;
   @Prop cardDelay: number = 0;
   onPick: (id: string) => void = () => {};
@@ -1137,10 +1211,25 @@ export struct SettingsChipSelectorRow {
         }
 
         Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.titleColor())
+          if (this.showNewBadge) {
+            Row({ space: 5 }) {
+              Text(this.title)
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.titleColor())
+                .constraintSize({ minWidth: 0 })
+                .flexShrink(1)
+              SettingsNewBadge({ badgeId: this.newBadgeId })
+            }
+            .width('100%')
+            .constraintSize({ minWidth: 0 })
+            .alignItems(VerticalAlign.Center)
+          } else {
+            Text(this.title)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.titleColor())
+          }
           if (this.subtitle !== '') {
             Text(this.subtitle)
               .fontSize(11.5)
@@ -1149,6 +1238,7 @@ export struct SettingsChipSelectorRow {
           }
         }
         .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')

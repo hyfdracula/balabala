@@ -103,6 +103,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'portraitVideoPullExpand',
   'portraitVideoDefaultExpand',
   'playerCommentSwipeCollapse',
+  'playerCommentSwipeFreeDock',
   'playerHideStatusBar',
   'autoRotateReturnComments',
   'autoSystemPipOnBackground',

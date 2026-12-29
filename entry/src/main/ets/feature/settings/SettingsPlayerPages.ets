@@ -29,6 +29,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { NavPageTransitionHost } from '../../common/PageTransitionEngine';
 import { SafeArea } from '../../common/SafeArea';
 import { SettingsSimpleModeExpandBar } from './SettingsModeSwitcherCard';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import { SleepTimerSheetView } from '../../common/SleepTimerSheet';
 import { Toast } from '../../common/Toast';
 import { StorageKeys } from '../../common/StorageKeys';
@@ -127,6 +128,7 @@ import {
   BgListenToggleConflictResult,
   PLAYER_AUDIO_QUICK_TARGET_IN_PLAYER,
   PLAYER_AUDIO_QUICK_TARGET_MUSIC_PAGE,
+  formatVodBgListenSettingsSubtitle,
   normalizePlayerAudioQuickTarget,
   playerAudioQuickTargetShortLabel,
   playerResolveBgListenToggleConflicts
@@ -3227,9 +3229,13 @@ export struct SettingsPlayerPage {
                     AvPlayerController.disarmAnyAutoPiPNow();
                     AvPlayerController.syncBackgroundPlaySetting();
                   } else if (hasVodBgListen && hasLiveBgListen) {
-                    Toast.info('已开启退后台自动画中画：视频优先画中画并支持息屏转听视频，直播因开启后台听直播将优先纯音频续听');
+                    Toast.info(this.cfg.bgPlay
+                      ? '已开启退后台自动画中画：视频优先画中画并支持息屏转听视频，直播因开启后台听直播将优先纯音频续听'
+                      : '已开启退后台自动画中画：视频优先画中画（未开后台播放且未拉起时暂停待命），直播因开启后台听直播将优先纯音频续听');
                   } else if (hasVodBgListen) {
-                    Toast.info('已开启退后台自动画中画：上滑优先画中画，息屏或系统未允许时自动转后台听视频');
+                    Toast.info(this.cfg.bgPlay
+                      ? '已开启退后台自动画中画：上滑优先画中画，息屏或系统未允许时自动转后台听视频'
+                      : '已开启退后台自动画中画：上滑优先画中画，未开后台播放且未拉起时暂停挂起，可手动播控续听');
                   } else if (hasLiveBgListen) {
                     Toast.info('已开启退后台自动画中画：视频生效；直播因已开启「后台听直播模式」将优先纯音频续听');
                   }
@@ -3239,11 +3245,7 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 icon: $r('sys.symbol.headphones'),
                 title: '后台听视频模式',
-                subtitle: this.cfg.autoSystemPipOnBackground
-                  ? '离开视频页返回应用内自动拉起播控；上滑退后台优先系统画中画，息屏或画中画未拉起时自动切入听视频续播'
-                  : (this.cfg.bgPlay
-                    ? '离开视频页返回应用内时自动切为纯音频并拉起播控续听，直接上滑退至系统后台也会自动切入听视频持续播放；再切回前台或点播控即恢复视频'
-                    : '离开视频页返回应用内时拉起播控并暂停挂起，点击播控继续播放后退后台可持续听；视频页直接上滑退至系统后台也会自动切入听视频续播（不影响总「后台播放」开关）'),
+                subtitle: formatVodBgListenSettingsSubtitle(this.cfg.bgPlay, this.cfg.autoSystemPipOnBackground),
                 isOn: this.cfg.autoBgListenOnLeave,
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_behavior', 40),
@@ -3329,6 +3331,8 @@ export struct SettingsPlayerPage {
                   title: '进入直播间自动播放',
                   subtitle: formatLiveAutoPlaySettingsSubtitle(),
                   isOn: this.cfg.liveAutoPlayOnEnter,
+                  showNewBadge: isSettingNewBadgeActive('live_playback_behavior', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_live_auto_play',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.liveAutoPlayOnEnter = v; }); }
@@ -3340,6 +3344,8 @@ export struct SettingsPlayerPage {
                   title: '直播后台播放',
                   subtitle: formatLiveBgPlaySettingsSubtitle(this.cfg.liveBgPlay),
                   isOn: this.cfg.liveBgPlay,
+                  showNewBadge: isSettingNewBadgeActive('live_playback_behavior', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_live_bg_play',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => {
@@ -3354,6 +3360,8 @@ export struct SettingsPlayerPage {
                   title: '后台听直播模式',
                   subtitle: formatLiveBgListenSettingsSubtitle(this.cfg.liveBgPlay, this.cfg.autoSystemPipOnBackground),
                   isOn: this.cfg.liveAutoBgListenOnLeave,
+                  showNewBadge: isSettingNewBadgeActive('live_playback_behavior', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_live_auto_bg_listen',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => {
@@ -3939,6 +3947,24 @@ export struct SettingsPlayerPage {
                   }
                 })
                   .id('settings_player_comment_swipe_collapse_toggle_simple')
+                if (this.cfg.playerCommentSwipeCollapse) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.uiwindow_split_1x2'),
+                    title: '滑动松手支持半展开停靠',
+                    subtitle: '暂停态评论区慢滑松手后可平滑停靠在半展开位置（对齐官方手感，快滑仍可一键收起/展开；关闭后恢复仅全展开/全收起两态吸附）',
+                    isOn: this.cfg.playerCommentSwipeFreeDock,
+                    showNewBadge: isSettingNewBadgeActive('comment_swipe_free_dock', AppCtx.appVersion()),
+                    newBadgeId: 'settings_new_badge_player_comment_swipe_free_dock_simple',
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_behavior', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.playerCommentSwipeFreeDock = v; });
+                      Toast.ok(v ? '已开启暂停态半展开停靠' : '已切换为全展开/全收起两态吸附');
+                    }
+                  })
+                    .id('settings_player_comment_swipe_free_dock_toggle_simple')
+                }
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.aspectratio'),
@@ -4045,6 +4071,8 @@ export struct SettingsPlayerPage {
                   title: '播放页隐藏顶部状态栏',
                   subtitle: formatPlayerHideStatusBarSubtitle(true),
                   isOn: this.cfg.playerHideStatusBar,
+                  showNewBadge: isSettingNewBadgeActive('player_hide_status_bar', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_player_hide_status_bar_simple',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_behavior', 40),
                   onChanged: (v: boolean) => {
@@ -4144,6 +4172,8 @@ export struct SettingsPlayerPage {
                   title: '播放页隐藏顶部状态栏',
                   subtitle: formatPlayerHideStatusBarSubtitle(false),
                   isOn: this.cfg.playerHideStatusBar,
+                  showNewBadge: isSettingNewBadgeActive('player_hide_status_bar', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_player_hide_status_bar',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_screen', 240),
                   onChanged: (v: boolean) => {
@@ -4672,6 +4702,24 @@ export struct SettingsPlayerPage {
                   }
                 })
                   .id('settings_player_comment_swipe_collapse_toggle')
+                if (this.cfg.playerCommentSwipeCollapse) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.uiwindow_split_1x2'),
+                    title: '滑动松手支持半展开停靠',
+                    subtitle: '视频暂停时在评论区慢滑松手后允许停靠半展开位置并平滑过渡（对齐官方客户端手感，快滑仍可一键全收起或全展开；关闭后恢复仅全展开/全收起两态吸附）',
+                    isOn: this.cfg.playerCommentSwipeFreeDock,
+                    showNewBadge: isSettingNewBadgeActive('comment_swipe_free_dock', AppCtx.appVersion()),
+                    newBadgeId: 'settings_new_badge_player_comment_swipe_free_dock',
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_panel', 400),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.playerCommentSwipeFreeDock = v; });
+                      Toast.ok(v ? '已开启暂停态半展开停靠' : '已切换为全展开/全收起两态吸附');
+                    }
+                  })
+                    .id('settings_player_comment_swipe_free_dock_toggle')
+                }
                 SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_split_2x1'),
@@ -4977,6 +5025,8 @@ export struct SettingsPlayerPage {
                   this.cfg.inAppPipEnabled
                 ),
                 showArrow: false,
+                showNewBadge: isSettingNewBadgeActive('player_sub_route_play', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_player_sub_route_play',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_pip', 560),
                 onTap: () => {

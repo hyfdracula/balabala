@@ -740,6 +740,7 @@ export struct LivePlayerPage {
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
         this.avCtrl.setPipAutoFallbackListener(null);
+        this.avCtrl.setManualBgListenResumeListener(null);
         this.avCtrl.silenceAndPauseNow(true, true, false);
       }
       void this.pipCtrl.teardownForExit(clearToHome ? 'live_handoff_home' : 'live_handoff_back');
@@ -1543,6 +1544,12 @@ export struct LivePlayerPage {
         return false;
       }
       return this.bgListenCtrl.enterSystemBackground(true);
+    });
+    ctrl.setManualBgListenResumeListener((): boolean => {
+      if (this.pageDisposed || this.popCommitted || this.exitingToMiniWindow || !this.pageActive) {
+        return false;
+      }
+      return this.bgListenCtrl.resumeManualBgListenFromSession();
     });
   }
 
@@ -2744,6 +2751,7 @@ export struct LivePlayerPage {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
       old.setPipAutoFallbackListener(null);
+      old.setManualBgListenResumeListener(null);
       void old.release();
     }
     const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
@@ -3998,6 +4006,7 @@ export struct LivePlayerPage {
       this.avCtrl.setPipStateListener(null);
       this.avCtrl.setPipVisibilityListener(null);
       this.avCtrl.setPipAutoFallbackListener(null);
+      this.avCtrl.setManualBgListenResumeListener(null);
       await this.avCtrl.teardownPiPForExit('live_open_inapp_pip');
       this.pipCtrl.markExited();
       if (this.pageDisposed) {
@@ -4175,6 +4184,7 @@ export struct LivePlayerPage {
       ctrl.setPipStateListener(null);
       ctrl.setPipVisibilityListener(null);
       ctrl.setPipAutoFallbackListener(null);
+      ctrl.setManualBgListenResumeListener(null);
       if (!ctrl.isDisposed()) {
         ctrl.silenceAndPauseNow(true);
       }
@@ -4242,6 +4252,7 @@ export struct LivePlayerPage {
       ctrl.setPipStateListener(null);
       ctrl.setPipVisibilityListener(null);
       ctrl.setPipAutoFallbackListener(null);
+      ctrl.setManualBgListenResumeListener(null);
       if (!ctrl.isDisposed()) {
         ctrl.silenceAndPauseNow(true);
       }

@@ -67,12 +67,21 @@ import {
   collectNewlyTouchedPrefKeys,
   parseStoredTouchedKeysJson
 } from './PrefsTelemetryRules';
+import {
+  collectActiveBadgeIdsForRoute,
+  mergeSeenSettingNewBadgeIds,
+  parseSeenSettingNewBadgeIdsJson
+} from '../../feature/settings/SettingsNewBadgeCatalog';
 import { normalizePlayLoopMode } from '../../feature/player/PlayerAutoNextRules';
 import {
   PLAYER_LANDSCAPE_STORY_BTN_DEFAULT,
   PLAYER_SWIPE_DOWN_STORY_DEFAULT
 } from '../../feature/player/PlayerFsOrientSwitchRules';
-import { PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT } from '../../feature/player/PlayerVideoCollapseRules';
+import {
+  PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
+  PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT,
+  normalizeCommentSwipeFreeDock
+} from '../../feature/player/PlayerVideoCollapseRules';
 import { PLAYER_HIDE_STATUS_BAR_DEFAULT } from '../../feature/player/PlayerStatusBarPolicy';
 import { AUDIO_MINI_EXPAND_ANIM_DEFAULT } from '../../feature/listen/AudioMiniBarRules';
 import {
@@ -461,6 +470,7 @@ const PRIVACY_ACCEPTED_KEY: string = 'privacy_policy_accepted_v1';
 const PREFS_TOUCHED_KEYS_KEY: string = 'prefs_touched_keys_v1';
 const PREFS_TEL_LAST_FP_KEY: string = 'prefs_tel_last_fp_v1';
 const PREFS_TEL_LAST_AT_KEY: string = 'prefs_tel_last_at_v1';
+const SETTINGS_NEW_BADGE_SEEN_KEY: string = 'settings_new_badge_seen_v1';
 
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
@@ -777,6 +787,7 @@ export interface AppSettings extends DockCustomSnapshot {
   portraitVideoPullExpand: boolean; // 竖屏视频页面支持下拉放大视频区域、上滑恢复默认 16:9 高度（默认开启，对齐官方体验）
   portraitVideoDefaultExpand: boolean; // 竖屏视频进入普通播放页时默认展开半屏舞台（默认开启，对齐官方体验；关闭后保持原 16:9 初始态）
   playerCommentSwipeCollapse: boolean; // 视频详情页暂停时评论区上下滑动跟手收起/展开视频区域（默认开启；关闭后仅保留手动「收起/展开视频」按钮）
+  playerCommentSwipeFreeDock: boolean; // 视频详情页暂停时评论区上下滑动松手后允许停靠半展开位置（默认开启，对齐官方手感；关闭恢复仅全展开/全收起两态吸附）
   playerHideStatusBar: boolean; // 播放页（含直播）非全屏时隐藏顶部状态栏并将画面顶格上移，在短屏/折叠屏显示更多评论（默认关闭，保留底部手势条）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
@@ -1236,6 +1247,7 @@ export function defaultAppSettings(): AppSettings {
     portraitVideoPullExpand: true,
     portraitVideoDefaultExpand: true,
     playerCommentSwipeCollapse: PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT,
+    playerCommentSwipeFreeDock: PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT,
     playerHideStatusBar: PLAYER_HIDE_STATUS_BAR_DEFAULT,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
@@ -1603,6 +1615,8 @@ export class PrefsStore {
   private static cachedDislikedSet: Set<string> | null = null;
   private static cachedBlockedMids: number[] | null = null;
   private static cachedBlockedKeywords: string[] | null = null;
+  private static cachedSeenNewBadgeIds: string[] | null = null;
+  private static seenNewBadgeRevSeq: number = 0;
   private static cachedAudioLoopMode: AudioLoopMode | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
@@ -1642,6 +1656,50 @@ export class PrefsStore {
 
   static getTouchedSettingKeys(): string[] {
     return parseStoredTouchedKeysJson(PrefsStore.getStr(PREFS_TOUCHED_KEYS_KEY, ''));
+  }
+
+  /** 读取本机已浏览过的新功能设置微标 ID 列表（内存缓存，零热路径同步 I/O） */
+  static getSeenSettingNewBadgeIds(): string[] {
+    if (PrefsStore.cachedSeenNewBadgeIds === null) {
+      PrefsStore.cachedSeenNewBadgeIds = parseSeenSettingNewBadgeIdsJson(
+        PrefsStore.getStr(SETTINGS_NEW_BADGE_SEEN_KEY, '')
+      );
+    }
+    return PrefsStore.cachedSeenNewBadgeIds;
+  }
+
+  /** 将指定二级设置路由下当前窗口期内的新功能标记为已访问（用于一级设置页父入口自动消标） */
+  static markSettingNewBadgesSeenForRoute(route: string, appVersion: string): boolean {
+    const routeIds: string[] = collectActiveBadgeIdsForRoute(route, appVersion);
+    if (routeIds.length === 0) {
+      return false;
+    }
+    return PrefsStore.markSettingNewBadgeIdsSeen(routeIds, appVersion);
+  }
+
+  /** 将单个新功能设置项标记为已访问 */
+  static markSettingNewBadgeSeen(entryId: string, appVersion: string): boolean {
+    const cleanId: string = entryId.trim();
+    if (cleanId === '') {
+      return false;
+    }
+    return PrefsStore.markSettingNewBadgeIdsSeen([cleanId], appVersion);
+  }
+
+  private static markSettingNewBadgeIdsSeen(newlySeenIds: string[], appVersion: string): boolean {
+    const prev: string[] = PrefsStore.getSeenSettingNewBadgeIds();
+    const next: string[] = mergeSeenSettingNewBadgeIds(prev, newlySeenIds, appVersion);
+    if (next.length === prev.length && next.join(',') === prev.join(',')) {
+      return false;
+    }
+    PrefsStore.cachedSeenNewBadgeIds = next;
+    PrefsStore.putStr(SETTINGS_NEW_BADGE_SEEN_KEY, JSON.stringify(next));
+    PrefsStore.seenNewBadgeRevSeq += 1;
+    try {
+      AppStorage.setOrCreate(StorageKeys.SETTINGS_NEW_BADGE_REV, PrefsStore.seenNewBadgeRevSeq);
+    } catch (_asErr) {
+    }
+    return true;
   }
 
   static getTelemetryLastFingerprint(): string {
@@ -1684,6 +1742,7 @@ export class PrefsStore {
     PrefsStore.cachedLocalHistory = null;
     PrefsStore.cachedBlockedMids = null;
     PrefsStore.cachedBlockedKeywords = null;
+    PrefsStore.cachedSeenNewBadgeIds = null;
     PrefsStore.cachedAudioLoopMode = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
@@ -2153,6 +2212,9 @@ export class PrefsStore {
         out.portraitVideoPullExpand = mergeBool('portraitVideoPullExpand', def.portraitVideoPullExpand);
         out.portraitVideoDefaultExpand = mergeBool('portraitVideoDefaultExpand', def.portraitVideoDefaultExpand);
         out.playerCommentSwipeCollapse = mergeBool('playerCommentSwipeCollapse', def.playerCommentSwipeCollapse);
+        out.playerCommentSwipeFreeDock = normalizeCommentSwipeFreeDock(
+          mergeBool('playerCommentSwipeFreeDock', def.playerCommentSwipeFreeDock)
+        );
         out.playerHideStatusBar = mergeBool('playerHideStatusBar', def.playerHideStatusBar);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
@@ -3612,6 +3674,10 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND, cfg.portraitVideoPullExpand);
     AppStorage.setOrCreate(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND, cfg.portraitVideoDefaultExpand);
     AppStorage.setOrCreate(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE, cfg.playerCommentSwipeCollapse);
+    AppStorage.setOrCreate(
+      StorageKeys.PLAYER_COMMENT_SWIPE_FREE_DOCK,
+      normalizeCommentSwipeFreeDock(cfg.playerCommentSwipeFreeDock)
+    );
     AppStorage.setOrCreate(StorageKeys.PLAYER_HIDE_STATUS_BAR, cfg.playerHideStatusBar);
     AppStorage.setOrCreate(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE, cfg.playerNonFsFillAdaptive);
     AppStorage.setOrCreate(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT, cfg.playerLandscapeFsFillKeepFit);

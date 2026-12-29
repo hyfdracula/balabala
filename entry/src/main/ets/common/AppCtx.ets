@@ -13,6 +13,7 @@ export class AppCtx {
   private static mainWin: window.Window | null = null;
   private static winStage: window.WindowStage | null = null;
   private static cachedBundleName: string = '';
+  private static cachedVersionName: string = '';
 
   static bindAbility(ctx: common.UIAbilityContext): void {
     AppCtx.abilityCtx = ctx;
@@ -114,6 +115,22 @@ export class AppCtx {
     } catch (_e) {
     }
     return 'com.balabala.app';
+  }
+
+  /** 读取并缓存运行期应用版本号（如 '1.8.16'），零重复同步 IPC，供设置页新功能微标窗口期判断复用 */
+  static appVersion(): string {
+    if (AppCtx.cachedVersionName !== '') {
+      return AppCtx.cachedVersionName;
+    }
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (info.versionName !== undefined && info.versionName !== '') {
+        AppCtx.cachedVersionName = info.versionName;
+        return AppCtx.cachedVersionName;
+      }
+    } catch (_e) {
+    }
+    return '';
   }
 
   static abilityName(): string {

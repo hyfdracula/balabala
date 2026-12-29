@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   countPlacedPrimaryTabs,
@@ -45,6 +46,7 @@ import {
 } from '../search/SearchLandingConfig';
 import { summarizeListenPlaylistOrder } from '../listen/ListenPlaylistOrderConfig';
 import { ListenPlaylistOrderSheetContent } from '../listen/ListenPlaylistOrderSheet';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import {
   OptionSheetContent,
   PickOption,
@@ -400,6 +402,8 @@ export struct SettingsHomeFeedPage {
                   title: '首页自定义背景',
                   subtitle: '支持本地图片、纯色或随机网络图片，并可调节背景透明度与遮罩暗化强度，适配深色模式',
                   valueText: summarizeHomeBackground(this.cfg.homeBgMode, this.cfg.homeBgColor),
+                  showNewBadge: isSettingNewBadgeActive('home_background', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_home_background',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_bg', 0),
                   onTap: () => {
@@ -627,6 +631,8 @@ export struct SettingsHomeFeedPage {
                   title: '重复点击主页/动态底栏自动刷新',
                   subtitle: '再次点击当前选中的主页、动态或听底栏时回到顶部并刷新；关闭仅回顶，保持原有交互',
                   isOn: this.cfg.tapCurrentTabRefresh,
+                  showNewBadge: isSettingNewBadgeActive('tap_current_tab_refresh', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_tap_current_tab_refresh',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
@@ -689,6 +695,8 @@ export struct SettingsHomeFeedPage {
                   subtitle: '将热门、排行、番剧影视或官方分区置顶到分区页最上方与顶部二级条前排（0~12 项）',
                   valueText: summarizeHomeZonePinned(this.cfg.homeZonePinned),
                   showArrow: false,
+                  showNewBadge: isSettingNewBadgeActive('home_zone_pinned', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_home_zone_pinned',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_entries', 400),
                   onTap: () => {
@@ -861,6 +869,8 @@ export struct SettingsHomeFeedPage {
                   title: '「听」歌单页板块排序',
                   subtitle: '自定义本地自建歌单、B 站收藏夹与离线音频的上下顺序（可一键自建置顶，收藏夹保持原顺序）',
                   valueText: summarizeListenPlaylistOrder(this.cfg.listenPlaylistOrder),
+                  showNewBadge: isSettingNewBadgeActive('listen_playlist_order', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_listen_playlist_order',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_entries', 400),
                   onTap: () => {

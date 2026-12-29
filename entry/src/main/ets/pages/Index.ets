@@ -404,8 +404,12 @@ struct Index {
       const names: string[] = this.stack.getAllPathName();
       const prevDepth: number = this.prevNavStackDepth;
       this.prevNavStackDepth = names.length;
+      const topRoute: string = names.length > 0 ? names[names.length - 1] : '';
       AppStorage.setOrCreate('navStackDepth', names.length);
-      AppStorage.setOrCreate('navTopRoute', names.length > 0 ? names[names.length - 1] : '');
+      AppStorage.setOrCreate('navTopRoute', topRoute);
+      if (topRoute.startsWith('settings_')) {
+        PrefsStore.markSettingNewBadgesSeenForRoute(topRoute, AppCtx.appVersion());
+      }
       if (names.length > 0 && this.clipboardBannerChangeCount > 0) {
         this.dismissClipboardBanner();
       } else if (prevDepth > 0 && names.length === 0) {

@@ -412,10 +412,11 @@ export type AutoBgListenSystemBgAction =
   | 'keep_audio_playing'
   | 'suspend_audio_paused';
 
-export type AvBgPlayPolicy = 'default' | 'bg_listen_managed' | 'strict_bg_play';
+export type AvBgPlayPolicy = 'default' | 'bg_listen_managed' | 'bg_listen_manual' | 'strict_bg_play';
 
 export const AV_BG_PLAY_POLICY_DEFAULT: AvBgPlayPolicy = 'default';
 export const AV_BG_PLAY_POLICY_BG_LISTEN: AvBgPlayPolicy = 'bg_listen_managed';
+export const AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL: AvBgPlayPolicy = 'bg_listen_manual';
 export const AV_BG_PLAY_POLICY_STRICT_BG_PLAY: AvBgPlayPolicy = 'strict_bg_play';
 
 export interface AvBgPlayDecisionInput {
@@ -425,15 +426,19 @@ export interface AvBgPlayDecisionInput {
   autoPiPArmed: boolean;
   bgPlayEnabled: boolean;
   autoBgListenOnLeave: boolean;
+  manualBgListenGranted?: boolean;
 }
 
 /**
- * 底层 AvPlayerController 统一后台播放授权仲裁（#617 / #706）：
+ * 底层 AvPlayerController 统一后台播放授权仲裁（#617 / #706 / #767）：
  * - 画中画（已激活或自动就绪）与全局「后台播放」开关始终放行；
- * - `'bg_listen_managed'`（来自视频页自动后台听视频交接的播控会话，或视频详情页直滑退后台候选会话）：
- *   在全局「后台播放」关闭时，由「后台听视频模式」（autoBgListenOnLeave）独立授权后台保活，不篡改总「后台播放」设置；
+ * - `'bg_listen_managed'`（来自视频页离开移交全局播控且用户已手动点播的 AudioPlayerManager 会话、以及独立后台听托管会话）：
+ *   在全局「后台播放」关闭时，由对应的「后台听」开关独立授权后台保活，不篡改总「后台播放」设置；
+ * - `'bg_listen_manual'`（视频详情页、Story 竖屏连刷与直播间常规画面态及自动系统退后台听待命态，#767）：
+ *   未开启对应「后台播放」时直接上滑退后台默认不自动播放（返回 false 立即优雅暂停），
+ *   仅当用户在后台通过系统播控中心/锁屏/耳机主动点击「播放」（manualBgListenGranted=true）且已开启对应「后台听」模式时授权当次后台周期纯音频续听；
  * - `'strict_bg_play'`：严格仅服从画中画与全局「后台播放」开关；
- * - `'default'`（独立听音乐、手动页内听视频、直播、Story、应用内小窗）：保持既有逻辑（纯音频/画中画/后台播放放行）。
+ * - `'default'`（独立听音乐、手动页内听视频/听直播、应用内小窗）：保持既有逻辑（纯音频/画中画/后台播放放行）。
  */
 export function playerResolveControllerCanPlayInBackground(input: AvBgPlayDecisionInput): boolean {
   if (input.pipActive || input.autoPiPArmed || input.bgPlayEnabled) {
@@ -445,6 +450,9 @@ export function playerResolveControllerCanPlayInBackground(input: AvBgPlayDecisi
   if (input.policy === AV_BG_PLAY_POLICY_BG_LISTEN) {
     return input.autoBgListenOnLeave;
   }
+  if (input.policy === AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL) {
+    return input.autoBgListenOnLeave && input.manualBgListenGranted === true;
+  }
   return input.audioOnlyActive;
 }
 
@@ -454,10 +462,10 @@ export function playerResolveAudioManagerBgPlayPolicy(videoReturnMode: boolean):
 }
 
 /**
- * 视频详情页播放器后台策略：
- * - 直播间与用户手动切入的页内「听视频」走默认策略（直播不介入后台听视频，手动页内听视频延续历史后台续听）；
- * - 普通点播/番剧/离线视频常规画面态与自动系统退后台听视频态走 `'bg_listen_managed'`，
- *   确保上滑退后台前的 INACTIVE 预热与 HIDDEN 切换瞬间即具备正确授权，避免先误暂停再切音频的竞态。
+ * 视频详情页播放器后台策略（#706 / #767）：
+ * - 直播间与用户手动切入的页内「听视频」走默认策略（直播间由 LiveBgListenRules 独立裁决，手动页内听视频延续历史后台续听）；
+ * - 普通点播/番剧/离线视频常规画面态与自动系统退后台听视频态走 `'bg_listen_manual'`：
+ *   开启总「后台播放」时退后台直切纯音频无缝续听；关闭总「后台播放」时直滑退后台先暂停待命，用户手动点击系统播控后解锁当次后台听视频。
  */
 export function playerResolvePlayerPageBgPlayPolicy(
   isLive: boolean,
@@ -470,7 +478,25 @@ export function playerResolvePlayerPageBgPlayPolicy(
   if (audioOnlyMode && !autoBgListenSystemBg) {
     return AV_BG_PLAY_POLICY_DEFAULT;
   }
-  return AV_BG_PLAY_POLICY_BG_LISTEN;
+  return AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL;
+}
+
+/**
+ * 判断应用处于系统后台且收到系统播控中心/锁屏/耳机手动「播放」指令时，
+ * 是否应为当前后台周期临时授予「后台听视频/听直播」保活权限（#767）：
+ * - 仅在未开对应「后台播放」、已开对应「后台听」模式且策略为 `'bg_listen_manual'` 时授权；
+ * - 切回前台或进入下一后台周期时自动失效，绝不篡改全局 `bgPlay` / `liveBgPlay` 偏好。
+ */
+export function playerShouldGrantManualBgListenOnSessionPlay(
+  appInBackground: boolean,
+  policy: AvBgPlayPolicy,
+  bgPlayEnabled: boolean,
+  autoBgListenOnLeave: boolean
+): boolean {
+  return appInBackground &&
+    policy === AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL &&
+    !bgPlayEnabled &&
+    autoBgListenOnLeave;
 }
 
 export interface AutoBgListenSystemBgInput {
@@ -489,12 +515,14 @@ export interface AutoBgListenSystemBgInput {
 }
 
 /**
- * 视频详情页直接上滑切入系统后台时的「自动后台听视频」状态转移（#617 / #706）：
+ * 视频详情页与竖屏连刷直接上滑切入系统后台时的「自动后台听视频」状态转移（#617 / #706 / #767）：
  * - 用户已手动切入页内「听视频」、已激活/就绪系统画中画、正在投屏或处于直播/阻断/报错态时绝不越权干预；
- * - 开启「后台听视频模式」且退后台前正在播放时，不再受总「后台播放」开关关闭阻断：
- *   1) 具备独立 DASH 音频轨或本地离线文件 -> 切至纯音频流低功耗后台续听（switch_audio_playing）；
- *   2) 仅单流 durl 无独立音轨 -> 切入听视频态并保持后台音频续播免无谓重载（keep_audio_playing）；
- * - 退后台前用户已主动暂停（wasPlaying=false） -> 切入听视频暂停态绝不越权起播（suspend_audio_paused）。
+ * - 与离页返回应用内（playerResolveAutoBgListenOnLeave）保持完全一致的播放逻辑：
+ *   1) 已开启「后台播放」（bgPlayEnabled=true）且退后台前正在播放：
+ *      具备独立 DASH 音轨或本地离线文件 -> 切至纯音频流低功耗后台续听（switch_audio_playing）；
+ *      仅单流 durl 无独立音轨 -> 切入听视频态并保持后台音频续播免无谓重载（keep_audio_playing）；
+ *   2) 未开启「后台播放」（bgPlayEnabled=false）或退后台前已暂停（wasPlaying=false）：
+ *      切入听视频暂停待命态（suspend_audio_paused），绝不自动后台播放，由用户在系统播控中心/锁屏/耳机手动控制播放。
  */
 export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgInput): AutoBgListenSystemBgAction {
   if (
@@ -510,7 +538,7 @@ export function playerResolveAutoBgListenOnSystemBg(input: AutoBgListenSystemBgI
   ) {
     return 'none';
   }
-  if (input.wasPlaying) {
+  if (input.bgPlayEnabled && input.wasPlaying) {
     return input.hasSeparateAudioStream ? 'switch_audio_playing' : 'keep_audio_playing';
   }
   return 'suspend_audio_paused';
@@ -568,20 +596,38 @@ export function playerResolveAutoBgListenOnForeground(
 }
 
 /**
- * 统一后台播放权限判定（区分手动「听视频」与自动后台听视频）：
+ * 统一后台播放权限判定（区分手动「听视频」与自动后台听视频，#617 / #706 / #767）：
  * - 手动页内听视频延续历史逻辑始终允许后台播放；
- * - 由「后台听视频模式」自动进入系统后台的听视频态，由「后台听视频模式」开关（autoBgListenOnLeave）或总「后台播放」开关放行。
+ * - 由「后台听视频模式」自动进入系统后台的听视频态，未开总「后台播放」时默认暂停不自动播放，
+ *   仅在总「后台播放」开启或用户在后台手动点击系统播控触发当次听视频（manualBgListenGranted=true）时放行。
  */
 export function playerShouldAllowBackgroundPlay(
   audioOnlyMode: boolean,
   autoBgListenSystemBg: boolean,
   pipActiveOrArmed: boolean,
   bgPlayEnabled: boolean,
-  autoBgListenOnLeave: boolean = false
+  autoBgListenOnLeave: boolean = false,
+  manualBgListenGranted: boolean = false
 ): boolean {
   const manualAudioOnly: boolean = audioOnlyMode && !autoBgListenSystemBg;
-  const bgListenAllowed: boolean = autoBgListenSystemBg && autoBgListenOnLeave;
+  const bgListenAllowed: boolean = autoBgListenSystemBg && autoBgListenOnLeave && manualBgListenGranted;
   return manualAudioOnly || bgListenAllowed || pipActiveOrArmed || bgPlayEnabled;
+}
+
+/** 格式化设置页「后台听视频模式」副标题（随「后台播放」与「退至后台自动开启系统画中画」实时说明精确行为，#767） */
+export function formatVodBgListenSettingsSubtitle(
+  bgPlay: boolean,
+  autoSystemPipOnBackground: boolean
+): string {
+  if (autoSystemPipOnBackground) {
+    return bgPlay
+      ? '离开视频页返回应用内自动拉起播控续听；上滑退后台优先系统画中画，息屏或画中画未拉起时自动切入听视频续播'
+      : '离开视频页返回应用内拉起播控并暂停挂起；上滑退后台优先系统画中画，息屏或画中画未拉起时默认暂停，可在系统播控手动点播听视频';
+  }
+  if (bgPlay) {
+    return '离开视频页返回应用内时自动切为纯音频并拉起播控续听，直接上滑退至系统后台也会自动切入听视频持续播放；再切回前台或点播控即恢复视频';
+  }
+  return '离开视频页返回应用内时拉起播控并暂停挂起，直接上滑退至系统后台同样默认暂停不自动播放；在播控条或系统播控中心手动点播放后可后台听视频，切回前台自动恢复视频';
 }
 
 export type AudioMiniBarTapAction = 'open_video' | 'open_music_sheet';

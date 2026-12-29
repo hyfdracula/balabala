@@ -10,7 +10,7 @@ import { AudioHandoffOptions, AudioPlayerManager } from '../../core/player/Audio
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
-  AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   AutoBgListenLeaveAction,
   PlayerBgListenSessionState
 } from '../player/PlayerAudioModeRules';
@@ -96,18 +96,53 @@ export class LiveBgListenController {
     this.state.systemBg = true;
     this.state.streamSwitched = false;
     this.state.wasPlayingBeforeBg = wasPlaying;
-    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
+    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    if (action === 'suspend_audio_paused') {
+      ctrl.prepareForPausedBgListenStandby(wasPlaying);
+      return false;
+    }
     ctrl.setAudioOnlyActive(true);
     this.host.onApplyAutoAudioOnly(true, false);
     if (action === 'keep_audio_playing') {
       ctrl.prepareForBackgroundPlay();
       return true;
     }
-    if (!cfg.liveBgPlay && !wasPlaying) {
-      ctrl.pauseForBackgroundDisabled();
-    } else if (wasPlaying) {
-      ctrl.prepareForBackgroundPlay();
+    return false;
+  }
+
+  /** 未开「后台播放直播」退后台暂停待命期间，用户在系统播控/锁屏/耳机手动点播放时按需切入纯音频续听直播（#767 / #794） */
+  resumeManualBgListenFromSession(): boolean {
+    if (
+      this.host.isPageDisposed() ||
+      this.host.isPopCommitted() ||
+      this.host.isExitingToMiniWindow() ||
+      this.host.getPlayError() !== '' ||
+      this.host.isRemoteCasting()
+    ) {
+      return false;
     }
+    const ctrl: AvPlayerController | null = this.host.getAvCtrl();
+    const cfg: AppSettings = PrefsStore.settings();
+    if (ctrl === null || ctrl.isDisposed() || !cfg.liveAutoBgListenOnLeave || ctrl.isPipActive()) {
+      return false;
+    }
+    if (!this.state.systemBg) {
+      if (this.host.isAudioOnlyMode() || !AvPlayerController.isAppInBackground()) {
+        return false;
+      }
+      this.state.systemBg = true;
+      this.state.wasPlayingBeforeBg = true;
+    }
+    const hasMedia: boolean = ctrl.hasLiveMediaSource() || this.host.isUiPlaying() || this.host.isFirstFrameReady();
+    if (!hasMedia) {
+      return false;
+    }
+    this.state.restoringVideo = false;
+    this.state.streamSwitched = false;
+    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    ctrl.setAudioOnlyActive(true);
+    this.host.onApplyAutoAudioOnly(true, false);
+    ctrl.prepareForBackgroundPlay();
     return false;
   }
 
@@ -143,10 +178,13 @@ export class LiveBgListenController {
     if (!decision.shouldRestoreVideo) {
       return false;
     }
+    const hadAutoAudioOnly: boolean = this.host.isAudioOnlyMode();
     this.reset();
     if (ctrl !== null && !ctrl.isDisposed()) {
       ctrl.setAudioOnlyActive(false);
-      ctrl.markPendingSurfaceRestoreIfNeeded(decision.wantAutoPlay);
+      if (hadAutoAudioOnly) {
+        ctrl.markPendingSurfaceRestoreIfNeeded(decision.wantAutoPlay);
+      }
     }
     this.host.onApplyAutoAudioOnly(false, decision.wantAutoPlay);
     return true;

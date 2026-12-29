@@ -159,7 +159,7 @@ import {
 } from '../player/PlayerMediaSheets';
 import { DynamicStatStore } from '../dynamic/DynamicStatStore';
 import {
-  AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   playerShouldAllowBackgroundPlay
 } from '../player/PlayerAudioModeRules';
 import { StoryBgListenController } from './StoryBgListenController';
@@ -2492,7 +2492,8 @@ export struct StoryPage {
     const ctrl: AvPlayerController = new AvPlayerController(this.buildSlotCallbacks(itemId));
     ctrl.setCompactBufferMode(true);
     ctrl.setAvSessionEnabled(false);
-    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
+    ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    ctrl.setManualBgListenResumeListener((): boolean => this.bgListenCtrl.resumeManualBgListenFromSession(itemId));
     return ctrl;
   }
 
@@ -9840,7 +9841,8 @@ export struct StoryPage {
           this.speedBeforeBoost = st.liveSpeed;
           this.dmHitBridge.setPlaybackSpeed(st.liveSpeed);
         }
-        adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
+        adoptedCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+        adoptedCtrl.setManualBgListenResumeListener((): boolean => this.bgListenCtrl.resumeManualBgListenFromSession(active.itemId));
         adoptedCtrl.rebindCallbacks(this.buildSlotCallbacks(active.itemId));
         this.mediaCtrl.syncActiveSlotVolume(adoptedCtrl);
         this.isPlaying = st.playingNow;
@@ -10102,7 +10104,14 @@ export struct StoryPage {
         this.bgListenCtrl.enterSystemBackground();
         if (active !== null && AvPlayerController.isActiveOrSessionOwner(active.ctrl)) {
           const bgCfg: AppSettings = PrefsStore.settings();
-          if (playerShouldAllowBackgroundPlay(false, this.bgListenCtrl.isSystemBgActive(), false, bgCfg.bgPlay, bgCfg.autoBgListenOnLeave)) {
+          if (playerShouldAllowBackgroundPlay(
+            false,
+            this.bgListenCtrl.isSystemBgActive(),
+            false,
+            bgCfg.bgPlay,
+            bgCfg.autoBgListenOnLeave,
+            active.ctrl.isManualBgListenGranted()
+          )) {
             active.ctrl.prepareForBackgroundPlay();
           } else {
             active.wantPlay = bgCfg.autoResumeOnForeground && active.wantPlay;

@@ -8,6 +8,9 @@
 /** 设置开关「评论区上下滑动收起/展开视频」默认值（默认开启，保持既有体验） */
 export const PLAYER_COMMENT_SWIPE_COLLAPSE_DEFAULT: boolean = true;
 
+/** 设置开关「评论区滑动松手支持半展开停靠」默认值（默认开启，对齐官方客户端手感；关闭恢复仅全展开/全收起两态吸附） */
+export const PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT: boolean = true;
+
 /** 视频收起态紧凑顶栏高度（vp），与 `PlayerLayoutGeometry.COLLAPSED_STAGE_HEIGHT_VP` 严格一致 */
 export const VIDEO_COLLAPSE_STAGE_HEIGHT_VP: number = 48;
 
@@ -17,10 +20,10 @@ export const VIDEO_COLLAPSE_MIN_SPAN_VP: number = 48;
 /** 评论列表触控进入收起/展开拖拽的纵向死区（vp） */
 export const VIDEO_COLLAPSE_DRAG_DEADZONE_VP: number = 6;
 
-/** 松手提交收起或展开的位移比例阈值（占可伸缩行程比例） */
+/** 松手提交收起或展开的位移比例阈值（占可伸缩行程比例，两态吸附模式专用） */
 export const VIDEO_COLLAPSE_COMMIT_PROGRESS: number = 0.30;
 
-/** 松手提交收起或展开的最小位移阈值（vp） */
+/** 松手提交收起或展开的最小位移阈值（vp，两态吸附模式专用） */
 export const VIDEO_COLLAPSE_MIN_COMMIT_DELTA_VP: number = 32;
 
 /** 轻拂提交所需的纵向速度阈值（vp/s） */
@@ -28,6 +31,28 @@ export const VIDEO_COLLAPSE_FLING_VELOCITY_VP: number = 420;
 
 /** 轻拂提交所需的最小有效位移（vp），防止误抖 */
 export const VIDEO_COLLAPSE_FLING_MIN_DELTA_VP: number = 14;
+
+/** 半展开自由停靠模式下触发温和惯性滑行的最小抬手速度（vp/s）；低于该值松手原地稳停 */
+export const VIDEO_COLLAPSE_COAST_MIN_VELOCITY_VP: number = 60;
+
+/** 半展开自由停靠模式下温和惯性滑行的时间常数（s），让轻推松手有柔和衰减滑停而非硬刹 */
+export const VIDEO_COLLAPSE_COAST_TIME_SEC: number = 0.09;
+
+/** 半展开自由停靠模式下贴近顶/底端点的自动贴边吸附上限（vp），避免边缘留出极窄缝隙 */
+export const VIDEO_COLLAPSE_EDGE_SNAP_MAX_VP: number = 20;
+
+/** 半展开自由停靠模式下贴边吸附占总可伸缩行程的比例上限 */
+export const VIDEO_COLLAPSE_EDGE_SNAP_RATIO: number = 0.11;
+
+/** 紧凑收起顶栏在半展开/收起态达到该进度后允许响应点击（此时顶栏已清晰浮现） */
+export const VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS: number = 0.68;
+
+export function normalizeCommentSwipeFreeDock(raw: boolean | undefined | null): boolean {
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  return PLAYER_COMMENT_SWIPE_FREE_DOCK_DEFAULT;
+}
 
 /** 拖拽松手后抑制列表惯性余滑的保护窗（ms） */
 export const VIDEO_COLLAPSE_POST_DRAG_FLING_GUARD_MS: number = 180;
@@ -79,6 +104,24 @@ export interface VideoCollapseVisuals {
 export interface VideoCollapseDragFinishResult {
   targetCollapsed: boolean;
   changed: boolean;
+}
+
+export type VideoCollapseRestState = 'expanded' | 'half_docked' | 'collapsed';
+
+export interface VideoCollapseReleasePlan {
+  restState: VideoCollapseRestState;
+  targetProgress: number;
+  targetCollapsed: boolean;
+  targetStageH: number;
+  docked: boolean;
+  changed: boolean;
+  shouldAnimate: boolean;
+}
+
+export interface VideoCollapseTouchEndPlanOutcome {
+  wasDragging: boolean;
+  plan: VideoCollapseReleasePlan;
+  velocityY: number;
 }
 
 export type VideoCollapseTouchMoveKind = 'none' | 'drag' | 'handoff_collapsed' | 'handoff_expanded';
@@ -293,9 +336,237 @@ export function resolveVideoCollapseVisuals(
     centerOrbScale: centerOrbScale,
     collapsedBarOpacity: collapsedBarOpacity,
     collapsedBarOffsetY: collapsedBarOffsetY,
-    collapsedBarInteractive: p >= 0.82,
+    collapsedBarInteractive: p >= VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS,
     controlsInteractive: p <= 0.08
   };
+}
+
+/**
+ * 判定视频舞台在非全屏/非宽屏分栏/非直播且已停靠半展开位置时，单击舞台是否应直接平滑展开回完整高度：
+ * - 避免半展开态播控已淡出不可见时单击画面无反馈；
+ * - 完整展开（p <= 0.001）与完全收起（videoCollapsed = true）交回原有播控/紧凑顶栏路径。
+ */
+export function shouldExpandHalfDockedOnStageTap(
+  isFullscreen: boolean,
+  isWideSplit: boolean,
+  isLive: boolean,
+  videoCollapsed: boolean,
+  videoCollapseProgress: number
+): boolean {
+  if (isFullscreen || isWideSplit || isLive || videoCollapsed) {
+    return false;
+  }
+  const p: number = clampUnit(videoCollapseProgress);
+  return p > 0.001 && p < 0.999;
+}
+
+/**
+ * 计算信息面板顶部拉手条（竖屏放大/横屏进 Story 16vp 拉手）在不同收起阶段的安全高度：
+ * - 合成态锁定 `compTopHandleH` 杜绝 120Hz 拖拽期重排；
+ * - 静息半展开态按 `fullHandleH * (1 - p)` 与合成期 `panelContentTranslateY` 亚像素严丝合缝，
+ *   提交与二次起手全程 0.00vp 跳变，且底部面板 `layoutWeight(1)` 完整铺满至屏幕底边零留白。
+ */
+export function resolveVideoCollapsePanelHandleHeight(
+  compositing: boolean,
+  compTopHandleH: number,
+  fullHandleH: number,
+  videoCollapsed: boolean,
+  progress: number
+): number {
+  if (compositing) {
+    return Number.isFinite(compTopHandleH) && compTopHandleH > 0 ? compTopHandleH : 0;
+  }
+  if (videoCollapsed || !Number.isFinite(fullHandleH) || fullHandleH <= 0) {
+    return 0;
+  }
+  const p: number = clampUnit(progress);
+  if (p <= 0.001) {
+    return fullHandleH;
+  }
+  if (p >= 0.999) {
+    return 0;
+  }
+  return Math.max(0, Math.round(fullHandleH * (1 - p) * 100) / 100);
+}
+
+/**
+ * 松手统一结算（兼顾半展开自由停靠与传统两态吸附）：
+ * - `freeDockEnabled = false`：完整保留既有两态吸附契约（`targetProgress` 恒为 0 或 1）；
+ * - `freeDockEnabled = true`（默认，对齐官方 B 站暂停态手感）：
+ *   1) 快速轻拂（`|velocityY| >= 420 vp/s` 且位移 `>= 14vp`）仍平滑一键全收起或全展开，不破坏高频单手快滑效率；
+ *   2) 慢速拖动松手（`|velocityY| <= 60 vp/s`）原地稳停并按整 vp 量化（保证合成层与静息布局 0.00vp 亚像素一致）；
+ *   3) 温和推滑松手（`60 < |velocityY| < 420 vp/s`）按自然阻尼滑行一小段后柔和停靠；
+ *   4) 落点距顶/底端点不超过 `min(20vp, 11% * spanVp)` 时自动贴边吸合，杜绝边缘留出尴尬窄缝。
+ */
+export function resolveVideoCollapseReleasePlan(
+  bounds: VideoCollapseBounds,
+  currentProgress: number,
+  startProgress: number,
+  velocityY: number,
+  wasCollapsed: boolean,
+  freeDockEnabled: boolean,
+  cancelled: boolean = false
+): VideoCollapseReleasePlan {
+  if (!bounds.eligible || bounds.spanVp <= 0) {
+    return {
+      restState: 'expanded',
+      targetProgress: 0,
+      targetCollapsed: false,
+      targetStageH: bounds.normalH,
+      docked: false,
+      changed: wasCollapsed,
+      shouldAnimate: false
+    };
+  }
+  const curP: number = clampUnit(currentProgress);
+  const startP: number = clampUnit(startProgress);
+  if (cancelled) {
+    if (freeDockEnabled && startP > 0.001 && startP < 0.999) {
+      const restoreH: number = Math.max(
+        bounds.collapsedH + 1,
+        Math.min(bounds.normalH - 1, Math.round(bounds.normalH - bounds.spanVp * startP))
+      );
+      const restoreP: number = clampUnit((bounds.normalH - restoreH) / bounds.spanVp);
+      return {
+        restState: 'half_docked',
+        targetProgress: restoreP,
+        targetCollapsed: false,
+        targetStageH: restoreH,
+        docked: true,
+        changed: false,
+        shouldAnimate: Math.abs(restoreP - curP) >= 0.002
+      };
+    }
+    const restoreP: number = wasCollapsed ? 1 : 0;
+    return {
+      restState: wasCollapsed ? 'collapsed' : 'expanded',
+      targetProgress: restoreP,
+      targetCollapsed: wasCollapsed,
+      targetStageH: wasCollapsed ? bounds.collapsedH : bounds.normalH,
+      docked: false,
+      changed: false,
+      shouldAnimate: Math.abs(restoreP - curP) >= 0.001
+    };
+  }
+  if (!freeDockEnabled) {
+    const fin: VideoCollapseDragFinishResult = resolveVideoCollapseDragFinish(
+      bounds,
+      curP,
+      startP,
+      velocityY,
+      wasCollapsed
+    );
+    const targetP: number = fin.targetCollapsed ? 1 : 0;
+    return {
+      restState: fin.targetCollapsed ? 'collapsed' : 'expanded',
+      targetProgress: targetP,
+      targetCollapsed: fin.targetCollapsed,
+      targetStageH: fin.targetCollapsed ? bounds.collapsedH : bounds.normalH,
+      docked: false,
+      changed: fin.changed,
+      shouldAnimate: Math.abs(targetP - curP) >= 0.001
+    };
+  }
+
+  const curH: number = bounds.normalH - bounds.spanVp * curP;
+  const startH: number = bounds.normalH - bounds.spanVp * startP;
+  const deltaH: number = curH - startH;
+  const safeVel: number = Number.isFinite(velocityY) ? velocityY : 0;
+
+  if (safeVel <= -VIDEO_COLLAPSE_FLING_VELOCITY_VP && deltaH <= -VIDEO_COLLAPSE_FLING_MIN_DELTA_VP) {
+    return {
+      restState: 'collapsed',
+      targetProgress: 1,
+      targetCollapsed: true,
+      targetStageH: bounds.collapsedH,
+      docked: false,
+      changed: !wasCollapsed || startP < 0.999,
+      shouldAnimate: (1 - curP) >= 0.001
+    };
+  }
+  if (safeVel >= VIDEO_COLLAPSE_FLING_VELOCITY_VP && deltaH >= VIDEO_COLLAPSE_FLING_MIN_DELTA_VP) {
+    return {
+      restState: 'expanded',
+      targetProgress: 0,
+      targetCollapsed: false,
+      targetStageH: bounds.normalH,
+      docked: false,
+      changed: wasCollapsed || startP > 0.001,
+      shouldAnimate: curP >= 0.001
+    };
+  }
+
+  const absVel: number = Math.abs(safeVel);
+  let coastP: number = 0;
+  if (absVel > VIDEO_COLLAPSE_COAST_MIN_VELOCITY_VP) {
+    const effVel: number = (safeVel > 0 ? 1 : -1) * (absVel - VIDEO_COLLAPSE_COAST_MIN_VELOCITY_VP);
+    coastP = (-effVel * VIDEO_COLLAPSE_COAST_TIME_SEC) / bounds.spanVp;
+  }
+  const projectedP: number = clampUnit(curP + coastP);
+  const edgeSnapVp: number = Math.min(
+    VIDEO_COLLAPSE_EDGE_SNAP_MAX_VP,
+    Math.round(bounds.spanVp * VIDEO_COLLAPSE_EDGE_SNAP_RATIO)
+  );
+  const edgeSnapP: number = bounds.spanVp > 0 ? (edgeSnapVp / bounds.spanVp) : VIDEO_COLLAPSE_EDGE_SNAP_RATIO;
+
+  if (projectedP <= edgeSnapP) {
+    return {
+      restState: 'expanded',
+      targetProgress: 0,
+      targetCollapsed: false,
+      targetStageH: bounds.normalH,
+      docked: false,
+      changed: wasCollapsed || startP > 0.001,
+      shouldAnimate: curP >= 0.001
+    };
+  }
+  if (projectedP >= (1 - edgeSnapP)) {
+    return {
+      restState: 'collapsed',
+      targetProgress: 1,
+      targetCollapsed: true,
+      targetStageH: bounds.collapsedH,
+      docked: false,
+      changed: !wasCollapsed || startP < 0.999,
+      shouldAnimate: (1 - curP) >= 0.001
+    };
+  }
+
+  const rawDockH: number = Math.round(bounds.normalH - bounds.spanVp * projectedP);
+  const dockH: number = Math.max(bounds.collapsedH + 1, Math.min(bounds.normalH - 1, rawDockH));
+  const dockP: number = clampUnit((bounds.normalH - dockH) / bounds.spanVp);
+  return {
+    restState: 'half_docked',
+    targetProgress: dockP,
+    targetCollapsed: false,
+    targetStageH: dockH,
+    docked: true,
+    changed: Math.abs(dockP - startP) >= 0.001,
+    shouldAnimate: Math.abs(dockP - curP) >= 0.005
+  };
+}
+
+/** 孤立合成态（拦截中途动画未拖动即抬手、滚动停止或滚轮停顿）的统一收尾落位决策。 */
+export function resolveVideoCollapseOrphanSettlePlan(
+  bounds: VideoCollapseBounds,
+  currentProgress: number,
+  freeDockEnabled: boolean
+): VideoCollapseReleasePlan {
+  const curP: number = clampUnit(currentProgress);
+  if (!freeDockEnabled) {
+    const collapsed: boolean = curP >= 0.5;
+    const targetP: number = collapsed ? 1 : 0;
+    return {
+      restState: collapsed ? 'collapsed' : 'expanded',
+      targetProgress: targetP,
+      targetCollapsed: collapsed,
+      targetStageH: collapsed ? bounds.collapsedH : bounds.normalH,
+      docked: false,
+      changed: true,
+      shouldAnimate: Math.abs(targetP - curP) >= 0.001
+    };
+  }
+  return resolveVideoCollapseReleasePlan(bounds, curP, curP, 0, curP >= 0.999, true, false);
 }
 
 /** 松手结算：综合位移比例与纵向轻拂速度决定最终落位（收起 48vp 或完整展开 normalH）。 */
@@ -560,11 +831,10 @@ export function resolveVideoCollapseCompositorPose(
     Number.isFinite(input.expandTargetTopHandleH) && input.expandTargetTopHandleH > 0)
     ? input.expandTargetTopHandleH
     : 0;
+  const fullHandleH: number = Math.max(topHandleH, expandHandleH);
   let contentTy: number = 0;
-  if (topHandleH > 0) {
-    contentTy = -topHandleH * p;
-  } else if (expandHandleH > 0) {
-    contentTy = expandHandleH * (1 - p);
+  if (fullHandleH > 0) {
+    contentTy = fullHandleH * (1 - p) - topHandleH;
   }
   const bottomOverlayTy: number = visualStageH - safeNormal;
   const centerOverlayTy: number = bottomOverlayTy * 0.5;
@@ -597,7 +867,7 @@ export function resolveVideoCollapseCompositorPose(
     centerOverlayTranslateY: centerOverlayTy === 0 ? 0 : centerOverlayTy,
     collapsedBarOpacity: collapsedBarOpacity,
     collapsedBarOffsetY: collapsedBarOffsetY,
-    collapsedBarInteractive: p >= 0.82,
+    collapsedBarInteractive: p >= VIDEO_COLLAPSE_COLLAPSED_BAR_INTERACTIVE_PROGRESS,
     controlsInteractive: p <= 0.08
   };
 }
@@ -640,6 +910,10 @@ export class VideoCollapseHostState {
   private memoPose: VideoCollapseCompositorPose = IDLE_EXPANDED_COLLAPSE_POSE;
   private collapsedNormalH: number = 220;
   private collapsedIdlePose: VideoCollapseCompositorPose | null = null;
+  private dockedMemoProgress: number = Number.NaN;
+  private dockedMemoNormalH: number = -1;
+  private dockedMemoCollapsedH: number = -1;
+  private dockedIdlePose: VideoCollapseCompositorPose | null = null;
 
   captureCompositor(
     alreadyCompositing: boolean,
@@ -657,8 +931,8 @@ export class VideoCollapseHostState {
       const safeTop: number = Number.isFinite(topInset) && topInset >= 0 ? topInset : 0;
       this.compAvailH = Math.max(bounds.normalH + 120, safeTotalH - safeTop);
       this.compTopHandleH = Number.isFinite(topHandleH) && topHandleH > 0 ? topHandleH : 0;
-      this.compExpandTargetTopHandleH = (this.compTopHandleH <= 0 &&
-        Number.isFinite(expandTargetTopHandleH) && expandTargetTopHandleH > 0)
+      this.compExpandTargetTopHandleH = (Number.isFinite(expandTargetTopHandleH) &&
+        expandTargetTopHandleH > this.compTopHandleH)
         ? expandTargetTopHandleH
         : 0;
       this.compDanmakuTopSafePad = Number.isFinite(danmakuTopSafePad) && danmakuTopSafePad > 0
@@ -666,9 +940,24 @@ export class VideoCollapseHostState {
         : 0;
       this.collapsedNormalH = bounds.normalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP ? bounds.normalH : 220;
       this.collapsedIdlePose = null;
+      this.dockedIdlePose = null;
+      this.dockedMemoProgress = Number.NaN;
       this.memoProgress = Number.NaN;
     }
     return this.animSeq;
+  }
+
+  /** 窗口尺寸/折叠态变化但仍处于静息半展开或收起态时同步最新安全边界，确保缩放比例实时对齐。 */
+  syncRestingBounds(bounds: VideoCollapseBounds): void {
+    if (!bounds.eligible || bounds.spanVp <= 0) {
+      return;
+    }
+    this.compBounds = bounds;
+    this.collapsedNormalH = bounds.normalH > VIDEO_COLLAPSE_STAGE_HEIGHT_VP ? bounds.normalH : 220;
+    this.collapsedIdlePose = null;
+    this.dockedIdlePose = null;
+    this.dockedMemoProgress = Number.NaN;
+    this.memoProgress = Number.NaN;
   }
 
   nextAnimSeq(): number {
@@ -722,7 +1011,8 @@ export class VideoCollapseHostState {
    */
   shouldHideControls(compositing: boolean, dragging: boolean, settling: boolean, progress: number): boolean {
     if (!compositing) {
-      return false;
+      const p: number = clampUnit(progress);
+      return p > 0.001 && resolveVideoCollapseControlsOpacity(p) <= 0.001;
     }
     if (dragging && !settling) {
       return resolveVideoCollapseControlsOpacity(progress) <= 0.001;
@@ -734,12 +1024,13 @@ export class VideoCollapseHostState {
   }
 
   /**
-   * 判定收起态紧凑顶栏在纯 GPU 合成态下是否可安全置为 `Visibility.Hidden`：
-   * - 拖拽前半程（p <= 0.52）或回弹至展开且起终透明度均为 0 时裁剪，不截断淡入/淡出动画。
+   * 判定收起态紧凑顶栏在纯 GPU 合成态或静息半展开态下是否可安全置为 `Visibility.Hidden`：
+   * - 拖拽前半程（p <= 0.52）、半展开未显顶栏区间或回弹至展开且起终透明度均为 0 时裁剪，不截断淡入/淡出动画。
    */
   shouldHideCollapsedBar(compositing: boolean, dragging: boolean, settling: boolean, progress: number): boolean {
     if (!compositing) {
-      return false;
+      const p: number = clampUnit(progress);
+      return p > 0.001 && resolveVideoCollapseCollapsedBarOpacity(p) <= 0.001;
     }
     if (dragging && !settling) {
       return resolveVideoCollapseCollapsedBarOpacity(progress) <= 0.001;
@@ -781,16 +1072,56 @@ export class VideoCollapseHostState {
     progress: number
   ): VideoCollapseCompositorPose {
     if (!compositing) {
+      const safeCollapsed: number = this.compBounds.collapsedH >= VIDEO_COLLAPSE_STAGE_HEIGHT_VP
+        ? this.compBounds.collapsedH
+        : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
+      const safeNormal: number = this.collapsedNormalH > safeCollapsed
+        ? this.collapsedNormalH
+        : Math.max(220, safeCollapsed + VIDEO_COLLAPSE_MIN_SPAN_VP);
       if (!videoCollapsed) {
-        return IDLE_EXPANDED_COLLAPSE_POSE;
+        const p: number = clampUnit(progress);
+        if (p <= 0.001) {
+          return IDLE_EXPANDED_COLLAPSE_POSE;
+        }
+        if (p < 0.999) {
+          if (this.dockedIdlePose !== null &&
+            this.dockedMemoProgress === p &&
+            this.dockedMemoNormalH === safeNormal &&
+            this.dockedMemoCollapsedH === safeCollapsed) {
+            return this.dockedIdlePose;
+          }
+          const vis: VideoCollapseVisuals = resolveVideoCollapseVisuals(safeNormal, p, safeCollapsed);
+          const dockedPose: VideoCollapseCompositorPose = {
+            active: false,
+            progress: vis.progress,
+            visualStageH: vis.stageH,
+            stageLayoutH: 0,
+            panelLayoutH: 0,
+            panelMarginTop: 0,
+            panelTranslateY: 0,
+            panelContentTranslateY: 0,
+            fabTranslateY: 0,
+            videoScale: vis.videoScale,
+            videoTranslateY: 0,
+            videoOpacity: vis.videoOpacity,
+            controlsOpacity: vis.controlsOpacity,
+            controlsScale: vis.controlsScale,
+            centerOrbScale: vis.centerOrbScale,
+            bottomOverlayTranslateY: 0,
+            centerOverlayTranslateY: 0,
+            collapsedBarOpacity: vis.collapsedBarOpacity,
+            collapsedBarOffsetY: vis.collapsedBarOffsetY,
+            collapsedBarInteractive: vis.collapsedBarInteractive,
+            controlsInteractive: vis.controlsInteractive
+          };
+          this.dockedMemoProgress = p;
+          this.dockedMemoNormalH = safeNormal;
+          this.dockedMemoCollapsedH = safeCollapsed;
+          this.dockedIdlePose = dockedPose;
+          return dockedPose;
+        }
       }
       if (this.collapsedIdlePose === null) {
-        const safeCollapsed: number = this.compBounds.collapsedH >= VIDEO_COLLAPSE_STAGE_HEIGHT_VP
-          ? this.compBounds.collapsedH
-          : VIDEO_COLLAPSE_STAGE_HEIGHT_VP;
-        const safeNormal: number = this.collapsedNormalH > safeCollapsed
-          ? this.collapsedNormalH
-          : Math.max(220, safeCollapsed + VIDEO_COLLAPSE_MIN_SPAN_VP);
         const scale: number = Math.max(
           VIDEO_COLLAPSE_MIN_VIDEO_SCALE,
           Math.min(1, safeCollapsed / safeNormal)
@@ -941,7 +1272,9 @@ export class VideoCollapseDragTracker {
   onTouchMove(input: VideoCollapseTouchMoveInput): VideoCollapseTouchMoveOutcome {
     const bounds: VideoCollapseBounds = input.bounds;
     const p: number = clampUnit(input.currentProgress);
-    const curStageH: number = resolveVideoCollapseStageHeight(bounds.normalH, p, bounds.collapsedH);
+    const curStageH: number = (bounds.eligible && bounds.spanVp > 0)
+      ? (p <= 0 ? bounds.normalH : (p >= 1 ? bounds.collapsedH : (bounds.normalH - bounds.spanVp * p)))
+      : resolveVideoCollapseStageHeight(bounds.normalH, p, bounds.collapsedH);
     const noop: VideoCollapseTouchMoveOutcome = {
       kind: 'none',
       justStarted: false,
@@ -1134,6 +1467,62 @@ export class VideoCollapseDragTracker {
       targetCollapsed: fin.targetCollapsed,
       changed: fin.changed,
       velocityY: velY
+    };
+  }
+
+  /**
+   * 触控抬手统一结算（支持半展开自由停靠与传统两态吸附双模式）：
+   * 返回连续 `VideoCollapseReleasePlan`，完整保留停顿测速归零与松手余滑保护窗契约。
+   */
+  onTouchEndRelease(
+    bounds: VideoCollapseBounds,
+    wasCollapsed: boolean,
+    cancelled: boolean,
+    nowMs: number,
+    freeDockEnabled: boolean
+  ): VideoCollapseTouchEndPlanOutcome {
+    const wasDragging: boolean = this.mode === 'dragging';
+    const curP: number = this.currentProgress;
+    const startP: number = this.dragStartProgress;
+    const staleVel: boolean = this.lastTs > 0 && nowMs >= this.lastTs &&
+      (nowMs - this.lastTs) > VIDEO_COLLAPSE_VELOCITY_STALE_MS;
+    const velY: number = staleVel ? 0 : this.velocityY;
+    this.touchActive = false;
+    this.mode = 'idle';
+    this.velocityY = 0;
+    this.lastHitExpanded = false;
+    this.lastHitCollapsed = false;
+    if (!wasDragging) {
+      const idleP: number = wasCollapsed ? 1 : clampUnit(curP);
+      const idleDocked: boolean = !wasCollapsed && idleP > 0.001 && idleP < 0.999;
+      return {
+        wasDragging: false,
+        plan: {
+          restState: wasCollapsed ? 'collapsed' : (idleDocked ? 'half_docked' : 'expanded'),
+          targetProgress: idleP,
+          targetCollapsed: wasCollapsed,
+          targetStageH: resolveVideoCollapseStageHeight(bounds.normalH, idleP, bounds.collapsedH),
+          docked: idleDocked,
+          changed: false,
+          shouldAnimate: false
+        },
+        velocityY: 0
+      };
+    }
+    this.lastDragEndedAt = nowMs;
+    const plan: VideoCollapseReleasePlan = resolveVideoCollapseReleasePlan(
+      bounds,
+      curP,
+      startP,
+      velY,
+      wasCollapsed,
+      freeDockEnabled,
+      cancelled
+    );
+    return {
+      wasDragging: true,
+      plan: plan,
+      velocityY: cancelled ? 0 : velY
     };
   }
 

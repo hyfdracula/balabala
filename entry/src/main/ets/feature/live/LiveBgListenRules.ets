@@ -8,7 +8,7 @@
 
 import { VideoCardItem } from '../../common/Types';
 import {
-  AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   AV_BG_PLAY_POLICY_DEFAULT,
   AutoBgListenLeaveAction,
   AvBgPlayPolicy
@@ -99,7 +99,7 @@ export function liveResolveBgPlayPolicy(
   if (audioOnlyMode && !autoBgListenSystemBg) {
     return AV_BG_PLAY_POLICY_DEFAULT;
   }
-  return AV_BG_PLAY_POLICY_BG_LISTEN;
+  return AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL;
 }
 
 /**
@@ -160,7 +160,7 @@ export function liveResolveAutoBgListenOnSystemBg(
   ) {
     return 'none';
   }
-  return input.wasPlaying ? 'keep_audio_playing' : 'suspend_audio_paused';
+  return (input.liveBgPlayEnabled && input.wasPlaying) ? 'keep_audio_playing' : 'suspend_audio_paused';
 }
 
 /**
@@ -240,10 +240,10 @@ export function formatLiveBgListenSettingsSubtitle(
   if (autoSystemPipOnBackground) {
     return liveBgPlay
       ? '独立于后台听视频；离开直播间自动拉起播控续听，上滑退后台优先进入纯音频听直播（不自动弹直播画中画，不影响视频画中画）'
-      : '独立于后台听视频；离开直播间拉起播控暂停挂起，点击播控播放或直播间直接上滑退后台将自动进入纯音频听直播（不影响视频画中画）';
+      : '独立于后台听视频；离开直播间拉起播控暂停挂起，上滑退后台同样默认暂停不自动播放；在播控条或系统播控中心手动点播放后可后台听直播（不影响视频画中画）';
   }
   if (liveBgPlay) {
     return '独立于后台听视频；离开直播间返回应用内时自动拉起播控续听，直接上滑退至系统后台也会自动切入纯音频听直播；切回前台或点播控即恢复画面';
   }
-  return '独立于后台听视频；离开直播间返回应用内时拉起播控并暂停挂起，点击播控继续播放后退后台可持续听；直播间直接上滑退后台也会自动切入纯音频听直播（不影响「直播后台播放」开关）';
+  return '独立于后台听视频；离开直播间返回应用内时拉起播控并暂停挂起，直接上滑退至系统后台同样默认暂停不自动播放；在播控条或系统播控中心手动点播放后可后台听直播，切回前台自动恢复画面（不影响「直播后台播放」开关）';
 }

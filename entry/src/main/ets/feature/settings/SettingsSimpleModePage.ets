@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -22,6 +23,10 @@ import {
   SimpleGroupSpec,
   SimpleItemSpec
 } from './SettingsRegistry';
+import {
+  hasUnseenNewBadgeForParent,
+  isSettingNewBadgeActive
+} from './SettingsNewBadgeCatalog';
 import { mineModuleTitle, simpleMineIdToModuleId } from '../mine/MineModulesConfig';
 import { mineShortcutTitle, simpleMineIdToShortcutId } from '../mine/MineShortcutsConfig';
 import {
@@ -66,6 +71,7 @@ export struct SettingsSimpleModePage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink(StorageKeys.SETTINGS_NEW_BADGE_REV) settingsNewBadgeRev: number = 0;
 
   @State private activeTab: string = 'settings';
   @State private settingsIds: string[] = PrefsStore.settings().simpleSettingsVisibleIds.slice();
@@ -204,6 +210,15 @@ export struct SettingsSimpleModePage {
 
   private isSettingsChecked(id: string): boolean {
     return this.settingsIds.indexOf(id) >= 0;
+  }
+
+  private isSimpleSettingNewBadge(id: string): boolean {
+    if (this.settingsNewBadgeRev < 0) {
+      return false;
+    }
+    const ver: string = AppCtx.appVersion();
+    return hasUnseenNewBadgeForParent(id, ver, PrefsStore.getSeenSettingNewBadgeIds()) ||
+      isSettingNewBadgeActive(id, ver);
   }
 
   private isMineChecked(id: string): boolean {
@@ -393,6 +408,8 @@ export struct SettingsSimpleModePage {
                         title: item.title,
                         subtitle: item.subtitle ?? '',
                         isOn: this.isSettingsChecked(item.id),
+                        showNewBadge: this.isSimpleSettingNewBadge(item.id),
+                        newBadgeId: 'settings_new_badge_simple_item_' + item.id,
                         entered: this.entered,
                         cardDelay: this.cardDelayOf('c_ss_' + gIdx, 100 + gIdx * 160),
                         onChanged: (v: boolean) => {

@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -30,6 +31,7 @@ import {
   resetDanmakuDefaultsTo
 } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import { clonePlayerControlLayout } from '../player/PlayerControlLayout';
 import {
   SUBTITLE_ALIGN_CHOICES,
@@ -1089,6 +1091,8 @@ export struct SettingsDanmakuPage {
                 title: '弹幕避让顶部控制栏',
                 subtitle: '默认关闭，弹幕固定按显示区域与顶部边距停留在顶部；开启后唤出顶栏时自动下移防文字重叠',
                 isOn: this.cfg.danmakuAvoidTopControls,
+                showNewBadge: isSettingNewBadgeActive('danmaku_top_avoid', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_danmaku_top_avoid',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_dm_display', 200),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuAvoidTopControls = v; }); }

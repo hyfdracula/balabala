@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
@@ -35,6 +36,7 @@ import {
   storyTapModeSwitchToast
 } from '../story/StoryTapModePolicy';
 import { LongPressHudConfigSheet } from './LongPressHudConfigSheet';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { formatCenterSwipeFsToast } from './SettingsSearchRules';
 import {
@@ -789,6 +791,24 @@ export struct SettingsGesturePage {
                 }
               })
                 .id('settings_gesture_comment_swipe_collapse_toggle')
+              if (this.cfg.playerCommentSwipeCollapse) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.uiwindow_split_1x2'),
+                  title: '滑动松手支持半展开停靠',
+                  subtitle: '视频暂停时评论区慢滑松手后可平滑停靠在半展开位置（与「播放设置」同步，快滑仍可一键全收起/全展开；关闭后恢复两态吸附）',
+                  isOn: this.cfg.playerCommentSwipeFreeDock,
+                  showNewBadge: isSettingNewBadgeActive('comment_swipe_free_dock', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_gesture_comment_swipe_free_dock',
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_slide', 200),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerCommentSwipeFreeDock = v; }, false);
+                    Toast.ok(v ? '已开启暂停态半展开停靠' : '已切换为全展开/全收起两态吸附');
+                  }
+                })
+                  .id('settings_gesture_comment_swipe_free_dock_toggle')
+              }
               SettingsDivider()
               SettingsToggleRow({
                 icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
@@ -1033,6 +1053,8 @@ export struct SettingsGesturePage {
                 subtitle: '开启后（默认）长按倍速播放时自动收起顶底播放控制条，避免手势期间常驻遮挡画面；关闭可恢复原行为',
                 isOn: this.cfg.longPressHideControls,
                 disabled: !this.cfg.longPressBoostOn,
+                showNewBadge: isSettingNewBadgeActive('long_press_hide_controls', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_long_press_hide_controls',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('c_long_zoom', 360),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressHideControls = v; }, false); }
@@ -1356,7 +1378,7 @@ export struct SettingsGesturePage {
                   + ' · 浮层：' + this.longPressHudSummaryText())
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + formatPinchGestureSummaryText(this.cfg.pinchZoomOn, this.cfg.pinchFullscreenMode)).fontSize(12).fontColor(Tokens.dim)
-              Text('详情页缩放：评论区上下滑收起/展开（' + (this.cfg.playerCommentSwipeCollapse ? '开' : '关') + '）/ 竖屏视频下拉放大（' + (this.cfg.portraitVideoPullExpand ? '开' : '关') + '）').fontSize(12).fontColor(Tokens.dim)
+              Text('详情页缩放：评论区上下滑收起/展开（' + (this.cfg.playerCommentSwipeCollapse ? (this.cfg.playerCommentSwipeFreeDock ? '开 · 支持半展开停靠' : '开 · 两态吸附') : '关') + '）/ 竖屏视频下拉放大（' + (this.cfg.portraitVideoPullExpand ? '开' : '关') + '）').fontSize(12).fontColor(Tokens.dim)
               Text('Story 亮音：' + (this.cfg.storySideVerticalGesture && this.cfg.verticalGestureMode !== 'off'
                 ? '画面左/右侧边缘上下滑调亮度与音量，中间上下滑切视频（更多操作内亦提供滑条）'
                 : '侧滑手势已关闭（可在 Story 更多操作内使用亮度与音量滑条）')).fontSize(12).fontColor(Tokens.dim)

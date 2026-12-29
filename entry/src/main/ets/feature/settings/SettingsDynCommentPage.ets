@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   commentSendImmersiveSubtitle,
@@ -28,6 +29,7 @@ import {
   normalizeDynamicSwipeMode
 } from '../dynamic/DynamicSwipePolicy';
 import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import {
   DYN_LOTTERY_FILTER_ALL,
   DYN_LOTTERY_FILTER_OFF,
@@ -995,6 +997,8 @@ export struct SettingsDynCommentPage {
                   title: '评论区发送按钮沉浸光感',
                   subtitle: commentSendImmersiveSubtitle(this.hdsOn && this.cfg.materialQuality !== 'smooth', this.cfg.glassCommentOn),
                   isOn: this.cfg.commentSendImmersive,
+                  showNewBadge: isSettingNewBadgeActive('comment_send_immersive', AppCtx.appVersion()),
+                  newBadgeId: 'settings_new_badge_dc_comment_send_immersive',
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_cmt_ui', 220),
                   onChanged: (v: boolean) => {

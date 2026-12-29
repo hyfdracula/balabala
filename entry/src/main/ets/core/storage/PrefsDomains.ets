@@ -180,6 +180,7 @@ const PLAYBACK_FIELDS: Set<string> = new Set<string>([
   'portraitVideoPullExpand',
   'portraitVideoDefaultExpand',
   'playerCommentSwipeCollapse',
+  'playerCommentSwipeFreeDock',
   'playerHideStatusBar',
   'autoRotateReturnComments',
   'autoSystemPipOnBackground',

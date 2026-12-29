@@ -862,17 +862,22 @@ import {
   shouldAnimateExplicitVideoTransform
 } from './PlayerPortraitExpandRules';
 import {
+  clampVideoCollapseProgress,
+  resolveVideoCollapseOrphanSettlePlan,
+  resolveVideoCollapsePanelHandleHeight,
   resolveVideoCollapseSettleBaseMs,
   resolveVideoCollapseSettleCurveSpec,
   shouldAutoExpandCollapsedOnCommentScroll,
+  shouldExpandHalfDockedOnStageTap,
   VIDEO_COLLAPSE_STAGE_HEIGHT_VP,
   VideoCollapseBounds,
   VideoCollapseCompositorPose,
   VideoCollapseDragTracker,
   VideoCollapseHostState,
   VideoCollapseNonTouchScrollResult,
+  VideoCollapseReleasePlan,
   VideoCollapseSettleCurveSpec,
-  VideoCollapseTouchEndOutcome,
+  VideoCollapseTouchEndPlanOutcome,
   VideoCollapseTouchMoveOutcome
 } from './PlayerVideoCollapseRules';
 import { PlayerVideoCollapseDriver } from './PlayerVideoCollapseDriver';
@@ -934,7 +939,6 @@ import {
   playerShouldOverflowPortraitTopSubtitle
 } from './PlayerSubtitleRules';
 import {
-  AV_BG_PLAY_POLICY_BG_LISTEN,
   AV_BG_PLAY_POLICY_DEFAULT,
   AudioHandoffQueueResult,
   AutoBgListenFgRestoreDecision,
@@ -1037,6 +1041,7 @@ export struct PlayerPage {
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_PULL_EXPAND) @Watch('onPortraitPullExpandSettingChange') portraitVideoPullExpand: boolean = PrefsStore.settings().portraitVideoPullExpand;
   @StorageLink(StorageKeys.PORTRAIT_VIDEO_DEFAULT_EXPAND) portraitVideoDefaultExpand: boolean = PrefsStore.settings().portraitVideoDefaultExpand;
   @StorageLink(StorageKeys.PLAYER_COMMENT_SWIPE_COLLAPSE) @Watch('onCommentSwipeCollapseSettingChange') playerCommentSwipeCollapse: boolean = PrefsStore.settings().playerCommentSwipeCollapse;
+  @StorageLink(StorageKeys.PLAYER_COMMENT_SWIPE_FREE_DOCK) @Watch('onCommentSwipeFreeDockSettingChange') playerCommentSwipeFreeDock: boolean = PrefsStore.settings().playerCommentSwipeFreeDock;
   @StorageLink(StorageKeys.PLAYER_HIDE_STATUS_BAR) @Watch('onHideStatusBarSettingChange') playerHideStatusBar: boolean = PrefsStore.settings().playerHideStatusBar;
   @StorageLink(StorageKeys.PLAYER_NON_FS_FILL_ADAPTIVE) @Watch('onNonFsFillAdaptiveChange') playerNonFsFillAdaptive: boolean = PrefsStore.settings().playerNonFsFillAdaptive;
   @StorageLink(StorageKeys.PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT) @Watch('onLandscapeFsFillKeepFitChange') playerLandscapeFsFillKeepFit: boolean = PrefsStore.settings().playerLandscapeFsFillKeepFit;
@@ -1889,13 +1894,15 @@ export struct PlayerPage {
 
   private canBackgroundPlay(): boolean {
     const pipAllowed: boolean = this.avCtrl !== null && (this.avCtrl.isPipActive() || this.avCtrl.isAutoPiPArmed());
+    const manualBgGranted: boolean = this.avCtrl !== null && this.avCtrl.isManualBgListenGranted();
     const cfg: AppSettings = PrefsStore.settings();
     return playerShouldAllowBackgroundPlay(
       this.audioOnlyMode,
       this.bgListenState.systemBg,
       this.enteringPip || pipAllowed,
       cfg.bgPlay,
-      cfg.autoBgListenOnLeave
+      cfg.autoBgListenOnLeave,
+      manualBgGranted
     );
   }
 
@@ -3568,6 +3575,7 @@ export struct PlayerPage {
       ctrlToRelease.setPipStateListener(null);
       ctrlToRelease.setPipVisibilityListener(null);
       ctrlToRelease.setPipAutoFallbackListener(null);
+      ctrlToRelease.setManualBgListenResumeListener(null);
       if (!ctrlToRelease.isDisposed()) {
         ctrlToRelease.silenceAndPauseNow(true);
       }
@@ -3663,7 +3671,7 @@ export struct PlayerPage {
   }
 
   private computeHeroStageRect(winW: number, winH: number): HeroRectVp {
-    const stageH: number = this.isVideoCollapsedActive()
+    const stageH: number = this.isVideoCollapseStageShrunk()
       ? this.portraitStageHeight()
       : this.activePortraitStageHeight();
     return playerComputeHeroStageRect({
@@ -3691,6 +3699,7 @@ export struct PlayerPage {
       resolvedNew !== '' &&
       !this.isFullscreen &&
       !this.videoCollapsed &&
+      !this.isVideoCollapseHalfDocked() &&
       !this.audioOnlyMode &&
       HeroTransition.isEnabled();
 
@@ -5139,6 +5148,7 @@ export struct PlayerPage {
       deadCtrl.setPipStateListener(null);
       deadCtrl.setPipVisibilityListener(null);
       deadCtrl.setPipAutoFallbackListener(null);
+      deadCtrl.setManualBgListenResumeListener(null);
       void deadCtrl.release();
     }
     const fresh: AvPlayerController = new AvPlayerController(this.buildPlayerCallbacks());
@@ -5181,6 +5191,7 @@ export struct PlayerPage {
       ctrlToRelease.setPipStateListener(null);
       ctrlToRelease.setPipVisibilityListener(null);
       ctrlToRelease.setPipAutoFallbackListener(null);
+      ctrlToRelease.setManualBgListenResumeListener(null);
       if (!ctrlToRelease.isDisposed()) {
         ctrlToRelease.silenceAndPauseNow(true);
       }
@@ -5914,6 +5925,9 @@ export struct PlayerPage {
       portraitStageExpanded: this.portraitStageExpanded,
       portraitStageExpandEnabled: this.portraitVideoPullExpand,
       commentSwipeCollapseEnabled: this.playerCommentSwipeCollapse,
+      videoCollapseProgress: (!this.videoCollapseCompositing && !this.videoCollapsed && this.videoCollapseProgress > 0.001)
+        ? this.videoCollapseProgress
+        : undefined,
       audioOnlyMode: this.audioOnlyMode,
       bottomDualPanel: this.panelMetrics.bottomDual,
       aspectMode: this.aspectMode,
@@ -6049,12 +6063,23 @@ export struct PlayerPage {
     }
   }
 
+  private onCommentSwipeFreeDockSettingChange(): void {
+    if (!this.playerCommentSwipeFreeDock && this.isVideoCollapseHalfDocked() &&
+      !this.videoCollapseDragging && !this.videoCollapseSettling) {
+      this.setVideoCollapsed(
+        this.videoCollapseProgress >= 0.5,
+        !this.windowRotating && !this.isOrientationTransitioning,
+        false
+      );
+    }
+  }
+
   private syncNonFsAdaptiveStageHeight(onlyWhenChanged: boolean = false): void {
     if (this.pageDisposed || this.isFullscreen || this.windowRotating || this.isOrientationTransitioning) {
       return;
     }
     let stageChanged: boolean = false;
-    if (!this.isVideoCollapsedActive() && !this.isVideoCollapseTransitionActive() && !this.portraitExpandCompositing) {
+    if (!this.isVideoCollapseStageShrunk() && !this.isVideoCollapseTransitionActive() && !this.portraitExpandCompositing) {
       const nextH: number = this.effectiveStageH();
       if (Math.abs(nextH - this.stageH) >= 1) {
         this.stageH = nextH;
@@ -6710,7 +6735,7 @@ export struct PlayerPage {
       audioOnlyMode: this.audioOnlyMode,
       vrModeActive: this.vrModeActive,
       blockedByHold: this.dataSaverHold || this.cellularConfirmHold,
-      videoCollapsed: this.isVideoCollapsedActive() || this.isVideoCollapseTransitionActive(),
+      videoCollapsed: this.isVideoCollapseStageShrunk() || this.isVideoCollapseTransitionActive(),
       isTransitionBusy: this.isTransitionAnimationBusy() || this.portraitExpandDragging || this.portraitExpandCompositing
     };
   }
@@ -6903,6 +6928,19 @@ export struct PlayerPage {
     return geoIsVideoCollapsedActive(this.layoutVp(), this.videoCollapsed);
   }
 
+  private isVideoCollapseHalfDocked(): boolean {
+    return !this.isFullscreen &&
+      !this.isWideSplitLayout() &&
+      this.param.isLive !== true &&
+      !this.videoCollapsed &&
+      this.videoCollapseProgress > 0.001 &&
+      this.videoCollapseProgress < 0.999;
+  }
+
+  private isVideoCollapseStageShrunk(): boolean {
+    return this.isVideoCollapsedActive() || this.isVideoCollapseHalfDocked();
+  }
+
   /**
    * 仅当视频处于明确静止态（主动暂停、播放完成、省流/移动网络拦截、关闭自动起播后的已就绪态或加载失败），
    * 且不在首次起播加载、切集或缓冲续播过渡期时，才允许上滑评论区自动收起视频。
@@ -6952,6 +6990,11 @@ export struct PlayerPage {
     return this.videoCollapsed && !this.panelMetrics.wideSplit && this.param.isLive !== true;
   }
 
+  private isPanelVideoCollapseToggleExpandState(): boolean {
+    return !this.panelMetrics.wideSplit && this.param.isLive !== true &&
+      (this.videoCollapsed || this.videoCollapseProgress >= 0.5);
+  }
+
   private isPanelVideoCollapseTransitionActive(): boolean {
     return !this.panelMetrics.wideSplit && this.param.isLive !== true &&
       (this.videoCollapseCompositing || this.videoCollapseDragging || this.videoCollapseSettling || this.videoCollapseProgress > 0.001);
@@ -6971,13 +7014,13 @@ export struct PlayerPage {
   }
   private shouldRenderCollapsedStageBar(): boolean {
     return !this.isFullscreen && !this.isWideSplitLayout() && this.param.isLive !== true &&
-      (this.videoCollapsed || this.videoCollapseCompositing);
+      (this.videoCollapsed || this.videoCollapseCompositing || this.videoCollapseProgress > 0.001);
   }
   private videoCollapseVisuals(): VideoCollapseCompositorPose {
     return this.videoCollapseHost.poseFor(
       this.videoCollapseCompositing,
       this.videoCollapsed,
-      this.videoCollapseCompositing ? this.videoCollapseProgress : 0
+      this.videoCollapseProgress
     );
   }
   private videoCollapseCompStageHeight(): number { return this.videoCollapseHost.compBounds.normalH; }
@@ -6985,11 +7028,20 @@ export struct PlayerPage {
   private videoCollapseCompPanelMarginTop(): number { return -this.videoCollapseHost.compBounds.spanVp; }
   private videoCollapseCompColumnHeight(): number | undefined { return this.videoCollapseCompositing ? this.videoCollapseHost.panelColumnLayoutHeight() : undefined; }
   private videoCollapsePanelContentTy(): number { return this.videoCollapseCompositing ? this.videoCollapseVisuals().panelContentTranslateY : 0; }
+  private panelTopHandleDisplayHeight(): number {
+    return resolveVideoCollapsePanelHandleHeight(
+      this.videoCollapseCompositing,
+      this.videoCollapseHost.compTopHandleH,
+      PORTRAIT_EXPAND_HANDLE_HEIGHT_VP,
+      this.isPanelVideoCollapsedActive(),
+      this.videoCollapseProgress
+    );
+  }
   private videoCollapseControlsVisibility(): Visibility {
-    return this.videoCollapseHost.shouldHideControls(this.videoCollapseCompositing, this.videoCollapseDragging, this.videoCollapseSettling, this.videoCollapseCompositing ? this.videoCollapseProgress : 0) ? Visibility.Hidden : Visibility.Visible;
+    return this.videoCollapseHost.shouldHideControls(this.videoCollapseCompositing, this.videoCollapseDragging, this.videoCollapseSettling, this.videoCollapseProgress) ? Visibility.Hidden : Visibility.Visible;
   }
   private videoCollapseCollapsedBarVisibility(): Visibility {
-    return this.videoCollapseHost.shouldHideCollapsedBar(this.videoCollapseCompositing, this.videoCollapseDragging, this.videoCollapseSettling, this.videoCollapseCompositing ? this.videoCollapseProgress : 0) ? Visibility.Hidden : Visibility.Visible;
+    return this.videoCollapseHost.shouldHideCollapsedBar(this.videoCollapseCompositing, this.videoCollapseDragging, this.videoCollapseSettling, this.videoCollapseProgress) ? Visibility.Hidden : Visibility.Visible;
   }
   private shouldRenderGroupPanelSwiper(): boolean { return this.videoCollapseCompositing && !this.commentsLoading; }
   private willShowPanelTopHandleWhenExpanded(): boolean {
@@ -7036,8 +7088,8 @@ export struct PlayerPage {
     this.sessionScope.cancelPage('videoCollapse.settle');
     this.sessionScope.cancelPage('videoCollapse.wheelSettle');
     const totalH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : 844);
-    const mountedHandleH: number = !wasCompositing && this.shouldShowPanelTopHandle() ? PORTRAIT_EXPAND_HANDLE_HEIGHT_VP : 0;
-    const expandTargetHandleH: number = !wasCompositing && mountedHandleH <= 0 && this.willShowPanelTopHandleWhenExpanded() ? PORTRAIT_EXPAND_HANDLE_HEIGHT_VP : 0;
+    const mountedHandleH: number = !wasCompositing && this.shouldShowPanelTopHandle() ? this.panelTopHandleDisplayHeight() : 0;
+    const expandTargetHandleH: number = !wasCompositing && this.willShowPanelTopHandleWhenExpanded() ? PORTRAIT_EXPAND_HANDLE_HEIGHT_VP : 0;
     const frozenDmPad: number = !wasCompositing ? this.danmakuTopSafePad() : this.videoCollapseHost.compDanmakuTopSafePad;
     this.videoCollapseHost.captureCompositor(wasCompositing, bounds, totalH, this.stageTopSpacerHeight(), mountedHandleH, expandTargetHandleH, frozenDmPad);
     Motion.beginTransitionPriority('video_collapse', 1800);
@@ -7054,7 +7106,7 @@ export struct PlayerPage {
     this.videoCollapseCompositing = true;
     return true;
   }
-  private commitVideoCollapseCompositor(seq: number, targetCollapsed: boolean): void {
+  private commitVideoCollapseCompositor(seq: number, targetCollapsed: boolean, targetProgress?: number): void {
     if (seq !== this.videoCollapseHost.animSeq || this.pageDisposed) {
       return;
     }
@@ -7064,13 +7116,19 @@ export struct PlayerPage {
     this.sessionScope.cancelPage('videoCollapse.settle');
     this.sessionScope.cancelPage('videoCollapse.wheelSettle');
     Motion.endTransitionPriority('video_collapse');
+    const finalCollapsed: boolean = targetCollapsed || (targetProgress !== undefined && targetProgress >= 0.999);
+    const finalProgress: number = finalCollapsed
+      ? 1
+      : (targetProgress !== undefined && targetProgress > 0.001 && targetProgress < 0.999
+          ? clampVideoCollapseProgress(targetProgress)
+          : 0);
     this.commitZeroDurationFrame(() => {
       this.videoCollapseCompositing = false;
       this.videoCollapseDragging = false;
       this.videoCollapseSettling = false;
-      this.videoCollapsed = targetCollapsed;
-      this.videoCollapseProgress = targetCollapsed ? 1 : 0;
-      if (!targetCollapsed) {
+      this.videoCollapsed = finalCollapsed;
+      this.videoCollapseProgress = finalProgress;
+      if (finalProgress <= 0.001) {
         this.controlsVisible = true;
         this.scheduleAutoHideControls();
         const nextH: number = this.effectiveStageH();
@@ -7114,17 +7172,21 @@ export struct PlayerPage {
       return;
     }
     if (this.videoCollapseDragging || this.videoCollapseCompositing ||
-      (this.videoCollapseProgress > 0.001 && this.videoCollapseProgress < 0.999 && !this.videoCollapseSettling)) {
-      this.setVideoCollapsed(
-        this.videoCollapsed,
-        true,
-        this.videoCollapsed && this.videoCollapsedKeepWhilePlaying
-      );
+      (!this.playerCommentSwipeFreeDock && this.videoCollapseProgress > 0.001 && this.videoCollapseProgress < 0.999 && !this.videoCollapseSettling)) {
+      if (this.playerCommentSwipeFreeDock) {
+        this.settleVideoCollapseOrphan(true);
+      } else {
+        this.setVideoCollapsed(
+          this.videoCollapsed,
+          true,
+          this.videoCollapsed && this.videoCollapsedKeepWhilePlaying
+        );
+      }
     }
   }
   private portraitExpandBounds(): PortraitStageExpandBounds { return this.portraitExpandHost.stableBounds(geoPortraitStageExpandBounds(this.layoutVp())); }
   private canExpandPortraitStage(): boolean { return this.portraitExpandBounds().eligible; }
-  private isPortraitStageExpandedActive(): boolean { return this.portraitStageExpanded && !this.isVideoCollapsedActive() && this.canExpandPortraitStage(); }
+  private isPortraitStageExpandedActive(): boolean { return this.portraitStageExpanded && !this.isVideoCollapseStageShrunk() && this.canExpandPortraitStage(); }
   private portraitExpandVisualStageH(): number { return (this.portraitExpandCompositing && this.portraitExpandDragH > 0) ? this.portraitExpandDragH : this.activePortraitStageHeight(); }
   private portraitExpandProgress(): number {
     return this.portraitExpandCompositing
@@ -7248,7 +7310,7 @@ export struct PlayerPage {
     );
   }
   private canInteractPanelTopHandle(): boolean {
-    return playerCanInteractPanelTopHandle({
+    return !this.isVideoCollapseHalfDocked() && playerCanInteractPanelTopHandle({
       isFullscreen: this.isFullscreen,
       heroActive: this.heroActive,
       windowRotating: this.windowRotating,
@@ -7286,7 +7348,7 @@ export struct PlayerPage {
   }
   private canCenterVideoSwipeExpandPortraitStage(): boolean {
     return canCenterVideoSwipeExpandPortraitStage({
-      eligible: this.canExpandPortraitStage(), isFullscreen: this.isFullscreen, videoCollapsed: this.isVideoCollapsedActive(),
+      eligible: this.canExpandPortraitStage(), isFullscreen: this.isFullscreen, videoCollapsed: this.isVideoCollapseStageShrunk(),
       isExpanded: this.portraitStageExpanded, centerSwipeFullscreen: PrefsStore.settings().centerSwipeFullscreen
     });
   }
@@ -7486,7 +7548,7 @@ export struct PlayerPage {
       : ((ev.changedTouches !== undefined && ev.changedTouches.length > 0) ? ev.changedTouches[0] : undefined);
     if (ev.type === TouchType.Down) {
       const bounds: PortraitStageExpandBounds = this.portraitExpandBounds();
-      if (primaryTouch !== undefined && bounds.eligible && !this.isVideoCollapsedActive() && !this.isVideoCollapseTransitionActive()) {
+      if (primaryTouch !== undefined && bounds.eligible && !this.isVideoCollapseStageShrunk() && !this.isVideoCollapseTransitionActive()) {
         this.portraitExpandHost.activePanelDragBounds = bounds;
         const fromTopNow: number = (this.activeTab === 'comments' && this.videoCollapseHost.hasFreshListFromTop(now))
           ? this.videoCollapseHost.lastTouchListFromTop
@@ -7536,7 +7598,7 @@ export struct PlayerPage {
     if (this.portraitExpandTracker.shouldFastBlockListScroll(this.portraitExpandCompositing, now)) { return true; }
     if (this.videoCollapseCompositing || this.videoCollapseDragging) { return false; }
     const isUserDrag: boolean = scrollSource === ScrollSource.DRAG || scrollSource === ScrollSource.OTHER_USER_INPUT;
-    if (!isUserDrag || this.videoCollapsed || !this.canExpandPortraitStage()) { return false; }
+    if (!isUserDrag || this.videoCollapsed || this.videoCollapseProgress > 0.001 || !this.canExpandPortraitStage()) { return false; }
     return this.portraitExpandTracker.shouldBlockListScroll({
       eligible: true, videoCollapsed: false,
       isExpanded: this.portraitStageExpanded, scrollOffset: scrollOffset,
@@ -7549,17 +7611,23 @@ export struct PlayerPage {
     collapsed: boolean,
     animate: boolean = true,
     allowKeepWhilePlaying: boolean = false,
-    velocityY: number = 0
+    velocityY: number = 0,
+    explicitTargetProgress?: number
   ): void {
-    const targetProgress: number = collapsed ? 1 : 0;
+    const rawTargetP: number = explicitTargetProgress !== undefined
+      ? clampVideoCollapseProgress(explicitTargetProgress)
+      : (collapsed ? 1 : 0);
+    const targetCollapsed: boolean = rawTargetP >= 0.999;
+    const targetProgress: number = targetCollapsed ? 1 : (rawTargetP <= 0.001 ? 0 : rawTargetP);
+    const isHalfDockTarget: boolean = !targetCollapsed && targetProgress > 0.001;
     const fromProgress: number = this.videoCollapseCompositing
       ? this.videoCollapseProgress
-      : (this.videoCollapsed ? 1 : 0);
-    if (this.videoCollapsed === collapsed &&
+      : (this.videoCollapsed ? 1 : clampVideoCollapseProgress(this.videoCollapseProgress));
+    if (this.videoCollapsed === targetCollapsed &&
       !this.videoCollapseDragging &&
       !this.videoCollapseCompositing &&
       Math.abs(fromProgress - targetProgress) < 0.001) {
-      if (collapsed && allowKeepWhilePlaying) {
+      if (targetCollapsed && allowKeepWhilePlaying) {
         this.videoCollapsedKeepWhilePlaying = true;
       }
       return;
@@ -7572,18 +7640,33 @@ export struct PlayerPage {
     this.videoCollapseDragging = false;
     this.sessionScope.cancelPage('videoCollapse.settle');
     this.sessionScope.cancelPage('videoCollapse.wheelSettle');
-    if (collapsed) {
+    if (targetCollapsed || isHalfDockTarget) {
       this.dismissPickedDanmaku();
       this.portraitExpandHost.userTouched = true;
       this.abortPortraitExpandCompositor(false);
-      this.commentScrolledDownAfterCollapse = false;
-      this.videoCollapsedKeepWhilePlaying = allowKeepWhilePlaying;
+      if (targetCollapsed) {
+        this.commentScrolledDownAfterCollapse = false;
+        this.videoCollapsedKeepWhilePlaying = allowKeepWhilePlaying;
+      } else {
+        this.videoCollapsedKeepWhilePlaying = false;
+      }
     } else {
       this.videoCollapsedKeepWhilePlaying = false;
     }
+    const bounds: VideoCollapseBounds = this.videoCollapseCompositing
+      ? this.videoCollapseHost.compBounds
+      : this.manualVideoCollapseBounds();
     const apply = (): void => {
-      this.abortVideoCollapseCompositor(collapsed);
-      if (!collapsed) {
+      if (isHalfDockTarget) {
+        if (!this.videoCollapseCompositing && bounds.eligible) {
+          this.videoCollapseHost.syncRestingBounds(bounds);
+        }
+        const commitSeq: number = this.videoCollapseHost.nextAnimSeq();
+        this.commitVideoCollapseCompositor(commitSeq, false, targetProgress);
+        return;
+      }
+      this.abortVideoCollapseCompositor(targetCollapsed);
+      if (!targetCollapsed) {
         this.controlsVisible = true;
         this.scheduleAutoHideControls();
         const nextH: number = this.effectiveStageH();
@@ -7593,9 +7676,6 @@ export struct PlayerPage {
         this.clampVideoPan();
       }
     };
-    const bounds: VideoCollapseBounds = this.videoCollapseCompositing
-      ? this.videoCollapseHost.compBounds
-      : this.manualVideoCollapseBounds();
     const shouldAnimate: boolean = animate &&
       bounds.eligible &&
       bounds.spanVp > 0 &&
@@ -7620,7 +7700,7 @@ export struct PlayerPage {
         this.videoCollapseHost.markSettleStart(Date.now(), curveSpec.durationMs, fromProgress, targetProgress);
         this.videoCollapseSettling = true;
         this.sessionScope.schedulePage('videoCollapse.settle', fallbackMs, () => {
-          this.commitVideoCollapseCompositor(seq, collapsed);
+          this.commitVideoCollapseCompositor(seq, targetCollapsed, targetProgress);
         });
         const launchSettleAnim = (): void => {
           if (this.pageDisposed || seq !== this.videoCollapseHost.animSeq || !this.videoCollapseCompositing) {
@@ -7632,13 +7712,13 @@ export struct PlayerPage {
               ? {
                   curve: curves.interpolatingSpring(curveSpec.normalizedVelocity, 1, curveSpec.stiffness, curveSpec.damping),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),
-                  onFinish: () => { this.commitVideoCollapseCompositor(seq, collapsed); }
+                  onFinish: () => { this.commitVideoCollapseCompositor(seq, targetCollapsed, targetProgress); }
                 }
               : {
                   duration: curveSpec.durationMs,
                   curve: Motion.smoothDecelFor(this.animationSpeed),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),
-                  onFinish: () => { this.commitVideoCollapseCompositor(seq, collapsed); }
+                  onFinish: () => { this.commitVideoCollapseCompositor(seq, targetCollapsed, targetProgress); }
                 };
             this.getUIContext().animateTo(animOpts, () => { this.videoCollapseProgress = targetProgress; });
           } catch (_e) {
@@ -7699,6 +7779,18 @@ export struct PlayerPage {
     this.commitVideoCollapseCompositor(seq, collapsed);
   }
 
+  private settleVideoCollapseOrphan(animate: boolean = true): void {
+    const bounds: VideoCollapseBounds = this.videoCollapseCompositing
+      ? this.videoCollapseHost.compBounds
+      : this.videoCollapseBounds();
+    const plan: VideoCollapseReleasePlan = resolveVideoCollapseOrphanSettlePlan(
+      bounds,
+      this.videoCollapseProgress,
+      this.playerCommentSwipeFreeDock
+    );
+    this.setVideoCollapsed(plan.targetCollapsed, animate && plan.shouldAnimate, false, 0, plan.targetProgress);
+  }
+
   private applyVideoCollapseDragProgress(nextP: number): void {
     if (this.pageDisposed || !this.videoCollapseCompositing) { return; }
     if (Math.abs(nextP - this.videoCollapseProgress) >= 0.0002 || nextP === 0 || nextP === 1) {
@@ -7718,14 +7810,20 @@ export struct PlayerPage {
           ? this.videoCollapseHost.activeTouchBounds
           : this.videoCollapseBounds();
         this.videoCollapseHost.resetTouchSession();
-        const endEmpty: VideoCollapseTouchEndOutcome = this.videoCollapseTracker.onTouchEnd(
-          bounds, this.videoCollapsed, ev.type === TouchType.Cancel, now
+        const endEmpty: VideoCollapseTouchEndPlanOutcome = this.videoCollapseTracker.onTouchEndRelease(
+          bounds, this.videoCollapsed, ev.type === TouchType.Cancel, now, this.playerCommentSwipeFreeDock
         );
         if (endEmpty.wasDragging) {
-          if (endEmpty.changed) { Haptics.tick(); }
-          this.setVideoCollapsed(endEmpty.targetCollapsed, true, endEmpty.targetCollapsed && this.videoCollapsedKeepWhilePlaying, endEmpty.velocityY);
+          if (!endEmpty.plan.docked && endEmpty.plan.changed) { Haptics.tick(); }
+          this.setVideoCollapsed(
+            endEmpty.plan.targetCollapsed,
+            endEmpty.plan.shouldAnimate,
+            endEmpty.plan.targetCollapsed && this.videoCollapsedKeepWhilePlaying,
+            endEmpty.velocityY,
+            endEmpty.plan.targetProgress
+          );
         } else if (this.videoCollapseCompositing && !this.videoCollapseSettling) {
-          this.setVideoCollapsed(this.videoCollapseProgress >= 0.5, true, false);
+          this.settleVideoCollapseOrphan(true);
         }
         recordPlayerCommentTouchEnd(this.commentSubTapGuard, this.commentSubTapGuard.startX, this.commentSubTapGuard.startY, now);
         this.ensureAutoHideArmedIfNeeded();
@@ -7769,14 +7867,20 @@ export struct PlayerPage {
         ? this.videoCollapseHost.activeTouchBounds
         : this.videoCollapseBounds();
       this.videoCollapseHost.resetTouchSession();
-      const endRes: VideoCollapseTouchEndOutcome = this.videoCollapseTracker.onTouchEnd(
-        bounds, this.videoCollapsed, ev.type === TouchType.Cancel, now
+      const endRes: VideoCollapseTouchEndPlanOutcome = this.videoCollapseTracker.onTouchEndRelease(
+        bounds, this.videoCollapsed, ev.type === TouchType.Cancel, now, this.playerCommentSwipeFreeDock
       );
       if (endRes.wasDragging) {
-        if (endRes.changed) { Haptics.tick(); }
-        this.setVideoCollapsed(endRes.targetCollapsed, true, endRes.targetCollapsed && this.videoCollapsedKeepWhilePlaying, endRes.velocityY);
+        if (!endRes.plan.docked && endRes.plan.changed) { Haptics.tick(); }
+        this.setVideoCollapsed(
+          endRes.plan.targetCollapsed,
+          endRes.plan.shouldAnimate,
+          endRes.plan.targetCollapsed && this.videoCollapsedKeepWhilePlaying,
+          endRes.velocityY,
+          endRes.plan.targetProgress
+        );
       } else if (this.videoCollapseCompositing && !this.videoCollapseSettling) {
-        this.setVideoCollapsed(this.videoCollapseProgress >= 0.5, true, false);
+        this.settleVideoCollapseOrphan(true);
       }
       recordPlayerCommentTouchEnd(this.commentSubTapGuard, tx, ty, now);
       this.ensureAutoHideArmedIfNeeded();
@@ -7905,7 +8009,7 @@ export struct PlayerPage {
           this.sessionScope.schedulePage('videoCollapse.wheelSettle', 160, () => {
             if (!this.pageDisposed && !this.videoCollapseTracker.isTouchActive() &&
               this.videoCollapseCompositing && !this.videoCollapseSettling) {
-              this.setVideoCollapsed(this.videoCollapseProgress >= 0.5, true, false);
+              this.settleVideoCollapseOrphan(true);
             }
           });
         }
@@ -8361,7 +8465,7 @@ export struct PlayerPage {
       return true;
     }
     if (action === 'play_pause') {
-      if (this.isVideoCollapsedActive()) {
+      if (this.isVideoCollapseStageShrunk()) {
         this.resumeOrStartFromCollapsedBar();
       } else if (this.dataSaverHold || this.cellularConfirmHold) {
         this.resumeOrStartFromCollapsedBar();
@@ -9921,6 +10025,9 @@ export struct PlayerPage {
     if (next && (this.portraitExpandCompositing || this.portraitExpandDragging || this.portraitExpandDragH > 0)) {
       this.abortPortraitExpandCompositor(false);
     }
+    if (next && this.isVideoCollapseHalfDocked()) {
+      this.resetVideoCollapseImmediate();
+    }
     if (this.param.isLive !== true && PrefsStore.settings().rememberAudioOnlyMode) {
       PrefsStore.saveRememberedAudioOnlyMode(next);
     }
@@ -10170,6 +10277,14 @@ export struct PlayerPage {
       hasMediaSource: hasMedia, hasSeparateAudioStream: hasDashAudio || hasLocal, wasPlaying: wasPlaying
     });
     if (action === 'none') { return false; }
+    if (action === 'suspend_audio_paused') {
+      this.bgListenState.systemBg = true;
+      this.bgListenState.wasPlayingBeforeBg = wasPlaying;
+      this.bgListenState.streamSwitched = false;
+      this.syncAvCtrlBgPlayPolicy();
+      this.avCtrl.prepareForPausedBgListenStandby(wasPlaying);
+      return false;
+    }
     if (this.portraitExpandCompositing || this.portraitExpandDragging || this.portraitExpandDragH > 0) {
       this.abortPortraitExpandCompositor();
     }
@@ -10188,10 +10303,10 @@ export struct PlayerPage {
     this.colorHost.setPausedIfActive(true);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    this.syncAvCtrlBgPlayPolicy();
     if (action === 'switch_audio_playing') {
       this.bgListenState.streamSwitched = true;
       AvPlayerController.extendBackgroundSwitchGrace(8500);
-      this.avCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
       this.avCtrl.prepareForBackgroundPlay();
       const livePos: number = this.avCtrl.getCurrentPosMs();
       const pos: number = livePos > 0 ? livePos : this.currentMs;
@@ -10209,16 +10324,77 @@ export struct PlayerPage {
       return true;
     }
     this.bgListenState.streamSwitched = false;
-    this.avCtrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
     if (action === 'keep_audio_playing') {
+      this.avCtrl.setAudioOnlyActive(true);
       this.avCtrl.prepareForBackgroundPlay();
       return true;
     }
-    if (!cfg.bgPlay && !wasPlaying) {
-      this.avCtrl.pauseForBackgroundDisabled();
-    } else if (wasPlaying) {
-      this.avCtrl.prepareForBackgroundPlay();
+    return false;
+  }
+
+  /** 未开总「后台播放」退后台暂停待命期间，用户在系统播控/锁屏/耳机手动点击播放时按需切入纯音频续听（#767） */
+  private handleManualBgListenResumeFromSession(): boolean {
+    if (this.pageDisposed || this.popCommitted || this.openingInAppPip || !this.pageActive ||
+      this.avCtrl === null || this.avCtrl.isDisposed() || this.param.isLive === true ||
+      this.dataSaverHold || this.cellularConfirmHold || this.playError !== '') {
+      return false;
     }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.autoBgListenOnLeave || this.avCtrl.isPipActive()) {
+      return false;
+    }
+    if (!this.bgListenState.systemBg) {
+      if (this.audioOnlyMode || !AvPlayerController.isAppInBackground()) {
+        return false;
+      }
+      this.bgListenState.systemBg = true;
+      this.bgListenState.wasPlayingBeforeBg = true;
+    }
+    const hasDashAudio: boolean = this.streamBundle !== null && this.streamBundle.dashAudios.length > 0;
+    const hasLocal: boolean = this.activeLocalFilePath !== '';
+    const hasMedia: boolean = hasLocal || (this.streamBundle !== null && (hasDashAudio || this.streamBundle.durlFallbackUrl !== ''));
+    if (!hasMedia) {
+      return false;
+    }
+    if (this.portraitExpandCompositing || this.portraitExpandDragging || this.portraitExpandDragH > 0) {
+      this.abortPortraitExpandCompositor();
+    }
+    if (this.videoCollapseCompositing || this.videoCollapseDragging) {
+      this.abortVideoCollapseCompositor();
+    }
+    if (this.fsCommentCompositing || this.fsCommentDrawerMounted || this.fsCommentDrawerOpen) {
+      this.abortFsCommentDrawerImmediate(false);
+    }
+    this.bgListenState.restoringVideo = false;
+    this.audioOnlyMode = true;
+    this.dismissPickedDanmaku();
+    this.syncAutoSystemPiP();
+    if (this.vrModeActive) { this.vrCtrl.setPaused(true); }
+    this.colorHost.setPausedIfActive(true);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    this.syncAvCtrlBgPlayPolicy();
+    if (!this.bgListenState.streamSwitched && (hasDashAudio || hasLocal)) {
+      this.bgListenState.streamSwitched = true;
+      AvPlayerController.extendBackgroundSwitchGrace(8500);
+      this.avCtrl.prepareForBackgroundPlay();
+      const livePos: number = this.avCtrl.getCurrentPosMs();
+      const pos: number = livePos > 0 ? livePos : this.currentMs;
+      if (this.streamBundle !== null && hasDashAudio) {
+        const safeQn: number = (this.currentQuality > 0 && this.currentQuality < 30000) ? this.currentQuality : 80;
+        const bgBvid: string = this.currentBvid;
+        const bgCid: number = this.currentCid;
+        const bgMp4Resolver = (bgBvid !== '' && bgCid > 0)
+          ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bgBvid, bgCid, 64)
+          : undefined;
+        void this.avCtrl.playBundle(this.streamBundle, safeQn, this.streamBundle.durlFallbackUrl, pos, true, true, false, false, bgMp4Resolver, true);
+      } else if (hasLocal) {
+        void this.avCtrl.loadDirectUrl(this.activeLocalFilePath, pos, true, true, true);
+      }
+      return true;
+    }
+    this.avCtrl.setAudioOnlyActive(true);
+    this.avCtrl.prepareForBackgroundPlay();
     return false;
   }
 
@@ -10248,6 +10424,9 @@ export struct PlayerPage {
     if (!decision.shouldRestoreVideo) { return false; }
     this.bgListenState.reset();
     this.audioOnlyMode = false;
+    if (this.avCtrl !== null && !this.avCtrl.isDisposed()) {
+      this.avCtrl.setAudioOnlyActive(false);
+    }
     this.syncAvCtrlBgPlayPolicy();
     if (this.vrModeActive) { this.vrCtrl.setPaused(false); }
     this.syncColorDisplayState();
@@ -19168,6 +19347,13 @@ export struct PlayerPage {
     if (prevWideSplit !== this.panelMetrics.wideSplit && this.panelMetrics.wideSplit &&
       (this.videoCollapsed || this.videoCollapseCompositing || this.videoCollapseProgress > 0.001)) {
       this.resetVideoCollapseImmediate();
+    } else if (!this.isFullscreen && !this.videoCollapseCompositing && this.isVideoCollapseStageShrunk()) {
+      const nextBounds: VideoCollapseBounds = this.manualVideoCollapseBounds();
+      if (!nextBounds.eligible) {
+        this.resetVideoCollapseImmediate();
+      } else {
+        this.videoCollapseHost.syncRestingBounds(nextBounds);
+      }
     }
     const targetStageW: number = this.effectiveStageW();
     const targetStageH: number = this.effectiveStageH();
@@ -19723,6 +19909,9 @@ export struct PlayerPage {
       }
       return this.enterAutoBgListenOnSystemBg(true);
     });
+    this.avCtrl.setManualBgListenResumeListener((): boolean => {
+      return this.handleManualBgListenResumeFromSession();
+    });
     this.avCtrl.setPipStateListener((active: boolean, _reason: string) => {
       if (this.pageDisposed) {
         return;
@@ -19804,7 +19993,9 @@ export struct PlayerPage {
     this.syncAutoSystemPiP();
     Toast.playerInfo(cfg.autoSystemPipOnBackground
       ? (cfg.autoBgListenOnLeave
-        ? '已开启退后台自动画中画（上滑优先画中画，息屏或未授权时自动转后台听视频）'
+        ? (cfg.bgPlay
+          ? '已开启退后台自动画中画（上滑优先画中画，息屏或未授权时自动转后台听视频）'
+          : '已开启退后台自动画中画（上滑优先画中画，未开后台播放且未拉起时暂停挂起，可手动播控续听）')
         : '已开启退后台自动系统画中画（需系统智慧多窗允许）')
       : '已关闭退后台自动系统画中画');
   }
@@ -25570,7 +25761,7 @@ export struct PlayerPage {
       secondRow: dualPane === 'left' ? 'none' : this.playerPanelHeaderSecondRow(),
       commentSortMode: this.commentSortMode,
       canToggleCollapse: this.canShowVideoCollapseToggle(),
-      collapsedActive: this.isPanelVideoCollapsedActive(),
+      collapsedActive: this.isPanelVideoCollapseToggleExpandState(),
       compactActionLabels: this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel(),
       compactPanelHeight: this.isCompactPanelHeight(),
       aiSubMode: this.aiSubMode,
@@ -25594,7 +25785,7 @@ export struct PlayerPage {
         void this.reloadComments(mode);
       },
       onToggleCollapse: () => {
-        this.setVideoCollapsed(!this.videoCollapsed, true, true);
+        this.setVideoCollapsed(!this.isPanelVideoCollapseToggleExpandState(), true, true);
       },
       onNote: () => {
         this.noteSheetOpen = true;
@@ -25978,7 +26169,7 @@ export struct PlayerPage {
       isShortPanel: fsDrawer ? false : this.panelMetrics.shortPanel,
       scrollableSortBar: fsDrawer ? false : this.panelMetrics.scrollableSortBar,
       isPanelImmersive: fsDrawer ? false : this.isPlayerPanelImmersiveActive(),
-      videoCollapsed: fsDrawer ? false : this.isPanelVideoCollapsedActive(),
+      videoCollapsed: fsDrawer ? false : this.isPanelVideoCollapseToggleExpandState(),
       canToggleVideoCollapse: fsDrawer ? false : this.canShowVideoCollapseToggle(),
       contentTopPad: fsDrawer ? 0 : this.playerPanelContentTopPadFor('comments'),
       bottomInset: fsDrawer ? 12 : this.panelMetrics.bottomInset,
@@ -26016,7 +26207,7 @@ export struct PlayerPage {
         this.commentComposeOpen = true;
       },
       onToggleVideoCollapse: () => {
-        this.setVideoCollapsed(!this.videoCollapsed, true, true);
+        this.setVideoCollapsed(!this.isPanelVideoCollapseToggleExpandState(), true, true);
       },
       onReloadComments: () => {
         void this.reloadComments(this.commentSortMode);
@@ -26120,8 +26311,9 @@ export struct PlayerPage {
       onListScrollStop: () => {
         clearCommentHeaderScrollAccum(this.commentHeaderScroll);
         if (!fsDrawer && !this.videoCollapseTracker.isTouchActive() && !this.videoCollapseSettling &&
-          (this.videoCollapseCompositing || (this.videoCollapseProgress > 0.001 && this.videoCollapseProgress < 0.999))) {
-          this.setVideoCollapsed(this.videoCollapseProgress >= 0.5, true, false);
+          (this.videoCollapseCompositing ||
+            (!this.playerCommentSwipeFreeDock && this.videoCollapseProgress > 0.001 && this.videoCollapseProgress < 0.999))) {
+          this.settleVideoCollapseOrphan(true);
         }
       }
     })
@@ -26705,7 +26897,7 @@ export struct PlayerPage {
           }
           }
           .width('100%')
-          .height((!this.videoCollapseCompositing && this.isVideoCollapsedActive()) ? this.effectiveStageH() : '100%')
+          .height((!this.videoCollapseCompositing && this.isVideoCollapseStageShrunk()) ? this.effectiveStageH() : '100%')
           .scale({
             x: this.videoCollapseVisuals().videoScale,
             y: this.videoCollapseVisuals().videoScale
@@ -26999,6 +27191,17 @@ export struct PlayerPage {
                       if (tapAction === 'pick_danmaku' && hitDm !== null) {
                         Haptics.tick();
                         this.showPickedDanmaku(hitDm, hitAnchor);
+                        return;
+                      }
+                      if (shouldExpandHalfDockedOnStageTap(
+                        this.isFullscreen,
+                        this.isWideSplitLayout(),
+                        this.param.isLive === true,
+                        this.videoCollapsed,
+                        this.videoCollapseProgress
+                      )) {
+                        Haptics.tick();
+                        this.setVideoCollapsed(false, true);
                         return;
                       }
                       if (this.shouldSingleTapStageStartPlaybackNow()) {
@@ -28949,7 +29152,7 @@ export struct PlayerPage {
         .backgroundColor('#000000')
         .clip(true)
         .onAreaChange((_o: Area, n: Area) => {
-          if (this.isVideoCollapsedActive() || this.isVideoCollapseTransitionActive() || this.windowRotating || this.isOrientationTransitioning || this.portraitExpandCompositing || this.fsCommentCompositing) {
+          if (this.isVideoCollapseStageShrunk() || this.isVideoCollapseTransitionActive() || this.windowRotating || this.isOrientationTransitioning || this.portraitExpandCompositing || this.fsCommentCompositing) {
             return;
           }
           const nw: number = Math.max(100, Number(n.width));
@@ -28983,6 +29186,8 @@ export struct PlayerPage {
                     onExpandDragCancel: () => { this.cancelPortraitExpandDrag(); },
                     onToggle: () => { if (!this.canInteractPanelTopHandle() || this.videoCollapseCompositing) { return; } this.setPortraitStageExpanded(!this.portraitStageExpanded, true); }
                   })
+                    .height(this.panelTopHandleDisplayHeight())
+                    .clip(true)
                     .opacity(this.videoCollapseVisuals().controlsOpacity)
                     .enabled(this.canInteractPanelTopHandle() && !this.videoCollapseCompositing)
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)
@@ -28995,6 +29200,8 @@ export struct PlayerPage {
                     onPullCancel: () => { this.gestureHud.clearFsSwipeHud(); },
                     onTapEnterStory: () => { this.gestureHud.clearFsSwipeHud(); if (this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) { this.openCurrentInStory(); } }
                   })
+                    .height(this.panelTopHandleDisplayHeight())
+                    .clip(true)
                     .opacity(this.videoCollapseVisuals().controlsOpacity)
                     .enabled(this.canInteractPanelTopHandle() && !this.videoCollapseCompositing)
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)
@@ -29139,6 +29346,8 @@ export struct PlayerPage {
                     onExpandDragCancel: () => { this.cancelPortraitExpandDrag(); },
                     onToggle: () => { if (!this.canInteractPanelTopHandle() || this.videoCollapseCompositing) { return; } this.setPortraitStageExpanded(!this.portraitStageExpanded, true); }
                   })
+                    .height(this.panelTopHandleDisplayHeight())
+                    .clip(true)
                     .opacity(this.videoCollapseVisuals().controlsOpacity)
                     .enabled(this.canInteractPanelTopHandle() && !this.videoCollapseCompositing)
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)
@@ -29151,6 +29360,8 @@ export struct PlayerPage {
                     onPullCancel: () => { this.gestureHud.clearFsSwipeHud(); },
                     onTapEnterStory: () => { this.gestureHud.clearFsSwipeHud(); if (this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) { this.openCurrentInStory(); } }
                   })
+                    .height(this.panelTopHandleDisplayHeight())
+                    .clip(true)
                     .opacity(this.videoCollapseVisuals().controlsOpacity)
                     .enabled(this.canInteractPanelTopHandle() && !this.videoCollapseCompositing)
                     .hitTestBehavior((this.canInteractPanelTopHandle() && !this.videoCollapseCompositing) ? HitTestMode.Default : HitTestMode.None)

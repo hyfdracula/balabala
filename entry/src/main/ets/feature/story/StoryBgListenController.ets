@@ -12,7 +12,7 @@ import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
-  AV_BG_PLAY_POLICY_BG_LISTEN,
+  AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL,
   AudioHandoffQueueResult,
   AutoBgListenFgRestoreDecision,
   AutoBgListenLeaveAction,
@@ -83,7 +83,7 @@ export class StoryBgListenController {
     return this.state.consumeRestoreStateEvent(nativeState, isPureAudioStream, wantPlay);
   }
 
-  /** 竖屏连刷直接上滑切入系统后台：开启「后台听视频模式」时切至纯音频续播，不破坏总「后台播放」设置 */
+  /** 竖屏连刷直接上滑切入系统后台：遵循「后台播放」开关（开启则直切纯音频续听，关闭则暂停待命由系统播控手动控制，#706 / #767） */
   enterSystemBackground(): void {
     this.state.restoringVideo = false;
     const active: StoryPlayerSlot | null = this.host.getActiveSlot();
@@ -116,7 +116,7 @@ export class StoryBgListenController {
     this.state.systemBg = true;
     this.state.wasPlayingBeforeBg = wasPlaying;
     this.activeSystemBgSlotId = active.itemId;
-    active.ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN);
+    active.ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
     active.ctrl.setAvSessionEnabled(true);
     if (action === 'switch_audio_playing' && bundle !== null && hasDashAudio) {
       this.state.streamSwitched = true;
@@ -137,12 +137,64 @@ export class StoryBgListenController {
     this.state.streamSwitched = false;
     if (action === 'keep_audio_playing') {
       active.wantPlay = true;
+      active.ctrl.setAudioOnlyActive(true);
       active.ctrl.prepareForBackgroundPlay();
       return;
     }
-    if (!cfg.bgPlay && !wasPlaying) {
-      active.ctrl.pauseForBackgroundDisabled();
+    active.ctrl.prepareForPausedBgListenStandby(wasPlaying);
+  }
+
+  /** 未开总后台播放退后台暂停待命期间，用户在系统播控/锁屏/耳机手动点播放时按需切入纯音频续听（#767） */
+  resumeManualBgListenFromSession(slotItemId: string): boolean {
+    if (this.host.isPageDisposed() || this.host.isPopCommitted() || !this.host.isPageActive() ||
+      this.host.getPlayError() !== '') {
+      return false;
     }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.autoBgListenOnLeave) {
+      return false;
+    }
+    if (!this.state.systemBg) {
+      if (!AvPlayerController.isAppInBackground()) {
+        return false;
+      }
+      this.state.systemBg = true;
+      this.state.wasPlayingBeforeBg = true;
+    }
+    const active: StoryPlayerSlot | null = this.host.getActiveSlot();
+    if (active === null || active.ctrl.isDisposed() || active.itemId !== slotItemId) {
+      return false;
+    }
+    const bundle: PlayStreamBundle | null = active.ctrl.getActiveStreamBundle();
+    const hasDashAudio: boolean = bundle !== null && bundle.dashAudios.length > 0;
+    const hasMedia: boolean = bundle !== null && (hasDashAudio || bundle.durlFallbackUrl !== '');
+    if (!hasMedia) {
+      return false;
+    }
+    this.state.restoringVideo = false;
+    this.activeSystemBgSlotId = active.itemId;
+    active.ctrl.setBackgroundPlayPolicy(AV_BG_PLAY_POLICY_BG_LISTEN_MANUAL);
+    active.ctrl.setAvSessionEnabled(true);
+    if (!this.state.streamSwitched && bundle !== null && hasDashAudio) {
+      this.state.streamSwitched = true;
+      active.wantPlay = true;
+      AvPlayerController.extendBackgroundSwitchGrace(8500);
+      active.ctrl.prepareForBackgroundPlay();
+      const livePos: number = active.ctrl.getCurrentPosMs();
+      const pos: number = livePos > 0 ? livePos : this.host.getCurrentMs();
+      const qn: number = this.host.resolveStoryQuality();
+      const bv: string = active.bvid;
+      const cid: number = active.cid;
+      const mp4Resolver = (bv !== '' && cid > 0)
+        ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bv, cid, Math.min(qn, 64))
+        : undefined;
+      void active.ctrl.playBundle(bundle, qn, bundle.durlFallbackUrl, pos, true, true, false, false, mp4Resolver, true);
+      return true;
+    }
+    active.wantPlay = true;
+    active.ctrl.setAudioOnlyActive(true);
+    active.ctrl.prepareForBackgroundPlay();
+    return false;
   }
 
   /** 系统后台自动听视频回到前台时恢复视频画面；返回 true 表示已主动重建视频流，调用方跳过冗余 handleForegroundReturn */
@@ -186,6 +238,7 @@ export class StoryBgListenController {
       return false;
     }
     this.reset();
+    active.ctrl.setAudioOnlyActive(false);
     if (!decision.rebuildVideoStream || bundle === null) {
       return false;
     }

@@ -1,4 +1,5 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
 import { FloatingBarSpec } from '../../common/Chrome';
 import {
   commentSendImmersiveSubtitle,
@@ -71,6 +72,7 @@ import { currentThemePalette } from '../../common/ThemeAppearance';
 import { ThemePalette, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { SettingsGlassRegionsSheet } from './SettingsGlassRegionsSheet';
+import { isSettingNewBadgeActive } from './SettingsNewBadgeCatalog';
 import {
   storyCardHeroStatusSubtitle,
   storyCardHeroToggleToast
@@ -2037,6 +2039,8 @@ export struct SettingsAdvancedVisualPage {
                 title: '评论区发送按钮沉浸光感',
                 subtitle: commentSendImmersiveSubtitle(this.dockGlowActive(), this.cfg.glassCommentOn),
                 isOn: this.cfg.commentSendImmersive,
+                showNewBadge: isSettingNewBadgeActive('comment_send_immersive', AppCtx.appVersion()),
+                newBadgeId: 'settings_new_badge_av_comment_send_immersive',
                 entered: this.entered,
                 cardDelay: this.cardDelayOf('av_c_player', 420),
                 onChanged: (v: boolean) => {

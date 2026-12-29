@@ -109,6 +109,11 @@ import {
 } from './SettingsSearchRules';
 import { SettingsResetSheet } from './SettingsResetSheet';
 import {
+  hasUnseenNewBadgeForParent,
+  isSearchItemNewBadgeActive,
+  isSettingNewBadgeActive
+} from './SettingsNewBadgeCatalog';
+import {
   OptionSheetContent,
   PickOption,
   qualityShortName,
@@ -193,6 +198,7 @@ export struct SettingsPage {
   @StorageProp('animationSpeed') animationSpeed: string = ANIM_SPEED_BALANCED;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink(StorageKeys.SETTINGS_NEW_BADGE_REV) settingsNewBadgeRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -556,6 +562,17 @@ export struct SettingsPage {
       return true;
     }
     return this.cfg.simpleSettingsVisibleIds.indexOf(id) >= 0;
+  }
+
+  private hasParentNewBadge(parentId: string): boolean {
+    if (this.settingsNewBadgeRev < 0) {
+      return false;
+    }
+    return hasUnseenNewBadgeForParent(parentId, AppCtx.appVersion(), PrefsStore.getSeenSettingNewBadgeIds());
+  }
+
+  private isSearchHitNewBadge(searchId: string): boolean {
+    return isSearchItemNewBadgeActive(searchId, AppCtx.appVersion());
   }
 
   private anyRowVis(ids: string[]): boolean {
@@ -1248,6 +1265,8 @@ export struct SettingsPage {
                         title: displaySearchItemTitle(it, this.simpleSettingsMode),
                         subtitle: this.storyAutoModeStatusSubtitle(),
                         isOn: isStoryAutoModeActive(this.cfg.storyAutoVertical, this.cfg.storyAutoAllVideos),
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1262,6 +1281,8 @@ export struct SettingsPage {
                         title: displaySearchItemTitle(it, this.simpleSettingsMode),
                         subtitle: it.subtitle ?? ('分组：' + it.group),
                         valueText: formatCenterSwipeFsShortLabel(this.cfg.centerSwipeFullscreen),
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         }
@@ -1273,6 +1294,8 @@ export struct SettingsPage {
                         title: '显示 AI 内容辨识标签',
                         subtitle: it.subtitle ?? ('分组：' + it.group),
                         isOn: this.cfg.showAiContentLabel,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1288,6 +1311,8 @@ export struct SettingsPage {
                         title: '无痕观看模式',
                         subtitle: it.subtitle ?? ('分组：' + it.group),
                         isOn: this.cfg.incognitoMode,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1303,6 +1328,8 @@ export struct SettingsPage {
                         title: '用 BalaBala 打开哔哩哔哩链接',
                         subtitle: '支持微信 / QQ / 浏览器 / 系统分享唤起 · 点击查看引导与粘贴直达',
                         isOn: this.cfg.openBiliLinks,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1318,6 +1345,8 @@ export struct SettingsPage {
                         title: '后台离线缓存',
                         subtitle: formatBgOfflineDownloadSubtitle(this.cfg.bgOfflineDownload),
                         isOn: this.cfg.bgOfflineDownload,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1334,6 +1363,8 @@ export struct SettingsPage {
                         title: '缓存后自动保存到图库',
                         subtitle: it.subtitle ?? ('分组：' + it.group),
                         isOn: this.cfg.autoSaveCacheToGallery,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1351,6 +1382,8 @@ export struct SettingsPage {
                         title: '离线播放下方展开全部离线视频',
                         subtitle: formatOfflinePlayExpandListSubtitle(true),
                         isOn: this.cfg.offlinePlayExpandList,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         },
@@ -1367,6 +1400,8 @@ export struct SettingsPage {
                         subtitle: imageSaveLocationSubtitle(this.activeImageSaveLocation()),
                         valueText: imageSaveLocationShortLabel(this.activeImageSaveLocation()),
                         showArrow: true,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         }
@@ -1379,6 +1414,8 @@ export struct SettingsPage {
                         subtitle: exitConfirmModeSubtitle(this.activeExitConfirmMode()),
                         valueText: exitConfirmModeShortLabel(this.activeExitConfirmMode()),
                         showArrow: true,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         }
@@ -1392,6 +1429,8 @@ export struct SettingsPage {
                         valueText: formatResetModifiedBadge(this.modifiedSettingsCount),
                         danger: true,
                         showArrow: true,
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         }
@@ -1402,6 +1441,8 @@ export struct SettingsPage {
                         icon: $r('sys.symbol.magnifyingglass'),
                         title: displaySearchItemTitle(it, this.simpleSettingsMode),
                         subtitle: it.subtitle !== undefined && it.subtitle !== '' ? it.subtitle : ('分组：' + it.group),
+                        showNewBadge: this.isSearchHitNewBadge(it.id),
+                        newBadgeId: 'settings_new_badge_search_' + it.id,
                         onTap: () => {
                           this.openSearchHit(it);
                         }
@@ -1784,6 +1825,8 @@ export struct SettingsPage {
                         ? '主题、主题色、字体缩放、条目展示与官方接续式卡片'
                         : '主题、主题色、字体与界面缩放、条目与卡片样式、顶栏与底栏',
                       valueText: this.themeShortLabel() + ' · ' + this.accentShortLabel(),
+                      showNewBadge: this.hasParentNewBadge('appearance'),
+                      newBadgeId: 'settings_new_badge_parent_appearance',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
                       onTap: () => {
@@ -1800,6 +1843,8 @@ export struct SettingsPage {
                       title: '高级视觉与光感',
                       subtitle: '光感皮肤、材质档位、顶部遮罩样式、搜索与播放页光感、动效（功耗相关）',
                       valueText: summarizeAdvancedVisual(this.cfg, this.hdsOn),
+                      showNewBadge: this.hasParentNewBadge('advanced_visual'),
+                      newBadgeId: 'settings_new_badge_parent_advanced_visual',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
                       onTap: () => {
@@ -1816,6 +1861,8 @@ export struct SettingsPage {
                       title: '应用图标',
                       subtitle: '精选预设与 ' + AppIconCatalog.TOTAL_COMBINATIONS + ' 款样式配色自由定制' + ' · 冷启动画面设置',
                       valueText: AppIconCatalog.shortValueLabelOf(this.cfg.appIcon),
+                      showNewBadge: this.hasParentNewBadge('app_icon'),
+                      newBadgeId: 'settings_new_badge_parent_app_icon',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
                       onTap: () => {
@@ -1832,6 +1879,8 @@ export struct SettingsPage {
                       title: '桌面小卡片',
                       subtitle: '添加哔哩推荐（2×2/2×4/4×4）与快捷直达卡片到鸿蒙桌面',
                       valueText: widgetDataSourceBadge(normalizeWidgetDataSource(this.cfg.widgetDataSource)),
+                      showNewBadge: this.hasParentNewBadge('desktop_widget'),
+                      newBadgeId: 'settings_new_badge_parent_desktop_widget',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
                       onTap: () => {
@@ -1880,6 +1929,8 @@ export struct SettingsPage {
                         ? '竖屏模式开关、后台播放、仅音频/听音乐、自动播放、进度条、小窗与清晰度'
                         : '竖屏模式（Story 连刷）、后台播放、仅音频/听音乐、进度条、全屏、小窗与画质',
                       valueText: qualityShortName(this.cfg.wifiQuality),
+                      showNewBadge: this.hasParentNewBadge('play_settings'),
+                      newBadgeId: 'settings_new_badge_parent_play_settings',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),
                       onTap: () => {
@@ -1898,6 +1949,8 @@ export struct SettingsPage {
                         ? '弹幕开关、显示位置与区域、避让顶栏、字号与字幕基础样式'
                         : '弹幕显示位置与区域、避让顶栏、样式、高能进度条、Pakku 与双语字幕',
                       valueText: this.cfg.danmakuOn ? '弹幕开' : '弹幕关',
+                      showNewBadge: this.hasParentNewBadge('danmaku'),
+                      newBadgeId: 'settings_new_badge_parent_danmaku',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),
                       onTap: () => {
@@ -1914,6 +1967,8 @@ export struct SettingsPage {
                       title: '手势操控',
                       subtitle: '9 套预设、下拉/上滑全屏、双击/滑动/长按调速、Story 单击纯净、双指缩放与智感握姿',
                       valueText: this.gesturePresetLabel(),
+                      showNewBadge: this.hasParentNewBadge('gesture'),
+                      newBadgeId: 'settings_new_badge_parent_gesture',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),
                       onTap: () => {
@@ -1930,6 +1985,8 @@ export struct SettingsPage {
                       title: '空降助手',
                       subtitle: '9 大类别跳过策略、自主提交与服务器状态',
                       valueText: this.cfg.sponsorBlockOn ? '已开启' : '已关闭',
+                      showNewBadge: this.hasParentNewBadge('sponsor'),
+                      newBadgeId: 'settings_new_badge_parent_sponsor',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_play', 240),
                       onTap: () => {
@@ -1975,6 +2032,8 @@ export struct SettingsPage {
                       title: '首页与推荐',
                       subtitle: '首页自定义背景、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新策略、沉浸封面、Story 快捷键与底部独立「听」入口',
                       valueText: summarizeHomeFeed(this.cfg),
+                      showNewBadge: this.hasParentNewBadge('home_feed'),
+                      newBadgeId: 'settings_new_badge_parent_home_feed',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
                       onTap: () => {
@@ -1991,6 +2050,8 @@ export struct SettingsPage {
                       title: '动态与评论',
                       subtitle: '动态左右滑切 UP（含卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、评论长按复制、评论信息框间距、楼中楼预览、评论详情楼主原评论、回复栏样式与排序、评论折叠与通用豁免',
                       valueText: this.cfg.defaultCommentSort === 2 ? '按时间' : '按热度',
+                      showNewBadge: this.hasParentNewBadge('dyn_comment'),
+                      newBadgeId: 'settings_new_badge_parent_dyn_comment',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
                       onTap: () => {
@@ -2007,6 +2068,8 @@ export struct SettingsPage {
                       title: '搜索与发现',
                       subtitle: '热搜/发现/历史板块排序、关闭搜索发现或热搜、直达搜索页、历史与联想建议',
                       valueText: summarizeSearchPrefs(this.cfg),
+                      showNewBadge: this.hasParentNewBadge('search_prefs'),
+                      newBadgeId: 'settings_new_badge_parent_search_prefs',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 480),
                       onTap: () => {
@@ -2054,6 +2117,8 @@ export struct SettingsPage {
                       title: 'AI 总结与语音转写',
                       subtitle: 'AI 总结总开关、播放页标签联动、模型接口与无字幕语音转写兜底',
                       valueText: this.aiSummaryStatusLabel(),
+                      showNewBadge: this.hasParentNewBadge('ai_summary'),
+                      newBadgeId: 'settings_new_badge_parent_ai_summary',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_ai', 660),
                       onTap: () => {
@@ -2115,6 +2180,8 @@ export struct SettingsPage {
                       title: '全站屏蔽与首页筛选',
                       subtitle: '质量档位、播放量/赞率阈值、充电专属屏蔽与方案管理',
                       valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
+                      showNewBadge: this.hasParentNewBadge('home_filter'),
+                      newBadgeId: 'settings_new_badge_parent_home_filter',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
@@ -2131,6 +2198,8 @@ export struct SettingsPage {
                       title: '打击大肥鱼 Pro',
                       subtitle: '可选智能评分 / 大肥鱼四档规则（小杯·标准·杀戮）/ 双引擎评论净化',
                       valueText: DafeiyuRuleEngine.shortStatusLabel(this.cfg),
+                      showNewBadge: this.hasParentNewBadge('dafeiyu'),
+                      newBadgeId: 'settings_new_badge_parent_dafeiyu',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
@@ -2146,6 +2215,8 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.nosign'),
                       title: '黑白名单与 UP 备注',
                       subtitle: '本地无限拉黑、B 站账号黑名单同步、共享白名单与 UP 备注',
+                      showNewBadge: this.hasParentNewBadge('blacklist'),
+                      newBadgeId: 'settings_new_badge_parent_blacklist',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_filter', 840),
                       onTap: () => {
@@ -2196,6 +2267,8 @@ export struct SettingsPage {
                       title: '设置导入导出与多设备同步',
                       subtitle: '导出/导入 JSON 文件、局域网直连同步与 WebDAV 云备份',
                       valueText: this.cfg.webDavUrl !== '' ? 'WebDAV 已配置' : '文件 · 局域网',
+                      showNewBadge: this.hasParentNewBadge('webdav'),
+                      newBadgeId: 'settings_new_badge_parent_webdav',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
@@ -2213,6 +2286,8 @@ export struct SettingsPage {
                       title: '我的页显示设置',
                       subtitle: '自定义顶部快捷按钮与排序、底部模块排序、稍后再看预览、消息中心与大会员徽标',
                       valueText: summarizeMineDisplay(this.cfg, this.simpleSettingsMode),
+                      showNewBadge: this.hasParentNewBadge('mine_modules'),
+                      newBadgeId: 'settings_new_badge_parent_mine_modules',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
@@ -2273,6 +2348,8 @@ export struct SettingsPage {
                           this.cfg.wechatShareScene
                         )
                       ),
+                      showNewBadge: this.hasParentNewBadge('wechat_share_card'),
+                      newBadgeId: 'settings_new_badge_parent_wechat_share_card',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onTap: () => {
@@ -2305,6 +2382,8 @@ export struct SettingsPage {
                       title: '后台离线缓存',
                       subtitle: formatBgOfflineDownloadSubtitle(this.cfg.bgOfflineDownload),
                       isOn: this.cfg.bgOfflineDownload,
+                      showNewBadge: isSettingNewBadgeActive('bg_offline_download', AppCtx.appVersion()),
+                      newBadgeId: 'settings_new_badge_bg_offline_download',
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_general', 1040),
                       onChanged: (v: boolean) => {

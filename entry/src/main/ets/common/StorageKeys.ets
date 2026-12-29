@@ -74,6 +74,7 @@ export class StorageKeys {
   static readonly DANMAKU_REV: string = 'danmakuRev';
   static readonly FILTER_REV: string = 'filterRev';
   static readonly GENERAL_REV: string = 'generalRev';
+  static readonly SETTINGS_NEW_BADGE_REV: string = 'settingsNewBadgeRev';
   static readonly SIMPLE_SETTINGS_MODE: string = 'simpleSettingsMode';
   static readonly AUTH_REFRESH_TICK: string = 'authRefreshTick';
   static readonly MINE_ASSETS_TICK: string = 'mineAssetsTick';
@@ -190,6 +191,7 @@ export class StorageKeys {
   static readonly PORTRAIT_VIDEO_PULL_EXPAND: string = 'portraitVideoPullExpand';
   static readonly PORTRAIT_VIDEO_DEFAULT_EXPAND: string = 'portraitVideoDefaultExpand';
   static readonly PLAYER_COMMENT_SWIPE_COLLAPSE: string = 'playerCommentSwipeCollapse';
+  static readonly PLAYER_COMMENT_SWIPE_FREE_DOCK: string = 'playerCommentSwipeFreeDock';
   static readonly PLAYER_HIDE_STATUS_BAR: string = 'playerHideStatusBar';
   static readonly PLAYER_NON_FS_FILL_ADAPTIVE: string = 'playerNonFsFillAdaptive';
   static readonly PLAYER_LANDSCAPE_FS_FILL_KEEP_FIT: string = 'playerLandscapeFsFillKeepFit';
