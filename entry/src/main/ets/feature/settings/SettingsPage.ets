@@ -1635,39 +1635,6 @@ export struct SettingsPage {
                 this.stack.pushPathByName('xiaoxing_assistant', null);
               })
 
-              // 0.1 首屏显眼双态分段切换：简洁模式 | 完整模式（附自定义显示项入口）
-              SettingsModeSwitcherCard({
-                simpleMode: this.simpleSettingsMode,
-                visibleSettingsCount: this.cfg.simpleSettingsVisibleIds.length,
-                totalSettingsCount: ALL_SIMPLE_SETTINGS_ITEMS.length,
-                hdsOn: this.hdsOn,
-                themeDark: this.themeDark,
-                pureBlackDark: this.pureBlackDark,
-                playerInfoBoxStyle: this.playerInfoBoxStyle,
-                winWidthVp: this.winWidthVp,
-                pal: this.pal,
-                onSelectMode: (simple: boolean) => {
-                  this.setSimpleSettingsMode(simple, true);
-                },
-                onOpenCustomize: () => {
-                  this.stack.pushPathByName('settings_simple_mode', null);
-                }
-              })
-                .id('settings_top_mode_switcher_card')
-                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.bloomAnimActive()
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sg_mode_top', 16), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
-                  : null)
-                .scale({
-                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  centerY: this.wave.scaleCenterY('sg_mode_top')
-                })
-                .animation(this.bloomAnimActive()
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sg_mode_top', 16), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
-                  : null)
-                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_mode_top', n); })
-
               // 1. 外观与显示
               if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon', 'desktop_widget'])) {
                 SettingsGroupTitle({
@@ -2457,6 +2424,46 @@ export struct SettingsPage {
                   : null)
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_about', n); })
               }
+
+              // 8. 显示模式（底部固定入口：简洁模式 | 完整模式显眼双态分段切换 + 自定义显示项）
+              SettingsGroupTitle({
+                label: '显示模式',
+                entered: this.entered,
+                distanceVp: this.bloomSettled ? -1 : this.cardDist('sg_mode', 1520)
+              })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sg_mode', n); })
+
+              SettingsModeSwitcherCard({
+                simpleMode: this.simpleSettingsMode,
+                visibleSettingsCount: this.cfg.simpleSettingsVisibleIds.length,
+                totalSettingsCount: ALL_SIMPLE_SETTINGS_ITEMS.length,
+                hdsOn: this.hdsOn,
+                themeDark: this.themeDark,
+                pureBlackDark: this.pureBlackDark,
+                playerInfoBoxStyle: this.playerInfoBoxStyle,
+                winWidthVp: this.winWidthVp,
+                pal: this.pal,
+                onSelectMode: (simple: boolean) => {
+                  this.setSimpleSettingsMode(simple, true);
+                },
+                onOpenCustomize: () => {
+                  this.stack.pushPathByName('settings_simple_mode', null);
+                }
+              })
+                .id('settings_bottom_mode_switcher_card')
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  centerY: this.wave.scaleCenterY('sc_mode')
+                })
+                .animation(this.bloomAnimActive()
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_mode', 1560), this.motionMode, Motion.BASE_DELAY_SECONDARY, this.animationSpeed)
+                  : null)
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('sc_mode', n); })
 
               Text('纯血鸿蒙应用信息页无「默认应用」链接开关，从 QQ / 微信打开请点「用 BalaBala 打开哔哩哔哩链接」查看分享与粘贴直达引导。')
                 .fontSize(11.5)

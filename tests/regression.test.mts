@@ -29924,7 +29924,7 @@ describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arb
     assert.equal(resolveSettingsSearchHitPlan('__ai_content_label__').mainSectionTarget, 'ai_group');
     assert.equal(resolveSettingsSearchHitPlan('__incognito__').mainSectionTarget, 'general_group');
     assert.equal(resolveSettingsSearchHitPlan('__general_group__').mainSectionTarget, 'general_group');
-    assert.equal(resolveSettingsSearchHitPlan('__simple_mode__').mainSectionTarget, 'top');
+    assert.equal(resolveSettingsSearchHitPlan('__simple_mode__').mainSectionTarget, 'bottom');
 
     const emptyPlan = resolveSettingsSearchHitPlan('   ');
     assert.equal(emptyPlan.kind, 'jump_main_section');
@@ -67877,9 +67877,9 @@ describe('Suite 361: Vertical Story Back/Comment Jank, Video/Live Return Handoff
 });
 
 // ============================================================================
-// Suite 362: Silent Prefs Telemetry Whitelist/Diff/Touched Engine & Top Simple/Full Mode Switcher UI
+// Suite 362: Silent Prefs Telemetry Whitelist/Diff/Touched Engine & Bottom Simple/Full Mode Switcher UI
 // ============================================================================
-describe('Suite 362: Silent Prefs Telemetry Engine & Top Simple/Full Mode Switcher UI', () => {
+describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Switcher UI', () => {
   it('extracts ~370 safe whitelisted preference signals while physically excluding secrets, URLs, paths and free-text lists', () => {
     assert.ok(PREFS_TELEMETRY_PRIMITIVE_KEYS.length >= 350);
     const defCfg = defaultAppSettings();
@@ -67994,7 +67994,7 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Top Simple/Full Mode Switch
     assert.equal(formatSettingsModeCardSubtitle(false, 16, 34).includes('全部设置项'), true);
   });
 
-  it('wires top SettingsModeSwitcherCard, inline secondary expand bars, search keywords & zero Emoji', () => {
+  it('wires bottom SettingsModeSwitcherCard, inline secondary expand bars, search keywords & zero Emoji', () => {
     const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     const cardSrc = read('entry/src/main/ets/feature/settings/SettingsModeSwitcherCard.ets');
     const pageSrc = read('entry/src/main/ets/feature/settings/SettingsPage.ets');
@@ -68008,18 +68008,18 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Top Simple/Full Mode Switch
     assert.equal(cardSrc.includes(".id('settings_mode_seg_simple')"), true);
     assert.equal(cardSrc.includes(".id('settings_mode_seg_full')"), true);
     assert.equal(cardSrc.includes(".id('settings_mode_customize_btn')"), true);
-    assert.equal(pageSrc.includes(".id('settings_top_mode_switcher_card')"), true);
+    assert.equal(pageSrc.includes(".id('settings_bottom_mode_switcher_card')"), true);
+    assert.equal(pageSrc.includes(".id('settings_top_mode_switcher_card')"), false, 'mode switcher must sit at bottom, not top');
+    assert.equal(pageSrc.indexOf('sc_about') < pageSrc.indexOf('settings_bottom_mode_switcher_card'), true, 'mode switcher must sit after About section at the bottom');
     assert.equal(pageSrc.includes(".id('settings_search_switch_full_mode_btn')"), true);
-    assert.equal(pageSrc.includes('sc_mode'), false, 'legacy bottom mode group must be removed to avoid duplicate UI');
 
+    assert.equal(simpleSrc.includes('设置页顶部'), false, 'SettingsSimpleModePage must point to bottom switcher, not top');
     for (const [label, src] of [
       ['SettingsAppearancePages.ets', appearSrc],
       ['SettingsDanmakuPage.ets', dmSrc],
-      ['SettingsPlayerPages.ets', playerSrc],
-      ['SettingsSimpleModePage.ets', simpleSrc]
+      ['SettingsPlayerPages.ets', playerSrc]
     ] as Array<[string, string]>) {
-      assert.equal(src.includes('设置底部'), false, label + ' must not reference removed bottom mode switch');
-      assert.equal(src.includes('设置页底部'), false, label + ' must not reference removed bottom mode switch');
+      assert.equal(src.includes('SettingsSimpleModeExpandBar'), true, label + ' must keep inline switch-to-full bar');
     }
 
     const srMode = SETTINGS_SEARCH_INDEX.find((it) => it.id === 'sr_simple_mode');

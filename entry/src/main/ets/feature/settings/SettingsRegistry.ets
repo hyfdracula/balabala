@@ -1811,7 +1811,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     id: 'sr_simple_mode',
     title: '设置显示模式（简洁模式 / 完整模式一键切换，隐藏项原参数保持生效）',
     simpleTitle: '设置显示模式（简洁模式 / 完整模式切换）',
-    subtitle: '设置页顶部 → 简洁模式 / 完整模式',
+    subtitle: '显示模式（设置页底部） → 简洁模式 / 完整模式',
     keywords: '简洁 简洁模式 完整 完整模式 显示模式 纯净 极简 精简 简单 基础 全部设置 专业 进阶 开关 隐藏 折腾 设置',
     group: '显示模式',
     route: '__simple_mode__',

@@ -275,7 +275,7 @@ export function resolveSettingsSearchHitPlan(route: string): SettingsSearchHitPl
       shouldDismissKeyboard: true,
       nextAutoFocus: false,
       sheetTarget: 'none',
-      mainSectionTarget: 'top',
+      mainSectionTarget: 'bottom',
       pushRoute: ''
     };
   }
