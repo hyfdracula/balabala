@@ -463,6 +463,9 @@ export struct RichEmoteText {
     if (kind === 'view_picture') {
       return $r('sys.symbol.picture_on_square');
     }
+    if (kind === 'lottery') {
+      return $r('sys.symbol.gift');
+    }
     if (kind === 'video' || kind === 'bangumi') {
       return $r('sys.symbol.play_circle');
     }

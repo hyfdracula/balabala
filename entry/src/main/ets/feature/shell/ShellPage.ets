@@ -55,6 +55,7 @@ import {
   resolveDynamicBadgeRenderState
 } from '../../common/DynamicUnreadPolicy';
 import { StorageKeys } from '../../common/StorageKeys';
+import { buildTabReselectTick } from '../../common/TabReselectRefreshPolicy';
 import {
   TABLET_NAV_MODE_BOTTOM,
   TabletNavMode,
@@ -773,7 +774,7 @@ export struct ShellPage {
   private switchTab(i: number): void {
     if (this.tabIdx === i) {
       Haptics.soft();
-      AppStorage.setOrCreate('tabReselectTick', i + '|' + Date.now());
+      AppStorage.setOrCreate('tabReselectTick', buildTabReselectTick(i, Date.now()));
       return;
     }
     Haptics.tap();

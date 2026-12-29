@@ -13,6 +13,11 @@ import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { ChargedCommentBadge } from '../../common/ChargedCommentBadge';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import {
+  DynamicPostComposeAction,
+  resolveDynamicPostComposeAction,
+  resolveRepostPreviewText
+} from '../../common/DynamicLotteryJumpHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, ShellBottomSpacer } from '../../common/Chrome';
 import {
@@ -56,6 +61,7 @@ import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VerifiedAvatarView } from '../../common/OfficialVerifyBadge';
 import { EmotePickerBar } from '../../common/RichEmoteText';
 import { StorageKeys } from '../../common/StorageKeys';
+import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { currentThemePalette } from '../../common/ThemeAppearance';
 import { Toast } from '../../common/Toast';
 import { ThemePalette, Tokens } from '../../common/Tokens';
@@ -1652,6 +1658,21 @@ export struct DynamicTabPage {
     this.prefetchEpoch += 1;
   }
 
+  private invalidateFeedCacheByMid(mid: number): void {
+    const prefix: string = String(mid) + '_';
+    const staleKeys: string[] = [];
+    this.feedCache.forEach((_v: DynFeedCacheEntry, k: string) => {
+      if (k.startsWith(prefix)) {
+        staleKeys.push(k);
+      }
+    });
+    for (let i = 0; i < staleKeys.length; i++) {
+      this.feedCache.delete(staleKeys[i]);
+      this.prefetchInFlight.delete(staleKeys[i]);
+    }
+    this.prefetchEpoch += 1;
+  }
+
   private clearFollowSnapTimer(): void {
     if (this.followSnapTimer >= 0) {
       clearTimeout(this.followSnapTimer);
@@ -2657,26 +2678,37 @@ export struct DynamicTabPage {
   }
 
   private onTabReselect(): void {
-    if (this.tabReselectTick.startsWith('1|')) {
-      this.topBarTracker.reset(0);
-      setTopBarHidden(false);
-      setDockHidden(false);
-      if (this.isNativeSwiperMode()) {
-        const activeBridge: DynamicUpPaneBridge | undefined = this.swiperPaneBridges.get(this.selectedMid);
-        if (activeBridge !== undefined) {
-          activeBridge.scrollToTop(this.loggedIn && PrefsStore.settings().tapCurrentTabRefresh);
-        }
-        return;
+    const nowLogged: boolean = BiliHttp.hasLoginCookie();
+    if (nowLogged !== this.loggedIn) {
+      this.loggedIn = nowLogged;
+    }
+    const decision = resolveTabReselectDecision(
+      this.tabReselectTick,
+      1,
+      PrefsStore.settings().tapCurrentTabRefresh,
+      nowLogged
+    );
+    if (!decision.matched) {
+      return;
+    }
+    this.topBarTracker.reset(0);
+    setTopBarHidden(false);
+    setDockHidden(false);
+    if (this.isNativeSwiperMode()) {
+      const activeBridge: DynamicUpPaneBridge | undefined = this.swiperPaneBridges.get(this.selectedMid);
+      if (activeBridge !== undefined) {
+        activeBridge.scrollToTop(decision.refresh);
       }
-      this.scroller.scrollTo({
-        xOffset: 0,
-        yOffset: 0,
-        animation: { curve: Motion.unifiedElasticScroll }
-      });
-      if (this.loggedIn && PrefsStore.settings().tapCurrentTabRefresh && !this.refreshing) {
-        this.refreshing = true;
-        void this.refreshPortalAndFeed();
-      }
+      return;
+    }
+    this.scroller.scrollTo({
+      xOffset: 0,
+      yOffset: 0,
+      animation: { curve: Motion.unifiedElasticScroll }
+    });
+    if (decision.refresh && !this.refreshing) {
+      this.refreshing = true;
+      void this.refreshPortalAndFeed();
     }
   }
 
@@ -3610,18 +3642,38 @@ export struct DynamicTabPage {
           );
         }
         Haptics.success();
-        Toast.ok(repostTarget !== null ? '转发成功' : '动态已发布');
+        const isRepost: boolean = repostTarget !== null;
+        Toast.ok(isRepost ? '转发成功' : '动态已发布');
         this.composeSheetOpen = false;
         this.composeDraft = '';
         this.composePics = [];
         this.composeEmoteOpen = false;
         this.composeRepostTarget = null;
-        this.clearFeedCache();
-        if (this.isNativeSwiperMode()) {
-          this.swiperPaneBridges.forEach((b: DynamicUpPaneBridge) => {
-            b.onInvalidateCache(true);
-          });
-        } else {
+        const selfMid: number = BiliHttp.cookieMid();
+        const postAction: DynamicPostComposeAction = resolveDynamicPostComposeAction(
+          isRepost,
+          this.selectedMid,
+          selfMid
+        );
+        if (postAction.invalidateAllFeedCache) {
+          this.invalidateFeedCacheByMid(0);
+          if (this.isNativeSwiperMode()) {
+            const allBridge: DynamicUpPaneBridge | undefined = this.swiperPaneBridges.get(0);
+            if (allBridge !== undefined) {
+              allBridge.onInvalidateCache(postAction.reloadActiveFeed && this.selectedMid === 0);
+            }
+          }
+        }
+        if (postAction.invalidateSelfFeedCache && selfMid > 0) {
+          this.invalidateFeedCacheByMid(selfMid);
+          if (this.isNativeSwiperMode()) {
+            const selfBridge: DynamicUpPaneBridge | undefined = this.swiperPaneBridges.get(selfMid);
+            if (selfBridge !== undefined) {
+              selfBridge.onInvalidateCache(postAction.reloadActiveFeed && this.selectedMid === selfMid);
+            }
+          }
+        }
+        if (postAction.reloadActiveFeed && !this.isNativeSwiperMode()) {
           void this.loadFeed(true);
         }
       } else {
@@ -3751,7 +3803,12 @@ export struct DynamicTabPage {
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.pal.accent)
-          Text(this.composeRepostTarget.text !== '' ? this.composeRepostTarget.text : this.composeRepostTarget.videoTitle)
+          Text(resolveRepostPreviewText(
+            this.composeRepostTarget.text,
+            this.composeRepostTarget.videoTitle,
+            this.composeRepostTarget.origText,
+            this.composeRepostTarget.origVideoTitle
+          ))
             .fontSize(Tokens.fsFoot)
             .fontColor(this.pal.dim)
             .maxLines(2)

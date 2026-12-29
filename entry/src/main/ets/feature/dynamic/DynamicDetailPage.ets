@@ -992,6 +992,7 @@ export struct DynamicDetailPage {
   @State private repostSheetOpen: boolean = false;
   @State private repostDraft: string = '';
   @State private repostEmoteOpen: boolean = false;
+  @State private repostSending: boolean = false;
 
   private shouldShowDynNoticeBanner(): boolean {
     const k: ContentNoticeKind = AiContentLabel.classify(this.dyn.contentNotice, this.dyn.isAigc === true);
@@ -1786,12 +1787,17 @@ export struct DynamicDetailPage {
   }
 
   private submitRepost(): void {
+    if (this.repostSending) {
+      return;
+    }
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号');
       return;
     }
+    this.repostSending = true;
     Haptics.confirm();
     void BiliUserApi.repostDynamic(this.dyn.id, this.repostDraft).then((ok: boolean) => {
+      this.repostSending = false;
       if (this.pageDisposed) {
         return;
       }
@@ -1806,6 +1812,11 @@ export struct DynamicDetailPage {
         Haptics.success();
         Toast.ok('已转发该条动态');
       } else {
+        Toast.err('转发失败');
+      }
+    }).catch(() => {
+      this.repostSending = false;
+      if (!this.pageDisposed) {
         Toast.err('转发失败');
       }
     });
@@ -3255,13 +3266,14 @@ export struct DynamicDetailPage {
           .fontWeight(FontWeight.Bold)
           .fontColor(this.pal.fg)
         Blank()
-        Text('发送')
+        Text(this.repostSending ? '发送中...' : '发送')
           .fontSize(Tokens.fsFoot)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pal.accentInk)
           .padding({ left: 16, right: 16, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.pal.accent)
+          .opacity(this.repostSending ? 0.6 : 1)
           .onClick(() => {
             this.submitRepost();
           })
@@ -3923,6 +3935,9 @@ export struct DynamicDetailPage {
                     },
                     onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                       this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+                    },
+                    onOpenLink: (link: CommentJumpLink) => {
+                      this.openCommentLink(link, false);
                     }
                   })
                 }
@@ -4176,6 +4191,9 @@ export struct DynamicDetailPage {
                         },
                         onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                           this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+                        },
+                        onOpenLink: (link: CommentJumpLink) => {
+                          this.openCommentLink(link, false);
                         }
                       })
                     }

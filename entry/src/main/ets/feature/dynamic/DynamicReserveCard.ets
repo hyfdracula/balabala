@@ -1,10 +1,11 @@
 import { AppCtx } from '../../common/AppCtx';
+import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { StorageKeys } from '../../common/StorageKeys';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { DynamicReserveInfo } from '../../common/Types';
+import { CommentJumpLink, DynamicReserveInfo } from '../../common/Types';
 import { BiliUserApi, DynamicReserveClickResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -200,7 +201,8 @@ export class DynamicReserveStore {
     authorMid: number,
     authorFace: string,
     onOpenVideo?: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void,
-    onOpenLive?: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void
+    onOpenLive?: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void,
+    onOpenLink?: (link: CommentJumpLink) => void
   ): void {
     const url: string = DynamicReserveStore.normalizeJumpUrl(rawUrl);
     if (url === '') {
@@ -220,6 +222,19 @@ export class DynamicReserveStore {
       Haptics.tap();
       onOpenVideo(bvMatch[1], 0, title, '', authorName, authorMid, authorFace);
       return;
+    }
+    if (onOpenLink !== undefined) {
+      const parsed: ParsedBiliLink | null = parseBiliLink(url);
+      if (parsed !== null) {
+        Haptics.tap();
+        onOpenLink({
+          key: url,
+          title: parsed.kind === 'lottery' ? '互动抽奖' : (title !== '' ? title : url),
+          url: (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : url,
+          kind: parsed.kind
+        });
+        return;
+      }
     }
     if (url.startsWith('http://') || url.startsWith('https://')) {
       Haptics.tap();
@@ -255,6 +270,7 @@ export struct DynamicReserveCard {
   @Prop authorFace: string = '';
   onOpenVideo?: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void;
   onOpenLive?: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void;
+  onOpenLink?: (link: CommentJumpLink) => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -356,7 +372,8 @@ export struct DynamicReserveCard {
         this.authorMid,
         this.authorFace,
         this.onOpenVideo,
-        this.onOpenLive
+        this.onOpenLive,
+        this.onOpenLink
       );
       return;
     }
@@ -443,7 +460,8 @@ export struct DynamicReserveCard {
               this.authorMid,
               this.authorFace,
               this.onOpenVideo,
-              this.onOpenLive
+              this.onOpenLive,
+              this.onOpenLink
             );
           }
         })
@@ -545,7 +563,8 @@ export struct DynamicReserveCard {
           this.authorMid,
           this.authorFace,
           this.onOpenVideo,
-          this.onOpenLive
+          this.onOpenLive,
+          this.onOpenLink
         );
       }
     })

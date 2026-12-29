@@ -366,6 +366,7 @@ import {
   storyNormalizeCount,
   storyRailEstimatedHeightVp,
   storyRailHostWidthVp,
+  storyRailNativeGlassScope,
   storyShouldPreloadFirstSlideMeta,
   storyShouldShowActionCountLabel
 } from './StoryActionCountRules';
@@ -3271,13 +3272,24 @@ export struct StoryPage {
     return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassCommentOn);
   }
 
+  private isStoryRailGlassEnabled(): boolean {
+    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassStoryRailOn);
+  }
+
   private isStoryRailGlassActive(): boolean {
-    return resolveRegionGlassActive(this.hdsOn, this.materialQuality, this.glassStoryRailOn) &&
+    return this.isStoryRailGlassEnabled() &&
       !shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode);
   }
 
-  private useNativeStoryRailGlass(idx: number): boolean {
-    return !this.isStoryMinimalChrome() && Mat.useNativeGlass(this.isStoryRailGlassActive(), true, this.materialQuality) && Math.abs(idx - this.currentIndex) <= 1;
+  /**
+   * 互动栏宿主作用域仅按全局光感设置与设备能力稳定裁定：
+   * 严禁按当前索引或单条 HDR / VPE 回退态动态切换 Tabs <-> Stack，否则切条时子树重建会重播入场动效。
+   */
+  private useNativeStoryRailGlass(): boolean {
+    return storyRailNativeGlassScope(
+      this.isStoryMinimalChrome(),
+      Mat.useNativeGlass(this.isStoryRailGlassEnabled(), true, this.materialQuality)
+    );
   }
 
   /** 是否启用 Story 顶部/画面控制按钮沉浸光感（默认关闭即原始黑色模糊，受「播放画面控制按钮样式」统一控制；HDR/全彩活跃期绕开视频上方模糊以保持 HWC 硬件直通） */
@@ -7995,8 +8007,8 @@ export struct StoryPage {
   }
 
   @Builder
-  storyActionRailHost(item: VideoCardItem, idx: number) {
-    if (this.useNativeStoryRailGlass(idx)) {
+  storyActionRailHost(item: VideoCardItem) {
+    if (this.useNativeStoryRailGlass()) {
       WithTheme({ colorMode: ThemeColorMode.DARK }) {
         Tabs({ barPosition: BarPosition.End }) {
           TabContent() {
@@ -8020,7 +8032,6 @@ export struct StoryPage {
         .height(this.storyRailHostHeight())
         .clip(false)
         .backgroundColor(Color.Transparent)
-        .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
       }
     } else {
       Stack({ alignContent: Alignment.Center }) {
@@ -8031,7 +8042,6 @@ export struct StoryPage {
       .padding({ left: 6, right: 6, top: 12, bottom: 12 })
       .clip(false)
       .backgroundColor(Color.Transparent)
-      .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
     }
   }
 
@@ -9355,7 +9365,7 @@ export struct StoryPage {
                 // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
                 // 直接以真实尺寸通过 Edges 紧贴右侧（或智感握姿左侧）锚定并保持默认 HitTestMode，避免外层全宽 Transparent 容器把长按收藏事件穿透到下层倍速热区
                 Stack({ alignContent: Alignment.Center }) {
-                  this.storyActionRailHost(item, idx)
+                  this.storyActionRailHost(item)
                 }
                 .position(
                   SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)

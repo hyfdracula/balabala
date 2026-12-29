@@ -23,6 +23,7 @@ import { Tokens } from '../../common/Tokens';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { HomeLayoutCalc } from '../home/VideoCardLayoutHelper';
+import { summarizeHomeBackground } from '../home/HomeBackgroundRules';
 import {
   summarizeHomeTabs,
   summarizeHomeTabsCompact
@@ -354,14 +355,54 @@ export struct SettingsHomeFeedPage {
       Stack({ alignContent: Alignment.Top }) {
         Scroll(this.scroller) {
           Column() {
-            Column({ space: 10 }) {
+              Column({ space: 10 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              SettingsGroupTitle({
+                label: '首页背景',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_bg', 0)
+              })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_bg', n); })
+              Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.picture_on_square'),
+                  title: '首页自定义背景',
+                  subtitle: '支持本地图片、纯色或随机网络图片，并可调节背景透明度与遮罩暗化强度，适配深色模式',
+                  valueText: summarizeHomeBackground(this.cfg.homeBgMode, this.cfg.homeBgColor),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_bg', 0),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_home_background', null);
+                  }
+                })
+                  .id('settings_home_background_row')
+              }
+              .width('100%')
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, undefined))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, false, this.winWidthVp))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_bg', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_bg')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_bg', 0), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('c_bg', n); })
 
               // 1. 推荐源与内容策略
               SettingsGroupTitle({
                 label: '推荐源与内容策略',
                 entered: this.entered,
-                distanceVp: this.cardDist('g_rcmd', 0)
+                distanceVp: this.cardDist('g_rcmd', 80)
               })
                 .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_rcmd', n); })
               Column() {
@@ -553,15 +594,19 @@ export struct SettingsHomeFeedPage {
                 SettingsDivider()
                 SettingsToggleRow({
                   icon: $r('sys.symbol.house'),
-                  title: '重复点击底栏回顶并刷新',
-                  subtitle: '再次点击当前选中的首页底栏时自动回到顶部并刷新列表',
+                  title: '重复点击主页/动态底栏自动刷新',
+                  subtitle: '再次点击当前选中的主页、动态或听底栏时回到顶部并刷新；关闭仅回顶，保持原有交互',
                   isOn: this.cfg.tapCurrentTabRefresh,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_refresh', 200),
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.tapCurrentTabRefresh = v; });
+                    Toast.info(v
+                      ? '已开启：再次点击主页/动态底栏将回到顶部并刷新'
+                      : '已关闭：再次点击底栏仅回到顶部，保持原有交互');
                   }
                 })
+                  .id('settings_home_tap_current_tab_refresh_row')
               }
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))

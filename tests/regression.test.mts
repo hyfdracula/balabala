@@ -451,6 +451,32 @@ import {
   shouldSurfaceRcmdDegradedBanner
 } from '../entry/src/main/ets/feature/home/HomeRcmdQualityRules.ets';
 import {
+  detectHomeBgImageExt,
+  collectHomeBgUrls,
+  homeBgColorName,
+  homeBgModeLabel,
+  HOME_BG_COLOR_DEFAULT,
+  HOME_BG_DARK_DIM_BOOST,
+  HOME_BG_DIM_DEFAULT,
+  HOME_BG_MODE_COLOR,
+  HOME_BG_MODE_DEFAULT,
+  HOME_BG_MODE_LOCAL,
+  HOME_BG_MODE_OFF,
+  HOME_BG_MODE_RANDOM,
+  HOME_BG_OPACITY_DEFAULT,
+  normalizeHomeBgColor,
+  normalizeHomeBgDim,
+  normalizeHomeBgMode,
+  normalizeHomeBgOpacity,
+  normalizeHomeBgRelativePath,
+  normalizeHomeBgImageUrl,
+  parseRandomHomeBgUrls,
+  pickRandomHomeBgUrl,
+  resolveHomeBgColorPresetId,
+  resolveHomeBgEffectiveDim,
+  summarizeHomeBackground
+} from '../entry/src/main/ets/feature/home/HomeBackgroundRules.ets';
+import {
   FS_COMMENT_DRAWER_MAX_WIDTH_VP,
   FS_COMMENT_DRAWER_MIN_WIDTH_VP,
   geoFsCommentDrawerWidth,
@@ -1194,6 +1220,13 @@ import {
   shouldAnimateKeepOldMerge,
   shouldRunMorphPositionAnim
 } from '../entry/src/main/ets/common/HomeRefreshPolicy.ets';
+import {
+  buildTabReselectTick,
+  isTabReselectRefreshSwitchOn,
+  parseTabReselectTabIndex,
+  resolveTabReselectDecision,
+  shouldRefreshOnTabReselect
+} from '../entry/src/main/ets/common/TabReselectRefreshPolicy.ets';
 import {
   ALL_HOME_TABS,
   CORE_HOME_TABS,
@@ -1953,7 +1986,8 @@ import {
   DynamicStatRegistry,
   DynamicStatStore,
   isPartialOpusDynamic,
-  isRelativeDynamicPubTime
+  isRelativeDynamicPubTime,
+  resolveDetailPubTime
 } from '../entry/src/main/ets/feature/dynamic/DynamicStatStore.ets';
 import {
   applyImportedFilterRulesToSettings,
@@ -2188,6 +2222,19 @@ import {
   shiftOccurrenceJumpLinksForPrefix,
   VIEW_PICTURE_URL_SCHEME
 } from '../entry/src/main/ets/common/DynamicRichPictureHelper.ets';
+import {
+  buildLotteryH5Url,
+  buildLotteryJumpLink,
+  extractDynamicIdFromJumpUrl,
+  extractMergedUrlParams,
+  hasLotteryJumpLink,
+  isBiliLotteryH5Url,
+  isLotteryRichNodeType,
+  normalizeLotteryH5Url,
+  resolveDynamicPostComposeAction,
+  resolveRepostPreviewText,
+  stripZeroWidthChars
+} from '../entry/src/main/ets/common/DynamicLotteryJumpHelper.ets';
 import {
   ARTICLE_IMAGE_MAX_ASPECT_RATIO,
   ARTICLE_IMAGE_MIN_ASPECT_RATIO,
@@ -3335,6 +3382,7 @@ import {
   storyNormalizeCount,
   storyRailEstimatedHeightVp,
   storyRailHostWidthVp,
+  storyRailNativeGlassScope,
   storyResolveActionCount,
   storyResolveCommentSheetTotal,
   storyShouldPreloadFirstSlideMeta,
@@ -3501,6 +3549,7 @@ import {
   isBloomEnterNavRoute,
   isBlurHeavyDynamicNavRoute,
   isDarkSurfaceNavRoute,
+  isSlideOnlyNavRoute,
   resolveBloomCoordinatedDelayMs,
   resolveHeroPushHandoffSpec,
   resolveHeroSpringSpec,
@@ -3754,6 +3803,108 @@ describe('1. HomeFilterEngine video/ad/UP filtering invariants', () => {
       out.map((v: any) => v.bvid),
       ['BV1_followed', 'BV1_whitelist', 'BV1_clean']
     );
+  });
+});
+
+// ============================================================================
+// Suite 364: Home/Dynamic bottom-tab re-tap auto refresh opt-in switch (#787)
+// ============================================================================
+describe('Suite 364: Home/Dynamic bottom-tab re-tap auto refresh opt-in switch (#787)', () => {
+  it('encodes tab reselect ticks and gates refresh strictly on target tab and opt-in switch', () => {
+    assert.equal(buildTabReselectTick(0, 1700000000000), '0|1700000000000');
+    assert.equal(buildTabReselectTick(1, 0), '1|1');
+    assert.equal(buildTabReselectTick(-2, 123), '0|123');
+    assert.equal(buildTabReselectTick(Number.NaN, 123), '0|123');
+
+    assert.equal(parseTabReselectTabIndex('0|1700000000000'), 0);
+    assert.equal(parseTabReselectTabIndex('1|1700000000000'), 1);
+    assert.equal(parseTabReselectTabIndex(''), -1);
+    assert.equal(parseTabReselectTabIndex('0'), -1);
+    assert.equal(parseTabReselectTabIndex('|123'), -1);
+    assert.equal(parseTabReselectTabIndex('-1|123'), -1);
+    assert.equal(parseTabReselectTabIndex('abc|123'), -1);
+    assert.equal(parseTabReselectTabIndex('1|'), 1);
+
+    const homeTick: string = buildTabReselectTick(0, 100);
+    const dynamicTick: string = buildTabReselectTick(1, 101);
+    assert.deepEqual(resolveTabReselectDecision(homeTick, 0, true, true), {
+      matched: true,
+      scrollToTop: true,
+      refresh: true
+    });
+    // Default switch off keeps existing behavior: scroll to top only, never refresh
+    assert.deepEqual(resolveTabReselectDecision(homeTick, 0, false, true), {
+      matched: true,
+      scrollToTop: true,
+      refresh: false
+    });
+    // Cross-tab ticks must never leak into sibling pages
+    assert.deepEqual(resolveTabReselectDecision(homeTick, 1, true, true), {
+      matched: false,
+      scrollToTop: false,
+      refresh: false
+    });
+    assert.deepEqual(resolveTabReselectDecision(dynamicTick, 1, true, false), {
+      matched: true,
+      scrollToTop: true,
+      refresh: false
+    });
+    assert.equal(shouldRefreshOnTabReselect(dynamicTick, 1, true, true), true);
+    assert.equal(shouldRefreshOnTabReselect(dynamicTick, 1, true, false), false);
+    assert.equal(shouldRefreshOnTabReselect('malformed', 1, true, true), false);
+    assert.equal(shouldRefreshOnTabReselect('1|1', NaN, true, true), false);
+    assert.equal(isTabReselectRefreshSwitchOn({ tapCurrentTabRefresh: true }), true);
+    assert.equal(isTabReselectRefreshSwitchOn({ tapCurrentTabRefresh: false }), false);
+  });
+
+  it('closes PrefsStore default/backup/registry/settings/UI wiring and preserves existing behavior', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.tapCurrentTabRefresh, false, 'new behavior must remain opt-in by default');
+    assert.equal(classifyPrefsFieldDomain('tapCurrentTabRefresh'), 'general');
+    const toggled = defaultAppSettings();
+    toggled.tapCurrentTabRefresh = true;
+    const domains = computeChangedPrefsDomains(def, toggled);
+    assert.equal(domains.general, true);
+    assert.equal(domains.any, true);
+
+    const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
+    assert.ok(prefsSrc.includes('tapCurrentTabRefresh: boolean'));
+    assert.ok(prefsSrc.includes('tapCurrentTabRefresh: false'));
+    assert.ok(prefsSrc.includes("out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh)"));
+
+    const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
+    assert.ok(backupSrc.includes("'tapCurrentTabRefresh'"), 'PrefsBackupHelper fallback keys must recognize tapCurrentTabRefresh');
+
+    const registryItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_tap_current_tab_refresh');
+    assert.ok(registryItem !== undefined, 'SettingsRegistry must expose sr_tap_current_tab_refresh');
+    assert.equal(registryItem!.route, 'settings_home_feed');
+    assert.equal(registryItem!.anchorId, 'refresh');
+    assert.ok(matchSettingsSearchRank(registryItem!, '点击主页自动刷新', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(registryItem!, '点击动态自动刷新', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(registryItem!, '重复点击底栏', false, false) > 0);
+    assert.ok(matchSettingsSearchRank(registryItem!, '自动刷新页面', false, false) > 0);
+
+    const settingsHomeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsHomeSearchPages.ets'), 'utf8');
+    assert.ok(settingsHomeSrc.includes("'settings_home_tap_current_tab_refresh_row'"));
+    assert.ok(settingsHomeSrc.includes('重复点击主页/动态底栏自动刷新'));
+    assert.ok(settingsHomeSrc.includes('c.tapCurrentTabRefresh = v'));
+
+    const shellSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellPage.ets'), 'utf8');
+    const topBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/shell/ShellTopBar.ets'), 'utf8');
+    assert.ok(shellSrc.includes('buildTabReselectTick(i, Date.now())'));
+    assert.ok(topBarSrc.includes('buildTabReselectTick(targetIdx, Date.now())'));
+
+    const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/home/HomeTabPage.ets'), 'utf8');
+    assert.ok(homeSrc.includes('resolveTabReselectDecision('));
+    assert.ok(homeSrc.includes('PrefsStore.settings().tapCurrentTabRefresh'));
+    assert.ok(homeSrc.includes('activeBridge.scrollToTop(decision.refresh)'));
+
+    const dynSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/dynamic/DynamicTabPage.ets'), 'utf8');
+    assert.ok(dynSrc.includes('resolveTabReselectDecision('));
+    assert.ok(dynSrc.includes('PrefsStore.settings().tapCurrentTabRefresh'));
+    assert.ok(dynSrc.includes('const nowLogged: boolean = BiliHttp.hasLoginCookie();'));
+    assert.ok(dynSrc.includes('activeBridge.scrollToTop(decision.refresh)'));
+    assert.ok(dynSrc.includes('if (decision.refresh && !this.refreshing)'));
   });
 });
 
@@ -11328,6 +11479,33 @@ describe('Suite 52: Story Action Rail Reply & Favorite Counts, Comment Sync & De
     assert.equal(sheetSrc.includes('story_comment_block_btn_'), true);
     assert.equal(sheetSrc.includes('onServerTotalChange'), true);
   });
+
+  it('keeps the Story action rail host scope stable across slides so the entrance transition cannot replay (#762)', () => {
+    // Pure rule: host native-glass scope depends only on global minimal-chrome style and device capability.
+    assert.equal(storyRailNativeGlassScope(false, true), true);
+    assert.equal(storyRailNativeGlassScope(false, false), false);
+    assert.equal(storyRailNativeGlassScope(true, true), false);
+    assert.equal(storyRailNativeGlassScope(true, false), false);
+
+    const storySrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/story/StoryPage.ets'), 'utf8');
+    const hostIdx = storySrc.indexOf('  storyActionRailHost(item: VideoCardItem) {');
+    const sheetIdx = storySrc.indexOf('storyCommentSheet() {', hostIdx);
+    assert.ok(hostIdx > 0 && sheetIdx > hostIdx, 'storyActionRailHost builder must exist before storyCommentSheet');
+    const hostBody = storySrc.slice(hostIdx, sheetIdx);
+    assert.equal(hostBody.includes('SmartGrip.edgeTransition'), false, 'action rail host must not replay edge transition on slide remount');
+    assert.equal(storySrc.includes('this.storyActionRailHost(item, idx)'), false);
+
+    const scopeIdx = storySrc.indexOf('  private useNativeStoryRailGlass(): boolean {');
+    const scopeEnd = storySrc.indexOf('  /** 是否启用 Story 顶部/画面控制按钮沉浸光感', scopeIdx);
+    assert.ok(scopeIdx > 0 && scopeEnd > scopeIdx);
+    const scopeBody = storySrc.slice(scopeIdx, scopeEnd);
+    assert.equal(scopeBody.includes('isHdrActive'), false, 'rail host scope must not flip with per-slide HDR state');
+    assert.equal(scopeBody.includes('colorPlan'), false, 'rail host scope must not flip with VPE fallback color plan');
+    assert.equal(scopeBody.includes('currentIndex'), false, 'rail host scope must not flip with swiper index');
+    assert.equal(scopeBody.includes('storyRailNativeGlassScope('), true);
+    // Per-slide material still respects the HDR blur bypass reactively inside the stable host.
+    assert.equal(storySrc.includes('!shouldBypassVideoStageBlurForHdr(this.isHdrActive, this.colorPlan.effectiveMode)'), true);
+  });
 });
 
 
@@ -12907,6 +13085,11 @@ describe('Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Fr
     assert.equal(isRelativeDynamicPubTime('昨天 18:20'), true);
     assert.equal(isRelativeDynamicPubTime('2026年12月15日 10:20'), false);
     assert.equal(isRelativeDynamicPubTime('2026-12-15 10:20'), false);
+    assert.equal(resolveDetailPubTime('31分钟前', '2026年12月15日 10:20'), '31分钟前');
+    assert.equal(resolveDetailPubTime('2026年12月15日 10:20', '31分钟前'), '2026年12月15日 10:20');
+    assert.equal(resolveDetailPubTime('31分钟前', '32分钟前'), '32分钟前');
+    assert.equal(resolveDetailPubTime('', '2026年12月15日 10:20'), '2026年12月15日 10:20');
+    assert.equal(resolveDetailPubTime('31分钟前', ''), '31分钟前');
 
     const reg = new DynamicStatRegistry();
     reg.syncAccountMid(101);
@@ -12929,7 +13112,7 @@ describe('Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Fr
     });
     const merged = reg.mergeDetailItem(prevCard as never, detailFull as never, 10000);
     assert.equal(merged.text, 'full detailed text');
-    assert.equal(merged.pubTime, '2026年12月15日 10:20', 'detail page retains exact full.pubTime');
+    assert.equal(merged.pubTime, '31分钟前', 'detail page keeps the same relative pubTime to avoid abrupt format flip');
     assert.equal(merged.likeCount, 79);
     assert.equal(merged.isLiked, false);
     assert.equal(merged.commentCount, 42);
@@ -12939,6 +13122,25 @@ describe('Suite 60: Dynamic Feed Card Stat Reactivity, Cross-Page Sync & Anti-Fr
     assert.equal(backToFeed.pubTime, '31分钟前');
     assert.equal(backToFeed.likeCount, 79);
     assert.equal(backToFeed.commentCount, 42);
+    // Comment-total writeback must not flip the detail page time back to another format
+    const wbPrev = makeDyn({ id: 'dyn_wb_1', pubTime: '31分钟前' });
+    reg.recordServerItem(wbPrev as never, 10500);
+    const wbMerged = reg.mergeDetailItem(wbPrev as never, makeDyn({
+      id: 'dyn_wb_1',
+      pubTime: '2026年12月15日 10:20',
+      commentCount: 42
+    }) as never, 11000);
+    reg.recordCommentServerTotal('dyn_wb_1', 45, wbMerged as never, 11500);
+    assert.equal(reg.applyToItem(wbMerged as never).pubTime, '31分钟前');
+    assert.equal(reg.applyToDetailItem(wbMerged as never).pubTime, '31分钟前');
+
+    // Reverse mismatch (absolute preview vs relative detail) also keeps the preview format stable
+    const absPrev = makeDyn({ id: 'dyn_abs_1', pubTime: '2026年12月15日 10:20' });
+    reg.recordServerItem(absPrev as never, 12000);
+    const relFull = makeDyn({ id: 'dyn_abs_1', pubTime: '31分钟前', text: 'full' });
+    const mergedAbs = reg.mergeDetailItem(absPrev as never, relFull as never, 13000);
+    assert.equal(mergedAbs.pubTime, '2026年12月15日 10:20');
+    assert.equal(reg.applyToItem(absPrev as never).pubTime, '2026年12月15日 10:20');
 
     const opusPartial = makeDyn({
       type: 'DYNAMIC_TYPE_OPUS',
@@ -50563,6 +50765,14 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     assert.equal(shouldEnableTransitionRenderGroup('article_detail', true, false), false);
     assert.equal(shouldEnableTransitionRenderGroup('up_space', true, false), true);
 
+    // Dark video stages and blur-heavy detail pages use opaque slide-only transitions (no scale drift/ghosting, #773)
+    for (const slideOnlyRoute of ['player', 'story', 'live', 'dynamic_detail', 'article_detail']) {
+      assert.equal(isSlideOnlyNavRoute(slideOnlyRoute), true, `${slideOnlyRoute} must use slide-only transition`);
+    }
+    for (const scaledRoute of ['', 'settings', 'up_space', 'search']) {
+      assert.equal(isSlideOnlyNavRoute(scaledRoute), false, `${scaledRoute} must keep depth scale transition`);
+    }
+
     // Tightened spring choreography avoids sluggish tail while keeping vivid spring quality
     const bal = resolveNavPageChoreography(PAGE_SPEED_BALANCED, PAGE_MOTION_VIVID, false);
     const fast = resolveNavPageChoreography(PAGE_SPEED_FAST, PAGE_MOTION_VIVID, false);
@@ -50632,6 +50842,8 @@ describe('Suite 263: Global Frame-Drop & Scroll/Transition Jank Fixes (#643)', (
     assert.equal(engineSrc.includes('setRenderGroup(enabled: boolean): void'), true);
     assert.equal(engineSrc.includes('this.attribute.renderGroup(enabled)'), true);
     assert.equal(engineSrc.includes('shouldEnableTransitionRenderGroup('), true);
+    assert.equal(engineSrc.includes('isSlideOnlyNavRoute('), true);
+    assert.equal(engineSrc.includes('slideOnlyTransition'), true);
     assert.equal(engineSrc.includes('fromSurface.setRenderGroup(false)'), true);
     assert.equal(engineSrc.includes('toSurface.setRenderGroup(false)'), true);
 
@@ -68040,6 +68252,481 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
 });
 
 
+describe('Suite 363: Repost Dynamic Stay-In-Place & Interactive Lottery In-App Support (#760)', () => {
+  it('normalizes all Bilibili interactive/reserve/upower lottery URLs, hash params & h5/dynamic/detail links', () => {
+    // 1. Direct interactive lottery result URL (dynamic business_type=1)
+    const p1 = parseBiliLink('https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1');
+    assert.ok(p1 !== null);
+    assert.equal(p1!.kind, 'lottery');
+    assert.equal(p1!.dynamicId, '1284604879856205841');
+    assert.equal(p1!.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&show_detail=0&isWeb=1');
+    assert.equal(planLinkOpen('https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1').mode, 'bili');
+
+    // Explicit show_detail=1 must be preserved without overriding
+    const p1Explicit = parseBiliLink('https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&show_detail=1');
+    assert.equal(p1Explicit?.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&show_detail=1&isWeb=1');
+
+    // 2. Reserve lottery URL (business_type=10) must not misclassify as dynamicId
+    const p2 = parseBiliLink('https://www.bilibili.com/h5/lottery/result?business_id=5961665&business_type=10');
+    assert.ok(p2 !== null);
+    assert.equal(p2!.kind, 'lottery');
+    assert.equal(p2!.dynamicId, '');
+    assert.equal(p2!.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=5961665&business_type=10&isWeb=1');
+
+    // 3. Legacy t.bilibili.com hash-routed lottery URL normalizes to modern mobile H5 with merged query+hash params
+    const p3 = parseBiliLink('https://t.bilibili.com/lottery/h5/index/?navhide=1#/result?business_id=1284604879856205841&business_type=1&lottery_id=436174');
+    assert.ok(p3 !== null);
+    assert.equal(p3!.kind, 'lottery');
+    assert.equal(p3!.dynamicId, '1284604879856205841');
+    assert.equal(p3!.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1');
+
+    // 4. Opus-lottery (including Bilibili official typo detial), upower lottery, bilibili:// scheme & h5awaken wrapper
+    const p4 = parseBiliLink('https://www.bilibili.com/h5/opus-lottery/detial?business_id=1284604879856205841&business_type=1');
+    assert.equal(p4?.kind, 'lottery');
+    assert.equal(p4?.webUrl, 'https://www.bilibili.com/h5/opus-lottery/detial?business_id=1284604879856205841&business_type=1');
+
+    const p5 = parseBiliLink('https://www.bilibili.com/h5/upower/lottery?lottery_id=98765');
+    assert.equal(p5?.kind, 'lottery');
+    assert.equal(p5?.webUrl, 'https://www.bilibili.com/h5/upower/lottery?lottery_id=98765');
+
+    const p6 = parseBiliLink('bilibili://lottery/result?business_id=1284604879856205841&business_type=1');
+    assert.equal(p6?.kind, 'lottery');
+    assert.equal(p6?.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&show_detail=0&isWeb=1');
+
+    const p7 = parseBiliLink('bilibili://main/h5awaken?url=https%3A%2F%2Ft.bilibili.com%2Flottery%2Fh5%2Findex%2F%23%2Fresult%3Fbusiness_id%3D1284604879856205841%26business_type%3D1');
+    assert.equal(p7?.kind, 'lottery');
+    assert.equal(p7?.webUrl, 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&show_detail=0&isWeb=1');
+    assert.equal(isBiliLotteryH5Url('bilibili://main/h5awaken?url=https://www.bilibili.com/h5/lottery/result?business_id=1'), false);
+
+    // 5. Mobile H5 dynamic detail URLs
+    assert.equal(parseBiliLink('https://t.bilibili.com/h5/dynamic/detail/1284604879856205841')?.kind, 'dynamic');
+    assert.equal(parseBiliLink('https://t.bilibili.com/h5/dynamic/detail/1284604879856205841')?.dynamicId, '1284604879856205841');
+    assert.equal(parseBiliLink('https://m.bilibili.com/h5/dynamic/detail/1284604879856205841')?.dynamicId, '1284604879856205841');
+
+    // 6. Helper edge cases: empty/zero business_id refuses to synthesize broken lottery_notice URL
+    assert.equal(buildLotteryH5Url('', '1', '436174'), '');
+    assert.equal(buildLotteryH5Url('0', '1', '436174'), '');
+    assert.equal(normalizeLotteryH5Url('', '1284604879856205841', '436174'), 'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1');
+    assert.equal(extractDynamicIdFromJumpUrl('//www.bilibili.com/opus/1284604879856205841'), '1284604879856205841');
+    assert.equal(extractDynamicIdFromJumpUrl('https://t.bilibili.com/h5/dynamic/detail/1284604879856205841'), '1284604879856205841');
+    assert.equal(extractDynamicIdFromJumpUrl('https://t.bilibili.com/0'), '');
+    assert.equal(stripZeroWidthChars('\u200b互动抽奖\ufeff'), '互动抽奖');
+    assert.deepEqual(extractMergedUrlParams('https://t.bilibili.com/lottery/h5/index/?a=1#/result?business_id=42&business_type=1'), {
+      a: '1',
+      business_id: '42',
+      business_type: '1'
+    });
+    assert.equal(isLotteryRichNodeType('RICH_TEXT_NODE_TYPE_LOTTERY', null), true);
+    assert.equal(isLotteryRichNodeType('RICH_TEXT_NODE_TYPE_TEXT', { lottery: { lottery_id: '1' } }), true);
+    assert.equal(buildLotteryJumpLink({ type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '互动抽奖', jump_url: '', rid: '436174' }, ''), null);
+  });
+
+  it('extracts RICH_TEXT_NODE_TYPE_LOTTERY for direct, zero-width, forward, winner-notice, missing-orig-id & opus dynamics with occurrence isolation', () => {
+    clearRichTextTokenCacheForTests();
+
+    // 1. Direct lottery dynamic (real Bilibili shape: jump_url is empty, rid is lottery_id)
+    const rawDirect = {
+      id_str: '1284604879856205841',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 401742377, name: '原神' },
+        module_dynamic: {
+          desc: {
+            text: '互动抽奖 转发参与本次互动抽奖活动！',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '互动抽奖', orig_text: '互动抽奖', jump_url: '', rid: '436174' },
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: ' 转发参与本次互动抽奖活动！', orig_text: ' 转发参与本次互动抽奖活动！' }
+            ]
+          }
+        }
+      }
+    };
+    const direct = parseDynamicItem(rawDirect);
+    assert.ok(direct !== null);
+    assert.equal(hasLotteryJumpLink(direct!.jumpLinks), true);
+    assert.equal(direct!.jumpLinks!.length, 1);
+    assert.equal(direct!.jumpLinks![0].kind, 'lottery');
+    assert.equal(direct!.jumpLinks![0].key, '互动抽奖');
+    assert.equal(direct!.jumpLinks![0].title, '互动抽奖');
+    assert.equal(direct!.jumpLinks![0].matchOccurrence, 0);
+    assert.equal(
+      direct!.jumpLinks![0].url,
+      'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1'
+    );
+    // Prose occurrence #1 of "互动抽奖" must NOT be turned into a duplicate link
+    const directSegs = tokenizeRichText(direct!.text, direct!.jumpLinks!, true, false, 0);
+    const directLinkTexts = directSegs.filter((s) => s.segKind === 'link_text');
+    assert.equal(directLinkTexts.length, 1);
+    assert.equal(directLinkTexts[0].linkKind, 'lottery');
+    assert.equal(directLinkTexts[0].linkTitle, '互动抽奖');
+
+    // 2. Leading zero-width space \u200b (real 绝区零 shape): preserves raw key for matching while stripping title
+    const rawZws = {
+      id_str: '1286370656856834070',
+      type: 'DYNAMIC_TYPE_DRAW',
+      modules: {
+        module_author: { mid: 1636034895, name: '绝区零' },
+        module_dynamic: {
+          desc: {
+            text: '\u200b互动抽奖 绳匠们快来参与！',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '\u200b互动抽奖', orig_text: '\u200b互动抽奖', jump_url: '', rid: '551122' },
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: ' 绳匠们快来参与！', orig_text: ' 绳匠们快来参与！' }
+            ]
+          }
+        }
+      }
+    };
+    const zws = parseDynamicItem(rawZws);
+    assert.ok(zws !== null && zws!.jumpLinks !== undefined && zws!.jumpLinks!.length === 1);
+    assert.equal(zws!.jumpLinks![0].key, '\u200b互动抽奖');
+    assert.equal(zws!.jumpLinks![0].title, '互动抽奖');
+    const zwsSegs = tokenizeRichText(zws!.text, zws!.jumpLinks!, true, false, 0);
+    const zwsLinks = zwsSegs.filter((s) => s.segKind === 'link_text');
+    assert.equal(zwsLinks.length, 1);
+    assert.equal(zwsLinks[0].linkTitle, '互动抽奖');
+
+    // 3. Forwarded dynamic (winner notice with outer lottery node AND orig missing id_str recovered from basic.jump_url)
+    const rawForwardWinner = {
+      id_str: '1299999999999999999',
+      type: 'DYNAMIC_TYPE_FORWARD',
+      modules: {
+        module_author: { mid: 401742377, name: '原神' },
+        module_dynamic: {
+          desc: {
+            text: '恭喜中奖，详情请点击抽奖查看',
+            rich_text_nodes: [
+              { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: '恭喜中奖，详情请点击', orig_text: '恭喜中奖，详情请点击' },
+              { type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '抽奖查看', orig_text: '抽奖查看', jump_url: '', rid: '436174' }
+            ]
+          }
+        }
+      },
+      orig: {
+        id_str: '0',
+        type: 'DYNAMIC_TYPE_DRAW',
+        basic: { jump_url: '//www.bilibili.com/opus/1284604879856205841' },
+        modules: {
+          module_author: { mid: 401742377, name: '原神' },
+          module_dynamic: {
+            major: {
+              opus: {
+                title: '互动抽奖规则说明',
+                summary: {
+                  text: '互动抽奖 转发抽好礼',
+                  rich_text_nodes: [
+                    { type: 'RICH_TEXT_NODE_TYPE_LOTTERY', text: '互动抽奖', orig_text: '互动抽奖', jump_url: '', rid: '436174' },
+                    { type: 'RICH_TEXT_NODE_TYPE_TEXT', text: ' 转发抽好礼', orig_text: ' 转发抽好礼' }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+    const fwd = parseDynamicItem(rawForwardWinner);
+    assert.ok(fwd !== null);
+    assert.ok(fwd!.origItem !== undefined);
+    assert.equal(fwd!.origItem!.id, '1284604879856205841', 'orig.id must recover from basic.jump_url when id_str is 0');
+    assert.equal(
+      fwd!.jumpLinks![0].url,
+      'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1',
+      'outer winner-notice lottery link must bind orig dynamic id, not outer forward id'
+    );
+    assert.equal(
+      fwd!.origItem!.jumpLinks![0].url,
+      'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1'
+    );
+    assert.equal(fwd!.origItem!.jumpLinks![0].matchOccurrence, 1, 'opus title prefix containing 互动抽奖 must shift matchOccurrence');
+
+    // 4. Opus paragraph rich-node extraction also preserves RICH_TEXT_NODE_TYPE_LOTTERY
+    const opusLot = extractOpusParagraphRichLinks([
+      { word: { words: '点击参与 ' } },
+      { rich: { type: 'RICH_TEXT_NODE_TYPE_LOTTERY', orig_text: '互动抽奖', text: '互动抽奖', jump_url: '', rid: '436174' } },
+      { word: { words: ' 祝你好运' } }
+    ], '1284604879856205841');
+    assert.equal(opusLot.text, '点击参与 互动抽奖 祝你好运');
+    assert.equal(opusLot.jumpLinks.length, 1);
+    assert.equal(opusLot.jumpLinks[0].kind, 'lottery');
+    assert.equal(
+      opusLot.jumpLinks[0].url,
+      'https://www.bilibili.com/h5/lottery/result?business_id=1284604879856205841&business_type=1&lottery_id=436174&show_detail=0&isWeb=1'
+    );
+  });
+
+  it('keeps DynamicTabPage in place on repost and resolves repost preview fallback cleanly', () => {
+    // Repost from 全部动态: never reload active feed, only invalidate inactive selfMid cache
+    assert.deepEqual(resolveDynamicPostComposeAction(true, 0, 12345), {
+      reloadActiveFeed: false,
+      invalidateAllFeedCache: false,
+      invalidateSelfFeedCache: true
+    });
+    // Repost from specific UP pane: stay on UP pane, invalidate inactive 0 and selfMid caches
+    assert.deepEqual(resolveDynamicPostComposeAction(true, 401742377, 12345), {
+      reloadActiveFeed: false,
+      invalidateAllFeedCache: true,
+      invalidateSelfFeedCache: true
+    });
+    // Repost from own UP pane: stay on own pane, invalidate inactive 0 cache only
+    assert.deepEqual(resolveDynamicPostComposeAction(true, 12345, 12345), {
+      reloadActiveFeed: false,
+      invalidateAllFeedCache: true,
+      invalidateSelfFeedCache: false
+    });
+    // New post from 全部动态: reload active feed
+    assert.deepEqual(resolveDynamicPostComposeAction(false, 0, 12345), {
+      reloadActiveFeed: true,
+      invalidateAllFeedCache: true,
+      invalidateSelfFeedCache: true
+    });
+    // New post while viewing another UP: stay on other UP, invalidate 0 and selfMid
+    assert.deepEqual(resolveDynamicPostComposeAction(false, 401742377, 12345), {
+      reloadActiveFeed: false,
+      invalidateAllFeedCache: true,
+      invalidateSelfFeedCache: true
+    });
+    // New post while viewing own UP: reload own feed + invalidate 0
+    assert.deepEqual(resolveDynamicPostComposeAction(false, 12345, 12345), {
+      reloadActiveFeed: true,
+      invalidateAllFeedCache: true,
+      invalidateSelfFeedCache: true
+    });
+
+    // Repost preview text fallback chain
+    assert.equal(resolveRepostPreviewText('外层文案', '标题', '原动态', ''), '外层文案');
+    assert.equal(resolveRepostPreviewText('', '视频标题', '原动态', ''), '视频标题');
+    assert.equal(resolveRepostPreviewText('', '', '互动抽奖原动态正文', ''), '互动抽奖原动态正文');
+    assert.equal(resolveRepostPreviewText('', '', '', '原视频标题'), '原视频标题');
+    assert.equal(resolveRepostPreviewText('  ', '', '', ''), '转发动态');
+  });
+
+  it('guards #760 end-to-end wiring across dynamic, link, webview & reserve hosts with zero literal Emoji', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const helperSrc = read('entry/src/main/ets/common/DynamicLotteryJumpHelper.ets');
+    const parserSrc = read('entry/src/main/ets/common/BiliLinkParser.ets');
+    const clhSrc = read('entry/src/main/ets/common/CommentLinkHelper.ets');
+    const navSrc = read('entry/src/main/ets/common/BiliLinkNavigator.ets');
+    const richSrc = read('entry/src/main/ets/common/RichEmoteText.ets');
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    const webSrc = read('entry/src/main/ets/feature/web/BiliWebPage.ets');
+    const dynApiSrc = read('entry/src/main/ets/core/api/BiliDynamicApi.ets');
+    const picHelperSrc = read('entry/src/main/ets/common/DynamicRichPictureHelper.ets');
+    const tabSrc = read('entry/src/main/ets/feature/dynamic/DynamicTabPage.ets');
+    const detailSrc = read('entry/src/main/ets/feature/dynamic/DynamicDetailPage.ets');
+    const reserveSrc = read('entry/src/main/ets/feature/dynamic/DynamicReserveCard.ets');
+    const cardSrc = read('entry/src/main/ets/feature/dynamic/DynamicCardView.ets');
+    const upSrc = read('entry/src/main/ets/feature/up/UpSpacePage.ets');
+
+    // Link & WebView wiring
+    assert.equal(parserSrc.includes('isBiliLotteryH5Url(basePath)'), true);
+    assert.equal(clhSrc.includes("link.kind === 'lottery'"), true);
+    assert.equal(navSrc.includes("parsed.kind === 'lottery'"), true);
+    assert.equal(indexSrc.includes("link.kind === 'lottery'"), true);
+    assert.equal(richSrc.includes("if (kind === 'lottery')"), true);
+    assert.equal(richSrc.includes('sys.symbol.gift'), true);
+    assert.equal(webSrc.includes("'https://api.vc.bilibili.com'"), true);
+    assert.equal(webSrc.includes("'https://t.bilibili.com'"), true);
+    assert.equal(webSrc.includes('isBiliLotteryH5Url(clean)'), true);
+    assert.equal(webSrc.includes('正在加载充电专属问答...'), false, 'BiliWebPage loading text must be title-aware');
+
+    // Dynamic parsing, stay-in-place repost & reserve card in-app routing
+    assert.equal(dynApiSrc.includes('isLotteryRichNodeType('), true);
+    assert.equal(dynApiSrc.includes('resolveRawDynamicId('), true);
+    assert.equal(dynApiSrc.includes('await BiliHttp.ensureBuvid();'), true);
+    assert.equal(picHelperSrc.includes('isLotteryRichNodeType('), true);
+    assert.equal(tabSrc.includes('resolveDynamicPostComposeAction('), true);
+    assert.equal(tabSrc.includes('resolveRepostPreviewText('), true);
+    assert.equal(detailSrc.includes('private repostSending: boolean = false;'), true);
+    assert.equal(reserveSrc.includes('onOpenLink?: (link: CommentJumpLink) => void;'), true);
+    assert.equal((cardSrc.match(/DynamicReserveCard\(/g) || []).length, 5);
+    assert.equal((cardSrc.match(/this\.triggerInlineLink\(link\);/g) || []).length >= 10, true);
+    assert.equal((detailSrc.match(/DynamicReserveCard\(/g) || []).length, 2);
+    assert.equal((upSrc.match(/DynamicReserveCard\(/g) || []).length, 2);
+
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const [name, src] of [
+      ['DynamicLotteryJumpHelper.ets', helperSrc],
+      ['BiliLinkParser.ets', parserSrc],
+      ['CommentLinkHelper.ets', clhSrc],
+      ['BiliLinkNavigator.ets', navSrc],
+      ['RichEmoteText.ets', richSrc],
+      ['Index.ets', indexSrc],
+      ['BiliWebPage.ets', webSrc],
+      ['BiliDynamicApi.ets', dynApiSrc],
+      ['DynamicRichPictureHelper.ets', picHelperSrc],
+      ['DynamicTabPage.ets', tabSrc],
+      ['DynamicDetailPage.ets', detailSrc],
+      ['DynamicReserveCard.ets', reserveSrc],
+      ['DynamicCardView.ets', cardSrc],
+      ['UpSpacePage.ets', upSrc]
+    ] as Array<[string, string]>) {
+      assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
+    }
+  });
+});
 
 
+describe('Home background customization rules and closed-loop wiring (#783)', () => {
+  it('normalizes background modes, colors, opacity, dim and dark-mode boost', () => {
+    assert.equal(normalizeHomeBgMode(HOME_BG_MODE_OFF), 'off');
+    assert.equal(normalizeHomeBgMode(HOME_BG_MODE_LOCAL), 'local');
+    assert.equal(normalizeHomeBgMode(HOME_BG_MODE_COLOR), 'color');
+    assert.equal(normalizeHomeBgMode(HOME_BG_MODE_RANDOM), 'random');
+    assert.equal(normalizeHomeBgMode('unknown'), 'off');
+    assert.equal(normalizeHomeBgMode(''), 'off');
 
+    assert.equal(normalizeHomeBgColor('#fb7299'), '#FB7299');
+    assert.equal(normalizeHomeBgColor('#abc'), '#AABBCC');
+    assert.equal(normalizeHomeBgColor('red'), HOME_BG_COLOR_DEFAULT);
+    assert.equal(normalizeHomeBgColor('#12345'), HOME_BG_COLOR_DEFAULT);
+    assert.equal(homeBgColorName('#2f6bff'), '晴空蓝');
+    assert.equal(resolveHomeBgColorPresetId('#FB7299'), 'pink');
+    assert.equal(resolveHomeBgColorPresetId('#000000'), '');
+
+    assert.equal(normalizeHomeBgOpacity(Number.NaN), HOME_BG_OPACITY_DEFAULT);
+    assert.equal(normalizeHomeBgOpacity(-20), 0);
+    assert.equal(normalizeHomeBgOpacity(130), 100);
+    assert.equal(normalizeHomeBgOpacity(62.6), 63);
+    assert.equal(normalizeHomeBgDim(Number.NaN), HOME_BG_DIM_DEFAULT);
+    assert.equal(normalizeHomeBgDim(-1), 0);
+    assert.equal(normalizeHomeBgDim(180), 100);
+
+    assert.equal(resolveHomeBgEffectiveDim(35, false), 35);
+    assert.equal(resolveHomeBgEffectiveDim(35, true), 35 + HOME_BG_DARK_DIM_BOOST);
+    assert.equal(resolveHomeBgEffectiveDim(85, true), 90);
+    assert.equal(resolveHomeBgEffectiveDim(100, false), 90);
+
+    assert.equal(homeBgModeLabel('off'), '关闭');
+    assert.equal(homeBgModeLabel('local'), '本地图片');
+    assert.equal(homeBgModeLabel('random'), '随机网络图');
+    assert.equal(summarizeHomeBackground('color', '#10b981'), '纯色 · 翠玉绿');
+    assert.equal(summarizeHomeBackground('local', '#000000'), '本地图片');
+  });
+
+  it('parses random wallpaper urls, normalizes protocols, dedupes and avoids the previous image', () => {
+    const raw: Record<string, Object> = {
+      code: 0,
+      data: {
+        list: [
+          { pic: 'http://i0.hdslb.com/bfs/archive/a.jpg' },
+          { pic: '//i1.hdslb.com/bfs/archive/b.webp' },
+          { pic: 'https://i0.hdslb.com/bfs/archive/a.jpg' },
+          { pic: 'ftp://invalid/c.jpg' },
+          { pic: 'https://i2.hdslb.com/bfs/archive/c.png' },
+          { title: 'no pic' }
+        ]
+      }
+    };
+    const urls = parseRandomHomeBgUrls(raw);
+    assert.deepEqual(urls, [
+      'https://i0.hdslb.com/bfs/archive/a.jpg',
+      'https://i1.hdslb.com/bfs/archive/b.webp',
+      'https://i2.hdslb.com/bfs/archive/c.png'
+    ]);
+    assert.deepEqual(parseRandomHomeBgUrls(null), []);
+    assert.deepEqual(parseRandomHomeBgUrls({ data: {} }), []);
+    assert.equal(normalizeHomeBgImageUrl('//i0.hdslb.com/a.jpg'), 'https://i0.hdslb.com/a.jpg');
+    assert.equal(normalizeHomeBgImageUrl('http://i0.hdslb.com/a.jpg'), 'https://i0.hdslb.com/a.jpg');
+    assert.equal(normalizeHomeBgImageUrl('javascript:alert(1)'), '');
+    assert.equal(normalizeHomeBgImageUrl(''), '');
+    assert.deepEqual(collectHomeBgUrls([
+      'http://i0.hdslb.com/a.jpg',
+      '//i1.hdslb.com/b.webp',
+      'https://i0.hdslb.com/a.jpg',
+      '',
+      'invalid'
+    ]), ['https://i0.hdslb.com/a.jpg', 'https://i1.hdslb.com/b.webp']);
+
+    const picked1 = pickRandomHomeBgUrl(urls, urls[0], () => 0.01);
+    assert.notEqual(picked1, urls[0]);
+    assert.equal(urls.includes(picked1), true);
+    const picked2 = pickRandomHomeBgUrl(urls, urls[0], () => 0.999);
+    assert.notEqual(picked2, urls[0]);
+    assert.equal(picked2, urls[urls.length - 1]);
+    assert.equal(pickRandomHomeBgUrl([], ''), '');
+    assert.equal(pickRandomHomeBgUrl(['https://a/b.jpg'], 'https://a/b.jpg', () => 0), 'https://a/b.jpg');
+  });
+
+  it('sanitizes relative storage paths and detects supported image magic headers', () => {
+    assert.equal(normalizeHomeBgRelativePath('home_bg/local_1.jpg'), 'home_bg/local_1.jpg');
+    assert.equal(normalizeHomeBgRelativePath('  home_bg/random_2.webp  '), 'home_bg/random_2.webp');
+    assert.equal(normalizeHomeBgRelativePath('../secret'), '');
+    assert.equal(normalizeHomeBgRelativePath('/abs/path.jpg'), '');
+    assert.equal(normalizeHomeBgRelativePath('C:/x.jpg'), '');
+    assert.equal(normalizeHomeBgRelativePath('home_bg\\x.jpg'), '');
+    assert.equal(normalizeHomeBgRelativePath(''), '');
+
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0])), '.jpg');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])), '.png');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])), '.gif');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0x42, 0x4D, 0x00, 0x00])), '.bmp');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50
+    ])), '.webp');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63
+    ])), '.heic');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0x00, 0x01, 0x02, 0x03])), '');
+    assert.equal(detectHomeBgImageExt(new Uint8Array([0x00, 0x01, 0x02, 0x03]), 'image/jpeg'), '.jpg');
+  });
+
+  it('closes PrefsStore/PrefsDomains/default reset/backup whitelist/UI rendering loop', () => {
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const def = defaultAppSettings();
+    assert.equal(def.homeBgMode, HOME_BG_MODE_DEFAULT);
+    assert.equal(def.homeBgLocalPath, '');
+    assert.equal(def.homeBgRandomPath, '');
+    assert.equal(def.homeBgColor, HOME_BG_COLOR_DEFAULT);
+    assert.equal(def.homeBgOpacity, HOME_BG_OPACITY_DEFAULT);
+    assert.equal(def.homeBgDim, HOME_BG_DIM_DEFAULT);
+
+    const changed = defaultAppSettings();
+    changed.homeBgMode = HOME_BG_MODE_LOCAL;
+    const diff = computeChangedPrefsDomains(def, changed);
+    assert.equal(diff.appearance, true);
+    assert.equal(diff.general, false);
+    assert.equal(diff.playback, false);
+    assert.equal(diff.danmaku, false);
+    assert.equal(diff.filter, false);
+
+    const reset = buildResetAppSettings(changed, def, defaultPrefsResetOptions());
+    assert.equal(reset.homeBgMode, HOME_BG_MODE_DEFAULT);
+    assert.equal(reset.homeBgColor, HOME_BG_COLOR_DEFAULT);
+
+    const prefsSrc = read('entry/src/main/ets/core/storage/PrefsStore.ets');
+    assert.equal(prefsSrc.includes('homeBgMode: HOME_BG_MODE_DEFAULT'), true);
+    assert.equal(prefsSrc.includes("AppStorage.setOrCreate(StorageKeys.HOME_BG_MODE"), true);
+    assert.equal(prefsSrc.includes("AppStorage.setOrCreate(StorageKeys.HOME_BG_DIM"), true);
+    const domainsSrc = read('entry/src/main/ets/core/storage/PrefsDomains.ets');
+    assert.equal(domainsSrc.includes("'homeBgMode'"), true);
+    assert.equal(domainsSrc.includes("'homeBgDim'"), true);
+    const backupSrc = read('entry/src/main/ets/core/storage/PrefsBackupHelper.ets');
+    assert.equal(backupSrc.includes("'homeBgRandomPath'"), true);
+    const registrySrc = read('entry/src/main/ets/feature/settings/SettingsRegistry.ets');
+    assert.equal(registrySrc.includes("route: 'settings_home_background'"), true);
+    const indexSrc = read('entry/src/main/ets/pages/Index.ets');
+    assert.equal(indexSrc.includes("name === 'settings_home_background'"), true);
+    const tabSrc = read('entry/src/main/ets/feature/home/HomeTabPage.ets');
+    assert.equal(tabSrc.includes('HomeBackgroundView()'), true);
+    const canvasSrc = read('entry/src/main/ets/feature/home/HomeFeedCanvas.ets');
+    assert.equal(canvasSrc.includes("StorageKeys.HOME_BG_MODE"), true);
+    assert.equal(canvasSrc.includes("this.homeBgMode !== 'off'"), true);
+    const zoneSrc = read('entry/src/main/ets/feature/home/HomeZoneDirectoryView.ets');
+    assert.equal(zoneSrc.includes("this.homeBgMode !== 'off' ? Color.Transparent : Tokens.bg"), true);
+    const viewSrc = read('entry/src/main/ets/feature/home/HomeBackgroundView.ets');
+    assert.equal(viewSrc.includes('HitTestMode.None'), true);
+    const pageSrc = read('entry/src/main/ets/feature/settings/SettingsHomeBackgroundPage.ets');
+    assert.equal(pageSrc.includes("id('settings_home_bg_preview')"), true);
+    assert.equal(pageSrc.includes("settings_home_bg_mode"), true);
+    assert.equal(pageSrc.includes("settings_home_bg_opacity_slider"), true);
+    assert.equal(pageSrc.includes("settings_home_bg_dim_slider"), true);
+    assert.equal(pageSrc.includes("settings_home_bg_pick_local_row"), true);
+    assert.equal(pageSrc.includes("settings_home_bg_random_refresh_row"), true);
+    const managerSrc = read('entry/src/main/ets/feature/home/HomeBackgroundManager.ets');
+    assert.equal(managerSrc.includes('photoAccessHelper.PhotoViewPicker'), true);
+    assert.equal(managerSrc.includes('BiliFeedApi.fetchRanking'), true);
+    assert.equal(managerSrc.includes('BiliFeedApi.fetchHot'), true);
+    assert.equal(managerSrc.includes('MAX_LOCAL_IMAGE_BYTES'), true);
+  });
+});

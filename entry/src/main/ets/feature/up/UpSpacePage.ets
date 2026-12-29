@@ -4029,6 +4029,9 @@ export struct UpSpacePage {
                     },
                     onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                       this.openDynLive(roomId, title, cover, upName, upMid, upFace);
+                    },
+                    onOpenLink: (link: CommentJumpLink) => {
+                      this.openDynLink(link);
                     }
                   })
                 } else if (d.origReserve !== undefined) {
@@ -4043,6 +4046,9 @@ export struct UpSpacePage {
                     },
                     onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                       this.openDynLive(roomId, title, cover, upName, upMid, upFace);
+                    },
+                    onOpenLink: (link: CommentJumpLink) => {
+                      this.openDynLink(link);
                     }
                   })
                 }

@@ -1,8 +1,9 @@
 import { Want } from '@kit.AbilityKit';
 import { avToBv, bvToAv } from '../core/net/Md5';
+import { extractMergedUrlParams, isBiliLotteryH5Url, normalizeLotteryH5Url } from './DynamicLotteryJumpHelper';
 
 export interface ParsedBiliLink {
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'lottery' | 'upower_qa' | 'upower' | 'music_detail' | 'shortlink'
   bvid: string;
   aid: number;
   cid: number;
@@ -659,11 +660,30 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   }
   const dynMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/(?:following\/detail|dynamic)\/(\d+)(?:\.html?|\/|$)/i) ??
+    basePath.match(/(?:t|m|www)\.bilibili\.com\/h5\/dynamic\/detail\/(\d+)(?:\.html?|\/|$)/i) ??
     basePath.match(/(?:t\.bilibili\.com|(?:m|www)\.bilibili\.com\/dynamic)\/(\d+)(?:\.html?|\/|$)/i);
   if (dynMatch !== null && dynMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('dynamic', clean);
     out.dynamicId = dynMatch[1];
     return out;
+  }
+
+  // 6.45 互动抽奖 / 预约抽奖 / 充电抽奖 H5（/h5/lottery/result、t.bilibili.com/lottery/h5/index/#/result、/opus-lottery/detial|detail、/h5/upower/lottery）
+  if (isBiliLotteryH5Url(basePath)) {
+    const normLotteryUrl: string = normalizeLotteryH5Url(clean);
+    if (normLotteryUrl !== '') {
+      const lotParams: Record<string, string> = extractMergedUrlParams(clean);
+      const rawBizId: string = lotParams['business_id'] !== undefined && lotParams['business_id'] !== ''
+        ? lotParams['business_id']
+        : (lotParams['dyn_id'] ?? '');
+      const rawBizType: string = lotParams['business_type'] ?? '';
+      const out: ParsedBiliLink = makeEmptyLink('lottery', clean);
+      out.webUrl = normLotteryUrl;
+      if (/^\d+$/.test(rawBizId) && Number(rawBizId) > 0 && (rawBizType === '' || rawBizType === '1')) {
+        out.dynamicId = rawBizId;
+      }
+      return out;
+    }
   }
 
   // 6.5 充电专属问答（/h5/upower/qa-list|qa-detail|qa-publish|qa-set、/charge/h5/qa-*、member 端问答管理页）及充电专属主页

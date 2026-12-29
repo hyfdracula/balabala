@@ -3,6 +3,7 @@ import { Haptics } from '../../common/Haptics';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { StorageKeys } from '../../common/StorageKeys';
+import { resolveTabReselectDecision } from '../../common/TabReselectRefreshPolicy';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, VideoCardItem } from '../../common/Types';
@@ -12,6 +13,7 @@ import { setDockHidden, setTopBarHidden } from '../shell/ShellTopBar';
 import { resolveHomeFeedOuterPadH } from '../player/PlayerInfoBoxStylePolicy';
 import { HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 import { HomePaneBridge, HomeChannelPane } from './HomeFeedCanvas';
+import { HomeBackgroundView } from './HomeBackgroundView';
 import {
   DEFAULT_HOME_TABS,
   DEFAULT_HOME_TABS_KEY,
@@ -403,14 +405,21 @@ export struct HomeTabPage {
   }
 
   private onTabReselect(): void {
-    if (this.tabReselectTick.startsWith('0|')) {
-      const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
-      if (activeBridge !== undefined) {
-        activeBridge.scrollToTop(PrefsStore.settings().tapCurrentTabRefresh);
-      }
-      setDockHidden(false);
-      setTopBarHidden(false);
+    const decision = resolveTabReselectDecision(
+      this.tabReselectTick,
+      0,
+      PrefsStore.settings().tapCurrentTabRefresh,
+      true
+    );
+    if (!decision.matched) {
+      return;
     }
+    const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
+    if (activeBridge !== undefined) {
+      activeBridge.scrollToTop(decision.refresh);
+    }
+    setDockHidden(false);
+    setTopBarHidden(false);
   }
 
   private onExternalHomeTab(): void {
@@ -525,6 +534,7 @@ export struct HomeTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
+      HomeBackgroundView()
       ForEach([this.swiperEpochKey], (_epoch: string) => {
         Swiper(this.tabSwiperCtrl) {
           ForEach(this.homeTabs, (tabId: HomeTabId) => {

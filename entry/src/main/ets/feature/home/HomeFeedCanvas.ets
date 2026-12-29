@@ -241,6 +241,7 @@ export struct HomeFeedCanvas {
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
+  @StorageLink(StorageKeys.HOME_BG_MODE) homeBgMode: string = 'off';
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
@@ -728,6 +729,9 @@ export struct HomeFeedCanvas {
   }
 
   private gridWrapperBg(): ResourceColor {
+    if (this.homeBgMode !== 'off') {
+      return Color.Transparent;
+    }
     const box: HomeFeedCardBoxLayout = this.homeFeedBox();
     return (box.usesSurfaceBg && !this.themeDark) ? this.pal.surface : Color.Transparent;
   }

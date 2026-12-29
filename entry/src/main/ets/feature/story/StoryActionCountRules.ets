@@ -187,6 +187,18 @@ export function storyRailHostWidthVp(orbSize: number): number {
   return Math.max(58, safeOrb + 24);
 }
 
+/**
+ * 裁定 Story 右侧互动栏（点赞 / 评论 / 收藏 / 详情）是否启用原生沉浸光感 Tabs 宿主作用域：
+ * - 仅由全局光感样式设置、分区域独立开关与设备原生光感能力决定，严禁掺入当前滑块索引、
+ *   单条视频 HDR / 全彩 VPE 运行期回退状态；
+ * - 避免切条或 VPE 失败回退时 Tabs <-> Stack 宿主子树被反复销毁重建并重播过渡/入场动效；
+ * - 单条视频进入 HDR / VPE 直通期时仍由渲染期 `isStoryRailGlassActive()` 实时关闭材质并
+ *   回退高对比实色底衬，不依赖切换宿主结构实现模糊旁路。
+ */
+export function storyRailNativeGlassScope(minimalChrome: boolean, nativeGlass: boolean): boolean {
+  return !minimalChrome && nativeGlass;
+}
+
 /** 判断 Story 首条卡片是否需要立即并发预热/补齐详情元数据（含评论与收藏计数）。 */
 export function storyShouldPreloadFirstSlideMeta(item: VideoCardItem, needsActionMeta: boolean): boolean {
   return item.ownerFace === '' ||

@@ -29,6 +29,7 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { ANIM_SPEED_BALANCED, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { StorageKeys } from '../../common/StorageKeys';
+import { buildTabReselectTick } from '../../common/TabReselectRefreshPolicy';
 import {
   SUB_PAGE_TOP_BAR_SUPPRESS_MS,
   SubPageTopBarScrollAction,
@@ -372,7 +373,7 @@ export struct ShellTopBar {
     if (isDockPrimaryId(id)) {
       const targetIdx: number = dockTabIdToIndex(id);
       if (targetIdx === this.shellTab) {
-        AppStorage.setOrCreate('tabReselectTick', targetIdx + '|' + Date.now());
+        AppStorage.setOrCreate('tabReselectTick', buildTabReselectTick(targetIdx, Date.now()));
       } else if (targetIdx >= 0) {
         if (targetIdx === 1) {
           DynamicUnreadCoordinator.onEnterDynamicTab();

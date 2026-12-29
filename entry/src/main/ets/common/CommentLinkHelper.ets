@@ -332,7 +332,8 @@ export function planLinkOpen(rawUrl: string, linkKind?: string): LinkOpenPlan {
 }
 
 function registerGlobalLink(link: CommentJumpLink): void {
-  if (link.kind === 'web' || link.kind === 'mention' || link.kind === 'view_picture' || !isBiliSiteUrlOrId(link.key)) {
+  if (link.kind === 'web' || link.kind === 'mention' || link.kind === 'view_picture' || link.kind === 'lottery' ||
+    !isBiliSiteUrlOrId(link.key)) {
     return;
   }
   const normKey: string = normalizeLinkLookupKey(link.key);
@@ -585,6 +586,9 @@ function friendlyLinkTitle(rawTitle: string, fallbackKey: string, parsed: Parsed
   const cleanTitle: string = rawTitle.trim();
   const isGenericOrRawUrl: boolean = cleanTitle === '' || cleanTitle === '网页链接' ||
     /^https?:\/\//i.test(cleanTitle) || /^(?:www|m|member)\.bilibili\.com\//i.test(cleanTitle);
+  if (parsed.kind === 'lottery' && isGenericOrRawUrl) {
+    return '互动抽奖';
+  }
   if (parsed.kind === 'upower_qa' && isGenericOrRawUrl) {
     const lowUrl: string = (parsed.webUrl ?? parsed.sourceUri).toLowerCase();
     if ((parsed.qaId !== undefined && parsed.qaId !== '') || lowUrl.indexOf('qa-detail') >= 0) {

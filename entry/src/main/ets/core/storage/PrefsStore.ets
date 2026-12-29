@@ -152,6 +152,17 @@ import {
   resolveEffectiveHomeTab,
   serializeHomeTabs
 } from '../../feature/home/HomeTabsConfig';
+import {
+  HOME_BG_COLOR_DEFAULT,
+  HOME_BG_DIM_DEFAULT,
+  HOME_BG_MODE_DEFAULT,
+  HOME_BG_OPACITY_DEFAULT,
+  normalizeHomeBgColor,
+  normalizeHomeBgDim,
+  normalizeHomeBgMode,
+  normalizeHomeBgOpacity,
+  normalizeHomeBgRelativePath
+} from '../../feature/home/HomeBackgroundRules';
 import { mergeRestoredWebDavConfig, WebDavRestoredConfig } from '../net/WebDavPathHelper';
 import { publishThemeAppearancePatch } from '../../common/ThemeAppearance';
 import { computeChangedPrefsDomains, PrefsDomainChanges } from './PrefsDomains';
@@ -718,6 +729,12 @@ export interface AppSettings extends DockCustomSnapshot {
   seekHaptics: boolean;
   appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
   launchSplashIconMode: string; // 'follow' (默认跟随桌面图标) | 'default' (经典默认) | 'none' (不显示图标)
+  homeBgMode: string; // 首页自定义背景来源：'off' 关闭（默认）| 'local' 本地图片 | 'color' 纯色 | 'random' 随机网络图片
+  homeBgLocalPath: string; // 本地背景图在 filesDir 下的相对路径（home_bg/local_xxx.ext）
+  homeBgRandomPath: string; // 随机网络背景图缓存相对路径（home_bg/random_xxx.ext）
+  homeBgColor: string; // 纯色背景十六进制色值 #RRGGBB
+  homeBgOpacity: number; // 背景层透明度 0~100（0 完全隐藏，100 不透明）
+  homeBgDim: number; // 遮罩暗化强度 0~100（深色模式自动追加额外暗化）
 
   // 播放行为与窗口接续
   bgPlay: boolean;
@@ -1164,6 +1181,12 @@ export function defaultAppSettings(): AppSettings {
     seekHaptics: true,
     appIcon: '',
     launchSplashIconMode: LAUNCH_SPLASH_ICON_FOLLOW,
+    homeBgMode: HOME_BG_MODE_DEFAULT,
+    homeBgLocalPath: '',
+    homeBgRandomPath: '',
+    homeBgColor: HOME_BG_COLOR_DEFAULT,
+    homeBgOpacity: HOME_BG_OPACITY_DEFAULT,
+    homeBgDim: HOME_BG_DIM_DEFAULT,
 
     bgPlay: true,
     autoResumeOnForeground: true,
@@ -2043,6 +2066,12 @@ export class PrefsStore {
         out.launchSplashIconMode = normalizeLaunchSplashIconMode(
           mergeStr('launchSplashIconMode', def.launchSplashIconMode)
         );
+        out.homeBgMode = normalizeHomeBgMode(mergeStr('homeBgMode', def.homeBgMode));
+        out.homeBgLocalPath = normalizeHomeBgRelativePath(mergeStr('homeBgLocalPath', def.homeBgLocalPath));
+        out.homeBgRandomPath = normalizeHomeBgRelativePath(mergeStr('homeBgRandomPath', def.homeBgRandomPath));
+        out.homeBgColor = normalizeHomeBgColor(mergeStr('homeBgColor', def.homeBgColor));
+        out.homeBgOpacity = normalizeHomeBgOpacity(mergeNum('homeBgOpacity', def.homeBgOpacity));
+        out.homeBgDim = normalizeHomeBgDim(mergeNum('homeBgDim', def.homeBgDim));
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
         out.autoResumeOnForeground = mergeBool('autoResumeOnForeground', def.autoResumeOnForeground);
@@ -3108,6 +3137,12 @@ export class PrefsStore {
     next.dynSwipeMode = normalizeDynamicSwipeMode(next.dynSwipeMode, next.dynSwipeDirectSwitch);
     next.dynSwipeDirectSwitch = next.dynSwipeMode === DYN_SWIPE_DIRECT;
     next.launchSplashIconMode = normalizeLaunchSplashIconMode(next.launchSplashIconMode);
+    next.homeBgMode = normalizeHomeBgMode(next.homeBgMode);
+    next.homeBgLocalPath = normalizeHomeBgRelativePath(next.homeBgLocalPath);
+    next.homeBgRandomPath = normalizeHomeBgRelativePath(next.homeBgRandomPath);
+    next.homeBgColor = normalizeHomeBgColor(next.homeBgColor);
+    next.homeBgOpacity = normalizeHomeBgOpacity(next.homeBgOpacity);
+    next.homeBgDim = normalizeHomeBgDim(next.homeBgDim);
     next.homeRefreshRows = normalizeHomeRefreshRows(next.homeRefreshRows);
     if (!next.keepOldRcmdOnRefresh && next.homeRefreshDivider) {
       next.homeRefreshDivider = false;
@@ -3449,6 +3484,12 @@ export class PrefsStore {
     AppStorage.setOrCreate('audioQualityPref', cfg.audioQualityPref);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_MODE, normalizeHomeBgMode(cfg.homeBgMode));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_LOCAL_PATH, normalizeHomeBgRelativePath(cfg.homeBgLocalPath));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_RANDOM_PATH, normalizeHomeBgRelativePath(cfg.homeBgRandomPath));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_COLOR, normalizeHomeBgColor(cfg.homeBgColor));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_OPACITY, normalizeHomeBgOpacity(cfg.homeBgOpacity));
+    AppStorage.setOrCreate(StorageKeys.HOME_BG_DIM, normalizeHomeBgDim(cfg.homeBgDim));
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     const resolvedDynSwipeMode: DynamicSwipeMode = normalizeDynamicSwipeMode(cfg.dynSwipeMode, cfg.dynSwipeDirectSwitch);

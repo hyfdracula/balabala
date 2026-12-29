@@ -33,6 +33,12 @@ export class StorageKeys {
   static readonly THEME_PALETTE: string = 'themePalette';
   static readonly LAUNCH_SPLASH_ICON_MODE: string = 'launchSplashIconMode';
   static readonly LAUNCH_SPLASH_PREVIEW_TICK: string = 'launchSplashPreviewTick';
+  static readonly HOME_BG_MODE: string = 'homeBgMode';
+  static readonly HOME_BG_LOCAL_PATH: string = 'homeBgLocalPath';
+  static readonly HOME_BG_RANDOM_PATH: string = 'homeBgRandomPath';
+  static readonly HOME_BG_COLOR: string = 'homeBgColor';
+  static readonly HOME_BG_OPACITY: string = 'homeBgOpacity';
+  static readonly HOME_BG_DIM: string = 'homeBgDim';
 
   // ===================== 窗口尺寸、安全区与导航壳层 =====================
   static readonly TOP_INSET: string = 'topInset';

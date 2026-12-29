@@ -6,6 +6,7 @@ import {
   PageSpringSpec,
   canUseCustomNavPageTransition,
   isDarkSurfaceNavRoute,
+  isSlideOnlyNavRoute,
   resolveNavPageChoreography,
   resolveNavTransitionPriorityHoldMs,
   shouldEnableTransitionRenderGroup
@@ -464,9 +465,12 @@ export class PageTransitionEngine {
     const toRoute: string = to.index === -1 ? '' : (to.name !== undefined ? to.name : '');
     const darkSurface: boolean = isPushLike && isDarkSurfaceNavRoute(toRoute);
     const darkPopSurface: boolean = isPop && isDarkSurfaceNavRoute(fromRoute);
+    const slideOnlyTransition: boolean = isPushLike
+      ? (darkSurface || isSlideOnlyNavRoute(toRoute))
+      : (isPop && (darkPopSurface || isSlideOnlyNavRoute(fromRoute)));
     const fromUseGroup: boolean = shouldEnableTransitionRenderGroup(fromRoute, isPushLike, true);
     const toUseGroup: boolean = shouldEnableTransitionRenderGroup(toRoute, isPushLike, false);
-    const spec: NavPageChoreographySpec = resolveNavPageChoreography(speed, mode, darkSurface);
+    const spec: NavPageChoreographySpec = resolveNavPageChoreography(speed, mode, slideOnlyTransition);
     const animateUnderlayOpacity: boolean = spec.underlayOpacity < 0.999;
     const winW: number = Math.max(280, HeroTransition.currentWinW());
     const enterStartX: number = Math.round(winW * spec.enterStartXRatio);
@@ -545,15 +549,19 @@ export class PageTransitionEngine {
                 if (fromUseGroup) {
                   fromSurface.setRenderGroup(true);
                 }
-                fromSurface.setTransform(0, 1, '50%', 1);
+                if (slideOnlyTransition) {
+                  fromSurface.setSlideOnly(0);
+                } else {
+                  fromSurface.setTransform(0, 1, '50%', 1);
+                }
               }
               if (toSurface !== null) {
                 if (toUseGroup) {
                   toSurface.setRenderGroup(true);
                 }
-                if (darkSurface) {
-                  // 深色视频舞台页（如应用内小窗还原至 PlayerPage）：保持不透明纯平移，避免活跃 XComponent 触发整屏 Alpha 离屏层
-                  toSurface.setTransform(enterStartX, 1, '0%', 1);
+                if (slideOnlyTransition) {
+                  // 深色视频舞台页与重磨砂图文/动态详情页：保持不透明纯平移，消除整页缩放上移错位与重影掉帧
+                  toSurface.setSlideOnly(enterStartX);
                 } else {
                   toSurface.setTransform(enterStartX, spec.enterStartScale, '0%', 0.01);
                 }
@@ -561,8 +569,8 @@ export class PageTransitionEngine {
             });
 
             if (stepSpec.useSpring) {
-              if (darkSurface) {
-                // 单闭包高阻尼物理滑入（零平行 animateTo 竞争、零视频舞台缩放/透明重绘）
+              if (slideOnlyTransition) {
+                // 单闭包高阻尼物理滑入（零平行 animateTo 竞争、零页面缩放/透明重绘）
                 uiCtx.animateTo({
                   curve: Motion.navPagePushSlideCurve(speed, mode, true),
                   expectedFrameRateRange: Motion.highPriorityFrameRate(),
@@ -574,11 +582,7 @@ export class PageTransitionEngine {
                     toSurface.setSlideOnly(0);
                   }
                   if (fromSurface !== null) {
-                    if (animateUnderlayOpacity) {
-                      fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
-                    } else {
-                      fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
-                    }
+                    fromSurface.setSlideOnly(underlayX);
                   }
                 });
               } else {
@@ -619,10 +623,16 @@ export class PageTransitionEngine {
                 }
               }, () => {
                 if (toSurface !== null) {
-                  toSurface.setTransform(0, 1, '0%', 1);
+                  if (slideOnlyTransition) {
+                    toSurface.setSlideOnly(0);
+                  } else {
+                    toSurface.setTransform(0, 1, '0%', 1);
+                  }
                 }
                 if (fromSurface !== null) {
-                  if (animateUnderlayOpacity) {
+                  if (slideOnlyTransition) {
+                    fromSurface.setSlideOnly(underlayX);
+                  } else if (animateUnderlayOpacity) {
                     fromSurface.setTransform(underlayX, spec.underlayScale, '50%', spec.underlayOpacity);
                   } else {
                     fromSurface.setSlideAndScale(underlayX, spec.underlayScale, '50%');
@@ -637,18 +647,26 @@ export class PageTransitionEngine {
                 if (fromUseGroup) {
                   fromSurface.setRenderGroup(true);
                 }
-                fromSurface.setTransform(0, 1, '50%', 1);
+                if (slideOnlyTransition) {
+                  fromSurface.setSlideOnly(0);
+                } else {
+                  fromSurface.setTransform(0, 1, '50%', 1);
+                }
               }
               if (toSurface !== null) {
                 if (toUseGroup) {
                   toSurface.setRenderGroup(true);
                 }
-                toSurface.setTransform(underlayX, spec.underlayScale, '50%', animateUnderlayOpacity ? spec.underlayOpacity : 1);
+                if (slideOnlyTransition) {
+                  toSurface.setSlideOnly(underlayX);
+                } else {
+                  toSurface.setTransform(underlayX, spec.underlayScale, '50%', animateUnderlayOpacity ? spec.underlayOpacity : 1);
+                }
               }
             });
 
-            if (darkPopSurface) {
-              // 深色视频舞台页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零活跃 XComponent Alpha 离屏混叠闪黑），
+            if (slideOnlyTransition) {
+              // 深色视频舞台页与重磨砂图文/动态详情页非 Hero 退场：纯 GPU 不透明整页右滑离屏（零缩放/渐隐重影），
               // 底层首页同步平滑归位；灵动档弹簧截断不可见亚像素尾段（~1.22x 标称时长即刻收口），避免退回首页后触控空等 200ms+。
               if (stepSpec.useSpring) {
                 const darkPopSettleMs: number = Math.min(
@@ -673,7 +691,7 @@ export class PageTransitionEngine {
                     fromSurface.setSlideOnly(winW);
                   }
                   if (toSurface !== null) {
-                    toSurface.setSlideAndScale(0, 1, '50%');
+                    toSurface.setSlideOnly(0);
                   }
                 });
               } else {
@@ -689,11 +707,7 @@ export class PageTransitionEngine {
                     fromSurface.setSlideOnly(winW);
                   }
                   if (toSurface !== null) {
-                    if (animateUnderlayOpacity) {
-                      toSurface.setTransform(0, 1, '50%', 1);
-                    } else {
-                      toSurface.setSlideAndScale(0, 1, '50%');
-                    }
+                    toSurface.setSlideOnly(0);
                   }
                 });
               }

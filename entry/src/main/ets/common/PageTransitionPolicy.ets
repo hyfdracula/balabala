@@ -111,6 +111,23 @@ export function isBlurHeavyDynamicNavRoute(routeName: string): boolean {
 }
 
 /**
+ * 判定导航转场是否必须采用「不缩放、不渐隐」的纯水平滑动：
+ * - 深色视频舞台页（player / story / live）含实时视频 Surface，必须纯平移防黑帧与边缘露白；
+ * - 图文/动态详情页（dynamic_detail / article_detail，不含主壳空路由）含多层磨砂玻璃与大图内容，
+ *   整页围绕 centerY 缩放会让首屏内容先从下方缩小态上移放大（#773 组件错位/上缩感），
+ *   同时叠加透明度渐隐在重磨砂页上会产生双页重影与逐帧重采样掉帧；改为不透明纯水平滑动即可彻底消除。
+ */
+export function isSlideOnlyNavRoute(routeName: string): boolean {
+  if (isDarkSurfaceNavRoute(routeName)) {
+    return true;
+  }
+  if (routeName === '') {
+    return false;
+  }
+  return isBlurHeavyDynamicNavRoute(routeName);
+}
+
+/**
  * 判定页面转场期间是否对目标页面宿主启用 GPU 离屏合批（renderGroup）：
  * - 实时视频舞台页（player / story / live）含活跃 XComponent Surface，始终禁用防黑帧与逐帧失效；
  * - 主壳 NavBar（空路由名）及图文/动态详情页（dynamic_detail / article_detail）含多层 ImmersiveMaterial/BackgroundBlur

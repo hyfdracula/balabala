@@ -7,6 +7,7 @@ import {
   resolveCoverViewCountPlan,
   SHOW_COVER_VIEW_COUNT_DEFAULT
 } from '../../common/CoverViewCountPolicy';
+import { hasLotteryJumpLink } from '../../common/DynamicLotteryJumpHelper';
 import { hasViewPictureJumpLink } from '../../common/DynamicRichPictureHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -1526,7 +1527,8 @@ export struct DynamicFeedCard {
                 }
               })
             } else if (this.listMediaKind(item) === 'orig_image' && item.text === '' && item.origText !== '' &&
-              hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined)) {
+              (hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined) ||
+                hasLotteryJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined))) {
               RichEmoteText({
                 content: item.origText,
                 fontSizeVal: 13.5,
@@ -1554,7 +1556,7 @@ export struct DynamicFeedCard {
               Row({ space: 4 }) {
                 if (((this.listMediaKind(item) === 'video' && item.text !== item.videoTitle) ||
                   (this.listMediaKind(item) === 'pgc' && item.text !== this.pgcDisplayTitle(item))) &&
-                  item.text !== '' && hasViewPictureJumpLink(item.jumpLinks)) {
+                  item.text !== '' && (hasViewPictureJumpLink(item.jumpLinks) || hasLotteryJumpLink(item.jumpLinks))) {
                   Column() {
                     RichEmoteText({
                       content: item.text,
@@ -1572,7 +1574,8 @@ export struct DynamicFeedCard {
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
                 } else if (this.listMediaKind(item) === 'orig_image' && item.text !== '' && item.origText !== '' &&
-                  hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined)) {
+                  (hasViewPictureJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined) ||
+                    hasLotteryJumpLink(item.origItem !== undefined ? item.origItem.jumpLinks : undefined))) {
                   Column() {
                     RichEmoteText({
                       prefixText: item.origAuthorName !== '' ? ('@' + item.origAuthorName + '：') : '',
@@ -1703,7 +1706,10 @@ export struct DynamicFeedCard {
                   : (item.origItem !== undefined ? item.origItem.authorMid : 0),
                 authorFace: item.origItem !== undefined ? item.origItem.authorFace : '',
                 onOpenVideo: this.onOpenVideo,
-                onOpenLive: this.onOpenLive
+                onOpenLive: this.onOpenLive,
+                onOpenLink: (link: CommentJumpLink) => {
+                  this.triggerInlineLink(link);
+                }
               })
             }
             if (item.origItem !== undefined && item.origItem.upowerQa !== undefined) {
@@ -1739,7 +1745,10 @@ export struct DynamicFeedCard {
           authorMid: item.authorMid,
           authorFace: item.authorFace,
           onOpenVideo: this.onOpenVideo,
-          onOpenLive: this.onOpenLive
+          onOpenLive: this.onOpenLive,
+          onOpenLink: (link: CommentJumpLink) => {
+            this.triggerInlineLink(link);
+          }
         })
       } else if (item.origReserve !== undefined && this.listMediaKind(item) !== 'none') {
         DynamicReserveCard({
@@ -1750,7 +1759,10 @@ export struct DynamicFeedCard {
           authorMid: item.origReserve.upMid,
           authorFace: '',
           onOpenVideo: this.onOpenVideo,
-          onOpenLive: this.onOpenLive
+          onOpenLive: this.onOpenLive,
+          onOpenLink: (link: CommentJumpLink) => {
+            this.triggerInlineLink(link);
+          }
         })
       }
 
@@ -2511,7 +2523,10 @@ export struct DynamicFeedCard {
           authorMid: item.authorMid,
           authorFace: item.authorFace,
           onOpenVideo: this.onOpenVideo,
-          onOpenLive: this.onOpenLive
+          onOpenLive: this.onOpenLive,
+          onOpenLink: (link: CommentJumpLink) => {
+            this.triggerInlineLink(link);
+          }
         })
       }
 
@@ -3157,7 +3172,10 @@ export struct DynamicFeedCard {
                 : (item.origItem !== undefined ? item.origItem.authorMid : 0),
               authorFace: item.origItem !== undefined ? item.origItem.authorFace : '',
               onOpenVideo: this.onOpenVideo,
-              onOpenLive: this.onOpenLive
+              onOpenLive: this.onOpenLive,
+              onOpenLink: (link: CommentJumpLink) => {
+                this.triggerInlineLink(link);
+              }
             })
           }
           if (item.origItem !== undefined && item.origItem.upowerQa !== undefined) {

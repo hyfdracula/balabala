@@ -343,13 +343,16 @@ export class BiliLinkNavigator {
       return;
     }
 
-    if (parsed.kind === 'upower_qa' || parsed.kind === 'upower' || parsed.kind === 'music_detail') {
+    if (parsed.kind === 'lottery' || parsed.kind === 'upower_qa' || parsed.kind === 'upower' ||
+      parsed.kind === 'music_detail') {
       const targetUrl: string = (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : cleanUrl;
-      const defaultTitle: string = parsed.kind === 'music_detail'
-        ? '音乐详情'
-        : (parsed.kind === 'upower_qa'
-          ? ((parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
-          : '充电专属');
+      const defaultTitle: string = parsed.kind === 'lottery'
+        ? '互动抽奖'
+        : (parsed.kind === 'music_detail'
+          ? '音乐详情'
+          : (parsed.kind === 'upower_qa'
+            ? ((parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+            : '充电专属'));
       const resolvedTitle: string = (titleHint !== '' && titleHint !== '网页链接' && !/^https?:\/\//i.test(titleHint))
         ? titleHint
         : defaultTitle;

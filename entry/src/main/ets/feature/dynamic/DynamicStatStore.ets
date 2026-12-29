@@ -92,6 +92,25 @@ export function isRelativeDynamicPubTime(pubTime: string): boolean {
   return s === '刚刚' || s.endsWith('前') || s.startsWith('昨天') || s.startsWith('前天');
 }
 
+/**
+ * 解析详情页合并后的发布时间文案：
+ * - 列表已展示的相对时间（如「13小时前」）与详情接口返回的绝对时间（如「2026年12月28日 00:40」）格式不一致时，
+ *   统一保留进入详情前的原时间文案，避免异步回包后时间在相对/绝对格式之间来回跳变；
+ * - 同时保证动态流/UP空间共享注册表与动态详情页展示同一份时间文案，评论加载后回写计数也不会二次翻转。
+ */
+export function resolveDetailPubTime(previewPubTime: string, detailPubTime: string): string {
+  const preview: string = previewPubTime.trim();
+  const detail: string = detailPubTime.trim();
+  if (preview !== '' && detail !== '' &&
+    isRelativeDynamicPubTime(preview) !== isRelativeDynamicPubTime(detail)) {
+    return previewPubTime;
+  }
+  if (detail !== '') {
+    return detailPubTime;
+  }
+  return preview !== '' ? previewPubTime : '';
+}
+
 export function cloneDynamicItemWithStat(item: DynamicFeedItem, patch: DynamicStatPatch): DynamicFeedItem {
   let nextOrigItem: DynamicFeedItem | undefined = item.origItem;
   if (
@@ -874,12 +893,8 @@ export class DynamicStatRegistry {
     const existingFeedPubTime: string = (existingSnap !== undefined && existingSnap.pubTime !== '')
       ? existingSnap.pubTime
       : prev.pubTime;
-    // 列表已有相对时间（如「31分钟前」）时，详情接口返回的绝对时间戳（如「2026年12月15日 12:03」）仅展示在详情页，
-    // 不反向覆盖共享注册表的列表相对时间，保持动态流/UP空间同屏卡片时间格式统一
-    const preserveRelativePubForFeed: boolean = isRelativeDynamicPubTime(existingFeedPubTime) &&
-      full.pubTime !== '' &&
-      !isRelativeDynamicPubTime(full.pubTime);
-    const registryPubTime: string = preserveRelativePubForFeed ? existingFeedPubTime : full.pubTime;
+    // 列表已展示的时间格式与详情接口返回不一致时保留列表原文案，列表/详情/共享注册表统一展示，杜绝进页后二次翻转
+    const registryPubTime: string = resolveDetailPubTime(existingFeedPubTime, full.pubTime);
     const normalizedFull: DynamicFeedItem = (targetId === full.id && registryPubTime === full.pubTime)
       ? full
       : {
@@ -938,9 +953,9 @@ export class DynamicStatRegistry {
 
     const changed: boolean = this.recordServerItem(normalizedFull, nowMs, false);
     const snap: DynamicStatEntry | undefined = targetId !== '' ? this.entries.get(targetId) : undefined;
-    const detailPubTime: string = full.pubTime !== ''
-      ? full.pubTime
-      : ((snap !== undefined && snap.pubTime !== '') ? snap.pubTime : prev.pubTime);
+    const detailPubTime: string = (snap !== undefined && snap.pubTime !== '')
+      ? snap.pubTime
+      : registryPubTime;
 
     const merged: DynamicFeedItem = {
       id: targetId,

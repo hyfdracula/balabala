@@ -2,6 +2,7 @@ import { webview } from '@kit.ArkWeb';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink, parseBiliLink } from '../../common/BiliLinkParser';
+import { isBiliLotteryH5Url } from '../../common/DynamicLotteryJumpHelper';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -72,7 +73,7 @@ export struct BiliWebPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
 
-  @State private pageTitle: string = '充电专属问答';
+  @State private pageTitle: string = '哔哩哔哩网页';
   @State private currentUrl: string = '';
   @State private loadProgress: number = 0;
   @State private isLoading: boolean = true;
@@ -103,7 +104,9 @@ export struct BiliWebPage {
       clean = 'https://' + clean;
     }
     const parsed: ParsedBiliLink | null = parseBiliLink(clean);
-    if (parsed !== null && (parsed.kind === 'upower_qa' || parsed.kind === 'upower' || parsed.kind === 'music_detail') &&
+    if (parsed !== null &&
+      (parsed.kind === 'lottery' || parsed.kind === 'upower_qa' || parsed.kind === 'upower' ||
+        parsed.kind === 'music_detail') &&
       parsed.webUrl !== undefined && parsed.webUrl !== '') {
       return parsed.webUrl;
     }
@@ -114,6 +117,9 @@ export struct BiliWebPage {
     const hint: string = (this.param.title ?? '').trim();
     if (hint !== '' && hint !== '网页链接' && !/^https?:\/\//i.test(hint)) {
       return hint;
+    }
+    if (isBiliLotteryH5Url(url)) {
+      return '互动抽奖';
     }
     const low: string = url.toLowerCase();
     if (low.indexOf('qa-detail') >= 0 || low.indexOf('/qa/detail') >= 0) {
@@ -155,6 +161,8 @@ export struct BiliWebPage {
     const hosts: string[] = [
       'https://www.bilibili.com',
       'https://api.bilibili.com',
+      'https://api.vc.bilibili.com',
+      'https://t.bilibili.com',
       'https://m.bilibili.com',
       'https://member.bilibili.com',
       'https://music.bilibili.com',
@@ -295,7 +303,8 @@ export struct BiliWebPage {
       low.indexOf('d.bilibili.com/download_app') >= 0) {
       const parsed: ParsedBiliLink | null = parseBiliLink(clean);
       if (parsed !== null) {
-        if ((parsed.kind === 'upower_qa' || parsed.kind === 'upower' || parsed.kind === 'music_detail') &&
+        if ((parsed.kind === 'lottery' || parsed.kind === 'upower_qa' || parsed.kind === 'upower' ||
+          parsed.kind === 'music_detail') &&
           parsed.webUrl !== undefined && parsed.webUrl !== '') {
           if (this.controllerAttached && parsed.webUrl !== this.currentUrl) {
             this.currentUrl = parsed.webUrl;
@@ -338,13 +347,13 @@ export struct BiliWebPage {
     // 4. 未登录时触发登录页拦截，引导至应用统一登录页（返回后自动同步登录态并刷新）
     if (this.isLoginGateUrl(clean) && !BiliHttp.hasLoginCookie()) {
       Haptics.tap();
-      Toast.info('请先登录 B 站账号以查看完整充电问答');
+      Toast.info(isBiliLotteryH5Url(this.currentUrl) ? '请先登录 B 站账号以参与互动抽奖' : '请先登录 B 站账号以继续浏览');
       this.stack.pushPathByName('login', null);
       return true;
     }
 
-    // 5. 充电专属 H5 页面内部跳转直接放行
-    if (this.isUpowerH5Url(clean)) {
+    // 5. 充电专属与互动抽奖 H5 页面内部跳转直接放行
+    if (this.isUpowerH5Url(clean) || isBiliLotteryH5Url(clean)) {
       this.currentUrl = clean;
       return false;
     }
@@ -615,7 +624,7 @@ export struct BiliWebPage {
                   .width(32)
                   .height(32)
                   .color(Tokens.accent)
-                Text('正在加载充电专属问答...')
+                Text('正在加载' + (this.pageTitle !== '' ? this.pageTitle : '页面') + '...')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
               }

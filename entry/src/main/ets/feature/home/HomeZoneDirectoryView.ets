@@ -139,6 +139,7 @@ export struct HomeZoneDirectoryView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink(StorageKeys.THEME_PALETTE) pal: ThemePalette = currentThemePalette();
+  @StorageLink(StorageKeys.HOME_BG_MODE) homeBgMode: string = 'off';
   @StorageLink(StorageKeys.HOME_TABS_KEY) homeTabsKey: string = DEFAULT_HOME_TABS_KEY;
 
   @State private quickPinMode: boolean = false;
@@ -450,6 +451,6 @@ export struct HomeZoneDirectoryView {
     .id('home_zone_directory_root')
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.homeBgMode !== 'off' ? Color.Transparent : Tokens.bg)
   }
 }

@@ -1,4 +1,5 @@
 import { ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import { buildLotteryJumpLink, isLotteryRichNodeType } from './DynamicLotteryJumpHelper';
 import { CommentJumpLink } from './Types';
 
 export const VIEW_PICTURE_URL_SCHEME: string = 'bili-view-pic://';
@@ -369,6 +370,18 @@ export function extractOpusParagraphRichLinks(
       scanPrior += piece;
       continue;
     }
+    if (isLotteryRichNodeType(richType, rich)) {
+      const lotKey: string = origText.trim() !== '' ? origText.trim() : (nodeText.trim() !== '' ? nodeText.trim() : '互动抽奖');
+      const occ: number = countNonOverlappingOccurrences(scanPrior, lotKey);
+      const lotLink: CommentJumpLink | null = buildLotteryJumpLink(rich, fallbackOpusId, occ);
+      if (lotLink !== null) {
+        jumpLinks.push(lotLink);
+      }
+      const piece: string = origText !== '' ? origText : (displayPiece !== '' ? displayPiece : lotKey);
+      line += piece;
+      scanPrior += piece;
+      continue;
+    }
     if (richType !== 'RICH_TEXT_NODE_TYPE_GOODS' && asObj(rich['goods']) === null) {
       let rawJump: string = normalizeRichPictureUrl(asStr(rich['jump_url']));
       if (rawJump === '' || isPlaceholderArticleUrl(rawJump)) {
@@ -380,7 +393,7 @@ export function extractOpusParagraphRichLinks(
         if (parsed !== null) {
           let dup: boolean = false;
           for (let j = 0; j < jumpLinks.length; j++) {
-            if (jumpLinks[j].key === key && jumpLinks[j].kind !== 'view_picture') {
+            if (jumpLinks[j].key === key && jumpLinks[j].kind !== 'view_picture' && jumpLinks[j].kind !== 'lottery') {
               dup = true;
               break;
             }
@@ -388,7 +401,7 @@ export function extractOpusParagraphRichLinks(
           if (!dup) {
             jumpLinks.push({
               key: key,
-              title: key,
+              title: parsed.kind === 'lottery' && (key === '网页链接' || /^https?:\/\//i.test(key)) ? '互动抽奖' : key,
               url: (parsed.webUrl !== undefined && parsed.webUrl !== '') ? parsed.webUrl : rawJump,
               kind: richType === 'RICH_TEXT_NODE_TYPE_AT' ? 'mention' : parsed.kind
             });

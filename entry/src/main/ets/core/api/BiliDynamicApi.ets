@@ -11,6 +11,11 @@ import {
 } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import {
+  buildLotteryJumpLink,
+  extractDynamicIdFromJumpUrl,
+  isLotteryRichNodeType
+} from '../../common/DynamicLotteryJumpHelper';
+import {
   buildViewPictureJumpLink,
   countNonOverlappingOccurrences,
   extractAllPicsFromDynamicItemRaw,
@@ -495,10 +500,43 @@ export function detectRawDynamicIsGoods(
   return false;
 }
 
+function resolveRawDynamicId(raw: Record<string, Object> | null): string {
+  if (raw === null) {
+    return '';
+  }
+  const idStr: string = asStr(raw['id_str']).trim();
+  if (idStr !== '' && idStr !== '0') {
+    return idStr;
+  }
+  const idVal: string = asStr(raw['id']).trim();
+  if (idVal !== '' && idVal !== '0') {
+    return idVal;
+  }
+  const basic: Record<string, Object> | null = asObj(raw['basic']);
+  if (basic !== null) {
+    const fromBasic: string = extractDynamicIdFromJumpUrl(asStr(basic['jump_url']));
+    if (fromBasic !== '') {
+      return fromBasic;
+    }
+  }
+  const modules: Record<string, Object> | null = asObj(raw['modules']);
+  const dyn: Record<string, Object> | null = modules !== null ? asObj(modules['module_dynamic']) : null;
+  const major: Record<string, Object> | null = dyn !== null ? asObj(dyn['major']) : null;
+  const opus: Record<string, Object> | null = major !== null ? asObj(major['opus']) : null;
+  if (opus !== null) {
+    const fromOpus: string = extractDynamicIdFromJumpUrl(asStr(opus['jump_url']));
+    if (fromOpus !== '') {
+      return fromOpus;
+    }
+  }
+  return idStr !== '' ? idStr : idVal;
+}
+
 function extractRichTextJumpLinks(
   rawNodes: Object | undefined,
   out: CommentJumpLink[],
-  fallbackDynId: string = ''
+  fallbackDynId: string = '',
+  lotteryBusinessId: string = ''
 ): void {
   if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
     return;
@@ -534,6 +572,19 @@ function extractRichTextJumpLinks(
       scanPrior += nodeTextPiece !== '' ? nodeTextPiece : vpKey;
       continue;
     }
+    if (isLotteryRichNodeType(nodeType, node)) {
+      const lotKey: string = rawOrigText.trim() !== ''
+        ? rawOrigText.trim()
+        : (rawNodeText.trim() !== '' ? rawNodeText.trim() : '互动抽奖');
+      const occ: number = countNonOverlappingOccurrences(scanPrior, lotKey);
+      const targetBizId: string = lotteryBusinessId !== '' ? lotteryBusinessId : fallbackDynId;
+      const lotLink: CommentJumpLink | null = buildLotteryJumpLink(node, targetBizId, occ);
+      if (lotLink !== null) {
+        out.push(lotLink);
+      }
+      scanPrior += nodeTextPiece !== '' ? nodeTextPiece : lotKey;
+      continue;
+    }
 
     let rawJump: string = normalizeDynJumpUrl(asStr(node['jump_url']));
     if ((rawJump === '' || isPlaceholderArticleUrl(rawJump)) && nodeType === 'RICH_TEXT_NODE_TYPE_CV') {
@@ -557,7 +608,7 @@ function extractRichTextJumpLinks(
     const parsed: ParsedBiliLink | null = allowBiliParse ? parseBiliLink(rawJump) : null;
     let dup: boolean = false;
     for (let j = 0; j < out.length; j++) {
-      if (out[j].key === key && out[j].kind !== 'view_picture') {
+      if (out[j].key === key && out[j].kind !== 'view_picture' && out[j].kind !== 'lottery') {
         dup = true;
         break;
       }
@@ -585,7 +636,9 @@ function extractRichTextJumpLinks(
     }
     const isGenericLabel: boolean = nodeText === '' || nodeText === '网页链接' || /^https?:\/\//i.test(nodeText);
     let title: string = nodeText !== '' ? nodeText : key;
-    if (parsed.kind === 'upower_qa' && isGenericLabel) {
+    if (parsed.kind === 'lottery' && isGenericLabel) {
+      title = '互动抽奖';
+    } else if (parsed.kind === 'upower_qa' && isGenericLabel) {
       title = (parsed.qaId !== undefined && parsed.qaId !== '') ? '充电专属问答详情' : '充电专属问答';
     } else if (parsed.kind === 'upower' && isGenericLabel) {
       title = '充电专属';
@@ -653,8 +706,7 @@ function extractUpowerQaFromText(text: string, authorMid: number): DynamicQaJump
 }
 
 export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
-  const idStr: string = asStr(raw['id_str']);
-  const id: string = idStr !== '' ? idStr : asStr(raw['id']);
+  const id: string = resolveRawDynamicId(raw);
   if (id === '' && depth === 0) {
     return null;
   }
@@ -672,6 +724,11 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
   const jumpLinks: CommentJumpLink[] = [];
   let upowerQa: DynamicQaJumpInfo | undefined = undefined;
   const rawType: string = asStr(raw['type']);
+  const origRawForLottery: Record<string, Object> | null = depth < 1 ? asObj(raw['orig']) : null;
+  const origIdHint: string = origRawForLottery !== null ? resolveRawDynamicId(origRawForLottery) : '';
+  const lotteryBusinessId: string = (rawType === 'DYNAMIC_TYPE_FORWARD' && origIdHint !== '' && origIdHint !== '0')
+    ? origIdHint
+    : id;
   const authorType: string = author !== null ? asStr(author['type']) : '';
   const authorJumpUrl: string = author !== null ? asStr(author['jump_url']) : '';
   const basicJumpUrl: string = basic !== null ? asStr(basic['jump_url']) : '';
@@ -713,7 +770,7 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
       const descNodes = desc['rich_text_nodes'];
       hasDescRichNodes = Array.isArray(descNodes) && (descNodes as Object[]).length > 0;
       BiliEmoteApi.registerFromRichNodes(descNodes);
-      extractRichTextJumpLinks(descNodes, jumpLinks, id);
+      extractRichTextJumpLinks(descNodes, jumpLinks, id, lotteryBusinessId);
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -795,9 +852,9 @@ export function parseDynamicItem(raw: Record<string, Object>, depth: number = 0)
           BiliEmoteApi.registerFromRichNodes(summary['rich_text_nodes']);
           if (text === '') {
             text = asStr(summary['text']);
-            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id);
+            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id, lotteryBusinessId);
           } else if (!hasDescRichNodes) {
-            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id);
+            extractRichTextJumpLinks(summary['rich_text_nodes'], jumpLinks, id, lotteryBusinessId);
           }
         }
         const opusTitle: string = asStr(opus['title']);
@@ -2599,6 +2656,7 @@ export class BiliDynamicApi {
     if (csrf === '' || origDynId === '') {
       return false;
     }
+    await BiliHttp.ensureBuvid();
     const clean: string = text.trim() !== '' ? text.trim() : '转发动态';
     const payload: DynRepostPayload = {
       dyn_req: {
@@ -2613,7 +2671,7 @@ export class BiliDynamicApi {
       BILI_API_BASE + '/x/dynamic/feed/create/dyn',
       payload,
       { 'csrf': csrf },
-      { 'referer': 'https://t.bilibili.com/' }
+      { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' }
     );
     return res.ok;
   }

@@ -158,6 +158,7 @@ import {
 } from '../widget/WidgetProtocol';
 import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
 import { SettingsDockCustomPage } from '../feature/settings/SettingsDockCustomPage';
+import { SettingsHomeBackgroundPage } from '../feature/settings/SettingsHomeBackgroundPage';
 import { SettingsPlayerLayoutPage } from '../feature/settings/SettingsPlayerLayoutPage';
 import {
   SettingsAiSummaryPage,
@@ -2047,14 +2048,17 @@ struct Index {
         item: BiliLinkNavigator.buildSeedDynamic(link.dynamicId ?? '', '')
       };
       this.stack.pushPathByName('dynamic_detail', dynParam);
-    } else if (link.kind === 'upower_qa' || link.kind === 'upower' || link.kind === 'music_detail') {
+    } else if (link.kind === 'lottery' || link.kind === 'upower_qa' || link.kind === 'upower' ||
+      link.kind === 'music_detail') {
       const targetUrl: string = (link.webUrl !== undefined && link.webUrl !== '') ? link.webUrl : link.sourceUri;
       if (targetUrl !== '') {
-        const webTitle: string = link.kind === 'music_detail'
-          ? '音乐详情'
-          : (link.kind === 'upower_qa'
-            ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
-            : '充电专属');
+        const webTitle: string = link.kind === 'lottery'
+          ? '互动抽奖'
+          : (link.kind === 'music_detail'
+            ? '音乐详情'
+            : (link.kind === 'upower_qa'
+              ? ((link.qaId !== undefined && link.qaId !== '') ? '充电专属问答详情' : '充电专属问答')
+              : '充电专属'));
         const webParam: WebRouteParam = {
           url: targetUrl,
           title: webTitle,
@@ -4101,6 +4105,8 @@ struct Index {
       SettingsSponsorPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_home_feed') {
       SettingsHomeFeedPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_home_background') {
+      SettingsHomeBackgroundPage()
     } else if (name === 'settings_search') {
       SettingsSearchPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_mine_display') {

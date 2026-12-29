@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '首页与动态',
     items: [
-      { id: 'home_feed', title: '首页与推荐', subtitle: '顶部频道标签自定义、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'home_feed', title: '首页与推荐', subtitle: '首页自定义背景、顶部频道标签自定义、推荐源、卡片与信息区样式、封面播放量与发布时间、刷新行数与隔断、沉浸封面、Story 入口与底部独立「听」' },
       { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP（含原生无阻滑屏与卡片跟手）、动态详情页上滑隐藏顶栏、带货与口令软广过滤、隐藏直播通知、屏蔽抽奖通知、未登录全量评论、评论长按复制、信息框展示样式与间距、楼中楼预览、评论详情显示楼主原评论、回复栏样式与排序、评论发送按钮光感、评论折叠与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '热搜/搜索发现/搜索历史上下排序、关闭发现或热搜、搜索直达与联想建议' }
     ]
@@ -1256,6 +1256,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'home_feed'
   },
   {
+    id: 'sr_home_background',
+    title: '首页自定义背景（本地图片 / 纯色 / 随机网络图 · 透明度与遮罩暗化 · 深色模式适配）',
+    simpleTitle: '首页自定义背景',
+    subtitle: '首页与动态 → 首页与推荐 → 首页背景',
+    keywords: '首页 背景 自定义背景 首页背景 背景图 壁纸 本地图片 图库 纯色 颜色 随机网络图 随机图片 网络图片 透明度 遮罩 暗化 压暗 深色模式 深色适配 渐变 个性化 外观',
+    group: '首页与动态',
+    route: 'settings_home_background',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
     id: 'sr_cover_view_count',
     title: '视频封面显示播放量（双列 / 三列 / 长条 / 大封面）',
     subtitle: '首页与动态 → 首页与推荐 → 推荐源与内容策略',
@@ -1282,6 +1293,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '首页单次刷新加载行数与新旧内容隔断（刚刚看到这里，点击刷新）',
     subtitle: '首页与动态 → 首页与推荐 → 刷新与浏览行为',
     keywords: '首页 刷新 刷新行数 首页刷新行数 下拉刷新行数 加载行数 行数 单次刷新 每次刷新 刷新数量 视频数量 10行 6行 4行 12个 20个 隔断 分隔 分隔条 分割线 刚刚看到这里 点击刷新 保留上次推荐 回找 接着看 误刷新',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'refresh',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_tap_current_tab_refresh',
+    title: '重复点击主页/动态底栏自动刷新（点击底栏刷新页面）',
+    subtitle: '首页与动态 → 首页与推荐 → 刷新与浏览行为',
+    keywords: '重复点击 再次点击 点击底栏 底栏刷新 回顶 回顶并刷新 自动刷新 点击刷新 刷新页面 主页刷新 动态刷新 首页刷新 点击主页 点击动态 主页按钮 动态按钮 主页 动态 下拉刷新 不必下拉 刷一下 重新加载 tapCurrentTabRefresh',
     group: '首页与动态',
     route: 'settings_home_feed',
     anchorId: 'refresh',
