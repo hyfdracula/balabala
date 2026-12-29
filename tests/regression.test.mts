@@ -4019,17 +4019,17 @@ describe('Suite 364: Home/Dynamic bottom-tab re-tap auto refresh opt-in switch (
 
   it('closes PrefsStore default/backup/registry/settings/UI wiring and preserves existing behavior', () => {
     const def = defaultAppSettings();
-    assert.equal(def.tapCurrentTabRefresh, false, 'new behavior must remain opt-in by default');
+    assert.equal(def.tapCurrentTabRefresh, true, 'crowd-preference golden default enables tapCurrentTabRefresh');
     assert.equal(classifyPrefsFieldDomain('tapCurrentTabRefresh'), 'general');
     const toggled = defaultAppSettings();
-    toggled.tapCurrentTabRefresh = true;
+    toggled.tapCurrentTabRefresh = false;
     const domains = computeChangedPrefsDomains(def, toggled);
     assert.equal(domains.general, true);
     assert.equal(domains.any, true);
 
     const prefsSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsStore.ets'), 'utf8');
     assert.ok(prefsSrc.includes('tapCurrentTabRefresh: boolean'));
-    assert.ok(prefsSrc.includes('tapCurrentTabRefresh: false'));
+    assert.ok(prefsSrc.includes('tapCurrentTabRefresh: true'));
     assert.ok(prefsSrc.includes("out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh)"));
 
     const backupSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/core/storage/PrefsBackupHelper.ets'), 'utf8');
@@ -8425,8 +8425,8 @@ describe('Suite 36: Home Refresh Row Count & New/Old Content Divider (#402)', ()
     const def = defaultAppSettings();
     assert.equal(def.homeRefreshRows, HOME_REFRESH_ROWS_DEFAULT);
     assert.equal(def.homeRefreshRows, 0);
-    assert.equal(def.homeRefreshDivider, false);
-    assert.equal(def.keepOldRcmdOnRefresh, false);
+    assert.equal(def.homeRefreshDivider, true);
+    assert.equal(def.keepOldRcmdOnRefresh, true);
 
     assert.equal(normalizeHomeRefreshRows(undefined), 0);
     assert.equal(normalizeHomeRefreshRows(null), 0);
@@ -20197,7 +20197,7 @@ describe('Suite 95: Story Mode CC Subtitle Placement, Entry Arbitration, LRU Cac
     const regSrc = fs.readFileSync(path.join(REPO_ROOT, 'entry/src/main/ets/feature/settings/SettingsRegistry.ets'), 'utf8');
 
     assert.equal(prefsSrc.includes('storySubtitleOn: boolean;'), true);
-    assert.equal(prefsSrc.includes('storySubtitleOn: true,'), true);
+    assert.equal(prefsSrc.includes('storySubtitleOn: false,'), true);
     assert.equal(prefsSrc.includes("mergeBool('storySubtitleOn', out.subtitleOn)"), true);
     assert.equal(prefsSrc.includes('StorageKeys.STORY_SUBTITLE_ON'), true);
     assert.equal(domainSrc.includes("'storySubtitleOn'"), true);
@@ -61058,7 +61058,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
 
     const customized = JSON.parse(JSON.stringify(def));
     customized.themeMode = 'dark';
-    customized.pureBlackDark = true;
+    customized.pureBlackDark = false;
     customized.accentId = 'blue';
     customized.materialQuality = 'smooth';
     customized.hdsOn = false;
@@ -61088,7 +61088,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
     customized.blockGoodsDyn = true;
     customized.upRemarks = { '3003': '老朋友' };
     customized.remarkReplaceName = true;
-    customized.simpleSettingsMode = true;
+    customized.simpleSettingsMode = false;
     customized.exitConfirmMode = EXIT_CONFIRM_DIRECT;
     customized.exitConfirmDialog = false;
     customized.homeLayout = 'list';
@@ -61124,7 +61124,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
 
     const safeNext = buildResetAppSettings(customized, def, safeOpts);
     assert.equal(safeNext.themeMode, def.themeMode);
-    assert.equal(safeNext.pureBlackDark, false);
+    assert.equal(safeNext.pureBlackDark, true);
     assert.equal(safeNext.accentId, 'pink');
     assert.equal(safeNext.materialQuality, 'exquisite');
     assert.equal(safeNext.fontScale, def.fontScale);
@@ -61140,7 +61140,7 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
     assert.equal(safeNext.dafeiyuTier, 'standard');
     assert.equal(safeNext.blockGoodsDyn, false);
     assert.equal(safeNext.remarkReplaceName, false);
-    assert.equal(safeNext.simpleSettingsMode, false);
+    assert.equal(safeNext.simpleSettingsMode, true);
     assert.equal(safeNext.exitConfirmMode, EXIT_CONFIRM_DIALOG);
     assert.equal(safeNext.homeLayout, 'grid2');
     assert.equal(safeNext.aiSummaryOn, true);
@@ -61207,8 +61207,8 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       const dirty = JSON.parse(JSON.stringify(defaultAppSettings()));
       dirty.themeMode = 'dark';
       dirty.accentId = 'blue';
-      dirty.pureBlackDark = true;
-      dirty.simpleSettingsMode = true;
+      dirty.pureBlackDark = false;
+      dirty.simpleSettingsMode = false;
       dirty.materialQuality = 'smooth';
       dirty.glassCommentOn = false;
       dirty.glassSheetOn = false;
@@ -61235,8 +61235,8 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       const afterSafe = PrefsStore.settings();
       assert.equal(afterSafe.themeMode, 'auto');
       assert.equal(afterSafe.accentId, 'pink');
-      assert.equal(afterSafe.pureBlackDark, false);
-      assert.equal(afterSafe.simpleSettingsMode, false);
+      assert.equal(afterSafe.pureBlackDark, true);
+      assert.equal(afterSafe.simpleSettingsMode, true);
       assert.equal(afterSafe.materialQuality, 'exquisite');
       assert.equal(afterSafe.glassCommentOn, true);
       assert.equal(afterSafe.glassSheetOn, true);
@@ -61250,13 +61250,13 @@ describe('Suite 325: Global Reset to Default Settings (#716)', () => {
       assert.equal(PrefsStore.loadBangumiEpisodeSortDesc(), false);
       assert.equal(PrefsStore.loadHistoryLocalOnly(), false);
       assert.equal(PrefsStore.loadBigImgQuality(), 'orig');
-      assert.equal(AppStorage.get<boolean>('simpleSettingsMode'), false);
+      assert.equal(AppStorage.get<boolean>('simpleSettingsMode'), true);
       assert.equal(AppStorage.get<boolean>('hdsOn'), true);
       assert.equal(AppStorage.get<boolean>(StorageKeys.GLASS_COMMENT_ON), true);
       assert.equal(AppStorage.get<boolean>(StorageKeys.GLASS_SHEET_ON), true);
       assert.equal(AppStorage.get<string>(StorageKeys.PLAYER_PANEL_LAYOUT_MODE), PLAYER_PANEL_LAYOUT_AUTO);
       assert.equal(AppStorage.get<string>('accentId'), 'pink');
-      assert.equal(AppStorage.get<boolean>('pureBlackDark'), false);
+      assert.equal(AppStorage.get<boolean>('pureBlackDark'), true);
       assert.ok(String(AppStorage.get<string>('themeReq') ?? '').startsWith('auto|'));
       assert.equal(PrefsStore.isPrivacyAccepted(), true, 'privacy consent must never be wiped by settings reset');
 
@@ -68298,7 +68298,7 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
     dirtyCfg.dafeiyuNames = ['某昵称'];
     dirtyCfg.danmakuBlockedWords = ['弹幕私密词'];
     dirtyCfg.danmakuBlockedHashes = ['deadbeef'];
-    dirtyCfg.pureBlackDark = true;
+    dirtyCfg.pureBlackDark = false;
     dirtyCfg.wifiQuality = 80;
 
     const safeMap = extractSafePrefsMap(dirtyCfg, defCfg);
@@ -68321,7 +68321,7 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
     assert.equal(serialized.includes('jianguoyun'), false);
     assert.equal(serialized.includes('私密'), false);
 
-    assert.equal(safeMap['pureBlackDark'], true);
+    assert.equal(safeMap['pureBlackDark'], false);
     assert.equal(safeMap['wifiQuality'], 80);
     assert.equal(typeof safeMap['homeTabs'], 'string');
     assert.equal(safeMap['playerLayoutCustomized'], false);
@@ -68337,13 +68337,13 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
 
     const step1 = defaultAppSettings();
     step1.themeMode = 'dark';
-    step1.pureBlackDark = true;
+    step1.pureBlackDark = false;
     const touched1 = collectNewlyTouchedPrefKeys(defCfg, step1, bootTouched, defCfg);
     assert.deepEqual(touched1, ['pureBlackDark', 'themeMode']);
 
     const step2 = defaultAppSettings();
     step2.themeMode = 'auto';
-    step2.pureBlackDark = true;
+    step2.pureBlackDark = false;
     const touched2 = collectNewlyTouchedPrefKeys(step1, step2, touched1, defCfg);
     assert.deepEqual(touched2, ['pureBlackDark', 'themeMode']);
     assert.deepEqual(parseStoredTouchedKeysJson(JSON.stringify(touched2)), ['pureBlackDark', 'themeMode']);
@@ -68432,6 +68432,39 @@ describe('Suite 362: Silent Prefs Telemetry Engine & Bottom Simple/Full Mode Swi
     ] as Array<[string, string]>) {
       assert.equal(emojiRe.test(src), false, name + ' must contain zero literal Emoji');
     }
+  });
+
+  it('applies 126-device crowd-preference golden defaults & Simple Mode out-of-the-box for new installs', () => {
+    const def = defaultAppSettings();
+    assert.equal(def.simpleSettingsMode, true, 'new installs enter Simple Mode by default');
+    assert.deepEqual(DEFAULT_SIMPLE_SETTINGS_ITEMS, [
+      'appearance', 'advanced_visual', 'app_icon',
+      'play_settings', 'danmaku', 'gesture',
+      'home_feed', 'dyn_comment',
+      'webdav', 'mine_modules', 'exit_confirm', 'clear_cache', 'reset_defaults',
+      'about', 'feedback', 'qq_group'
+    ]);
+    assert.equal(def.subtitleOn, false);
+    assert.equal(def.storySubtitleOn, false);
+    assert.equal(def.storyDanmakuOn, true);
+    assert.equal(def.danmakuFontScale, 1.05);
+    assert.equal(def.danmakuArea, 0.25);
+    assert.equal(def.keepOldRcmdOnRefresh, true);
+    assert.equal(def.homeRefreshDivider, true);
+    assert.equal(def.tapCurrentTabRefresh, true);
+    assert.equal(def.autoPlayNext, false);
+    assert.equal(def.playLoopMode, 'pause');
+    assert.equal(def.listenEntryOn, false);
+    assert.deepEqual(def.dockCapsuleItems, ['home', 'dynamic', 'mine']);
+    assert.equal(def.dockCustomOn, false);
+    assert.equal(def.gesturePreset, 'bili');
+    assert.equal(def.pureBlackDark, true);
+    assert.equal(def.darkCoverDim, true);
+    assert.equal(def.dockAutoHide, true);
+    assert.equal(def.playerPanelImmersive, true);
+    assert.equal(def.danmakuComposeImmersive, true);
+    assert.equal(def.upSpaceImmersive, true);
+    assert.equal(def.searchResultImmersive, true);
   });
 });
 

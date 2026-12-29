@@ -1822,7 +1822,7 @@ export struct SettingsPage {
                       icon: $r('sys.symbol.paintpalette'),
                       title: '外观设置',
                       subtitle: this.simpleSettingsMode
-                        ? '主题、主题色、字体缩放、条目展示与官方接续式卡片'
+                        ? '主题、纯黑护眼、主题色、字体缩放与导航栏自定义'
                         : '主题、主题色、字体与界面缩放、条目与卡片样式、顶栏与底栏',
                       valueText: this.themeShortLabel() + ' · ' + this.accentShortLabel(),
                       showNewBadge: this.hasParentNewBadge('appearance'),

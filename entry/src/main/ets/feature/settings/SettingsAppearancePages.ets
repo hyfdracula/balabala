@@ -2059,40 +2059,38 @@ export struct SettingsAppearancePage {
                   onTap: () => { this.openSheet('launchSplash'); }
                 })
                   .id('settings_appearance_launch_splash_row')
-                if (!this.simpleSettingsMode) {
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.moon_fill'),
-                    title: '纯黑深色主题（AMOLED）',
-                    subtitle: this.cfg.themeMode === THEME_LIGHT
-                      ? '当前固定为浅色主题，切至「深色」或「跟随系统」后可用'
-                      : '深色模式下采用 #000000 纯黑背景，护眼且更省电',
-                    isOn: this.cfg.pureBlackDark,
-                    disabled: this.cfg.themeMode === THEME_LIGHT,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_theme', 40),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.pureBlackDark = v; });
-                      applyPureBlackDark(v);
-                    }
-                  })
-                    .id('settings_appearance_pure_black_dark_toggle')
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.eye_slash'),
-                    title: '深色下封面压暗护眼',
-                    subtitle: this.cfg.themeMode === THEME_LIGHT
-                      ? '当前固定为浅色主题，切至「深色」或「跟随系统」后可用'
-                      : '深色模式下为明亮视频封面叠加柔和压暗滤镜（查看大图不受影响）',
-                    isOn: this.cfg.darkCoverDim,
-                    disabled: this.cfg.themeMode === THEME_LIGHT,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_theme', 40),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.darkCoverDim = v; });
-                    }
-                  })
-                }
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.moon_fill'),
+                  title: '纯黑深色主题（AMOLED）',
+                  subtitle: this.cfg.themeMode === THEME_LIGHT
+                    ? '当前固定为浅色主题，切至「深色」或「跟随系统」后可用'
+                    : '深色模式下采用 #000000 纯黑背景，护眼且更省电',
+                  isOn: this.cfg.pureBlackDark,
+                  disabled: this.cfg.themeMode === THEME_LIGHT,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_theme', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.pureBlackDark = v; });
+                    applyPureBlackDark(v);
+                  }
+                })
+                  .id('settings_appearance_pure_black_dark_toggle')
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.eye_slash'),
+                  title: '深色下封面压暗护眼',
+                  subtitle: this.cfg.themeMode === THEME_LIGHT
+                    ? '当前固定为浅色主题，切至「深色」或「跟随系统」后可用'
+                    : '深色模式下为明亮视频封面叠加柔和压暗滤镜（查看大图不受影响）',
+                  isOn: this.cfg.darkCoverDim,
+                  disabled: this.cfg.themeMode === THEME_LIGHT,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_theme', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.darkCoverDim = v; });
+                  }
+                })
               }
               .width('100%')
               .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
@@ -2278,26 +2276,26 @@ export struct SettingsAppearancePage {
                 this.recordAnchor('info_box_style', n);
               })
 
-              if (!this.simpleSettingsMode) {
-                SettingsGroupTitle({
-                  label: '顶栏与底栏',
-                  entered: this.entered,
-                  distanceVp: this.cardDist('g_dock', 500)
-                })
-                  .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dock', n); })
+              SettingsGroupTitle({
+                label: '顶栏与底栏',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_dock', 500)
+              })
+                .onSizeChange((_o: SizeOptions, n: SizeOptions) => { this.wave.recordSize('g_dock', n); })
 
-                Column() {
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.slider_horizontal_2'),
-                    title: '导航栏自定义',
-                    subtitle: '可视化自由拖拽画布、任意增删功能入口、圆钮/胶囊自由拆合与仅图标极简态',
-                    valueText: summarizeDockCustom(this.cfg),
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_dock_custom', null);
-                    }
-                  })
+              Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
+                  title: '导航栏自定义',
+                  subtitle: '可视化自由拖拽画布、任意增删功能入口、圆钮/胶囊自由拆合与仅图标极简态',
+                  valueText: summarizeDockCustom(this.cfg),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dock', 540),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_dock_custom', null);
+                  }
+                })
+                if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.arrow_left_arrow_right'),
@@ -2309,18 +2307,20 @@ export struct SettingsAppearancePage {
                     cardDelay: this.cardDelayOf('c_dock', 540),
                     onTap: () => { this.openSheet('topBarW'); }
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.list_bullet_square'),
-                    title: '首页顶部频道标签',
-                    subtitle: '自定义首页顶部频道与官方分区（「推荐」必留，1~12 项）与左右顺序',
-                    valueText: summarizeHomeTabs(this.cfg.homeTabs),
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onTap: () => { this.openSheet('homeTabs'); }
-                  })
-                    .id('settings_appearance_home_tabs_row')
+                }
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.list_bullet_square'),
+                  title: '首页顶部频道标签',
+                  subtitle: '自定义首页顶部频道与官方分区（「推荐」必留，1~12 项）与左右顺序',
+                  valueText: summarizeHomeTabs(this.cfg.homeTabs),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dock', 540),
+                  onTap: () => { this.openSheet('homeTabs'); }
+                })
+                  .id('settings_appearance_home_tabs_row')
+                if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.dot_grid_1x2'),
@@ -2427,21 +2427,23 @@ export struct SettingsAppearancePage {
                     onTap: () => { this.openSheet('dockDynBadge'); }
                   })
                     .id('settings_appearance_dock_dyn_badge_row')
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.chevron_up'),
-                    title: '顶栏滚动隐藏',
-                    subtitle: '首页与动态上滑隐藏顶部悬浮栏，下滑恢复',
-                    isOn: this.cfg.topBarAutoHide,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.topBarAutoHide = v; });
-                      if (!v) {
-                        AppStorage.setOrCreate('topBarHidden', false);
-                      }
+                }
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.chevron_up'),
+                  title: '顶栏滚动隐藏',
+                  subtitle: '首页与动态上滑隐藏顶部悬浮栏，下滑恢复',
+                  isOn: this.cfg.topBarAutoHide,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dock', 540),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.topBarAutoHide = v; });
+                    if (!v) {
+                      AppStorage.setOrCreate('topBarHidden', false);
                     }
-                  })
+                  }
+                })
+                if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.chevron_up'),
@@ -2456,21 +2458,23 @@ export struct SettingsAppearancePage {
                     }
                   })
                     .id('settings_appearance_dyn_detail_topbar_autohide_toggle')
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.chevron_down'),
-                    title: '底栏滚动隐藏',
-                    subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
-                    isOn: this.cfg.dockAutoHide,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_dock', 540),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.dockAutoHide = v; });
-                      if (!v) {
-                        AppStorage.setOrCreate('dockHidden', false);
-                      }
+                }
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.chevron_down'),
+                  title: '底栏滚动隐藏',
+                  subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
+                  isOn: this.cfg.dockAutoHide,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_dock', 540),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.dockAutoHide = v; });
+                    if (!v) {
+                      AppStorage.setOrCreate('dockHidden', false);
                     }
-                  })
+                  }
+                })
+                if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.music_fill'),
@@ -2559,29 +2563,29 @@ export struct SettingsAppearancePage {
                     }
                   })
                 }
-                .width('100%')
-                .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
-                .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
-                .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock', this.winWidthVp, this.pal))
-                .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
-                .clip(true)
-                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .scale({
-                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  centerY: this.wave.scaleCenterY('c_dock')
-                })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .onAreaChange((_o: Area, n: Area) => {
-                  this.wave.record('c_dock', n);
-                  this.recordAnchor('dock', n);
-                })
               }
+              .width('100%')
+              .borderRadius(settingsGroupRadius(this.playerInfoBoxStyle, this.winWidthVp))
+              .backgroundColor(settingsGroupBg(this.playerInfoBoxStyle, this.hdsOn, this.themeDark, this.pureBlackDark, this.pal))
+              .border(settingsGroupBorder(this.playerInfoBoxStyle, this.hdsOn, this.highlightAnchor === 'dock', this.winWidthVp, this.pal))
+              .shadow(settingsGroupShadow(this.playerInfoBoxStyle, this.hdsOn, this.pal))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                centerY: this.wave.scaleCenterY('c_dock')
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => {
+                this.wave.record('c_dock', n);
+                this.recordAnchor('dock', n);
+              })
 
               SettingsGroupTitle({
                 label: '触感反馈',
