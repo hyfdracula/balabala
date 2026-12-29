@@ -238,4 +238,9 @@ export class StorageKeys {
   static readonly WIDGET_DATA_SOURCE: string = 'widgetDataSource';
   static readonly VOLUME_SLIDE_SENSITIVITY: string = 'volumeSlideSensitivity';
   static readonly WINDOW_ACTIVE_TICK: string = 'windowActiveTick';
+  static readonly AUTO_CHECK_UPDATE: string = 'autoCheckUpdate';
+  static readonly UPDATE_SHEET_OPEN: string = 'updateSheetOpen';
+  static readonly UPDATE_CHECKING: string = 'updateChecking';
+  static readonly UPDATE_AVAILABLE_VER: string = 'updateAvailableVer';
+  static readonly UPDATE_STATE_REV: string = 'updateStateRev';
 }

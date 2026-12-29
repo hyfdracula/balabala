@@ -1859,6 +1859,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
 
   // ===== 7. 关于与显示模式 =====
   {
+    id: 'sr_check_update',
+    title: '检查更新（轻启商店应用内更新与启动时自动检查开关）',
+    simpleTitle: '检查更新（通过轻启商店检查新版本）',
+    subtitle: '关于 → 检查更新',
+    keywords: '更新 检查更新 版本更新 升级 新版本 最新版 轻启 轻启商店 自动检查 自动更新 应用内更新 update quietstart hapstore',
+    group: '关于',
+    route: '__check_update__',
+    basic: true,
+    simpleId: 'about'
+  },
+  {
     id: 'sr_feedback',
     title: '问题反馈与建议（应用内提交工单 / 截图录屏 / 运行日志）',
     simpleTitle: '问题反馈与建议（提交问题或功能建议）',

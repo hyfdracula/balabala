@@ -79,6 +79,11 @@ import {
 import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 import { SettingsModeSwitcherCard } from './SettingsModeSwitcherCard';
 import {
+  formatUpdateCheckRowSubtitle,
+  formatUpdateCheckRowTitle
+} from '../../core/update/QuietStartUpdateRules';
+import { QuietStartUpdateService } from '../../core/update/QuietStartUpdateService';
+import {
   summarizeHomeFeed,
   summarizeMineDisplay,
   summarizeSearchPrefs
@@ -200,6 +205,8 @@ export struct SettingsPage {
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
   @StorageLink(StorageKeys.SETTINGS_NEW_BADGE_REV) settingsNewBadgeRev: number = 0;
   @StorageLink(StorageKeys.PLAYER_INFO_BOX_STYLE) playerInfoBoxStyle: string = PrefsStore.settings().playerInfoBoxStyle;
+  @StorageLink(StorageKeys.UPDATE_CHECKING) updateChecking: boolean = false;
+  @StorageLink(StorageKeys.UPDATE_AVAILABLE_VER) updateAvailableVer: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private isLoggedIn: boolean = false;
@@ -696,6 +703,8 @@ export struct SettingsPage {
         this.imageSaveLocSheetOpen = true;
       } else if (plan.sheetTarget === 'about') {
         this.aboutSheetOpen = true;
+      } else if (plan.sheetTarget === 'check_update') {
+        void QuietStartUpdateService.checkManual();
       } else if (plan.sheetTarget === 'privacy') {
         this.legalKind = 'privacy';
         this.legalSheetOpen = true;
@@ -1140,6 +1149,19 @@ export struct SettingsPage {
         .width('100%')
 
       Row({ space: 8 }) {
+        Text('检查更新')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.pal.accentInk)
+          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.pal.accent)
+          .id('settings_about_sheet_check_update_btn')
+          .onClick(() => {
+            Haptics.tap();
+            this.aboutSheetOpen = false;
+            void QuietStartUpdateService.checkManual();
+          })
         Text('隐私政策')
           .fontSize(Tokens.fsCaption)
           .fontWeight(FontWeight.Medium)
@@ -2582,6 +2604,30 @@ export struct SettingsPage {
                         this.aboutSheetOpen = true;
                       }
                     })
+                    SettingsDivider()
+                    SettingsSplitToggleRow({
+                      icon: $r('sys.symbol.arrow_down_circle'),
+                      title: formatUpdateCheckRowTitle(
+                        this.updateChecking,
+                        this.updateAvailableVer
+                      ),
+                      subtitle: formatUpdateCheckRowSubtitle(
+                        this.cfg.autoCheckUpdate,
+                        this.updateChecking,
+                        this.updateAvailableVer
+                      ),
+                      isOn: this.cfg.autoCheckUpdate,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_about', 1360),
+                      onTap: () => {
+                        void QuietStartUpdateService.checkManual();
+                      },
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.autoCheckUpdate = v; });
+                        Toast.info(v ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新（点击此行仍可手动检查）');
+                      }
+                    })
+                      .id('settings_check_update_row')
                   }
                   if (this.isRowVis('privacy')) {
                     if (this.anyRowVis(['about'])) {

@@ -33,6 +33,7 @@ import {
   ClipboardLinkPromptScope,
   normalizeClipboardLinkPromptScope
 } from '../../common/ClipboardLinkRules';
+import { AUTO_CHECK_UPDATE_DEFAULT } from '../update/QuietStartUpdateRules';
 import {
   LAUNCH_SPLASH_ICON_FOLLOW,
   normalizeLaunchSplashIconMode
@@ -475,6 +476,7 @@ const PREFS_TOUCHED_KEYS_KEY: string = 'prefs_touched_keys_v1';
 const PREFS_TEL_LAST_FP_KEY: string = 'prefs_tel_last_fp_v1';
 const PREFS_TEL_LAST_AT_KEY: string = 'prefs_tel_last_at_v1';
 const SETTINGS_NEW_BADGE_SEEN_KEY: string = 'settings_new_badge_seen_v1';
+const IGNORED_UPDATE_VER_CODE_KEY: string = 'ignored_update_ver_code_v1';
 
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
@@ -1076,6 +1078,7 @@ export interface AppSettings extends DockCustomSnapshot {
   autoSaveCacheToGallery: boolean; // 离线缓存完成后自动同步保存至系统图库（默认关闭，保持原有沙箱缓存习惯）
   imageSaveLocation: ImageSaveLocationMode; // 图片与无弹幕截图默认保存位置：'gallery' 系统相册（默认）| 'ask_folder' 每次自选文件夹 | 'download_dir' 下载目录直存
   offlinePlayExpandList: boolean; // 离线缓存播放时下方直接展开全部离线视频列表，视频详情页从三点菜单进入（默认关闭，保持原有详情页）
+  autoCheckUpdate: boolean; // 启动时自动通过轻启商店静默检查应用新版本（默认开启）
   showVipBadge: boolean;
   simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
   simpleSettingsVisibleIds: string[]; // 简洁模式下设置页显示的条目 ID 列表
@@ -1525,6 +1528,7 @@ export function defaultAppSettings(): AppSettings {
     autoSaveCacheToGallery: AUTO_SAVE_CACHE_TO_GALLERY_DEFAULT,
     imageSaveLocation: IMAGE_SAVE_LOCATION_GALLERY,
     offlinePlayExpandList: OFFLINE_PLAY_EXPAND_LIST_DEFAULT,
+    autoCheckUpdate: AUTO_CHECK_UPDATE_DEFAULT,
     showVipBadge: true,
     simpleSettingsMode: true,
     simpleSettingsVisibleIds: DEFAULT_SIMPLE_SETTINGS_ITEMS.slice(),
@@ -2919,6 +2923,7 @@ export class PrefsStore {
         out.offlinePlayExpandList = normalizeOfflinePlayExpandList(
           mergeBool('offlinePlayExpandList', def.offlinePlayExpandList)
         );
+        out.autoCheckUpdate = mergeBool('autoCheckUpdate', def.autoCheckUpdate);
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
         out.simpleSettingsMode = mergeBool('simpleSettingsMode', def.simpleSettingsMode);
         const rawSimpleSettings = parsed['simpleSettingsVisibleIds'];
@@ -3686,6 +3691,7 @@ export class PrefsStore {
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_DYN, cfg.blockSoftAdDyn);
     AppStorage.setOrCreate(StorageKeys.BLOCK_SOFT_AD_COMMENT, cfg.blockSoftAdComment);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
+    AppStorage.setOrCreate(StorageKeys.AUTO_CHECK_UPDATE, cfg.autoCheckUpdate);
     AppStorage.setOrCreate(
       StorageKeys.LAUNCH_SPLASH_ICON_MODE,
       normalizeLaunchSplashIconMode(cfg.launchSplashIconMode)
@@ -5663,8 +5669,27 @@ export class PrefsStore {
     return next;
   }
 
+  private static cachedIgnoredUpdateVerCode: number | null = null;
+
   static knownSettingKeys(): string[] {
     return Object.keys(defaultAppSettings());
+  }
+
+  static getIgnoredUpdateVersionCode(): number {
+    if (PrefsStore.cachedIgnoredUpdateVerCode !== null) {
+      return PrefsStore.cachedIgnoredUpdateVerCode;
+    }
+    const raw: string = PrefsStore.getStr(IGNORED_UPDATE_VER_CODE_KEY, '0');
+    const n: number = Number(raw);
+    const clean: number = Number.isSafeInteger(n) && n > 0 ? n : 0;
+    PrefsStore.cachedIgnoredUpdateVerCode = clean;
+    return clean;
+  }
+
+  static setIgnoredUpdateVersionCode(versionCode: number): void {
+    const clean: number = Number.isSafeInteger(versionCode) && versionCode > 0 ? versionCode : 0;
+    PrefsStore.cachedIgnoredUpdateVerCode = clean;
+    PrefsStore.putStr(IGNORED_UPDATE_VER_CODE_KEY, String(clean));
   }
 
   private static applyImportedVisualState(prev: AppSettings, next: AppSettings): void {
@@ -5733,6 +5758,7 @@ export class PrefsStore {
     PrefsStore.saveBigImgQuality('orig');
     PrefsStore.saveLastImageSaveDirUri('');
     PrefsStore.saveImageDownloadDirUri('');
+    PrefsStore.setIgnoredUpdateVersionCode(0);
     PrefsStore.saveAudioLoopMode(AUDIO_LOOP_MODE_LIST);
     AppStorage.setOrCreate(StorageKeys.AUDIO_LOOP_MODE, AUDIO_LOOP_MODE_LIST);
 

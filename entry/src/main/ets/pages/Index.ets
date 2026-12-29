@@ -29,6 +29,8 @@ import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { ClipboardLinkBanner } from '../common/ClipboardLinkBanner';
+import { QuietStartUpdateService } from '../core/update/QuietStartUpdateService';
+import { QuietStartUpdateHost } from '../feature/settings/QuietStartUpdateSheet';
 import { ClipboardLinkDetector, ClipboardProbeResult } from '../common/ClipboardLinkDetector';
 import {
   CLIPBOARD_BANNER_AUTO_HIDE_MS,
@@ -441,6 +443,7 @@ struct Index {
     }
     if (this.privacyAccepted) {
       SmartGrip.init(cfg.smartGripOn);
+      QuietStartUpdateService.scheduleStartupSilentCheck();
     }
     this.syncNavRouteState();
     try {
@@ -464,6 +467,7 @@ struct Index {
     PrefsStore.setFlushBusyChecker(null);
     this.bigImgShareSeq += 1;
     this.finishLaunchSplash();
+    QuietStartUpdateService.cancelPendingStartupCheck();
     this.clearClipboardTimers();
     this.exitConfirmOpen = false;
     this.resetDoubleBackExitState();
@@ -4510,6 +4514,7 @@ struct Index {
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
     HomeRcmdCache.scheduleRefillIfLow();
+    QuietStartUpdateService.scheduleStartupSilentCheck();
   }
 
   @Builder
@@ -4804,13 +4809,15 @@ struct Index {
       .height('100%')
       }
 
-      // 独立 0x0 锚点挂载隐私政策 / 用户协议阅读半屏
+      // 独立 0x0 锚点挂载隐私政策 / 用户协议阅读半屏与轻启商店应用内更新半屏
       Row()
         .width(0)
         .height(0)
         .bindSheet($$this.legalSheetOpen, this.legalDocSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, () => {
           this.legalSheetOpen = false;
         }))
+
+      QuietStartUpdateHost()
 
       // 深浅主题 4 帧 GPU 快照无缝溶解幕布
       if (this.themeVeilOn) {

@@ -269,7 +269,7 @@ const FALLBACK_KNOWN_SETTING_KEYS: string[] = [
   'mineModules', 'searchLandingOrder', 'listenPlaylistOrder', 'homeTabs', 'homeZonePinned', 'audioOnlyMode', 'autoBgListenOnLeave', 'liveBgPlay', 'liveAutoPlayOnEnter', 'liveAutoBgListenOnLeave', 'playerSubRoutePlayMode', 'audioMiniRightMode', 'audioMiniRightYRatio', 'audioMiniExpandAnimOn', 'verticalLandscapeFsBtn', 'playerFsOrientSwitchBtn', 'landscapeFsSwipeDownPortrait', 'playerSwipeDownStory', 'playerLandscapeStoryBtn', 'pinchFullscreenMode',
   'playerSeasonShowPreview', 'playerInfoBoxStyle', 'showVideoBgmEntry', 'playerIntroWrapChips', 'playerIntroCollapseChips', 'playerIntroCollapseChapters', 'showVideoTags', 'portraitVideoPullExpand', 'portraitVideoDefaultExpand', 'playerCommentSwipeCollapse', 'playerCommentSwipeFreeDock', 'playerHideStatusBar', 'playerNonFsFillAdaptive', 'playerLandscapeFsFillKeepFit', 'keepScreenOn', 'playerToastHintsOn', 'showControlsOnAutoPlay', 'storyCompleteMode', 'autoPlayNext', 'playLoopMode', 'pauseAutoNextOnComments', 'storySideVerticalGesture', 'storyTapMode', 'storyTwoFingerImmersive', 'storyHideImmersiveBtn', 'storyCardHeroTransition', 'showCoverViewCount', 'showCoverPubTime', 'defaultCacheQuality', 'bgOfflineDownload', 'autoSaveCacheToGallery', 'imageSaveLocation', 'offlinePlayExpandList', 'carAutoLargeScreen', 'openBiliLinks', 'clipboardLinkPrompt', 'clipboardLinkPromptScope',
   'wechatShareAppId', 'wechatShareStyle', 'wechatShareScene', 'widgetDataSource', 'liveAudioBoostMode', 'volumeSlideSensitivity',
-  'tapCurrentTabRefresh'
+  'tapCurrentTabRefresh', 'autoCheckUpdate'
 ];
 
 function emptyInspectResult(errorMsg: string): BackupInspectResult {

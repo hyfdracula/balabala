@@ -17,6 +17,7 @@ export type SettingsSearchSheetTarget =
   | 'exit_confirm'
   | 'image_save_location'
   | 'about'
+  | 'check_update'
   | 'privacy'
   | 'link_guide'
   | 'reset_defaults';
@@ -203,6 +204,18 @@ export function resolveSettingsSearchHitPlan(route: string): SettingsSearchHitPl
       shouldDismissKeyboard: true,
       nextAutoFocus: false,
       sheetTarget: 'about',
+      mainSectionTarget: 'none',
+      pushRoute: ''
+    };
+  }
+  if (clean === '__check_update__') {
+    return {
+      kind: 'open_sheet',
+      keepSearchOpen: true,
+      clearSearchQuery: false,
+      shouldDismissKeyboard: true,
+      nextAutoFocus: false,
+      sheetTarget: 'check_update',
       mainSectionTarget: 'none',
       pushRoute: ''
     };

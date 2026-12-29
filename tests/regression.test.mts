@@ -19,6 +19,22 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  AUTO_CHECK_UPDATE_DEFAULT,
+  buildQuietStartExpectedUri,
+  buildQuietStartUpdateCheckUrl,
+  formatUpdateCheckRowSubtitle,
+  formatUpdateCheckRowTitle,
+  formatUpdateCheckRowValue,
+  parseAndValidateQuietStartResponse,
+  QUIETSTART_BALABALA_APP_ID,
+  QUIETSTART_STORE_ABILITY_NAME,
+  QUIETSTART_STORE_BUNDLE_NAME,
+  QUIETSTART_UPDATE_PARAM_KEY,
+  resolveQuietStartFallbackReleaseUrl,
+  shouldAutoPromptQuietStartOffer,
+  shouldFallbackToBrowserReleasePage
+} from '../entry/src/main/ets/core/update/QuietStartUpdateRules.ets';
+import {
   detectLiveStreamProtocol,
   isLiveKnownDegradedHost,
   isLiveRedirectGotchaHost,
@@ -30333,12 +30349,13 @@ describe('Suite 150: Settings Search Preserve-on-Return State Machine & Back Arb
       }
     }
     assert.ok(pushCount >= 20, 'expected >= 20 push_route entries, got ' + pushCount);
-    assert.equal(sheetCount, 6, 'expected 6 open_sheet entries (__exit_confirm__, __image_save_location__, __about__, __privacy__, __link_guide__, __reset_defaults__)');
+    assert.equal(sheetCount, 7, 'expected 7 open_sheet entries (__exit_confirm__, __image_save_location__, __about__, __check_update__, __privacy__, __link_guide__, __reset_defaults__)');
     assert.ok(jumpCount >= 4, 'expected >= 4 jump_main_section entries, got ' + jumpCount);
 
     assert.equal(resolveSettingsSearchHitPlan('__exit_confirm__').sheetTarget, 'exit_confirm');
     assert.equal(resolveSettingsSearchHitPlan('__image_save_location__').sheetTarget, 'image_save_location');
     assert.equal(resolveSettingsSearchHitPlan('__about__').sheetTarget, 'about');
+    assert.equal(resolveSettingsSearchHitPlan('__check_update__').sheetTarget, 'check_update');
     assert.equal(resolveSettingsSearchHitPlan('__privacy__').sheetTarget, 'privacy');
     assert.equal(resolveSettingsSearchHitPlan('__link_guide__').sheetTarget, 'link_guide');
     assert.equal(resolveSettingsSearchHitPlan('__reset_defaults__').sheetTarget, 'reset_defaults');
@@ -73248,5 +73265,158 @@ describe('Suite 388: Cross-Issue Synthesis & Sibling Elevation Regression (#765 
       const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
       assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
     }
+  });
+});
+
+// ============================================================================
+// Suite 388: QuietStart Store In-App Update Protocol, Security Guards & UI Wiring
+// ============================================================================
+describe('Suite 388: QuietStart Store In-App Update Protocol, Security Guards & UI Wiring', () => {
+  it('validates QuietStart update-check URL, metadata, uri, version_code & v1 intent anti-tamper invariants', () => {
+    assert.equal(QUIETSTART_BALABALA_APP_ID, 446);
+    assert.equal(QUIETSTART_STORE_BUNDLE_NAME, 'com.tonghongxiang.hapstore');
+    assert.equal(QUIETSTART_STORE_ABILITY_NAME, 'EntryAbility');
+    assert.equal(QUIETSTART_UPDATE_PARAM_KEY, 'quietstart.update');
+    assert.equal(AUTO_CHECK_UPDATE_DEFAULT, true);
+
+    assert.equal(
+      buildQuietStartUpdateCheckUrl(446, 'com.balabala.app', 1081700, 'stable'),
+      'https://quietstart.store/api/v1/apps/446/update-check?bundle_name=com.balabala.app&version_code=1081700&channel=stable'
+    );
+    assert.equal(buildQuietStartExpectedUri(446, 'stable'), 'qingqi-installer://app/446?preview=0');
+    assert.equal(buildQuietStartExpectedUri(446, 'preview'), 'qingqi-installer://app/446?preview=1');
+
+    const upToDate = parseAndValidateQuietStartResponse(
+      JSON.stringify({
+        ok: true,
+        data: {
+          app_id: 446,
+          bundle_name: 'com.balabala.app',
+          current_version_code: 1081700,
+          channel: 'stable',
+          has_update: false,
+          update: null
+        }
+      }),
+      446, 'com.balabala.app', 1081700, 'stable'
+    );
+    assert.equal(upToDate.status, 'up_to_date');
+    assert.equal(upToDate.offer, null);
+
+    const validRaw = JSON.stringify({
+      ok: true,
+      api_version: 1,
+      data: {
+        app_id: 446,
+        bundle_name: 'com.balabala.app',
+        current_version_code: 1081700,
+        channel: 'stable',
+        has_update: true,
+        update: {
+          version_code: 1081800,
+          version_name: '1.8.18',
+          source_repo: 'hyfdracula/balabala',
+          tag: 'v1.8.18',
+          notes: '新增轻启商店应用内更新与偏好标配。',
+          published_at: '2026-12-30T00:00:00Z',
+          uri: 'qingqi-installer://app/446?preview=0',
+          intent: 'v1:1081700:1081800:4a9f0776149e9b37bb40d6c18b99c754'
+        }
+      }
+    });
+    const hasUpd = parseAndValidateQuietStartResponse(validRaw, 446, 'com.balabala.app', 1081700, 'stable');
+    assert.equal(hasUpd.status, 'has_update');
+    assert.ok(hasUpd.offer !== null);
+    assert.equal(hasUpd.offer!.versionCode, 1081800);
+    assert.equal(hasUpd.offer!.versionName, '1.8.18');
+    assert.equal(
+      resolveQuietStartFallbackReleaseUrl(hasUpd.offer!),
+      'https://github.com/hyfdracula/balabala/releases/tag/v1.8.18'
+    );
+
+    assert.equal(
+      resolveQuietStartFallbackReleaseUrl({ ...hasUpd.offer!, sourceRepo: 'gitee.com/org/repo', tag: 'v1.8.18' }),
+      'https://gitee.com/org/repo/releases/tag/v1.8.18'
+    );
+    assert.equal(resolveQuietStartFallbackReleaseUrl({ ...hasUpd.offer!, sourceRepo: '../evil', tag: 'v1.0' }), '');
+    assert.equal(resolveQuietStartFallbackReleaseUrl({ ...hasUpd.offer!, sourceRepo: 'hyfdracula/..', tag: 'v1.0' }), '');
+    assert.equal(resolveQuietStartFallbackReleaseUrl({ ...hasUpd.offer!, tag: '..' }), '');
+
+    assert.equal(parseAndValidateQuietStartResponse(validRaw, 374, 'com.balabala.app', 1081700, 'stable').status, 'invalid');
+    const downgraded = validRaw.replace('1081800', '1081700');
+    assert.equal(parseAndValidateQuietStartResponse(downgraded, 446, 'com.balabala.app', 1081700, 'stable').status, 'invalid');
+    const badIntent = validRaw.replace('v1:1081700:1081800:', 'v1:1081600:1081800:');
+    assert.equal(parseAndValidateQuietStartResponse(badIntent, 446, 'com.balabala.app', 1081700, 'stable').status, 'invalid');
+
+    assert.equal(shouldFallbackToBrowserReleasePage(16000001), true);
+    assert.equal(shouldFallbackToBrowserReleasePage(16000019), true);
+    assert.equal(shouldFallbackToBrowserReleasePage(16000050), false);
+    assert.equal(shouldFallbackToBrowserReleasePage(0), false);
+  });
+
+  it('coordinates startup silent prompt, ignore-this-version persistence, search & Settings UI with zero Emoji', () => {
+    const sampleOffer = {
+      versionCode: 1081800,
+      versionName: '1.8.18',
+      notes: '更新说明',
+      uri: 'qingqi-installer://app/446?preview=0',
+      intent: 'v1:1081700:1081800:4a9f0776149e9b37bb40d6c18b99c754',
+      sourceRepo: 'hyfdracula/balabala',
+      tag: 'v1.8.18',
+      publishedAt: ''
+    };
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: true, autoCheckUpdate: true, offer: sampleOffer, ignoredVersionCode: 0, playerFullscreenActive: false
+    }), true);
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: false, autoCheckUpdate: true, offer: sampleOffer, ignoredVersionCode: 0, playerFullscreenActive: false
+    }), false);
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: true, autoCheckUpdate: false, offer: sampleOffer, ignoredVersionCode: 0, playerFullscreenActive: false
+    }), false);
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: true, autoCheckUpdate: true, offer: sampleOffer, ignoredVersionCode: 1081800, playerFullscreenActive: false
+    }), false, 'ignored version must stay silent on startup');
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: true, autoCheckUpdate: true, offer: { ...sampleOffer, versionCode: 1081900 }, ignoredVersionCode: 1081800, playerFullscreenActive: false
+    }), true, 'newer version after ignored version must prompt again');
+    assert.equal(shouldAutoPromptQuietStartOffer({
+      privacyAccepted: true, autoCheckUpdate: true, offer: sampleOffer, ignoredVersionCode: 0, playerFullscreenActive: true
+    }), false, 'fullscreen playback must not be interrupted');
+
+    assert.equal(defaultAppSettings().autoCheckUpdate, true);
+    PrefsStore.setIgnoredUpdateVersionCode(1081800);
+    assert.equal(PrefsStore.getIgnoredUpdateVersionCode(), 1081800);
+    PrefsStore.setIgnoredUpdateVersionCode(0);
+    assert.equal(PrefsStore.getIgnoredUpdateVersionCode(), 0);
+
+    assert.equal(formatUpdateCheckRowTitle(false, ''), '检查更新');
+    assert.equal(formatUpdateCheckRowTitle(true, '').includes('检查中'), true);
+    assert.equal(formatUpdateCheckRowTitle(false, '1.8.18').includes('v1.8.18'), true);
+    assert.equal(formatUpdateCheckRowSubtitle(true, false, '').includes('自动检查'), true);
+    assert.equal(formatUpdateCheckRowValue('1.8.17', false, '1.8.18'), '新 v1.8.18');
+
+    const hitPlan = resolveSettingsSearchHitPlan('__check_update__');
+    assert.equal(hitPlan.kind, 'open_sheet');
+    assert.equal(hitPlan.sheetTarget, 'check_update');
+    const srItem = SETTINGS_SEARCH_INDEX.find((x) => x.id === 'sr_check_update');
+    assert.ok(srItem !== undefined);
+    assert.ok(matchSettingsSearchRank(srItem!, '检查更新', true, true) > 0);
+    assert.ok(matchSettingsSearchRank(srItem!, '轻启商店', true, true) > 0);
+
+    const read = (rel: string): string => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const emojiRe = /[\u2600-\u27BF]|[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+    for (const rel of [
+      'entry/src/main/ets/core/update/QuietStartUpdateRules.ets',
+      'entry/src/main/ets/core/update/QuietStartUpdateService.ets',
+      'entry/src/main/ets/feature/settings/QuietStartUpdateSheet.ets',
+      'entry/src/main/ets/feature/settings/SettingsPage.ets',
+      'entry/src/main/ets/pages/Index.ets'
+    ]) {
+      const src = read(rel);
+      assert.equal(emojiRe.test(src), false, rel + ' must contain zero literal Emoji');
+    }
+    assert.equal(read('entry/src/main/ets/pages/Index.ets').includes('QuietStartUpdateHost()'), true);
+    assert.equal(read('entry/src/main/ets/feature/settings/SettingsPage.ets').includes(".id('settings_check_update_row')"), true);
   });
 });

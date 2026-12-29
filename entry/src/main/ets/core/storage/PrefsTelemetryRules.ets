@@ -329,6 +329,7 @@ export const PREFS_TELEMETRY_PRIMITIVE_KEYS: string[] = [
   'autoSaveCacheToGallery',
   'imageSaveLocation',
   'offlinePlayExpandList',
+  'autoCheckUpdate',
   'showVipBadge',
   'simpleSettingsMode',
   'danmakuOn',
